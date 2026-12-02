@@ -204,7 +204,9 @@ const decodeSendBody = Schema.decodeUnknownSync(Schema.fromJsonString(SendMessag
 /** The bodies of the message sends, as JSON. */
 const sendBodies = (setup: AdaWorld) =>
   setup.world.server.requests
-    .filter((request) => request.method === "POST" && request.path.endsWith("/messages"))
+    .filter(
+      (request) => request.method === "POST" && request.path.split("?")[0]?.endsWith("/messages"),
+    )
     .map((request) => decodeSendBody(request.body ?? "{}"));
 
 /** Lets background work run, without moving the clock. */
@@ -1290,7 +1292,10 @@ describe("sending with files", () => {
         assert.deepInclude(
           JSON.parse(
             world.world.server.requests
-              .filter((request) => request.path.endsWith("/messages") && request.method === "POST")
+              .filter(
+                (request) =>
+                  request.path.split("?")[0]?.endsWith("/messages") && request.method === "POST",
+              )
               .at(-1)?.body ?? "{}",
           ),
           {

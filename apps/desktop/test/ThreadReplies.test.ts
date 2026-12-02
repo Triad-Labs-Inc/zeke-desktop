@@ -1,3 +1,4 @@
+import { asPosition } from "../src/main/cache/messageRuns.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
 import { Effect, Logger } from "effect";
@@ -367,7 +368,7 @@ describe("Replies written offline", () => {
           const other = messageRoutes.reply(question, ada, "From the other computer");
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            other.sequence,
+            asPosition(other.position),
           );
           yield* TestClock.adjust(firstSendRetryPause * 2);
           return yield* waitForMessages(

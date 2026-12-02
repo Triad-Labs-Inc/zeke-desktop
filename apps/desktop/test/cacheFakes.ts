@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { cacheFileName, keptFileName } from "../src/main/cache/cacheFiles.ts";
-import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
+import { cacheLayoutVersion, migrations } from "../src/main/cache/cacheMigrations.ts";
+import {
+  asPosition,
+  isPlaced,
+  type MessageStretch,
+  type PlacedMessage,
+} from "../src/main/cache/messageRuns.ts";
 
 /**
  * Temporary folders for tests that run the real local cache (`Cache.ts`)
@@ -45,30 +51,112 @@ export const keptFileOf = (accountId: string, time = 0, n = 0) =>
   keptFileName(cacheFileName(accountId), time, n);
 
 /**
+ * `message` with its position: its own, or its sequence when it has none,
+ * as a channel's own messages take positions in the order of their
+ * sequences (tests that need copied history among them name positions).
+ */
+export const placed = (message: Message): PlacedMessage =>
+  isPlaced(message) ? message : { ...message, position: message.sequence };
+
+/**
  * `messages` as a stretch that holds every message from the first to the
- * last, replies included, as a feed page holds them: what a list of
- * messages with no gap was before runs had spans.
+ * last by position, replies included, as a feed page holds them (each
+ * placed by {@link placed}): what a list of messages with no gap was
+ * before runs had spans.
  */
 export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
-  const sequences = messages.map((entry) => entry.sequence);
+  const all = messages.map(placed);
+  const positions = all.map((entry) => entry.position);
   return {
     span:
-      sequences.length === 0
-        ? { first: 1, last: 0 }
-        : { first: Math.min(...sequences), last: Math.max(...sequences) },
+      positions.length === 0
+        ? { first: asPosition(1), last: asPosition(0) }
+        : {
+            first: asPosition(Math.min(...positions)),
+            last: asPosition(Math.max(...positions)),
+          },
     kind: "feed",
-    messages,
+    messages: all,
   };
 };
 
+/** The span of positions from `first` to `last`. */
+export const spanOf = (first: number, last: number) => ({
+  first: asPosition(first),
+  last: asPosition(last),
+});
+
 /** The messages of a page the cache read, none for no page. */
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
+
+/**
+ * Brings the cache file at `filePath` up to date as opening it does, but
+ * keeping its runs through layout 18's step, which drops every run
+ * (positions cannot be read off a row of layout 17): each row takes its
+ * sequence as its position, which the tests' messages have anyway
+ * (`placed`). So a test of an earlier step sees what that step kept.
+ */
+export const migrateKeepingRuns = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    const from = Number(database.prepare("PRAGMA user_version").get()?.["user_version"]);
+    for (let step = from; step < cacheLayoutVersion; step += 1) {
+      const runs = database
+        .prepare("SELECT channel_id, run_id, run_first, run_last, changes_known FROM channels")
+        .all();
+      migrations[step]?.(database);
+      if (step === 17) {
+        for (const run of runs) {
+          database.prepare("DELETE FROM dropped_runs WHERE run_id = ?").run(run["run_id"] ?? null);
+          database
+            .prepare(
+              "UPDATE channels SET run_id = ?, run_first = ?, run_last = ?, changes_known = ? WHERE channel_id = ?",
+            )
+            .run(
+              run["run_id"] ?? null,
+              run["run_first"] ?? null,
+              run["run_last"] ?? null,
+              run["changes_known"] ?? 0,
+              run["channel_id"] ?? null,
+            );
+        }
+        database.exec("UPDATE messages SET position = sequence");
+      }
+      database.exec(`PRAGMA user_version = ${step + 1}`);
+    }
+  } finally {
+    database.close();
+  }
+};
+
+/**
+ * Takes the cache file at `filePath` back to layout 17, as an app before
+ * messages by time left it: no `position` and its indexes, and the main
+ * list's index by sequence.
+ */
+export const toLayout17 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP INDEX messages_main_list_position_idx;
+      DROP INDEX messages_position_key;
+      ALTER TABLE messages DROP COLUMN position;
+      ALTER TABLE channels DROP COLUMN run_last_sequence;
+      CREATE INDEX messages_main_list_idx ON messages (run_id, sequence)
+        WHERE parent_message_id IS NULL OR also_in_channel = 1;
+      PRAGMA user_version = 17;
+    `);
+  } finally {
+    database.close();
+  }
+};
 
 /**
  * Takes the cache file at `filePath` back to layout 16, as an app before
  * files from and to Slack left it: no `slack_files`.
  */
 export const toLayout16 = (filePath: string) => {
+  toLayout17(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

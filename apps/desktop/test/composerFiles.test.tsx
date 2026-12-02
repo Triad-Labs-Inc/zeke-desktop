@@ -99,6 +99,7 @@ type UnsentEncoded = ChannelMessages["unsent"][number];
 const shipIt: MessageEncoded = {
   id: "m-1",
   sequence: 1,
+  position: 1,
   author: { userId: adaAccount.id, name: "Ada Lovelace" },
   isOwn: true,
   text: "Shall we ship it?",

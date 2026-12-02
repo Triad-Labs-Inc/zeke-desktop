@@ -91,6 +91,7 @@ const manyMessages = (count: number, withPills = 0, each: FilesEach = "none"): M
     return {
       id: `m-${index + 1}`,
       sequence: index + 1,
+      position: index + 1,
       author: {
         userId: person === 0 ? adaAccount.id : `u-${person}`,
         name: ["Ada Lovelace", "Grace Hopper", "Alan Turing"][person]!,

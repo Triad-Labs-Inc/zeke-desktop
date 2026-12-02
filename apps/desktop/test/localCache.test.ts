@@ -1,3 +1,4 @@
+import { asPosition } from "../src/main/cache/messageRuns.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   type ChannelsView,
@@ -17,7 +18,7 @@ import { cacheFileName, queueFileName, renameCacheFile } from "../src/main/cache
 import { writeQueueFile } from "../src/main/cache/queueFiles.ts";
 import { firstRecheckPause } from "../src/main/accounts/accountChecks.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
-import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
+import { catchUpPageSize, maxCatchUpPages } from "../src/main/messages/messageLists.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
@@ -49,6 +50,10 @@ import {
   waitForMessages,
 } from "./messagesFakes.ts";
 import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+import { withoutPositions } from "./threadsFakes.ts";
+
+/** More messages than the catch-up pages in a row bring before the newest page instead. */
+const farBehind = catchUpPageSize * maxCatchUpPages;
 
 /**
  * The local cache behind `Workspaces`, `Channels` and `Messages`, on real
@@ -130,11 +135,12 @@ const channelNamesOf = (view: ChannelsView) =>
 const workspaceNamesOf = (view: WorkspacesView) =>
   view.accounts.flatMap((list) => list.workspaces.map((workspace) => workspace.name));
 
-/** The queries of the `GET`s to `requestPath`, in order. */
+/** The queries of the `GET`s to `requestPath`, in orderOf. */
+/** The queries of the `GET`s to `requestPath`, in orderOf, without `positions=1` (`withoutPositions`). */
 const queriesTo = (world: TestWorld, requestPath: string) =>
   world.server.requests
     .filter((request) => request.method === "GET" && request.path.split("?")[0] === requestPath)
-    .map((request) => request.path.split("?")[1] ?? "");
+    .map((request) => withoutPositions(request.path.split("?")[1] ?? ""));
 
 const messagesPath = (workspaceId: string, channelId: string) =>
   `/api/workspaces/${workspaceId}/channels/${channelId}/messages`;
@@ -387,7 +393,7 @@ describe("Catching up from the cache", () => {
       // The first visit loaded the newest page; the second asked after the cache.
       assert.deepStrictEqual(queriesTo(world, messagesPath(engine, design.id)), [
         "limit=50",
-        "after=1&limit=100",
+        "afterPosition=10&limit=100",
       ]);
     }),
   );
@@ -396,10 +402,10 @@ describe("Catching up from the cache", () => {
     Effect.gen(function* () {
       const { folder, world, engine, general, messageRoutes } = cachedWorld();
       yield* start(world, loadedFromServer);
-      // So far behind that, after the first page from the cache's newest,
-      // more than the catch-up distance is still missing.
-      messageRoutes.postMany(general, grace, maxCatchUpDistance + 200);
-      const latest = maxCatchUpDistance + 202;
+      // So far behind that five pages after the cache's newest each say
+      // more follow (`maxCatchUpPages`).
+      messageRoutes.postMany(general, grace, farBehind + 200);
+      const latest = farBehind + 202;
       const [opened, scrolled] = yield* start(
         world,
         Effect.gen(function* () {
@@ -420,9 +426,12 @@ describe("Catching up from the cache", () => {
         Array.from({ length: 100 }, (_, index) => latest - 99 + index),
       );
       assert.deepStrictEqual(queriesTo(world, messagesPath(engine, general.id)).slice(1), [
-        "after=2&limit=100",
+        ...Array.from(
+          { length: maxCatchUpPages },
+          (_, page) => `afterPosition=${20 + page * 1000}&limit=100`,
+        ),
         "limit=50",
-        `before=${latest - 49}&limit=50`,
+        `beforePosition=${10 * (latest - 49)}&limit=50`,
       ]);
       // The cache holds one run, from the oldest loaded to the newest.
       const database = new DatabaseSync(cacheFileOf(folder));
@@ -465,12 +474,87 @@ describe("Catching up from the cache", () => {
       // page is read again for its threads' summaries alone.
       assert.deepStrictEqual(queriesTo(world, messagesPath(engine, general.id)), [
         "limit=50",
-        "after=2&limit=100",
+        "afterPosition=20&limit=100",
         "limit=50",
       ]);
       // #design is behind too, and is caught up when it is opened.
       assert.deepStrictEqual(queriesTo(world, messagesPath(engine, design.id)), []);
     }),
+  );
+});
+
+/** The main list as text, the line of a Slack link as `linked #name`. */
+const orderOf = (view: MessagesViewEncoded) =>
+  view.channel?.messages.map((message) =>
+    message.event !== null && "slackChannelName" in message.event
+      ? `linked #${message.event.slackChannelName}`
+      : message.text,
+  );
+
+describe("Messages by time", () => {
+  it.effect(
+    "keeps the cache and fails the load against an older server, never mixing the numberings",
+    () =>
+      Effect.gen(function* () {
+        const { folder, world, engine, general, messageRoutes } = cachedWorld();
+        yield* start(world, loadedFromServer);
+        const savedBefore = countCachedRows(folder, ada.id, "messages");
+        // The server is rolled back below positions: its pages answer none.
+        messageRoutes.hooks.byPositionDown = true;
+        messageRoutes.post(general, grace, "Unseen by position");
+        const reopened = yield* start(
+          world,
+          waitForMessages(
+            (view) => view.channel?.status === "unreachable" && view.channel.messages.length > 0,
+          ),
+        );
+        // The cached messages show; the page by sequence never entered.
+        assert.deepStrictEqual(textsOf(reopened), ["Hello from Grace", "Hello from Ada"]);
+        assert.strictEqual(countCachedRows(folder, ada.id, "messages"), savedBefore);
+        assert.include(
+          queriesTo(world, messagesPath(engine, general.id)),
+          "afterPosition=20&limit=100",
+        );
+        // Deployed again: the next start catches up from the cached run.
+        messageRoutes.hooks.byPositionDown = false;
+        const caughtUp = yield* start(
+          world,
+          waitForMessages((view) => view.channel?.messages.length === 3),
+        );
+        assert.deepStrictEqual(textsOf(caughtUp)?.at(-1), "Unseen by position");
+      }),
+  );
+
+  it.effect(
+    "shows Slack's history copied into a channel that had messages among them by time, above the link's line, also offline",
+    () =>
+      Effect.gen(function* () {
+        const { world, general, messageRoutes } = cachedWorld();
+        // Linked: the band's top row is the line, at the next position (30).
+        const top = messageRoutes.reserveBand(general, 100, "general");
+        // Copied, newest first, each between the channel's own by time.
+        messageRoutes.copyIntoBand(general, top - 1, "Said in Slack after Ada", 25);
+        messageRoutes.copyIntoBand(general, top - 2, "Said in Slack before Grace", 5);
+        messageRoutes.post(general, grace, "After the link");
+        const expected = [
+          "Said in Slack before Grace",
+          "Hello from Grace",
+          "Hello from Ada",
+          "Said in Slack after Ada",
+          "linked #general",
+          "After the link",
+        ];
+        const loaded = yield* start(world, loadedFromServer);
+        assert.deepStrictEqual(orderOf(loaded), expected);
+        // Copied history is never unread, nor the line.
+        assert.isTrue(loaded.channel?.messages[0]?.copiedFromSlack);
+        world.server.mode = "down";
+        const offline = yield* start(
+          world,
+          waitForMessages((view) => view.channel?.status === "unreachable"),
+        );
+        assert.deepStrictEqual(orderOf(offline), expected);
+      }),
   );
 });
 
@@ -1066,7 +1150,7 @@ describe("Answers that say something is gone", () => {
 
 const decodeSent = Schema.decodeUnknownSync(Schema.fromJsonString(SendMessageRequest));
 
-/** The `clientMessageId`s sent to `requestPath`, in order. */
+/** The `clientMessageId`s sent to `requestPath`, in orderOf. */
 /** Whether Ada's cache file holds unsent messages and no server copy. */
 const holdsOnlyItsQueue = (folder: string) =>
   existsSync(cacheFileOf(folder)) &&
@@ -1077,11 +1161,11 @@ const holdsOnlyItsQueue = (folder: string) =>
 
 const sentIds = (world: TestWorld, requestPath: string) =>
   world.server.requests
-    .filter((request) => request.method === "POST" && request.path === requestPath)
+    .filter((request) => request.method === "POST" && request.path.split("?")[0] === requestPath)
     .map((request) => decodeSent(request.body).clientMessageId);
 
 describe("Offline sending with the cache", () => {
-  it.effect("keeps what was written offline across a restart, and sends it in order", () =>
+  it.effect("keeps what was written offline across a restart, and sends it in orderOf", () =>
     Effect.gen(function* () {
       const { folder, world, general, messageRoutes } = cachedWorld();
       yield* start(
@@ -1160,7 +1244,7 @@ describe("Offline sending with the cache", () => {
   );
 
   it.effect(
-    "sends nothing while the file holding older unsent messages cannot be read, then sends in order",
+    "sends nothing while the file holding older unsent messages cannot be read, then sends in orderOf",
     () =>
       Effect.gen(function* () {
         const { folder, world, engine, general, messageRoutes } = cachedWorld();
@@ -1524,7 +1608,7 @@ describe("Logging with the cache", () => {
           const messages = yield* Messages;
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            3,
+            asPosition(30),
           );
           yield* messages.send(ada.id, engine, general.id, `Ada wrote ${secret}`, null);
           return yield* waitForMessages((view) => view.channel?.messages.length === 4);

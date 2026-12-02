@@ -262,14 +262,19 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
 /**
  * The message of `key` to send next: its first `waiting` one, in the order
  * written, unless one of the channel's messages is being sent (`sending`
- * holds their ids). Messages not sent before it do not hold it up.
+ * holds their ids). Messages not sent before it do not hold it up, nor do
+ * messages the server saved that wait only to be shown (`saved`, still in
+ * the queue until a load brings them), which are never sent again.
  */
 export const nextToSend = (
   queue: ReadonlyArray<UnsentMessage>,
   key: ChannelKey,
   sending: ReadonlySet<string>,
+  saved: ReadonlySet<string> = new Set(),
 ): UnsentMessage | undefined => {
-  const ofChannel = queue.filter((entry) => isSameChannel(entry, key));
+  const ofChannel = queue.filter(
+    (entry) => isSameChannel(entry, key) && !saved.has(entry.clientMessageId),
+  );
   if (ofChannel.some((entry) => sending.has(entry.clientMessageId))) {
     return undefined;
   }

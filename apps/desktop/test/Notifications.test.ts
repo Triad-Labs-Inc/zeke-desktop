@@ -428,7 +428,7 @@ describe("Desktop notifications", () => {
         tellEdited(setup, engine, message, change, mentions);
       const countsAsked = () =>
         world.server.requests.filter((request) =>
-          request.path.endsWith(`/api/workspaces/${engine}/channel-sequences`),
+          request.path.split("?")[0]?.endsWith(`/api/workspaces/${engine}/channel-sequences`),
         ).length;
       yield* run(
         world,

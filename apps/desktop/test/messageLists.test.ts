@@ -1,13 +1,12 @@
-import {
-  ChannelNotFound,
-  type Message,
-  type MessagePage,
-  NotSignedIn,
-  WorkspaceNotFound,
-} from "@zeke/shared";
+import { ChannelNotFound, NotSignedIn, WorkspaceNotFound } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
-import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
+import {
+  asPosition,
+  type MessageStretch,
+  type PlacedMessage,
+  type PositionedPage,
+} from "../src/main/cache/messageRuns.ts";
 import { ServerUnreachable } from "../src/main/ServerApi.ts";
 import {
   cachedChangeStep,
@@ -38,7 +37,7 @@ import {
   finishSavedSend,
   followChannel,
   finishCatchUp,
-  maxCatchUpDistance,
+  maxCatchUpPages,
   messagesForView,
   newestPostsIn,
   startCatchUp,
@@ -74,11 +73,12 @@ const uuid = (sequence: number) => `30000000-0000-4000-8000-${String(sequence).p
 const message = (
   sequence: number,
   extra: { channelId?: string; author?: string | null; clientMessageId?: string } = {},
-): Message => ({
+): PlacedMessage => ({
   _tag: "Message",
   id: uuid(sequence),
   channelId: extra.channelId ?? general.channelId,
   sequence,
+  position: sequence,
   clientMessageId: extra.clientMessageId ?? uuid(sequence + 100_000),
   author:
     extra.author === null
@@ -102,39 +102,51 @@ const message = (
 const range = (from: number, to: number, channelId = general.channelId) =>
   Array.from({ length: to - from + 1 }, (_, index) => message(from + index, { channelId }));
 
+/** A page by position, its largest position `latest` (the messages' positions are their sequences). */
 const page = (
-  messages: ReadonlyArray<Message>,
-  latestSequence: number,
+  messages: ReadonlyArray<PlacedMessage>,
+  latest: number,
   hasMore: boolean,
-): MessagePage => ({
+): PositionedPage => ({
   _tag: "MessagePage",
   messages,
-  latestSequence,
+  latestSequence: latest,
+  latestPosition: latest,
   hasMore,
 });
 
 /** `messages` as the cache answers them: a stretch read without replies, from the first to the last. */
-const cached = (messages: ReadonlyArray<Message>): MessageStretch => ({
-  span: { first: messages[0]?.sequence ?? 1, last: messages.at(-1)?.sequence ?? 0 },
+const cached = (messages: ReadonlyArray<PlacedMessage>): MessageStretch => ({
+  span: {
+    first: asPosition(messages[0]?.position ?? 1),
+    last: asPosition(messages.at(-1)?.position ?? 0),
+  },
   kind: "page",
   messages,
 });
 
 /** `messages` as a feed page brings them: every message from the first to the last. */
-const feed = (messages: ReadonlyArray<Message>): MessageStretch => {
-  const sequences = messages.map((entry) => entry.sequence);
+const feed = (messages: ReadonlyArray<PlacedMessage>): MessageStretch => {
+  const positions = messages.map((entry) => entry.position);
   return {
-    span: { first: Math.min(...sequences), last: Math.max(...sequences) },
+    span: {
+      first: asPosition(Math.min(...positions)),
+      last: asPosition(Math.max(...positions)),
+    },
     kind: "feed",
     messages,
   };
 };
 
+/** `state` having heard that `key` got to position `position`. */
+const heardAt = <S extends MessagesState>(state: S, key: typeof general, position: number) =>
+  raiseLatestKnown(state, key, asPosition(position));
+
 const sequencesOf = (state: MessagesState) =>
   state.channel?.messages.map((candidate) => candidate.sequence);
 
 /** The state after `general`'s newest page loaded with `loaded`. */
-const loadedWith = (loaded: MessagePage, state: MessagesState = noMessages) => {
+const loadedWith = (loaded: PositionedPage, state: MessagesState = noMessages) => {
   const [started, loading] = followChannel(state, general, undefined);
   return stateOf(finishNewestLoad(loading, started?.load ?? 0, { kind: "loaded", page: loaded }));
 };
@@ -206,7 +218,7 @@ describe("opening from the cache", () => {
     const done = stateOf(
       finishCatchUp(
         opened,
-        { load: step?.load ?? 0, after: 7 },
+        { load: step?.load ?? 0, after: asPosition(7) },
         {
           kind: "loaded",
           page: page(range(8, 9), 9, false),
@@ -235,26 +247,21 @@ describe("opening from the cache", () => {
     expect(older).toMatchObject({ before: 4, token: undefined });
   });
 
-  it("loads the newest page at once when the channel is known to be far ahead", () => {
-    const known = raiseLatestKnown(noMessages, general, 10 + maxCatchUpDistance + 1);
+  it("pages on from the cached run however far ahead the channel is known: positions are times", () => {
+    // A position counts microseconds, not messages: far ahead says nothing
+    // of how many are missing.
+    const known = heardAt(noMessages, general, 10 + 2 ** 44);
     const [step, opened] = followChannel(known, general, cached(range(1, 10)));
-    expect(step?.kind).toBe("newest");
-    const [near] = followChannel(
-      raiseLatestKnown(noMessages, general, 10 + maxCatchUpDistance),
-      general,
-      cached(range(1, 10)),
-    );
-    expect(near).toMatchObject({ kind: "after", after: 10 });
+    expect(step).toMatchObject({ kind: "after", after: 10 });
     expect(sequencesOf(opened)).toEqual(range(1, 10).map((entry) => entry.sequence));
   });
 
-  it("takes a channel whose sequences jumped by a history band for far ahead: the newest page, never a walk through it", () => {
-    // A link reserves 2^44 sequences (`historyBand` in @zeke/db): the next
-    // message's sequence is that far past what an app held, which apps
-    // since 0.1.4 already answer with the newest page.
-    const known = raiseLatestKnown(noMessages, general, 10 + 2 ** 44 + 1);
-    const [step] = followChannel(known, general, cached(range(1, 10)));
-    expect(step?.kind).toBe("newest");
+  it(`loads the newest page once ${maxCatchUpPages} catch-up pages in a row said more follow`, () => {
+    const behind = heardAt(loadedWith(page(range(1, 3), 3, false)), general, 1_000);
+    expect(startCatchUp(behind, maxCatchUpPages - 1)[0]).toMatchObject({ kind: "after", after: 3 });
+    expect(startCatchUp(behind, maxCatchUpPages)[0]?.kind).toBe("newest");
+    // A look for newer messages starts the count afresh.
+    expect(startCheckForNewer(behind)[0]).toMatchObject({ kind: "after", after: 3 });
   });
 });
 
@@ -262,13 +269,13 @@ describe("latest sequences", () => {
   it("are kept for every channel, so one opened later knows it is behind", () => {
     const loaded = loadedWith(page(range(1, 3), 3, false));
     const noted = raiseLatestKnownOfWorkspace(loaded, general.accountId, general.workspaceId, [
-      { channelId: general.channelId, latestSequence: 5 },
-      { channelId: design.channelId, latestSequence: 9 },
+      { channelId: general.channelId, latestPosition: 5 },
+      { channelId: design.channelId, latestPosition: 9 },
     ]);
     const [step] = startCatchUp(noted);
     expect(step).toMatchObject({ kind: "after", after: 3 });
     // Lower numbers change nothing.
-    expect(raiseLatestKnown(noted, design, 4)).toBe(noted);
+    expect(heardAt(noted, design, 4)).toBe(noted);
     // #design remembers its own number once opened.
     const [, onDesign] = followChannel(noted, design, cached(range(1, 2, design.channelId)));
     expect(startCatchUp(onDesign)[0]).toBeUndefined();
@@ -287,7 +294,7 @@ describe("latest sequences", () => {
       channel: loaded.channel && { ...loaded.channel, status: "unreachable" as const },
     };
     expect(confirmUpToDate(failed, general).channel?.status).toBe("loaded");
-    const behind = raiseLatestKnown(failed, general, 4);
+    const behind = heardAt(failed, general, 4);
     expect(confirmUpToDate(behind, general)).toBe(behind);
   });
 });
@@ -369,7 +376,7 @@ describe("older pages", () => {
     expect(loading.channel?.olderStatus).toBe("loading");
     expect(startOlderLoad(loading)[0]).toBeUndefined();
     const older = stateOf(
-      finishOlderLoad(loading, started ?? { load: 0, before: 0 }, {
+      finishOlderLoad(loading, started ?? { load: 0, before: asPosition(0) }, {
         kind: "loaded",
         page: page(range(1, 50), 100, false),
       }),
@@ -384,7 +391,7 @@ describe("older pages", () => {
     const loaded = loadedWith(page(range(51, 100), 100, true));
     const [started, loading] = startOlderLoad(loaded);
     const failed = stateOf(
-      finishOlderLoad(loading, started ?? { load: 0, before: 0 }, { kind: "failed" }),
+      finishOlderLoad(loading, started ?? { load: 0, before: asPosition(0) }, { kind: "failed" }),
     );
     expect(failed.channel?.olderStatus).toBe("failed");
     expect(sequencesOf(failed)).toEqual(sequencesOf(loaded));
@@ -403,7 +410,7 @@ describe("older pages", () => {
       }),
     );
     const late = stateOf(
-      finishOlderLoad(replaced, older ?? { load: 0, before: 0 }, {
+      finishOlderLoad(replaced, older ?? { load: 0, before: asPosition(0) }, {
         kind: "loaded",
         page: page(range(1, 50), 250, false),
       }),
@@ -461,6 +468,7 @@ describe("addMessages", () => {
       {
         id: uuid(1),
         sequence: 1,
+        position: 1,
         author: { userId: "ada", name: "ada" },
         isOwn: true,
         text: "Message 1",
@@ -479,6 +487,7 @@ describe("addMessages", () => {
       {
         id: uuid(2),
         sequence: 2,
+        position: 2,
         author: null,
         isOwn: false,
         text: "Message 2",
@@ -498,7 +507,7 @@ describe("addMessages", () => {
   });
 
   it("brings a history line in like any message, with what it says", () => {
-    const historyLine: Message = {
+    const historyLine: PlacedMessage = {
       ...message(2, { author: "ada" }),
       text: "",
       event: {
@@ -537,7 +546,7 @@ describe("sending and offline", () => {
   });
 
   it("forgets only the latest sequences of a channel or a workspace that is gone", () => {
-    const noted = raiseLatestKnown(raiseLatestKnown(noMessages, general, 5), design, 7);
+    const noted = heardAt(heardAt(noMessages, general, 5), design, 7);
     expect([...forgetChannel(noted, general).latestKnown.values()]).toEqual([7]);
     expect(forgetWorkspace(noted, "ada", general.workspaceId).latestKnown.size).toBe(0);
   });
@@ -550,10 +559,11 @@ const savedSend = (sequence: number) => ({
   ...general,
   clientMessageId: uuid(1),
   message: message(sequence, { author: "ada", clientMessageId: uuid(1) }),
+  latestPosition: asPosition(sequence),
 });
 
 /** A reply of Ada's at `sequence` to the message at `parent`, also sent to the channel or not. */
-const replyAt = (sequence: number, parent: number, alsoInChannel: boolean): Message => ({
+const replyAt = (sequence: number, parent: number, alsoInChannel: boolean): PlacedMessage => ({
   ...message(sequence, { author: "ada", clientMessageId: uuid(1) }),
   reply: {
     parentMessageId: uuid(parent),
@@ -572,6 +582,13 @@ const replyAt = (sequence: number, parent: number, alsoInChannel: boolean): Mess
   },
 });
 
+/** {@link savedSend} at position 4000: a time, far past the run's end. */
+const savedFarAway = (sequence: number) => ({
+  ...savedSend(sequence),
+  message: { ...savedSend(sequence).message, position: 4_000 },
+  latestPosition: asPosition(4_000),
+});
+
 describe("finishSavedSend", () => {
   it("shows a message that continues the list at once, and reloads after", () => {
     const [step, next] = finishSavedSend(sendingHi(), savedSend(4));
@@ -581,6 +598,22 @@ describe("finishSavedSend", () => {
     expect(step.reload?.load).toBe(next.channel?.catchUp);
     expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
     expect(next.sending.has(uuid(1))).toBe(false);
+  });
+
+  it("joins the run at once when it took the next sequence, however far its position is", () => {
+    // A position is a time: the next message lies far past the run's end.
+    const [step, next] = finishSavedSend(sendingHi(), savedFarAway(4));
+    expect(step.kind).toBe("done");
+    expect(next.channel?.run).toEqual({ first: 1, last: 4_000 });
+    expect(next.channel?.lastSequence).toBe(4);
+    expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
+    // Someone posted between (sequence 4): left out, and the page after
+    // the run's end brings both.
+    const [between, waiting] = finishSavedSend(sendingHi(), savedFarAway(5));
+    if (between.kind !== "left-out") throw new Error("Not left out");
+    expect(between.load).toMatchObject({ kind: "after", after: 3 });
+    expect(waiting.sending.has(uuid(1))).toBe(true);
+    expect(sequencesOf(waiting)).toEqual([1, 2, 3]);
   });
 
   it("adds the message without a reload once its channel is no longer on screen", () => {
@@ -671,7 +704,11 @@ describe("finishSavedSend", () => {
       // Still being sent until the reload brings it.
       expect(next.sending.has(uuid(1))).toBe(true);
       const failed = stateOf(
-        finishCatchUp(next, { load: step.load?.load ?? 0, after: 1 }, { kind: "failed" }),
+        finishCatchUp(
+          next,
+          { load: step.load?.load ?? 0, after: asPosition(1) },
+          { kind: "failed" },
+        ),
       );
       expect(failed.channel?.run).toEqual({ first: 1, last: 1 });
       expect(sequencesOf(failed)).toEqual([1]);
@@ -680,7 +717,7 @@ describe("finishSavedSend", () => {
       const caughtUp = stateOf(
         finishCatchUp(
           startCheckForNewer(failed)[1],
-          { load: startCheckForNewer(failed)[0]?.load ?? 0, after: 1 },
+          { load: startCheckForNewer(failed)[0]?.load ?? 0, after: asPosition(1) },
           { kind: "loaded", page: page([message(2), saved], 3, false) },
         ),
       );
@@ -699,7 +736,7 @@ describe("finishSavedSend", () => {
 });
 
 /** Message `sequence` as a parent whose last reply is at `last`, with `count` replies. */
-const parentWith = (sequence: number, count: number, last: number): Message => ({
+const parentWith = (sequence: number, count: number, last: number): PlacedMessage => ({
   ...message(sequence),
   thread: {
     replyCount: count,
@@ -762,7 +799,7 @@ const idleSending = {
 } as const;
 
 /** Ada's message 4 at `change`, still not sent to Slack or not. */
-const notSent = (change: number, still: boolean): Message => ({
+const notSent = (change: number, still: boolean): PlacedMessage => ({
   ...message(4, { author: "ada" }),
   change,
   ...(still ? { slackNotSent: true, slackNotSentReason: "unavailable" } : {}),
@@ -800,7 +837,7 @@ describe("messagesForView", () => {
   });
 
   it("lists the person's deletes Slack did not take with why, and forgets one Slack took", () => {
-    const deleted = (slackNotSent: boolean, change = 5): Message => ({
+    const deleted = (slackNotSent: boolean, change = 5): PlacedMessage => ({
       ...message(3, { author: "ada" }),
       text: "",
       change,
@@ -857,11 +894,7 @@ describe("messagesForView", () => {
 describe("keepLatestKnownOf", () => {
   it("forgets the latest sequences of accounts that left, and keeps the rest", () => {
     const graceGeneral = { ...general, accountId: "grace" };
-    const noted = raiseLatestKnown(
-      raiseLatestKnown(raiseLatestKnown(noMessages, general, 5), design, 7),
-      graceGeneral,
-      9,
-    );
+    const noted = heardAt(heardAt(heardAt(noMessages, general, 5), design, 7), graceGeneral, 9);
     const kept = keepLatestKnownOf(noted, new Set(["ada"]));
     expect([...kept.latestKnown.values()]).toEqual([5, 7]);
     // Nothing to forget: the very same state.
@@ -874,7 +907,7 @@ describe("keepLatestKnownOf", () => {
 });
 
 /** Message `sequence` deleted, taking change `change`. */
-const deletedCopy = (sequence: number, change: number): Message => ({
+const deletedCopy = (sequence: number, change: number): PlacedMessage => ({
   ...message(sequence),
   text: "",
   author: null,
@@ -914,7 +947,7 @@ describe("a deleted message", () => {
 });
 
 /** A reply at `sequence` to the parent at `parent`, carrying its summary of `count` replies. */
-const replyCounting = (sequence: number, parent: number, count: number): Message => {
+const replyCounting = (sequence: number, parent: number, count: number): PlacedMessage => {
   const base = replyAt(sequence, parent, false);
   return base.reply === null
     ? base
@@ -932,7 +965,7 @@ describe("a thread's summary", () => {
     const fed = addMessages(loaded, general, feed([replyCounting(6, 1, 4)]));
     expect(fed.channel?.messages[0]?.thread?.replyCount).toBe(4);
     // The catch-up of changes then reads the edit's copy, read before reply 6.
-    const editedCopy: Message = { ...parentWith(1, 3, 4), text: "Fixed", change: 5 };
+    const editedCopy: PlacedMessage = { ...parentWith(1, 3, 4), text: "Fixed", change: 5 };
     const changed = withChangedMessagesIn(fed, general, [editedCopy], { from: 0, reached: 5 });
     expect(changed.channel?.messages[0]?.text).toBe("Fixed");
     expect(changed.channel?.messages[0]?.thread?.replyCount).toBe(4);
@@ -944,8 +977,11 @@ describe("a thread's summary", () => {
     const fed = addMessages(loaded, general, feed([replyCounting(5, 1, 3)]));
     expect(fed.channel?.messages[0]?.thread?.replyCount).toBe(3);
     // Reply 5 deleted: its tombstone (change 1), then the parent (change 2).
-    const deletedReply: Message = { ...deletedCopy(5, 1), reply: replyCounting(5, 1, 3).reply };
-    const parentAfter: Message = { ...parentWith(1, 2, 3), change: 2 };
+    const deletedReply: PlacedMessage = {
+      ...deletedCopy(5, 1),
+      reply: replyCounting(5, 1, 3).reply,
+    };
+    const parentAfter: PlacedMessage = { ...parentWith(1, 2, 3), change: 2 };
     const deleted = withChangedMessagesIn(fed, general, [deletedReply, parentAfter], {
       from: 0,
       reached: 2,
@@ -958,16 +994,21 @@ describe("a thread's summary", () => {
 });
 
 /** Message `sequence`, written by the history copy and read with change `change`. */
-const copied = (sequence: number, change: number): Message => ({
+const copied = (sequence: number, change: number): PlacedMessage => ({
   ...message(sequence),
   change,
   slackHistory: true,
 });
 
+const copiedAt = (sequence: number, position: number, change: number): PlacedMessage => ({
+  ...copied(sequence, change),
+  position,
+});
+
 describe("a late insert (the Slack history copy)", () => {
   it("is added inside the run, says older messages exist below it, and keeps its mark", () => {
-    const loaded = loadedWith(page([message(10), message(100)], 100, false));
-    expect(loaded.channel?.hasOlder).toBe(false);
+    // Older messages exist: the run starts at its first message, 10.
+    const loaded = loadedWith(page([message(10), message(100)], 100, true));
     const changed = withChangedMessagesIn(
       loaded,
       general,
@@ -982,7 +1023,7 @@ describe("a late insert (the Slack history copy)", () => {
     const [older, asking] = startOlderLoad(changed);
     expect(older?.before).toBe(10);
     const paged = stateOf(
-      finishOlderLoad(asking, older ?? { load: 0, before: 10 }, {
+      finishOlderLoad(asking, older ?? { load: 0, before: asPosition(10) }, {
         kind: "loaded",
         page: page([copied(5, 3)], 100, false),
       }),
@@ -990,11 +1031,54 @@ describe("a late insert (the Slack history copy)", () => {
     expect(sequencesOf(paged)).toEqual([5, 10, 40, 60, 100]);
   });
 
+  it("is added below the first message of a run that holds the channel from its start", () => {
+    // Nothing older when read: the run claims from position 1, so a copy
+    // landing below the first message by time is a late insert inside it.
+    const loaded = loadedWith(page([message(10), message(100)], 100, false));
+    expect(loaded.channel?.run?.first).toBe(1);
+    expect(loaded.channel?.hasOlder).toBe(false);
+    const changed = withChangedMessagesIn(loaded, general, [copied(5, 3)], { from: 0, reached: 3 });
+    expect(sequencesOf(changed)).toEqual([5, 10, 100]);
+    expect(changed.channel?.hasOlder).toBe(false);
+  });
+
+  it("lands among the channel's own messages by position, whatever its sequence, and an edit keeps it there", () => {
+    // The channel's own at positions 10, 20 and 30; Slack's history copied
+    // after the link, with sequences above them, at 15 and 25.
+    const loaded = loadedWith(page([message(10), message(20), message(30)], 30, true));
+    const changed = withChangedMessagesIn(
+      loaded,
+      general,
+      [copiedAt(901, 25, 1), copiedAt(902, 15, 2)],
+      {
+        from: 0,
+        reached: 2,
+      },
+    );
+    expect(sequencesOf(changed)).toEqual([10, 902, 20, 901, 30]);
+    // An edit's answer carries no position: the row stays where it is.
+    const { position: _position, ...edited } = {
+      ...copiedAt(901, 25, 3),
+      text: "Edited in Slack",
+    };
+    const after = withChangedMessagesIn(changed, general, [edited], { from: 2, reached: 3 });
+    expect(after.channel?.messages.map((entry) => [entry.position, entry.text])).toEqual([
+      [10, "Message 10"],
+      [15, "Message 902"],
+      [20, "Message 20"],
+      [25, "Edited in Slack"],
+      [30, "Message 30"],
+    ]);
+  });
+
   it("is added to the open thread when the thread is known there", () => {
     const loaded = loadedWith(page([parentWith(10, 1, 11), message(20)], 20, false));
     const opened = {
       ...loaded,
-      thread: { ...newThread(uuid(10), loaded.channel?.messages ?? [], "loaded"), knownFrom: 11 },
+      thread: {
+        ...newThread(uuid(10), loaded.channel?.messages ?? [], "loaded"),
+        knownFrom: asPosition(11),
+      },
     };
     const reply = { ...replyAt(15, 10, false), change: 1, slackHistory: true };
     const other = { ...replyAt(16, 12, false), change: 2 };

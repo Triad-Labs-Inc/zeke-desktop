@@ -1,5 +1,4 @@
 import type {
-  Message,
   MessageViewEncoded,
   OlderMessagesStatus,
   OpenThreadView,
@@ -7,16 +6,20 @@ import type {
   UnsentMessageView,
 } from "@zeke/shared";
 import {
+  asPosition,
   knowledgeAfterThreadPage,
   type MessageStretch,
+  type PlacedMessage,
+  type Position,
+  type PositionSpan,
+  positionOf,
   repliesInSpan,
   type RunChange,
-  type SequenceSpan,
   type ThreadStretch,
 } from "../cache/messageRuns.ts";
 import {
   type DroppedMessages,
-  mergeBySequence,
+  mergeByPosition,
   newerMessage,
   type ThreadSummaries,
   toMessageView,
@@ -34,10 +37,12 @@ import {
  * {@link threadAfterPage}. The loads and their numbers are in
  * `threadLists.ts`.
  *
- * What the app knows of the thread is `[knownFrom, run.last]`, by the
- * rule of `messageRuns.ts`: `replies` are exactly the thread's replies in
- * that span, so they have no gap, and a run replaced takes the knowledge
- * with it (the thread then asks for its newest page again: `stale`).
+ * What the app knows of the thread is `[knownFrom, run.last]`, by
+ * position, by the rule of `messageRuns.ts`: `replies` are exactly the
+ * thread's replies in that span, so they have no gap, and a run replaced
+ * takes the knowledge with it (the thread then asks for its newest page
+ * again: `stale`). The server pages a thread by sequence: an older page
+ * asks for the replies before the first one held (`ThreadCursor`).
  */
 
 export interface OpenThread {
@@ -45,12 +50,17 @@ export interface OpenThread {
   readonly parentMessageId: string;
   /** The parent's sequence, once known: from the parent, or from any of its replies. */
   readonly parentSequence: number | undefined;
+  /**
+   * The parent's position, once known: from the parent, or from a reply
+   * read by position. Until then older replies may exist.
+   */
+  readonly parentPosition: Position | undefined;
   /** The parent as the window gets it, once known. */
   readonly parent: MessageViewEncoded | undefined;
   /** The replies of `[knownFrom, run.last]`, oldest first. */
   readonly replies: ReadonlyArray<MessageViewEncoded>;
-  /** See the top of this file; `undefined` while nothing is known. */
-  readonly knownFrom: number | undefined;
+  /** See the top of this file: a position; `undefined` while nothing is known. */
+  readonly knownFrom: Position | undefined;
   readonly status: ThreadStatus;
   readonly olderStatus: OlderMessagesStatus;
   /** The number of the newest page's load still out, if any. */
@@ -67,7 +77,7 @@ export interface OpenThread {
 /**
  * The thread of `parentMessageId`, newly opened, with what the main list
  * on screen shows of it: the parent, or a reply's mark, which names the
- * parent's sequence.
+ * parent's sequence (not its position: the window's mark has none).
  */
 export const newThread = (
   parentMessageId: string,
@@ -79,6 +89,7 @@ export const newThread = (
   return {
     parentMessageId,
     parentSequence: parent?.sequence ?? mark?.reply?.parentSequence,
+    parentPosition: parent === undefined ? undefined : asPosition(parent.position),
     parent,
     replies: [],
     knownFrom: undefined,
@@ -93,13 +104,13 @@ export const newThread = (
 /** Whether older replies exist before the first one known: only the parent can say there are none. */
 export const threadHasOlder = (thread: OpenThread) =>
   thread.knownFrom !== undefined &&
-  (thread.parentSequence === undefined || thread.knownFrom > thread.parentSequence + 1);
+  (thread.parentPosition === undefined || thread.knownFrom > thread.parentPosition + 1);
 
-/** `messages`' replies in `thread` within `span`, by sequence, as the window gets them. */
+/** `messages`' replies in `thread` within `span`, by position, as the window gets them. */
 const repliesIn = (
   thread: OpenThread,
-  messages: ReadonlyArray<Message>,
-  span: SequenceSpan,
+  messages: ReadonlyArray<PlacedMessage>,
+  span: PositionSpan,
   accountId: string,
 ) =>
   repliesInSpan(messages, thread.parentMessageId, span).map((message) =>
@@ -179,10 +190,10 @@ export const threadAfterStretch = (
   entered: {
     readonly stretch: MessageStretch;
     /** The stretch's messages of the channel, inside its span (`messagesInSpan`). */
-    readonly messages: ReadonlyArray<Message>;
+    readonly messages: ReadonlyArray<PlacedMessage>;
     readonly change: RunChange;
     /** The run after the stretch joined it. */
-    readonly run: SequenceSpan | undefined;
+    readonly run: PositionSpan | undefined;
     readonly summaries: ThreadSummaries;
     /** The messages the channel knows were deleted (`ChannelMessages.dropped`). */
     readonly dropped: DroppedMessages;
@@ -201,15 +212,21 @@ export const threadAfterStretch = (
       ? (thread.parent ?? arrivedView)
       : newerMessage(thread.parent, arrivedView, accountId, dropped);
   const parent = known === undefined ? undefined : withNewerSummary(known, summaries, accountId);
-  const parentSequence =
-    thread.parentSequence ??
-    parent?.sequence ??
-    messages.find((message) => message.reply?.parentMessageId === thread.parentMessageId)?.reply
-      ?.parentSequence;
+  const replyMark = messages.find(
+    (message) => message.reply?.parentMessageId === thread.parentMessageId,
+  )?.reply;
+  const parentSequence = thread.parentSequence ?? parent?.sequence ?? replyMark?.parentSequence;
+  const markPosition = replyMark?.parentPosition;
+  const parentPosition =
+    thread.parentPosition ??
+    (arrived === undefined ? undefined : positionOf(arrived)) ??
+    (markPosition === undefined ? undefined : asPosition(markPosition));
   const updated =
-    parent === thread.parent && parentSequence === thread.parentSequence
+    parent === thread.parent &&
+    parentSequence === thread.parentSequence &&
+    parentPosition === thread.parentPosition
       ? thread
-      : { ...thread, parent, parentSequence };
+      : { ...thread, parent, parentSequence, parentPosition };
   if (change === "replace") {
     return forgotten(updated);
   }
@@ -227,7 +244,7 @@ export const threadAfterStretch = (
   return {
     ...updated,
     knownFrom,
-    replies: mergeBySequence(updated.replies, replies, accountId, dropped),
+    replies: mergeByPosition(updated.replies, replies, accountId, dropped),
   };
 };
 
@@ -242,7 +259,7 @@ export const threadAfterStretch = (
  */
 export const threadAfterPage = (
   thread: OpenThread,
-  run: SequenceSpan | undefined,
+  run: PositionSpan | undefined,
   page: ThreadStretch,
   /** The summaries the page tells of (`summariesIn`), its parent's own among them. */
   summaries: ThreadSummaries,
@@ -258,7 +275,12 @@ export const threadAfterPage = (
     summaries,
     accountId,
   );
-  const withParent = { ...thread, parent, parentSequence: page.parent.sequence };
+  const withParent = {
+    ...thread,
+    parent,
+    parentSequence: page.parent.sequence,
+    parentPosition: positionOf(page.parent),
+  };
   if (page.claim === undefined) {
     return withParent;
   }
@@ -272,7 +294,7 @@ export const threadAfterPage = (
   return {
     ...withParent,
     knownFrom,
-    replies: mergeBySequence(
+    replies: mergeByPosition(
       thread.replies,
       repliesIn(withParent, page.replies, { first: knownFrom, last: run.last }, accountId),
       accountId,

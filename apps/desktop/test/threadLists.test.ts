@@ -1,7 +1,13 @@
-import type { Message, MessagePage, ThreadPage, ThreadSummary } from "@zeke/shared";
+import type { ThreadSummary } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
-import { feedPageStretch } from "../src/main/cache/messageRuns.ts";
+import {
+  asPosition,
+  feedPageStretch,
+  type PlacedMessage,
+  type PositionedPage,
+  type PositionedThreadPage,
+} from "../src/main/cache/messageRuns.ts";
 import {
   addMessages,
   finishCatchUp,
@@ -48,11 +54,12 @@ const summary = (count: number, last: number): ThreadSummary => ({
   lastSeenSequence: 0,
 });
 
-const message = (sequence: number, thread: ThreadSummary | null = null): Message => ({
+const message = (sequence: number, thread: ThreadSummary | null = null): PlacedMessage => ({
   _tag: "Message",
   id: uuid(sequence),
   channelId: general.channelId,
   sequence,
+  position: sequence,
   clientMessageId: uuid(sequence + 100_000),
   author: { _tag: "Person", userId: "grace", name: "Grace", image: null },
   text: `Message ${sequence}`,
@@ -65,7 +72,7 @@ const message = (sequence: number, thread: ThreadSummary | null = null): Message
 });
 
 /** Reply `sequence` to message `parent`, its thread now `thread`. */
-const reply = (sequence: number, parent: number, thread: ThreadSummary): Message => ({
+const reply = (sequence: number, parent: number, thread: ThreadSummary): PlacedMessage => ({
   ...message(sequence),
   reply: {
     parentMessageId: uuid(parent),
@@ -77,19 +84,27 @@ const reply = (sequence: number, parent: number, thread: ThreadSummary): Message
   },
 });
 
-const page = (messages: ReadonlyArray<Message>, latestSequence: number): MessagePage => ({
+const page = (messages: ReadonlyArray<PlacedMessage>, latestSequence: number): PositionedPage => ({
   _tag: "MessagePage",
   messages,
   latestSequence,
+  latestPosition: latestSequence,
   hasMore: false,
 });
 
 const threadPage = (
-  parent: Message,
-  replies: ReadonlyArray<Message>,
-  latestSequence: number,
+  parent: PlacedMessage,
+  replies: ReadonlyArray<PlacedMessage>,
+  latest: number,
   hasMore = false,
-): ThreadPage => ({ _tag: "ThreadPage", parent, replies, latestSequence, hasMore });
+): PositionedThreadPage => ({
+  _tag: "ThreadPage",
+  parent,
+  replies,
+  latestSequence: latest,
+  latestPosition: latest,
+  hasMore,
+});
 
 /** The state an answer leaves, whatever load it starts. */
 const stateOf = (step: readonly [unknown, MessagesState]) => step[1];
@@ -194,7 +209,7 @@ describe("a thread's pages", () => {
     const moved = stateOf(
       finishCatchUp(
         { ...state, channel: state.channel && { ...state.channel, catchUp: 99 } },
-        { load: 99, after: 10 },
+        { load: 99, after: asPosition(10) },
         { kind: "loaded", page: page([message(11), message(12)], 12) },
       ),
     );
@@ -263,7 +278,8 @@ describe("a thread's pages", () => {
     );
     expect(newest.thread?.knownFrom).toBe(7);
     const [older, loading] = startOlderRepliesLoad(newest);
-    expect(older?.before).toBe(7);
+    // The server pages a thread by sequence: before the first reply held.
+    expect(older?.before).toEqual({ sequence: 7, position: 7 });
     expect(loading.thread?.olderStatus).toBe("loading");
     if (older === undefined) throw new Error("No load");
     const joined = stateOf(
@@ -281,7 +297,11 @@ describe("a thread's pages", () => {
 describe("what the main list's stretches do to the open thread", () => {
   it("knows the thread from where a feed page read, even with no reply of it", () => {
     const { state } = opened();
-    const fed = addMessages(state, general, feedPageStretch(page([message(11)], 11), 10));
+    const fed = addMessages(
+      state,
+      general,
+      feedPageStretch(page([message(11)], 11), asPosition(10)),
+    );
     expect(fed.thread?.knownFrom).toBe(11);
     expect(fed.thread?.replies).toEqual([]);
   });
@@ -291,7 +311,7 @@ describe("what the main list's stretches do to the open thread", () => {
     const fed = addMessages(
       state,
       general,
-      feedPageStretch(page([reply(11, 2, summary(1, 11)), message(12)], 12), 10),
+      feedPageStretch(page([reply(11, 2, summary(1, 11)), message(12)], 12), asPosition(10)),
     );
     expect(fed.thread?.replies.map((entry) => entry.sequence)).toEqual([11]);
     expect(fed.thread?.knownFrom).toBe(11);
@@ -341,6 +361,7 @@ describe("what the main list's stretches do to the open thread", () => {
       ...general,
       clientMessageId: uuid(100_011),
       message: reply(11, 2, summary(1, 11)),
+      latestPosition: asPosition(11),
     });
     // It starts no run, so no thread load; the newest page does.
     expect(saved.channel?.run).toBeUndefined();

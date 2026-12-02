@@ -29,7 +29,13 @@ import {
   previewsFolderNamesIn,
   settleStagedQueue,
 } from "./cacheFiles.ts";
-import type { MessageStretch, SequenceSpan, ThreadStretch } from "./messageRuns.ts";
+import type {
+  MessageStretch,
+  Position,
+  PositionSpan,
+  ThreadCursor,
+  ThreadStretch,
+} from "./messageRuns.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
@@ -1473,7 +1479,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         withFile(
           key.accountId,
           { ...read, fallback: undefined },
-          (database): SequenceSpan | undefined =>
+          (database): PositionSpan | undefined =>
             pending.isHidden(key.accountId, key.workspaceId, key.channelId)
               ? undefined
               : database.runSpanOf(key.workspaceId, key.channelId),
@@ -1829,25 +1835,26 @@ export class Cache extends Context.Service<
      */
     slackNotDeleted(key: ChannelKey, limit: number): Effect.Effect<ReadonlyArray<Message>>;
     /**
-     * The `limit` saved main-list messages just before sequence `before`,
+     * The `limit` saved main-list messages just before position `before`,
      * as a stretch ending at `before - 1`; `undefined` when the saved run
      * does not reach `before - 1`, so they would not continue the list.
      */
     messagesBefore(
       key: ChannelKey,
-      before: number,
+      before: Position,
       limit: number,
     ): Effect.Effect<MessageStretch | undefined>;
     /**
      * The thread of `parent` as the saved run holds it: the parent and up
-     * to `limit` of the newest replies known, or those just before
-     * `before`, with the span they claim; the parent alone when nothing is
-     * known of its replies; `undefined` when the run does not hold it.
+     * to `limit` of the newest replies known, or those just before the
+     * reply `before` names, with the span they claim; the parent alone
+     * when nothing is known of its replies; `undefined` when the run does
+     * not hold it.
      */
     threadPage(
       key: ChannelKey,
       parent: { readonly id: string; readonly sequence: number },
-      before: number | undefined,
+      before: ThreadCursor | undefined,
       limit: number,
     ): Effect.Effect<ThreadStretch | undefined>;
     /**
@@ -1950,7 +1957,7 @@ export class Cache extends Context.Service<
      * the file cannot be read): the catch-up of changes of a channel not on
      * screen tells the Slack history copy's rows below it (`pageBelowRun`).
      */
-    runSpanOf(key: ChannelKey): Effect.Effect<SequenceSpan | undefined>;
+    runSpanOf(key: ChannelKey): Effect.Effect<PositionSpan | undefined>;
     /**
      * Drops the saved run of channel `key` for an empty one, its rows
      * deleted in the background with the write-ahead log truncated after:

@@ -187,20 +187,26 @@ const changeReads = (world: TestWorld) =>
     .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
     .map((request) => request.path.slice(request.path.indexOf("?")));
 
-/** The reactions Ada's app sent, as method and emoji. */
+/**
+ * The reactions Ada's app sent, as method and emoji. Each asks its answer
+ * by position (`?positions=1`); one that does not shows its query after
+ * the emoji, so no test reads it as sent the same.
+ */
 const reactionsSent = (world: TestWorld) =>
   world.server.requests
     .filter((request) => request.path.includes("/reactions/"))
-    .map((request) => [
-      request.method,
-      decodeURIComponent(request.path.slice(request.path.lastIndexOf("/") + 1)),
-    ]);
+    .map((request) => {
+      const [pathname = "", query = ""] = request.path.split("?");
+      const emoji = decodeURIComponent(pathname.slice(pathname.lastIndexOf("/") + 1));
+      return [request.method, query === "positions=1" ? emoji : `${emoji}?${query}`];
+    });
 
 /** How many times Ada's app asked the Engine's latest sequences (and counts). */
 const sequenceReads = (setup: AdaWorld) =>
   setup.world.server.requests.filter(
     (request) =>
-      request.method === "GET" && request.path.endsWith(`/${setup.engine}/channel-sequences`),
+      request.method === "GET" &&
+      request.path.split("?")[0]?.endsWith(`/${setup.engine}/channel-sequences`),
   ).length;
 
 const reactionPathOf = (setup: AdaWorld, message: FakeMessage, emoji: string) =>

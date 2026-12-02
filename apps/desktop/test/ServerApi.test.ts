@@ -1282,53 +1282,62 @@ describe("ServerApi file calls", () => {
 });
 
 describe("ServerApi message calls", () => {
-  it.effect("send and list with one bearer token, JSON for the send, and the shared paths", () =>
-    Effect.gen(function* () {
-      const { server, token, id, design } = messagesServer();
-      const [newest, sent, older] = yield* withFetch(server.fetch, (api) =>
-        Effect.all([
-          api.listMessagesBefore(token, id, design.id, {}),
-          api.sendMessage(token, id, design.id, { clientMessageId, text: "Hi *all*" }),
-          api.listMessagesBefore(token, id, design.id, { before: 3, limit: 1 }),
-        ]),
-      );
-      assert.deepStrictEqual(
-        newest.messages.map((message) => message.sequence),
-        [1, 2, 3],
-      );
-      assert.isFalse(newest.hasMore);
-      assert.strictEqual(sent.message.sequence, 4);
-      assert.strictEqual(sent.message.text, "Hi *all*");
-      assert.strictEqual(sent.latestSequence, 4);
-      assert.deepStrictEqual(
-        older.messages.map((message) => message.sequence),
-        [2],
-      );
-      assert.isTrue(older.hasMore);
-
-      const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
-      assert.deepStrictEqual(
-        server.requests.map((request) => [request.method, request.path]),
-        [
-          ["GET", path],
-          ["POST", path],
-          ["GET", `${path}?before=3&limit=1`],
-        ],
-      );
-      for (const request of server.requests) {
-        assert.strictEqual(request.headers["authorization"], `Bearer ${token}`);
-        assert.strictEqual(request.headers["origin"], "zeke-desktop-dev:/");
-        assert.isUndefined(request.headers["cookie"]);
-        assert.strictEqual(
-          request.headers["content-type"],
-          request.method === "GET" ? undefined : "application/json",
+  it.effect(
+    "send and list by position with one bearer token, JSON for the send, and the shared paths",
+    () =>
+      Effect.gen(function* () {
+        const { server, token, id, design } = messagesServer();
+        const [newest, sent, older] = yield* withFetch(server.fetch, (api) =>
+          Effect.all([
+            api.listMessagesByPosition(token, id, design.id, {}),
+            api.sendMessage(token, id, design.id, { clientMessageId, text: "Hi *all*" }),
+            api.listMessagesByPosition(token, id, design.id, { beforePosition: 30, limit: 1 }),
+          ]),
         );
-      }
-      assert.strictEqual(
-        server.requests[1]?.body,
-        JSON.stringify({ clientMessageId, text: "Hi *all*" }),
-      );
-    }),
+        assert.deepStrictEqual(
+          newest.messages.map((message) => [message.sequence, message.position]),
+          [
+            [1, 10],
+            [2, 20],
+            [3, 30],
+          ],
+        );
+        assert.strictEqual(newest.latestPosition, 30);
+        assert.isFalse(newest.hasMore);
+        assert.strictEqual(sent.message.sequence, 4);
+        assert.strictEqual(sent.message.position, 40);
+        assert.strictEqual(sent.message.text, "Hi *all*");
+        assert.strictEqual(sent.latestSequence, 4);
+        assert.strictEqual(sent.latestPosition, 40);
+        assert.deepStrictEqual(
+          older.messages.map((message) => message.sequence),
+          [2],
+        );
+        assert.isTrue(older.hasMore);
+
+        const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
+        assert.deepStrictEqual(
+          server.requests.map((request) => [request.method, request.path]),
+          [
+            ["GET", `${path}?positions=1`],
+            ["POST", `${path}?positions=1`],
+            ["GET", `${path}?positions=1&beforePosition=30&limit=1`],
+          ],
+        );
+        for (const request of server.requests) {
+          assert.strictEqual(request.headers["authorization"], `Bearer ${token}`);
+          assert.strictEqual(request.headers["origin"], "zeke-desktop-dev:/");
+          assert.isUndefined(request.headers["cookie"]);
+          assert.strictEqual(
+            request.headers["content-type"],
+            request.method === "GET" ? undefined : "application/json",
+          );
+        }
+        assert.strictEqual(
+          server.requests[1]?.body,
+          JSON.stringify({ clientMessageId, text: "Hi *all*" }),
+        );
+      }),
   );
 
   it.effect("send a reply with its thread, and read a thread's pages by the shared path", () =>
@@ -1351,6 +1360,7 @@ describe("ServerApi message calls", () => {
       assert.deepStrictEqual(sent.message.reply, {
         parentMessageId: parent.id,
         parentSequence: 1,
+        parentPosition: 10,
         parentExcerpt: parent.text,
         parentExcerptCut: false,
         alsoInChannel: true,
@@ -1370,14 +1380,17 @@ describe("ServerApi message calls", () => {
         ["A reply"],
       );
       assert.strictEqual(newest.latestSequence, 4);
+      assert.strictEqual(newest.latestPosition, 40);
+      assert.strictEqual(newest.replies[0]?.position, 40);
       assert.deepStrictEqual(older.replies, []);
       const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
+      // A thread's cursor stays a sequence.
       assert.deepStrictEqual(
         server.requests.map((request) => request.path),
         [
-          path,
-          `${path}/${parent.id}/replies?limit=1`,
-          `${path}/${parent.id}/replies?before=4&limit=1`,
+          `${path}?positions=1`,
+          `${path}/${parent.id}/replies?positions=1&limit=1`,
+          `${path}/${parent.id}/replies?positions=1&before=4&limit=1`,
         ],
       );
       assert.strictEqual(
@@ -1392,6 +1405,25 @@ describe("ServerApi message calls", () => {
     }),
   );
 
+  it.effect("fail an older server's page, with no positions, as an unexpected answer", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design, messageRoutes } = messagesServer();
+      const parent = messageRoutes.messagesOf(design.id)[0];
+      if (parent === undefined) throw new Error("No parent");
+      messageRoutes.hooks.byPositionDown = true;
+      const failures = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.listMessagesByPosition(token, id, design.id, {}).pipe(Effect.flip),
+          api.listMessagesByPosition(token, id, design.id, { afterPosition: 0 }).pipe(Effect.flip),
+          api.listThreadReplies(token, id, design.id, parent.id, {}).pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+      }
+    }),
+  );
+
   it.effect(
     "read MessageNotFound and ReplyNotAllowed by their tags, and a 404 page as unexpected",
     () =>
@@ -1400,7 +1432,7 @@ describe("ServerApi message calls", () => {
         const missing = "00000000-0000-4000-8000-00000000ffff";
         const refused = yield* withFetch(server.fetch, (api) =>
           Effect.gen(function* () {
-            const [parent] = (yield* api.listMessagesBefore(token, id, design.id, {})).messages;
+            const [parent] = (yield* api.listMessagesByPosition(token, id, design.id, {})).messages;
             const reply = yield* api.sendMessage(token, id, design.id, {
               clientMessageId,
               text: "A reply",
@@ -1445,7 +1477,7 @@ describe("ServerApi message calls", () => {
       const missing = "00000000-0000-4000-8000-00000000ffff";
       const notFound = yield* withFetch(server.fetch, (api) =>
         Effect.all([
-          api.listMessagesBefore(token, missing, missing, {}).pipe(Effect.flip),
+          api.listMessagesByPosition(token, missing, missing, {}).pipe(Effect.flip),
           api.sendMessage(token, id, missing, { clientMessageId, text: "Hi" }).pipe(Effect.flip),
         ]),
       );
@@ -1469,7 +1501,7 @@ describe("ServerApi message calls", () => {
       ] as const) {
         const failures = yield* withFetch(answeringAsOurServer(status), (api) =>
           Effect.all([
-            api.listMessagesBefore("token", workspaceId, workspaceId, {}).pipe(Effect.flip),
+            api.listMessagesByPosition("token", workspaceId, workspaceId, {}).pipe(Effect.flip),
             api
               .sendMessage("token", workspaceId, workspaceId, { clientMessageId, text: "Hi" })
               .pipe(Effect.flip),
@@ -1556,7 +1588,7 @@ describe("ServerApi message calls", () => {
             api.joinChannel("token", id, id).pipe(Effect.flip),
             api.addChannelMember("token", id, id, ada.id).pipe(Effect.flip),
             api.sendMessage("token", id, id, { clientMessageId, text: "Hi" }).pipe(Effect.flip),
-            api.listMessagesBefore("token", id, id, {}).pipe(Effect.flip),
+            api.listMessagesByPosition("token", id, id, {}).pipe(Effect.flip),
             api.listMessagesAfter("token", id, id, { after: 0 }).pipe(Effect.flip),
             api.listChannelSequences("token", id).pipe(Effect.flip),
             api.checkLive("token", id).pipe(Effect.flip),
@@ -1663,6 +1695,8 @@ describe("ServerApi edit calls", () => {
         ]),
       );
       assert.strictEqual(edited.message.text, "New *text*");
+      // Asked by position: the answer says where the message is.
+      assert.strictEqual(edited.message.position, own.position);
       assert.strictEqual(edited.message.change, 1);
       assert.isNotNull(edited.message.editedAt ?? null);
       assert.deepStrictEqual(
@@ -1681,7 +1715,7 @@ describe("ServerApi edit calls", () => {
       assert.deepStrictEqual(
         server.requests.slice(0, 2).map((request) => [request.method, request.path]),
         [
-          ["PATCH", `${path}/${own.id}`],
+          ["PATCH", `${path}/${own.id}?positions=1`],
           ["GET", `${path}?changedAfter=0&limit=10`],
         ],
       );

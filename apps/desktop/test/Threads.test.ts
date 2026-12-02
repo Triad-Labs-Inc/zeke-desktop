@@ -1,7 +1,8 @@
+import { asPosition } from "../src/main/cache/messageRuns.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import { afterEach } from "vitest";
-import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
+import { catchUpPageSize, maxCatchUpPages } from "../src/main/messages/messageLists.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import { ada, grace, requestUrl, settle, type TestWorld } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
@@ -20,6 +21,9 @@ import {
   threadLoaded,
   threadsWorld,
 } from "./threadsFakes.ts";
+
+/** More messages than the catch-up pages in a row bring before the newest page instead. */
+const farBehind = catchUpPageSize * maxCatchUpPages;
 
 /**
  * Threads in `Messages`, read (see `threadsFakes.ts` for the world): the
@@ -53,7 +57,7 @@ describe("A channel whose newest messages are replies", () => {
             yield* messages.refresh;
             yield* messages.channelAdvanced(
               { accountId: ada.id, workspaceId: engine, channelId: general.id },
-              520,
+              asPosition(5200),
             );
             yield* messages.loadOlder(ada.id, engine, general.id);
             const afterOne = yield* messages.view;
@@ -75,9 +79,9 @@ describe("A channel whose newest messages are replies", () => {
         // pages: never the newest page again, and never a loop.
         assert.deepStrictEqual(queriesTo(world, path), [
           "limit=50",
-          "after=520&limit=100",
-          "before=71&limit=50",
-          "before=21&limit=50",
+          "afterPosition=5200&limit=100",
+          "beforePosition=710&limit=50",
+          "beforePosition=210&limit=50",
         ]);
         // The next start opens from the cache and asks only what came after.
         const before = world.server.requests.length;
@@ -88,7 +92,7 @@ describe("A channel whose newest messages are replies", () => {
             .slice(before)
             .filter((request) => request.path.split("?")[0] === path)
             .map((request) => request.path.split("?")[1]),
-          ["after=520&limit=100"],
+          ["positions=1&afterPosition=5200&limit=100"],
         );
       }),
   );
@@ -115,21 +119,21 @@ describe("Catching up a thread missed offline", () => {
   );
 
   it.effect(
-    `brings the count through the newest page when more than ${maxCatchUpDistance} are missing`,
+    `brings the count through the newest page when more than ${farBehind} are missing`,
     () =>
       Effect.gen(function* () {
         const { world, engine, general, question, messageRoutes } = threadsWorld();
         yield* start(world, loadedFromServer);
-        messageRoutes.replyMany(question, grace, maxCatchUpDistance + 400);
+        messageRoutes.replyMany(question, grace, farBehind + 400);
         const caughtUp = yield* start(
           world,
-          waitForMessages((view) => summaryOf(view, question) === maxCatchUpDistance + 400),
+          waitForMessages((view) => summaryOf(view, question) === farBehind + 400),
         );
         assert.deepStrictEqual(sequencesOf(caughtUp), [1, 2]);
         assert.include(queriesTo(world, messagesPath(engine, general.id)), "limit=50");
         world.server.mode = "down";
         const offline = yield* start(world, shownOffline);
-        assert.strictEqual(summaryOf(offline, question), maxCatchUpDistance + 400);
+        assert.strictEqual(summaryOf(offline, question), farBehind + 400);
       }),
   );
 });
@@ -179,7 +183,7 @@ describe("Opening a thread", () => {
             for (let wait = 0; wait < 20 && answers.held() === 0; wait += 1) yield* settle;
             // Meanwhile a message that is no reply of it moves the channel on.
             const busy = messageRoutes.post(general, grace, `Busy ${round}`);
-            yield* messages.channelAdvanced(key, busy.sequence);
+            yield* messages.channelAdvanced(key, asPosition(busy.position));
             answers.releaseAll();
           }
           answers.stop();
@@ -362,7 +366,10 @@ describe("Opening a thread", () => {
         ["Unheard"],
       );
       assert.strictEqual(summaryOf(view, question), 1);
-      assert.include(queriesTo(world, messagesPath(engine, general.id)), "after=2&limit=100");
+      assert.include(
+        queriesTo(world, messagesPath(engine, general.id)),
+        "afterPosition=20&limit=100",
+      );
     }),
   );
 
@@ -403,11 +410,11 @@ describe("Opening a thread", () => {
           yield* openThread(engine, question);
           yield* threadLoaded;
           // Far behind: the catch-up loads the newest page, which replaces the run.
-          messageRoutes.postMany(general, grace, maxCatchUpDistance + 10);
+          messageRoutes.postMany(general, grace, farBehind + 10);
           const latest = messageRoutes.reply(question, grace, "After the gap");
           yield* (yield* Messages).channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            latest.sequence,
+            asPosition(latest.position),
           );
           return yield* waitForMessages(
             (current) =>
@@ -449,6 +456,7 @@ describe("Opening a thread", () => {
         Array.from({ length: 120 }, (_, i) => 3 + i),
       );
       assert.isFalse(third.channel?.thread?.hasOlder);
+      // A thread's cursor stays a sequence: before the first reply held.
       assert.deepStrictEqual(queriesTo(world, repliesPath(engine, general.id, question.id)), [
         "limit=50",
         "before=73&limit=50",
@@ -470,7 +478,7 @@ describe("Opening a thread", () => {
           const reply = messageRoutes.reply(question, grace, "Live");
           yield* (yield* Messages).channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            reply.sequence,
+            asPosition(reply.position),
           );
           return yield* waitForMessages((current) => current.channel?.thread?.replies.length === 2);
         }),

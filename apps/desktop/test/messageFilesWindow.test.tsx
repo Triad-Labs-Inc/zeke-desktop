@@ -67,6 +67,7 @@ const message = (
 ): MessageEncoded => ({
   id,
   sequence: Number(id.replace(/\D/g, "")) || 1,
+  position: Number(id.replace(/\D/g, "")) || 1,
   author: { userId: "u-grace", name: "Grace Hopper" },
   isOwn: false,
   text,

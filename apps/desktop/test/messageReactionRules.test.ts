@@ -160,6 +160,7 @@ describe("reactionsWithWish", () => {
 const message = (id: string): MessageViewEncoded => ({
   id,
   sequence: 1,
+  position: 1,
   author: null,
   isOwn: false,
   text: "",

@@ -10,6 +10,7 @@ import {
   type WorkspacesView,
 } from "@zeke/shared";
 import type { SignedInSession } from "../accounts/Accounts.ts";
+import type { Position } from "../cache/messageRuns.ts";
 
 /**
  * What the app knows about its live connections, and the rules `Live`
@@ -242,23 +243,24 @@ export interface TypingEntry extends TypingPlace {
   readonly userId: string;
   readonly expiresAt: number;
   /**
-   * The newest message of the channel the app had when they started
-   * typing: a message from them past it ends their typing. Infinity when
+   * How far the app knew the channel when they started typing, by
+   * position (`Messages.newestLoadedIn`): a message from them past it ends
+   * their typing. Infinity when
    * the app did not know, so only time or `typing: false` ends it.
    */
-  readonly sinceSequence: number;
+  readonly sincePosition: Position;
 }
 
 /**
  * `userId` is typing in `place` at `now`: their entry lasts another
- * `liveTypingExpirySeconds`, and keeps the sequence it started at.
+ * `liveTypingExpirySeconds`, and keeps the position it started at.
  */
 export const startTyping = (
   entries: ReadonlyArray<TypingEntry>,
   place: TypingPlace,
   userId: string,
   now: number,
-  sinceSequence: number,
+  sincePosition: Position,
 ): ReadonlyArray<TypingEntry> => {
   const existing = entries.find((entry) => isSamePlace(entry, place) && entry.userId === userId);
   const expiresAt = now + liveTypingExpirySeconds * 1000;
@@ -272,7 +274,7 @@ export const startTyping = (
       parentMessageId: place.parentMessageId,
       userId,
       expiresAt,
-      sinceSequence,
+      sincePosition,
     },
   ];
 };
@@ -302,13 +304,13 @@ export const withoutExpired = (
 export const withoutTypersWhoPosted = (
   entries: ReadonlyArray<TypingEntry>,
   channelId: string,
-  newestPosts: ReadonlyMap<string | null, ReadonlyMap<string, number>>,
+  newestPosts: ReadonlyMap<string | null, ReadonlyMap<string, Position>>,
 ): ReadonlyArray<TypingEntry> =>
   entries.filter(
     (entry) =>
       entry.channelId !== channelId ||
       (newestPosts.get(entry.parentMessageId)?.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <=
-        entry.sinceSequence,
+        entry.sincePosition,
   );
 
 /**

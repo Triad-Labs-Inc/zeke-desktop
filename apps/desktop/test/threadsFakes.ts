@@ -94,18 +94,24 @@ export const messagesPath = (workspaceId: string, channelId: string) =>
 export const repliesPath = (workspaceId: string, channelId: string, parentId: string) =>
   `${messagesPath(workspaceId, channelId)}/${parentId}/replies`;
 
-/** The queries of the `GET`s to `path`, in order. */
+/**
+ * The queries of the `GET`s to `path`, in order, each read by position
+ * without its `positions=1` (every read of the app's is by position).
+ */
 export const queriesTo = (world: TestWorld, path: string) =>
   world.server.requests
     .filter((request) => request.method === "GET" && request.path.split("?")[0] === path)
-    .map((request) => request.path.split("?")[1] ?? "");
+    .map((request) => withoutPositions(request.path.split("?")[1] ?? ""));
+
+/** A query without its leading `positions=1`. */
+export const withoutPositions = (query: string) => query.replace(/^positions=1&?/, "");
 
 const decodeSent = Schema.decodeUnknownSync(Schema.fromJsonString(SendMessageRequest));
 
 /** Every send to `path`, as the app sent it. */
 export const sendsTo = (world: TestWorld, path: string) =>
   world.server.requests
-    .filter((request) => request.method === "POST" && request.path === path)
+    .filter((request) => request.method === "POST" && request.path.split("?")[0] === path)
     .map((request) => decodeSent(request.body));
 
 export const sequencesOf = (view: MessagesViewEncoded) =>

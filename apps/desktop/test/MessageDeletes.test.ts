@@ -196,13 +196,13 @@ const changeReads = (world: TestWorld) =>
     .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
     .map((request) => request.path.slice(request.path.indexOf("?")));
 
-/** The reads of what came after a sequence Ada's app asked for. */
+/** The reads of what came after a position Ada's app asked for. */
 const afterReads = (world: TestWorld) =>
   world.server.requests.filter(
-    (request) => request.method === "GET" && request.path.includes("after="),
+    (request) => request.method === "GET" && request.path.includes("afterPosition="),
   );
 
-/** The deletes Ada's app sent, as their paths. */
+/** The deletes Ada's app sent, as their paths, each asking its answer by position. */
 const deletesSent = (world: TestWorld) =>
   world.server.requests
     .filter((request) => request.method === "DELETE" && request.path.includes("/messages/"))
@@ -212,7 +212,8 @@ const deletesSent = (world: TestWorld) =>
 const sequenceReads = (setup: AdaWorld) =>
   setup.world.server.requests.filter(
     (request) =>
-      request.method === "GET" && request.path.endsWith(`/${setup.engine}/channel-sequences`),
+      request.method === "GET" &&
+      request.path.split("?")[0]?.endsWith(`/${setup.engine}/channel-sequences`),
   ).length;
 
 const pathOf = (setup: AdaWorld, message: FakeMessage) =>
@@ -283,7 +284,7 @@ describe("Deleting a message", () => {
             const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
             assert.isUndefined(rowOf(done, question));
             assert.isDefined(rowOf(done, hello));
-            assert.deepStrictEqual(deletesSent(world), [pathOf(setup, question)]);
+            assert.deepStrictEqual(deletesSent(world), [`${pathOf(setup, question)}?positions=1`]);
             // The room's notice of it, after the answer, costs nothing.
             tellChanged(setup, general.id, question.change ?? 0, true);
             yield* settleALot;
@@ -433,7 +434,7 @@ describe("Deleting a message", () => {
             (view) => view.channel?.deletes.length === 0 && rowOf(view, question) === undefined,
           );
           assert.deepStrictEqual(done.channel?.edits, []);
-          assert.deepStrictEqual(deletesSent(world), [pathOf(setup, question)]);
+          assert.deepStrictEqual(deletesSent(world), [`${pathOf(setup, question)}?positions=1`]);
           // Only "One" went as an edit.
           assert.strictEqual(
             world.server.requests.filter((request) => request.method === "PATCH").length,
@@ -701,7 +702,7 @@ describe("Deletes from elsewhere", () => {
               (view) => rowOf(view, question) === undefined && rowOf(view, hello)?.deleted === true,
             );
             assert.strictEqual(rowOf(caught, hello)?.thread?.replyCount, 1);
-            assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+            assert.deepStrictEqual(changeReads(world), ["?positions=1&changedAfter=0&limit=100"]);
             // The cache took both: away and back, nothing asked again.
             yield* showChannel(setup, plans.id);
             const back = yield* showChannel(setup, general.id);
@@ -809,7 +810,7 @@ describe("Changes in a saved channel not on screen", () => {
             assert.deepStrictEqual(changeReads(world).slice(readsBefore), []);
             yield* waitOutPassDelay;
             assert.deepStrictEqual(changeReads(world).slice(readsBefore), [
-              "?changedAfter=0&limit=100",
+              "?positions=1&changedAfter=0&limit=100",
             ]);
             // The write-ahead log is truncated a moment after the text was written over.
             yield* TestClock.adjust("1 second");
@@ -1073,7 +1074,7 @@ describe("Changes in a saved channel not on screen", () => {
             // One pass for both notices, once the wait is over.
             yield* waitOutPassDelay;
             assert.deepStrictEqual(changeReads(world).slice(readsBefore), [
-              "?changedAfter=0&limit=100",
+              "?positions=1&changedAfter=0&limit=100",
             ]);
             assert.isTrue(cacheFileHolds(setup, "Plan two").inRows);
             // The channel on screen is caught up at once.
@@ -1323,18 +1324,22 @@ describe("Deletes at the channel's end", () => {
             ];
             for (const message of gone) messageRoutes.remove(message);
             const latest = gone[1]?.sequence ?? 0;
+            const latestPosition = gone[1]?.position ?? 0;
             yield* messages.refresh;
             yield* settleALot;
             const readsBefore = afterReads(world).length;
-            // The latest sequences after a reconnect name them: nothing to read.
+            // The latest positions after a reconnect name them: nothing to read.
             yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
             yield* settleALot;
             assert.strictEqual(afterReads(world).length, readsBefore);
-            // The window's refresh asks from the latest sequence.
+            // The window's refresh asks from the largest position.
             yield* messages.refresh;
             yield* settleALot;
-            assert.include(afterReads(world).at(-1)?.path ?? "", `after=${latest}&`);
-            // Ada's send continues the run: shown saved at once, from its answer.
+            assert.include(
+              afterReads(world).at(-1)?.path ?? "",
+              `afterPosition=${latestPosition}&`,
+            );
+            // Ada's send continues the run: the page after it brings it.
             yield* messages.send(ada.id, engine, general.id, "Right after", null);
             const sent = yield* waitForMessages((view) => view.channel?.unsent.length === 0);
             assert.isTrue(

@@ -872,8 +872,14 @@ describe("What the room says", () => {
           const typingView = yield* waitForLive(
             (view) => (view.workspace?.typing?.userIds.length ?? 0) > 0,
           );
-          messageRoutes.post(general, grace, "Live hello");
-          socket?.notify({ _tag: "ChannelMessage", channelId: general.id, sequence: 3 });
+          const hello = messageRoutes.post(general, grace, "Live hello");
+          // The channel's largest position goes to `Messages`, which pages by it.
+          socket?.notify({
+            _tag: "ChannelMessage",
+            channelId: general.id,
+            sequence: 3,
+            position: hello.position,
+          });
           yield* waitForMessages((view) => view.channel?.messages.length === 3);
           return [
             typingView,

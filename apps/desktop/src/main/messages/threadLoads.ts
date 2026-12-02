@@ -37,7 +37,7 @@ export const makeThreadLoads = (deps: {
   /** The server answered a call of the account with `token`, as for any load. */
   readonly answered: (accountId: string, token: string) => Effect.Effect<void>;
   /**
-   * Catches the channel on screen up to its latest sequence as far as the
+   * Catches the channel on screen up to its largest position as far as the
    * app has heard, which a page may have raised past the run's end.
    */
   readonly catchUp: () => Effect.Effect<void>;
@@ -83,9 +83,9 @@ export const makeThreadLoads = (deps: {
               before,
               messagePageSize,
             );
-      if (cached !== undefined && (before === undefined || cached.claim !== undefined)) {
+      if (cached !== undefined && (!started.older || cached.claim !== undefined)) {
         yield* finish((current) => addCachedThreadPage(current, started, cached));
-        if (before !== undefined) {
+        if (started.older) {
           return;
         }
       }
@@ -99,7 +99,8 @@ export const makeThreadLoads = (deps: {
       const answer = yield* server
         .listThreadReplies(token, started.workspaceId, started.channelId, parentMessageId, {
           limit: messagePageSize,
-          ...(before === undefined ? {} : { before }),
+          // The server pages a thread by sequence (`ThreadCursor`).
+          ...(before === undefined ? {} : { before: before.sequence }),
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
@@ -108,7 +109,7 @@ export const makeThreadLoads = (deps: {
           finishThreadLoad(current, started, { kind: "loaded", page: answer.success }),
         );
         yield* answered(started.accountId, token);
-        // The page's latest sequence may be past the run's end: the replies
+        // The page's latest position may be past the run's end: the replies
         // there, which the page leaves out, come with the catch-up.
         yield* catchUp();
         return;

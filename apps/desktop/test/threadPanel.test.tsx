@@ -147,6 +147,7 @@ const message = (
 ): MessageEncoded => ({
   id: `m-${sequence}`,
   sequence,
+  position: sequence,
   author,
   isOwn: author?.userId === adaAccount.id,
   text,

@@ -1,6 +1,7 @@
-import type { Message, MessagePage, ThreadSummary } from "@zeke/shared";
+import type { ThreadSummary } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
+import { type PlacedMessage, type PositionedPage } from "../src/main/cache/messageRuns.ts";
 import { finishNewestLoad, followChannel } from "../src/main/messages/messageLists.ts";
 import { type MessagesState, noMessages } from "../src/main/messages/messagesState.ts";
 import { finishThreadLoad, openThread, startThreadLoad } from "../src/main/messages/threadLists.ts";
@@ -38,11 +39,12 @@ const summary = (last: number, following: boolean, seen = 0): ThreadSummary => (
   lastSeenSequence: seen,
 });
 
-const message = (sequence: number, thread: ThreadSummary | null = null): Message => ({
+const message = (sequence: number, thread: ThreadSummary | null = null): PlacedMessage => ({
   _tag: "Message",
   id: uuid(sequence),
   channelId: general.channelId,
   sequence,
+  position: sequence,
   clientMessageId: uuid(sequence + 100_000),
   author: { _tag: "Person", userId: "grace", name: "Grace", image: null },
   text: `Message ${sequence}`,
@@ -54,10 +56,11 @@ const message = (sequence: number, thread: ThreadSummary | null = null): Message
   mentionsReader: false,
 });
 
-const page = (messages: ReadonlyArray<Message>, latestSequence: number): MessagePage => ({
+const page = (messages: ReadonlyArray<PlacedMessage>, latestSequence: number): PositionedPage => ({
   _tag: "MessagePage",
   messages,
   latestSequence,
+  latestPosition: latestSequence,
   hasMore: false,
 });
 
@@ -77,6 +80,7 @@ const openAndLoaded = (thread: ThreadSummary): MessagesState => {
       parent: message(2, thread),
       replies: [],
       latestSequence: 3,
+      latestPosition: 3,
       hasMore: false,
     },
   })[1];

@@ -7,9 +7,12 @@ import { changesKnownOfRunsSql, openCacheDatabase } from "../src/main/cache/cach
 import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { messageRowStatements } from "../src/main/cache/cacheMessages.ts";
 import {
+  asPosition,
   feedPageStretch,
   newestPageStretch,
+  type PlacedMessage,
   sentStretch,
+  threadCursorOf,
   threadPageClaim,
 } from "../src/main/cache/messageRuns.ts";
 import {
@@ -21,6 +24,8 @@ import {
   toLayout14,
   toLayout15,
   toLayout16,
+  migrateKeepingRuns,
+  toLayout17,
 } from "./cacheFakes.ts";
 
 /**
@@ -51,11 +56,12 @@ const general: ChannelView = {
 const uuid = (prefix: number, sequence: number) =>
   `${String(prefix).padStart(8, "0")}-0000-4000-8000-${String(sequence).padStart(12, "0")}`;
 
-const written = (sequence: number): Message => ({
+const written = (sequence: number): PlacedMessage => ({
   _tag: "Message",
   id: uuid(3, sequence),
   channelId: generalId,
   sequence,
+  position: sequence,
   clientMessageId: uuid(4, sequence),
   author: { _tag: "Person", userId: "grace", name: "Grace", image: null },
   text: `Message ${sequence}`,
@@ -68,7 +74,12 @@ const written = (sequence: number): Message => ({
 });
 
 /** Reply `sequence` to `parent`, the thread's `count`-th, also in the channel when `also`. */
-const replyTo = (parent: Message, sequence: number, count: number, also = false): Message => ({
+const replyTo = (
+  parent: PlacedMessage,
+  sequence: number,
+  count: number,
+  also = false,
+): PlacedMessage => ({
   ...written(sequence),
   reply: {
     parentMessageId: parent.id,
@@ -96,8 +107,11 @@ const openFile = () => {
   return { filePath, database };
 };
 
-const feed = (messages: ReadonlyArray<Message>, after: number) =>
-  feedPageStretch({ _tag: "MessagePage", messages, latestSequence: 0, hasMore: false }, after);
+const feed = (messages: ReadonlyArray<PlacedMessage>, after: number) =>
+  feedPageStretch(
+    { _tag: "MessagePage", messages, latestSequence: 0, latestPosition: 0, hasMore: false },
+    asPosition(after),
+  );
 
 /** How many parameters `sql` takes: each `?`, and each numbered `?N` once. */
 const parameterCount = (sql: string) =>
@@ -116,10 +130,23 @@ describe("the statements on message rows", () => {
         const text = plan.join(" | ");
         assert.notMatch(text, /SCAN (m|messages)\b(?! USING)/, `${name}: ${text}`);
         if (name === "newestMainList" || name === "mainListBefore") {
-          assert.include(text, "messages_main_list_idx", `${name}: ${text}`);
+          // By position, through the main list's index, never the replies:
+          // not the unique key, which holds every row.
+          assert.include(
+            text,
+            "messages_main_list_position_idx (run_id=? AND position>? AND position<?)",
+            `${name}: ${text}`,
+          );
+          assert.notInclude(text, "TEMP B-TREE", `${name}: ${text}`);
         }
         if (name === "threadReplies") {
-          assert.include(text, "messages_thread_idx", `${name}: ${text}`);
+          // By the thread's sequence cursor, in the order of its positions.
+          assert.include(
+            text,
+            "messages_thread_idx (run_id=? AND parent_message_id=? AND sequence<?)",
+            `${name}: ${text}`,
+          );
+          assert.notInclude(text, "TEMP B-TREE", `${name}: ${text}`);
         }
         if (name === "seenById") {
           assert.include(text, "messages_thread_parent_idx", `${name}: ${text}`);
@@ -199,7 +226,7 @@ describe("a run whose newest rows are replies", () => {
     );
     // It claims up to the run's end, past its last message.
     assert.deepStrictEqual(newest?.span, { first: 72, last: 520 });
-    const older = database.messagesBefore(engine, generalId, 72, 50);
+    const older = database.messagesBefore(engine, generalId, asPosition(72), 50);
     assert.strictEqual(older?.messages.length, 50);
     assert.deepStrictEqual(older?.span, { first: 22, last: 71 });
     // The parent carries its thread's newest summary.
@@ -222,6 +249,7 @@ describe("a thread in the cache", () => {
         _tag: "MessagePage",
         messages: [parent, written(2)],
         latestSequence: 2,
+        latestPosition: 2,
         hasMore: false,
       }),
     );
@@ -250,7 +278,7 @@ describe("a thread in the cache", () => {
       [5, 6],
     );
     assert.deepStrictEqual(short?.claim, { first: 5, last: 6 });
-    const before = database.threadPage(engine, generalId, parent, 5, 2);
+    const before = database.threadPage(engine, generalId, parent, threadCursorOf(written(5)), 2);
     assert.deepStrictEqual(
       before?.replies.map((entry) => entry.sequence),
       [3],
@@ -269,6 +297,7 @@ describe("a thread in the cache", () => {
         _tag: "MessagePage",
         messages: [parent, written(3)],
         latestSequence: 5,
+        latestPosition: 5,
         hasMore: false,
       }),
     );
@@ -286,6 +315,7 @@ describe("a thread in the cache", () => {
         parent: { ...parent, thread: summary(count, last) },
         replies: [replyTo(parent, 2, 1)],
         latestSequence,
+        latestPosition: latestSequence,
         hasMore: false,
       };
       return {
@@ -326,6 +356,7 @@ describe("a thread in the cache", () => {
         _tag: "MessagePage",
         messages: [written(40)],
         latestSequence: 40,
+        latestPosition: 40,
         hasMore: true,
       }),
     );
@@ -349,6 +380,7 @@ describe("a thread in the cache", () => {
         _tag: "MessagePage",
         messages: recent,
         latestSequence: 60,
+        latestPosition: 60,
         hasMore: true,
       }),
     );
@@ -359,6 +391,7 @@ describe("a thread in the cache", () => {
       parent: { ...old, thread: replyTo(old, 55, 2, true).reply?.thread ?? null },
       replies: [replyTo(old, 4, 1), replyTo(old, 55, 2, true)],
       latestSequence: 60,
+      latestPosition: 60,
       hasMore: false,
     };
     database.saveThreadPage(engine, generalId, {
@@ -379,7 +412,7 @@ describe("a thread in the cache", () => {
     const newest = database.newestMessages(engine, generalId, 50);
     assert.deepStrictEqual(cachedMessages(newest), mainListBefore);
     assert.deepStrictEqual(newest?.span, { first: 50, last: 60 });
-    assert.isUndefined(database.messagesBefore(engine, generalId, 50, 50));
+    assert.isUndefined(database.messagesBefore(engine, generalId, asPosition(50), 50));
     // A run replaced takes them along.
     database.saveMessages(
       engine,
@@ -388,6 +421,7 @@ describe("a thread in the cache", () => {
         _tag: "MessagePage",
         messages: [written(200)],
         latestSequence: 200,
+        latestPosition: 200,
         hasMore: true,
       }),
     );
@@ -400,7 +434,7 @@ describe("a thread's repliers and what the person has seen of it", () => {
   it("read back as saved; the seen position moves forward on its own, also over a replaced run", () => {
     const { database } = openFile();
     const parent = written(2);
-    const withSummary = (last: number, seen: number, following: boolean): Message => ({
+    const withSummary = (last: number, seen: number, following: boolean): PlacedMessage => ({
       ...parent,
       thread: {
         replyCount: last - 2,
@@ -443,6 +477,7 @@ describe("a thread's repliers and what the person has seen of it", () => {
         _tag: "MessagePage",
         messages: [withSummary(5, 0, false), written(10)],
         latestSequence: 10,
+        latestPosition: 10,
         hasMore: true,
       }),
     );
@@ -463,7 +498,7 @@ describe("a run replaced", () => {
   it("keeps a parent's newer summary when the stretch replacing it was read before it", () => {
     const { database } = openFile();
     const parent = written(2);
-    const withSummary = (count: number, last: number): Message => ({
+    const withSummary = (count: number, last: number): PlacedMessage => ({
       ...parent,
       thread: {
         replyCount: count,
@@ -485,6 +520,7 @@ describe("a run replaced", () => {
           _tag: "MessagePage",
           messages: [withSummary(2, 8), written(10)],
           latestSequence: 10,
+          latestPosition: 10,
           hasMore: true,
         }),
       ),
@@ -506,6 +542,7 @@ describe("a run replaced", () => {
         _tag: "MessagePage",
         messages: [withSummary(4, 11), written(12)],
         latestSequence: 12,
+        latestPosition: 12,
         hasMore: true,
       }),
     );
@@ -520,7 +557,7 @@ describe("a run replaced", () => {
 describe("mentions on message rows", () => {
   it("read back as written, and a value that does not read back makes the file unusable", () => {
     const { filePath, database } = openFile();
-    const mentioning: Message = {
+    const mentioning: PlacedMessage = {
       ...written(1),
       text: "<@ada> and <!here>",
       mentions: { people: [{ userId: "ada", name: "Ada" }], channel: false, here: true },
@@ -537,7 +574,7 @@ describe("mentions on message rows", () => {
     );
     // Saved again, a message's mentions follow the newest read: a renamed
     // person shows their new name, and nothing else of the row changes.
-    const renamed: Message = {
+    const renamed: PlacedMessage = {
       ...mentioning,
       text: "a text the server never changes",
       mentions: { people: [{ userId: "ada", name: "Ada Lovelace" }], channel: false, here: true },
@@ -557,17 +594,23 @@ describe("mentions on message rows", () => {
 });
 
 /** The newest page of `messages`, read at `latestChange`. */
-const pageAt = (messages: ReadonlyArray<Message>, latestSequence: number, latestChange: number) =>
+const pageAt = (
+  messages: ReadonlyArray<PlacedMessage>,
+  latestSequence: number,
+  latestChange: number,
+  hasMore = false,
+) =>
   newestPageStretch({
     _tag: "MessagePage",
     messages,
     latestSequence,
+    latestPosition: latestSequence,
     latestChange,
-    hasMore: false,
+    hasMore,
   });
 
 /** `message` edited to `text`, taking change `change`. */
-const editedTo = (message: Message, text: string, change: number): Message => ({
+const editedTo = (message: PlacedMessage, text: string, change: number): PlacedMessage => ({
   ...message,
   text,
   change,
@@ -624,6 +667,7 @@ describe("edits in the cache", () => {
           _tag: "MessagePage",
           messages: [parent, replyTo(parent, 2, 1, true)],
           latestSequence: 2,
+          latestPosition: 2,
           latestChange: 0,
           hasMore: false,
         },
@@ -710,6 +754,12 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      DROP INDEX messages_main_list_position_idx;
+      DROP INDEX messages_position_key;
+      ALTER TABLE messages DROP COLUMN position;
+      ALTER TABLE channels DROP COLUMN run_last_sequence;
+      CREATE INDEX messages_main_list_idx ON messages (run_id, sequence)
+        WHERE parent_message_id IS NULL OR also_in_channel = 1;
       ALTER TABLE messages DROP COLUMN slack_files;
       DROP INDEX messages_slack_not_sent_idx;
       ALTER TABLE messages DROP COLUMN slack_not_sent;
@@ -741,18 +791,248 @@ describe("edits in the cache", () => {
       .map((row) => row["run_id"]);
     check.close();
     // The old run waits for the chunked deletion (`Cache.ts`); no
-    // statement walked its replies.
-    assert.deepStrictEqual(dropped, [before]);
+    // statement walked its replies. Layout 18's step drops the empty run
+    // step 9 started too.
+    assert.strictEqual(dropped[0], before);
+    assert.lengthOf(dropped, 2);
     assert.notStrictEqual(after, before);
+  });
+});
+
+/** Message `sequence` at `position`, Slack's history copied in when `copied`. */
+const writtenAt = (sequence: number, position: number, copied = false): PlacedMessage => ({
+  ...written(sequence),
+  position,
+  ...(copied ? { copiedFromSlack: true as const, slackHistory: true as const } : {}),
+});
+
+describe("layout 18: messages by time", () => {
+  it("drops every run of a file of layout 17 once, keeps the send queue, and builds the indexes by position", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
+    database.close();
+    toLayout17(filePath);
+    const raw = new DatabaseSync(filePath);
+    raw
+      .prepare(
+        `INSERT INTO unsent_messages
+          (client_message_id, workspace_id, channel_id, text, status, workspace_name, channel_name)
+          VALUES (?, ?, ?, 'Queued', 'waiting', 'Analytical Engine', 'general')`,
+      )
+      .run(uuid(9, 1), engine, generalId);
+    const before = raw.prepare("SELECT run_id FROM channels WHERE channel_id = ?").get(generalId)?.[
+      "run_id"
+    ];
+    raw.close();
+    const reopened = openCacheDatabase(filePath);
+    // A row of layout 17 has no position: nothing is read from the old run.
+    assert.isUndefined(reopened.newestMessages(engine, generalId, 50));
+    reopened.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch({
+        _tag: "MessagePage",
+        messages: [writtenAt(1, 110), writtenAt(2, 130)],
+        latestSequence: 2,
+        latestPosition: 130,
+        hasMore: false,
+      }),
+    );
+    reopened.close();
+    // Opened again: the new run stays (the step ran once).
+    const again = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(again.newestMessages(engine, generalId, 50)).map((entry) => entry.position),
+      [110, 130],
+    );
+    again.close();
+    const check = new DatabaseSync(filePath);
+    try {
+      assert.strictEqual(check.prepare("PRAGMA user_version").get()?.["user_version"], 18);
+      assert.deepStrictEqual(
+        check
+          .prepare("SELECT run_id FROM dropped_runs")
+          .all()
+          .map((row) => row["run_id"]),
+        [before],
+      );
+      assert.deepStrictEqual(
+        check
+          .prepare("SELECT text FROM unsent_messages")
+          .all()
+          .map((row) => row["text"]),
+        ["Queued"],
+      );
+      const indexes = check
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'",
+        )
+        .all()
+        .map((row) => [String(row["name"]), String(row["sql"])] as const);
+      const names = indexes.map(([name]) => name);
+      assert.include(names, "messages_position_key");
+      assert.include(names, "messages_main_list_position_idx");
+      assert.notInclude(names, "messages_main_list_idx");
+      assert.match(
+        indexes.find(([name]) => name === "messages_position_key")?.[1] ?? "",
+        /UNIQUE INDEX messages_position_key ON messages \(run_id, position\)/,
+      );
+      // The run's span is by position, from the start: nothing is older.
+      assert.deepStrictEqual(
+        check
+          .prepare("SELECT run_first, run_last FROM channels WHERE channel_id = ?")
+          .get(generalId),
+        { run_first: 1, run_last: 130 },
+      );
+    } finally {
+      check.close();
+    }
+  });
+
+  it("reads the main list in order of position, with Slack's history among the channel's own", () => {
+    const { database } = openFile();
+    // Sequences 1 to 3 are the channel's own; 7 and 8 were copied later,
+    // newest first, among them by time.
+    database.saveMessages(
+      engine,
+      generalId,
+      feed(
+        [
+          writtenAt(1, 100),
+          writtenAt(2, 200),
+          writtenAt(8, 150, true),
+          writtenAt(7, 250, true),
+          writtenAt(3, 300),
+        ],
+        99,
+      ),
+    );
+    const newest = database.newestMessages(engine, generalId, 50);
+    assert.deepStrictEqual(
+      cachedMessages(newest).map((entry) => entry.sequence),
+      [1, 8, 2, 7, 3],
+    );
+    assert.deepStrictEqual(newest?.span, { first: 100, last: 300 });
+    // Pages back by position, the last two before 250.
+    const older = database.messagesBefore(engine, generalId, asPosition(250), 2);
+    assert.deepStrictEqual(
+      cachedMessages(older).map((entry) => entry.sequence),
+      [8, 2],
+    );
+    assert.deepStrictEqual(older?.span, { first: 150, last: 249 });
+    database.close();
+  });
+
+  it("writes a copy read late inside the run in its place, and only says older ones exist below it", () => {
+    const { database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([writtenAt(1, 100), writtenAt(2, 200), writtenAt(3, 300)], 99),
+    );
+    database.saveChanges(
+      engine,
+      generalId,
+      [
+        { ...writtenAt(9, 250, true), change: 1 },
+        { ...writtenAt(10, 50, true), change: 2 },
+      ],
+      { from: 0, reached: 2 },
+    );
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence),
+      [1, 2, 9, 3],
+    );
+    // A copy read with no position (an edit's answer) is never written new.
+    const { position: _position, ...noPosition } = { ...writtenAt(11, 260, true), change: 3 };
+    database.saveChanges(engine, generalId, [noPosition], { from: 2, reached: 3 });
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence),
+      [1, 2, 9, 3],
+    );
+    database.close();
+  });
+
+  it("takes a send's answer that took the sequence after the run's end, and leaves out one after someone else's", () => {
+    const { filePath, database } = openFile();
+    // Read with the channel's latest sequence, 2, at the run's end, 130.
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch({
+        _tag: "MessagePage",
+        messages: [writtenAt(1, 110), writtenAt(2, 130)],
+        latestSequence: 2,
+        latestPosition: 130,
+        hasMore: false,
+      }),
+    );
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, sentStretch(writtenAt(3, 4_000))),
+      "merged",
+    );
+    // Sequence 5 is not the next after 3: someone posted between.
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, sentStretch(writtenAt(5, 6_000))),
+      "ignored",
+    );
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence),
+      [1, 2, 3],
+    );
+    database.close();
+    const raw = new DatabaseSync(filePath);
+    assert.deepStrictEqual(
+      raw
+        .prepare("SELECT run_last, run_last_sequence FROM channels WHERE channel_id = ?")
+        .get(generalId),
+      { run_last: 4_000, run_last_sequence: 3 },
+    );
+    raw.close();
+  });
+
+  it("leaves out a row at a position another row of the run holds, keeping the rest of the write", () => {
+    const { database } = openFile();
+    database.saveMessages(engine, generalId, feed([writtenAt(1, 100), writtenAt(2, 200)], 99));
+    // A later write with another row at 200: that row is left out, the rest written.
+    database.saveMessages(engine, generalId, feed([writtenAt(3, 200), writtenAt(4, 300)], 199));
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence),
+      [1, 2, 4],
+    );
+    database.close();
+  });
+
+  it("keeps a row's position when an edit's answer, read with none, writes over it", () => {
+    const { database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([writtenAt(1, 100), writtenAt(2, 200), writtenAt(3, 300)], 99),
+    );
+    const { position: _position, ...edited } = editedTo(writtenAt(2, 200), "Fixed", 1);
+    database.saveChanges(engine, generalId, [edited], { from: 0, reached: 1 });
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => [
+        entry.position,
+        entry.text,
+      ]),
+      [
+        [100, "Message 1"],
+        [200, "Fixed"],
+        [300, "Message 3"],
+      ],
+    );
+    database.close();
   });
 });
 
 /** `message` deleted, as the server reads it after, taking change `change`. */
 const deletedCopy = (
-  message: Message,
+  message: PlacedMessage,
   change: number,
   thread: Message["thread"] = null,
-): Message => ({
+): PlacedMessage => ({
   ...message,
   text: "",
   author: null,
@@ -825,7 +1105,7 @@ describe("deletes in the cache", () => {
       height: 480,
       hasPreview: true,
     };
-    const withFile: Message = { ...written(2), files: [file] };
+    const withFile: PlacedMessage = { ...written(2), files: [file] };
     database.saveMessages(engine, generalId, pageAt([written(1), withFile], 2, 0));
     const filesOf = () =>
       cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => [
@@ -973,7 +1253,7 @@ describe("deletes in the cache", () => {
     assert.strictEqual(parentNow()?.thread?.replyCount, 1);
     // A page read before the delete brings an also-sent reply carrying the
     // old summary, whose last reply is the deleted one: it moves nothing.
-    const also: Message = {
+    const also: PlacedMessage = {
       ...written(2),
       reply: {
         parentMessageId: parent.id,
@@ -1117,8 +1397,15 @@ describe("deletes in the cache", () => {
       engine,
       generalId,
       feedPageStretch(
-        { _tag: "MessagePage", messages: [], latestSequence: 4, latestChange: 2, hasMore: false },
-        2,
+        {
+          _tag: "MessagePage",
+          messages: [],
+          latestSequence: 4,
+          latestPosition: 4,
+          latestChange: 2,
+          hasMore: false,
+        },
+        asPosition(2),
       ),
     );
     const shown = () =>
@@ -1134,7 +1421,7 @@ describe("deletes in the cache", () => {
     database.close();
     const reopened = openCacheDatabase(filePath);
     assert.deepStrictEqual(
-      cachedMessages(reopened.messagesBefore(engine, generalId, 6, 50)).map(
+      cachedMessages(reopened.messagesBefore(engine, generalId, asPosition(6), 50)).map(
         (entry) => entry.sequence,
       ),
       [1, 2, 5],
@@ -1155,6 +1442,7 @@ describe("deletes in the cache", () => {
           _tag: "MessagePage",
           messages: [written(1), gone],
           latestSequence: 2,
+          latestPosition: 2,
           latestChange: 0,
           hasMore: false,
         },
@@ -1171,10 +1459,10 @@ describe("deletes in the cache", () => {
 
 /** `message` with `reactions`, taking change `change`, as a reaction's answer reads it. */
 const reactedTo = (
-  message: Message,
+  message: PlacedMessage,
   reactions: NonNullable<Message["reactions"]>,
   change: number,
-): Message => ({ ...message, reactions, change });
+): PlacedMessage => ({ ...message, reactions, change });
 
 const grace = { userId: "grace", name: "Grace" };
 
@@ -1241,6 +1529,7 @@ describe("reactions in the cache", () => {
     database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
     database.close();
     toLayout10(filePath);
+    migrateKeepingRuns(filePath);
     const reopened = openCacheDatabase(filePath);
     const kept = cachedMessages(reopened.newestMessages(engine, generalId, 50));
     assert.deepStrictEqual(
@@ -1266,7 +1555,7 @@ describe("messages from Slack in the cache", () => {
 
   it("keep someone only in Slack and an app's Slack address, and a file of layout 13 keeps its runs", () => {
     const { filePath, database } = openFile();
-    const fromSlack: Message = {
+    const fromSlack: PlacedMessage = {
       ...written(1),
       author: null,
       slackAuthor: dana,
@@ -1283,6 +1572,7 @@ describe("messages from Slack in the cache", () => {
     assert.isUndefined(member?.fromSlack);
     database.close();
     toLayout13(filePath);
+    migrateKeepingRuns(filePath);
     const reopened = openCacheDatabase(filePath);
     assert.deepStrictEqual(
       cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
@@ -1297,7 +1587,7 @@ describe("messages from Slack in the cache", () => {
     reopened.close();
   });
 
-  const renamed = (name: string, change: number): Message => ({
+  const renamed = (name: string, change: number): PlacedMessage => ({
     ...written(1),
     author: null,
     slackAuthor: { ...dana, name },
@@ -1321,7 +1611,7 @@ describe("messages from Slack in the cache", () => {
 });
 
 /** A message the history copy wrote, read in the catch-up of changes with change `change`. */
-const copied = (message: Message, change: number): Message => ({
+const copied = (message: PlacedMessage, change: number): PlacedMessage => ({
   ...message,
   change,
   slackHistory: true,
@@ -1349,7 +1639,8 @@ describe("the line of a Slack link in the cache", () => {
 describe("late inserts in the cache (the Slack history copy)", () => {
   it("add a changed message the run does not hold inside its span, leave one below it, and keep it a copy", () => {
     const { database } = openFile();
-    database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0));
+    // Older messages exist: the run starts at its first message.
+    database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0, true));
     database.saveChanges(
       engine,
       generalId,
@@ -1367,7 +1658,7 @@ describe("late inserts in the cache (the Slack history copy)", () => {
       ],
     );
     // A stale page read before them brings nothing back over them.
-    database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0));
+    database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0, true));
     assert.strictEqual(cachedMessages(database.newestMessages(engine, generalId, 50)).length, 4);
     database.close();
   });
@@ -1410,6 +1701,7 @@ describe("late inserts in the cache (the Slack history copy)", () => {
     assert.isTrue(cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.slackHistory);
     database.close();
     toLayout14(filePath);
+    migrateKeepingRuns(filePath);
     const reopened = openCacheDatabase(filePath);
     assert.deepStrictEqual(
       cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
@@ -1453,6 +1745,7 @@ describe("what did not reach Slack, in the cache", () => {
     ]);
     database.close();
     toLayout15(filePath);
+    migrateKeepingRuns(filePath);
     const reopened = openCacheDatabase(filePath);
     assert.deepStrictEqual(
       cachedMessages(reopened.newestMessages(engine, generalId, 50)).map(
@@ -1468,6 +1761,7 @@ describe("what did not reach Slack, in the cache", () => {
     database.saveMessages(engine, generalId, pageAt([written(1), written(2), written(3)], 3, 1));
     database.close();
     toLayout13(filePath);
+    migrateKeepingRuns(filePath);
     const upgraded = openCacheDatabase(filePath);
     upgraded.saveChanges(
       engine,
@@ -1565,6 +1859,7 @@ describe("files from and to Slack, in the cache", () => {
     ]);
     database.close();
     toLayout16(filePath);
+    migrateKeepingRuns(filePath);
     const reopened = openCacheDatabase(filePath);
     assert.deepStrictEqual(
       cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
@@ -1585,6 +1880,7 @@ describe("files from and to Slack, in the cache", () => {
     database.saveMessages(engine, generalId, pageAt([written(1), written(2), written(3)], 3, 1));
     database.close();
     toLayout13(filePath);
+    migrateKeepingRuns(filePath);
     const upgraded = openCacheDatabase(filePath);
     // The rows written before the upgrade carry no Slack files.
     assert.deepStrictEqual(

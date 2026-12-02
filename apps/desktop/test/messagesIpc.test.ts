@@ -95,7 +95,7 @@ const withHandlers = <A, E>(
 /** The message requests that would post something. */
 const posts = (world: TestWorld) =>
   world.server.requests.filter(
-    (request) => request.method === "POST" && request.path.endsWith("/messages"),
+    (request) => request.method === "POST" && request.path.split("?")[0]?.endsWith("/messages"),
   );
 
 /** A Slack file of a message, left in Slack, at `position`, with the Slack address `address`. */

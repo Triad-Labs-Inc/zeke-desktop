@@ -108,6 +108,22 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * to ten others, in order of first use. A delete takes them away.
  * `reactionGate`, when set, holds a reaction's answer until it resolves,
  * after the server has saved it, so a test can act while one is out.
+ *
+ * Positions as the real server keeps them (`messagePositions.ts` in
+ * `@zeke/db`), on a small scale that reads easily: each message the channel
+ * writes takes position `10 × sequence` (or one past the largest), fixed for
+ * good, so its own messages rise in the order of their sequences with room
+ * between; a message of the Slack history copy takes the free one just below
+ * the next message above it, unless a test names one (to sit among the
+ * channel's own by time). Every read asked by position (`positions=1`,
+ * `beforePosition`, `afterPosition`, a thread's `positions=1`, a send's,
+ * `?changedAfter=`, `channel-sequences`, and an edit's, a delete's and a
+ * reaction's answer) answers them, in order of
+ * position for the main list, with `latestPosition`; the line of a Slack
+ * link to an existing channel (`reserveBand` with a Slack name) shows only
+ * there, as `SlackLinked`, and reads by sequence never carry a position.
+ * `byPositionDown`, when set, answers every read by position as an older
+ * server does: none of its keys.
  */
 
 /** A message on the fake server. */
@@ -115,6 +131,8 @@ export interface FakeMessage {
   readonly id: string;
   readonly channelId: string;
   readonly sequence: number;
+  /** Its place by time, fixed once written (see the top). */
+  readonly position: number;
   readonly clientMessageId: string;
   /** `null` when the account that wrote it no longer exists. */
   readonly author: TestUser | null;
@@ -156,6 +174,8 @@ export interface FakeMessage {
   openInSlack?: string;
   /** For a message the Slack history copy wrote (`copyIntoBand`). */
   copiedFromSlack?: true;
+  /** For the band's top row of a link to an existing channel: the Slack channel's name (its line). */
+  readonly slackLinked?: string;
   /** Whose write about it did not reach Slack (`Message.slackNotSent`, in their reads only). */
   slackNotSentFor?: string | null;
   /** Why, with `slackNotSentFor` (`Message.slackNotSentReason`). */
@@ -280,6 +300,14 @@ export const installMessageRoutes = (
     messages.filter((message) => message.channelId === channelId);
 
   const latestOf = (channelId: string) => messagesOf(channelId).at(-1)?.sequence ?? 0;
+
+  /** The channel's largest position: 0 with no message. */
+  const latestPositionOf = (channelId: string) =>
+    Math.max(0, ...messagesOf(channelId).map((message) => message.position));
+
+  /** The position a message the channel writes at `sequence` takes: past every other. */
+  const nextLivePosition = (channelId: string, sequence: number) =>
+    Math.max(10 * sequence, latestPositionOf(channelId) + 1);
 
   /** The channel's latest change to an existing message: 0 when none changed. */
   const latestChangeOf = (channelId: string) =>
@@ -447,10 +475,13 @@ export const installMessageRoutes = (
     reactionGate: Promise<void> | undefined;
     newerEmoji: Set<string>;
     reactionLimited: "ours" | "proxy" | undefined;
+    /** Answers reads by position as a server from before positions: none of their keys. */
+    byPositionDown: boolean;
   } = {
     reactionGate: undefined,
     newerEmoji: new Set(),
     reactionLimited: undefined,
+    byPositionDown: false,
   };
 
   /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
@@ -538,12 +569,29 @@ export const installMessageRoutes = (
     );
   };
 
-  const messageJson = (message: FakeMessage, readerId?: string) =>
-    message.deletedAt === null ? liveJson(message, readerId) : tombstoneJson(message, readerId);
+  /** Whether a request asks its answer by position (`positions=1`), from a server that reads so. */
+  const askedByPosition = (url: URL) =>
+    url.searchParams.get("positions") === "1" && !hooks.byPositionDown;
+
+  /**
+   * A message as a read answers it; `byPosition` for a read asked by
+   * position, with the positions, and the link's line as `SlackLinked`
+   * (by sequence it is the hidden row it is).
+   */
+  const messageJson = (message: FakeMessage, readerId?: string, byPosition = false) =>
+    byPosition && message.slackLinked !== undefined
+      ? {
+          ...liveJson(message, readerId, true),
+          author: null,
+          event: { _tag: "SlackLinked", slackChannelName: message.slackLinked },
+        }
+      : message.deletedAt === null
+        ? liveJson(message, readerId, byPosition)
+        : tombstoneJson(message, readerId, byPosition);
 
   /** A deleted message as every read answers it: no text, author, mentions or reply. */
-  const tombstoneJson = (message: FakeMessage, readerId?: string) => ({
-    ...liveJson(message, readerId),
+  const tombstoneJson = (message: FakeMessage, readerId?: string, byPosition = false) => ({
+    ...liveJson(message, readerId, byPosition),
     mentions: null,
     mentionsReader: false,
     mentionChange: null,
@@ -557,8 +605,9 @@ export const installMessageRoutes = (
     files: [],
   });
 
-  const liveJson = (message: FakeMessage, readerId?: string) => ({
+  const liveJson = (message: FakeMessage, readerId?: string, byPosition = false) => ({
     _tag: "Message",
+    ...(byPosition ? { position: message.position } : {}),
     mentions: mentionsOf(message),
     mentionsReader: readerId === undefined ? false : mentionsReaderOf(message, readerId),
     mentionChange:
@@ -607,6 +656,7 @@ export const installMessageRoutes = (
         : {
             parentMessageId: message.parent.id,
             parentSequence: message.parent.sequence,
+            ...(byPosition ? { parentPosition: message.parent.position } : {}),
             parentExcerpt:
               message.parent.deletedAt === null ? excerptOf(message.parent.text).excerpt : "",
             parentExcerptCut:
@@ -638,6 +688,7 @@ export const installMessageRoutes = (
       id: crypto.randomUUID(),
       channelId: channel.id,
       sequence,
+      position: nextLivePosition(channel.id, sequence),
       clientMessageId,
       author,
       text,
@@ -688,15 +739,19 @@ export const installMessageRoutes = (
   /**
    * Reserves `size` sequences for the Slack history copy, as linking a
    * Slack channel does: one hidden row (a tombstone with no reply) at the
-   * band's top. Returns the band's top; the copy writes below it
-   * (`copyIntoBand`), and later sends go above it.
+   * band's top, at the channel's next position (the link's place). With
+   * `slackLinked`, the Slack channel's name, the row is the line of a link
+   * to an existing channel. Returns the band's top; the copy writes below
+   * it (`copyIntoBand`), and later sends go above it.
    */
-  const reserveBand = (channel: FakeChannel, size: number) => {
+  const reserveBand = (channel: FakeChannel, size: number, slackLinked?: string) => {
     const top = latestOf(channel.id) + size;
     messages.push({
       id: crypto.randomUUID(),
       channelId: channel.id,
       sequence: top,
+      position: nextLivePosition(channel.id, top),
+      ...(slackLinked === undefined ? {} : { slackLinked }),
       clientMessageId: crypto.randomUUID(),
       author: null,
       text: "",
@@ -716,13 +771,30 @@ export const installMessageRoutes = (
   /**
    * Writes a message of the Slack history copy at `sequence`, a free one
    * in a reserved band, stamped with the channel's next change, as each
-   * copied row is. Returns it.
+   * copied row is, at the `position` given (its place by time among the
+   * channel's messages), or by default the free one just below the next
+   * message above it in the band (as a copy held below the link's place).
+   * Returns it.
    */
-  const copyIntoBand = (channel: FakeChannel, sequence: number, text: string) => {
+  const copyIntoBand = (
+    channel: FakeChannel,
+    sequence: number,
+    text: string,
+    position?: number,
+  ) => {
+    const taken = new Set(messagesOf(channel.id).map((entry) => entry.position));
+    const above = messagesOf(channel.id).find((entry) => entry.sequence > sequence);
+    let place = position ?? (above?.position ?? latestPositionOf(channel.id) + 2) - 1;
+    if (position === undefined) {
+      while (taken.has(place)) {
+        place -= 1;
+      }
+    }
     const message: FakeMessage = {
       id: crypto.randomUUID(),
       channelId: channel.id,
       sequence,
+      position: place,
       clientMessageId: crypto.randomUUID(),
       author: grace,
       text,
@@ -832,11 +904,13 @@ export const installMessageRoutes = (
     );
     if (workspace === undefined) return notFound("WorkspaceNotFound");
     if (method !== "GET") return new Response("Not found", { status: 404 });
+    const byPosition = askedByPosition(url);
     return json(200, {
       _tag: "ChannelSequences",
       channels: routes.listedFor(workspace, user.id).map((channel) => ({
         channelId: channel.id,
         latestSequence: latestOf(channel.id),
+        ...(byPosition ? { latestPosition: latestPositionOf(channel.id) } : {}),
         lastReadSequence: readPositionOf(channel.id, user.id),
         unreadCount: unreadCountOf(channel.id, user.id),
         mentionCount: mentionCountOf(channel.id, user.id),
@@ -1033,7 +1107,12 @@ export const installMessageRoutes = (
   ): Promise<Response> => {
     const method = init?.method ?? "GET";
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
-    server.requests.push({ method, path: url.pathname, headers, body: undefined });
+    server.requests.push({
+      method,
+      path: `${url.pathname}${url.search}`,
+      headers,
+      body: undefined,
+    });
     if (server.mode === "down") {
       throw new TypeError("fetch failed");
     }
@@ -1088,7 +1167,7 @@ export const installMessageRoutes = (
     }
     const answer = json(200, {
       _tag: "MessageReactionChanged",
-      message: messageJson(found, user.id),
+      message: messageJson(found, user.id, askedByPosition(url)),
     });
     if (hooks.reactionGate !== undefined) {
       await hooks.reactionGate;
@@ -1110,7 +1189,7 @@ export const installMessageRoutes = (
     const method = init?.method ?? "GET";
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === "string" ? init.body : undefined;
-    server.requests.push({ method, path: url.pathname, headers, body });
+    server.requests.push({ method, path: `${url.pathname}${url.search}`, headers, body });
     if (server.mode === "down") {
       throw new TypeError("fetch failed");
     }
@@ -1157,7 +1236,7 @@ export const installMessageRoutes = (
       const changed = remove(found);
       return json(200, {
         _tag: "MessageDeleted",
-        messages: changed.map((entry) => messageJson(entry, user.id)),
+        messages: changed.map((entry) => messageJson(entry, user.id, askedByPosition(url))),
         change: latestChangeOf(channel.id),
       });
     }
@@ -1196,7 +1275,10 @@ export const installMessageRoutes = (
       });
     }
     edit(message, request.value.text, request.value.editId ?? null);
-    return json(200, { _tag: "MessageEdited", message: messageJson(message, user.id) });
+    return json(200, {
+      _tag: "MessageEdited",
+      message: messageJson(message, user.id, askedByPosition(url)),
+    });
   };
 
   /**
@@ -1326,13 +1408,18 @@ export const installMessageRoutes = (
       const before = wholeNumber(url.searchParams.get("before"));
       const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
       if (
-        [...url.searchParams.keys()].some((name) => name !== "before" && name !== "limit") ||
-        (url.searchParams.has("before") && before === undefined)
+        [...url.searchParams.keys()].some(
+          (name) => name !== "before" && name !== "limit" && name !== "positions",
+        ) ||
+        (url.searchParams.has("before") && before === undefined) ||
+        (url.searchParams.has("positions") && url.searchParams.get("positions") !== "1")
       ) {
         return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
       }
+      const byPosition = askedByPosition(url);
       // Read first: the page holds every reply up to it.
       const latestSequence = latestOf(channel.id);
+      const latestPosition = latestPositionOf(channel.id);
       const latestChange = latestChangeOf(channel.id);
       const parent = messagesOf(channel.id).find(
         (message) =>
@@ -1351,16 +1438,22 @@ export const installMessageRoutes = (
       const page = older.slice(Math.max(0, older.length - limit));
       return json(200, {
         _tag: "ThreadPage",
-        parent: messageJson(parent, user.id),
-        replies: page.map((message) => messageJson(message, user.id)),
+        parent: messageJson(parent, user.id, byPosition),
+        replies: page.map((message) => messageJson(message, user.id, byPosition)),
         latestSequence,
         latestChange,
+        ...(byPosition ? { latestPosition } : {}),
         hasMore: older.length > page.length,
       });
     }
 
     if (method === "GET") {
       const names = [...url.searchParams.keys()];
+      const positions = url.searchParams.get("positions");
+      if (positions !== null && positions !== "1") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      const byPosition = askedByPosition(url);
       const before = wholeNumber(url.searchParams.get("before"));
       const after = wholeNumber(url.searchParams.get("after"));
       const changedAfter = wholeNumber(url.searchParams.get("changedAfter"));
@@ -1369,21 +1462,27 @@ export const installMessageRoutes = (
         const changesLimit = wholeNumber(url.searchParams.get("limit")) ?? messageChangesMaxLimit;
         if (
           changedAfter === undefined ||
-          names.some((name) => name !== "changedAfter" && name !== "limit") ||
+          names.some(
+            (name) => name !== "changedAfter" && name !== "limit" && name !== "positions",
+          ) ||
           changesLimit > messageChangesMaxLimit
         ) {
           return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
         }
+        // The link's line never changes, so no page of changes has it.
         const changed = messagesOf(channel.id)
           .filter((message) => (message.change ?? 0) > changedAfter)
           .toSorted((left, right) => (left.change ?? 0) - (right.change ?? 0));
         const page = changed.slice(0, changesLimit);
         return json(200, {
           _tag: "MessageChanges",
-          messages: page.map((message) => messageJson(message, user.id)),
+          messages: page.map((message) => messageJson(message, user.id, byPosition)),
           latestChange,
           hasMore: changed.length > page.length,
         });
+      }
+      if (positions !== null) {
+        return answerByPosition(channel, user.id, url, names, byPosition);
       }
       const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
       if (
@@ -1498,11 +1597,76 @@ export const installMessageRoutes = (
     if (attached !== undefined) {
       saved.files = attached;
     }
+    const sentByPosition = askedByPosition(url);
     return json(200, {
       _tag: "MessageSent",
-      message: messageJson(saved, user.id),
+      message: messageJson(saved, user.id, sentByPosition),
       latestSequence: latestOf(channel.id),
+      ...(sentByPosition ? { latestPosition: latestPositionOf(channel.id) } : {}),
     });
+  };
+
+  /**
+   * A page of the main list by position (`positions=1`), as the real
+   * server answers it: the newest page, the page before `beforePosition`,
+   * or every message after `afterPosition`, each in order of position,
+   * with the channel's largest position read first; the link's line among
+   * them. Never beside `before` or `after`. With `byPosition` false (an
+   * older server, `byPositionDown`), the same rows with no position.
+   */
+  const answerByPosition = (
+    channel: FakeChannel,
+    readerId: string,
+    url: URL,
+    names: ReadonlyArray<string>,
+    byPosition: boolean,
+  ) => {
+    const beforePosition = wholeNumber(url.searchParams.get("beforePosition"));
+    const afterPosition = wholeNumber(url.searchParams.get("afterPosition"));
+    const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
+    if (
+      names.some(
+        (name) =>
+          name !== "positions" &&
+          name !== "beforePosition" &&
+          name !== "afterPosition" &&
+          name !== "limit",
+      ) ||
+      (url.searchParams.has("beforePosition") && beforePosition === undefined) ||
+      (url.searchParams.has("afterPosition") && afterPosition === undefined) ||
+      (beforePosition !== undefined && afterPosition !== undefined)
+    ) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    // Read first: the page holds every message of the channel's own up to it.
+    const latestSequence = latestOf(channel.id);
+    const latestPosition = latestPositionOf(channel.id);
+    const latestChange = latestChangeOf(channel.id);
+    const shown = messagesOf(channel.id)
+      .filter((message) => message.slackLinked !== undefined || !isDropped(message))
+      .toSorted((left, right) => left.position - right.position);
+    const answer = (rows: ReadonlyArray<FakeMessage>, hasMore: boolean) =>
+      json(200, {
+        _tag: "MessagePage",
+        messages: rows.map((message) => messageJson(message, readerId, byPosition)),
+        latestSequence,
+        latestChange,
+        ...(byPosition ? { latestPosition } : {}),
+        hasMore,
+      });
+    if (afterPosition !== undefined) {
+      const newer = shown.filter((message) => message.position > afterPosition);
+      const page = newer.slice(0, limit);
+      return answer(page, newer.length > page.length);
+    }
+    const older = shown.filter(
+      (message) =>
+        isMainList(message) &&
+        message.position <= latestPosition &&
+        (beforePosition === undefined || message.position < beforePosition),
+    );
+    const page = older.slice(Math.max(0, older.length - limit));
+    return answer(page, older.length > page.length);
   };
 
   return {
@@ -1512,6 +1676,7 @@ export const installMessageRoutes = (
     postMany,
     reserveBand,
     copyIntoBand,
+    latestPositionOf,
     edit,
     remove,
     react,

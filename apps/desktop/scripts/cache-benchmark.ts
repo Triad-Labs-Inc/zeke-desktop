@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import type { ChannelView, Message, ThreadPage } from "@zeke/shared";
+import type { ChannelView } from "@zeke/shared";
 import { messageMaxLength } from "@zeke/shared/messageText";
 import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
 import { droppedChunkSize, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
@@ -33,10 +33,14 @@ import {
   prepareCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import {
+  asPosition,
   beforePageStretch,
   feedPageStretch,
   type MessageStretch,
   newestPageStretch,
+  type PlacedMessage,
+  type PositionedThreadPage,
+  threadCursorOf,
   threadPageClaim,
 } from "../src/main/cache/messageRuns.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
@@ -88,11 +92,18 @@ const authors = Array.from({ length: 50 }, (_, index) => ({
 const textFor = (sequence: number) =>
   `Message ${sequence}: ${"the quick brown fox jumps over the lazy dog ".repeat(4)}`;
 
-const messageOf = (channelId: string, sequence: number): Message => ({
+/**
+ * The position of the message at `sequence`: odd and rising with it, as
+ * the server gives the channel's own messages (by time, a second apart).
+ */
+const positionAt = (sequence: number) => asPosition(2 * sequence + 1);
+
+const messageOf = (channelId: string, sequence: number): PlacedMessage => ({
   _tag: "Message",
   id: crypto.randomUUID(),
   channelId,
   sequence,
+  position: positionAt(sequence),
   clientMessageId: crypto.randomUUID(),
   author: authors[sequence % authors.length] ?? null,
   text: textFor(sequence),
@@ -114,9 +125,10 @@ const stretchOf = (channelId: string, first: number, count: number): MessageStre
       _tag: "MessagePage",
       messages: pageOf(channelId, first, count),
       latestSequence: 0,
+      latestPosition: 0,
       hasMore: false,
     },
-    first - 1,
+    positionAt(first - 1),
   );
 
 const channelOf = (id: string, name: string, isGeneral: boolean): ChannelView => ({
@@ -264,7 +276,7 @@ try {
     database.messagesBefore(
       workspaceOfChannel(channel),
       channelIdOf(channel),
-      Math.floor(perChannel / 2),
+      positionAt(Math.floor(perChannel / 2)),
       50,
     );
   });
@@ -296,7 +308,7 @@ try {
       database.messagesBefore(
         hugeWorkspaceId,
         hugeChannelId,
-        Math.floor(hugeCount / 2) - run * 50,
+        positionAt(Math.floor(hugeCount / 2) - run * 50),
         50,
       ),
     );
@@ -348,7 +360,7 @@ try {
     );
     const threadParents = parents.slice(-5);
     const counts = new Map<string, number>();
-    const replyOf = (sequence: number): Message => {
+    const replyOf = (sequence: number): PlacedMessage => {
       const parent = threadParents[sequence % threadParents.length] ?? parents[0]!;
       const replyCount = (counts.get(parent.id) ?? 0) + 1;
       counts.set(parent.id, replyCount);
@@ -387,8 +399,8 @@ try {
         threadsWorkspaceId,
         threadsChannelId,
         feedPageStretch(
-          { _tag: "MessagePage", messages, latestSequence: 0, hasMore: false },
-          first,
+          { _tag: "MessagePage", messages, latestSequence: 0, latestPosition: 0, hasMore: false },
+          positionAt(first),
         ),
       );
     }
@@ -399,15 +411,24 @@ try {
       database.newestMessages(threadsWorkspaceId, threadsChannelId, 50),
     );
     record("replies channel: read an older main-list page (50)", 200, (run) =>
-      database.messagesBefore(threadsWorkspaceId, threadsChannelId, parentCount - run, 50),
+      database.messagesBefore(
+        threadsWorkspaceId,
+        threadsChannelId,
+        positionAt(parentCount - run),
+        50,
+      ),
     );
     // The thread was never opened: knowing it from the start takes a page
     // that reaches back to the parent.
-    const threadPage = (replies: ReadonlyArray<Message>, hasMore: boolean): ThreadPage => ({
+    const threadPage = (
+      replies: ReadonlyArray<PlacedMessage>,
+      hasMore: boolean,
+    ): PositionedThreadPage => ({
       _tag: "ThreadPage",
       parent: longest,
       replies,
       latestSequence: latest,
+      latestPosition: positionAt(latest),
       hasMore,
     });
     record("replies channel: save a thread's newest page (50)", 20, () =>
@@ -422,7 +443,8 @@ try {
     const olderPages: Array<number> = [];
     for (let end = repliesOfLongest.length - 50; end > 0; end -= 50) {
       const replies = repliesOfLongest.slice(Math.max(0, end - 50), end);
-      const before = repliesOfLongest[end]?.sequence ?? latest;
+      const at = repliesOfLongest[end];
+      const before = at === undefined ? undefined : threadCursorOf(at);
       olderPages.push(
         ...time(1, () =>
           database.saveThreadPage(threadsWorkspaceId, threadsChannelId, {
@@ -442,7 +464,7 @@ try {
         threadsWorkspaceId,
         threadsChannelId,
         longest,
-        repliesOfLongest[Math.floor(repliesOfLongest.length / 2) - run]?.sequence ?? latest,
+        threadCursorOf(repliesOfLongest[Math.floor(repliesOfLongest.length / 2) - run]!),
         50,
       ),
     );
@@ -453,8 +475,8 @@ try {
         threadsWorkspaceId,
         threadsChannelId,
         feedPageStretch(
-          { _tag: "MessagePage", messages, latestSequence: 0, hasMore: false },
-          newest,
+          { _tag: "MessagePage", messages, latestSequence: 0, latestPosition: 0, hasMore: false },
+          positionAt(newest),
         ),
       );
       newest += 100;
@@ -468,6 +490,7 @@ try {
           _tag: "MessagePage",
           messages: page?.messages ?? [],
           latestSequence: newest,
+          latestPosition: positionAt(newest),
           hasMore: true,
         }),
       );
@@ -524,9 +547,10 @@ try {
             _tag: "MessagePage",
             messages: parents.slice(Math.max(0, before - 51), before - 1),
             latestSequence: newest,
+            latestPosition: positionAt(newest),
             hasMore: true,
           },
-          before,
+          positionAt(before),
         ),
       );
     });

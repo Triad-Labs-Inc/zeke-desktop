@@ -98,6 +98,7 @@ const manyMessages = (count: number): MessageEncoded[] =>
     return {
       id: `m-${index + 1}`,
       sequence: index + 1,
+      position: index + 1,
       author: {
         userId: `u-${person}`,
         name: ["Ada Lovelace", "Grace Hopper", "Alan Turing"][person]!,

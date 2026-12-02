@@ -1,9 +1,9 @@
 import type { Message, ThreadSummary } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
-import { repliesInSpan } from "../src/main/cache/messageRuns.ts";
+import { asPosition, type PlacedMessage, repliesInSpan } from "../src/main/cache/messageRuns.ts";
 import {
-  mergeBySequence,
+  mergeByPosition,
   mergeSummaries,
   newerMessage,
   summariesIn,
@@ -28,11 +28,12 @@ const summary = (count: number, last: number): ThreadSummary => ({
   lastSeenSequence: 0,
 });
 
-const message = (sequence: number, thread: ThreadSummary | null = null): Message => ({
+const message = (sequence: number, thread: ThreadSummary | null = null): PlacedMessage => ({
   _tag: "Message",
   id: uuid(sequence),
   channelId: "20000000-0000-4000-8000-000000000001",
   sequence,
+  position: sequence,
   clientMessageId: uuid(sequence + 100_000),
   author: { _tag: "Person", userId: "grace", name: "Grace", image: null },
   text: `Message ${sequence}`,
@@ -44,7 +45,7 @@ const message = (sequence: number, thread: ThreadSummary | null = null): Message
   mentionsReader: false,
 });
 
-const reply = (sequence: number, parent: number, thread: ThreadSummary): Message => ({
+const reply = (sequence: number, parent: number, thread: ThreadSummary): PlacedMessage => ({
   ...message(sequence),
   reply: {
     parentMessageId: uuid(parent),
@@ -157,7 +158,7 @@ describe("a thread's seen position and New", () => {
 });
 
 describe("repliesInSpan", () => {
-  it("is the replies of one thread inside the span, in order of sequence", () => {
+  it("is the replies of one thread inside the span, in order of position", () => {
     const messages = [
       reply(9, 2, summary(3, 9)),
       message(5),
@@ -166,13 +167,15 @@ describe("repliesInSpan", () => {
       reply(12, 2, summary(4, 12)),
     ];
     expect(
-      repliesInSpan(messages, uuid(2), { first: 3, last: 10 }).map((entry) => entry.sequence),
+      repliesInSpan(messages, uuid(2), { first: asPosition(3), last: asPosition(10) }).map(
+        (entry) => entry.sequence,
+      ),
     ).toEqual([3, 9]);
   });
 });
 
 /** Message `sequence`, edited to `text`, taking change `change`. */
-const edited = (sequence: number, change: number, text: string): Message => ({
+const edited = (sequence: number, change: number, text: string): PlacedMessage => ({
   ...message(sequence),
   text,
   change,
@@ -274,7 +277,7 @@ describe("edited messages", () => {
   it("merge by change, and a page read before an edit never puts the older text back", () => {
     const loaded = views([message(1), edited(2, 1, "Fixed"), message(3)]);
     const page = views([message(2), message(3), edited(4, 2, "Also fixed")]);
-    const merged = mergeBySequence(loaded, page, "ada", none);
+    const merged = mergeByPosition(loaded, page, "ada", none);
     expect(merged.map((entry) => entry.text)).toEqual([
       "Message 1",
       "Fixed",
@@ -328,7 +331,7 @@ describe("edited messages", () => {
     expect(reread.text).toBe(held.text);
     // Nothing new: the very same object.
     expect(newerMessage(held, toMessageView(alsoSent("Before"), "ada"), "ada", none)).toBe(held);
-    const merged = mergeBySequence([held], [toMessageView(alsoSent("After"), "ada")], "ada", none);
+    const merged = mergeByPosition([held], [toMessageView(alsoSent("After"), "ada")], "ada", none);
     expect(merged[0]?.reply?.parentExcerpt).toBe("After");
   });
 });
@@ -362,7 +365,7 @@ describe("deleted messages", () => {
 });
 
 /** A message from someone only in Slack (or an app) named `name`, at `change`. */
-const fromSlack = (name: string, kind: "person" | "app" = "person", change = 0): Message => ({
+const fromSlack = (name: string, kind: "person" | "app" = "person", change = 0): PlacedMessage => ({
   ...message(1),
   author: null,
   slackAuthor: { slackPersonId: "s-dana", name, kind, company: null, hasPicture: false },

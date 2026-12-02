@@ -222,6 +222,14 @@ export const MessageView = Schema.Struct({
   id: Schema.String,
   /** Its place in the channel: 1 for the first message, then one more each time. */
   sequence: Schema.Int,
+  /**
+   * Its place in the channel by time (`Message.position`), the order of
+   * the main list and of a thread's replies; 0 for a copy read with none
+   * (an edit's, a delete's or a reaction's answer), which only ever
+   * stands for a message held already and takes its position. The window
+   * has no use for it: the lists come in order.
+   */
+  position: Schema.Int,
   /** `null` when the account that wrote it no longer exists. */
   author: Schema.NullOr(MessageAuthorView),
   /**

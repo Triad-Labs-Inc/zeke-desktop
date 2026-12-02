@@ -96,6 +96,7 @@ const written = (
 ): MessageEncoded => ({
   id: `m-${sequence}`,
   sequence,
+  position: sequence,
   author: { userId: "u-grace", name: "Grace Hopper" },
   isOwn: false,
   text,

@@ -616,7 +616,7 @@ describe("A thread's New", () => {
             const queries = world.server.requests
               .filter((request) => request.method === "GET" && request.path.split("?")[0] === path)
               .map((request) => request.path.split("?")[1] ?? "");
-            assert.include(queries, `after=${reply.sequence}&limit=100`);
+            assert.include(queries, `positions=1&afterPosition=${reply.position}&limit=100`);
           }),
         );
       }),

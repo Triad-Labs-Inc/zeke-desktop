@@ -216,6 +216,7 @@ describe("the large view's picture and its message", () => {
   const withFiles: ListedMessage = {
     id: "m-1",
     sequence: 1,
+    position: 1,
     author: { userId: "u-1", name: "Ada" },
     isOwn: false,
     text: "",
