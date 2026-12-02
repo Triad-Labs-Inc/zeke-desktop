@@ -35,12 +35,14 @@ import {
   ChannelList,
   ChannelSequences,
   channelSequencesPath,
+  conversationsPath,
   MessageChanges,
   MessagePage,
   messagesAfterPath,
   messagesBeforePath,
   messagesByPositionPath,
   messagesChangedAfterPath,
+  OpenedConversation,
   SlackChannelLinked,
   ThreadPage,
   threadRepliesPath,
@@ -2974,6 +2976,146 @@ describe("pages by position of a linked channel", () => {
               lines.map((line) => [line.sequence, line.position]),
               copies.map((copy) => [copy.top, copy.topPosition ?? undefined]),
             );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "linked to an existing channel, the line's notice makes an app by sequence (the desktop 0.1.6) reload the channel's newest page once, and nothing new is in it: its changes are empty, nobody's counts move, and the channel list keeps its order",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, []);
+            const generalId = yield* generalOf(team);
+            yield* sendAs(team, team.ada, generalId, `before the link <@${team.linus.user.id}>`);
+            yield* sendAs(team, team.linus, generalId, "Linus before the link");
+            // A conversation too, so the list has entries in order of their newest.
+            const opened = yield* expectJson(
+              yield* team.fetchSlack(
+                conversationsPath(team.workspaceId),
+                jsonRequest("POST", team.ada.token, { userIds: [team.linus.user.id] }),
+              ),
+              200,
+              OpenedConversation,
+            );
+            yield* sendAs(team, team.ada, opened.conversation.id, "a word in private");
+
+            /** What `session`'s app by sequence reads of the workspace and of general. */
+            const heldBy = (session: TestSession) =>
+              Effect.gen(function* () {
+                const page = yield* expectJson(
+                  yield* team.fetchSlack(messagesBeforePath(team.workspaceId, generalId), {
+                    headers: bearer(session.token),
+                  }),
+                  200,
+                  MessagePage,
+                );
+                const sequences = yield* expectJson(
+                  yield* team.fetchSlack(channelSequencesPath(team.workspaceId), {
+                    headers: bearer(session.token),
+                  }),
+                  200,
+                  ChannelSequences,
+                );
+                const list = yield* expectJson(
+                  yield* team.fetchSlack(workspaceChannelsPath(team.workspaceId), {
+                    headers: bearer(session.token),
+                  }),
+                  200,
+                  ChannelList,
+                );
+                return {
+                  newest: yield* rawGet(
+                    team,
+                    messagesBeforePath(team.workspaceId, generalId),
+                    session,
+                  ),
+                  messages: page.messages,
+                  latestSequence: page.latestSequence,
+                  latestChange: page.latestChange ?? 0,
+                  counts: sequences.channels.map((channel) => ({
+                    channelId: channel.channelId,
+                    unreadCount: channel.unreadCount,
+                    mentionCount: channel.mentionCount,
+                  })),
+                  // The link gives general its Slack mark; the rest, the
+                  // order and each conversation's place, stays.
+                  list: {
+                    ...list,
+                    channels: list.channels.map(({ slack: _slack, ...channel }) => channel),
+                  },
+                };
+              });
+            const sessions = [team.ada, team.linus];
+            const before = yield* Effect.forEach(sessions, heldBy);
+            assert.deepStrictEqual(
+              before.map((held) => held.counts.find((row) => row.channelId === generalId)),
+              [
+                { channelId: generalId, unreadCount: 1, mentionCount: 0 },
+                { channelId: generalId, unreadCount: 1, mentionCount: 1 },
+              ],
+            );
+            for (const held of before) {
+              assert.strictEqual(held.messages.length, 2);
+              assert.deepInclude(
+                held.list.conversations.map((conversation) => conversation.id),
+                opened.conversation.id,
+              );
+            }
+            team.recordedRooms.told.splice(0);
+
+            const linked = yield* link(team);
+            assert.strictEqual(linked.channelId, generalId);
+            const [copy] = yield* copiesOf(team, linked);
+            // The notice an app by sequence hears: no facts, at the band's top.
+            assert.deepInclude(
+              team.recordedRooms.told.map((entry) => entry.command),
+              {
+                kind: "ChannelMessage",
+                channelId: generalId,
+                sequence: copy?.top ?? 0,
+                position: copy?.topPosition ?? 0,
+                isPublic: true,
+                sent: null,
+              },
+            );
+            // The band's top is far past the newest message the app holds,
+            // further than the 0.1.6 app catches up after (its
+            // `maxCatchUpDistance`), so it reloads the newest page in place
+            // of reading after it. Once: before the line was told, the first
+            // notice above the band after a link did the same.
+            assert.isAbove((copy?.top ?? 0) - (before[0]?.latestSequence ?? 0), 500);
+
+            /** What each app by sequence reads on the notice: what it read before. */
+            const assertNothingNew = Effect.forEach(sessions, (session, index) =>
+              Effect.gen(function* () {
+                const held = before[index];
+                const changesPath = messagesChangedAfterPath(team.workspaceId, generalId, {
+                  changedAfter: held?.latestChange ?? 0,
+                });
+                const changes = yield* expectJson(
+                  yield* team.fetchSlack(changesPath, { headers: bearer(session.token) }),
+                  200,
+                  MessageChanges,
+                );
+                assert.deepStrictEqual(changes.messages, []);
+                assertNothingByPosition(yield* rawGet(team, changesPath, session));
+                const now = yield* heldBy(session);
+                // The newest page holds the same messages, with no position and no line.
+                assertNothingByPosition(now.newest);
+                assert.deepStrictEqual(now.messages, held?.messages);
+                assert.deepStrictEqual(now.counts, held?.counts);
+                assert.deepStrictEqual(now.list, held?.list);
+              }),
+            );
+            yield* assertNothingNew;
+            // The same once the copy, of a channel with no history, has run.
+            yield* team.takeHistory();
+            yield* assertNothingNew;
           }),
         undefined,
         { history: smallSteps },
