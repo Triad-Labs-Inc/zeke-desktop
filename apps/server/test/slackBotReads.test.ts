@@ -1170,3 +1170,119 @@ describe("a private linked channel nobody connected is in", () => {
     timeout * 2,
   );
 });
+
+const dana = "U0000DAN01";
+
+describe("a message's author, read as the bot", () => {
+  it.live(
+    "in a private channel only the bot is in: an author Zeke never read is read as the bot, and no email is kept",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            // Dana's email is Grace's sign-in email: a token that saw it
+            // would match them.
+            team.slack.addUser({
+              id: dana,
+              teamId: team.slack.teams.test.id,
+              realName: "Dana Okafor",
+              email: team.grace.user.email,
+              emailConfirmed: true,
+            });
+            team.slack.callers.splice(0);
+            yield* deliverAndTake(
+              team,
+              hiringMessage(team, { user: dana, text: "From Dana", ts: liveTs() }, [
+                { userId: botUserOf(team), isBot: true },
+              ]),
+            );
+            assert.deepStrictEqual(callersOf(team, "users.info"), [botUserOf(team)]);
+            const shown = (yield* pageOf(team, linked, team.ada)).find(
+              (message) => message.text === "From Dana",
+            );
+            assert.strictEqual(shown?.slackAuthor?.name, "Dana Okafor");
+            assert.isNull(shown?.author);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "an app's message is read with bots.info as the bot",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            team.slack.addBot({ id: "B0000NOR01", appId: "A0000NOR01", name: "Northwind Alerts" });
+            team.slack.callers.splice(0);
+            yield* deliverAndTake(
+              team,
+              hiringMessage(
+                team,
+                {
+                  subtype: "bot_message",
+                  bot_id: "B0000NOR01",
+                  text: "Deploy finished",
+                  ts: liveTs(),
+                },
+                [{ userId: botUserOf(team), isBot: true }],
+              ),
+            );
+            assert.deepStrictEqual(callersOf(team, "bots.info"), [botUserOf(team)]);
+            const shown = (yield* pageOf(team, linked, team.ada)).find(
+              (message) => message.text === "Deploy finished",
+            );
+            assert.strictEqual(shown?.slackAuthor?.name, "Northwind Alerts");
+            assert.strictEqual(shown?.slackAuthor?.kind, "app");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "with SLACK_BOT=off, after a rollback: an author is read with a person's token, as before",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const off = team.withSetUp(fakeSlackSetUp);
+            team.slack.addUser({
+              id: dana,
+              teamId: team.slack.teams.test.id,
+              realName: "Dana Okafor",
+            });
+            team.slack.changeChannel(general, {
+              members: [...team.slack.membersOf(general), dana],
+            });
+            team.slack.callers.splice(0);
+            const callsBefore = botCalls(team).length;
+            const response = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.message(team.slack.teams.test.id, general, {
+                  type: "message",
+                  user: dana,
+                  text: "Dana while off",
+                  ts: liveTs(),
+                }),
+              ),
+            );
+            assert.strictEqual(response.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.deepStrictEqual(callersOf(team, "users.info"), [team.slack.people.ada.id]);
+            assert.strictEqual(botCalls(team).length, callsBefore);
+            assert.include(yield* textsOf(team, linked, off.fetchSlack), "Dana while off");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});

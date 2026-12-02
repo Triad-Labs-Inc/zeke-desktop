@@ -136,7 +136,7 @@ export const fakeSlackSetUp: SlackSetUp = {
 
 /** The bot's scopes the stand-in grants unless told otherwise. */
 export const fakeBotScopes =
-  "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history";
+  "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history,users:read";
 
 /** The stand-in's bot user of a team (Zeke Sync's), and the bot's id. */
 export const fakeBotUserId = (teamId: string) => `U0BOT${teamId.slice(-6)}`;

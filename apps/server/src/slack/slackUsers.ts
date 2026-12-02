@@ -95,7 +95,12 @@ const emailOf = (
   user: typeof SlackUser.Type,
   emailsReadable: boolean,
   neverMatched: boolean,
+  tellsNoEmail: boolean,
 ): { readonly email: string | null; readonly emailTold: boolean } => {
+  // A read that may never say an email (the bot's): not even "none".
+  if (tellsNoEmail) {
+    return { email: null, emailTold: false };
+  }
   if (neverMatched || user.is_email_confirmed === false) {
     return { email: null, emailTold: true };
   }
@@ -109,13 +114,16 @@ const emailOf = (
  * the Slack team `connectedTeamId`, or `None` for something that is not a
  * Slack user. `emailsReadable`: whether whoever read it could see emails
  * (the read's token has `users:read.email`; an event's object, `true`,
- * since the field's presence says it). The company name is left for the
- * read to fill in.
+ * since the field's presence says it). `tellsNoEmail`: a read that never
+ * says anything of the email (the Zeke Sync bot's, which has no
+ * `users:read.email`), not even that there is none, so a stored email and
+ * its match stay. The company name is left for the read to fill in.
  */
 export const toPersonInput = (
   value: unknown,
   connectedTeamId: string,
   emailsReadable: boolean,
+  options: { readonly tellsNoEmail?: boolean } = {},
 ): Option.Option<SlackPersonInput> =>
   Option.map(decodeUser(value), (user) => {
     const profile = user.profile ?? null;
@@ -133,7 +141,7 @@ export const toPersonInput = (
       name,
       displayName: present(profile?.display_name),
       imageUrl: httpsImage(profile?.image_72) ?? httpsImage(profile?.image_48),
-      ...emailOf(user, emailsReadable, isApp || isExternal),
+      ...emailOf(user, emailsReadable, isApp || isExternal, options.tellsNoEmail === true),
       kind: isApp ? "app" : "person",
       botId: present(profile?.bot_id),
       appId: present(profile?.api_app_id),

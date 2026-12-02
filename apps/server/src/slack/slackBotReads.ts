@@ -18,10 +18,11 @@ import { SlackTokenRevoked } from "./slackApi.ts";
  * - `conversations.history` and `conversations.replies` through the live
  *   consumer's `readSlack` (`slackInbound.ts`): the history copy, a
  *   reaction's message (`liveMessageAt`), a reply's parent, an edit read
- *   again. Its other reads there (`users.info`, `team.info`, `bots.info`,
- *   `conversations.info`, `chat.getPermalink`) and the file copy's stay
- *   with people's tokens: the bot has no `users:read`, and the file copy
- *   keeps its readers.
+ *   again; and `users.info` and `bots.info` there, a message's author
+ *   (with `users:read`, never `users:read.email`: a person the bot reads
+ *   tells Zeke no email, so a stored one stays). Its other reads there
+ *   (`team.info`, `conversations.info`, `chat.getPermalink`) and the file
+ *   copy's stay with people's tokens.
  * - A link's boundary (`Slack.ts`, `boundaryOf`).
  * - The lost-post read of a post whose answer was lost (`slackOutbound.ts`).
  * - Downloading a file left in Slack (`slackFileReaders.ts`, the `bot`

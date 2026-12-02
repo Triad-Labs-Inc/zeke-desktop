@@ -204,15 +204,19 @@ export class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
  * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps):
  * a live read waiting on one is noted (`noteSlackLiveReadWaiting`), and
  * the copy steps aside for it.
- *
- * They are also the methods the Zeke Sync bot reads first in a linked
- * channel it is in (`slackBotReads.ts`): a channel's and a thread's
- * messages, which its `channels:history` and `groups:history` cover. The
- * others keep people's tokens (`users.info`, `team.info` and `bots.info`
- * need `users:read`, which the bot lacks; `conversations.info`,
- * `chat.getPermalink` and the file copy's reads).
  */
 const sharedReadMethods = new Set(["conversations.history", "conversations.replies"]);
+
+/**
+ * The methods the Zeke Sync bot reads first in a linked channel it is in
+ * (`slackBotReads.ts`): a channel's and a thread's messages
+ * (`channels:history`, `groups:history`) and their authors (`users.info`,
+ * `bots.info`: `users:read`, never `users:read.email`, so a person read by
+ * the bot never tells Zeke an email). The others keep people's tokens:
+ * `team.info` (no `team:read`), `conversations.info`,
+ * `chat.getPermalink` and the file copy's reads.
+ */
+const botReadMethods = new Set([...sharedReadMethods, "users.info", "bots.info"]);
 
 /** Slack's rate limit or Slack out of reach: a read waits, whatever the token. */
 export const isWait = (failure: unknown): failure is SlackRateLimited | SlackUnavailable =>
@@ -758,7 +762,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
   /**
    * A Slack read with the first token of the linked channel that answers:
    * `None` when nobody could read it (no reader, or each refused). For
-   * the methods the bot reads ({@link sharedReadMethods}), the Zeke Sync bot
+   * the methods the bot reads ({@link botReadMethods}), the Zeke Sync bot
    * goes first where it is in the channel (`readAsBot`, `SLACK_BOT=on`
    * only), after the same pause and live-read checks, and people's tokens
    * read only when it does not; `reader` is `null` for the bot.
@@ -816,7 +820,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
           return yield* new RetryLater({ seconds: failure.retryAfterSeconds, rateLimited: true });
         });
-      if (shared) {
+      if (botReadMethods.has(method)) {
         const asBot = yield* deps
           .readAsBot(linked, (token) => call(token, null))
           .pipe(Effect.result);
@@ -890,13 +894,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         slackApi.userInfo(token, slackUserId).pipe(
           Effect.map((value) => ({
             value,
-            // Never the bot's (`users.info` is not one of its reads).
+            byBot: reader === null,
             emailsReadable: reader !== null && grantsEmails(reader.scopes),
           })),
         ),
       );
-      const person = Option.flatMap(user, ({ value, emailsReadable }) =>
-        toPersonInput(value, linked.teamId, emailsReadable),
+      // Read by the bot (no `users:read.email`): it tells no email, never a
+      // new one and never none, so a stored email and its match stay.
+      const person = Option.flatMap(user, ({ value, byBot, emailsReadable }) =>
+        toPersonInput(value, linked.teamId, emailsReadable, { tellsNoEmail: byBot }),
       );
       if (Option.isNone(person)) {
         return undefined;

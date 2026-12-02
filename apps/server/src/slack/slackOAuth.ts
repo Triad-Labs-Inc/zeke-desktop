@@ -76,7 +76,9 @@ export const slackUserScopesToAsk = (
  * their Zeke name and picture (`chat:write`, `chat:write.customize`,
  * `files:write`), joining a linked public channel (`channels:join`), and
  * reading the linked channels it is in (`channels:read`, `groups:read`,
- * `channels:history`, `groups:history`, `files:read`).
+ * `channels:history`, `groups:history`, `files:read`) and their authors
+ * (`users:read`, for `users.info` and `bots.info`; never
+ * `users:read.email`: the bot reads no email).
  */
 export const slackBotScopes = [
   "chat:write",
@@ -88,6 +90,7 @@ export const slackBotScopes = [
   "groups:read",
   "channels:history",
   "groups:history",
+  "users:read",
 ] as const;
 
 /**
