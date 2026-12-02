@@ -64,6 +64,17 @@ export const slackWorkspaceStatuses = ["connected", "disconnected"] as const;
 /** Who ended a Slack link: an owner or admin, or Slack uninstalling the app. */
 export const slackDisconnectReasons = ["admin", "slack"] as const;
 
+/**
+ * The Zeke Sync bot of a workspace's Slack connection
+ * (`slack_workspaces.bot_state`): never approved, its token held, or its
+ * token gone (Slack revoked it, it no longer decrypts, or the connection
+ * ended).
+ */
+export const slackBotStates = ["none", "ready", "revoked"] as const;
+
+/** Whose Slack token waits to be revoked (`slack_tokens_to_revoke.kind`). */
+export const slackRevokeKinds = ["user", "bot"] as const;
+
 /** Whether a member's Slack token works (`slack_accounts.status`). */
 export const slackAccountStatuses = ["connected", "revoked"] as const;
 
@@ -1396,6 +1407,16 @@ export const messageFiles = pgTable(
  *   (`slack_accounts`) and removes nothing else.
  * - `connected_by` becomes null when that user is deleted: it is only a
  *   record of who connected it.
+ * - The Zeke Sync bot (`bot_*`, `SLACK_BOT=on` only): its token, encrypted
+ *   as a user token is but bound to the workspace and the Slack team
+ *   (`slack-bot-token:v1:<workspace>:<team>`), held only while
+ *   `bot_state` is `ready`, with the bot's Slack user, bot and app ids and
+ *   the scopes Slack granted it; who approved it last and when
+ *   (`bot_approved_by` becomes null when that user is deleted). `revoked`
+ *   once the token went (Slack revoked it, it no longer decrypts, or the
+ *   connection ended: a disconnect, an uninstall, the last user token);
+ *   every way out moves the token to the revocation queue (kind `bot`),
+ *   except Slack's own `tokens_revoked`, whose token is dead.
  *
  * A Slack workspace is connected to at most one Zeke workspace at a time
  * (the partial unique index), since Slack's events are routed by it.
@@ -1413,6 +1434,17 @@ export const slackWorkspaces = pgTable(
     connectedAt: timestamp("connected_at", { withTimezone: true }).notNull(),
     disconnectedAt: timestamp("disconnected_at", { withTimezone: true }),
     disconnectReason: text("disconnect_reason", { enum: slackDisconnectReasons }),
+    botTokenCiphertext: bytes("bot_token_ciphertext"),
+    botTokenIv: bytes("bot_token_iv"),
+    botTokenKeyVersion: smallint("bot_token_key_version"),
+    botUserId: text("bot_user_id"),
+    botId: text("bot_id"),
+    appId: text("app_id"),
+    botScopes: text("bot_scopes"),
+    botState: text("bot_state", { enum: slackBotStates }).default("none").notNull(),
+    botApprovedBy: text("bot_approved_by").references(() => users.id, { onDelete: "set null" }),
+    botApprovedAt: timestamp("bot_approved_at", { withTimezone: true }),
+    botRevokedAt: timestamp("bot_revoked_at", { withTimezone: true }),
   },
   (table) => [
     // One Zeke workspace per Slack workspace while connected; it also finds
@@ -1420,6 +1452,21 @@ export const slackWorkspaces = pgTable(
     uniqueIndex("slack_workspaces_connected_team_idx")
       .on(table.slackTeamId)
       .where(sql`${table.status} = 'connected'`),
+    // Whether a queued bot token's bot is ready, before it is revoked
+    // (`claimSlackTokensToRevoke`), and a Slack event's bot user.
+    index("slack_workspaces_ready_bot_idx")
+      .on(table.slackTeamId, table.botUserId)
+      .where(sql`${table.botState} = 'ready'`),
+    check(
+      "slack_workspaces_bot_state_check",
+      sql`${table.botState} in ${valueList(slackBotStates)}`,
+    ),
+    // The whole token if and only if ready, with its ids and who approved
+    // it; `bot_revoked_at` if and only if revoked.
+    check(
+      "slack_workspaces_bot_token_check",
+      sql`(${table.botState} = 'ready') = (${table.botTokenCiphertext} is not null) and (${table.botTokenCiphertext} is null) = (${table.botTokenIv} is null) and (${table.botTokenCiphertext} is null) = (${table.botTokenKeyVersion} is null) and (${table.botState} <> 'ready' or (${table.botUserId} is not null and ${table.botId} is not null and ${table.appId} is not null and ${table.botScopes} is not null and ${table.botApprovedAt} is not null)) and (${table.botState} = 'revoked') = (${table.botRevokedAt} is not null)`,
+    ),
     check(
       "slack_workspaces_status_check",
       sql`${table.status} in ${valueList(slackWorkspaceStatuses)}`,
@@ -1527,6 +1574,14 @@ export const slackAccounts = pgTable(
  * `purpose` is `workspace` (connect the Zeke workspace, and the starter's
  * own account with it) or `own` (only the starter's own account; not used
  * yet). `desktop_build` is which app the callback page opens.
+ *
+ * A `workspace` attempt with `SLACK_BOT=on` may hold the Zeke Sync bot's
+ * token too (`bot_*`, encrypted for the workspace and the Slack team, as
+ * `slack_workspaces` keeps it), with its ids and scopes, beside the user
+ * token: the finish moves both, and whatever ends the attempt lets go of
+ * both. A Worker from before the bot empties the user token alone, so the
+ * check allows a bot token left on a finished or ended attempt; the
+ * sweep queues it when the attempt expires.
  */
 export const slackOAuthAttempts = pgTable(
   "slack_oauth_attempts",
@@ -1552,6 +1607,13 @@ export const slackOAuthAttempts = pgTable(
     finishCodeHash: text("finish_code_hash").unique(),
     finishExpiresAt: timestamp("finish_expires_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    botTokenCiphertext: bytes("bot_token_ciphertext"),
+    botTokenIv: bytes("bot_token_iv"),
+    botTokenKeyVersion: smallint("bot_token_key_version"),
+    botUserId: text("bot_user_id"),
+    botId: text("bot_id"),
+    appId: text("app_id"),
+    botScopes: text("bot_scopes"),
   },
   (table) => [
     foreignKey({
@@ -1578,10 +1640,13 @@ export const slackOAuthAttempts = pgTable(
     ),
     // The pending connection is written whole, with its finish code, and
     // only after the state was spent; its token is held only until the
-    // finish moves it to `slack_accounts`.
+    // finish moves it to `slack_accounts`. The bot's token, ids and scopes
+    // are held whole. Not tied to the user token: a Worker from before the
+    // bot empties only that one (a rollback after `SLACK_BOT=on`), and the
+    // sweep queues what it left.
     check(
       "slack_oauth_attempts_result_check",
-      sql`(${table.finishCodeHash} is null) = (${table.slackTeamId} is null) and (${table.finishCodeHash} is null) = (${table.slackTeamName} is null) and (${table.finishCodeHash} is null) = (${table.slackUserId} is null) and (${table.finishCodeHash} is null) = (${table.scopes} is null) and (${table.finishCodeHash} is null) = (${table.finishExpiresAt} is null) and (${table.finishCodeHash} is null or ${table.stateUsedAt} is not null) and (${table.finishedAt} is null or ${table.finishCodeHash} is not null) and (${table.tokenCiphertext} is null) = (${table.tokenIv} is null) and (${table.tokenCiphertext} is null) = (${table.tokenKeyVersion} is null) and (${table.tokenCiphertext} is not null) = (${table.finishCodeHash} is not null and ${table.finishedAt} is null)`,
+      sql`(${table.finishCodeHash} is null) = (${table.slackTeamId} is null) and (${table.finishCodeHash} is null) = (${table.slackTeamName} is null) and (${table.finishCodeHash} is null) = (${table.slackUserId} is null) and (${table.finishCodeHash} is null) = (${table.scopes} is null) and (${table.finishCodeHash} is null) = (${table.finishExpiresAt} is null) and (${table.finishCodeHash} is null or ${table.stateUsedAt} is not null) and (${table.finishedAt} is null or ${table.finishCodeHash} is not null) and (${table.tokenCiphertext} is null) = (${table.tokenIv} is null) and (${table.tokenCiphertext} is null) = (${table.tokenKeyVersion} is null) and (${table.tokenCiphertext} is not null) = (${table.finishCodeHash} is not null and ${table.finishedAt} is null) and (${table.botTokenCiphertext} is null) = (${table.botTokenIv} is null) and (${table.botTokenCiphertext} is null) = (${table.botTokenKeyVersion} is null) and (${table.botTokenCiphertext} is null) = (${table.botUserId} is null) and (${table.botTokenCiphertext} is null) = (${table.botId} is null) and (${table.botTokenCiphertext} is null) = (${table.appId} is null) and (${table.botTokenCiphertext} is null) = (${table.botScopes} is null)`,
     ),
   ],
 );
@@ -1607,6 +1672,11 @@ export const slackOAuthAttempts = pgTable(
  * - `slack_team_id` and `slack_user_id`: whose grant it is, for the check
  *   of a live account. The team is null only for an install on a whole
  *   Enterprise organisation, which Zeke never keeps.
+ * - `kind`: `user` (a person's token, encrypted for `workspace_id` and
+ *   `user_id`) or `bot` (the Zeke Sync bot's, encrypted for `workspace_id`
+ *   and `slack_team_id`; `user_id` is empty and `slack_user_id` is the
+ *   bot's Slack user). A bot's row is forgotten while that bot is ready on
+ *   a connected workspace of that team.
  * - `next_try_at`: when it may be tried next; a try claims it a while ahead,
  *   so two runs never call Slack for the same row, and a run cut short
  *   leaves it for the hourly sweep. `tries` counts the claims, for the
@@ -1626,11 +1696,17 @@ export const slackTokensToRevoke = pgTable(
     queuedAt: timestamp("queued_at", { withTimezone: true }).defaultNow().notNull(),
     nextTryAt: timestamp("next_try_at", { withTimezone: true }).defaultNow().notNull(),
     tries: integer("tries").default(0).notNull(),
+    kind: text("kind", { enum: slackRevokeKinds }).default("user").notNull(),
   },
   (table) => [
     // The rows due, oldest first, for the sweep.
     index("slack_tokens_to_revoke_next_try_idx").on(table.nextTryAt),
     check("slack_tokens_to_revoke_tries_check", sql`${table.tries} >= 0`),
+    // A bot's token names no person, and has its team to decrypt by.
+    check(
+      "slack_tokens_to_revoke_kind_check",
+      sql`${table.kind} in ${valueList(slackRevokeKinds)} and (${table.kind} = 'bot') = (${table.userId} = '') and (${table.kind} = 'user' or ${table.slackTeamId} is not null)`,
+    ),
   ],
 );
 

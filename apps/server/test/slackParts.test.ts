@@ -15,13 +15,17 @@ import {
 } from "../src/slack/slackApi.ts";
 import {
   grantsReadMarks,
+  slackAuthorizeUrl,
+  slackBotEvents,
+  slackBotInviteScopes,
+  slackBotScopes,
   slackReadMarkScopes,
   slackRequiredUserScopes,
   slackUserScopesToAsk,
 } from "../src/slack/slackOAuth.ts";
 import { SlackMessage, slackFilesOf } from "../src/slack/slackInbound.ts";
 import { slackUserEvents } from "../src/slack/slackRoutes.ts";
-import { askReadMarksOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
+import { askReadMarksOf, botOnOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
 import { isSlackSigned, slackSignatureOf } from "../src/slack/slackSignature.ts";
 import {
   decryptToken,
@@ -30,6 +34,7 @@ import {
   readTokenKeyBytes,
   SlackTokenKeyInvalid,
   SlackTokenUnreadable,
+  tokenAdditionalData,
 } from "../src/slack/slackTokens.ts";
 import { fakeSlackApp, makeFakeSlack } from "./fakeSlack.ts";
 
@@ -68,6 +73,38 @@ describe("token encryption", () => {
       ]) {
         assert.instanceOf(yield* Effect.flip(attempt), SlackTokenUnreadable);
       }
+    }),
+  );
+
+  it.effect("binds a bot token to the workspace and the Slack team, never to a person's row", () =>
+    Effect.gen(function* () {
+      const key = yield* Effect.promise(() => importTokenKey(new Uint8Array(32).fill(7)));
+      const bot = { kind: "bot", workspaceId: owner.workspaceId, slackTeamId: "T0TEST" } as const;
+      const stored = yield* encryptToken(key, "a-made-up-bot-token", bot);
+      assert.strictEqual(yield* decryptToken(key, stored, bot), "a-made-up-bot-token");
+      assert.strictEqual(
+        new TextDecoder().decode(tokenAdditionalData(bot)),
+        `slack-bot-token:v1:${owner.workspaceId}:T0TEST`,
+      );
+      for (const attempt of [
+        decryptToken(key, stored, { ...bot, slackTeamId: "T0OTHER" }),
+        decryptToken(key, stored, {
+          ...bot,
+          workspaceId: "00000000-0000-4000-8000-000000000002",
+        }),
+        // A person whose id is the team's reads it as a user token: refused.
+        decryptToken(key, stored, { workspaceId: owner.workspaceId, userId: "T0TEST" }),
+      ]) {
+        assert.instanceOf(yield* Effect.flip(attempt), SlackTokenUnreadable);
+      }
+      const userStored = yield* encryptToken(key, "a-made-up-user-token", {
+        workspaceId: owner.workspaceId,
+        userId: "T0TEST",
+      });
+      assert.instanceOf(
+        yield* Effect.flip(decryptToken(key, userStored, bot)),
+        SlackTokenUnreadable,
+      );
     }),
   );
 
@@ -287,23 +324,58 @@ describe("the app's settings file", () => {
     return [...block.matchAll(/- ([a-z.:]+)/g)].map((match) => match[1]);
   };
 
-  it("asks for exactly the user scopes the server asks Slack for, and no bot", () => {
-    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true)]);
-    assert.notMatch(manifest, /\n {4}bot:/);
-    assert.notMatch(manifest, /\nfeatures:/);
+  const eventsOf = (key: string) => {
+    const block = new RegExp(`\\n {4}${key}:\\n((?: {6}- [a-z._]+\\n)+)`).exec(manifest)?.[1] ?? "";
+    return [...block.matchAll(/- ([a-z._]+)/g)].map((match) => match[1]);
+  };
+
+  it("asks for exactly the user scopes the server asks Slack for with SLACK_BOT=on", () => {
+    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true)]);
   });
 
-  it("marks exactly the scopes of read marks optional, the scopes SLACK_READ_MARKS=off leaves out", () => {
-    assert.deepStrictEqual(scopesOf("user_optional"), [...slackReadMarkScopes]);
+  it("marks exactly the scopes of read marks and the bot's invite optional", () => {
+    assert.deepStrictEqual(scopesOf("user_optional"), [
+      ...slackReadMarkScopes,
+      ...slackBotInviteScopes,
+    ]);
     assert.deepStrictEqual(slackUserScopesToAsk(false), [...slackRequiredUserScopes]);
+    assert.deepStrictEqual(slackUserScopesToAsk(true), [
+      ...slackRequiredUserScopes,
+      ...slackReadMarkScopes,
+    ]);
+    assert.deepStrictEqual(slackUserScopesToAsk(false, true), [
+      ...slackRequiredUserScopes,
+      ...slackBotInviteScopes,
+    ]);
     assert.include(manifest, "SLACK_READ_MARKS");
   });
 
-  it("subscribes to exactly the user events the events route acts on", () => {
-    const block = /\n {4}user_events:\n((?: {6}- [a-z._]+\n)+)/.exec(manifest)?.[1] ?? "";
-    const events = [...block.matchAll(/- ([a-z._]+)/g)].map((match) => match[1]);
-    assert.deepStrictEqual(events, [...slackUserEvents]);
-    assert.notMatch(manifest, /\n {4}bot_events:/);
+  it("has the bot Zeke Sync with exactly the code's bot scopes, and no token rotation", () => {
+    assert.deepStrictEqual(scopesOf("bot"), [...slackBotScopes]);
+    assert.match(
+      manifest,
+      /\nfeatures:\n {2}bot_user:\n {4}display_name: Zeke Sync\n {4}always_online: false\n/,
+    );
+    assert.include(manifest, "token_rotation_enabled: false");
+    assert.include(manifest, "SLACK_BOT");
+  });
+
+  it("subscribes to exactly the user events and the bot events the code names", () => {
+    assert.deepStrictEqual(eventsOf("user_events"), [...slackUserEvents]);
+    assert.deepStrictEqual(eventsOf("bot_events"), [...slackBotEvents]);
+  });
+
+  it("keeps its descriptions within Slack's lengths", () => {
+    const short = /\n {2}description: "([^"]*)"\n/.exec(manifest)?.[1] ?? "";
+    assert.isAtMost(short.length, 140);
+    assert.isAbove(short.length, 0);
+    const long = (/\n {2}long_description: >-\n((?: {4}.*\n)+)/.exec(manifest)?.[1] ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "")
+      .join(" ");
+    assert.isAtLeast(long.length, 175);
+    assert.isAtMost(long.length, 4000);
   });
 
   it("says to paste it into Slack and replace the placeholder there, never in the repository", () => {
@@ -332,6 +404,66 @@ describe("the scopes of read marks", () => {
       );
     }),
   );
+});
+
+describe("the Zeke Sync bot's switch and the authorize address", () => {
+  it.effect("is off unless SLACK_BOT is on, and another value stops the start", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* botOnOf(Option.none()));
+      assert.isFalse(yield* botOnOf(Option.some("off")));
+      assert.isFalse(yield* botOnOf(Option.some("")));
+      assert.isTrue(yield* botOnOf(Option.some(" ON ")));
+      const exit = yield* Effect.exit(botOnOf(Option.some("yes")));
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(
+        Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "",
+        "SLACK_BOT must be on or off",
+      );
+    }),
+  );
+
+  it.effect("the set-up is off by default", () =>
+    Effect.gen(function* () {
+      const setUp = yield* slackSetUpOf([
+        some(fakeSlackApp.clientId),
+        some(fakeSlackApp.clientSecret),
+        some(fakeSlackApp.signingSecret),
+        some(fakeSlackApp.tokenKey),
+      ]);
+      assert.isFalse(setUp?.botOn);
+    }),
+  );
+
+  const base = {
+    clientId: fakeSlackApp.clientId,
+    state: "state",
+    redirectUri: "https://example.com/api/slack/oauth/callback",
+  };
+
+  it("asks scope= only when given the bot's scopes", () => {
+    const off = new URL(slackAuthorizeUrl({ ...base, scopes: slackUserScopesToAsk(true) }));
+    assert.isNull(off.searchParams.get("scope"));
+    assert.deepStrictEqual(
+      [...off.searchParams.keys()],
+      ["client_id", "user_scope", "state", "redirect_uri"],
+    );
+    const empty = new URL(slackAuthorizeUrl({ ...base, scopes: ["users:read"], botScopes: [] }));
+    assert.isNull(empty.searchParams.get("scope"));
+    const on = new URL(
+      slackAuthorizeUrl({
+        ...base,
+        scopes: slackUserScopesToAsk(true, true),
+        botScopes: slackBotScopes,
+        team: "T0TEST",
+      }),
+    );
+    assert.strictEqual(on.searchParams.get("scope"), slackBotScopes.join(","));
+    assert.strictEqual(
+      on.searchParams.get("user_scope"),
+      [...slackRequiredUserScopes, ...slackReadMarkScopes, ...slackBotInviteScopes].join(","),
+    );
+    assert.strictEqual(on.searchParams.get("team"), "T0TEST");
+  });
 });
 
 describe("a Slack message's files as the map writes them", () => {

@@ -10,7 +10,9 @@ import {
   disconnectSlackWorkspace,
   type EncryptedSlackToken,
   endSlackConnectAttempt,
+  findReadySlackBotOfTeam,
   findSlackAccountToken,
+  findSlackBotToken,
   findSlackJobToken,
   findSlackChannelRow,
   findSlackConnectFinish,
@@ -36,9 +38,11 @@ import {
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
   markSlackAppUninstalled,
+  markSlackBotDead,
   markSlackTokensRevoked,
   matchSlackPerson,
   queueSlackTokenRevoke,
+  releaseSlackBotsOfDisconnected,
   requestSlackChannelsRefresh,
   requestSlackPeopleRefresh,
   saveSlackLinkBoundary,
@@ -50,6 +54,7 @@ import {
   type SlackJob,
   type SlackReadMarkKey,
   type SlackReadToken,
+  type SlackBotGrant,
   type SlackConnectionDetails,
   type SlackPeopleSummary,
   slackRevokeGiveUpDays,
@@ -126,6 +131,7 @@ import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
 import {
   grantsReadMarks,
   slackAuthorizeUrl,
+  slackBotScopes,
   slackRedirectUri,
   slackUserScopesToAsk,
 } from "./slack/slackOAuth.ts";
@@ -136,6 +142,7 @@ import {
   importTokenKey,
   type TokenKey,
   type TokenOwner,
+  type UserTokenOwner,
 } from "./slack/slackTokens.ts";
 import {
   databaseFailures,
@@ -180,6 +187,8 @@ export interface SlackSetUp {
   readonly signingSecret: Redacted.Redacted;
   readonly tokenKeyBytes: Uint8Array;
   readonly askReadMarks: boolean;
+  /** `SLACK_BOT=on`: the bot's scopes are asked for and Zeke Sync can be approved. */
+  readonly botOn: boolean;
 }
 
 /**
@@ -346,6 +355,8 @@ const toConnection = (
   details: SlackConnectionDetails,
   people: SlackPeopleSummary | null,
   channelCount: number | null | undefined,
+  /** With `SLACK_BOT=on`: whether this member may approve the bot. `null` leaves the bot out. */
+  botView: { readonly canApprove: boolean } | null,
 ): SlackConnection => ({
   _tag: "SlackConnection",
   available,
@@ -362,8 +373,25 @@ const toConnection = (
     details.workspace === null
       ? null
       : {
-          ...details.workspace,
+          teamName: details.workspace.teamName,
+          status: details.workspace.status,
+          connectedByName: details.workspace.connectedByName,
           connectedAt: DateTime.fromDateUnsafe(details.workspace.connectedAt),
+          disconnectedBy: details.workspace.disconnectedBy,
+          // Only with `SLACK_BOT=on`: with it off nothing may promise the bot.
+          ...(botView === null
+            ? {}
+            : {
+                bot: {
+                  state: details.workspace.botState,
+                  ...(details.workspace.botApprovedByName === null
+                    ? {}
+                    : { approvedByName: details.workspace.botApprovedByName }),
+                },
+                ...(botView.canApprove && details.workspace.status === "connected"
+                  ? { canApproveBot: true }
+                  : {}),
+              }),
         },
   account:
     details.account === null
@@ -693,6 +721,21 @@ export class Slack extends Context.Service<
       call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
     ) => Effect.Effect<Option.Option<A>, SlackCallFailure | WorkspacesUnavailable>;
 
+    /**
+     * Runs `call` with the workspace's Zeke Sync bot token: the one way any
+     * call to Slack as the bot starts, acting for nobody. `None` without
+     * a connected workspace whose bot is ready, with `SLACK_BOT=off`
+     * (the switch is checked here, for every call as the bot), or without
+     * the Slack app set up. A token that no longer decrypts, or that Slack answers is
+     * dead, turns the bot `revoked` (`markSlackBotDead`) and queues the
+     * token, with a fixed log line, and the room is told; the workspace
+     * stays connected, and the call fails with `SlackTokenRevoked`.
+     */
+    readonly withBotToken: <A>(
+      workspaceId: string,
+      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    ) => Effect.Effect<Option.Option<A>, SlackCallFailure | WorkspacesUnavailable>;
+
     /** Whether a request to the events address is Slack's (`slackSignature.ts`). */
     readonly isSigned: (input: {
       readonly timestamp: string | undefined;
@@ -707,6 +750,7 @@ export class Slack extends Context.Service<
     readonly tokensRevoked: (
       teamId: string,
       slackUserIds: ReadonlyArray<string>,
+      botUserIds?: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable>;
 
     /** Slack's `app_uninstalled`: answers the Zeke workspace it disconnected, if any. */
@@ -875,6 +919,7 @@ export class Slack extends Context.Service<
     channelChanged: () => Effect.fail(workspacesUnavailable),
     personChanged: () => Effect.fail(workspacesUnavailable),
     withAccountToken: () => Effect.fail(workspacesUnavailable),
+    withBotToken: () => Effect.fail(workspacesUnavailable),
     isSigned: () => Effect.succeed(false),
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
@@ -970,7 +1015,10 @@ export class Slack extends Context.Service<
      */
     const revokeOne = (key: TokenKey, row: ClaimedSlackRevoke): Effect.Effect<void> =>
       Effect.gen(function* () {
-        const owner = { workspaceId: row.workspaceId, userId: row.userId };
+        const owner: TokenOwner =
+          row.kind === "bot"
+            ? { kind: "bot", workspaceId: row.workspaceId, slackTeamId: row.slackTeamId }
+            : { workspaceId: row.workspaceId, userId: row.userId };
         const token = yield* decryptToken(key, row.token, owner).pipe(Effect.option);
         if (Option.isNone(token)) {
           yield* Effect.logWarning(
@@ -1085,12 +1133,24 @@ export class Slack extends Context.Service<
           owner,
         );
         const id = yield* run(
-          queueSlackTokenRevoke({
-            ...owner,
-            slackTeamId: grant.teamId,
-            slackUserId: grant.slackUserId,
-            token: encrypted,
-          }),
+          queueSlackTokenRevoke(
+            owner.kind === "bot"
+              ? {
+                  kind: "bot",
+                  workspaceId: owner.workspaceId,
+                  userId: "",
+                  slackTeamId: owner.slackTeamId,
+                  slackUserId: grant.slackUserId,
+                  token: encrypted,
+                }
+              : {
+                  workspaceId: owner.workspaceId,
+                  userId: owner.userId,
+                  slackTeamId: grant.teamId,
+                  slackUserId: grant.slackUserId,
+                  token: encrypted,
+                },
+          ),
         );
         yield* revokeQueuedSoon([id]);
       }).pipe(
@@ -1107,7 +1167,7 @@ export class Slack extends Context.Service<
      * logs it in a fixed sentence and tells the room. Never fails.
      */
     const accountTokenDead = (
-      owner: TokenOwner,
+      owner: UserTokenOwner,
       tokenIv: Uint8Array,
       reason: "slack" | "unreadable",
     ) =>
@@ -1131,12 +1191,47 @@ export class Slack extends Context.Service<
               ).pipe(
                 // A workspace's last token: every link was turned off with it.
                 Effect.andThen(tellChanged(owner.workspaceId, changed.workspaceDisconnected)),
+                // The bot's token, queued with the workspace's last one.
+                Effect.andThen(
+                  changed.workspaceDisconnected ? revokeQueuedSoon(changed.queued) : Effect.void,
+                ),
               ),
         ),
         Effect.catchTags({
           DatabaseError: (error) =>
             Effect.logWarning(`Marking a dead Slack token failed: ${error.reason} failed`),
           TimeoutError: () => Effect.logWarning("Marking a dead Slack token failed: timed out"),
+        }),
+      );
+
+    /**
+     * Marks the workspace's bot token dead (`markSlackBotDead`, by its IV):
+     * the bot turns `revoked`, its token is queued (revoked soon, or kept
+     * for the old key when unreadable), a fixed sentence is logged and the
+     * room told. The workspace stays connected. Never fails.
+     */
+    const botTokenDead = (
+      workspaceId: string,
+      tokenIv: Uint8Array,
+      reason: "slack" | "unreadable",
+    ) =>
+      run(markSlackBotDead({ workspaceId, tokenIv })).pipe(
+        Effect.flatMap((changed) =>
+          !changed.botRevoked
+            ? Effect.void
+            : Effect.logWarning(
+                reason === "unreadable"
+                  ? "A stored Slack bot token no longer decrypts; the bot is marked revoked."
+                  : "Slack said a stored Slack bot token is dead; the bot is marked revoked.",
+              ).pipe(
+                Effect.andThen(tellChanged(workspaceId, false)),
+                Effect.andThen(reason === "slack" ? revokeQueuedSoon(changed.queued) : Effect.void),
+              ),
+        ),
+        Effect.catchTags({
+          DatabaseError: (error) =>
+            Effect.logWarning(`Marking a dead Slack bot token failed: ${error.reason} failed`),
+          TimeoutError: () => Effect.logWarning("Marking a dead Slack bot token failed: timed out"),
         }),
       );
 
@@ -1165,6 +1260,25 @@ export class Slack extends Context.Service<
               yield* accountTokenDead(member, stored.token.iv, "unreadable");
             }
           }
+          // The bot's too, with `SLACK_BOT=on`: the view never says it is
+          // ready with a token Zeke cannot read.
+          if (setUp.botOn) {
+            const bot = yield* run(findSlackBotToken(member.workspaceId));
+            if (bot !== undefined) {
+              const key = yield* keyOf(setUp.tokenKeyBytes);
+              const readable = yield* decryptToken(key, bot.token, {
+                kind: "bot",
+                workspaceId: member.workspaceId,
+                slackTeamId: bot.slackTeamId,
+              }).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+              if (!readable) {
+                yield* botTokenDead(member.workspaceId, bot.token.iv, "unreadable");
+              }
+            }
+          }
         }
         const details = yield* run(findSlackConnection(member));
         const people =
@@ -1177,13 +1291,15 @@ export class Slack extends Context.Service<
           details,
           people,
           channelCount,
+          setUp?.botOn === true ? { canApprove: canManageSlack(member.role) } : null,
         );
       }).pipe(Effect.catchTags(databaseFailures));
 
     /**
-     * Runs `call` with one account's stored token, read from its row
-     * (`owner`): a token that no longer decrypts, or that Slack answers is
-     * dead, marks that account (`accountTokenDead`) and fails with
+     * Runs `call` with one stored token, read from its row (`owner`: an
+     * account's, or the workspace's bot's): a token that no longer
+     * decrypts, or that Slack answers is dead, marks that account
+     * (`accountTokenDead`) or bot (`botTokenDead`) and fails with
      * `SlackTokenRevoked`. Only for a server with the Slack app set up.
      */
     const withStoredToken = <A, E = SlackCallFailure>(
@@ -1194,16 +1310,18 @@ export class Slack extends Context.Service<
     ): Effect.Effect<A, E | SlackTokenRevoked> =>
       Effect.gen(function* () {
         const key = yield* keyOf(setUpKey);
+        const dead = (reason: "slack" | "unreadable") =>
+          owner.kind === "bot"
+            ? botTokenDead(owner.workspaceId, stored.iv, reason)
+            : accountTokenDead(owner, stored.iv, reason);
         const token = yield* decryptToken(key, stored, owner).pipe(Effect.option);
         if (Option.isNone(token)) {
-          yield* accountTokenDead(owner, stored.iv, "unreadable");
+          yield* dead("unreadable");
           return yield* new SlackTokenRevoked();
         }
         return yield* call(Redacted.make(token.value)).pipe(
           Effect.tapError((failure) =>
-            failure instanceof SlackTokenRevoked
-              ? accountTokenDead(owner, stored.iv, "slack")
-              : Effect.void,
+            failure instanceof SlackTokenRevoked ? dead("slack") : Effect.void,
           ),
         );
       });
@@ -1223,6 +1341,31 @@ export class Slack extends Context.Service<
           return Option.none();
         }
         return Option.some(yield* withStoredToken(setUp.tokenKeyBytes, member, stored.token, call));
+      });
+
+    const withBotToken = <A>(
+      workspaceId: string,
+      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    ): Effect.Effect<Option.Option<A>, SlackCallFailure | WorkspacesUnavailable> =>
+      Effect.gen(function* () {
+        // With `SLACK_BOT=off` no call is made as the bot, whatever is stored.
+        if (setUp === undefined || !setUp.botOn) {
+          return Option.none();
+        }
+        const stored = yield* run(findSlackBotToken(workspaceId)).pipe(
+          Effect.catchTags(databaseFailures),
+        );
+        if (stored === undefined) {
+          return Option.none();
+        }
+        return Option.some(
+          yield* withStoredToken(
+            setUp.tokenKeyBytes,
+            { kind: "bot", workspaceId, slackTeamId: stored.slackTeamId },
+            stored.token,
+            call,
+          ),
+        );
       });
 
     /** A connected account's token for a read that acts for nobody (`listSlackReadTokens`). */
@@ -1570,38 +1713,170 @@ export class Slack extends Context.Service<
           clientSecret: setUp.clientSecret,
         });
         const owner = { workspaceId: attempt.workspaceId, userId: attempt.userId };
-        // Every path below that keeps no token queues it instead of
-        // revoking it here: the same grant may be connected already.
-        const giveUpGrant = queueGrant(owner, grant, grant.token);
-        if (grant.teamId === null) {
+        const grantTeamId = grant.teamId;
+        const botGrant = grant.bot;
+        const key = yield* keyOf(setUp.tokenKeyBytes);
+        /** `auth.test` with the bot's token, asked at most once: whose bot it is. */
+        let botIdentity:
+          | Option.Option<{
+              readonly teamId: string;
+              readonly slackUserId: string;
+              readonly botId: string | null;
+            }>
+          | undefined;
+        const identifyBot = Effect.suspend(() =>
+          botGrant === undefined
+            ? Effect.succeed(Option.none())
+            : botIdentity !== undefined
+              ? Effect.succeed(botIdentity)
+              : slackApi.testAuth(botGrant.token).pipe(
+                  Effect.option,
+                  Effect.tap((found) =>
+                    Effect.sync(() => {
+                      botIdentity = found;
+                    }),
+                  ),
+                ),
+        );
+        /** The bot's Slack user: Slack's `bot_user_id`, else `auth.test`'s. */
+        const botUserIdOf = Effect.gen(function* () {
+          if (botGrant === undefined) {
+            return null;
+          }
+          if (botGrant.botUserId !== null) {
+            return botGrant.botUserId;
+          }
+          const found = yield* identifyBot;
+          return Option.isSome(found) ? found.value.slackUserId : null;
+        });
+        let botGivenUp = false;
+        /**
+         * The one way out for what the callback does not keep: the person's
+         * token (`all`) and the bot's, queued for revocation, never revoked
+         * here (the same grant may be connected already). The bot's is
+         * queued once, encrypted for the workspace and the team, by its
+         * Slack user; without a team (an Enterprise install) or a known bot
+         * user it cannot be queued, and is revoked at once instead, unless
+         * it is the very token the team's connected workspace's bot holds.
+         */
+        const giveUp = (what: "all" | "bot") =>
+          Effect.gen(function* () {
+            if (what === "all") {
+              yield* queueGrant(owner, grant, grant.token);
+            }
+            if (botGrant === undefined || botGivenUp) {
+              return;
+            }
+            botGivenUp = true;
+            const botUserId = yield* botUserIdOf;
+            if (grantTeamId === null || botUserId === null) {
+              // The token the ready bot of the team's connected workspace
+              // holds (this one or another) is left alone, as the queue's
+              // claim would leave it.
+              const held =
+                grantTeamId === null ? undefined : yield* run(findReadySlackBotOfTeam(grantTeamId));
+              if (held !== undefined && grantTeamId !== null) {
+                const heldToken = yield* decryptToken(key, held.token, {
+                  kind: "bot",
+                  workspaceId: held.workspaceId,
+                  slackTeamId: grantTeamId,
+                }).pipe(Effect.option);
+                if (Option.contains(heldToken, Redacted.value(botGrant.token))) {
+                  return;
+                }
+              }
+              // It cannot be queued (the queue keeps a token by its team
+              // and Slack user), so it is revoked here, once, as a best
+              // effort: `auth.revoke` with the token itself needs nothing
+              // else. A failure leaves it at Slack.
+              yield* Effect.logWarning(
+                "A Slack bot token whose team or bot user is unknown cannot be queued; it is revoked at once.",
+              );
+              yield* slackApi
+                .revoke(botGrant.token)
+                .pipe(
+                  Effect.catch((failure) =>
+                    logSlackFailure("Revoking a Slack bot token that cannot be queued", failure),
+                  ),
+                );
+              return;
+            }
+            yield* queueGrant(
+              { kind: "bot", workspaceId: attempt.workspaceId, slackTeamId: grantTeamId },
+              { teamId: grantTeamId, slackUserId: botUserId },
+              botGrant.token,
+            );
+          });
+        if (grantTeamId === null) {
           // An install for a whole Enterprise organisation, which Zeke
           // does not take: it connects one Slack workspace.
-          yield* giveUpGrant;
+          yield* giveUp("all");
           return { kind: "refused" } as const;
         }
-        const who = yield* slackApi.testAuth(grant.token).pipe(Effect.tapError(() => giveUpGrant));
-        if (who.teamId !== grant.teamId || who.slackUserId !== grant.slackUserId) {
-          yield* giveUpGrant;
+        if (grant.rotating || botGrant?.rotating === true) {
+          // Token rotation is on for the app: its tokens expire, and Zeke
+          // keeps no refresh token. Refused, and every token is queued.
+          yield* Effect.logWarning(
+            "Slack gave an expiring token (token rotation is on); the connection is refused.",
+          );
+          yield* giveUp("all");
           return { kind: "refused" } as const;
         }
-        const token = yield* encryptToken(
-          yield* keyOf(setUp.tokenKeyBytes),
-          Redacted.value(grant.token),
-          owner,
-        );
+        const who = yield* slackApi
+          .testAuth(grant.token)
+          .pipe(Effect.tapError(() => giveUp("all")));
+        if (who.teamId !== grantTeamId || who.slackUserId !== grant.slackUserId) {
+          yield* giveUp("all");
+          return { kind: "refused" } as const;
+        }
+        // The bot is kept only for a workspace connection with
+        // `SLACK_BOT=on`, once `auth.test` says it is a bot of this team;
+        // any other bot token is queued and the person's connection goes on.
+        let bot: SlackBotGrant | undefined;
+        if (botGrant !== undefined) {
+          if (!setUp.botOn || attempt.purpose !== "workspace") {
+            yield* giveUp("bot");
+          } else {
+            const found = yield* identifyBot;
+            const botWho = Option.getOrUndefined(found);
+            if (
+              botWho === undefined ||
+              botWho.teamId !== grantTeamId ||
+              botWho.botId === null ||
+              botGrant.appId === null ||
+              (botGrant.botUserId !== null && botGrant.botUserId !== botWho.slackUserId)
+            ) {
+              yield* giveUp("all");
+              return { kind: "refused" } as const;
+            }
+            bot = {
+              token: yield* encryptToken(key, Redacted.value(botGrant.token), {
+                kind: "bot",
+                workspaceId: attempt.workspaceId,
+                slackTeamId: grantTeamId,
+              }),
+              botUserId: botWho.slackUserId,
+              botId: botWho.botId,
+              appId: botGrant.appId,
+              scopes: botGrant.scopes,
+            };
+          }
+        }
+        const token = yield* encryptToken(key, Redacted.value(grant.token), owner);
         const finishCode = yield* generateOneTimeValue;
         const held = yield* run(
           holdSlackConnectResult(attempt.attemptId, {
-            slackTeamId: grant.teamId,
+            slackTeamId: grantTeamId,
             slackTeamName: grant.teamName ?? who.teamName ?? unnamedTeam,
             slackUserId: grant.slackUserId,
             scopes: grant.scopes,
             token,
             finishCodeHash: yield* hashOneTimeValue(finishCode),
+            ...(bot === undefined ? {} : { bot }),
           }),
-        ).pipe(Effect.tapError(() => giveUpGrant));
+        ).pipe(Effect.tapError(() => giveUp("all")));
         if (!held) {
-          yield* giveUpGrant;
+          yield* giveUp("all");
           return { kind: "expired" } as const;
         }
         return {
@@ -1671,14 +1946,20 @@ export class Slack extends Context.Service<
               SlackNotConnectedHere: () => Effect.fail(notConnected),
             }),
           );
+          // The bot is asked for only by a workspace connection on a
+          // server with `SLACK_BOT=on`, which names the Slack workspace
+          // already connected (approving Zeke Sync re-runs the connection
+          // there); with it off, the address is as it was before the bot.
+          const askBot = setUp.botOn && request.purpose === "workspace";
           return {
             _tag: "SlackConnectStarted" as const,
             authorizeUrl: slackAuthorizeUrl({
               clientId: Redacted.value(setUp.clientId),
               state,
               redirectUri,
-              scopes: slackUserScopesToAsk(setUp.askReadMarks),
-              team: started.connectedTeamId,
+              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn),
+              ...(askBot ? { botScopes: slackBotScopes } : {}),
+              team: request.purpose === "own" || askBot ? started.connectedTeamId : null,
             }),
             attemptId: started.attemptId,
           };
@@ -1937,6 +2218,8 @@ export class Slack extends Context.Service<
 
       withAccountToken,
 
+      withBotToken,
+
       isSigned: ({ timestamp, signature, body }) =>
         setUp === undefined
           ? Effect.succeed(false)
@@ -1951,8 +2234,8 @@ export class Slack extends Context.Service<
               });
             }),
 
-      tokensRevoked: (teamId, slackUserIds) =>
-        run(markSlackTokensRevoked({ teamId, slackUserIds })).pipe(
+      tokensRevoked: (teamId, slackUserIds, botUserIds = []) =>
+        run(markSlackTokensRevoked({ teamId, slackUserIds, botUserIds })).pipe(
           Effect.tap((revoked) =>
             revoked.disconnected
               ? Effect.logWarning(
@@ -1960,6 +2243,8 @@ export class Slack extends Context.Service<
                 )
               : Effect.void,
           ),
+          // The bot's token, when the workspace's last user token went.
+          Effect.tap((revoked) => revokeQueuedSoon(revoked.queued)),
           Effect.map((revoked) =>
             revoked.workspaceIds.map((workspaceId) => ({
               workspaceId,
@@ -1970,7 +2255,14 @@ export class Slack extends Context.Service<
         ),
 
       appUninstalled: (teamId) =>
-        run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
+        run(markSlackAppUninstalled({ teamId })).pipe(
+          // The bot's token, queued with the uninstall.
+          Effect.tap((ended) =>
+            ended === undefined ? Effect.void : revokeQueuedSoon(ended.queued),
+          ),
+          Effect.map((ended) => ended?.workspaceId),
+          Effect.catchTags(databaseFailures),
+        ),
 
       ...inbox,
 
@@ -2031,6 +2323,23 @@ export class Slack extends Context.Service<
             deleted === 0
               ? Effect.void
               : Effect.logInfo(`The Slack sweep removed ${deleted} expired attempts.`),
+          ),
+          Effect.catchTags(databaseFailures),
+          Effect.ignore,
+        );
+        // A bot a Worker from before the bot left ready on a disconnected
+        // workspace (a rollback) is queued, then revoked with the rest.
+        yield* run(
+          releaseSlackBotsOfDisconnected(
+            options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
+          Effect.tap((queued) =>
+            queued.length === 0
+              ? Effect.void
+              : Effect.logInfo(
+                  `The Slack sweep queued ${queued.length} bot tokens of disconnected workspaces.`,
+                ),
           ),
           Effect.catchTags(databaseFailures),
           Effect.ignore,

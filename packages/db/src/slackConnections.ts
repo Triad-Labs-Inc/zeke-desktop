@@ -104,7 +104,9 @@ import {
  * - {@link markSlackAccountDead} acts for Slack's answer to a call made
  *   with one account's token (or that token failing to decrypt), matched
  *   by the row's own token IV, so a token replaced meanwhile is left
- *   alone.
+ *   alone; {@link markSlackBotDead} does the same for the workspace's bot
+ *   token, and {@link findSlackBotToken} reads it for a call that acts for
+ *   nobody.
  * - {@link sweepSlackConnectAttempts}, {@link claimSlackTokensToRevoke} and
  *   {@link settleSlackTokenRevoke} act for nobody, on expired attempts and
  *   on the revocation queue.
@@ -262,6 +264,20 @@ import {
  * in `members.ts`), an account's whose token no longer decrypts
  * ({@link markSlackAccountDead}, kept so the old key, put back, can still
  * revoke it), and the callback's ({@link queueSlackTokenRevoke}).
+ *
+ * The Zeke Sync bot's token (`SLACK_BOT=on`) lives on the workspace's row
+ * (step 5), encrypted for the workspace and the Slack team, and is queued
+ * as kind `bot` the same way: by a disconnect, an uninstall, the last user
+ * token going (Slack's or a dead one), a finish that brings another bot
+ * user or another team ({@link finishSlackConnect}), a token that no
+ * longer works ({@link markSlackBotDead}), and whatever ends an attempt
+ * holding one (it is held beside the person's token, and leaves with it).
+ * Slack's `tokens_revoked` naming the bot user ends the bot alone, dead,
+ * and the workspace stays connected. The same bot user approved again is
+ * the same grant, replaced in place with nothing queued, and the claim
+ * forgets a queued bot token while that bot user is ready on a connected
+ * row of its team (or held by an attempt waiting to finish).
+ *
  * The server then revokes each at Slack apart from the others, and the
  * hourly sweep tries again what is left ({@link claimSlackTokensToRevoke}).
  * Slack adds the new scopes to the grant the person already gave
@@ -300,6 +316,29 @@ const tokenOf = (row: {
 /** A row's token columns, emptied. */
 const noToken = { tokenCiphertext: null, tokenIv: null, tokenKeyVersion: null };
 
+/** An attempt's bot columns, emptied. */
+const noAttemptBot = {
+  botTokenCiphertext: null,
+  botTokenIv: null,
+  botTokenKeyVersion: null,
+  botUserId: null,
+  botId: null,
+  appId: null,
+  botScopes: null,
+};
+
+/** An attempt's token columns, the bot's with them, emptied. */
+const noAttemptToken = { ...noToken, ...noAttemptBot };
+
+/** What a workspace's bot keeps once its token went: no token, and when. */
+const botRevoked = {
+  botState: "revoked" as const,
+  botRevokedAt: sql`now()`,
+  botTokenCiphertext: null,
+  botTokenIv: null,
+  botTokenKeyVersion: null,
+};
+
 /** What a row holding a token answers when it lets go of it, for the queue. */
 const releasedColumns = (table: typeof slackAccounts | typeof slackOAuthAttempts) => ({
   workspaceId: table.workspaceId,
@@ -311,22 +350,55 @@ const releasedColumns = (table: typeof slackAccounts | typeof slackOAuthAttempts
   keyVersion: table.tokenKeyVersion,
 });
 
+/** What an attempt answers when it lets go of its tokens: {@link releasedColumns} and the bot's. */
+const attemptReleasedColumns = {
+  ...releasedColumns(slackOAuthAttempts),
+  botCiphertext: slackOAuthAttempts.botTokenCiphertext,
+  botIv: slackOAuthAttempts.botTokenIv,
+  botKeyVersion: slackOAuthAttempts.botTokenKeyVersion,
+  botUserId: slackOAuthAttempts.botUserId,
+};
+
 /** The Slack users of rows {@link releasedColumns} read, for their memberships. */
 const slackUserIdsOf = (rows: ReadonlyArray<{ readonly slackUserId: string | null }>) =>
   rows.flatMap((row) => (row.slackUserId === null ? [] : [row.slackUserId]));
 
 /** A token leaving our rows, with whose it is: what the revocation queue keeps. */
 export interface SlackTokenToRevoke {
-  /** The row it was encrypted for: its encryption names both ids. */
+  /**
+   * A person's token (the default), or the Zeke Sync bot's: encrypted for
+   * the workspace and the Slack team, with an empty `userId` and the bot's
+   * Slack user as `slackUserId`.
+   */
+  readonly kind?: "user" | "bot";
+  /** The row it was encrypted for: a person's encryption names both ids. */
   readonly workspaceId: string;
   readonly userId: string;
-  /** `null` only for an install on a whole Enterprise organisation. */
+  /** `null` only for an install on a whole Enterprise organisation; a bot's always has it. */
   readonly slackTeamId: string | null;
   readonly slackUserId: string;
   readonly token: EncryptedSlackToken;
 }
 
-/** A row letting go of its token, as {@link releasedColumns} reads it. */
+/** A workspace's bot token leaving our rows, for the queue. */
+const botToRevoke = (bot: {
+  readonly workspaceId: string;
+  readonly slackTeamId: string;
+  readonly botUserId: string;
+  readonly token: EncryptedSlackToken;
+}): SlackTokenToRevoke => ({
+  kind: "bot",
+  workspaceId: bot.workspaceId,
+  userId: "",
+  slackTeamId: bot.slackTeamId,
+  slackUserId: bot.botUserId,
+  token: bot.token,
+});
+
+/**
+ * A row letting go of its token, as {@link releasedColumns} reads it (an
+ * attempt's bot token too, as {@link attemptReleasedColumns} reads it).
+ */
 interface ReleasedRow {
   readonly workspaceId: string;
   readonly userId: string;
@@ -335,34 +407,62 @@ interface ReleasedRow {
   readonly ciphertext: Uint8Array | null;
   readonly iv: Uint8Array | null;
   readonly keyVersion: number | null;
+  readonly botCiphertext?: Uint8Array | null;
+  readonly botIv?: Uint8Array | null;
+  readonly botKeyVersion?: number | null;
+  readonly botUserId?: string | null;
 }
+
+/** The tokens `released` rows let go of, for the queue: each person's, and an attempt's bot's. */
+const releasedEntries = (released: ReadonlyArray<ReleasedRow>): ReadonlyArray<SlackTokenToRevoke> =>
+  released.flatMap((row): ReadonlyArray<SlackTokenToRevoke> => {
+    const token = tokenOf(row);
+    const bot = tokenOf({
+      ciphertext: row.botCiphertext ?? null,
+      iv: row.botIv ?? null,
+      keyVersion: row.botKeyVersion ?? null,
+    });
+    return [
+      ...(token === undefined || row.slackUserId === null
+        ? []
+        : [
+            {
+              workspaceId: row.workspaceId,
+              userId: row.userId,
+              slackTeamId: row.slackTeamId,
+              slackUserId: row.slackUserId,
+              token,
+            },
+          ]),
+      ...(bot === undefined ||
+      row.slackTeamId === null ||
+      row.botUserId === undefined ||
+      row.botUserId === null
+        ? []
+        : [
+            botToRevoke({
+              workspaceId: row.workspaceId,
+              slackTeamId: row.slackTeamId,
+              botUserId: row.botUserId,
+              token: bot,
+            }),
+          ]),
+    ];
+  });
 
 /**
  * Moves the tokens of `released` rows (as {@link releasedColumns} reads
  * them) to the revocation queue, inside the transaction that dropped
- * them, and answers the queued rows' ids. Rows that held no token are
- * skipped; none at all costs no statement.
+ * them, with `more` (a workspace's bot token), and answers the queued
+ * rows' ids. Rows that held no token are skipped; none at all costs no
+ * statement.
  */
 const queueReleased = (
   tx: Transaction,
   released: ReadonlyArray<ReleasedRow>,
-): Effect.Effect<ReadonlyArray<string>, DatabaseError> => {
-  const entries = released.flatMap((row): ReadonlyArray<SlackTokenToRevoke> => {
-    const token = tokenOf(row);
-    return token === undefined || row.slackUserId === null
-      ? []
-      : [
-          {
-            workspaceId: row.workspaceId,
-            userId: row.userId,
-            slackTeamId: row.slackTeamId,
-            slackUserId: row.slackUserId,
-            token,
-          },
-        ];
-  });
-  return insertToRevoke(tx, entries);
-};
+  more: ReadonlyArray<SlackTokenToRevoke> = [],
+): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
+  insertToRevoke(tx, [...releasedEntries(released), ...more]);
 
 const insertToRevoke = (
   tx: Transaction,
@@ -374,6 +474,7 @@ const insertToRevoke = (
         .insert(slackTokensToRevoke)
         .values(
           entries.map((entry) => ({
+            kind: entry.kind ?? "user",
             workspaceId: entry.workspaceId,
             userId: entry.userId,
             slackTeamId: entry.slackTeamId,
@@ -415,7 +516,7 @@ const holdsToken = isNotNull(slackOAuthAttempts.tokenCiphertext);
 const endHoldingAttempts = (tx: Transaction, condition: SQL | undefined) =>
   Effect.gen(function* () {
     const held = yield* tx
-      .select({ id: slackOAuthAttempts.id, ...releasedColumns(slackOAuthAttempts) })
+      .select({ id: slackOAuthAttempts.id, ...attemptReleasedColumns })
       .from(slackOAuthAttempts)
       .where(and(condition, holdsToken))
       .orderBy(asc(slackOAuthAttempts.id))
@@ -426,7 +527,7 @@ const endHoldingAttempts = (tx: Transaction, condition: SQL | undefined) =>
     }
     yield* tx
       .update(slackOAuthAttempts)
-      .set({ finishedAt: sql`now()`, ...noToken })
+      .set({ finishedAt: sql`now()`, ...noAttemptToken })
       .where(
         inArray(
           slackOAuthAttempts.id,
@@ -437,6 +538,58 @@ const endHoldingAttempts = (tx: Transaction, condition: SQL | undefined) =>
     return held;
   });
 
+/**
+ * The workspace's bot token, while ready, leaving its row (step 5, which
+ * the caller holds or takes here): the row's bot turns `revoked` and the
+ * token is answered for the queue (none when the bot was not ready, or,
+ * with `tokenIv`, holds another token). A disconnect, an uninstall, the
+ * last user token going and a dead bot token ({@link markSlackBotDead})
+ * take it; `bot_user_id` and the rest stay, as a record.
+ */
+const releaseBotOf = (
+  tx: Transaction,
+  workspaceId: string,
+  tokenIv?: Uint8Array,
+): Effect.Effect<ReadonlyArray<SlackTokenToRevoke>, DatabaseError> =>
+  Effect.gen(function* () {
+    const ready = and(
+      eq(slackWorkspaces.workspaceId, workspaceId),
+      eq(slackWorkspaces.botState, "ready"),
+      tokenIv === undefined ? undefined : eq(slackWorkspaces.botTokenIv, tokenIv),
+    );
+    const [held] = yield* tx
+      .select({
+        slackTeamId: slackWorkspaces.slackTeamId,
+        botUserId: slackWorkspaces.botUserId,
+        ciphertext: slackWorkspaces.botTokenCiphertext,
+        iv: slackWorkspaces.botTokenIv,
+        keyVersion: slackWorkspaces.botTokenKeyVersion,
+      })
+      .from(slackWorkspaces)
+      .where(ready)
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (held === undefined) {
+      return [];
+    }
+    yield* tx
+      .update(slackWorkspaces)
+      .set(botRevoked)
+      .where(ready)
+      .pipe(Effect.mapError(toDatabaseError));
+    const token = tokenOf(held);
+    return token === undefined || held.botUserId === null
+      ? []
+      : [
+          botToRevoke({
+            workspaceId,
+            slackTeamId: held.slackTeamId,
+            botUserId: held.botUserId,
+            token,
+          }),
+        ];
+  });
+
 /** A workspace's Slack connection as one member sees it. */
 export interface SlackConnectionDetails {
   readonly workspace: {
@@ -445,6 +598,10 @@ export interface SlackConnectionDetails {
     readonly connectedByName: string | null;
     readonly connectedAt: Date;
     readonly disconnectedBy: "admin" | "slack" | null;
+    /** The Zeke Sync bot: never approved, ready, or its token gone. */
+    readonly botState: "none" | "ready" | "revoked";
+    /** Who approved the bot last, while ready; `null` otherwise or once that user is deleted. */
+    readonly botApprovedByName: string | null;
   } | null;
   readonly account: {
     readonly status: "connected" | "revoked";
@@ -519,6 +676,11 @@ export const findSlackConnection = (
         connectedByName: users.name,
         connectedAt: slackWorkspaces.connectedAt,
         disconnectedBy: slackWorkspaces.disconnectReason,
+        botState: slackWorkspaces.botState,
+        // By the user's primary key, only while ready.
+        botApprovedByName: sql<
+          string | null
+        >`(select approver.name from ${users} as approver where approver.id = ${slackWorkspaces.botApprovedBy} and ${slackWorkspaces.botState} = 'ready')`,
       })
       .from(slackWorkspaces)
       .leftJoin(users, eq(users.id, slackWorkspaces.connectedBy))
@@ -601,6 +763,94 @@ export const findSlackAccountToken = (
   }).pipe(Effect.withSpan("findSlackAccountToken"));
 
 /**
+ * The workspace's Zeke Sync bot token, while the workspace is connected
+ * and its bot ready, with the Slack team and the bot's Slack user;
+ * `undefined` otherwise. For a call to Slack as the bot, which acts for
+ * nobody: its answer goes to {@link markSlackBotDead} when the token turns
+ * out dead. By the primary key.
+ */
+export const findSlackBotToken = (
+  workspaceId: string,
+): Effect.Effect<
+  | {
+      readonly slackTeamId: string;
+      readonly botUserId: string;
+      readonly token: EncryptedSlackToken;
+    }
+  | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(workspaceId)) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        slackTeamId: slackWorkspaces.slackTeamId,
+        botUserId: slackWorkspaces.botUserId,
+        ciphertext: slackWorkspaces.botTokenCiphertext,
+        iv: slackWorkspaces.botTokenIv,
+        keyVersion: slackWorkspaces.botTokenKeyVersion,
+      })
+      .from(slackWorkspaces)
+      .where(
+        and(
+          eq(slackWorkspaces.workspaceId, workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.botState, "ready"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const token = row === undefined ? undefined : tokenOf(row);
+    return row === undefined || token === undefined || row.botUserId === null
+      ? undefined
+      : { slackTeamId: row.slackTeamId, botUserId: row.botUserId, token };
+  }).pipe(Effect.withSpan("findSlackBotToken"));
+
+/**
+ * The ready bot token of the Zeke workspace connected to Slack team
+ * `teamId`, if any, with that workspace's id (it was encrypted for it):
+ * for the callback to leave alone a bot token it cannot queue that is the
+ * very token held there, as the queue's claim spares a ready bot of the
+ * team. By the connected team's unique index.
+ */
+export const findReadySlackBotOfTeam = (
+  teamId: string,
+): Effect.Effect<
+  { readonly workspaceId: string; readonly token: EncryptedSlackToken } | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (teamId.includes("\u0000")) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        workspaceId: slackWorkspaces.workspaceId,
+        ciphertext: slackWorkspaces.botTokenCiphertext,
+        iv: slackWorkspaces.botTokenIv,
+        keyVersion: slackWorkspaces.botTokenKeyVersion,
+      })
+      .from(slackWorkspaces)
+      .where(
+        and(
+          eq(slackWorkspaces.slackTeamId, teamId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.botState, "ready"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const token = row === undefined ? undefined : tokenOf(row);
+    return row === undefined || token === undefined
+      ? undefined
+      : { workspaceId: row.workspaceId, token };
+  }).pipe(Effect.withSpan("findReadySlackBotOfTeam"));
+
+/**
  * Starts connecting: records an attempt with the hash of the `state` the
  * server sends to Slack. `workspace`: only an owner or admin
  * (`canManageSlack`), by the role locked now. `own`: any member, only
@@ -609,8 +859,10 @@ export const findSlackAccountToken = (
  * spent, refused at the callback, or finished) are deleted: nothing more
  * can come of them. Fails with {@link SlackAttemptsWaiting} while
  * {@link maxWaitingSlackAttempts} of theirs hold a token and can still
- * finish. Answers the attempt's id and, for `own`, the connected Slack
- * workspace's id, for the authorize address's `team` hint.
+ * finish. Answers the attempt's id and the connected Slack workspace's
+ * id (`null` while not connected), for the authorize address's `team`
+ * hint: an `own` attempt's, and approving Zeke Sync in the connected Slack
+ * workspace (`SLACK_BOT=on`).
  */
 export const startSlackConnectAttempt = (
   member: WorkspaceMember,
@@ -637,23 +889,20 @@ export const startSlackConnectAttempt = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         yield* lockSlackOf(tx, member.workspaceId);
-        let connectedTeamId: string | null = null;
-        if (input.purpose === "own") {
-          const [connected] = yield* tx
-            .select({ slackTeamId: slackWorkspaces.slackTeamId })
-            .from(slackWorkspaces)
-            .where(
-              and(
-                eq(slackWorkspaces.workspaceId, member.workspaceId),
-                eq(slackWorkspaces.status, "connected"),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-          if (connected === undefined) {
-            return yield* new SlackNotConnectedHere();
-          }
-          connectedTeamId = connected.slackTeamId;
+        const [connected] = yield* tx
+          .select({ slackTeamId: slackWorkspaces.slackTeamId })
+          .from(slackWorkspaces)
+          .where(
+            and(
+              eq(slackWorkspaces.workspaceId, member.workspaceId),
+              eq(slackWorkspaces.status, "connected"),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if (input.purpose === "own" && connected === undefined) {
+          return yield* new SlackNotConnectedHere();
         }
+        const connectedTeamId = connected?.slackTeamId ?? null;
         const ofMember = and(
           eq(slackOAuthAttempts.workspaceId, member.workspaceId),
           eq(slackOAuthAttempts.userId, member.userId),
@@ -739,6 +988,15 @@ export const spendSlackConnectState = (
     return row;
   }).pipe(Effect.withSpan("spendSlackConnectState"));
 
+/** The Zeke Sync bot Slack gave a workspace connection: its token, encrypted, ids and scopes. */
+export interface SlackBotGrant {
+  readonly token: EncryptedSlackToken;
+  readonly botUserId: string;
+  readonly botId: string;
+  readonly appId: string;
+  readonly scopes: string;
+}
+
 /**
  * Holds what Slack gave on the attempt just spent, with the hash of the
  * finish code the page shows, which works for
@@ -755,6 +1013,8 @@ export const holdSlackConnectResult = (
     readonly scopes: string;
     readonly token: EncryptedSlackToken;
     readonly finishCodeHash: string;
+    /** The Zeke Sync bot's token, encrypted for the workspace and the Slack team, when Slack gave one. */
+    readonly bot?: SlackBotGrant;
   },
 ): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
@@ -769,6 +1029,17 @@ export const holdSlackConnectResult = (
         tokenCiphertext: result.token.ciphertext,
         tokenIv: result.token.iv,
         tokenKeyVersion: result.token.keyVersion,
+        ...(result.bot === undefined
+          ? {}
+          : {
+              botTokenCiphertext: result.bot.token.ciphertext,
+              botTokenIv: result.bot.token.iv,
+              botTokenKeyVersion: result.bot.token.keyVersion,
+              botUserId: result.bot.botUserId,
+              botId: result.bot.botId,
+              appId: result.bot.appId,
+              botScopes: result.bot.scopes,
+            }),
         finishCodeHash: result.finishCodeHash,
         finishExpiresAt: sql`now() + interval '${sql.raw(String(slackAttemptLifetimeMinutes))} minutes'`,
       })
@@ -859,6 +1130,12 @@ export const findSlackConnectFinish = (
  * user's token. Accounts of another Slack workspace left from an earlier
  * connection are deleted, their tokens queued. Either purpose matches the
  * member to the Slack person of the account (`matchSlackAccountOf`).
+ *
+ * A `workspace` attempt holding the Zeke Sync bot's token stores it on the
+ * workspace's row, `ready`, approved by the member: the same bot user
+ * replaces the token in place and queues nothing, another bot user's (or
+ * another team's) is queued. One without it keeps the bot of the same
+ * team as it is. An `own` attempt never keeps one: it is queued.
  */
 export const finishSlackConnect = (
   member: WorkspaceMember,
@@ -893,6 +1170,13 @@ export const finishSlackConnect = (
             tokenCiphertext: slackOAuthAttempts.tokenCiphertext,
             tokenIv: slackOAuthAttempts.tokenIv,
             tokenKeyVersion: slackOAuthAttempts.tokenKeyVersion,
+            botCiphertext: slackOAuthAttempts.botTokenCiphertext,
+            botIv: slackOAuthAttempts.botTokenIv,
+            botKeyVersion: slackOAuthAttempts.botTokenKeyVersion,
+            botUserId: slackOAuthAttempts.botUserId,
+            botId: slackOAuthAttempts.botId,
+            appId: slackOAuthAttempts.appId,
+            botScopes: slackOAuthAttempts.botScopes,
           })
           .from(slackOAuthAttempts)
           .where(
@@ -926,12 +1210,41 @@ export const finishSlackConnect = (
         // refusal below rolls this back with the rest.
         yield* tx
           .update(slackOAuthAttempts)
-          .set({ finishedAt: sql`now()`, ...noToken })
+          .set({ finishedAt: sql`now()`, ...noAttemptToken })
           .where(eq(slackOAuthAttempts.id, attempt.id))
           .pipe(Effect.mapError(toDatabaseError));
+        const botToken = tokenOf({
+          ciphertext: attempt.botCiphertext,
+          iv: attempt.botIv,
+          keyVersion: attempt.botKeyVersion,
+        });
+        const bot =
+          botToken === undefined ||
+          attempt.botUserId === null ||
+          attempt.botId === null ||
+          attempt.appId === null ||
+          attempt.botScopes === null
+            ? undefined
+            : {
+                token: botToken,
+                botUserId: attempt.botUserId,
+                botId: attempt.botId,
+                appId: attempt.appId,
+                scopes: attempt.botScopes,
+              };
+        // The bot tokens this finish lets go of, queued last (step 14).
+        const botsReleased: Array<SlackTokenToRevoke> = [];
 
         const [current] = yield* tx
-          .select({ slackTeamId: slackWorkspaces.slackTeamId, status: slackWorkspaces.status })
+          .select({
+            slackTeamId: slackWorkspaces.slackTeamId,
+            status: slackWorkspaces.status,
+            botState: slackWorkspaces.botState,
+            botUserId: slackWorkspaces.botUserId,
+            botCiphertext: slackWorkspaces.botTokenCiphertext,
+            botIv: slackWorkspaces.botTokenIv,
+            botKeyVersion: slackWorkspaces.botTokenKeyVersion,
+          })
           .from(slackWorkspaces)
           .where(eq(slackWorkspaces.workspaceId, member.workspaceId))
           .for(ownOnly ? "share" : "update")
@@ -943,6 +1256,18 @@ export const finishSlackConnect = (
           }
           if (current.slackTeamId !== teamId) {
             return yield* new SlackAccountOnOtherTeam();
+          }
+          // A person's own connection never installs the bot: the
+          // callback queues any bot token it is given, so none is held.
+          if (bot !== undefined) {
+            botsReleased.push(
+              botToRevoke({
+                workspaceId: member.workspaceId,
+                slackTeamId: teamId,
+                botUserId: bot.botUserId,
+                token: bot.token,
+              }),
+            );
           }
         } else {
           if (
@@ -967,6 +1292,59 @@ export const finishSlackConnect = (
             return yield* new SlackTeamInUse();
           }
 
+          // The bot held before: the same bot user of the same team is the
+          // same grant, replaced in place with nothing queued (revoking it
+          // could end the new token); another bot user's, or another
+          // team's, is queued. A connection without a bot keeps the bot of
+          // the same team as it is, and lets go of another team's.
+          const previousBotToken =
+            current === undefined || current.botState !== "ready"
+              ? undefined
+              : tokenOf({
+                  ciphertext: current.botCiphertext,
+                  iv: current.botIv,
+                  keyVersion: current.botKeyVersion,
+                });
+          const previousBot =
+            current === undefined || previousBotToken === undefined || current.botUserId === null
+              ? undefined
+              : botToRevoke({
+                  workspaceId: member.workspaceId,
+                  slackTeamId: current.slackTeamId,
+                  botUserId: current.botUserId,
+                  token: previousBotToken,
+                });
+          // A ready bot on a row that is not connected was left by a Worker
+          // from before the bot (its disconnect or uninstall never let go
+          // of it): it goes too, so a reconnection never makes it usable
+          // again unrevoked. The same bot user's token, if it is the same
+          // grant, is then forgotten by the claim (the bot is ready again).
+          const previousBotGoes =
+            previousBot !== undefined &&
+            (current?.status !== "connected" ||
+              previousBot.slackTeamId !== teamId ||
+              (bot !== undefined && bot.botUserId !== previousBot.slackUserId));
+          if (previousBotGoes) {
+            botsReleased.push(previousBot);
+          }
+          const botColumns =
+            bot !== undefined
+              ? {
+                  botTokenCiphertext: bot.token.ciphertext,
+                  botTokenIv: bot.token.iv,
+                  botTokenKeyVersion: bot.token.keyVersion,
+                  botUserId: bot.botUserId,
+                  botId: bot.botId,
+                  appId: bot.appId,
+                  botScopes: bot.scopes,
+                  botState: "ready" as const,
+                  botApprovedBy: member.userId,
+                  botApprovedAt: sql`now()`,
+                  botRevokedAt: null,
+                }
+              : previousBotGoes
+                ? botRevoked
+                : {};
           const connected = {
             slackTeamId: teamId,
             slackTeamName: attempt.slackTeamName,
@@ -975,6 +1353,7 @@ export const finishSlackConnect = (
             connectedAt: sql`now()`,
             disconnectedAt: null,
             disconnectReason: null,
+            ...botColumns,
           };
           yield* tx
             .insert(slackWorkspaces)
@@ -1079,7 +1458,7 @@ export const finishSlackConnect = (
         }
         const replaced =
           previous !== undefined && previous.slackUserId !== attempt.slackUserId ? [previous] : [];
-        const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced]);
+        const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced], botsReleased);
         return { purpose: attempt.purpose, revokeIds };
       }),
     );
@@ -1149,7 +1528,7 @@ export const takeSlackTokensOf = (
           ),
         ),
       )
-      .returning(releasedColumns(slackOAuthAttempts))
+      .returning(attemptReleasedColumns)
       .pipe(Effect.mapError(toDatabaseError));
     const account = yield* tx
       .delete(slackAccounts)
@@ -1167,8 +1546,9 @@ export const takeSlackTokensOf = (
  * Disconnects the member's workspace from Slack: an owner or admin only,
  * by the role locked now. Every attempt of the workspace still holding a
  * token ends, so none finishes after; the workspace's row turns
- * `disconnected`; and every Slack account of the workspace is deleted.
- * All their tokens move to the revocation queue, whose ids it answers.
+ * `disconnected`, its bot `revoked`; and every Slack account of the
+ * workspace is deleted. All their tokens, the bot's too, move to the
+ * revocation queue, whose ids it answers.
  * Nothing in Zeke is removed. A workspace not connected only ends its
  * attempts.
  */
@@ -1206,6 +1586,8 @@ export const disconnectSlackWorkspace = (
         if (ended.length === 0) {
           return yield* queueReleased(tx, attempts);
         }
+        // The bot's token goes with the connection (the row is held: step 5).
+        const bot = yield* releaseBotOf(tx, member.workspaceId);
         const accounts = yield* tx
           .delete(slackAccounts)
           .where(eq(slackAccounts.workspaceId, member.workspaceId))
@@ -1214,7 +1596,7 @@ export const disconnectSlackWorkspace = (
         yield* forgetSlackMembershipsOf(tx, member.workspaceId, "all");
         // Every linked channel stops syncing and stays a normal channel.
         yield* unlinkAllSlackLinks(tx, member.workspaceId);
-        return yield* queueReleased(tx, [...attempts, ...accounts]);
+        return yield* queueReleased(tx, [...attempts, ...accounts], bot);
       }),
     );
   }).pipe(Effect.withSpan("disconnectSlackWorkspace"));
@@ -1254,6 +1636,10 @@ export const disconnectOwnSlackAccount = (
 /** The most Slack user ids one `tokens_revoked` event is read for. */
 const revokedIdsPerEvent = 1000;
 
+/** The Slack ids of one event read, at most {@link revokedIdsPerEvent}. */
+const usableEventIds = (list: ReadonlyArray<string>) =>
+  list.slice(0, revokedIdsPerEvent).filter((id) => !id.includes("\u0000"));
+
 /** What a revoked account keeps: no token, and why. */
 const revokedBy = (reason: "slack" | "unreadable") => ({
   status: "revoked" as const,
@@ -1263,110 +1649,217 @@ const revokedBy = (reason: "slack" | "unreadable") => ({
 });
 
 /**
- * Slack revoked the tokens of `slackUserIds` in Slack workspace `teamId`
- * (`tokens_revoked`): every attempt holding a token of one of them, in any
+ * Slack revoked the tokens of `slackUserIds` and of the bot users
+ * `botUserIds` in Slack workspace `teamId` (`tokens_revoked`'s `oauth` and
+ * `bot`). Every attempt holding a person's token of one of them, in any
  * workspace, ends (its token is dead, so it is dropped, not queued), and
- * each such account of the Zeke workspace connected to that Slack
- * workspace turns `revoked` and keeps no token. When that left the
- * workspace no connected account, it turns `disconnected` (by Slack) and
- * every linked channel stops syncing, as {@link markSlackAccountDead}
+ * an attempt holding the bot's token of one of them drops that one alone.
+ * Each such account of the Zeke workspace connected to that Slack
+ * workspace turns `revoked` and keeps no token, and its bot, when it is
+ * one of `botUserIds`, turns `revoked` (dropped too) while the workspace
+ * stays connected. When the accounts left the workspace no connected
+ * account, it turns `disconnected` (by Slack), its bot's token is queued
+ * and every linked channel stops syncing, as {@link markSlackAccountDead}
  * does: nothing could sync any more, and a link would otherwise need
- * attention for ever. Answers the Zeke workspace changed, or none, and
- * whether it was disconnected. A few statements, through the attempts'
- * held index, the connected team's unique index and the accounts' one,
- * in the lock order: attempts, the workspace's row, its accounts, its
- * links.
+ * attention for ever. Answers the Zeke workspace changed, or none, whether
+ * it was disconnected, and the queued rows' ids. A few statements, through
+ * the attempts' held index, the connected team's unique index and the
+ * accounts' one, in the lock order: attempts (one statement, in `id`
+ * order, whichever token they hold), the workspace's row, its accounts,
+ * its links, the queue.
  */
 export const markSlackTokensRevoked = (input: {
   readonly teamId: string;
   readonly slackUserIds: ReadonlyArray<string>;
+  readonly botUserIds?: ReadonlyArray<string>;
 }): Effect.Effect<
-  { readonly workspaceIds: ReadonlyArray<string>; readonly disconnected: boolean },
+  {
+    readonly workspaceIds: ReadonlyArray<string>;
+    readonly disconnected: boolean;
+    readonly queued: ReadonlyArray<string>;
+  },
   DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
-    const ids = input.slackUserIds
-      .slice(0, revokedIdsPerEvent)
-      .filter((id) => !id.includes("\u0000"));
-    const nothing = { workspaceIds: [], disconnected: false };
-    if (ids.length === 0 || input.teamId.includes("\u0000")) {
+    const ids = usableEventIds(input.slackUserIds);
+    const botIds = usableEventIds(input.botUserIds ?? []);
+    const nothing = { workspaceIds: [], disconnected: false, queued: [] };
+    if ((ids.length === 0 && botIds.length === 0) || input.teamId.includes("\u0000")) {
       return nothing;
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* endHoldingAttempts(
-          tx,
-          and(
-            eq(slackOAuthAttempts.slackTeamId, input.teamId),
-            inArray(slackOAuthAttempts.slackUserId, ids),
-          ),
-        );
-        // The lock order: the workspace's row before its accounts.
-        const [connected] = yield* tx
-          .select({ workspaceId: slackWorkspaces.workspaceId })
-          .from(slackWorkspaces)
+        const userSet = new Set(ids);
+        // Both kinds in one statement, in `id` order (the header).
+        const held = yield* tx
+          .select({ id: slackOAuthAttempts.id, ...attemptReleasedColumns })
+          .from(slackOAuthAttempts)
           .where(
             and(
-              eq(slackWorkspaces.slackTeamId, input.teamId),
-              eq(slackWorkspaces.status, "connected"),
+              eq(slackOAuthAttempts.slackTeamId, input.teamId),
+              holdsToken,
+              or(
+                ids.length === 0 ? undefined : inArray(slackOAuthAttempts.slackUserId, ids),
+                botIds.length === 0 ? undefined : inArray(slackOAuthAttempts.botUserId, botIds),
+              ),
             ),
           )
+          .orderBy(asc(slackOAuthAttempts.id))
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
-        if (connected === undefined) {
-          return nothing;
+        const ended = held.filter(
+          (row) => row.slackUserId !== null && userSet.has(row.slackUserId),
+        );
+        const botDropped = held.filter((row) => !ended.includes(row));
+        // An attempt ended for its person's dead token holds a live bot
+        // token (unless that bot is named too): queued, last (step 14).
+        const botSet = new Set(botIds);
+        const endedBots = releasedEntries(
+          ended.map((row) => ({ ...row, ciphertext: null, iv: null, keyVersion: null })),
+        ).filter((entry) => !botSet.has(entry.slackUserId));
+        if (ended.length > 0) {
+          yield* tx
+            .update(slackOAuthAttempts)
+            .set({ finishedAt: sql`now()`, ...noAttemptToken })
+            .where(
+              inArray(
+                slackOAuthAttempts.id,
+                ended.map((row) => row.id),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
         }
-        const { workspaceId } = connected;
-        const rows = yield* tx
-          .update(slackAccounts)
-          .set(revokedBy("slack"))
-          .where(
-            and(
-              eq(slackAccounts.workspaceId, workspaceId),
-              inArray(slackAccounts.slackUserId, ids),
-              eq(slackAccounts.status, "connected"),
-            ),
-          )
-          .returning({ workspaceId: slackAccounts.workspaceId })
-          .pipe(Effect.mapError(toDatabaseError));
-        if (rows.length === 0) {
-          return nothing;
+        if (botDropped.length > 0) {
+          yield* tx
+            .update(slackOAuthAttempts)
+            .set(noAttemptBot)
+            .where(
+              inArray(
+                slackOAuthAttempts.id,
+                botDropped.map((row) => row.id),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
         }
-        yield* forgetSlackMembershipsOf(tx, workspaceId, ids);
-        const [stillConnected] = yield* tx
-          .select({ userId: slackAccounts.userId })
-          .from(slackAccounts)
-          .where(
-            and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.status, "connected")),
-          )
-          .limit(1)
-          .pipe(Effect.mapError(toDatabaseError));
-        if (stillConnected !== undefined) {
-          return { workspaceIds: [workspaceId], disconnected: false };
-        }
-        yield* tx
-          .update(slackWorkspaces)
-          .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
-          .where(eq(slackWorkspaces.workspaceId, workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-        yield* unlinkAllSlackLinks(tx, workspaceId);
-        return { workspaceIds: [workspaceId], disconnected: true };
+        const inWorkspace = yield* revokedInConnectedWorkspace(tx, input.teamId, ids, botIds);
+        const queued = yield* insertToRevoke(tx, [...endedBots, ...inWorkspace.bots]);
+        return {
+          workspaceIds: inWorkspace.workspaceIds,
+          disconnected: inWorkspace.disconnected,
+          queued,
+        };
       }),
     );
   }).pipe(Effect.withSpan("markSlackTokensRevoked"));
 
 /**
+ * {@link markSlackTokensRevoked} in the Zeke workspace connected to
+ * `teamId`, after the attempts: its row, its bot, its accounts, its links.
+ * Answers what changed and the bot token to queue (the last user token's).
+ */
+const revokedInConnectedWorkspace = (
+  tx: Transaction,
+  teamId: string,
+  ids: ReadonlyArray<string>,
+  botIds: ReadonlyArray<string>,
+): Effect.Effect<
+  {
+    readonly workspaceIds: ReadonlyArray<string>;
+    readonly disconnected: boolean;
+    readonly bots: ReadonlyArray<SlackTokenToRevoke>;
+  },
+  DatabaseError
+> =>
+  Effect.gen(function* () {
+    const nothing = { workspaceIds: [], disconnected: false, bots: [] };
+    // The lock order: the workspace's row before its accounts.
+    const [connected] = yield* tx
+      .select({ workspaceId: slackWorkspaces.workspaceId })
+      .from(slackWorkspaces)
+      .where(and(eq(slackWorkspaces.slackTeamId, teamId), eq(slackWorkspaces.status, "connected")))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (connected === undefined) {
+      return nothing;
+    }
+    const { workspaceId } = connected;
+    // Its bot alone, dead: dropped, and the workspace stays connected.
+    const botEnded =
+      botIds.length === 0
+        ? []
+        : yield* tx
+            .update(slackWorkspaces)
+            .set(botRevoked)
+            .where(
+              and(
+                eq(slackWorkspaces.workspaceId, workspaceId),
+                eq(slackWorkspaces.botState, "ready"),
+                inArray(slackWorkspaces.botUserId, botIds),
+              ),
+            )
+            .returning({ workspaceId: slackWorkspaces.workspaceId })
+            .pipe(Effect.mapError(toDatabaseError));
+    const changedBotOnly = {
+      workspaceIds: botEnded.length > 0 ? [workspaceId] : [],
+      disconnected: false,
+      bots: [],
+    };
+    if (ids.length === 0) {
+      return changedBotOnly;
+    }
+    const rows = yield* tx
+      .update(slackAccounts)
+      .set(revokedBy("slack"))
+      .where(
+        and(
+          eq(slackAccounts.workspaceId, workspaceId),
+          inArray(slackAccounts.slackUserId, ids),
+          eq(slackAccounts.status, "connected"),
+        ),
+      )
+      .returning({ workspaceId: slackAccounts.workspaceId })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (rows.length === 0) {
+      return changedBotOnly;
+    }
+    yield* forgetSlackMembershipsOf(tx, workspaceId, ids);
+    const [stillConnected] = yield* tx
+      .select({ userId: slackAccounts.userId })
+      .from(slackAccounts)
+      .where(and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.status, "connected")))
+      .limit(1)
+      .pipe(Effect.mapError(toDatabaseError));
+    if (stillConnected !== undefined) {
+      return { workspaceIds: [workspaceId], disconnected: false, bots: [] };
+    }
+    yield* tx
+      .update(slackWorkspaces)
+      .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
+      .where(eq(slackWorkspaces.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const bots = yield* releaseBotOf(tx, workspaceId);
+    yield* unlinkAllSlackLinks(tx, workspaceId);
+    return { workspaceIds: [workspaceId], disconnected: true, bots };
+  });
+
+/**
  * Slack uninstalled the app from Slack workspace `teamId`
  * (`app_uninstalled`): every attempt holding a token of that team ends
  * (dropped, as dead), the Zeke workspace connected to it turns
- * `disconnected` (by Slack), and its accounts turn `revoked`. Answers that
- * workspace's id, or `undefined` when none was connected to it.
+ * `disconnected` (by Slack), its accounts turn `revoked`, and its bot's
+ * token is queued (Slack most likely ended it already; the queue's
+ * `auth.revoke` then settles it at once). Answers that workspace's id and
+ * the queued rows' ids, or `undefined` when none was connected to it.
  */
 export const markSlackAppUninstalled = (input: {
   readonly teamId: string;
-}): Effect.Effect<string | undefined, DatabaseError, Database> =>
+}): Effect.Effect<
+  { readonly workspaceId: string; readonly queued: ReadonlyArray<string> } | undefined,
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     if (input.teamId.includes("\u0000")) {
       return undefined;
@@ -1389,6 +1882,7 @@ export const markSlackAppUninstalled = (input: {
         if (ended === undefined) {
           return undefined;
         }
+        const bot = yield* releaseBotOf(tx, ended.workspaceId);
         yield* tx
           .update(slackAccounts)
           .set(revokedBy("slack"))
@@ -1401,7 +1895,8 @@ export const markSlackAppUninstalled = (input: {
           .pipe(Effect.mapError(toDatabaseError));
         yield* forgetSlackMembershipsOf(tx, ended.workspaceId, "all");
         yield* unlinkAllSlackLinks(tx, ended.workspaceId);
-        return ended.workspaceId;
+        const queued = yield* insertToRevoke(tx, bot);
+        return { workspaceId: ended.workspaceId, queued };
       }),
     );
   }).pipe(Effect.withSpan("markSlackAppUninstalled"));
@@ -1419,7 +1914,8 @@ export const markSlackAppUninstalled = (input: {
  * Slack (the account still asks to connect again: the token is no longer
  * its). When Slack ended the workspace's last connected account, the
  * workspace turns `disconnected` (by Slack) too: nothing could sync any
- * more. Answers what changed, and the queued row's id.
+ * more, and its bot's token is queued. Answers what changed, and the
+ * queued rows' ids.
  */
 export const markSlackAccountDead = (input: {
   readonly workspaceId: string;
@@ -1494,12 +1990,51 @@ export const markSlackAccountDead = (input: {
           .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
           .where(eq(slackWorkspaces.workspaceId, input.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
+        // The bot's token goes with the connection (the row is held: step 5).
+        const bot = yield* releaseBotOf(tx, input.workspaceId);
         // As for an uninstall: every linked channel stops syncing.
         yield* unlinkAllSlackLinks(tx, input.workspaceId);
-        return { accountRevoked: true, workspaceDisconnected: true, queued: [] };
+        const queued = yield* insertToRevoke(tx, bot);
+        return { accountRevoked: true, workspaceDisconnected: true, queued };
       }),
     );
   }).pipe(Effect.withSpan("markSlackAccountDead"));
+
+/**
+ * The one way a dead bot token surfaces, for any call to Slack made with
+ * the workspace's bot token (the server's `Slack.withBotToken`) and for
+ * the connection's view: Slack answered that the token is dead (`slack`),
+ * or it no longer decrypts (`unreadable`). The workspace's bot turns
+ * `revoked`, only while it still holds the token whose IV is `tokenIv` (a
+ * token replaced meanwhile is left alone), and the token moves to the
+ * revocation queue, still encrypted (for an unreadable one, so the old key
+ * put back can revoke it; a dead one settles at its first try). The
+ * workspace stays connected. Answers whether the bot changed, and the
+ * queued rows' ids. One row (step 5), then the queue (step 14).
+ */
+export const markSlackBotDead = (input: {
+  readonly workspaceId: string;
+  readonly tokenIv: Uint8Array;
+}): Effect.Effect<
+  { readonly botRevoked: boolean; readonly queued: ReadonlyArray<string> },
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.workspaceId)) {
+      return { botRevoked: false, queued: [] };
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const released = yield* releaseBotOf(tx, input.workspaceId, input.tokenIv);
+        if (released.length === 0) {
+          return { botRevoked: false, queued: [] };
+        }
+        return { botRevoked: true, queued: yield* insertToRevoke(tx, released) };
+      }),
+    );
+  }).pipe(Effect.withSpan("markSlackBotDead"));
 
 /** The most attempts holding no token one sweep deletes; the next hour takes the rest. */
 const attemptsPerSweep = 1000;
@@ -1558,7 +2093,7 @@ export const sweepSlackConnectAttempts = (
         // Both kinds, locked in `id` order. The expiry is checked again on
         // each row as it is locked; what it holds is read then.
         const locked = yield* tx
-          .select({ id: slackOAuthAttempts.id, ...releasedColumns(slackOAuthAttempts) })
+          .select({ id: slackOAuthAttempts.id, ...attemptReleasedColumns })
           .from(slackOAuthAttempts)
           .where(
             and(
@@ -1593,6 +2128,86 @@ export const sweepSlackConnectAttempts = (
     );
   }).pipe(Effect.withSpan("sweepSlackConnectAttempts"));
 
+/** The most disconnected workspaces with a ready bot one sweep lets go of. */
+const leftBotsPerSweep = 200;
+
+/**
+ * Lets go of the bot tokens a Worker from before the bot left ready on a
+ * disconnected workspace (its disconnect or uninstall cleared only the
+ * people's tokens): each such bot turns `revoked` and its token moves to
+ * the revocation queue, at most {@link leftBotsPerSweep} a run, in one
+ * transaction (the rows, step 5, skipping rows another write holds; then
+ * the queue, step 14). Answers the queued rows' ids. `onlyWorkspaceIds`
+ * keeps it to those workspaces, as the other sweeps do.
+ */
+export const releaseSlackBotsOfDisconnected = (
+  options: { readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const left = and(
+          eq(slackWorkspaces.botState, "ready"),
+          eq(slackWorkspaces.status, "disconnected"),
+          options.onlyWorkspaceIds === undefined
+            ? undefined
+            : inArray(
+                slackWorkspaces.workspaceId,
+                options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+              ),
+        );
+        const held = yield* tx
+          .select({
+            workspaceId: slackWorkspaces.workspaceId,
+            slackTeamId: slackWorkspaces.slackTeamId,
+            botUserId: slackWorkspaces.botUserId,
+            ciphertext: slackWorkspaces.botTokenCiphertext,
+            iv: slackWorkspaces.botTokenIv,
+            keyVersion: slackWorkspaces.botTokenKeyVersion,
+          })
+          .from(slackWorkspaces)
+          .where(left)
+          .orderBy(asc(slackWorkspaces.workspaceId))
+          .limit(leftBotsPerSweep)
+          .for("update", { skipLocked: true })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (held.length === 0) {
+          return [];
+        }
+        yield* tx
+          .update(slackWorkspaces)
+          .set(botRevoked)
+          .where(
+            and(
+              left,
+              inArray(
+                slackWorkspaces.workspaceId,
+                held.map((row) => row.workspaceId),
+              ),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        return yield* insertToRevoke(
+          tx,
+          held.flatMap((row) => {
+            const token = tokenOf(row);
+            return token === undefined || row.botUserId === null
+              ? []
+              : [
+                  botToRevoke({
+                    workspaceId: row.workspaceId,
+                    slackTeamId: row.slackTeamId,
+                    botUserId: row.botUserId,
+                    token,
+                  }),
+                ];
+          }),
+        );
+      }),
+    );
+  }).pipe(Effect.withSpan("releaseSlackBotsOfDisconnected"));
+
 /** The most queued tokens one claim takes: one `auth.revoke` call each. */
 export const revokesPerClaim = 50;
 
@@ -1602,16 +2217,20 @@ const claimLeaseMinutes = 5;
 /** How long Zeke tries to revoke a token before it gives up on it. */
 export const slackRevokeGiveUpDays = 7;
 
-/** A queued token a claim handed the server to revoke at Slack. */
-export interface ClaimedSlackRevoke {
+/**
+ * A queued token a claim handed the server to revoke at Slack: a
+ * person's, encrypted for its workspace and `userId`, or the Zeke Sync
+ * bot's, encrypted for its workspace and `slackTeamId` (its `userId` is
+ * empty).
+ */
+export type ClaimedSlackRevoke = {
   readonly id: string;
-  /** The row it was encrypted for. */
   readonly workspaceId: string;
   readonly userId: string;
   readonly token: EncryptedSlackToken;
   /** How many times it has been claimed, this claim included: for the backoff. */
   readonly tries: number;
-}
+} & ({ readonly kind: "user" } | { readonly kind: "bot"; readonly slackTeamId: string });
 
 /**
  * Takes queued tokens to revoke now, in one transaction: those due
@@ -1676,12 +2295,16 @@ export const claimSlackTokensToRevoke = (options: {
         // one table, where the subqueries would read them as their own columns.
         const team = sql`slack_tokens_to_revoke.slack_team_id`;
         const user = sql`slack_tokens_to_revoke.slack_user_id`;
-        const live = sql<boolean>`(exists (select 1 from ${slackAccounts} as held where held.status = 'connected' and held.slack_team_id = ${team} and held.slack_user_id = ${user}) or exists (select 1 from ${slackOAuthAttempts} as waiting where waiting.token_ciphertext is not null and waiting.slack_team_id = ${team} and waiting.slack_user_id = ${user} and waiting.finish_expires_at > now()))`;
+        // A bot's: that bot user ready on a connected row of the team, or
+        // held by an attempt waiting to finish (the same grant).
+        const live = sql<boolean>`(case when slack_tokens_to_revoke.kind = 'bot' then (exists (select 1 from ${slackWorkspaces} as ready where ready.status = 'connected' and ready.bot_state = 'ready' and ready.slack_team_id = ${team} and ready.bot_user_id = ${user}) or exists (select 1 from ${slackOAuthAttempts} as waiting where waiting.bot_token_ciphertext is not null and waiting.token_ciphertext is not null and waiting.slack_team_id = ${team} and waiting.bot_user_id = ${user} and waiting.finish_expires_at > now())) else (exists (select 1 from ${slackAccounts} as held where held.status = 'connected' and held.slack_team_id = ${team} and held.slack_user_id = ${user}) or exists (select 1 from ${slackOAuthAttempts} as waiting where waiting.token_ciphertext is not null and waiting.slack_team_id = ${team} and waiting.slack_user_id = ${user} and waiting.finish_expires_at > now())) end)`;
         const due = yield* tx
           .select({
             id: queue.id,
+            kind: queue.kind,
             workspaceId: queue.workspaceId,
             userId: queue.userId,
+            slackTeamId: queue.slackTeamId,
             ciphertext: queue.tokenCiphertext,
             iv: queue.tokenIv,
             keyVersion: queue.tokenKeyVersion,
@@ -1724,13 +2347,19 @@ export const claimSlackTokensToRevoke = (options: {
             .pipe(Effect.mapError(toDatabaseError));
         }
         return {
-          claimed: toRevoke.map((row) => ({
-            id: row.id,
-            workspaceId: row.workspaceId,
-            userId: row.userId,
-            token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
-            tries: row.tries + 1,
-          })),
+          claimed: toRevoke.map((row): ClaimedSlackRevoke => {
+            const common = {
+              id: row.id,
+              workspaceId: row.workspaceId,
+              userId: row.userId,
+              token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
+              tries: row.tries + 1,
+            };
+            // A bot's row always has its team (the queue's check).
+            return row.kind === "bot"
+              ? { ...common, kind: "bot", slackTeamId: row.slackTeamId ?? "" }
+              : { ...common, kind: "user" };
+          }),
           forgotten: forgotten.length,
           gaveUp: gaveUp.length,
         };

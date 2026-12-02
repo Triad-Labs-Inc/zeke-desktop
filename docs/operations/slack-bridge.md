@@ -1,8 +1,12 @@
 # Running the Slack bridge
 
 The Slack bridge keeps chosen Slack channels in step with a Zeke workspace
-through Zeke Sync, a Slack app with no bot: it reads and writes only as
-the people who connect their own Slack accounts. This is the operator's
+through Zeke Sync, a Slack app. People who connect their own Slack
+accounts read and write as themselves. Its bot (also Zeke Sync, with
+`SLACK_BOT=on` only) is being added: decided, it will post for people
+with no connected account, under their Zeke name, never as itself, and
+join only linked channels; so far the server only keeps its token. This
+is the operator's
 procedure for a server: set it up, know what runs, read each failure
 state, and roll back. Creating the Slack app step by step is
 [slack-app.md](slack-app.md); a development address of your own is
@@ -38,18 +42,28 @@ state, and roll back. Creating the Slack app step by step is
    settings, so a stray `SLACK_READ_MARKS` in the shell that runs
    `alchemy dev` or a deploy counts too
    ([slack-app.md](slack-app.md#give-the-server-its-secrets)).
-4. **Run the server at the app's address.** Development:
+4. **Leave the bot off until the app has it.** `SLACK_BOT` is optional
+   and no secret: `off` unless `on`, and any other value stops the start.
+   Keep it `off` until both Slack apps have the settings file with the
+   bot (the owner's steps in
+   [slack-app.md](slack-app.md#the-zeke-sync-bot)); with it off Slack works
+   as before the bot, but for one deliberate difference: a grant whose
+   person's token rotates (`refresh_token` or `expires_in`) is refused
+   ([slack-app.md](slack-app.md#the-zeke-sync-bot) says why it is safe).
+   `on` asks for the bot's scopes when a workspace connects and asks
+   everyone for `groups:write.invites`.
+5. **Run the server at the app's address.** Development:
    `pnpm db:up`, `pnpm db:migrate`, then `pnpm dev:tunnel`, which serves
    `pnpm alchemy dev` at `https://<your tunnel address>` and never prints
    that address; `pnpm dev:tunnel:app` runs the desktop app against it.
    Production: the Deploy production workflow
    ([production-deploy.md](production-deploy.md)). Restart a running
    server after changing secrets: it reads them at start-up.
-5. **Let Slack check the events address** on the app's Event
+6. **Let Slack check the events address** on the app's Event
    Subscriptions page: Slack sends a signed `url_verification` to
    `/api/slack/events`, which the server answers. Until then Slack sends
    no events.
-6. **Connect.** An owner or admin opens Settings › Slack (under the
+7. **Connect.** An owner or admin opens Settings › Slack (under the
    workspace's name) in the desktop app and presses Connect Slack. The
    browser approves at Slack, then opens Zeke again (or shows a code to
    paste in Settings › Slack); only that person's own app can finish.
@@ -86,6 +100,15 @@ the other.
   six hours, and gives up after seven days. A token is never revoked
   while the same Slack account is connected in Zeke or held by a waiting
   attempt: Slack hands back the same grant on every authorization.
+- **The bot's token** (`SLACK_BOT=on`) comes with a workspace connection
+  (an Approve, in the desktop release that adds it, is one: it connects
+  again to the same Slack workspace). It is kept on the workspace (`slack_workspaces.bot_*`)
+  and leaves it, to the same revocation queue (kind `bot`), with a
+  disconnect, an uninstall, the last user token, or a token that no
+  longer works; Slack's `tokens_revoked` naming the bot ends it alone and
+  the workspace stays connected (an admin approves again). A grant with
+  expiring tokens (token rotation on) is refused. A queued bot token is
+  never revoked while that bot is ready on the workspace.
 - Tokens are encrypted with AES-256-GCM before they reach Postgres. The
   logs never carry a token, code, name, email, `ts` or id.
 
@@ -531,6 +554,19 @@ server back below them needs `messages.position` dropped first. If
 `message_positions_required` ever fails on a null, run the fill
 migration's SQL (`message_positions_fill`) by hand in one transaction,
 then deploy again.
+The bot: set `SLACK_BOT=off`, wait a connection attempt's lifetime (ten
+minutes) plus one hourly sweep by the new Worker, then roll back. The
+wait lets attempts holding a bot token finish or expire; the new
+Worker's sweep queues what they left. A Worker from before the bot cannot
+revoke queued bot tokens (it reads them as unreadable and retries them):
+they are revoked once the new Worker is deployed again, within seven
+days of their queueing. A disconnect or an uninstall by the older Worker
+leaves the bot ready on the disconnected workspace; the new Worker,
+deployed again, queues that token at its next hourly sweep, or at the
+next connection of that workspace. Its migration (`slack_bot_token`)
+only adds columns and checks, and the attempts' check allows what an
+older Worker writes (it empties the user token alone).
+
 Otherwise, rolling the Worker back
 ([production-deploy.md](production-deploy.md), section 9) past a layer
 stops that layer; what it stored waits, and a Worker with the layer
@@ -595,7 +631,7 @@ everything else (unread, mentions, threads, read marks, the desktop
 
 ## Scopes
 
-Every scope is a user scope; there are no bot scopes.
+The people's own tokens have user scopes; the bot's are below them.
 
 | Scope                                | Why                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------ |
@@ -608,6 +644,7 @@ Every scope is a user scope; there are no bot scopes.
 | `users:read.email`                   | Match Slack people to Zeke members by email.                                                     |
 | `team:read`                          | The Slack workspace's name, and the other company's name in a shared channel.                    |
 | `channels:write`, `groups:write`     | Only read marks (`conversations.mark`). Optional, and broad: see below.                          |
+| `groups:write.invites`               | Only adding the bot to a private linked channel (`conversations.invite`). Optional.              |
 
 `channels:write` and `groups:write` are broad. Besides read marks they
 also allow archiving and renaming channels and inviting or removing
@@ -621,6 +658,24 @@ read marks off. The owner can drop them for everyone: set
 the app's settings, both at once. Deleting the lines alone, with the
 switch on, may stop people from connecting: Slack's documents do not say
 what asking for a scope missing from the app's settings does.
+
+`groups:write.invites` allows `conversations.invite` and nothing else
+([groups:write.invites](https://docs.slack.dev/reference/scopes/groups.write.invites)).
+It is `user_optional` and asked for only with `SLACK_BOT=on`, whatever
+`SLACK_READ_MARKS` says: a private linked channel's bot is invited only
+with the token of the person who acts (the linker, the approver, or
+whoever presses "Add Zeke Sync").
+
+The bot's scopes, asked for (`scope=`) only when a workspace connects on
+a server with `SLACK_BOT=on`:
+
+| Scope                                              | Why                                                                           |
+| -------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `chat:write`, `chat:write.customize`               | Post for people with no connected account, under their Zeke name and picture. |
+| `files:write`                                      | Upload their files the same way.                                              |
+| `channels:join`                                    | Join a linked public channel (it joins nothing else).                         |
+| `channels:read`, `groups:read`                     | Its own membership of the linked channels.                                    |
+| `channels:history`, `groups:history`, `files:read` | Read the linked channels it is in.                                            |
 
 The events the app subscribes to, and the doubts about some of them, are
 in [slack-app.md](slack-app.md#events).

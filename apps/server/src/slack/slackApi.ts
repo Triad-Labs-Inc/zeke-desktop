@@ -552,6 +552,16 @@ export const callSlack = <A>(
 
 const OAuthAccessAnswer = Schema.Struct({
   ok: Schema.Literal(true),
+  // The bot's grant, beside the person's, only when `scope=` asked for it
+  // (https://docs.slack.dev/authentication/installing-with-oauth).
+  // A `null` reads as absent.
+  access_token: Schema.optional(Schema.NullOr(Schema.String)),
+  token_type: Schema.optional(Schema.NullOr(Schema.String)),
+  scope: Schema.optional(Schema.NullOr(Schema.String)),
+  bot_user_id: Schema.optional(Schema.NullOr(Schema.String)),
+  app_id: Schema.optional(Schema.NullOr(Schema.String)),
+  refresh_token: Schema.optional(Schema.NullOr(Schema.String)),
+  expires_in: Schema.optional(Schema.NullOr(Schema.Number)),
   // `null` for an install on a whole Enterprise organisation
   // (`is_enterprise_install`), which the manifest does not allow.
   team: Schema.NullOr(
@@ -562,14 +572,22 @@ const OAuthAccessAnswer = Schema.Struct({
     scope: Schema.optional(Schema.String),
     access_token: Schema.String,
     token_type: Schema.optional(Schema.String),
+    // Only with token rotation on, which Zeke refuses.
+    refresh_token: Schema.optional(Schema.NullOr(Schema.String)),
+    expires_in: Schema.optional(Schema.NullOr(Schema.Number)),
   }),
 });
+
+/** A field Slack sent with a value: `null` and absent are the same. */
+const isPresent = (value: unknown) => value !== undefined && value !== null;
 
 const AuthTestAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   team: Schema.optional(Schema.String),
   team_id: Schema.String,
   user_id: Schema.String,
+  // Only for a bot token.
+  bot_id: Schema.optional(Schema.String),
 });
 
 const RevokeAnswer = Schema.Struct({ ok: Schema.Literal(true) });
@@ -729,6 +747,22 @@ export interface SlackUserGrant {
   readonly slackUserId: string;
   readonly scopes: string;
   readonly token: Redacted.Redacted;
+  /** The person's token carries `refresh_token` or `expires_in` (token rotation is on). */
+  readonly rotating: boolean;
+  /**
+   * The Zeke Sync bot's token, when Slack gave one (the top-level
+   * `access_token` of `token_type` `bot`, asked with `scope=`), with its
+   * Slack user (`bot_user_id`, when Slack said it), the app (`app_id`)
+   * and its scopes. `rotating`: the grant carries `refresh_token` or
+   * `expires_in` (token rotation is on), which Zeke refuses.
+   */
+  readonly bot?: {
+    readonly token: Redacted.Redacted;
+    readonly botUserId: string | null;
+    readonly appId: string | null;
+    readonly scopes: string;
+    readonly rotating: boolean;
+  };
 }
 
 /** The methods of Slack's Web API that Zeke calls, over one `fetch`. */
@@ -756,10 +790,14 @@ export interface SlackApi {
    * `auth.test`: whose token it is, and the Slack workspace's name
    * (https://docs.slack.dev/reference/methods/auth.test).
    */
-  readonly testAuth: (
-    token: Redacted.Redacted,
-  ) => Effect.Effect<
-    { readonly teamId: string; readonly teamName: string | null; readonly slackUserId: string },
+  readonly testAuth: (token: Redacted.Redacted) => Effect.Effect<
+    {
+      readonly teamId: string;
+      readonly teamName: string | null;
+      readonly slackUserId: string;
+      /** The bot's id, for a bot token. */
+      readonly botId: string | null;
+    },
     SlackCallFailure
   >;
   /** `auth.revoke`: ends the token at Slack (https://docs.slack.dev/reference/methods/auth.revoke). */
@@ -1163,6 +1201,22 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         slackUserId: answer.authed_user.id,
         scopes: answer.authed_user.scope ?? "",
         token: Redacted.make(answer.authed_user.access_token),
+        rotating:
+          isPresent(answer.authed_user.refresh_token) || isPresent(answer.authed_user.expires_in),
+        ...(answer.access_token === undefined ||
+        answer.access_token === null ||
+        answer.access_token === "" ||
+        answer.token_type !== "bot"
+          ? {}
+          : {
+              bot: {
+                token: Redacted.make(answer.access_token),
+                botUserId: answer.bot_user_id ?? null,
+                appId: answer.app_id ?? null,
+                scopes: answer.scope ?? "",
+                rotating: isPresent(answer.refresh_token) || isPresent(answer.expires_in),
+              },
+            }),
       })),
     ),
   testAuth: (token) =>
@@ -1171,6 +1225,7 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         teamId: answer.team_id,
         teamName: answer.team ?? null,
         slackUserId: answer.user_id,
+        botId: answer.bot_id ?? null,
       })),
     ),
   revoke: (token) =>

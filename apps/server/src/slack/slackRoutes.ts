@@ -510,7 +510,11 @@ const EventCallback = Schema.Struct({
  * names the `message` events of public and private channels; they also
  * carry the archive and conversion subtypes `channelEventOf` reads.
  * docs/operations/slack-app.md says why each is here, and why the RTM-only
- * events this route also reads are not.
+ * events this route also reads are not. The app events `tokens_revoked`
+ * and `app_uninstalled` are listed here and as bot events
+ * (`slackBotEvents` in `slackOAuth.ts`): a workspace with no bot (not
+ * approved yet, or `SLACK_BOT=off`) hears them only as user events. One
+ * delivery through each changes nothing the second time.
  */
 export const slackUserEvents = [
   "message.channels",
@@ -886,7 +890,10 @@ const slackEvents = Effect.gen(function* () {
     const revoked = decodeTokensRevoked(json);
     if (Option.isSome(revoked)) {
       const event: TokensRevokedEvent = revoked.value.event;
-      yield* tellSlackChangedAfter(slack.tokensRevoked(teamId, event.tokens.oauth ?? []));
+      // A bot user's revoked token ends the bot alone; the workspace stays.
+      yield* tellSlackChangedAfter(
+        slack.tokensRevoked(teamId, event.tokens.oauth ?? [], event.tokens.bot ?? []),
+      );
     }
   } else if (envelope.value.event.type === "app_uninstalled") {
     yield* tellSlackChangedAfter(

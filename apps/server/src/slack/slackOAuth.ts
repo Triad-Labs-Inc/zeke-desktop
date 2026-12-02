@@ -3,9 +3,13 @@ import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMark
 
 /**
  * The OAuth side of connecting Slack: the scopes, Slack's authorize
- * address, and the redirect address. Only user scopes are asked for, and
- * no `scope=`, so the app has no bot
- * (https://docs.slack.dev/authentication/installing-with-oauth).
+ * address, and the redirect address
+ * (https://docs.slack.dev/authentication/installing-with-oauth). User
+ * scopes (`user_scope=`) are always asked for. The bot's scopes (`scope=`)
+ * are asked for only when an owner or admin connects the workspace (or
+ * approves Zeke Sync) on a server with `SLACK_BOT=on` (`slackSetUp.ts`):
+ * a person's own connection never installs the bot, and with
+ * `SLACK_BOT=off` the address is exactly what it was before the bot.
  */
 
 /**
@@ -46,9 +50,64 @@ export const slackRequiredUserScopes = [
  */
 export { grantsReadMarks, slackReadMarkScopes };
 
-/** The scopes the authorize address asks for, with or without read marks'. */
-export const slackUserScopesToAsk = (askReadMarks: boolean): ReadonlyArray<string> =>
-  askReadMarks ? [...slackRequiredUserScopes, ...slackReadMarkScopes] : slackRequiredUserScopes;
+/**
+ * The user scope that lets a person add the bot to a private channel
+ * (`conversations.invite`, and nothing else:
+ * https://docs.slack.dev/reference/scopes/groups.write.invites), for a
+ * private linked channel, with the token of the person who acts. An
+ * optional scope (`user_optional`), asked for whenever `SLACK_BOT=on`,
+ * whatever `SLACK_READ_MARKS` says.
+ */
+export const slackBotInviteScopes = ["groups:write.invites"] as const;
+
+/** The user scopes the authorize address asks for, with or without read marks' and the bot's invite. */
+export const slackUserScopesToAsk = (
+  askReadMarks: boolean,
+  askBotInvites = false,
+): ReadonlyArray<string> => [
+  ...slackRequiredUserScopes,
+  ...(askReadMarks ? slackReadMarkScopes : []),
+  ...(askBotInvites ? slackBotInviteScopes : []),
+];
+
+/**
+ * The bot's scopes (`oauth_config.scopes.bot` in the settings file; a test
+ * holds them equal): posting for people with no connected account, under
+ * their Zeke name and picture (`chat:write`, `chat:write.customize`,
+ * `files:write`), joining a linked public channel (`channels:join`), and
+ * reading the linked channels it is in (`channels:read`, `groups:read`,
+ * `channels:history`, `groups:history`, `files:read`).
+ */
+export const slackBotScopes = [
+  "chat:write",
+  "chat:write.customize",
+  "channels:join",
+  "files:write",
+  "files:read",
+  "channels:read",
+  "groups:read",
+  "channels:history",
+  "groups:history",
+] as const;
+
+/**
+ * The bot events (`settings.event_subscriptions.bot_events` in the
+ * settings file; a test holds them equal): the bot's own membership of the
+ * linked channels, their messages where no connected person is, and the
+ * app events. `tokens_revoked` and `app_uninstalled` are app events,
+ * listed here and among the user events (`slackUserEvents`), so a
+ * workspace with no bot still hears them.
+ */
+export const slackBotEvents = [
+  "member_joined_channel",
+  "member_left_channel",
+  "channel_left",
+  "group_left",
+  "message.channels",
+  "message.groups",
+  "tokens_revoked",
+  "app_uninstalled",
+] as const;
 
 /**
  * Whether the scopes a person granted let their token see people's emails
@@ -70,21 +129,26 @@ export const slackRedirectUri = (publicOrigin: string) =>
   `${publicOrigin}${slackOAuthCallbackPath}`;
 
 /**
- * Slack's authorize address for one attempt, asking for `scopes` (user
- * scopes only). `team` names the Slack workspace to sign in to, for
- * connecting one's own account to the one connected already: Slack treats
- * it "as a hint rather than a guarantee", so the finish checks the team
- * again.
+ * Slack's authorize address for one attempt, asking for the user scopes
+ * `scopes`, and for the bot's `botScopes` (`scope=`) only when given and
+ * not empty. `team` names the Slack workspace to sign in to, for
+ * connecting one's own account to the one connected already, or for
+ * approving Zeke Sync in it: Slack treats it "as a hint rather than a
+ * guarantee", so the finish checks the team again.
  */
 export const slackAuthorizeUrl = (input: {
   readonly clientId: string;
   readonly state: string;
   readonly redirectUri: string;
   readonly scopes: ReadonlyArray<string>;
+  readonly botScopes?: ReadonlyArray<string>;
   readonly team?: string | null;
 }) => {
   const url = new URL(slackAuthorizeAddress);
   url.searchParams.set("client_id", input.clientId);
+  if (input.botScopes !== undefined && input.botScopes.length > 0) {
+    url.searchParams.set("scope", input.botScopes.join(","));
+  }
   url.searchParams.set("user_scope", input.scopes.join(","));
   url.searchParams.set("state", input.state);
   url.searchParams.set("redirect_uri", input.redirectUri);

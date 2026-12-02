@@ -2,11 +2,13 @@ import type { EncryptedSlackToken } from "@zeke/db";
 import { Effect, Schema } from "effect";
 
 /**
- * Slack user tokens, encrypted before they reach Postgres (design
- * decision 4): AES-256-GCM through Web Crypto, under the 32-byte key in
+ * Slack tokens, encrypted before they reach Postgres (design decision 4):
+ * AES-256-GCM through Web Crypto, under the 32-byte key in
  * `SLACK_TOKEN_ENCRYPTION_KEY`, with a random 12-byte IV per encryption.
- * The additional data binds a ciphertext to its row (the workspace and the
- * person), so one copied to another row fails to decrypt. The key's
+ * The additional data binds a ciphertext to its row: a person's user
+ * token to the workspace and the person, the Zeke Sync bot's token to the
+ * workspace and the Slack team, each under its own prefix, so one copied
+ * to another row, or read as the other kind, fails to decrypt. The key's
  * version is stored beside each ciphertext, so a later key can be added
  * without losing the tokens stored under this one.
  *
@@ -85,15 +87,30 @@ export type TokenKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
 export const importTokenKey = (bytes: Uint8Array): Promise<TokenKey> =>
   crypto.subtle.importKey("raw", new Uint8Array(bytes), "AES-GCM", false, ["encrypt", "decrypt"]);
 
-/** Whose token it is: the row it may be stored in. */
-export interface TokenOwner {
+/** A person's user token: the workspace and the person whose row it may be stored in. */
+export interface UserTokenOwner {
+  readonly kind?: "user";
   readonly workspaceId: string;
   readonly userId: string;
 }
 
+/** The Zeke Sync bot's token: the workspace and the Slack team it was granted for. */
+export interface BotTokenOwner {
+  readonly kind: "bot";
+  readonly workspaceId: string;
+  readonly slackTeamId: string;
+}
+
+/** Whose token it is: the row it may be stored in. */
+export type TokenOwner = UserTokenOwner | BotTokenOwner;
+
 /** The additional data that binds a ciphertext to its row. */
-export const tokenAdditionalData = ({ workspaceId, userId }: TokenOwner) =>
-  new TextEncoder().encode(`slack-token:v1:${workspaceId}:${userId}`);
+export const tokenAdditionalData = (owner: TokenOwner) =>
+  new TextEncoder().encode(
+    owner.kind === "bot"
+      ? `slack-bot-token:v1:${owner.workspaceId}:${owner.slackTeamId}`
+      : `slack-token:v1:${owner.workspaceId}:${owner.userId}`,
+  );
 
 /** Encrypts `token` for the row of `owner`, with a fresh IV. */
 export const encryptToken = (
