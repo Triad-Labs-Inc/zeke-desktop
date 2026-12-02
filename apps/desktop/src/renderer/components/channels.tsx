@@ -1,4 +1,4 @@
-import type { ChannelVisibility } from "@zeke/shared";
+import type { ChannelVisibility, WorkspaceRole } from "@zeke/shared";
 import {
   channelNameMaxLength,
   channelNameRule,
@@ -6,6 +6,7 @@ import {
   spacedChannelName,
 } from "@zeke/shared/channelNames";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
+import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { BellOffIcon, LockIcon, PlusIcon } from "lucide-react";
 import {
   type FormEvent,
@@ -280,16 +281,20 @@ export function HeadingIconTrigger({ label, children }: { label: string; childre
  * or private, which cannot change later. The sidebar shows it only to
  * those who may create channels. A taken name keeps the dialog open with
  * what was typed and shows the problem; on success the new channel is
- * selected and shown.
+ * selected and shown. In a workspace connected to Slack it says the
+ * channel is made in Zeke alone (the server never creates one in Slack),
+ * and who can link it there.
  */
 export function CreateChannelButton({
   entry,
   channels,
   pages,
+  slackConnected,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
   pages: WorkspacePageController;
+  slackConnected: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -384,6 +389,11 @@ export function CreateChannelButton({
             </RadioGroup>
             <p className="text-xs/[18px] text-muted-foreground">This cannot be changed later.</p>
           </div>
+          {slackConnected ? (
+            <p className="text-xs/[18px] text-muted-foreground">
+              {zekeOnlyChannelLine(entry.workspace.role)}
+            </p>
+          ) : null}
           {submitted ? <Notice text={channels.notice} /> : null}
           <DialogFooter>
             <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
@@ -396,6 +406,15 @@ export function CreateChannelButton({
     </Dialog>
   );
 }
+
+/**
+ * Create channel's line in a workspace connected to Slack: the channel is
+ * Zeke's alone, and linking it is for those who may manage Slack.
+ */
+export const zekeOnlyChannelLine = (role: WorkspaceRole) =>
+  canManageSlack(role)
+    ? "This channel is only in Zeke. To sync it with a Slack channel, link it in Settings › Slack."
+    : "This channel is only in Zeke. An owner or admin can sync it with a Slack channel.";
 
 /** What a dialog with no trigger of its own offers whoever opens it, such as a menu item. */
 export interface DialogOpener {

@@ -5,6 +5,7 @@ import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
+import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import { isMutedIn, mentionCountIn, unreadCountIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -61,6 +62,7 @@ export function Sidebar({
   pages,
   live,
   unread,
+  slack,
 }: {
   ref: RefObject<HTMLElement | null>;
   hidden: boolean;
@@ -70,8 +72,13 @@ export function Sidebar({
   live: LiveViewEncoded | undefined;
   /** What is unread; `undefined` until the main process answers. */
   unread: UnreadViewEncoded | undefined;
+  slack: SlackController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
+  const slackConnected =
+    selected !== undefined &&
+    slackOf(slack.view, selected.accountId, selected.workspace.id)?.connection?.workspace
+      ?.status === "connected";
   const reconnecting =
     selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
@@ -115,7 +122,13 @@ export function Sidebar({
               </button>
             </li>
           </ul>
-          <SidebarChannels entry={selected} channels={channels} pages={pages} unread={unread} />
+          <SidebarChannels
+            entry={selected}
+            channels={channels}
+            pages={pages}
+            unread={unread}
+            slackConnected={slackConnected}
+          />
           <SidebarConversations
             entry={selected}
             channels={channels}
@@ -170,11 +183,14 @@ function SidebarChannels({
   channels,
   pages,
   unread,
+  slackConnected,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
   pages: WorkspacePageController;
   unread: UnreadViewEncoded | undefined;
+  /** Whether the workspace is connected to Slack, so Create channel says the channel stays in Zeke. */
+  slackConnected: boolean;
 }) {
   const headingId = useId();
   const shown = channelsOf(channels, entry);
@@ -183,7 +199,12 @@ function SidebarChannels({
     <section aria-labelledby={headingId} className="flex flex-col">
       <SectionHeading id={headingId} title="Channels">
         {canCreateChannels(role) ? (
-          <CreateChannelButton entry={entry} channels={channels} pages={pages} />
+          <CreateChannelButton
+            entry={entry}
+            channels={channels}
+            pages={pages}
+            slackConnected={slackConnected}
+          />
         ) : null}
         {canBrowseChannels(role) ? (
           <BrowseChannelsButton entry={entry} channels={channels} pages={pages} />
