@@ -16,6 +16,9 @@ describe("why something did not reach Slack", () => {
     expect(slackNotSentSentence("not-in-channel")).toBe("You're not in this channel in Slack.");
     expect(slackNotSentSentence("too-long")).toBe("It's too long for Slack.");
     expect(slackNotSentSentence("unavailable")).toBe("Slack is busy, try again later.");
+    expect(slackNotSentSentence("bot")).toBe(
+      "Zeke Sync can't post here now. Connect your Slack, or ask an admin to add Zeke Sync.",
+    );
     expect(slackNotSentSentence("from-a-newer-server")).toBe("Slack refused it.");
     expect(slackNotSentSentence(null)).toBe("Slack refused it.");
   });
@@ -31,6 +34,8 @@ describe("why something did not reach Slack", () => {
     expect(slackRetryHelps("file-refused")).toBe(false);
     expect(slackRetryHelps("other-account")).toBe(false);
     expect(slackRetryHelps("restricted")).toBe(false);
+    // Try again decides again who posts a message that never went.
+    expect(slackRetryHelps("bot")).toBe(true);
     expect(slackRetryHelps("from-a-newer-server")).toBe(true);
   });
 
@@ -41,6 +46,9 @@ describe("why something did not reach Slack", () => {
     // The numbers are stored: the first reasons keep their places.
     expect(slackNotSentCode(true, "account")).toBe(2);
     expect(slackNotSentCode(true, "unavailable")).toBe(9);
+    expect(slackNotSentCode(true, "file-refused")).toBe(14);
+    // Appended last: an app that knows no `bot` keeps it as "not sent, no reason known".
+    expect(slackNotSentCode(true, "bot")).toBe(15);
     for (const reason of slackNotSentReasons) {
       expect(slackNotSentOfCode(slackNotSentCode(true, reason))).toEqual({ reason });
     }

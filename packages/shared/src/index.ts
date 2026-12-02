@@ -525,6 +525,7 @@ export {
   slackAccountNeededRefusal,
   slackMessageRefusal,
   slackModeratorRefusal,
+  slackPostedAsYouRefusal,
   slackTextTooLongMessage,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
