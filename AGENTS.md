@@ -1753,7 +1753,8 @@ explained in the file named:
   or its channel leaves the screen (the next open loads it); a load that
   fails leaves it shown for the next one, and it is never sent again.
   The view keeps it from the moment a page takes it out of the queue
-  until the run reaches it, so it never vanishes for a frame nor shows
+  until the run reaches it (for a plain reply in the open thread, until
+  the thread holds it), so it never vanishes for a frame nor shows
   twice.
 - Every read the app makes of messages is by position
   (`listMessagesByPosition`, `positions=1` on a thread, a send,

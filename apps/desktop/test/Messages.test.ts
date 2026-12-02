@@ -2363,6 +2363,62 @@ describe("Sending by position", () => {
   );
 
   it.effect(
+    "keeps a plain reply in its open thread when a newest page reaches it before the thread holds it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const parent = messageRoutes.messagesOf(general.id)[0];
+        if (parent === undefined) throw new Error("No parent");
+        const repliesPath = `${messagesPath(engine, general.id)}/${parent.id}/replies`;
+        const [waiting, view] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              yield* messages.openThread(ada.id, engine, general.id, parent.id);
+              yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+              // Far behind: the catch-up ends in a newest page, which carries
+              // no plain replies, reaches the reply and replaces the run.
+              messageRoutes.postMany(general, grace, farBehind + 10);
+              const threadGets = holdGets(world, repliesPath);
+              yield* messages.send(ada.id, engine, general.id, "Through the gap", {
+                parentMessageId: parent.id,
+                alsoInChannel: false,
+              });
+              yield* waitUntil("the thread asked again", () => threadGets.held() === 1);
+              yield* settle;
+              const held = yield* messages.view;
+              threadGets.release();
+              return [
+                held,
+                yield* waitForMessages(
+                  (current) =>
+                    (current.channel?.thread?.replies.some(
+                      (reply) => reply.text === "Through the gap",
+                    ) ??
+                      false) &&
+                    current.channel?.thread?.unsent.length === 0,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        // The newest page reached the reply while the thread loaded again:
+        // the reply still shows in the thread, as being sent.
+        assert.strictEqual(afterQueries(world, engine, general.id).length, maxCatchUpPages);
+        assert.deepStrictEqual(
+          waiting.channel?.thread?.unsent.map((row) => [row.text, row.status]),
+          [["Through the gap", "sending"]],
+        );
+        assert.deepStrictEqual(
+          view.channel?.thread?.replies.map((reply) => reply.text),
+          ["Through the gap"],
+        );
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Through the gap"));
+      }),
+  );
+
+  it.effect(
     "lets a left-out send leave the queue when its channel leaves the screen, and shows it when opened again",
     () =>
       Effect.gen(function* () {

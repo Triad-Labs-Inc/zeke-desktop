@@ -14,6 +14,7 @@ import {
   finishNewestLoad,
   finishSavedSend,
   followChannel,
+  savedSendShown,
   startNewestLoad,
 } from "../src/main/messages/messageLists.ts";
 import { type MessagesState, noMessages } from "../src/main/messages/messagesState.ts";
@@ -372,5 +373,50 @@ describe("what the main list's stretches do to the open thread", () => {
     });
     expect(brought.channel?.run).toEqual({ first: 1, last: 11 });
     expect(again).toMatchObject({ parentMessageId: uuid(2), before: undefined });
+  });
+});
+
+/** Ada's reply 9 to message `parent`, saved: plain, or also sent to the channel. */
+const savedReply = (alsoInChannel = false, parent = 2) => {
+  const shown = reply(9, parent, summary(1, 9));
+  return { key: general, message: { ...shown, reply: { ...shown.reply!, alsoInChannel } } };
+};
+
+describe("a saved reply waiting to be shown", () => {
+  it("is shown once its open thread holds it, not when the run alone reaches it", () => {
+    const { started, state } = opened();
+    // The run (1 to 10) reaches it; the thread, still loading, does not hold it.
+    expect(savedSendShown(state, savedReply())).toBe(false);
+    // Also sent to the channel, the main list shows it.
+    expect(savedSendShown(state, savedReply(true))).toBe(true);
+    const held = stateOf(
+      finishThreadLoad(state, started, {
+        kind: "loaded",
+        page: threadPage(message(2, summary(1, 9)), [reply(9, 2, summary(1, 9))], 10),
+      }),
+    );
+    expect(savedSendShown(held, savedReply())).toBe(true);
+    // Closed, it shows nowhere: nothing waits for it.
+    expect(savedSendShown(closeThread(state, general), savedReply())).toBe(true);
+  });
+
+  it("is shown once its thread turns out not found, which never holds it", () => {
+    // A thread whose parent the main list does not hold, so not found stays not found.
+    const [started, state] = startThreadLoad(openThread(loaded(), general, uuid(0)));
+    if (started === undefined) throw new Error("No load");
+    expect(savedSendShown(state, savedReply(false, 0))).toBe(false);
+    const notFound = stateOf(finishThreadLoad(state, started, { kind: "not-found" }));
+    expect(notFound.thread?.status).toBe("not-found");
+    expect(savedSendShown(notFound, savedReply(false, 0))).toBe(true);
+  });
+
+  it("waits while the run does not reach it, open thread or not", () => {
+    const { state } = opened();
+    const later = {
+      key: general,
+      message: { ...savedReply().message, position: asPosition(11) },
+    };
+    expect(savedSendShown(state, later)).toBe(false);
+    expect(savedSendShown(closeThread(state, general), later)).toBe(false);
   });
 });
