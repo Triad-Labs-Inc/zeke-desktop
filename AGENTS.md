@@ -71,9 +71,12 @@ The build order is the `desktop` issues on the
 - **release notes**: `release-notes/<version>.md`, what a release changed,
   in words for people; published beside the feed as `release-notes.json`.
 - **Zeke Sync**: the Slack app that keeps chosen Slack channels in step
-  with a workspace. It has no bot and acts only as the people who connect
-  their own Slack accounts. Never call it "Zeke". See "Slack bridge on the
-  server" below.
+  with a workspace. People who connect their own Slack accounts act as
+  themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) is decided
+  to post for people with no connected account, under their Zeke name,
+  never as itself, joining only linked channels (being built: so far the
+  server keeps its token). Never call it "Zeke". See
+  "Slack bridge on the server" below.
 
 ## How it works
 
@@ -528,10 +531,14 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    state and holding Slack's answer on that one attempt (the state is the
    capability), finding a finish code's workspace by its hash and the
    session's user id (the finish itself then takes the `WorkspaceMember`),
-   marking tokens revoked or the app uninstalled for the workspace whose
+   marking tokens revoked (a person's, or the Zeke Sync bot's by its bot
+   user) or the app uninstalled for the workspace whose
    connected row has the event's Slack team (the event's ids are lookup
    keys only), marking one account's token dead for Slack's answer to a
-   call made with it (matched by that token's IV), queueing a token the
+   call made with it (matched by that token's IV), and the workspace's
+   bot token the same way (`markSlackBotDead`), reading the bot token of
+   a connected workspace for a call that acts for nobody
+   (`findSlackBotToken`), queueing a token the
    callback did not keep, sweeping expired attempts, and claiming and
    settling the revocation queue (`slack_tokens_to_revoke`, which acts
    for nobody and has no foreign key: a queued token outlives its row).
@@ -599,8 +606,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 4. **Logins stay where they belong.** Session tokens live in the main process,
    encrypted with the operating system keychain. People sign in to Claude Code
    and Codex themselves, in those tools; the app runs their existing install
-   and stores nothing of theirs. Slack user tokens are encrypted in the
-   database.
+   and stores nothing of theirs. Slack user tokens and the Zeke Sync bot's
+   token are encrypted in the database.
 5. **Effect on the server, in the main process and in the runner; plain React
    in the window.** Failures are tagged errors. Product rules ask for services
    and name no vendor; the Cloudflare implementations are Layers.
@@ -3005,7 +3012,9 @@ the steps are the header of
   pinned exactly.
 - A user token is encrypted before it reaches Postgres
   (`slackTokens.ts`: AES-256-GCM, the row's workspace and person as
-  additional data, the key's version stored beside it). Never log,
+  additional data, the key's version stored beside it); the bot's token
+  the same way, bound to the workspace and the Slack team under its own
+  prefix (`slack-bot-token:v1:<workspace>:<team>`). Never log,
   answer or put in an error a token, a code, a state, a Slack id or a
   name; `test/slack.test.ts` checks the captured logs. Keep
   `SLACK_TOKEN_ENCRYPTION_KEY` once tokens exist: another key reads none.
@@ -3038,8 +3047,51 @@ the steps are the header of
   name, escaped, and the attempt's id in the app link); only
   `POST /api/slack/connect/finish` with the starter's own session
   connects. The redirect address comes from the public origin alone,
-  never from the request, and the authorize address asks `user_scope`
-  only, never `scope=`, so the app gets no bot.
+  never from the request. The authorize address asks `scope=` (the bot's
+  scopes, `slackBotScopes`) only for a workspace connection on a server
+  with `SLACK_BOT=on`; a person's own connection asks `user_scope` alone,
+  and with `SLACK_BOT=off` every address is exactly what it was before
+  the bot.
+- Decided (owner): Zeke Sync posts, under the author's Zeke name, for
+  people with no connected account; never as itself; joins only linked
+  channels. So far only its token is kept; later layers add the rest.
+- `SLACK_BOT` (`slackSetUp.ts`) is `off` unless `on`; anything else stops
+  the start. It ships `off`, and stays off until the Slack apps have the
+  new settings file (the owner's steps in
+  `docs/operations/slack-app.md`): with it off and the settings file from
+  before the bot, nothing changes, nothing in the view promises the bot
+  (`workspace.bot` and `canApproveBot` are left out), and no bot path is
+  chosen. Rolling back below the bot: set `SLACK_BOT=off`, wait a
+  connection attempt's lifetime plus one sweep by the new Worker, then
+  roll back (`docs/operations/slack-bridge.md`, section 5). The attempts'
+  check allows a Worker from before the bot to empty the user token
+  alone; such a Worker cannot revoke `bot` rows of the queue, which wait
+  for the new Worker.
+- The bot's token (`slack_workspaces.bot_*`, `bot_state` `none`, `ready`
+  or `revoked`; the whole token if and only if ready) comes with a
+  workspace connection; with the bot on, a workspace connection started
+  while connected names the same team (`team=`), which is how a later
+  desktop release's Approve asks for the bot. The callback checks it with
+  `auth.test` (its bot id and team, and its bot user when Slack's answer
+  leaves `bot_user_id` out), refuses and queues a grant whose bot or
+  person token carries `refresh_token` or `expires_in` (token rotation
+  must stay off: Slack cannot turn it off again), and queues any bot token of an `own`
+  connection or of a server with `SLACK_BOT=off`. The finish replaces the
+  same bot user in place, queueing nothing (the same grant), and queues
+  another's. A disconnect, an uninstall and the last user token going
+  queue it (kind `bot` in the revocation queue: `user_id` empty, the bot
+  user as `slack_user_id`); `tokens_revoked`'s `bot` ids end the bot
+  alone, dead, and the workspace stays connected; the claim forgets a
+  queued bot token while that bot user is ready on a connected row of its
+  team. An attempt ended for its person's revoked token queues its bot
+  token. Every call as the bot goes through `Slack.withBotToken` (`None`
+  with `SLACK_BOT=off`), which marks a dead or unreadable token
+  (`markSlackBotDead`), and the view decrypts it too with `SLACK_BOT=on`.
+  `tokens_revoked` and `app_uninstalled` are both user and bot events (a
+  workspace with no bot hears only the first); a second delivery changes
+  nothing. A test holds the settings file's
+  `bot` scopes, `bot_events` and `user_optional` (`groups:write.invites`
+  with read marks') to `slackOAuth.ts`.
 - The events address (`POST /api/slack/events`) is matched before
   anything asks `Auth`, caps the body, and checks the signature and the
   timestamp on the raw bytes before anything parses them. It answers 200
@@ -4615,8 +4667,13 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
 `docs/operations/slack-bridge.md`:
 
 - The settings file pasted into Slack: whether it accepts
-  `tokens_revoked`, `app_uninstalled`, `channel_id_changed` and
-  `group_deleted` under `user_events`, and two developers' redirect URLs
+  `channel_id_changed` and `group_deleted` under `user_events`, and the
+  bot (`features.bot_user`, its scopes and `bot_events`), with
+  `tokens_revoked` and `app_uninstalled` in both lists, and which list's
+  delivery a workspace with and without the bot receives;
+  `oauth.v2.access` with `scope=` (the bot's `access_token`,
+  `bot_user_id`, `app_id`) and `auth.test`'s `bot_id`; whether approving
+  again hands back the same bot token; and two developers' redirect URLs
   on one test app; a real install, `oauth.v2.access` for user scopes
   only, the `team=` hint, a person declining the optional scopes, a
   signed event and `url_verification`, `pnpm dev:tunnel` against a real

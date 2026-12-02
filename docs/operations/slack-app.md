@@ -1,9 +1,13 @@
 # The Slack app, Zeke Sync
 
 Zeke Sync is the Slack app that keeps chosen Slack channels in step with a
-Zeke workspace. It is not an AI agent: it has no bot user, never joins a
-channel and never posts as itself. It acts only as the people who connect
-their own Slack accounts, with their own permissions.
+Zeke workspace. It is not an AI agent. People who connect their own Slack
+accounts read and write as themselves, with their own permissions. Its
+bot user, also called Zeke Sync, is being added: decided, it will post
+for people who have not connected Slack, under their Zeke name, never as
+itself, and join only linked channels. So far the server only asks for
+the bot and keeps its token, and only with `SLACK_BOT=on`
+([The Zeke Sync bot](#the-zeke-sync-bot)).
 
 Each server has its own copy of the app: one for production, and one per
 developer for their own tunnel. The app's settings live in
@@ -62,6 +66,12 @@ that runs `alchemy dev` or a deploy counts as much as Infisical's, so a
 stray `SLACK_READ_MARKS` in that shell flips it. Any value other than `on`
 or `off` stops the server from starting, with a message that says so.
 
+A sixth, `SLACK_BOT`, is optional and no secret either, read the same way:
+`off` unless `on`. Keep it `off` until both Slack apps have the settings
+file with the bot ([the owner's steps](#owners-steps)). `on` asks for the
+bot's scopes when a workspace connects and asks everyone for
+`groups:write.invites`. Any other value stops the server from starting.
+
 ### Two developers and one Infisical `dev`
 
 `dev` is shared by everyone's `alchemy dev`, and so are its four Slack
@@ -75,7 +85,10 @@ real Slack app yet: each developer adds their own address's
 URLs** (Slack keeps a list, and the server always sends its own), and
 each local server keeps its own connections in its own Postgres. Events
 do not: the app has one request URL, so only the server at that address
-hears Slack's events (so far `tokens_revoked` and `app_uninstalled`).
+hears Slack's events. Two developers on one test app with the bot is
+untried too: the bot belongs to the app's installation in the Slack
+workspace, so both servers would hold the same bot token, and one's
+disconnect revokes it for the other.
 Whoever needs events points the request URL at their own address, and
 Slack checks it again.
 
@@ -107,18 +120,71 @@ app too, but gives Zeke no token.
 A Slack workspace that requires admin approval for apps asks a Slack admin
 to approve Zeke Sync first.
 
+## The Zeke Sync bot
+
+The settings file gives the app a bot user (`features.bot_user`, display
+name Zeke Sync), its scopes (`oauth_config.scopes.bot`) and its events
+(`bot_events`), with token rotation off: Slack cannot turn rotation off
+again once it is on, and the server refuses an expiring token
+([token rotation](https://docs.slack.dev/authentication/using-token-rotation)).
+
+- **App icon.** A person with no picture will show the app's icon. Set
+  it on the app's **Basic Information** page, under **Display
+  Information**, in both apps.
+- **Approve.** With `SLACK_BOT=on`, a workspace connection asks for the
+  bot too (`scope=`). A workspace connected before that has no bot; the
+  desktop release that adds **Approve Zeke Sync in Slack** lets an owner
+  or admin connect the workspace again to the same Slack workspace (the
+  `team=` hint), asking for the bot. A Slack workspace that requires
+  admin approval for apps asks a Slack admin to approve it. Whether
+  approving again hands back the same bot token is untried with a real
+  Slack. Slack revoking the bot's token leaves the workspace connected.
+- With `SLACK_BOT=off` the server works exactly as before the bot, with
+  either settings file: no `scope=`, nothing in the app promises the bot.
+
+### Owner's steps
+
+In this order; each state between these steps is safe:
+
+1. Merge and deploy the server with `SLACK_BOT=off` and the old settings
+   file. Nothing changes for anyone.
+2. Release the desktop version that adds **Approve Zeke Sync in Slack**.
+   With `SLACK_BOT=off` it shows no Approve and no bot features; sending
+   works as today.
+3. Set the app icon in both Slack apps (dev and production).
+4. Paste the new settings file into both apps (replace the addresses;
+   keep the dev copy's name). Let Slack check the events address again.
+   Do not press **Reinstall** when Slack offers it: as far as the code
+   and Slack's docs show (untried), an install made from the app's
+   settings keeps its tokens in Slack and gives Zeke none, so it adds
+   nothing; the bot reaches Zeke only through Approve.
+   `app_uninstalled` and `tokens_revoked` keep arriving, since they stay
+   in `user_events` too.
+5. Set `SLACK_BOT=on` in Infisical `dev` and `prod`, and redeploy.
+6. In each Zeke workspace, an owner or admin presses **Approve Zeke Sync
+   in Slack** (a Slack admin approves where Slack requires it).
+
+Rollback: set `SLACK_BOT=off`, wait a connection attempt's lifetime (ten
+minutes) plus one hourly sweep by the new Worker, then roll back. A Worker
+from before the bot cannot revoke queued bot tokens (it reads them as
+unreadable and retries them); they are revoked once the new Worker is
+deployed again, within seven days of their queueing.
+
 ## Scopes
 
-Every scope is a user scope; there are no bot scopes. Why each one is
-there, and how to drop the two broad, optional scopes of read marks
-(`channels:write`, `groups:write`) with `SLACK_READ_MARKS=off`, is the
+The people's tokens have user scopes, and the bot has its own. Why each
+one is there, how to drop the two broad, optional scopes of read marks
+(`channels:write`, `groups:write`) with `SLACK_READ_MARKS=off`, and why
+`groups:write.invites` is optional, is the
 [Scopes section of slack-bridge.md](slack-bridge.md#scopes).
 
 ## Events
 
-All are user events, sent for what the connected people can see, and the
-list is exactly `slackUserEvents` in `apps/server/src/slack/slackRoutes.ts`
-(a test holds the settings file to it). Each event's page is
+The user events are sent for what the connected people can see, and the
+list is exactly `slackUserEvents` in `apps/server/src/slack/slackRoutes.ts`;
+the bot events, for the channels the bot is in and the app itself, are
+exactly `slackBotEvents` in `apps/server/src/slack/slackOAuth.ts` (a test
+holds the settings file to both). Each event's page is
 `https://docs.slack.dev/reference/events/<name>`.
 
 | Event                                          | Scope it needs                   | Why Zeke subscribes                                                                                          |
@@ -137,19 +203,29 @@ list is exactly `slackUserEvents` in `apps/server/src/slack/slackRoutes.ts`
 | `channel_id_changed`                           | none                             | A private channel shared with another company gets a new id.                                                 |
 | `file_deleted`, `file_unshared`                | `files:read`                     | A file deleted in Slack, or no longer shared in a synced channel, leaves the Zeke messages that show it.     |
 | `user_change`, `team_join`                     | `users:read`                     | A Slack person's name, picture or email, for matching people.                                                |
-| `tokens_revoked`, `app_uninstalled`            | none                             | A connection that ended in Slack.                                                                            |
+| `tokens_revoked`, `app_uninstalled`            | none                             | A connection that ended in Slack; also bot events, for a workspace with no bot.                              |
+
+The bot events:
+
+| Event                                          | Scope it needs                       | Why Zeke subscribes                                                              |
+| ---------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
+| `member_joined_channel`, `member_left_channel` | `channels:read`, `groups:read`       | Whether the bot is in a linked channel.                                          |
+| `channel_left`, `group_left`                   | `channels:read`, `groups:read`       | The bot left or was removed from a channel.                                      |
+| `message.channels`, `message.groups`           | `channels:history`, `groups:history` | Messages of linked channels the bot is in (read by a later layer).               |
+| `tokens_revoked`, `app_uninstalled`            | none                                 | A connection that ended in Slack: a person's token, the bot's, or the whole app. |
 
 `file_deleted` and `file_unshared` name no channel, and Slack does not
 document whether it also sends `message_changed` then, so Zeke listens
 to both.
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
-([events API](https://docs.slack.dev/apis/events-api#app-events)). With no
-bot, the user events are the only place to list them; Slack's documents
-do not say whether it accepts them there. If Slack refuses the manifest
-for them, delete those two lines: Zeke then learns of a revoked token at
-its next call to Slack instead. `channel_id_changed` and `channel_archive`
-need no scope either, and the same doubt applies: if Slack refuses
+([events API](https://docs.slack.dev/apis/events-api#app-events)). They are
+listed both as user events and as bot events: Slack sends bot events only
+to an install with the bot, so a workspace not approved yet hears them
+as user events. One event may then arrive twice; the second changes
+nothing (a test holds it). `channel_id_changed` and
+`channel_archive` need no scope, and Slack's documents do not say whether
+it accepts them as user events: if Slack refuses
 `channel_id_changed` there, delete its line, and the next read of the
 channels finds the new id (the link then needs turning on again); if it
 refuses `channel_archive`, delete its line, and the `channel_archive`
