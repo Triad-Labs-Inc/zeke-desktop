@@ -38,9 +38,10 @@ import { newThread, threadAfterPage, threadHasOlder, withParentDeleted } from ".
  *   `latestPosition` raises the channel's `latestKnown`, and `threadLoads`
  *   then starts the channel's catch-up, so the replies past the run's end,
  *   which the page leaves out, come with it.
- * - A thread left `stale` (its run replaced, or a page that could not join
- *   what is known) loads its newest page again once nothing is out and
- *   the channel has a run ({@link startStaleThreadLoad}): every function
+ * - A thread left `stale` (its run replaced, a page that could not join
+ *   what is known, or its newest page's load failed) loads its newest page
+ *   again once nothing is out and the channel has a run
+ *   ({@link startStaleThreadLoad}): every function
  *   that records a load's answer returns that load with the state, here and in
  *   `messageLists.ts`, for `Messages` to start.
  */
@@ -337,10 +338,14 @@ export const finishThreadLoad = (
   }
   // Only a page starts the stale thread's load again: a failure, or a
   // parent not found, starts nothing (a failed load's caller would not run
-  // it, and the thread would wait with a load out for ever). A thread left
-  // stale and unreachable loads again at the next trigger of `retry` (the
-  // window's focus, a live open or passed check) or the channel's next
-  // answer (`startStaleThreadLoad` there).
+  // it, and the thread would wait with a load out for ever). A newest page
+  // that failed leaves the thread `stale`, whatever it was when the load
+  // started (starting a load clears it), so it loads again at the next
+  // trigger of `retry` (the window's focus, a live open or passed check)
+  // or at the channel's next answer (`startStaleThreadLoad` there): a
+  // saved reply waiting to be shown (`savedSendShown`) waits for this
+  // thread, and a load that failed after the run was replaced would
+  // otherwise leave it waiting for the focus or the live check alone.
   const settle = outcome.kind === "loaded" ? startStaleThreadLoad : noLoad;
   if (started.older) {
     return settle({
@@ -357,6 +362,7 @@ export const finishThreadLoad = (
     thread: {
       ...thread,
       load: undefined,
+      stale: outcome.kind === "failed" ? true : thread.stale,
       status:
         outcome.kind === "loaded"
           ? "loaded"

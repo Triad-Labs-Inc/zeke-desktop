@@ -3250,4 +3250,142 @@ describe("A saved send the list cannot take yet", () => {
         assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Mine"));
       }),
   );
+
+  it.effect(
+    "keeps a plain reply in its open thread when the thread's load after a newest page fails, until the channel's next answer loads the thread (#118)",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const parent = messageRoutes.messagesOf(general.id)[0];
+        if (parent === undefined) throw new Error("No parent");
+        const path = messagesPath(engine, general.id);
+        const repliesPath = `${path}/${parent.id}/replies`;
+        const [failed, view] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              yield* messages.openThread(ada.id, engine, general.id, parent.id);
+              yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+              // Far behind: the catch-up ends in a newest page, which carries
+              // no plain replies, reaches the reply and replaces the run.
+              messageRoutes.postMany(general, grace, farBehind + 10);
+              const threadGets = holdGets(world, repliesPath);
+              yield* messages.send(ada.id, engine, general.id, "Through the gap", {
+                parentMessageId: parent.id,
+                alsoInChannel: false,
+              });
+              yield* waitUntil("the thread asked again", () => threadGets.held() === 1);
+              yield* settle;
+              // The thread's load fails.
+              threadGets.release("fail");
+              const afterFailure = yield* waitForMessages(
+                (current) => current.channel?.thread?.status === "unreachable",
+              );
+              world.server.answer = threadGets.answering;
+              // Someone posts: the channel's next answer loads the thread again.
+              const later = messageRoutes.post(general, grace, "Later");
+              yield* messages.channelAdvanced(
+                { accountId: ada.id, workspaceId: engine, channelId: general.id },
+                asPosition(later.position),
+              );
+              return [
+                afterFailure,
+                yield* waitForMessages(
+                  (current) =>
+                    (current.channel?.thread?.replies.some(
+                      (reply) => reply.text === "Through the gap",
+                    ) ??
+                      false) &&
+                    current.channel?.thread?.unsent.length === 0,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        // Saved, so shown in its thread as being sent, and unsent nowhere.
+        assert.deepStrictEqual(
+          failed.channel?.thread?.unsent.map((row) => [row.text, row.status]),
+          [["Through the gap", "sending"]],
+        );
+        assert.deepStrictEqual(failed.unsentCounts, []);
+        assert.strictEqual(view.channel?.thread?.status, "loaded");
+        assert.deepStrictEqual(
+          view.channel?.thread?.replies.map((reply) => reply.text),
+          ["Through the gap"],
+        );
+        // Sent once, and never off the screen.
+        assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Through the gap"));
+      }),
+  );
+
+  it.effect(
+    "keeps a plain reply in its open thread when its answer comes while the thread's first load is out and that load fails, until the window's focus loads the thread (#118)",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const parent = messageRoutes.messagesOf(general.id)[0];
+        if (parent === undefined) throw new Error("No parent");
+        const path = messagesPath(engine, general.id);
+        const repliesPath = `${path}/${parent.id}/replies`;
+        const [failed, view] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              yield* waitForMessages((current) => current.channel?.status === "loaded");
+              // The thread's first load is out (held) when the reply is saved.
+              const threadGets = holdGets(world, repliesPath);
+              const opening = yield* Effect.forkChild(
+                messages.openThread(ada.id, engine, general.id, parent.id),
+              );
+              yield* waitUntil("the thread asked", () => threadGets.held() === 1);
+              const newestReads = () =>
+                requestsTo(world, "GET", path).filter(
+                  (request) => withoutPositions(request.path.split("?")[1] ?? "") === "limit=50",
+                ).length;
+              const newestBefore = newestReads();
+              messageRoutes.postMany(general, grace, farBehind + 10);
+              yield* messages.send(ada.id, engine, general.id, "While loading", {
+                parentMessageId: parent.id,
+                alsoInChannel: false,
+              });
+              // The newest page reaches the reply and replaces the run.
+              yield* waitUntil("the newest page asked", () => newestReads() > newestBefore);
+              yield* settle;
+              threadGets.release("fail");
+              yield* Fiber.join(opening);
+              const afterFailure = yield* waitForMessages(
+                (current) => current.channel?.thread?.status === "unreachable",
+              );
+              world.server.answer = threadGets.answering;
+              yield* messages.refresh;
+              return [
+                afterFailure,
+                yield* waitForMessages(
+                  (current) =>
+                    (current.channel?.thread?.replies.some(
+                      (reply) => reply.text === "While loading",
+                    ) ??
+                      false) &&
+                    current.channel?.thread?.unsent.length === 0,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(
+          failed.channel?.thread?.unsent.map((row) => [row.text, row.status]),
+          [["While loading", "sending"]],
+        );
+        assert.deepStrictEqual(failed.unsentCounts, []);
+        assert.deepStrictEqual(
+          view.channel?.thread?.replies.map((reply) => reply.text),
+          ["While loading"],
+        );
+        assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "While loading"));
+      }),
+  );
 });

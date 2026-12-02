@@ -798,12 +798,19 @@ const runReaches = (
  * Whether the list shows `saved`, a saved send waiting to be shown
  * (`savedNotShown` in `Messages`), so its entry may leave: the run on
  * screen reaches it (`runReaches`), and for a plain reply whose thread is
- * open (not deleted or not found), that thread holds it. A newest page of
- * the main list carries no plain replies, so it can reach a reply's
- * position before the thread has it (the thread then loads its newest
- * page again); until then the entry keeps showing the reply in the
- * thread. A reply also sent to the channel is in the main list once the
- * run reaches it, so it never waits: kept, it would show twice there.
+ * open (not deleted, nor not found with no load to come), that thread
+ * holds it. A newest page of the main list carries no plain replies, so
+ * it can reach a reply's position before the thread has it (the thread
+ * then loads its newest page again); until then the entry keeps showing
+ * the reply in the thread. That load can fail: the thread stays `stale`
+ * (`finishThreadLoad`), so the channel's next answer, the window's focus
+ * or the live connection loads it again, and the entry waits for it
+ * through every failure, as a send waits for its channel's run, until a
+ * page holds it or the thread turns out deleted or not found. A
+ * thread not found that loads again (its run was replaced since: the
+ * reply's parent exists, as its send proves) may still bring it. A reply
+ * also sent to the channel is in the main list once the run reaches it,
+ * so it never waits: kept, it would show twice there.
  */
 export const savedSendShown = (
   current: MessagesState,
@@ -820,8 +827,8 @@ export const savedSendShown = (
     thread === undefined ||
     thread.parentMessageId !== reply.parentMessageId ||
     thread.status === "deleted" ||
-    // Not found: it shows no reply, and never will.
-    thread.status === "not-found"
+    // Not found, and not asked again: it shows no reply, and never will.
+    (thread.status === "not-found" && !thread.stale && thread.load === undefined)
   ) {
     return true;
   }

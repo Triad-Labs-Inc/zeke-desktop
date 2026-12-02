@@ -466,8 +466,10 @@ const makeMessages = Effect.gen(function* () {
   //   their channel (`nextToSend`) and counted nowhere as unsent, until the
   //   list shows them (the run reaches them, and a plain reply's open
   //   thread holds it: `savedSendShown`) or their channel leaves the
-  //   screen (`settleSavedSends`); a load that fails leaves them waiting,
-  //   shown, for the next one. The view keeps each shown until then, even
+  //   screen (`settleSavedSends`); a load that fails, of the channel or of
+  //   the reply's thread, leaves them waiting, shown, for the next one (a
+  //   thread whose load failed stays `stale`, so the channel's next answer
+  //   loads it too). The view keeps each shown until then, even
   //   once the page that brings it took it out of the queue before the
   //   state took the page (`queueShownIn`), so it never leaves the screen
   //   for a frame, nor shows twice;
