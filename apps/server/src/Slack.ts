@@ -182,6 +182,7 @@ import {
   type SlackFileDownloadFailure,
   type SlackFileDownloadTiming,
 } from "./slack/slackFileDownloads.ts";
+import { makeReadAsBot } from "./slack/slackBotReads.ts";
 import { type SlackFileReaderSource, slackFileReaderSources } from "./slack/slackFileReaders.ts";
 import { FileStore, fileKeys } from "./FileStore.ts";
 import { MessageFiles } from "./MessageFiles.ts";
@@ -790,10 +791,10 @@ export class Slack extends Context.Service<
      * token, with a fixed log line, and the room is told; the workspace
      * stays connected, and the call fails with `SlackTokenRevoked`.
      */
-    readonly withBotToken: <A>(
+    readonly withBotToken: <A, E = SlackCallFailure>(
       workspaceId: string,
-      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-    ) => Effect.Effect<Option.Option<A>, SlackCallFailure | WorkspacesUnavailable>;
+      call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
+    ) => Effect.Effect<Option.Option<A>, E | SlackTokenRevoked | WorkspacesUnavailable>;
 
     /** Whether a request to the events address is Slack's (`slackSignature.ts`). */
     readonly isSigned: (input: {
@@ -1420,10 +1421,10 @@ export class Slack extends Context.Service<
         return Option.some(yield* withStoredToken(setUp.tokenKeyBytes, member, stored.token, call));
       });
 
-    const withBotToken = <A>(
+    const withBotToken = <A, E = SlackCallFailure>(
       workspaceId: string,
-      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-    ): Effect.Effect<Option.Option<A>, SlackCallFailure | WorkspacesUnavailable> =>
+      call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
+    ): Effect.Effect<Option.Option<A>, E | SlackTokenRevoked | WorkspacesUnavailable> =>
       Effect.gen(function* () {
         // With `SLACK_BOT=off` no call is made as the bot, whatever is stored.
         if (setUp === undefined || !setUp.botOn) {
@@ -1459,6 +1460,17 @@ export class Slack extends Context.Service<
             entry.token,
             call,
           );
+
+    /**
+     * A read as the bot, first, in a linked channel it is in
+     * (`slack/slackBotReads.ts`); `None` leaves it to people's tokens.
+     */
+    const readAsBot = makeReadAsBot({
+      botOn: setUp?.botOn === true,
+      run,
+      withBotToken,
+      tellChanged: (workspaceId) => tellChanged(workspaceId, false),
+    });
 
     const peopleReader = makePeopleReader({
       run,
@@ -1673,7 +1685,11 @@ export class Slack extends Context.Service<
       ...(options.fileCopy === undefined ? {} : { timing: options.fileCopy }),
     });
 
-    const ownSources = slackFileReaderSources({ run, withReadToken });
+    const ownSources = slackFileReaderSources({
+      run,
+      withReadToken,
+      readAsBot: setUp?.botOn === true ? readAsBot : null,
+    });
     const fileDownloads = makeSlackFileDownloads({
       run,
       slackApi,

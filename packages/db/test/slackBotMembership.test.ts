@@ -8,6 +8,7 @@ import {
   claimSlackChannelsRead,
   createWorkspace,
   endSlackChannelsRead,
+  findSlackBotReader,
   findSlackBotTarget,
   findSlackChannelRow,
   findWorkspaceMember,
@@ -32,7 +33,10 @@ import {
   unlinkSlackChannel,
 } from "../src/index.ts";
 import { slackChannels, slackLinks, type WorkspaceRole } from "../src/schema.ts";
-import { listSlackBotTargetsDueStatement } from "../src/slackBotMembership.ts";
+import {
+  findSlackBotReaderStatement,
+  listSlackBotTargetsDueStatement,
+} from "../src/slackBotMembership.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import {
   analyzePlanDatabase,
@@ -1160,5 +1164,164 @@ describe("a bot post's not_in_channel", () => {
         );
       }),
     ),
+  );
+});
+
+describe("the bot as a reader", () => {
+  it.live(
+    "reads a linked channel it is in under the current approval, and nothing else",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          yield* readUsual(team);
+          const design = { workspaceId: team.workspaceId, slackChannelId: "C0000DES01" };
+          const general = { workspaceId: team.workspaceId, slackChannelId: "C0000GEN01" };
+          const linkId = yield* linkNamed(team, "design");
+          // Linked, the bot not in it yet: people read it.
+          assert.isUndefined(yield* findSlackBotReader(design));
+          const target = yield* targetOf(team, linkId);
+          yield* markSlackBotJoined({
+            workspaceId: team.workspaceId,
+            linkId,
+            activation: target.activation,
+            slackChannelId: "C0000DES01",
+            startedAt: yield* slackBotCheckStart,
+          });
+          const before = yield* slackBotCheckStart;
+          const reader = yield* findSlackBotReader(design);
+          assert.strictEqual(reader?.botUserId, botUserId);
+          // Our clock as the statement read it, for a not_in_channel after it.
+          assert.isTrue(Date.parse(reader?.startedAt ?? "") >= Date.parse(before));
+          // In a channel that is not linked (its own channels' read says so): never.
+          yield* saveSlackBotChannels({
+            workspaceId: team.workspaceId,
+            botUserId,
+            startedAt: yield* slackBotCheckStart,
+            slackChannelIds: ["C0000DES01", "C0000GEN01"],
+            complete: true,
+          });
+          assert.isTrue((yield* botColumnsOf(team, "C0000GEN01")).botMember);
+          assert.isUndefined(yield* findSlackBotReader(general));
+          // Unlinked: never.
+          yield* unlinkSlackChannel(yield* team.memberOf(team.owner), linkId);
+          assert.isUndefined(yield* findSlackBotReader(design));
+          // Ids of another shape are never read.
+          assert.isUndefined(
+            yield* findSlackBotReader({ workspaceId: "nope", slackChannelId: "C0000DES01" }),
+          );
+          assert.isUndefined(
+            yield* findSlackBotReader({ workspaceId: team.workspaceId, slackChannelId: "#design" }),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "no ready bot, a bot noted out, a revoked bot, or one approved again: people read it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          // The settings file from before the bot: no ready bot anywhere.
+          const without = yield* makeTeam(false);
+          yield* readUsual(without);
+          yield* linkNamed(without, "design");
+          assert.isUndefined(
+            yield* findSlackBotReader({
+              workspaceId: without.workspaceId,
+              slackChannelId: "C0000DES01",
+            }),
+          );
+
+          const team = yield* makeTeam();
+          yield* readUsual(team);
+          const linkId = yield* linkNamed(team, "design");
+          const design = { workspaceId: team.workspaceId, slackChannelId: "C0000DES01" };
+          const join = () =>
+            Effect.gen(function* () {
+              const target = yield* targetOf(team, linkId);
+              yield* markSlackBotJoined({
+                workspaceId: team.workspaceId,
+                linkId,
+                activation: target.activation,
+                slackChannelId: "C0000DES01",
+                startedAt: yield* slackBotCheckStart,
+              });
+            });
+          yield* join();
+          const reader = yield* findSlackBotReader(design);
+          assert.isDefined(reader);
+          // Its read answered not_in_channel: out, and no longer a reader.
+          assert.isTrue(
+            yield* markSlackBotNotInChannel({
+              ...design,
+              botUserId,
+              startedAt: reader?.startedAt ?? "",
+            }),
+          );
+          assert.isFalse((yield* botColumnsOf(team, "C0000DES01")).botRemoved);
+          assert.isUndefined(yield* findSlackBotReader(design));
+          // Approved again: what Zeke held before counts for nothing.
+          yield* join();
+          assert.isDefined(yield* findSlackBotReader(design));
+          yield* team.connect(team.owner, "U0000OWN01", "workspace", {
+            bot: true,
+            scopes: "channels:read,groups:read,groups:write.invites",
+          });
+          assert.isUndefined(yield* findSlackBotReader(design));
+          // Revoked: never.
+          yield* join();
+          assert.isDefined(yield* findSlackBotReader(design));
+          const revoked = yield* markSlackBotDead({
+            workspaceId: team.workspaceId,
+            tokenIv: new Uint8Array(12).fill(40),
+          });
+          assert.isTrue(revoked.botRevoked);
+          assert.isUndefined(yield* findSlackBotReader(design));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the reader's statement reads the channel and its active link by their keys, never every row",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          for (let index = 0; index < 6; index += 1) {
+            const other = yield* makeTeam(index % 2 === 0);
+            yield* readUsual(other);
+            yield* linkNamed(other, "design");
+            yield* linkNamed(other, "general");
+          }
+          // A workspace of many channels: its channel is found by its own key.
+          const team = yield* makeTeam();
+          yield* readUsual(
+            team,
+            Array.from({ length: 150 }, (_, index) =>
+              channel(`C0000X${String(index).padStart(4, "0")}`, `extra-${index}`),
+            ),
+          );
+          yield* linkNamed(team, "design");
+          const statement = yield* findSlackBotReaderStatement({
+            workspaceId: team.workspaceId,
+            slackChannelId: "C0000DES01",
+          });
+          const drizzle = drizzleOf(yield* Database);
+          yield* analyzePlanDatabase;
+          const plan = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              const result = yield* tx.execute(sql`explain (format json) ${statement}`);
+              return JSON.stringify(result.rows);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          assert.include(plan, `"Index Name":"slack_channels_workspace_slack_channel_key"`);
+          assert.include(plan, `"Index Name":"slack_links_active_slack_channel_idx"`);
+          assert.notInclude(plan, `"Node Type":"Seq Scan"`);
+        }),
+      ),
+    planTestTimeout,
   );
 });

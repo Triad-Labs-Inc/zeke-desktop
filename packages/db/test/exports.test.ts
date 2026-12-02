@@ -108,6 +108,7 @@ describe("@zeke/db exports", () => {
       "findSlackAuthor",
       "findSlackAuthorReader",
       "findSlackAuthors",
+      "findSlackBotReader",
       "findSlackBotTarget",
       "findSlackBotToken",
       "findSlackChannelRow",

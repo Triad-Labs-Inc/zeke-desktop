@@ -2,13 +2,15 @@ import {
   type Database,
   type DatabaseError,
   findSlackAuthorReader,
+  findSlackBotReader,
   type LinkedChannel,
   listSlackChannelReaders,
   type SlackReadToken,
 } from "@zeke/db";
-import { Effect, type Redacted } from "effect";
+import { Effect, Option, type Redacted } from "effect";
 import type { TimeoutError } from "effect/Cause";
-import type { SlackTokenRevoked } from "./slackApi.ts";
+import { SlackTokenRevoked } from "./slackApi.ts";
+import type { ReadAsBot } from "./slackBotReads.ts";
 
 /**
  * Whose Slack token reads a Slack file left in Slack for a download
@@ -18,21 +20,24 @@ import type { SlackTokenRevoked } from "./slackApi.ts";
  * {@link slackFileReadersAtMost}, and stops at the first that reads the
  * file.
  *
- * 1. `author`: the message's Slack author's own connected account. They
+ * 1. `bot`, with `SLACK_BOT=on` only: the Zeke Sync bot, when it is in the
+ *    linked Slack channel (`findSlackBotReader`), so no person's token is
+ *    spent. It reads only a file Slack says is shared in that channel, as
+ *    every reader does (`judgeSlackFile`), and only for someone who may
+ *    read the Zeke channel, so it widens nothing. With the switch off this
+ *    source is not there, and the order is the two below.
+ * 2. `author`: the message's Slack author's own connected account. They
  *    shared the file, so Slack lets them read it whatever channel they are
  *    in now.
- * 2. `channel`: the connected accounts that may read the linked Slack
+ * 3. `channel`: the connected accounts that may read the linked Slack
  *    channel (`listSlackChannelReaders`): those in it first, then, for a
  *    public channel, the others.
  *
- * A Zeke Sync bot of its own, should the app ever get one, would be a
- * source before both: its token would read every file of the channels it
- * is in, and no person's token would be spent. Nothing here assumes the
- * two sources above are the only ones.
- *
- * Every token goes through `Slack.ts`'s `withReadToken`, so one that no
- * longer decrypts, or that Slack answers is dead, marks its account
- * before the next reader is tried.
+ * Every person's token goes through `Slack.ts`'s `withReadToken`, so one
+ * that no longer decrypts, or that Slack answers is dead, marks its
+ * account before the next reader is tried; the bot's goes through
+ * `readAsBot` (`slackBotReads.ts`), which marks the bot the same way.
+ * Every other answer to the bot is judged as a person's is.
  */
 
 /** The most readers one download tries before it says nobody can reach the file. */
@@ -47,7 +52,10 @@ export interface SlackFileTarget {
 
 /** One token a download may read the file with. */
 export interface SlackFileReader {
-  /** The source it came from, for tests and fixed log words: `author`, `channel` or another. */
+  /**
+   * The source it came from, for tests and fixed log words: `bot`,
+   * `author`, `channel` or another.
+   */
   readonly source: string;
   /** Who it is, the same for every source (a person's account is `account:<user id>`): tried once. */
   readonly key: string;
@@ -75,6 +83,11 @@ export type WithReadToken = <A, E>(
 export interface SlackFileReaderDeps {
   readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
   readonly withReadToken: WithReadToken;
+  /**
+   * A read as the bot (`slackBotReads.ts`); `null` with `SLACK_BOT=off`,
+   * which leaves its source out, so no query is made for it.
+   */
+  readonly readAsBot: ReadAsBot | null;
 }
 
 /** A person's connected account as a reader of `source`. */
@@ -89,10 +102,55 @@ const accountReader = (
   use: (call) => deps.withReadToken(linked.workspaceId, entry, call),
 });
 
-/** The two sources Zeke has: the author's account, then the channel's readers. */
+/**
+ * The bot as the reader of the linked channel's files: one reader, keyed
+ * `bot`, when {@link findSlackBotReader} finds it, which its reads then
+ * reuse. `None` from {@link ReadAsBot} (the bot not in the channel after
+ * all, or a dead token) fails as a dead token does, so the download goes
+ * on to the next reader; Slack's other answers are the download's to
+ * judge, as a person's are (a file Slack deleted ends it).
+ */
+const botSource = (deps: SlackFileReaderDeps, readAsBot: ReadAsBot): SlackFileReaderSource => ({
+  source: "bot",
+  readers: (target) =>
+    deps
+      .run(
+        findSlackBotReader({
+          workspaceId: target.linked.workspaceId,
+          slackChannelId: target.linked.slackChannelId,
+        }),
+      )
+      .pipe(
+        Effect.map((found): ReadonlyArray<SlackFileReader> =>
+          found === undefined
+            ? []
+            : [
+                {
+                  source: "bot",
+                  key: "bot",
+                  use: (call) =>
+                    readAsBot(target.linked, call, found).pipe(
+                      Effect.flatMap(
+                        Option.match({
+                          onNone: () => Effect.fail(new SlackTokenRevoked()),
+                          onSome: Effect.succeed,
+                        }),
+                      ),
+                    ),
+                },
+              ],
+        ),
+      ),
+});
+
+/**
+ * The sources Zeke has: the bot (with `SLACK_BOT=on`), the author's
+ * account, then the channel's readers.
+ */
 export const slackFileReaderSources = (
   deps: SlackFileReaderDeps,
 ): ReadonlyArray<SlackFileReaderSource> => [
+  ...(deps.readAsBot === null ? [] : [botSource(deps, deps.readAsBot)]),
   {
     source: "author",
     readers: (target) =>

@@ -285,6 +285,7 @@ export {
 } from "./slackChannels.ts";
 export {
   canInviteSlackBot,
+  findSlackBotReader,
   findSlackBotTarget,
   listSlackBotTargets,
   listSlackBotTargetsDue,

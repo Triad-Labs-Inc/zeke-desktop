@@ -157,6 +157,7 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
             return yield* tryLater(unavailableWaitSeconds);
           }
           if (Predicate.isTagged(failure, "SlackRefused") && failure.code === "file_deleted") {
+            yield* Effect.logInfo("A Slack file to download was deleted in Slack.");
             return yield* unreachable;
           }
           // A dead or unreadable token was marked; any other refusal tries

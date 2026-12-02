@@ -174,6 +174,80 @@ export const findSlackBotTarget = (input: {
   }).pipe(Effect.withSpan("findSlackBotTarget"));
 
 /**
+ * Whether the Zeke Sync bot may read the Slack channel `slackChannelId`
+ * for Zeke before people's tokens: the workspace is connected, its bot is
+ * `ready`, the channel (of the connected team) has an active link, and
+ * the bot is in it as written since the current approval (`botInNow`).
+ * Answers the bot's Slack user, for a `not_in_channel` it may answer
+ * ({@link markSlackBotNotInChannel}), and our clock as the statement read
+ * it (`startedAt`, `clock_timestamp()`), which comes before the call.
+ * `undefined` for every other channel, so the bot never reads a channel
+ * that is not linked. Acts for nobody, by ids from our rows (a linked
+ * channel's, or a link's to read). One statement: the workspace by its
+ * primary key, the channel by its unique key, the link by the active
+ * links' index.
+ */
+export const findSlackBotReader = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+}): Effect.Effect<
+  { readonly botUserId: string; readonly startedAt: string } | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.workspaceId) || !isSlackIdShape(input.slackChannelId)) {
+      return undefined;
+    }
+    const [row] = yield* (yield* botReaderQuery(input)).pipe(Effect.mapError(toDatabaseError));
+    return row === undefined || row.botUserId === null
+      ? undefined
+      : { botUserId: row.botUserId, startedAt: row.startedAt };
+  }).pipe(Effect.withSpan("findSlackBotReader"));
+
+/** {@link findSlackBotReader}'s statement, for its plan test. */
+export const findSlackBotReaderStatement = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+}) => botReaderQuery(input).pipe(Effect.map((query) => query.getSQL()));
+
+const botReaderQuery = (input: { readonly workspaceId: string; readonly slackChannelId: string }) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return drizzle
+      .select({
+        botUserId: slackWorkspaces.botUserId,
+        startedAt: sql<string>`clock_timestamp()::text`,
+      })
+      .from(slackWorkspaces)
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackWorkspaces.workspaceId),
+          eq(slackChannels.slackChannelId, input.slackChannelId),
+          eq(slackChannels.slackTeamId, slackWorkspaces.slackTeamId),
+        ),
+      )
+      .innerJoin(
+        slackLinks,
+        and(
+          eq(slackLinks.workspaceId, slackWorkspaces.workspaceId),
+          eq(slackLinks.slackChannelId, slackChannels.slackChannelId),
+          eq(slackLinks.status, "active"),
+        ),
+      )
+      .where(
+        and(
+          eq(slackWorkspaces.workspaceId, input.workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.botState, "ready"),
+          botInNow,
+        ),
+      )
+      .$dynamic();
+  });
+
+/**
  * After Zeke Sync is approved: the workspace's targets the bot was not
  * taken out of, oldest link first, at most `limit` (the sweep takes the
  * public ones left). Whether the bot is in already is asked again by the
@@ -397,14 +471,15 @@ export const markSlackBotJoined = (input: {
   }).pipe(Effect.withSpan("markSlackBotJoined"));
 
 /**
- * Slack answered a bot post in the channel `not_in_channel`, for a call
- * that started at `startedAt`: the channel's row says the bot is not in
- * it, unless something wrote it after that start, and only while
- * `botUserId` is still the workspace's ready bot under the approval the
- * call counted under. Not a removal (`bot_removed_at` stays as it is):
- * nobody is known to have taken it out, so a public channel may be
- * joined again. In one transaction: the Slack lock, then the channel
- * row. Answers whether the Channels tab shows something else.
+ * Slack answered a call of the bot in the channel (a post, or a read for
+ * Zeke) `not_in_channel`, for a call that started at `startedAt`: the
+ * channel's row says the bot is not in it, unless something wrote it
+ * after that start, and only while `botUserId` is still the workspace's
+ * ready bot under the approval the call counted under. Not a removal
+ * (`bot_removed_at` stays as it is): nobody is known to have taken it
+ * out, so a public channel may be joined again. In one transaction: the
+ * Slack lock, then the channel row. Answers whether the Channels tab
+ * shows something else.
  */
 export const markSlackBotNotInChannel = (input: {
   readonly workspaceId: string;
