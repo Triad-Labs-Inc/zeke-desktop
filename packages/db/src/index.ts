@@ -465,6 +465,7 @@ export {
   slackMessageOfTs,
   settleSlackJob,
   SlackAccountNeeded,
+  SlackBotPostOff,
   type SlackJob,
   type SlackJobFacts,
   type SlackJobFile,

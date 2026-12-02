@@ -48,6 +48,7 @@ import {
   isSlackAuthor,
   queueSlackJob,
   type SlackAccountNeeded,
+  type SlackBotPostOff,
   slackSyncOf,
   type SlackTextTooLong,
 } from "./slackOutbound.ts";
@@ -191,7 +192,8 @@ export interface EditedMessage {
  *    fails with {@link WorkspaceRoleNotAllowed}, as a send does;
  * 6. in a channel synced with Slack (`slackOutbound.ts`), the token that
  *    posted it (`checkSlackChange`: the bot's for a bot post, else the
- *    editor's own connected Slack account, {@link SlackAccountNeeded}) and
+ *    editor's own connected Slack account, {@link SlackAccountNeeded};
+ *    a bot post while the bot is off, {@link SlackBotPostOff}) and
  *    at most `slackTextMaxLength` characters ({@link SlackTextTooLong});
  *    a message from Slack only when that account is its Slack author, and
  *    never once the channel is not synced ({@link MessageNotEditable},
@@ -254,6 +256,7 @@ export const editMessage = (
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
   | SlackAccountNeeded
+  | SlackBotPostOff
   | SlackTextTooLong
   | DatabaseError,
   Database

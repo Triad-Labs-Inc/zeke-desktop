@@ -243,11 +243,11 @@ delete, a reaction) goes to Slack, and nothing from Slack is posted
 back. Who a write goes as (the job's `poster`) is decided once, in the
 write, and kept:
 
-| The writer                                                      | Message, reply, broadcast                               | Edit, delete                                                                                                                                                        | Reaction                                    |
-| --------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Own account connected                                           | as themselves                                           | with the token that posted it: their own, or the bot's for a bot post                                                                                               | as themselves                               |
-| No account, `SLACK_BOT=on`, the bot may post in the channel     | through the bot, under their Zeke name and picture      | a bot post: the bot; one posted as themselves: refused ("Connect your Slack to change this message: it was posted to Slack as you."); one never in Slack: Zeke only | Zeke only: no job, no refusal               |
-| No account, and the bot is off, not ready or may not post there | refused ("Connect your Slack to write in this channel") | with `SLACK_BOT=on`, a bot post: the bot (failing `bot` while it cannot act); otherwise refused (for a post made as themselves while on, with the words above)      | refused, as before (taking back: Zeke only) |
+| The writer                                                      | Message, reply, broadcast                               | Edit, delete                                                                                                                                                                                                                                                     | Reaction                                    |
+| --------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Own account connected                                           | as themselves                                           | with the token that posted it: their own, or the bot's for a bot post (with `SLACK_BOT=off` a bot post is refused: "This message was posted through Zeke Sync, which is off. Try again later.")                                                                  | as themselves                               |
+| No account, `SLACK_BOT=on`, the bot may post in the channel     | through the bot, under their Zeke name and picture      | a bot post: the bot; one posted as themselves: refused ("Connect your Slack to change this message: it was posted to Slack as you."); one never in Slack: Zeke only                                                                                              | Zeke only: no job, no refusal               |
+| No account, and the bot is off, not ready or may not post there | refused ("Connect your Slack to write in this channel") | a bot post: with `SLACK_BOT=on` the bot (failing `bot` while it cannot act), with it off refused ("This message was posted through Zeke Sync, which is off. Try again later."); otherwise refused (for a post made as themselves while on, with the words above) | refused, as before (taking back: Zeke only) |
 
 The bot may post in a linked channel when it is approved and ready, and
 it is in the channel, or the channel is public and nobody took it out
@@ -270,9 +270,10 @@ any other is dropped with "A Slack message Zeke Sync posted was not
 saved as a new message."; a change of one the map holds as the bot's is
 ignored, a delete applies.
 With `SLACK_BOT=off` the bot is never chosen and every rule is as before
-it. A message there is at most 4,000 characters as Slack holds its text
-(`&` counts as five, `<` and `>` as four), and an owner or admin cannot
-delete someone else's message from Zeke (a Slack admin can, in Slack).
+it, except that a bot post's edit or delete is refused. A message there is
+at most 4,000 characters as Slack holds its text (`&` counts as five, `<`
+and `>` as four), and an owner or admin cannot delete someone else's
+message from Zeke (a Slack admin can, in Slack).
 `@channel` and `@here` notify the Slack channel only from the main list;
 in a plain thread reply they are plain text.
 
@@ -723,9 +724,11 @@ columns (`slack_outbound.poster`, which an older Worker's inserts leave
 `person`, `sent_username`, `slack_messages.posted_by`, null read as
 `person`, `slack_inbox.dedupe_key`), one index, checks, and `bot` in the
 failure check. With `SLACK_BOT=off` the new Worker chooses no bot:
-people without an account are refused as before, a bot post's edit or
-delete goes as before the bot (with the person's own account, which
-Slack refuses for a bot's message as `not-allowed`), and every queued
+people without an account are refused as before, an edit or a delete
+of a bot post is refused before Zeke changes anything ("This message
+was posted through Zeke Sync, which is off. Try again later.", a 403
+`WorkspaceActionNotAllowed`), a failed bot edit or delete stays failed
+as `bot` on Try again, and every queued
 bot job fails as `bot` without calling Slack, so its author sees it and
 can connect and Try again. An older Worker cannot run a bot job (no
 account holds the bot's Slack user): it fails it as `account`; and it

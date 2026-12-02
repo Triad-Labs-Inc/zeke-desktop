@@ -183,7 +183,10 @@ again once it is on, and the server refuses an expiring token
   nothing joins, invites, reads or posts as the bot, and people without
   an account are refused as before. Bot posts waiting when it is turned
   off fail as "Zeke Sync can't post here now" and their authors can
-  connect and press Try again.
+  connect and press Try again. An edit or a delete of a message posted
+  through the bot is refused while it is off ("This message was posted
+  through Zeke Sync, which is off. Try again later."), before Zeke
+  changes anything: only the bot may change it in Slack.
   One difference is deliberate, and applies whatever the switch says: a
   grant whose person's token carries `refresh_token` or `expires_in`
   (token rotation on) is refused and its tokens queued for revoking. It

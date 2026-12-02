@@ -30,6 +30,7 @@ import {
   SlackConnectFinished,
   SlackConnectStarted,
   slackAccountNeededRefusal,
+  slackBotPostOffRefusal,
   slackPostedAsYouRefusal,
   slackEventsPath,
   SlackSyncRetried,
@@ -440,7 +441,7 @@ describe("with SLACK_BOT=off", () => {
   );
 
   it.live(
-    "after a rollback with the bot approved: no bot post is chosen, queued bot jobs fail as bot with no call, and bot posts change as before",
+    "after a rollback with the bot approved: no bot post is chosen, queued bot jobs fail as bot with no call, and bot posts are not changed",
     () =>
       withSlackTeam(
         (team) =>
@@ -463,13 +464,13 @@ describe("with SLACK_BOT=off", () => {
               yield* refusalOf(
                 yield* editRequest(team, linked, team.grace, posted.id, "Changed", off.fetchSlack),
               ),
-              slackAccountNeededRefusal,
+              slackBotPostOffRefusal,
             );
             assert.strictEqual(
               yield* refusalOf(
                 yield* deleteRequest(team, linked, team.grace, posted.id, off.fetchSlack),
               ),
-              slackAccountNeededRefusal,
+              slackBotPostOffRefusal,
             );
             assert.strictEqual(
               yield* refusalOf(
@@ -511,6 +512,21 @@ describe("with SLACK_BOT=off", () => {
             const last = writesOf(team, "chat.postMessage").at(-1);
             assert.strictEqual(last?.userId, grace.id);
             assert.isUndefined(last?.form["username"]);
+            // Connected now, she still cannot change her bot post while the
+            // bot is off: refused before Zeke changes anything, no job made.
+            const jobsBefore = (yield* jobs(team)).length;
+            for (const refused of [
+              yield* editRequest(team, linked, team.grace, posted.id, "Changed", off.fetchSlack),
+              yield* deleteRequest(team, linked, team.grace, posted.id, off.fetchSlack),
+            ]) {
+              assert.strictEqual(yield* refusalOf(refused), slackBotPostOffRefusal);
+            }
+            assert.lengthOf(yield* jobs(team), jobsBefore);
+            const { messages: after } = yield* pageOf(team, linked, team.grace, off.fetchSlack);
+            assert.strictEqual(
+              after.find((message) => message.id === posted.id)?.text,
+              "Through the bot",
+            );
             assert.strictEqual(botCalls(team).length, callsBefore);
           }),
         botOn,

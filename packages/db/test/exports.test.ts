@@ -37,6 +37,7 @@ describe("@zeke/db exports", () => {
       "SlackAccountNeeded",
       "SlackAccountOnOtherTeam",
       "SlackAttemptsWaiting",
+      "SlackBotPostOff",
       "SlackChannelMissing",
       "SlackChannelsNotConnected",
       "SlackFinishNotFound",

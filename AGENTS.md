@@ -4047,7 +4047,11 @@ not reach Slack, and the window's words for it, are
   account stays in Zeke where the bot posts for them (`slackReactionAs`).
   With `SLACK_BOT=off` (`slackBot` not handed to the write) the bot is
   never chosen: every rule, word and answer is as before the bot, and a
-  queued bot job fails `bot` without calling Slack. A bot post carries
+  queued bot job fails `bot` without calling Slack; another exception is a
+  bot post (which exists only once the bot was on): its edit or delete is
+  refused up front (`SlackBotPostOff`, sent as `WorkspaceActionNotAllowed`
+  with `slackBotPostOffRefusal`), since only the bot may change it, and
+  its failed jobs stay `bot` on Try again. A bot post carries
   `slackBotUsername` of the author's name (no Slack formatting, at most
   80 characters) and their icon address (`ensureSlackIcon`, outside any
   transaction; none or a failure leaves `icon_url` out); a bot post's

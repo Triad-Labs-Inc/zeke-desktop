@@ -41,6 +41,7 @@ import {
   ReplyNotAllowed,
   SlackAccountNeeded,
   slackAccountNeededRefusal,
+  slackBotPostOffRefusal,
   slackPostedAsYouRefusal,
   SlackTextTooLong,
   slackMessageRefusal,
@@ -130,6 +131,12 @@ const slackAccountNeeded = new SlackAccountNeeded({ message: slackAccountNeededR
  * posts for people without one): only their own token may change it.
  */
 const slackPostedAsYou = new SlackAccountNeeded({ message: slackPostedAsYouRefusal });
+
+/**
+ * The answer to an edit or a delete of a message posted through Zeke Sync
+ * while the bot is off: only the bot may change it in Slack.
+ */
+const slackBotPostOff = new WorkspaceActionNotAllowed({ message: slackBotPostOffRefusal });
 
 /** The answer to `SlackAccountNeeded`, with its words. */
 const accountNeeded = (refusal: { readonly postedAsYou: boolean }) =>
@@ -451,6 +458,7 @@ export class Messages extends Context.Service<
                     : notEditable,
               ),
             EditEmptiesMessage: () => Effect.fail(editEmptiesMessage),
+            SlackBotPostOff: () => Effect.fail(slackBotPostOff),
             TooManyMentions: () => Effect.fail(tooManyMentions),
             ...slackWriteFailures,
           }),
@@ -474,6 +482,7 @@ export class Messages extends Context.Service<
                       : notDeletable,
               ),
             SlackAccountNeeded: accountNeeded,
+            SlackBotPostOff: () => Effect.fail(slackBotPostOff),
           }),
         ),
 

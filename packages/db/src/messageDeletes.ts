@@ -33,6 +33,7 @@ import {
   isSlackAuthor,
   queueSlackJob,
   type SlackAccountNeeded,
+  type SlackBotPostOff,
   slackSyncOf,
 } from "./slackOutbound.ts";
 
@@ -164,7 +165,8 @@ export interface DeletedMessage {
  *    message (`synced` for an owner's or admin's delete of another's,
  *    checked first: no account would let them), the token that posted it
  *    (`checkSlackChange`: the bot's for a bot post, else the deleter's own
- *    connected Slack account, {@link SlackAccountNeeded}), and for a
+ *    connected Slack account, {@link SlackAccountNeeded}; a bot post
+ *    while the bot is off, {@link SlackBotPostOff}), and for a
  *    message from Slack only when that account is its Slack
  *    author (`from-slack`, as once the channel is not synced). The delete
  *    then inserts its job to Slack, for a message in Slack.
@@ -192,6 +194,7 @@ export const deleteMessage = (
   | DeletedMessageNotFound
   | MessageNotDeletable
   | SlackAccountNeeded
+  | SlackBotPostOff
   | DatabaseError,
   Database
 > =>

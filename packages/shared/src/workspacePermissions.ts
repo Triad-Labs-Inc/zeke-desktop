@@ -373,6 +373,16 @@ export const slackPostedAsYouRefusal =
   "Connect your Slack to change this message: it was posted to Slack as you.";
 
 /**
+ * The refusal of an edit or a delete, in a channel synced with Slack, of
+ * a message posted through Zeke Sync while the server's bot is off
+ * (`SLACK_BOT=off`, as after a rollback): only the bot may change it in
+ * Slack. The server sends it with `WorkspaceActionNotAllowed`, the tag
+ * every refused action uses.
+ */
+export const slackBotPostOffRefusal =
+  "This message was posted through Zeke Sync, which is off. Try again later.";
+
+/**
  * The refusal of an owner's or admin's delete of someone else's message in
  * a channel synced with Slack: Slack lets a person's token delete only
  * what that person may delete in Slack

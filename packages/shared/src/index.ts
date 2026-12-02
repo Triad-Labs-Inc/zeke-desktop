@@ -523,6 +523,7 @@ export {
   type PersonInChannel,
   type PersonInWorkspace,
   slackAccountNeededRefusal,
+  slackBotPostOffRefusal,
   slackMessageRefusal,
   slackModeratorRefusal,
   slackPostedAsYouRefusal,

@@ -124,6 +124,16 @@ export class SlackAccountNeeded extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackAccountNeeded", { postedAsYou: Schema.Boolean }) {}
 
+/**
+ * An edit or a delete of a message posted through the Zeke Sync bot while
+ * the bot is off (`SLACK_BOT=off`, after a rollback): only the bot may
+ * change it in Slack, so Zeke refuses it before changing anything.
+ */
+export class SlackBotPostOff extends Schema.TaggedError<
+  SlackBotPostOff,
+  { readonly brand: unique symbol }
+>()("SlackBotPostOff", {}) {}
+
 /** A message or an edit longer than `slackTextMaxLength`, in a channel synced with Slack. */
 export class SlackTextTooLong extends Schema.TaggedError<
   SlackTextTooLong,
@@ -381,7 +391,9 @@ export interface SlackChange {
  * author `slackAuthorId`, for a message from Slack) in a synced channel:
  * it goes with the token that posted it ({@link slackPosterOf}).
  *
- * - With the bot off: the writer's own account, as before the bot
+ * - With the bot off: a message the bot posted is refused
+ *   ({@link SlackBotPostOff}: only the bot may change it); any other goes
+ *   with the writer's own account, as before the bot
  *   ({@link SlackAccountNeeded} without one).
  * - A message the bot posted: the bot, even once its author connected
  *   their own account (Slack lets only the bot change it). Its job fails
@@ -397,12 +409,17 @@ export const checkSlackChange = (
   scope: ChannelScope,
   sync: SlackSync,
   input: { readonly messageId: string; readonly fromSlack: boolean },
-): Effect.Effect<SlackChange, SlackAccountNeeded | DatabaseError> =>
+): Effect.Effect<SlackChange, SlackAccountNeeded | SlackBotPostOff | DatabaseError> =>
   Effect.gen(function* () {
     const posted = input.fromSlack ? "person" : yield* slackPosterOf(tx, scope, input.messageId);
     const inSlack = posted !== undefined;
     const own = ownPostAs(sync);
     if (!sync.botOn) {
+      // A bot post (which only exists once the bot was on): only the bot
+      // changes it, so nothing changes while it is off.
+      if (posted === "bot") {
+        return yield* new SlackBotPostOff();
+      }
       if (own === null) {
         return yield* new SlackAccountNeeded({ postedAsYou: false });
       }
@@ -2037,10 +2054,13 @@ const retryAs = (
       ? { kind: "retry", as: own }
       : { kind: "held", failure: "other-account" };
   }
-  if (job.poster === "bot" && sync.botOn) {
-    return sameBot === null ? { kind: "held", failure: "bot" } : { kind: "retry", as: sameBot };
+  if (job.poster === "bot") {
+    // Only that bot changes a bot post: with the bot off, or another bot,
+    // it stays failed as `bot`.
+    return sameBot === null || !sync.botOn
+      ? { kind: "held", failure: "bot" }
+      : { kind: "retry", as: sameBot };
   }
-  // As the person: with the bot off, a bot post's change too, as before the bot.
   return own === null ? undefined : { kind: "retry", as: own };
 };
 
