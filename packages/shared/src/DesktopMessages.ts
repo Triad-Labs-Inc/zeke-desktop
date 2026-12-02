@@ -883,6 +883,15 @@ export const ChannelMessagesView = Schema.Struct({
    * main process keeps trying, and quitting meanwhile would lose them.
    */
   savedOnComputer: Schema.Boolean,
+  /**
+   * Whether sending is paused in this channel's workspace, through this
+   * account: its sends kept getting answers the app does not expect
+   * (a 500, say), none succeeding there, while the server answered other
+   * calls. The messages
+   * keep waiting, and the main process tries one now and then; the window
+   * shows one notice with Retry all (`retryAllUnsent`). Missing means not.
+   */
+  sendingPaused: Schema.optionalKey(Schema.Literal(true)),
   /** A message to bring into view once, or missing (see {@link RevealMessageView}). */
   reveal: Schema.optionalKey(RevealMessageView),
   /**

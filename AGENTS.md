@@ -127,10 +127,11 @@ A pnpm workspace run by Turborepo.
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
   `src/main/messages` the messages of the channel on screen and sending
-  them (`sendQueue.ts`, the rules of sending; `messagesState.ts` the
-  state's shape; `messageLists.ts` the main
-  list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
-  thread; `threadSeen.ts` marking the open thread seen;
+  them (`sendQueue.ts`, the rules of sending; `sendPauses.ts`, pausing
+  a workspace's sends; `messagesState.ts` the state's shape;
+  `messageLists.ts` the main list; `openThread.ts`, `threadLists.ts`
+  and `threadLoads.ts` the open thread; `threadSeen.ts` marking the open
+  thread seen;
   `messageEdits.ts` editing the person's messages; `messageDeletes.ts`
   deleting messages; `messageReactions.ts` the person's reactions;
   `changeCatchUp.ts` catching up changes to messages;
@@ -2007,10 +2008,26 @@ account with an explicit state). The traps that cross files:
   calls of the session succeed, recently (`recentSuccessWindow`; the
   account's confirmation by `Accounts` counts) or since its last one
   (`unexpectedAnswerCounts`; otherwise it is an outage, and waits like
-  one), and after `maxUnexpectedAnswers` it is "Not sent", so its channel
-  moves on. A 400, 403 or 404 without our server's tag (a firewall's
-  page) is such an unexpected answer, never a refusal. The answer to the
-  person's Try again always counts. A waiting
+  one). After `maxUnexpectedAnswers`, the message's workspace decides
+  (`sendPauses.ts`): if another send there succeeded since the message's
+  first counted answer, the message is the problem and it is "Not sent",
+  so its channel moves on; if none did, the send route is, and sending
+  pauses in that account's workspace (`pauseSending`): every message
+  there keeps waiting, and the window shows one notice with Retry all
+  (`sendingPaused`, `retryAllUnsent`). While paused, one message there is
+  tried at a time (`probePaused`, through `flushAccount` and `runDrain`),
+  after a pause that grows to five minutes (`pausedProbePause`), and once
+  when any live connection of the account opens or passes a check;
+  loads that succeed never end it, nor does a send in another workspace.
+  A send there that succeeds ends it and resets the tries' count. Retry
+  all ends it, keeps the count, and counts each waiting channel's first
+  message as the person's, so one the server still fails is "Not sent"
+  at once and the rest go. Try again makes its channel the next try (an
+  older message waiting there goes first), and only a success ends it.
+  The state of a pause changes only through `sendPauses.ts`' operations.
+  A 400, 403 or 404 without our server's tag (a firewall's page) is such
+  an unexpected answer, never a refusal. The answer to the person's Try
+  again always counts, and makes it "Not sent" at once. A waiting
   message that failed a try offers Delete while no send of it is out
   (`canDeleteUnsent`, checked again under `sendStartLock`).
 - A saved message leaves the queue in the same `Cache` call that saves

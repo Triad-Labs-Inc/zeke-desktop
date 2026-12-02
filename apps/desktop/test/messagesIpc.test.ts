@@ -480,6 +480,7 @@ describe("Messages IPC handlers", () => {
           }
           for (const input of [undefined, { ...onScreen, channelId: 1 }, "older"]) {
             yield* handlers[IpcChannel.loadOlderMessages](input);
+            yield* handlers[IpcChannel.retryAllUnsent](input);
           }
           for (const input of [
             undefined,

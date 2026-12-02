@@ -969,13 +969,18 @@ export const messagesForView = (
      * missing counts as no.
      */
     readonly slackModerated?: boolean;
+    /**
+     * Whether sending is paused in the channel's workspace
+     * (`ChannelMessagesView.sendingPaused`); missing counts as no.
+     */
+    readonly sendingPaused?: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
   const { channel, thread } = state;
   if (channel === undefined) {
     return null;
   }
-  const { rows, moderates, slackWritable, slackModerated, ...queue } = sending;
+  const { rows, moderates, slackWritable, slackModerated, sendingPaused, ...queue } = sending;
   const marked = withThreadMarksShown(state, channel.messages, thread?.parent);
   // The person's reactions not answered yet show at once (`messageReactions.ts`).
   const wished = withReactionWishesShown(state.reactionWishes, channel.target, {
@@ -1007,6 +1012,7 @@ export const messagesForView = (
             rows.filter((row) => row.reply?.parentMessageId === thread.parentMessageId),
           ),
     ...queue,
+    ...(sendingPaused === true ? { sendingPaused: true as const } : {}),
     ...(channel.reveal === undefined ? {} : { reveal: channel.reveal }),
     edits: editsForView(state.edits, channel.target),
     deletes: deletesForView(state.deletes, channel.target),

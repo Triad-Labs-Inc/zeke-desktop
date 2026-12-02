@@ -234,6 +234,7 @@ type MessagesCall =
   | "revealHandled"
   | "loadOlderReplies"
   | "retryUnsentMessage"
+  | "retryAllUnsent"
   | "deleteUnsentMessage"
   | "deleteGoneUnsent"
   | "editMessage"
@@ -841,6 +842,8 @@ export function stubZeke(
       respondMessages("loadOlderReplies", accountId, workspaceId, channelId, parentMessageId),
     retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
       respondMessages("retryUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
+    retryAllUnsent: (accountId, workspaceId, channelId) =>
+      respondMessages("retryAllUnsent", accountId, workspaceId, channelId),
     deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
       respondMessages("deleteUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
     deleteGoneUnsent: (accountId, clientMessageIds) =>

@@ -244,6 +244,8 @@ const api: ZekeApi = {
       channelId,
       clientMessageId,
     }),
+  retryAllUnsent: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.retryAllUnsent, { accountId, workspaceId, channelId }),
   deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
     ipcRenderer.invoke(IpcChannel.deleteUnsentMessage, {
       accountId,
