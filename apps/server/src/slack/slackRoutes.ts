@@ -402,7 +402,8 @@ const addLinkBot = (rawWorkspaceId: string, linkId: string) =>
     if (Option.isNone(added)) {
       return HttpServerResponse.text("Not found", { status: 404 });
     }
-    yield* tellSlackChanged(member.workspaceId, false);
+    // The channel list's `botPosts` may change with it (`SLACK_BOT=on` here).
+    yield* tellSlackChanged(member.workspaceId, true);
     return yield* encodeLinkBotAdded(
       { _tag: "SlackLinkBotAdded", channel: added.value.channel },
       privateResponse,
@@ -505,8 +506,9 @@ const finishConnect = Effect.gen(function* () {
   const user = yield* (yield* Auth).currentUser;
   const body = yield* decodeJsonBody(FinishSlackConnectRequest, invalidFinishRequest);
   const finished = yield* (yield* Slack).finish(user, body.code);
-  // A workspace connects only while disconnected, so with no link on.
-  yield* tellSlackChanged(finished.workspaceId, false);
+  // A workspace connects only while disconnected, so with no link on;
+  // an Approve changes the channel list's `botPosts` (`SLACK_BOT=on`).
+  yield* tellSlackChanged(finished.workspaceId, finished.botApproved);
   yield* readInBackground(finished.workspaceId, finished.readPeople);
   // The channels' read, then (Zeke Sync approved, `SLACK_BOT=on`) the bot
   // into the linked channels: the approver's memberships are read first,

@@ -1,6 +1,6 @@
 import { type MessageDeleteProblem, type MessageDeleteView } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
-import { editKeyOf, type MessageEdits } from "./messageEdits.ts";
+import { editKeyOf, type MessageEdits, withoutRefusal } from "./messageEdits.ts";
 
 /**
  * The rules of deleting a saved message, as pure functions over
@@ -43,6 +43,8 @@ export interface MessageDelete {
   readonly status: "deleting" | "failed";
   /** Why it was not done; `null` while `deleting`. */
   readonly problem: MessageDeleteProblem | null;
+  /** The server's sentence for that refusal, when it sent one (`MessageDeleteView.refusal`). */
+  readonly refusal?: string;
   /**
    * Whether its request is out. A `deleting` one that is not waits for an
    * edit of the same message still out.
@@ -129,7 +131,11 @@ export const startDelete = (
         edits:
           edit.text === edit.out
             ? edits
-            : new Map(edits).set(deleteKey, { ...edit, text: edit.out, status: "saving" }),
+            : new Map(edits).set(deleteKey, {
+                ...withoutRefusal(edit),
+                text: edit.out,
+                status: "saving",
+              }),
       },
     ];
   }
@@ -162,7 +168,13 @@ export const startWaitingDelete = (
 
 /** What the server answered a delete, as far as the delete's state cares. */
 export type DeleteOutcome =
-  { readonly kind: "done" } | { readonly kind: "failed"; readonly problem: MessageDeleteProblem };
+  | { readonly kind: "done" }
+  | {
+      readonly kind: "failed";
+      readonly problem: MessageDeleteProblem;
+      /** The server's sentence for the refusal, when it sent one. */
+      readonly refusal?: string;
+    };
 
 /**
  * The answer to the request `sent` came: the delete ends when done (or
@@ -182,7 +194,13 @@ export const finishDelete = (
   if (outcome.kind === "done") {
     return without(deletes, deleteKey);
   }
-  return withDelete(deletes, { ...known, status: "failed", problem: outcome.problem, out: false });
+  return withDelete(deletes, {
+    ...withoutRefusal(known),
+    status: "failed",
+    problem: outcome.problem,
+    ...(outcome.refusal === undefined ? {} : { refusal: outcome.refusal }),
+    out: false,
+  });
 };
 
 /** Try again: sends a failed delete again. Nothing for a delete that is not failed. */
@@ -250,4 +268,9 @@ export const deletesForView = (
 ): ReadonlyArray<MessageDeleteView> =>
   [...deletes.values()]
     .filter((entry) => isSameChannel(entry.key, key))
-    .map((entry) => ({ messageId: entry.messageId, status: entry.status, problem: entry.problem }));
+    .map((entry) => ({
+      messageId: entry.messageId,
+      status: entry.status,
+      problem: entry.problem,
+      ...(entry.refusal === undefined ? {} : { refusal: entry.refusal }),
+    }));

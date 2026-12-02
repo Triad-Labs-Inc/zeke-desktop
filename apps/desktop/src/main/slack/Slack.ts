@@ -18,6 +18,7 @@ import { type SlackCallFailure, ServerApi, ServerUnreachable } from "../ServerAp
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { readPastedSlackCode, type SlackFinishCode } from "./slackCode.ts";
 import {
+  botStateChanged,
   codeKeyOf,
   finishLoad,
   followSelection,
@@ -173,8 +174,25 @@ const makeSlack = ({ build }: SlackSettings) =>
 
     const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
 
+    /**
+     * Those that follow the Zeke Sync bot (`followBot`): told when the
+     * bot's state changes in the connection on screen, and after "Add
+     * Zeke Sync" worked, since the channel list's `botPosts` follows it.
+     */
+    const botFollowers: Array<Effect.Effect<void>> = [];
+    const tellBotFollowers = Effect.forEach(botFollowers, (follower) => follower, {
+      discard: true,
+    });
+
     const modifyState = <A>(modify: (current: SlackState) => readonly [A, SlackState]) =>
-      Ref.modify(state, modify).pipe(Effect.tap(() => publish));
+      Ref.modify(state, (current) => {
+        const [answer, next] = modify(current);
+        return [[answer, botStateChanged(current, next)] as const, next];
+      }).pipe(
+        Effect.tap(() => publish),
+        Effect.tap(([, botChanged]) => (botChanged ? tellBotFollowers : Effect.void)),
+        Effect.map(([answer]) => answer),
+      );
     const updateState = (update: (current: SlackState) => SlackState) =>
       modifyState((current) => [undefined, update(current)] as const);
     const setNotice = (notice: string | null) => updateState((current) => ({ ...current, notice }));
@@ -640,6 +658,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       afterRefusal,
       reloadConnection: reload,
       inBackground: (effect) => Effect.forkIn(effect, scope).pipe(Effect.asVoid),
+      botAdded: tellBotFollowers,
     });
 
     const refresh = Effect.gen(function* () {
@@ -692,6 +711,11 @@ const makeSlack = ({ build }: SlackSettings) =>
       linkChannel: channels.linkChannel,
       slackLinkChoices: channels.linkChoices,
       unlinkChannel: channels.unlinkChannel,
+      addBot: channels.addBot,
+      followBot: (follower: Effect.Effect<void>) =>
+        Effect.sync(() => {
+          botFollowers.push(follower);
+        }),
     });
   });
 
@@ -762,6 +786,23 @@ export class Slack extends Context.Service<
       slackChannelId: string,
       linkId: string,
     ): Effect.Effect<void>;
+    /**
+     * "Add Zeke Sync" for the link `linkId` of Slack channel
+     * `slackChannelId` (owners and admins, where the row offers it).
+     */
+    addBot(
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+      linkId: string,
+    ): Effect.Effect<void>;
+    /**
+     * Runs `follower` whenever the Zeke Sync bot's state changes in the
+     * connection on screen, and after "Add Zeke Sync" worked: for `Live`,
+     * which loads the channel list again (its `botPosts`), whatever a
+     * notice said.
+     */
+    followBot(follower: Effect.Effect<void>): Effect.Effect<void>;
     /** The Zeke channels the link dialog offers for Slack channel `slackChannelId`, from the server. */
     slackLinkChoices(
       accountId: string,

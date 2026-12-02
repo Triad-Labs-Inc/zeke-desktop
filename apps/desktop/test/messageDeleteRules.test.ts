@@ -3,9 +3,15 @@ import {
   InvalidWorkspaceRequest,
   MessageNotFound,
   NotSignedIn,
+  SlackAccountNeeded,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import {
+  slackAccountNeededRefusal,
+  slackBotPostOffRefusal,
+  slackPostedAsYouRefusal,
+} from "@zeke/shared/workspacePermissions";
 import { describe, expect, it } from "vitest";
 import {
   cancelDelete,
@@ -168,12 +174,34 @@ describe("classifyMessageChangeFailure, for a delete", () => {
     expect(classifyMessageChangeFailure(new MessageNotFound({ message: "No." }))).toEqual({
       kind: "gone",
     });
+    // Without the server's sentence (`notAllowed`), and with it.
+    expect(classifyMessageChangeFailure(new WorkspaceActionNotAllowed({ message: "" }))).toEqual({
+      kind: "failed",
+      problem: "not-allowed",
+    });
+    expect(
+      classifyMessageChangeFailure(
+        new WorkspaceActionNotAllowed({ message: slackBotPostOffRefusal }),
+      ),
+    ).toEqual({ kind: "failed", problem: "not-allowed", refusal: slackBotPostOffRefusal });
+    // Any other sentence keeps the window's own words, as before.
     expect(classifyMessageChangeFailure(new WorkspaceActionNotAllowed({ message: "No." }))).toEqual(
       {
         kind: "failed",
         problem: "not-allowed",
       },
     );
+    expect(classifyMessageChangeFailure(new SlackAccountNeeded({ message: "Another." }))).toEqual({
+      kind: "failed",
+      problem: "slack-account",
+    });
+    // The usual Slack refusal says its own words; posted as you is the server's.
+    expect(
+      classifyMessageChangeFailure(new SlackAccountNeeded({ message: slackAccountNeededRefusal })),
+    ).toEqual({ kind: "failed", problem: "slack-account" });
+    expect(
+      classifyMessageChangeFailure(new SlackAccountNeeded({ message: slackPostedAsYouRefusal })),
+    ).toEqual({ kind: "failed", problem: "slack-account", refusal: slackPostedAsYouRefusal });
     expect(classifyMessageChangeFailure(new InvalidWorkspaceRequest({ message: "No." }))).toEqual({
       kind: "failed",
       problem: "not-done",

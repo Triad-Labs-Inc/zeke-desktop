@@ -200,7 +200,24 @@ export interface ChannelOfMember {
      * open, and not private with a public Zeke channel.
      */
     readonly synced: boolean;
+    /**
+     * Whether the Zeke Sync bot may post there now for someone with no
+     * connected account (`SlackSyncBot.canPost` in `slackOutbound.ts`, on
+     * a synced channel). Only with {@link ChannelListOptions.slackBot};
+     * left out otherwise.
+     */
+    readonly botPosts?: boolean;
   } | null;
+}
+
+/** What the channel reads answer beyond the channels themselves. */
+export interface ChannelListOptions {
+  /**
+   * `SLACK_BOT=on`: each linked channel says whether the Zeke Sync bot may
+   * post there (`botPosts`). Off (the default), the key is left out and
+   * the statement reads nothing of the bot.
+   */
+  readonly slackBot?: boolean;
 }
 
 /** A person in a channel, as the channel's member list shows them. */
@@ -239,6 +256,7 @@ export const channelListQuery = (
   workspaceId: string,
   userId: string,
   filter: SQL | undefined,
+  options: ChannelListOptions = {},
 ) => {
   const memberCounts = db
     .select({
@@ -291,6 +309,24 @@ export const channelListQuery = (
         ) end`,
         // Only for a linked channel: one row from the end of its copies' index.
         slackHistory: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
+        // `slackSyncOf`'s `bot_can_post` on a synced channel (change both
+        // together), only with the bot on: the connected row's primary key,
+        // for a linked channel.
+        slackBotPosts:
+          options.slackBot === true
+            ? sql<boolean>`case when ${slackLinks.id} is null then false else coalesce((
+          not ${slackChannels.gone} and not ${slackChannels.isDeleted}
+          and not ${slackChannels.isArchived}
+          and not (${slackChannels.isPrivate} and ${channels.visibility} = 'public')
+          and exists (select 1 from slack_workspaces as connected
+            where connected.workspace_id = ${channels.workspaceId}
+              and connected.status = 'connected'
+              and connected.bot_state = 'ready'
+              and ((${slackChannels.botMember}
+                  and coalesce(${slackChannels.botMemberMarkedAt} >= connected.bot_approved_at, false))
+                or (not ${slackChannels.isPrivate} and ${slackChannels.botRemovedAt} is null)))
+        ), false) end`
+            : sql<null>`null`,
       })
       .from(channels)
       .leftJoin(
@@ -340,28 +376,50 @@ const selectChannels = (
   workspaceId: string,
   userId: string,
   filter: SQL | undefined,
+  options: ChannelListOptions,
 ) =>
-  channelListQuery(db, workspaceId, userId, filter).pipe(
+  channelListQuery(db, workspaceId, userId, filter, options).pipe(
     Effect.mapError(toDatabaseError),
     Effect.map((rows) =>
-      rows.map(({ slackChannelName, slackHistory, slackSynced, ...row }): ChannelOfMember => ({
-        ...row,
-        slack:
-          slackChannelName === null
-            ? null
-            : {
-                channelName: slackChannelName,
-                history: historyStatusOf(slackHistory),
-                synced: slackSynced,
-              },
-      })),
+      rows.map(
+        ({
+          slackChannelName,
+          slackHistory,
+          slackSynced,
+          slackBotPosts,
+          ...row
+        }): ChannelOfMember => ({
+          ...row,
+          slack:
+            slackChannelName === null
+              ? null
+              : {
+                  channelName: slackChannelName,
+                  history: historyStatusOf(slackHistory),
+                  synced: slackSynced,
+                  ...(slackBotPosts === null ? {} : { botPosts: slackBotPosts }),
+                },
+        }),
+      ),
     ),
   );
 
 /** One channel as the acting person sees it, read inside the write that just changed it. */
-const readChannel = (tx: Transaction, workspaceId: string, userId: string, channelId: string) =>
+const readChannel = (
+  tx: Transaction,
+  workspaceId: string,
+  userId: string,
+  channelId: string,
+  options: ChannelListOptions,
+) =>
   Effect.gen(function* () {
-    const [channel] = yield* selectChannels(tx, workspaceId, userId, eq(channels.id, channelId));
+    const [channel] = yield* selectChannels(
+      tx,
+      workspaceId,
+      userId,
+      eq(channels.id, channelId),
+      options,
+    );
     if (channel === undefined) {
       // The channel and the person's member row were locked in this same transaction.
       return yield* Effect.die(new Error("A channel vanished inside its own transaction."));
@@ -568,6 +626,7 @@ const deleteChannelMember = (tx: Transaction, access: ChannelAccess, userId: str
  */
 export const listChannelsOf = (
   member: WorkspaceMember,
+  options: ChannelListOptions = {},
 ): Effect.Effect<ReadonlyArray<ChannelOfMember>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -576,6 +635,7 @@ export const listChannelsOf = (
       member.workspaceId,
       member.userId,
       isNotNull(channelMembers.userId),
+      options,
     );
   }).pipe(Effect.withSpan("listChannelsOf"));
 
@@ -587,6 +647,7 @@ export const listChannelsOf = (
  */
 export const listPublicChannels = (
   member: WorkspaceMember,
+  options: ChannelListOptions = {},
 ): Effect.Effect<
   ReadonlyArray<ChannelOfMember>,
   WorkspaceRoleNotAllowed | DatabaseError,
@@ -602,6 +663,7 @@ export const listPublicChannels = (
       member.workspaceId,
       member.userId,
       eq(channels.visibility, "public"),
+      options,
     );
   }).pipe(Effect.withSpan("listPublicChannels"));
 
@@ -614,6 +676,7 @@ export const listPublicChannels = (
 export const createChannel = (
   member: WorkspaceMember,
   input: { readonly name: string; readonly visibility: ChannelVisibility },
+  options: ChannelListOptions = {},
 ): Effect.Effect<
   ChannelOfMember,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | ChannelNameInUse | DatabaseError,
@@ -646,7 +709,7 @@ export const createChannel = (
           .insert(channelMembers)
           .values({ channelId: created.id, workspaceId: member.workspaceId, userId: actor.userId })
           .pipe(Effect.mapError(toDatabaseError));
-        return yield* readChannel(tx, member.workspaceId, actor.userId, created.id);
+        return yield* readChannel(tx, member.workspaceId, actor.userId, created.id, options);
       }),
     );
   }).pipe(Effect.withSpan("createChannel"));
@@ -659,6 +722,7 @@ export const createChannel = (
 export const renameChannel = (
   access: ChannelAccess,
   name: string,
+  options: ChannelListOptions = {},
 ): Effect.Effect<
   ChannelOfMember,
   | NotAWorkspaceMember
@@ -686,7 +750,7 @@ export const renameChannel = (
             )
             .pipe(Effect.mapError(toDatabaseError), Effect.mapError(nameInUseOr))
         );
-        return yield* readChannel(tx, access.workspaceId, actor.userId, access.channelId);
+        return yield* readChannel(tx, access.workspaceId, actor.userId, access.channelId, options);
       }),
     );
   }).pipe(Effect.withSpan("renameChannel"));

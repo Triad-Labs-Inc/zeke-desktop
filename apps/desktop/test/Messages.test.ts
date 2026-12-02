@@ -2286,34 +2286,46 @@ describe("Sending by position", () => {
       }),
   );
 
-  it.effect("lets a left-out send leave the queue once the page that would bring it fails", () =>
-    Effect.gen(function* () {
-      const { world, engine, general, messageRoutes } = adaWorld();
-      const path = messagesPath(engine, general.id);
-      const [failed, shown] = yield* run(world, (messages) =>
-        Effect.gen(function* () {
-          messageRoutes.post(general, grace, "Unheard");
-          const answering = world.server.answer;
-          const gets = holdGets(world, path);
-          yield* messages.send(ada.id, engine, general.id, "Saved", null);
-          yield* waitUntil("the page after the run asked", () => gets.held() === 1);
-          gets.release("fail");
-          const afterFailure = yield* waitForMessages(
-            (current) => current.channel?.unsent.length === 0,
-          );
-          world.server.answer = answering;
-          // Saved: the next load that works brings it.
-          yield* messages.refresh;
-          return [
-            afterFailure,
-            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) === 4),
-          ] as const;
-        }),
-      );
-      assert.deepStrictEqual(textsOf(failed), ["Hello from Grace", "Hello from Ada"]);
-      assert.deepStrictEqual(failed.unsentCounts, []);
-      assert.deepStrictEqual(textsOf(shown)?.slice(2), ["Unheard", "Saved"]);
-    }),
+  it.effect(
+    "keeps a left-out send shown as being sent when the page that would bring it fails, until a load shows it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const [failed, shown] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              messageRoutes.post(general, grace, "Unheard");
+              const answering = world.server.answer;
+              const gets = holdGets(world, path);
+              yield* messages.send(ada.id, engine, general.id, "Saved", null);
+              yield* waitUntil("the page after the run asked", () => gets.held() === 1);
+              gets.release("fail");
+              const afterFailure = yield* waitForMessages(
+                (current) => current.channel?.status === "unreachable",
+              );
+              world.server.answer = answering;
+              // Saved: the next load that works brings it, and it was never sent again.
+              yield* messages.refresh;
+              return [
+                afterFailure,
+                yield* waitForMessages(
+                  (current) =>
+                    current.channel?.unsent.length === 0 &&
+                    (current.channel?.messages.length ?? 0) === 4,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(unsentOf(failed), [["Saved", "sending"]]);
+        assert.deepStrictEqual(failed.unsentCounts, []);
+        assert.deepStrictEqual(textsOf(shown)?.slice(2), ["Unheard", "Saved"]);
+        assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Saved"));
+      }),
   );
 
   it.effect(
@@ -2347,6 +2359,62 @@ describe("Sending by position", () => {
         assert.strictEqual(view.channel?.messages[0]?.thread?.replyCount, 1);
         assert.include(afterQueries(world, engine, general.id), "afterPosition=20&limit=100");
         assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Fell back"));
+      }),
+  );
+
+  it.effect(
+    "keeps a plain reply in its open thread when a newest page reaches it before the thread holds it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const parent = messageRoutes.messagesOf(general.id)[0];
+        if (parent === undefined) throw new Error("No parent");
+        const repliesPath = `${messagesPath(engine, general.id)}/${parent.id}/replies`;
+        const [waiting, view] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              yield* messages.openThread(ada.id, engine, general.id, parent.id);
+              yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+              // Far behind: the catch-up ends in a newest page, which carries
+              // no plain replies, reaches the reply and replaces the run.
+              messageRoutes.postMany(general, grace, farBehind + 10);
+              const threadGets = holdGets(world, repliesPath);
+              yield* messages.send(ada.id, engine, general.id, "Through the gap", {
+                parentMessageId: parent.id,
+                alsoInChannel: false,
+              });
+              yield* waitUntil("the thread asked again", () => threadGets.held() === 1);
+              yield* settle;
+              const held = yield* messages.view;
+              threadGets.release();
+              return [
+                held,
+                yield* waitForMessages(
+                  (current) =>
+                    (current.channel?.thread?.replies.some(
+                      (reply) => reply.text === "Through the gap",
+                    ) ??
+                      false) &&
+                    current.channel?.thread?.unsent.length === 0,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        // The newest page reached the reply while the thread loaded again:
+        // the reply still shows in the thread, as being sent.
+        assert.strictEqual(afterQueries(world, engine, general.id).length, maxCatchUpPages);
+        assert.deepStrictEqual(
+          waiting.channel?.thread?.unsent.map((row) => [row.text, row.status]),
+          [["Through the gap", "sending"]],
+        );
+        assert.deepStrictEqual(
+          view.channel?.thread?.replies.map((reply) => reply.text),
+          ["Through the gap"],
+        );
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Through the gap"));
       }),
   );
 

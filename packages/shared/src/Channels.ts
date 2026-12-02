@@ -137,6 +137,14 @@ export const Channel = Schema.TaggedStruct("Channel", {
          * (from a server before it) reads as synced.
          */
         synced: Schema.optionalKey(Schema.Boolean),
+        /**
+         * Whether the Zeke Sync bot may post there now for someone with no
+         * connected Slack account: approved (its bot ready), and in the Slack
+         * channel, or the channel is public and nobody took it out. Only from
+         * a server with `SLACK_BOT=on`; left out otherwise, and by a server
+         * before it, which reads as no: nothing may promise the bot.
+         */
+        botPosts: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),

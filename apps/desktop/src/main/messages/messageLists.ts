@@ -763,6 +763,53 @@ export interface SavedSend extends ChannelKey {
 }
 
 /**
+ * Whether the run on screen reaches `saved`, a saved send waiting to be
+ * shown (`savedNotShown` in `Messages`): the load that brought it there
+ * showed it.
+ */
+const runReaches = (
+  current: MessagesState,
+  saved: { readonly key: ChannelKey; readonly message: PlacedMessage },
+) => {
+  const run = isOnScreen(current, saved.key) ? current.channel?.run : undefined;
+  return run !== undefined && saved.message.position <= run.last;
+};
+
+/**
+ * Whether the list shows `saved`, a saved send waiting to be shown
+ * (`savedNotShown` in `Messages`), so its entry may leave: the run on
+ * screen reaches it (`runReaches`), and for a plain reply whose thread is
+ * open (not deleted or not found), that thread holds it. A newest page of
+ * the main list carries no plain replies, so it can reach a reply's
+ * position before the thread has it (the thread then loads its newest
+ * page again); until then the entry keeps showing the reply in the
+ * thread. A reply also sent to the channel is in the main list once the
+ * run reaches it, so it never waits: kept, it would show twice there.
+ */
+export const savedSendShown = (
+  current: MessagesState,
+  saved: { readonly key: ChannelKey; readonly message: PlacedMessage },
+) => {
+  if (!runReaches(current, saved)) {
+    return false;
+  }
+  const { reply } = saved.message;
+  const { thread } = current;
+  if (
+    reply === null ||
+    reply.alsoInChannel ||
+    thread === undefined ||
+    thread.parentMessageId !== reply.parentMessageId ||
+    thread.status === "deleted" ||
+    // Not found: it shows no reply, and never will.
+    thread.status === "not-found"
+  ) {
+    return true;
+  }
+  return thread.replies.some((held) => held.id === saved.message.id);
+};
+
+/**
  * What `Messages` does after {@link finishSavedSend}, one case per outcome
  * of the send's answer (`joinRun` decides it: it never replaces or starts
  * a run):
@@ -780,10 +827,11 @@ export interface SavedSend extends ChannelKey {
  *   and `load` brings it with what came before it: the newest page when there
  *   is no run, as for a channel the app has nothing of, else the page after the
  *   run's end. `Messages` keeps it in the queue, shown as being sent but
- *   holding up no other message, until a load brings the run to it, or fails
- *   (`settleSavedSends`). `load` is `undefined` while a load of the newest
- *   messages is out already: that load's caller catches up after it, as far as
- *   this message, since its channel is now known up to it.
+ *   holding up no other message, until a load brings the run to it,
+ *   however many fail first (`settleSavedSends`). `load` is `undefined`
+ *   while a load of the newest messages is out already: that load's
+ *   caller catches up after it, as far as this message, since its channel
+ *   is now known up to it.
  *
  * A send's answer never leaves the open thread `stale` (only a run
  * replaced does), so no thread load comes from it.

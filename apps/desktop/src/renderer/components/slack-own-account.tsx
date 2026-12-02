@@ -5,6 +5,7 @@ import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { slackBotReady } from "./slack-connect-bar.tsx";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
 import { DisconnectOwnSlackDialog, type SlackDialogTarget } from "./slack-dialogs.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
@@ -15,6 +16,9 @@ import { StatusDot } from "./ui/status-dot.tsx";
 /** What the person's own row says, by the account's state and why a revoked one stopped. */
 const ownAccountLines = {
   none: "Not connected. You can read linked channels; connect to write in them.",
+  // Only once Zeke Sync is approved (a server with `SLACK_BOT=on`).
+  noneThroughBot:
+    "Not connected. In linked channels you post as Zeke Sync under your name; connect to post as yourself.",
   connected: "Connected. What you write in a linked channel is posted to Slack as you.",
   slack: "Slack disconnected your account. Zeke no longer posts to Slack as you.",
   unreadable: "Zeke can no longer read this connection. Connect again.",
@@ -78,9 +82,12 @@ export function OwnAccountRow({
     (view.connecting === "waiting" || view.connecting === "finishing");
   const connect = () =>
     void slack.act(() => window.zeke.connectOwnSlack(view.accountId, view.workspaceId));
+  const botReady = slackBotReady(view);
   const line =
     account === null
-      ? ownAccountLines.none
+      ? botReady
+        ? ownAccountLines.noneThroughBot
+        : ownAccountLines.none
       : account.status === "connected"
         ? ownAccountLines.connected
         : ownAccountLines[account.revokedReason ?? "slack"];

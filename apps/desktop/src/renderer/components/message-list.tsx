@@ -76,6 +76,7 @@ export function MessagePane({
   newAfterSequence = null,
   editing,
   editBlocked,
+  reactionNote = null,
   mentions,
 }: {
   entry: AccountWorkspace;
@@ -93,6 +94,8 @@ export function MessagePane({
   editing: MessageEditing;
   /** Why editing is off now, or `null` (`editBlockedReason`). */
   editBlocked: string | null;
+  /** What the reactions say while they work, or `null` (`ListReacting.note`). */
+  reactionNote?: string | null;
   /** Who the edit box's picker offers. */
   mentions: ComposerMentions;
 }) {
@@ -139,6 +142,7 @@ export function MessagePane({
       newAfterSequence={newAfterSequence}
       editing={editing}
       editBlocked={editBlocked}
+      reactionNote={reactionNote}
       mentions={mentions}
     />
   );
@@ -178,6 +182,7 @@ function MessageList({
   newAfterSequence,
   editing,
   editBlocked,
+  reactionNote,
   mentions,
 }: {
   entry: AccountWorkspace;
@@ -189,6 +194,7 @@ function MessageList({
   newAfterSequence: number | null;
   editing: MessageEditing;
   editBlocked: string | null;
+  reactionNote: string | null;
   mentions: ComposerMentions;
 }) {
   const slackName = channel.slack?.channelName;
@@ -238,6 +244,7 @@ function MessageList({
   const listReacting = useListReacting({
     canReact: canPost,
     blocked: editBlocked,
+    note: reactionNote,
     failures: view.reactionFailures,
     actions,
   });

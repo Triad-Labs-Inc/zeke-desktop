@@ -4,6 +4,8 @@ import { windowLocale } from "../lib/days.ts";
 import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { slackBotReady } from "./slack-connect-bar.tsx";
+import { WaitingForBrowser } from "./slack-connect-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { OwnAccountRow } from "./slack-own-account.tsx";
@@ -137,6 +139,7 @@ export function ConnectedRows({
           />
         )}
       </div>
+      {workspace.canApproveBot === true ? <ApproveBotCard view={view} slack={slack} /> : null}
       <OwnAccountRow
         view={view}
         slack={slack}
@@ -145,5 +148,77 @@ export function ConnectedRows({
         onConnected={onOwnConnected}
       />
     </div>
+  );
+}
+
+/** What the Approve card says, by where the workspace's Zeke Sync bot stands. */
+const approveBotLines = {
+  none: "Approve Zeke Sync so people who don't use Slack can write in linked channels. Their messages show in Slack under their name, through Zeke Sync.",
+  revoked:
+    "Zeke Sync stopped working in Slack. Approve it again so people who don't use Slack can write in linked channels.",
+  ready:
+    "People who don't use Slack write in linked channels through Zeke Sync. Their messages show in Slack under their name.",
+} as const;
+
+/** Under an approved card's Approve again: when that is needed. */
+const approveAgainLine =
+  "Only needed if Zeke Sync was approved before it asked for its current Slack permissions.";
+
+/**
+ * Zeke Sync's card, for an owner or admin the server offers it to
+ * (`canApproveBot`, only from a server with `SLACK_BOT=on`, so it never
+ * shows otherwise): where the bot stands, and "Approve Zeke Sync in
+ * Slack", which connects the workspace again to the same Slack
+ * workspace, asking for the bot (`connectSlack`, as the connect card
+ * does). Once approved it offers "Approve again", which grants the
+ * permissions the bot gained since an earlier approval. While a
+ * connection waits for the browser, the card says so and takes Slack's
+ * code.
+ */
+function ApproveBotCard({ view, slack }: { view: SlackWorkspace; slack: SlackController }) {
+  const bot = view.connection?.workspace?.bot;
+  const state = bot?.state ?? "none";
+  const approved = slackBotReady(view);
+  const waiting =
+    view.connectingPurpose === "workspace" &&
+    (view.connecting === "waiting" || view.connecting === "finishing");
+  const approvedBy =
+    approved && bot?.approvedByName !== undefined ? ` Approved by ${bot.approvedByName}.` : "";
+  return (
+    <section
+      aria-label="Zeke Sync"
+      data-approve-bot={state}
+      className="flex flex-col gap-3 border-t py-4"
+    >
+      <div className="flex items-center gap-3.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h2 className="text-sm/5 font-medium">Zeke Sync</h2>
+          <p className="text-[13px]/[18px] text-muted-foreground">
+            {approveBotLines[state]}
+            {approvedBy}
+          </p>
+          {approved ? (
+            <p className="text-[13px]/[18px] text-muted-foreground">{approveAgainLine}</p>
+          ) : null}
+        </div>
+        {approved ? (
+          <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
+            <StatusDot variant="connected" />
+            Approved
+          </div>
+        ) : null}
+        <Button
+          size="md"
+          variant={approved ? "outline" : "default"}
+          disabled={view.connecting !== "idle"}
+          onClick={() =>
+            void slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
+          }
+        >
+          {approved ? "Approve again" : "Approve Zeke Sync in Slack"}
+        </Button>
+      </div>
+      {waiting ? <WaitingForBrowser view={view} slack={slack} purpose="workspace" /> : null}
+    </section>
   );
 }

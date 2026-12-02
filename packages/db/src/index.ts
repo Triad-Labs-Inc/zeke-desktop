@@ -90,6 +90,7 @@ export {
   type ChannelMemberDetails,
   ChannelMemberNotFound,
   ChannelNameInUse,
+  type ChannelListOptions,
   type ChannelOfMember,
   createChannel,
   findChannelAccess,

@@ -231,6 +231,8 @@ export const slackSyncOf = (
     }>(
       sql`select link.id as link_id, link.slack_channel_id, account.slack_user_id,
           connected.bot_user_id, connected.bot_state = 'ready' as bot_ready,
+          -- The channel list's botPosts (channelListQuery in channels.ts) is
+          -- this same rule: change both together.
           (connected.bot_state = 'ready' and (
             (slack_channel.bot_member
               and coalesce(slack_channel.bot_member_marked_at >= connected.bot_approved_at, false))

@@ -15,6 +15,7 @@ import {
   finishSlackConnect,
   holdSlackConnectResult,
   linkSlackChannel,
+  listChannelsOf,
   listSlackBotTargets,
   listSlackBotTargetsDue,
   listSlackChannels,
@@ -1377,5 +1378,77 @@ describe("the bot as a reader", () => {
         }),
       ),
     planTestTimeout,
+  );
+});
+
+/** Each linked channel's `slack` in the list `userId` reads, by its Slack name. */
+const slackOfLinked = (team: Team, userId: string, slackBot?: boolean) =>
+  Effect.gen(function* () {
+    const list = yield* listChannelsOf(
+      yield* team.memberOf(userId),
+      slackBot === undefined ? {} : { slackBot },
+    );
+    return new Map(
+      list.flatMap((entry) =>
+        entry.slack === null ? [] : [[entry.slack.channelName, entry.slack] as const],
+      ),
+    );
+  });
+
+describe("the channel list's botPosts", () => {
+  it.live(
+    "says where the bot may post: public unless taken out, private once it is in, never once revoked",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          yield* readUsual(team);
+          yield* linkNamed(team, "design");
+          yield* linkNamed(team, "hiring");
+          // A public channel nobody took the bot out of: a post joins it.
+          // A private one: not until the bot is in.
+          const first = yield* slackOfLinked(team, team.owner, true);
+          assert.isTrue(first.get("design")?.botPosts);
+          assert.isFalse(first.get("hiring")?.botPosts);
+          // Each tells the apps to read the channel list again.
+          const joined = yield* botEvent(team, "memberJoined", "G0000HIR01", 1_800_000_000);
+          const left = yield* botEvent(team, "memberLeft", "C0000DES01", 1_800_000_001);
+          assert.isTrue(joined?.linksChanged);
+          assert.isTrue(left?.linksChanged);
+          // In a channel that is not linked, the list says nothing new.
+          const unlinked = yield* botEvent(team, "memberJoined", "C0000GEN01", 1_800_000_002);
+          assert.isFalse(unlinked?.linksChanged);
+          const second = yield* slackOfLinked(team, team.owner, true);
+          assert.isFalse(second.get("design")?.botPosts);
+          assert.isTrue(second.get("hiring")?.botPosts);
+          yield* markSlackBotDead({ workspaceId: team.workspaceId, tokenIv: fakeToken(40).iv });
+          assert.isFalse((yield* slackOfLinked(team, team.owner, true)).get("hiring")?.botPosts);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaves the key out with the bot off, and says false where no bot is ready",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const withBot = yield* makeTeam();
+          yield* readUsual(withBot);
+          yield* linkNamed(withBot, "design");
+          // SLACK_BOT=off: no key, whatever the bot.
+          for (const off of [undefined, false]) {
+            const slack = (yield* slackOfLinked(withBot, withBot.owner, off)).get("design");
+            assert.isDefined(slack);
+            assert.notProperty(slack ?? {}, "botPosts");
+          }
+          // The settings file from before the bot: on, but never ready.
+          const noBot = yield* makeTeam(false);
+          yield* readUsual(noBot);
+          yield* linkNamed(noBot, "design");
+          assert.isFalse((yield* slackOfLinked(noBot, noBot.owner, true)).get("design")?.botPosts);
+        }),
+      ),
+    timeout,
   );
 });

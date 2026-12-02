@@ -502,7 +502,9 @@ export interface SlackChannelEventOutcome {
   readonly readDue: boolean;
   /**
    * Whether what the channel list says of a channel's link changed: a
-   * linked channel renamed or given a new id, or a link turned off.
+   * linked channel renamed or given a new id, a link turned off, or the
+   * Zeke Sync bot joining or leaving a linked channel (`botPosts`; only
+   * with `withBot`).
    */
   readonly linksChanged: boolean;
 }
@@ -814,6 +816,8 @@ export const applySlackChannelEvent = (input: {
                 botRemovedAt: null,
               }),
             );
+            // The channel list's `botPosts` says where the bot is.
+            plan.linksChanged ||= row.linked;
             return;
           }
           if (doubt) wantRead("due");
@@ -825,6 +829,7 @@ export const applySlackChannelEvent = (input: {
               botRemovedAt: sql`coalesce(${slackChannels.botRemovedAt}, now())`,
             }),
           );
+          plan.linksChanged ||= row.linked;
         };
         // A private channel's event, unless Slack dispatched it before the
         // channel was last made public.

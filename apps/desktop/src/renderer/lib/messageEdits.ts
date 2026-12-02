@@ -46,9 +46,13 @@ const problemSentences: Readonly<Record<MessageEditProblem, string>> = {
   "not-done": "Zeke could not save it.",
 };
 
-/** The line under a message whose edit was not saved: "Not saved. You are offline." */
-export const editProblemLine = (problem: MessageEditProblem | null) =>
-  `Not saved. ${problemSentences[problem ?? "not-done"]}`;
+/**
+ * The line under a message whose edit was not saved: "Not saved. You are
+ * offline.", or with the server's own sentence for its refusal, when it
+ * sent one (`refusal`), in place of the problem's words.
+ */
+export const editProblemLine = (problem: MessageEditProblem | null, refusal?: string | null) =>
+  `Not saved. ${refusal ?? problemSentences[problem ?? "not-done"]}`;
 
 /** The edits of a view by message id, for the rows. */
 export const editsById = (
@@ -82,7 +86,7 @@ export const shownEditOf = (
   message: { readonly id: string; readonly text: string },
   edits: ReadonlyMap<string, MessageEditViewEncoded>,
   justSaved: ReadonlyMap<string, JustSavedEdit>,
-): Pick<MessageEditViewEncoded, "text" | "status" | "problem"> | undefined => {
+): Pick<MessageEditViewEncoded, "text" | "status" | "problem" | "refusal"> | undefined => {
   const edit = edits.get(message.id);
   if (edit !== undefined) {
     return edit;

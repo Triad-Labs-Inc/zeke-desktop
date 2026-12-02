@@ -205,9 +205,11 @@ export const makeChannelsReader = (deps: {
   readonly settings: ChannelsReadSettings;
   /**
    * Run once a whole read ended, for the workspace: the read of the Zeke
-   * Sync bot's own channels (`slackBotMembership.ts`). Never fails.
+   * Sync bot's own channels (`slackBotMembership.ts`). Never fails. It
+   * answers whether it changed where the bot is, which the channel list
+   * says (`botPosts`), so the read says its links changed.
    */
-  readonly afterWholeRead?: (workspaceId: string) => Effect.Effect<unknown>;
+  readonly afterWholeRead?: (workspaceId: string) => Effect.Effect<boolean>;
 }): ChannelsReader => {
   const { run, slackApi, settings } = deps;
 
@@ -422,8 +424,11 @@ export const makeChannelsReader = (deps: {
           const ended = yield* run(endSlackChannelsRead({ lease }));
           if (!ended) {
             yield* release(lease, true);
-          } else if (deps.afterWholeRead !== undefined) {
-            yield* deps.afterWholeRead(lease.workspaceId);
+          } else if (
+            deps.afterWholeRead !== undefined &&
+            (yield* deps.afterWholeRead(lease.workspaceId))
+          ) {
+            pages.linksChanged = true;
           }
           return { ended };
         }

@@ -134,6 +134,7 @@ import {
   newestPostsIn,
   revealHandled,
   revealMessage,
+  savedSendShown,
   type StartedCatchUp,
   type StartedMessagesLoad,
   startCatchUp,
@@ -327,19 +328,6 @@ type ChangeStepResult = "failed" | "answered" | "more" | "more-below";
  */
 type CatchUpStepResult = "failed" | "answered" | "more";
 
-/**
- * Whether the run on screen reaches `saved`, a saved send waiting to be
- * shown (`savedNotShown` in `Messages`): the load that brought it there
- * showed it.
- */
-const runReaches = (
-  current: MessagesState,
-  saved: { readonly key: ChannelKey; readonly message: PlacedMessage },
-) => {
-  const run = isOnScreen(current, saved.key) ? current.channel?.run : undefined;
-  return run !== undefined && saved.message.position <= run.last;
-};
-
 /** The state after a step of the reaction rules, and the request it sends, if any. */
 const applyReactionStep = (
   current: MessagesState,
@@ -463,12 +451,14 @@ const makeMessages = Effect.gen(function* () {
   // - the messages the server saved that the run on screen could not take
   //   yet (`left-out` of `finishSavedSend`), by `clientMessageId`: shown as
   //   being sent, still in the queue, but holding up no other message of
-  //   their channel (`nextToSend`) and counted nowhere as unsent, until a
-  //   load brings the run to them, that load fails, or their channel leaves
-  //   the screen (`settleSavedSends`). The view keeps each shown as long as
-  //   the run does not reach it, even once the page that brings it took it
-  //   out of the queue before the state took the page (`queueShownIn`), so
-  //   it never leaves the screen for a frame, nor shows twice;
+  //   their channel (`nextToSend`) and counted nowhere as unsent, until the
+  //   list shows them (the run reaches them, and a plain reply's open
+  //   thread holds it: `savedSendShown`) or their channel leaves the
+  //   screen (`settleSavedSends`); a load that fails leaves them waiting,
+  //   shown, for the next one. The view keeps each shown until then, even
+  //   once the page that brings it took it out of the queue before the
+  //   state took the page (`queueShownIn`), so it never leaves the screen
+  //   for a frame, nor shows twice;
   const savedNotShown = new Map<
     string,
     {
@@ -515,8 +505,8 @@ const makeMessages = Effect.gen(function* () {
 
   /**
    * The queue of the account on screen as the view shows it: a saved send
-   * of it waiting to be shown (`savedNotShown`) stays until the run
-   * reaches its position, from the queue or, once a page took it out, from
+   * of it waiting to be shown (`savedNotShown`) stays until the list shows
+   * it (`savedSendShown`), from the queue or, once a page took it out, from
    * its entry; then the message shows in the list instead, in the same
    * view.
    */
@@ -527,7 +517,7 @@ const makeMessages = Effect.gen(function* () {
   ) => {
     const reached = (clientMessageId: string) => {
       const saved = savedNotShown.get(clientMessageId);
-      return saved !== undefined && runReaches(current, saved);
+      return saved !== undefined && savedSendShown(current, saved);
     };
     const queued = new Set(queue.map((entry) => entry.clientMessageId));
     return [
@@ -793,7 +783,9 @@ const makeMessages = Effect.gen(function* () {
   });
   const threads = makeThreadLoads({
     readState: Ref.get(state),
-    modifyState,
+    // A thread that now holds a saved reply waiting to be shown, or that
+    // closed, lets it leave the queue (`settleSavedSends`, defined below).
+    modifyState: (modify) => Effect.tap(modifyState(modify), () => settleSavedSends),
     cache,
     server,
     loadFailed,
@@ -881,14 +873,14 @@ const makeMessages = Effect.gen(function* () {
    * Runs one step of looking for newer messages: whether the server
    * answered, and for a page after the run whether it said more follow
    * (the pages in a row that do count toward `maxCatchUpPages`). After it,
-   * the saved sends it brought the run to, or all of the channel's once it
-   * failed, leave the queue (`settleSavedSends`).
+   * the saved sends it brought the run to leave the queue
+   * (`settleSavedSends`); after a failure they wait for the next load.
    */
   const runStep = (step: CatchUpStep): Effect.Effect<CatchUpStepResult> =>
     (step.kind === "newest"
       ? loadNewest(step).pipe(Effect.map((answered) => (answered ? "answered" : "failed")))
       : loadAfter(step)
-    ).pipe(Effect.tap((result) => settleSavedSends(result === "failed" ? step : undefined)));
+    ).pipe(Effect.tap(() => settleSavedSends));
 
   /**
    * Loads the changes of the channel on screen after `load.from` (see
@@ -940,16 +932,18 @@ const makeMessages = Effect.gen(function* () {
   /**
    * Runs one step of catching up the changes (`loadChanges`' answer). The
    * newest page in place of the run is caught up after it (`loadNewest`
-   * says why).
+   * says why). After either, the saved sends the list now shows leave the
+   * queue (`settleSavedSends`): a page of changes can bring a reply into
+   * the open thread.
    */
   const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<ChangeStepResult> =>
     step.kind === "newest"
       ? loadNewest(step).pipe(
-          Effect.tap((answered) => settleSavedSends(answered ? undefined : step)),
+          Effect.tap(() => settleSavedSends),
           Effect.flatMap((answered) => (answered ? catchUpMessages : Effect.succeed(false))),
           Effect.map((answered): ChangeStepResult => (answered ? "answered" : "failed")),
         )
-      : loadChanges(step);
+      : loadChanges(step).pipe(Effect.tap(() => settleSavedSends));
 
   /**
    * Catches the changes of the channel on screen up to the latest change
@@ -1409,7 +1403,7 @@ const makeMessages = Effect.gen(function* () {
     const rightsChanged = yield* refreshModeration;
     if (changed) {
       // A channel that left the screen: its saved sends leave the queue.
-      yield* settleSavedSends(undefined);
+      yield* settleSavedSends;
     }
     if (changed || listChanged || rightsChanged) {
       yield* settleAndPublish;
@@ -1586,7 +1580,7 @@ const makeMessages = Effect.gen(function* () {
           // The queue goes on meanwhile.
           savedNotShown.set(entry.clientMessageId, { key, message, entry });
           // A load that answered between the answer and here reached it already.
-          yield* settleSavedSends(undefined);
+          yield* settleSavedSends;
           yield* settleAndPublish;
           if (step.load !== undefined) {
             yield* Effect.forkIn(runCheck(step.load), scope);
@@ -1607,28 +1601,23 @@ const makeMessages = Effect.gen(function* () {
     );
 
   /**
-   * The saved sends waiting to be shown (`savedNotShown`) that the run on
-   * screen now reaches leave the queue: the load that brought the run to
-   * them showed them (a plain reply in its thread). So do those of a
-   * channel no longer on screen, which its next open loads, and, after a
-   * load of `failedIn` that failed, every one of that channel's, as before
-   * positions: it is saved, and the next load that works shows it. One the
-   * run does not reach yet waits for the next load.
+   * The saved sends waiting to be shown (`savedNotShown`) that the list now
+   * shows leave the queue (`savedSendShown`): the load that brought the run
+   * to them showed them, and a plain reply's open thread holds it. So do
+   * those of a channel no longer on screen, which its next open loads. One
+   * the list does not show yet stays shown as being sent until it does,
+   * however many loads fail first: it is saved, and marked so, so it is
+   * never sent again (`nextToSend` skips it).
    */
-  const settleSavedSends = (failedIn: ChannelKey | undefined) =>
-    Effect.gen(function* () {
-      const current = yield* Ref.get(state);
-      for (const [clientMessageId, saved] of savedNotShown) {
-        if (
-          (failedIn !== undefined && isSameChannel(saved.key, failedIn)) ||
-          !isOnScreen(current, saved.key) ||
-          runReaches(current, saved)
-        ) {
-          savedNotShown.delete(clientMessageId);
-          yield* leaveQueue(saved.key, clientMessageId, saved.message);
-        }
+  const settleSavedSends: Effect.Effect<void> = Effect.gen(function* () {
+    const current = yield* Ref.get(state);
+    for (const [clientMessageId, saved] of savedNotShown) {
+      if (!isOnScreen(current, saved.key) || savedSendShown(current, saved)) {
+        savedNotShown.delete(clientMessageId);
+        yield* leaveQueue(saved.key, clientMessageId, saved.message);
       }
-    });
+    }
+  });
 
   /**
    * The server answered the send of `entry` with its message deleted: a

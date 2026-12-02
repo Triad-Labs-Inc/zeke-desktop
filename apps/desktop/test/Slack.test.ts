@@ -1824,6 +1824,74 @@ describe("The Channels tab", () => {
       }),
   );
 
+  it.effect(
+    "Add Zeke Sync posts to the link's bot route, the row takes the answer, and Try again is offered only when unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        const design = slackChannelId(1);
+        routes.slackChannels.set(engine, [
+          slackChannel(1, "design", {
+            link: {
+              id: `link-${design}`,
+              channel: {
+                id: "00000000-0000-4000-8000-0000000000aa",
+                name: "design",
+                visibility: "public",
+              },
+              attention: null,
+              bot: "removed",
+              canAddBot: true,
+            },
+          }),
+        ]);
+        routes.botOn = true;
+        const botPath = `/api/workspaces/${engine}/slack/links/link-${design}/bot`;
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchChannels(ada.id, engine, "");
+            // What follows the bot (`Live`, which reads the channel list again).
+            let followed = 0;
+            yield* slack.followBot(
+              Effect.sync(() => {
+                followed += 1;
+              }),
+            );
+            yield* slack.addBot(ada.id, engine, design, `link-${design}`);
+            assert.strictEqual(requestsTo(world, "POST", botPath).length, 1);
+            yield* waitForSlack(() => followed === 1);
+            const added = (yield* slack.view).workspace?.channels;
+            assert.strictEqual(added?.channels[0]?.link?.bot, "in");
+            assert.deepStrictEqual(added?.linking, []);
+            assert.deepStrictEqual(added?.linkFailures, []);
+
+            // Unreachable: the row says so with Try again, which sends the same request.
+            world.server.mode = "down";
+            yield* slack.addBot(ada.id, engine, design, `link-${design}`);
+            const offline = (yield* slack.view).workspace?.channels;
+            assert.deepStrictEqual(offline?.linkFailures[0]?.request, {
+              kind: "bot",
+              linkId: `link-${design}`,
+            });
+            assert.isTrue(offline?.linkFailures[0]?.canRetry);
+            world.server.mode = "up";
+
+            // A server with the bot off (a rollback meanwhile) answers a plain 404:
+            // the row says it was not done, and loads again.
+            routes.botOn = false;
+            const loads = requestsTo(world, "GET", channelsPath(engine)).length;
+            yield* slack.addBot(ada.id, engine, design, `link-${design}`);
+            const off = yield* waitForSlack(
+              (view) =>
+                view.workspace?.channels?.linking.length === 0 &&
+                requestsTo(world, "GET", channelsPath(engine)).length > loads,
+            );
+            assert.lengthOf(off.workspace?.channels?.linkFailures ?? [], 1);
+          }),
+        );
+      }),
+  );
+
   it.effect("the link dialog's choices come from the server, and a refusal says why", () =>
     Effect.gen(function* () {
       const { world, routes, engine } = connectedWorld([ada]);

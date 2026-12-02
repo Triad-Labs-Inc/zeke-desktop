@@ -163,9 +163,16 @@ export class Channels extends Context.Service<
     removeMember: () => Effect.fail(workspacesUnavailable),
   });
 
-  /** For a server with a database. */
-  static readonly fromDatabase = (database: Database["Service"]) => {
+  /**
+   * For a server with a database. `slackBot`: `SLACK_BOT=on`, so each
+   * linked channel says whether Zeke Sync may post there (`botPosts`).
+   */
+  static readonly fromDatabase = (
+    database: Database["Service"],
+    settings: { readonly slackBot?: boolean } = {},
+  ) => {
     const run = runOn(database);
+    const lists = { slackBot: settings.slackBot === true };
 
     return Channels.of({
       accessTo: (member, rawChannelId) =>
@@ -177,10 +184,10 @@ export class Channels extends Context.Service<
           }),
         ),
 
-      list: (member) => run(listChannelsOf(member)).pipe(Effect.catchTags(databaseFailures)),
+      list: (member) => run(listChannelsOf(member, lists)).pipe(Effect.catchTags(databaseFailures)),
 
       listPublic: (member) =>
-        run(listPublicChannels(member)).pipe(
+        run(listPublicChannels(member, lists)).pipe(
           Effect.catchTags({
             ...databaseFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
@@ -188,7 +195,7 @@ export class Channels extends Context.Service<
         ),
 
       create: (member, input) =>
-        run(createChannel(member, input)).pipe(
+        run(createChannel(member, input, lists)).pipe(
           Effect.catchTags({
             ...writeFailures,
             ChannelNameInUse: () => Effect.fail(channelNameTaken),
@@ -196,7 +203,7 @@ export class Channels extends Context.Service<
         ),
 
       rename: (access, name) =>
-        run(renameChannel(access, name)).pipe(
+        run(renameChannel(access, name, lists)).pipe(
           Effect.catchTags({
             ...channelFailures,
             ChannelNameInUse: () => Effect.fail(channelNameTaken),

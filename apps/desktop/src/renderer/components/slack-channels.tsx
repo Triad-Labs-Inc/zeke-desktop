@@ -26,6 +26,12 @@ import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
  * someone else links it (or turns its link off) while the dialog is open,
  * the dialog closes and the tab says why (`dialogNotice`).
  *
+ * With Zeke Sync approved (a server with `SLACK_BOT=on`), a linked row
+ * also says where the bot stands, the step to do in Slack by hand when
+ * Zeke could not add it, and "Add Zeke Sync" for an owner or admin the
+ * server offers it to; an older server, or one with the bot off, says
+ * none of it.
+ *
  * A linked row says "Copying history · 62%" while its history is copied:
  * the channel list's copy of that, which the rooms update while it runs,
  * wins over the tab's own, as old as its last load.
@@ -76,7 +82,9 @@ export function SlackChannels({
     void act(() =>
       request.kind === "link"
         ? window.zeke.linkSlackChannel(accountId, workspaceId, slackChannelId, request.target)
-        : window.zeke.unlinkSlackChannel(accountId, workspaceId, slackChannelId, request.linkId),
+        : request.kind === "unlink"
+          ? window.zeke.unlinkSlackChannel(accountId, workspaceId, slackChannelId, request.linkId)
+          : window.zeke.addSlackBot(accountId, workspaceId, slackChannelId, request.linkId),
     );
 
   return (
@@ -95,6 +103,7 @@ export function SlackChannels({
           if (on) setLinking(row);
           else setStopping(row);
         }}
+        onAddBot={(row, linkId) => sendAgain(row.id, { kind: "bot", linkId })}
         onSendAgain={sendAgain}
         onTryAgain={searchAgain}
         onMore={() => void act(() => window.zeke.moreSlackChannels(accountId, workspaceId))}

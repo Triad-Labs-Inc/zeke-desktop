@@ -60,9 +60,13 @@ const problemSentences: Readonly<Record<MessageDeleteProblem, string>> = {
   "not-done": "Zeke could not delete it.",
 };
 
-/** The line under a message whose delete was not done: "Not deleted. You are offline." */
-export const deleteProblemLine = (problem: MessageDeleteProblem | null) =>
-  `Not deleted. ${problemSentences[problem ?? "not-done"]}`;
+/**
+ * The line under a message whose delete was not done: "Not deleted. You
+ * are offline.", or with the server's own sentence for its refusal, as
+ * `editProblemLine` says.
+ */
+export const deleteProblemLine = (problem: MessageDeleteProblem | null, refusal?: string | null) =>
+  `Not deleted. ${refusal ?? problemSentences[problem ?? "not-done"]}`;
 
 /** What the confirmation says when the main process did not take the delete, kept open. */
 export const deleteNotTakenLine = "Zeke could not delete it. Try again.";

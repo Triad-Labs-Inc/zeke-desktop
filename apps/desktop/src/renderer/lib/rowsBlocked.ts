@@ -10,6 +10,11 @@ export interface RowsBlocked {
   readonly edit: string | null;
   readonly delete: string | null;
   readonly react: string | null;
+  /**
+   * What the bar's reaction tooltips add while reacting works, or `null`
+   * (`ListReacting.note`: the reactions stay in Zeke).
+   */
+  readonly reactNote: string | null;
 }
 
 /**
@@ -25,6 +30,7 @@ export const RowsBlockedContext = createContext<RowsBlocked>({
   edit: null,
   delete: null,
   react: null,
+  reactNote: null,
 });
 
 /** The list's {@link RowsBlocked}. */

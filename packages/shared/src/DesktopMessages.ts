@@ -699,6 +699,13 @@ export const MessageEditView = Schema.Struct({
   status: Schema.Literals(["saving", "failed"]),
   /** Why it was not saved; `null` while `saving`. */
   problem: Schema.NullOr(MessageEditProblem),
+  /**
+   * The server's own sentence for a `not-allowed` or `slack-account`
+   * refusal that carried one ("This message was posted through Zeke Sync,
+   * which is off. Try again later."), shown as plain text in place of the
+   * problem's words. Left out otherwise.
+   */
+  refusal: Schema.optionalKey(Schema.String),
 });
 
 export type MessageEditView = typeof MessageEditView.Type;
@@ -750,6 +757,8 @@ export const MessageDeleteView = Schema.Struct({
   status: Schema.Literals(["deleting", "failed"]),
   /** Why it was not done; `null` while `deleting`. */
   problem: Schema.NullOr(MessageDeleteProblem),
+  /** The server's own sentence for its refusal, as an edit's `refusal` says. */
+  refusal: Schema.optionalKey(Schema.String),
 });
 
 export type MessageDeleteView = typeof MessageDeleteView.Type;

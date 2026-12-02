@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EditMessageRequest, messageChangesMaxLimit, type MessagesViewEncoded } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
+import { slackBotPostOffRefusal, slackPostedAsYouRefusal } from "@zeke/shared/workspacePermissions";
 import { Effect, Logger, Random, Schema } from "effect";
 import { afterEach } from "vitest";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -17,6 +18,7 @@ import {
   grace,
   holdRequests,
   makeWorld,
+  requestUrl,
   sealForTest,
   settle,
   type TestWorld,
@@ -334,6 +336,71 @@ describe("Editing a message", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "shows the server's own sentence for a refused edit or delete, and Try again forgets it",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, question, engine, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            const answering = world.server.answer;
+            const messagePath = `/api/workspaces/${engine}/channels/${general.id}/messages/${question.id}`;
+            // As the server refuses a change of a message posted through
+            // Zeke Sync with the bot off, and of one posted as its author
+            // whose account is gone.
+            world.server.answer = async (input, init) => {
+              if (requestUrl(input).pathname !== messagePath) {
+                return answering(input, init);
+              }
+              const refusal =
+                init?.method === "PATCH"
+                  ? { _tag: "WorkspaceActionNotAllowed", message: slackBotPostOffRefusal }
+                  : { _tag: "SlackAccountNeeded", message: slackPostedAsYouRefusal };
+              return new Response(JSON.stringify(refusal), {
+                status: 403,
+                headers: { "content-type": "application/json" },
+              });
+            };
+            yield* editMessage(setup, question, "Changed");
+            const failed = yield* waitForMessages(
+              (view) => view.channel?.edits[0]?.status === "failed",
+            );
+            assert.deepStrictEqual(failed.channel?.edits, [
+              {
+                messageId: question.id,
+                text: "Changed",
+                status: "failed",
+                problem: "not-allowed",
+                refusal: slackBotPostOffRefusal,
+              },
+            ]);
+            yield* messages.cancelMessageEdit(ada.id, engine, general.id, question.id);
+            yield* messages.deleteMessage(ada.id, engine, general.id, question.id);
+            const notDeleted = yield* waitForMessages(
+              (view) => view.channel?.deletes[0]?.status === "failed",
+            );
+            assert.deepStrictEqual(notDeleted.channel?.deletes, [
+              {
+                messageId: question.id,
+                status: "failed",
+                problem: "slack-account",
+                refusal: slackPostedAsYouRefusal,
+              },
+            ]);
+            // Tried again, it is on its way with no sentence of the last refusal.
+            world.server.answer = answering;
+            yield* editMessage(setup, question, "Changed again");
+            const saving = yield* messages.view;
+            assert.notProperty(saving.channel?.edits[0] ?? {}, "refusal");
+          }),
+        );
+      }),
   );
 
   it.effect("edits nothing but the person's own saved messages on screen", () =>

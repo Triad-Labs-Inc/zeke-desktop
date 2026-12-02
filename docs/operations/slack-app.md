@@ -132,12 +132,14 @@ again once it is on, and the server refuses an expiring token
   Information**, in both apps.
 - **Approve.** With `SLACK_BOT=on`, a workspace connection asks for the
   bot too (`scope=`). A workspace connected before that has no bot; the
-  desktop release that adds **Approve Zeke Sync in Slack** lets an owner
-  or admin connect the workspace again to the same Slack workspace (the
-  `team=` hint), asking for the bot. A Slack workspace that requires
-  admin approval for apps asks a Slack admin to approve it. Whether
-  approving again hands back the same bot token is untried with a real
-  Slack. Slack revoking the bot's token leaves the workspace connected.
+  Zeke Sync card in Settings › Slack (desktop 0.1.8, shown to owners and
+  admins only while the server has `SLACK_BOT=on`) has **Approve Zeke
+  Sync in Slack**, which connects the workspace again to the same Slack
+  workspace (the `team=` hint), asking for the bot. A Slack workspace
+  that requires admin approval for apps asks a Slack admin to approve
+  it. Whether approving again hands back the same bot token is untried
+  with a real Slack. Slack revoking the bot's token leaves the workspace
+  connected.
 - **In the linked channels.** Once approved, the bot joins each linked
   public channel itself (`conversations.join`, the bot scope
   `channels:join`), when the channel is linked or linked again, after
@@ -180,6 +182,34 @@ again once it is on, and the server refuses an expiring token
   swapped, only when both posts' answers were lost (cosmetic). A bot
   post's `@channel` and `@here` are written `＠channel` and `＠here`,
   never a broadcast.
+- **In the desktop app (0.1.8).** Someone with no connected Slack
+  account gets the usual message box in a linked channel the bot may
+  post in, with "You post as Zeke Sync until you connect your Slack ·
+  Connect" under it; their reactions say "Your reactions stay in Zeke
+  until you connect your Slack". Elsewhere the box stays locked, as
+  before. The Channels tab says where the bot stands in each linked
+  channel, the step to do by hand ("Add @Zeke Sync to #name in Slack
+  (/invite @Zeke Sync)"), and offers **Add Zeke Sync** where the server
+  does; the link dialog says "Zeke Sync will be added to #name in
+  Slack." while the bot is approved (for a private channel, only when
+  the linker's own account can invite it; otherwise the step by hand).
+  Once approved, the card offers **Approve again**, needed only by a
+  workspace approved before the bot's current permissions. A refused
+  edit or delete of a bot post while the bot is off, or of a post made
+  as its author whose account is gone, shows the server's sentence. The
+  app reads all of it from optional keys a server sends only with
+  `SLACK_BOT=on`, and reads the channel list again when the bot
+  changes, so with it off, or against a server from before the bot,
+  0.1.8 shows nothing of the bot. A desktop before 0.1.8 keeps the box
+  locked for people without an account (they can read, and see others'
+  bot posts), shows no Approve, and shows a bot post's off refusal as
+  its own "You can no longer edit (or delete) this message." Release
+  0.1.8 only once the bot's server changes are deployed; released
+  before, it is safe but shows nothing new. Untried: Desktop 0.1.8's Zeke
+  Sync screens have run only in jsdom and with the fake server: Approve
+  against a real Slack and server (the browser, Slack's admin approval,
+  and the app link back while the workspace is already connected), Add
+  Zeke Sync against a real server, and an installed 0.1.7 updating to it.
 - **Reading.** In a linked channel it is in, the bot reads for Zeke before
   anyone's own token (`channels:history`, `groups:history`, `files:read`,
   `users:read`): the link's boundary, the history copy, a message a live
@@ -231,9 +261,9 @@ In this order; each state between these steps is safe:
 
 1. Merge and deploy the server with `SLACK_BOT=off` and the old settings
    file. Nothing changes for anyone.
-2. Release 0.1.8, the desktop version that adds **Approve Zeke Sync in
-   Slack**. With `SLACK_BOT=off` it shows no Approve and no bot features;
-   sending works as today.
+2. Release desktop 0.1.8, which has **Approve Zeke Sync in Slack**. With
+   `SLACK_BOT=off` it shows no Approve and no bot features; sending works
+   as today.
 3. Set the app icon in both Slack apps (dev and production).
 4. Paste the new settings file into both apps (replace the addresses;
    keep the dev copy's name). Let Slack check the events address again.
@@ -246,6 +276,12 @@ In this order; each state between these steps is safe:
 5. Set `SLACK_BOT=on` in Infisical `dev` and `prod`, and redeploy.
 6. In each Zeke workspace, an owner or admin presses **Approve Zeke Sync
    in Slack** (a Slack admin approves where Slack requires it).
+
+The bot's scopes include `users:read`, and the new settings file pasted
+at step 4 already asks for it, so the one Approve at step 6 covers
+everything. Only a workspace approved before `users:read` was added
+would need to press Approve again; in production none is, since the
+owner approves only after the release.
 
 Rollback: set `SLACK_BOT=off`, wait a connection attempt's lifetime (ten
 minutes) plus one hourly sweep by the new Worker, then roll back. A Worker

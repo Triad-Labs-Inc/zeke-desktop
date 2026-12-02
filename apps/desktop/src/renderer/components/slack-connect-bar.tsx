@@ -18,7 +18,7 @@ export const slackLockedReason = slackAccountNeededRefusal;
  * workspace (`slackOf`): only once that view has answered, so a view still
  * loading never locks the text box (the server decides in any case).
  */
-export const isSlackLocked = (
+const isSlackAccountMissing = (
   syncedWithSlack: boolean,
   slack: SlackWorkspace | undefined,
 ): boolean => {
@@ -30,6 +30,49 @@ export const isSlackLocked = (
     connection.account?.status !== "connected"
   );
 };
+
+/**
+ * Whether what the person writes in the channel on screen goes to Slack
+ * through Zeke Sync, under their Zeke name: their own Slack account is
+ * missing (as {@link isSlackAccountMissing}), the workspace's bot is
+ * ready (`connection.workspace.bot`), and the channel list says the bot
+ * may post there (`botPosts`, the server's own rule). A server with
+ * `SLACK_BOT=off`, or one before the bot, sends neither key, so this is
+ * never true there and the box stays locked as before.
+ */
+export const postsThroughSlackBot = (
+  syncedWithSlack: boolean,
+  slack: SlackWorkspace | undefined,
+  botPosts: boolean | undefined,
+): boolean =>
+  isSlackAccountMissing(syncedWithSlack, slack) && slackBotReady(slack) && botPosts === true;
+
+/**
+ * Whether the workspace's Zeke Sync bot is approved and ready
+ * (`connection.workspace.bot`), which only a server with `SLACK_BOT=on`
+ * says: with it off, or a server before the bot, nothing promises it.
+ */
+export const slackBotReady = (slack: SlackWorkspace | undefined): boolean =>
+  slack?.connection?.workspace?.bot?.state === "ready";
+
+/**
+ * Whether the text box of the channel on screen is the locked one: the
+ * person's own Slack account is missing (as {@link isSlackAccountMissing})
+ * and Zeke Sync does not post for them there ({@link postsThroughSlackBot}).
+ */
+export const isSlackLocked = (
+  syncedWithSlack: boolean,
+  slack: SlackWorkspace | undefined,
+  botPosts?: boolean,
+): boolean =>
+  isSlackAccountMissing(syncedWithSlack, slack) &&
+  !postsThroughSlackBot(syncedWithSlack, slack, botPosts);
+
+/**
+ * What the reactions say where the person writes through Zeke Sync: their
+ * reactions are not sent to Slack (the server keeps them in Zeke).
+ */
+export const slackBotReactionNote = "Your reactions stay in Zeke until you connect your Slack";
 
 /** How many locked boxes show now (the channel's and a thread's): one listener serves them all. */
 let barsShown = 0;
@@ -58,6 +101,13 @@ const reloadOnFocusWhileShown = () => {
   };
 };
 
+/** Whether the person's own Slack connection started here waits for the browser. */
+const waitsForOwnConnection = (view: SlackWorkspace) =>
+  view.connectingPurpose === "own" &&
+  (view.connecting === "opening" ||
+    view.connecting === "waiting" ||
+    view.connecting === "finishing");
+
 /**
  * In place of the text box in a channel synced with Slack, until the
  * person connects their own Slack account (K3, "The message box, before
@@ -77,11 +127,7 @@ const reloadOnFocusWhileShown = () => {
  */
 export function SlackConnectBar({ slack, view }: { slack: SlackController; view: SlackWorkspace }) {
   useEffect(reloadOnFocusWhileShown, []);
-  const waiting =
-    view.connectingPurpose === "own" &&
-    (view.connecting === "opening" ||
-      view.connecting === "waiting" ||
-      view.connecting === "finishing");
+  const waiting = waitsForOwnConnection(view);
   const again = view.connection?.account?.status === "revoked";
   const connect = () =>
     void slack.act(() => window.zeke.connectOwnSlack(view.accountId, view.workspaceId));
@@ -105,6 +151,41 @@ export function SlackConnectBar({ slack, view }: { slack: SlackController; view:
           {waiting ? "Waiting for Slack…" : again ? "Connect Slack again" : "Connect Slack"}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Under the text box of a channel where the person writes through Zeke
+ * Sync ({@link postsThroughSlackBot}): "You post as Zeke Sync until you
+ * connect your Slack · Connect", where Connect starts the own-account
+ * connection in the browser, as the locked box's Connect Slack does. While
+ * it shows, the window asks for the connection again on focus, as the
+ * locked box does, so a connection finished in the browser takes it away;
+ * a connection that went wrong says so here.
+ */
+export function SlackBotHint({ slack, view }: { slack: SlackController; view: SlackWorkspace }) {
+  useEffect(reloadOnFocusWhileShown, []);
+  const waiting = waitsForOwnConnection(view);
+  const connect = () =>
+    void slack.act(() => window.zeke.connectOwnSlack(view.accountId, view.workspaceId));
+  return (
+    <div className="flex min-w-0 flex-col" data-slack-bot-hint="">
+      <p className="flex min-w-0 items-center gap-1 text-xs/[18px] text-muted-foreground">
+        <span className="min-w-0 truncate">You post as Zeke Sync until you connect your Slack</span>
+        <span aria-hidden="true">·</span>
+        <Button
+          variant="link"
+          className="h-[18px] px-0 py-0 text-xs/[18px]"
+          disabled={waiting}
+          onClick={connect}
+        >
+          {waiting ? "Waiting for Slack…" : "Connect"}
+        </Button>
+      </p>
+      <p role="status" className="text-xs/[18px] text-destructive empty:hidden">
+        {slack.notice ?? ""}
+      </p>
     </div>
   );
 }

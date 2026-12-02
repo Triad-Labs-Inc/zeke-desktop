@@ -1749,11 +1749,13 @@ explained in the file named:
   (`sentStretchAfter`). One the run cannot take (there is none yet, or
   someone posted between) is left out and stays shown as being sent,
   in the queue but holding up nothing and counted nowhere as unsent
-  (`savedNotShown` in `Messages.ts`), until a load brings the run there,
-  that load fails, or its channel leaves the screen (the next open loads
-  it); the view keeps it from the moment a page takes it out of the
-  queue until the run reaches it, so it never vanishes for a frame nor
-  shows twice.
+  (`savedNotShown` in `Messages.ts`), until a load brings the run there
+  or its channel leaves the screen (the next open loads it); a load that
+  fails leaves it shown for the next one, and it is never sent again.
+  The view keeps it from the moment a page takes it out of the queue
+  until the run reaches it (for a plain reply in the open thread, until
+  the thread holds it), so it never vanishes for a frame nor shows
+  twice.
 - Every read the app makes of messages is by position
   (`listMessagesByPosition`, `positions=1` on a thread, a send,
   `?changedAfter=` and the catch-up's `channel-sequences`). A page with
@@ -3969,6 +3971,33 @@ channel, newest first, through the history queue. Running it is
   (`reloadSlack`, never through `act`: a failure shows nothing) only
   while Settings › Slack is on screen, which is also when the person
   comes back from the browser.
+- In a channel synced with Slack, someone whose own Slack account is
+  not connected gets the locked box (`SlackConnectBar`), with Edit,
+  Delete and reacting off for its reason, unless Zeke Sync posts for
+  them there (`postsThroughSlackBot` in `slack-connect-bar.tsx`): the
+  workspace's `bot.state` is `ready` and the channel list's
+  `slack.botPosts` is true (the server's own "may post" rule, sent only
+  with `SLACK_BOT=on`). Then the usual box shows "You post as Zeke Sync
+  until you connect your Slack · Connect" under it (`SlackBotHint`, in
+  the channel and a thread), and the reactions' picker footer and
+  tooltips say they stay in Zeke (`ListReacting.note`,
+  `RowsBlocked.reactNote`). With neither key (`SLACK_BOT=off`, or a
+  server before the bot) nothing of the bot shows anywhere. A refused
+  edit or delete shows the server's own sentence as text
+  (`MessageEditView.refusal`) only for the bot-post-off refusal and the
+  posted-as-you one (`shownRefusal` in `messageEdits.ts`); every other
+  refusal keeps the window's words. The channel list is read again
+  when the bot's state changes in the connection, and after an Add Zeke
+  Sync that worked (`Slack.followBot`, which `Live` follows), besides
+  the server's `linksChanged`. Settings › Slack shows the Zeke Sync
+  card only with `canApproveBot` (Approve connects the workspace again,
+  `connectSlack`; once approved it says "Approve again"); the Channels
+  tab draws a link's optional `bot` (`slackBotStateLine`, the step by
+  hand included) and "Add Zeke Sync" only with `canAddBot` (a link
+  request of kind `bot`, `addSlackBot`); the link dialog says "Zeke Sync
+  will be added…" only while the bot is ready, for a private channel
+  only when the linker's account invites it (`invitesBot`), else the
+  step by hand.
 - The person's own Slack account is its own row, "Your Slack account",
   for every member (`slack-own-account.tsx`): its connect
   is `purpose` `own`, its code handling the same attempt-tied one
@@ -4099,7 +4128,9 @@ not reach Slack, and the window's words for it, are
   keeps it): a new message as the writer's own account, else through the
   bot where it may post (`chooseSlackPoster`, `SlackSyncBot.canPost`:
   ready, and in the channel or a public one nobody took it out of; an
-  agent always the bot); an edit or a delete with the token that posted
+  agent always the bot; the channel list says so per linked channel
+  as `slack.botPosts`, the same rule in `channelListQuery`, only with
+  `SLACK_BOT=on`); an edit or a delete with the token that posted
   it (`checkSlackChange`: `slack_messages.posted_by`, else the open
   post's poster), so a bot post is changed by the bot even after its
   author connects, and one posted as its author without their account
@@ -4943,8 +4974,15 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   `conversations.mark` clears Slack's unread dot for that person.
 - Every Slack screen (Settings › Slack and its tabs, the link dialog,
   the tags and profile cards, "Copying history", the locked message box,
-  "Not sent to Slack", "Copying from Slack…" and "In Slack" cards, and
-  the read marks line) in a real window, in both themes.
+  "Not sent to Slack", "Copying from Slack…" and "In Slack" cards, the
+  read marks line, and the Zeke Sync card, the box's "You post as Zeke
+  Sync" line, the reaction picker's footer and the bot's states on the
+  Channels tab) in a real window, in both themes.
+- Desktop 0.1.8's Zeke Sync screens have run only in jsdom and with the
+  fake server: Approve against a real Slack and server (the browser,
+  Slack's admin approval, and the app link back while the workspace is
+  already connected), Add Zeke Sync against a real server, and an
+  installed 0.1.7 updating to it.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

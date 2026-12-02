@@ -39,7 +39,9 @@ import {
   workspaceChannelsPath,
   workspaceMemberPath,
   workspaceSlackChannelsPath,
+  workspaceSlackPath,
   workspaceSlackConnectPath,
+  workspaceSlackLinkBotPath,
   workspaceSlackLinksPath,
   workspaceSlackAccountDisconnectPath,
 } from "@zeke/shared";
@@ -56,7 +58,14 @@ import {
   signedEventRequest,
   slackEvents,
 } from "./fakeSlack.ts";
-import { callback, pageCode, redirectUri, type SlackTeam, withSlackTeam } from "./slackTestTeam.ts";
+import {
+  callback,
+  pageCode,
+  redirectUri,
+  slackChangedFor,
+  type SlackTeam,
+  withSlackTeam,
+} from "./slackTestTeam.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -1482,6 +1491,259 @@ describe("one Slack message delivered more than once", () => {
               1,
             );
             assert.deepStrictEqual(yield* textsOf(team, linked), ["One delivery, two readers"]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+/** The channel list `session` reads, raw and decoded. */
+const channelListOf = (team: SlackTeam, session: TestSession, fetchSlack = team.fetchSlack) =>
+  Effect.gen(function* () {
+    const response = yield* fetchSlack(workspaceChannelsPath(team.workspaceId), {
+      headers: bearer(session.token),
+    });
+    const raw = yield* bodyText(response.clone());
+    const list = yield* expectJson(response, 200, ChannelList);
+    return { raw, list };
+  });
+
+/** Each linked channel's `botPosts` in a channel list, by the Slack channel's name. */
+const botPostsOf = (list: ChannelList) =>
+  Object.fromEntries(
+    list.channels.flatMap((entry) =>
+      entry.slack === undefined || entry.slack === null
+        ? []
+        : [[entry.slack.channelName, entry.slack.botPosts] as const],
+    ),
+  );
+
+describe("the channel list's botPosts", () => {
+  it.live(
+    "with SLACK_BOT=off, before the bot and after a rollback with it approved, the list never has the key",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* setUp(team, { bot: false });
+          for (const session of [team.ada, team.linus, team.grace]) {
+            const { raw, list } = yield* channelListOf(team, session);
+            assert.notInclude(raw, "botPosts");
+            assert.deepStrictEqual(botPostsOf(list), { general: undefined });
+          }
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "after a rollback to off with the bot approved and in the channel, the list never has the key",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            assert.deepStrictEqual(botPostsOf((yield* channelListOf(team, team.grace)).list), {
+              general: true,
+            });
+            const off = team.withSetUp(fakeSlackSetUp);
+            for (const session of [team.ada, team.linus, team.grace]) {
+              const { raw } = yield* channelListOf(team, session, off.fetchSlack);
+              assert.notInclude(raw, "botPosts");
+            }
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "says true exactly where someone without an account may post through the bot",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const privateLinked = yield* linkHiring(team);
+            const added = yield* team.fetchSlack(
+              channelMembersPath(team.workspaceId, privateLinked.channelId),
+              jsonRequest("POST", team.ada.token, { userId: team.grace.user.id }),
+            );
+            assert.strictEqual(added.status, 200);
+            // The bot is in both: Grace may post in both, and the list says so.
+            assert.deepStrictEqual(botPostsOf((yield* channelListOf(team, team.grace)).list), {
+              general: true,
+              hiring: true,
+            });
+            yield* sent(team, linked, team.grace, "Through the bot");
+            yield* sent(team, privateLinked, team.grace, "Through the bot too");
+            // Taken out of both in Slack: refused in both, and the list says so.
+            for (const [channel, type] of [
+              [hiring, "G"],
+              [general, "C"],
+            ] as const) {
+              setMember(team, channel, botUserOf(team), false);
+              yield* sendEvent(team, {
+                type: "member_left_channel",
+                user: botUserOf(team),
+                channel,
+                channel_type: type,
+                team: team.slack.teams.test.id,
+              });
+            }
+            assert.deepStrictEqual(botPostsOf((yield* channelListOf(team, team.grace)).list), {
+              general: false,
+              hiring: false,
+            });
+            for (const where of [linked, privateLinked]) {
+              assert.strictEqual(
+                yield* refusalOf(yield* send(team, where, team.grace, "Hello")),
+                slackAccountNeededRefusal,
+              );
+            }
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "with SLACK_BOT=on, every change of the bot tells the apps to read the channel list again",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            /** Whether the room was told, since `from`, to read the channel list again. */
+            const toldLinks = (from: number) =>
+              slackChangedFor(team)
+                .slice(from)
+                .some((entry) => "linksChanged" in entry.command && entry.command.linksChanged);
+            const linked = yield* setUp(team, { bot: false });
+            // Approve: public linked channels take the bot at once.
+            let from = slackChangedFor(team).length;
+            yield* connect(team, team.ada, team.slack.people.ada, { bot: {} });
+            assert.isTrue(toldLinks(from));
+            // Taken out in Slack.
+            from = slackChangedFor(team).length;
+            setMember(team, general, botUserOf(team), false);
+            yield* sendEvent(team, {
+              type: "member_left_channel",
+              user: botUserOf(team),
+              channel: general,
+              channel_type: "C",
+              team: team.slack.teams.test.id,
+            });
+            assert.isTrue(toldLinks(from));
+            assert.isFalse(botPostsOf((yield* channelListOf(team, team.grace)).list)["general"]);
+            // Add Zeke Sync puts it back.
+            const row = (yield* expectJson(
+              yield* team.fetchSlack(workspaceSlackChannelsPath(team.workspaceId), {
+                headers: bearer(team.ada.token),
+              }),
+              200,
+              SlackChannelsPage,
+            )).channels.find((channel) => channel.name === "general");
+            from = slackChangedFor(team).length;
+            const added = yield* team.fetchSlack(
+              workspaceSlackLinkBotPath(team.workspaceId, row?.link?.id ?? ""),
+              jsonRequest("POST", team.ada.token, {}),
+            );
+            assert.strictEqual(added.status, 200);
+            assert.isTrue(toldLinks(from));
+            yield* sent(team, linked, team.grace, "Back through the bot");
+            // Slack ends the bot's token.
+            from = slackChangedFor(team).length;
+            const revoked = yield* team.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.tokensRevoked(team.slack.teams.test.id, [], [botUserOf(team)]),
+              ),
+            );
+            assert.strictEqual(revoked.status, 200);
+            assert.isTrue(toldLinks(from));
+            assert.isFalse(botPostsOf((yield* channelListOf(team, team.grace)).list)["general"]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "with SLACK_BOT=off, the bot's events tell nothing new",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const off = team.withSetUp(fakeSlackSetUp);
+            const from = slackChangedFor(team).length;
+            const left = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.channel(team.slack.teams.test.id, {
+                  type: "member_left_channel",
+                  user: botUserOf(team),
+                  channel: general,
+                  channel_type: "C",
+                  team: team.slack.teams.test.id,
+                }),
+              ),
+            );
+            assert.strictEqual(left.status, 200);
+            const revoked = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.tokensRevoked(team.slack.teams.test.id, [], [botUserOf(team)]),
+              ),
+            );
+            assert.strictEqual(revoked.status, 200);
+            assert.isFalse(
+              slackChangedFor(team)
+                .slice(from)
+                .some((entry) => "linksChanged" in entry.command && entry.command.linksChanged),
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "the connection says whether one's own account invites the bot, only with SLACK_BOT=on",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const rawOf = (fetchSlack: SlackTeam["fetchSlack"]) =>
+              Effect.gen(function* () {
+                const response = yield* fetchSlack(workspaceSlackPath(team.workspaceId), {
+                  headers: bearer(team.ada.token),
+                });
+                return yield* bodyText(response);
+              });
+            // Ada granted every scope Zeke asks for, the invite scope included.
+            assert.include(yield* rawOf(team.fetchSlack), '"invitesBot":true');
+            assert.notInclude(
+              yield* rawOf(team.withSetUp(fakeSlackSetUp).fetchSlack),
+              "invitesBot",
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "says false with SLACK_BOT=on but Zeke Sync never approved",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, { bot: false });
+            assert.deepStrictEqual(botPostsOf((yield* channelListOf(team, team.grace)).list), {
+              general: false,
+            });
           }),
         botOn,
       ),

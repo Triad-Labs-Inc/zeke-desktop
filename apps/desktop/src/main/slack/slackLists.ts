@@ -560,3 +560,19 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     channels: channelsForView(state.channels.list),
   };
 };
+
+/**
+ * Whether the Zeke Sync bot's state changed in the workspace's connection
+ * between `before` and `after`, for the same workspace on screen, both
+ * answered: the channel list says where the bot may post (`botPosts`),
+ * so it is read again. A change of workspace, or a first answer, loads the
+ * list anyway.
+ */
+export const botStateChanged = (before: SlackState, after: SlackState): boolean =>
+  before.target !== undefined &&
+  after.target !== undefined &&
+  before.target.accountId === after.target.accountId &&
+  before.target.workspaceId === after.target.workspaceId &&
+  before.connection !== null &&
+  after.connection !== null &&
+  before.connection.workspace?.bot?.state !== after.connection.workspace?.bot?.state;
