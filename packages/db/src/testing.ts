@@ -45,6 +45,7 @@ import {
   slackPeopleReads,
   slackReadMarks,
   slackTokensToRevoke,
+  users,
   type WorkspaceRole,
   workspaceInvites,
   workspaceMembers,
@@ -1407,5 +1408,22 @@ export const setMessagePositionForTests = (messageId: string, position: string) 
       .update(messages)
       .set({ position: sql`${position}::bigint` })
       .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Sets a person's picture address (`users.image`), as Google's sign-in
+ * writes it when the account is made. For tests only.
+ */
+export const setUserImageForTests = (
+  userId: string,
+  image: string | null,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(users)
+      .set({ image })
+      .where(eq(users.id, userId))
       .pipe(Effect.mapError(toDatabaseError));
   });

@@ -49,7 +49,10 @@
 // workspace connected to its team. The Zeke Sync bot's membership of
 // linked channels (`slackBotMembership.ts`) acts for nobody by ids from
 // our rows, except `canInviteSlackBot`, which takes the inviter's
-// `WorkspaceMember`. The messages of a
+// `WorkspaceMember`. A member's icon token for the bot's posts
+// (`slackIcons.ts`) is made with their `WorkspaceMember`, and read back
+// for nobody by the token alone, the capability of a public address. The
+// messages of a
 // linked channel that come from Slack (`slackMessages.ts`) are written with
 // a `LinkedChannel`; the Slack events waiting for that work
 // (`slackInbox.ts`) are stored for a signed event's team and then handled
@@ -293,6 +296,7 @@ export {
   type SlackBotJoinFailure,
   type SlackBotTarget,
 } from "./slackBotMembership.ts";
+export { ensureSlackIcon, findSlackIconPicture } from "./slackIcons.ts";
 export {
   claimSlackChannelsRead,
   dropSlackChannelsPersonRead,
