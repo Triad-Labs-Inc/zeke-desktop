@@ -252,11 +252,13 @@ write, and kept:
 The bot may post in a linked channel when it is approved and ready, and
 it is in the channel, or the channel is public and nobody took it out
 (`bot_removed_at`). A bot post carries the author's Zeke name as its
-`username` (each character Slack reads specially, `<`, `>`, `&`, `@`,
-`*`, `_`, `~` and `` ` ``, written as a look-alike, controls dropped, at
-most 80 characters) and their picture as `icon_url` (left out when they
-have none, or it cannot be read then), with Slack's App label beside it:
-a Slack person of the same name is told apart by that label. A bot post
+`username` (each character Slack reads specially, `<`, `>`, `&`, `@`, `*`,
+`_`, `~` and `` ` ``, written as a look-alike, controls and marks that
+show nothing dropped (the emoji presentation selector kept after an
+emoji), at most 80 UTF-16 code units, and "Zeke member" when nothing
+visible is left) and their picture as `icon_url` (left out when they have
+none, or it cannot be read then), with Slack's App label beside it: a
+Slack person of the same name is told apart by that label. A bot post
 is edited and deleted by the bot, even after its author connects their
 own account. A bot post Slack answers `not_in_channel` notes the bot out
 of the channel (no removal) and, in a public channel nobody took it out

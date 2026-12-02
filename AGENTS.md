@@ -4052,12 +4052,13 @@ not reach Slack, and the window's words for it, are
   refused up front (`SlackBotPostOff`, sent as `WorkspaceActionNotAllowed`
   with `slackBotPostOffRefusal`), since only the bot may change it, and
   its failed jobs stay `bot` on Try again. A bot post carries
-  `slackBotUsername` of the author's name (no Slack formatting, at most
-  80 characters) and their icon address (`ensureSlackIcon`, outside any
-  transaction; none or a failure leaves `icon_url` out); a bot post's
-  `not_in_channel` notes the bot out (`markSlackBotNotInChannel`, no
-  removal) and joins a public channel once. The not-sent reason `bot` is
-  a plain string on the wire (`Message.slackNotSentReason`), which an
+  `slackBotUsername` of the author's name (no Slack formatting, no
+  invisible marks, at most 80 UTF-16 code units, "Zeke member" when
+  nothing visible is left) and their icon address (`ensureSlackIcon`,
+  outside any transaction; none or a failure leaves `icon_url` out); a bot
+  post's `not_in_channel` notes the bot out (`markSlackBotNotInChannel`,
+  no removal) and joins a public channel once. The not-sent reason `bot`
+  is a plain string on the wire (`Message.slackNotSentReason`), which an
   app that does not know it shows as "Slack refused it."
 - Synced means exactly what `findLinkedChannel` takes events for
   (`slackSyncOf`). There every write needs someone to go as

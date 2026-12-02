@@ -95,14 +95,65 @@ const spacedControls = (text: string) =>
   ).join("");
 
 /**
- * Invisible marks that change how the text around them reads: the soft
- * hyphen, the Arabic letter mark, the Mongolian vowel separator,
- * zero-width spaces, the direction marks and overrides, the word joiner
- * and its kin, the byte order mark, and the tag characters. The
- * zero-width joiner (U+200D) stays inside a name: emoji are made with it.
+ * Marks that show nothing, or change how the text around them reads: the
+ * soft hyphen, the combining grapheme joiner, the Arabic letter mark, the
+ * Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Khmer inherent
+ * vowels (U+17B4, U+17B5), the Mongolian vowel separator, zero-width
+ * spaces, the direction marks and overrides, the word joiner and its kin,
+ * the blank Braille pattern, the variation selectors (but U+FE0F after an
+ * emoji: see {@link withoutInvisible}), the byte order mark, the object
+ * replacement character, and the tag characters. The zero-width joiner
+ * (U+200D) stays inside a name: emoji are made with it.
  */
-const invisible =
-  /[\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const invisibleRanges: ReadonlyArray<readonly [number, number]> = [
+  [0x00ad, 0x00ad],
+  [0x034f, 0x034f],
+  [0x061c, 0x061c],
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180e, 0x180e],
+  [0x200b, 0x200c],
+  [0x200e, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2064],
+  [0x2066, 0x2069],
+  [0x2800, 0x2800],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
+  [0xfeff, 0xfeff],
+  [0xffa0, 0xffa0],
+  [0xfffc, 0xfffc],
+  [0xe0000, 0xe007f],
+  [0xe0100, 0xe01ef],
+];
+
+const isInvisible = (codePoint: number) =>
+  invisibleRanges.some(([low, high]) => codePoint >= low && codePoint <= high);
+
+/** An emoji, as the character before an emoji presentation selector. */
+const emojiCharacter = /^\p{Extended_Pictographic}$/u;
+
+/**
+ * `text` without its invisible marks. The emoji presentation selector
+ * (U+FE0F) stays right after an emoji, inside a joined emoji too, so ❤️
+ * and 👨‍❤️‍👨 read as typed; anywhere else it goes.
+ */
+const withoutInvisible = (text: string) => {
+  let kept = "";
+  let previous = "";
+  for (const character of text) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    const presentation = codePoint === 0xfe0f && emojiCharacter.test(previous);
+    if (presentation || !isInvisible(codePoint)) {
+      kept += character;
+      previous = character;
+    }
+  }
+  return kept;
+};
+
+/** Something a name shows: a letter, a digit, a mark of punctuation or a symbol (an emoji). */
+const showsSomething = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
 /**
  * The `username` a bot post carries for a member named `name` (their Zeke
@@ -110,23 +161,29 @@ const invisible =
  * formatting in it. Each character Slack reads specially becomes a
  * look-alike ({@link lookAlikes}), controls and invisible marks go, runs
  * of white space become one space, and the result is cut at
- * {@link slackBotUsernameMaxLength} characters (whole code points, with
- * no joiner left at the end). A
- * name with nothing left is {@link slackBotUsernameFallback}. Slack's App
- * label beside the name tells it from a Slack person of the same name, so
- * nothing is added to it.
+ * {@link slackBotUsernameMaxLength} UTF-16 code units, which is the
+ * stricter of that many code units or code points (whole code points,
+ * with no joiner left at either end). A name with nothing visible left
+ * (no letter, digit, punctuation or symbol: only marks, say) is
+ * {@link slackBotUsernameFallback}. Slack's App label beside the name
+ * tells it from a Slack person of the same name, so nothing is added to
+ * it.
  */
 export const slackBotUsername = (name: string): string => {
-  const plain = spacedControls(name.normalize("NFC"))
-    .replace(invisible, "")
+  const plain = withoutInvisible(spacedControls(name.normalize("NFC")))
     .replace(/[<>&@*_~`]/g, (character) => lookAlikes[character] ?? "")
     .replace(/\s+/gu, " ")
     .trim();
-  // A cut may end on a joiner, whose emoji then lost its other half.
-  const cut = Array.from(plain)
-    .slice(0, slackBotUsernameMaxLength)
-    .join("")
-    .replace(/\u200d+$/u, "")
-    .trim();
-  return cut === "" ? slackBotUsernameFallback : cut;
+  // At most so many UTF-16 code units, which also caps the code points
+  // (each is one or two units), never splitting a pair; a joiner at
+  // either end (a cut may end on one) joins nothing.
+  let kept = "";
+  for (const character of plain) {
+    if (kept.length + character.length > slackBotUsernameMaxLength) {
+      break;
+    }
+    kept += character;
+  }
+  const cut = kept.replace(/^[\u200d\s]+|[\u200d\s]+$/gu, "");
+  return showsSomething.test(cut) ? cut : slackBotUsernameFallback;
 };

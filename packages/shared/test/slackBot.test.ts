@@ -74,15 +74,40 @@ describe("the name a bot post carries", () => {
     // separator and tag characters are invisible too.
     expect(slackBotUsername("Gr\u00ada\u061cce\u180e")).toBe("Grace");
     expect(slackBotUsername("Ada\u{e0041}\u{e007f}")).toBe("Ada");
+    // Blank-looking fillers, the combining grapheme joiner and the
+    // variation selectors show nothing either.
+    expect(slackBotUsername("G\u2800r\u3164a\uffa0c\u115fe\u1160\u034f\ufe0f\u{e0100}")).toBe(
+      "Grace",
+    );
+    // The emoji presentation selector stays after an emoji, and only there.
+    expect(slackBotUsername("Ada \u2764\ufe0f")).toBe("Ada \u2764\ufe0f");
+    expect(slackBotUsername("\u{1f468}\u200d\u2764\ufe0f\u200d\u{1f468}")).toBe(
+      "\u{1f468}\u200d\u2764\ufe0f\u200d\u{1f468}",
+    );
+    expect(slackBotUsername("A\ufe0fda \u2764\ufe0e")).toBe("Ada \u2764");
+    // A joiner at the start joins nothing.
+    expect(slackBotUsername("\u200d\u200dGrace")).toBe("Grace");
+    // No base character (only combining marks, Khmer inherent vowels, the
+    // object replacement character): the fallback name.
+    expect(slackBotUsername("\u0301\u0302\u0303")).toBe(slackBotUsernameFallback);
+    expect(slackBotUsername("\u17b4\u17b5\ufffc")).toBe(slackBotUsernameFallback);
+    expect(slackBotUsername("\u200d \u0301")).toBe(slackBotUsernameFallback);
+    // Nothing visible left: the fallback name.
+    expect(slackBotUsername("\u3164\u2800\u115f\u200d\ufe0f")).toBe(slackBotUsernameFallback);
     expect(slackBotUsername("")).toBe(slackBotUsernameFallback);
   });
 
-  it("is at most 80 characters, cut between code points", () => {
+  it("is at most 80 UTF-16 code units (so at most 80 code points), cut between code points", () => {
     expect(slackBotUsernameMaxLength).toBe(80);
     expect(slackBotUsername("a".repeat(200))).toBe("a".repeat(80));
+    // Each emoji is two code units: 40 of them fit, never half of one.
     const emoji = slackBotUsername("😀".repeat(100));
-    expect(Array.from(emoji)).toHaveLength(80);
+    expect(emoji).toHaveLength(80);
+    expect(Array.from(emoji)).toHaveLength(40);
     expect(emoji.isWellFormed()).toBe(true);
+    const odd = slackBotUsername(`a${"😀".repeat(100)}`);
+    expect(odd).toHaveLength(79);
+    expect(odd.isWellFormed()).toBe(true);
     // A cut that ends on a joiner leaves none at the end.
     const joined = slackBotUsername(`${"a".repeat(79)}\u200d👩`);
     expect(joined).toBe("a".repeat(79));
