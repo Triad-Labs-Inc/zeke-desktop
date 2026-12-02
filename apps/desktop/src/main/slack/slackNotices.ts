@@ -52,7 +52,8 @@ export const slackNotices = {
     "Zeke could not find a free name for the new channel. Link an existing channel instead.",
   notAllowedBot:
     "Only workspace owners and admins can add Zeke Sync to a channel. Ask one of them to add it.",
-  botLinkGone: "That channel is no longer linked to Slack, so Zeke Sync was not added to it.",
+  botLinkGone:
+    "That channel is no longer linked to Slack, or you can no longer see it, so Zeke Sync was not added.",
   botNotAdded:
     "Zeke could not add Zeke Sync to this channel. Make sure Zeke Sync is approved for this workspace, then try again.",
 } as const;
