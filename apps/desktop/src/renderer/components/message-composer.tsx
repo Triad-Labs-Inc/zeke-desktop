@@ -784,8 +784,8 @@ function ComposerBox({
             "group/box flex flex-col rounded-lg border bg-background",
             // The edit box has the strong border throughout, and no ring:
             // the band of the row it sits on already marks it.
-            edit === undefined &&
-              "has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
+            // A 2-pixel ring of the link blue at 65% while its text has the focus.
+            edit === undefined && "has-[textarea:focus]:ring-2 has-[textarea:focus]:ring-link/65",
             invalid
               ? "border-destructive"
               : edit === undefined
@@ -831,7 +831,8 @@ function ComposerBox({
                 // (2), like the bars that stand in its place (`channel-page.tsx`);
                 // the formatting row, when shown, adds its 38.
                 // Eight lines (190), then it scrolls.
-                className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 focus-visible:ring-0 dark:bg-transparent"
+                // Its text is a message's: 15 on 22 (`--text-message`).
+                className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 text-message focus-visible:ring-0 dark:bg-transparent"
               />
             }
           />

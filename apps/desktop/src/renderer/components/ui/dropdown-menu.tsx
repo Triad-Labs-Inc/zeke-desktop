@@ -32,7 +32,7 @@ function DropdownMenuTrigger(props: ComponentProps<typeof MenuTriggerPrimitive>)
 type DropdownMenuContentProps = Omit<ComponentProps<typeof MenuContentPrimitive>, "className"> & {
   className?: string;
   /**
-   * `sm`: the small menu of the bar over a message, with items 30 high
+   * `sm`: the small menu of the bar over a message, with items 32 high in 14 on 20
    * and its own lighter shadow (`--shadow-menu-sm` in `styles.css`).
    */
   size?: "default" | "sm";
@@ -93,10 +93,10 @@ type DropdownMenuItemProps = Omit<
 /**
  * One action. ui-sdk marks the item under the pointer or the keyboard with
  * `data-highlighted`, and a destructive one with `data-destructive`. In a
- * `size="sm"` content it is 30 high.
+ * `size="sm"` content it is 32 high, its label 14 on 20.
  *
  * With a `description`, the item is a column (`data-described`) that grows
- * to hold it, at least 30 high in a `size="sm"` content: the label, then
+ * to hold it, at least 32 high in a `size="sm"` content: the label, then
  * the description. The label names the item (`aria-labelledby`), the
  * description describes it (`aria-describedby`), and typeahead matches the
  * label alone (ui-sdk's `label`: the one passed, else the children when
@@ -129,8 +129,8 @@ function DropdownMenuItem({
       className={cn(
         "relative flex cursor-default rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
         described
-          ? "flex-col items-stretch gap-0.5 group-data-[size=sm]/menu:min-h-7.5 group-data-[size=sm]/menu:text-[13px]/[18px]"
-          : "items-center gap-2 group-data-[size=sm]/menu:h-7.5 group-data-[size=sm]/menu:py-0 group-data-[size=sm]/menu:text-[13px]/[18px]",
+          ? "flex-col items-stretch gap-0.5 group-data-[size=sm]/menu:min-h-8 group-data-[size=sm]/menu:text-[14px]/5"
+          : "items-center gap-2 group-data-[size=sm]/menu:h-8 group-data-[size=sm]/menu:py-0 group-data-[size=sm]/menu:text-[14px]/5",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-destructive:text-destructive data-destructive:data-highlighted:bg-destructive/10 data-destructive:data-highlighted:text-destructive",
         described

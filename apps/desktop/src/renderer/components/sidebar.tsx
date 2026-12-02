@@ -19,11 +19,11 @@ import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
  * The look of a page in the sidebar: Members, each channel, and the
- * sections of Settings. Hover is lighter than the page on screen, which
- * keeps its own colour while hovered.
+ * sections of Settings, each 28 high with 2 between them. Hover is lighter
+ * than the page on screen, which keeps its own colour while hovered.
  */
 export const pageButtonClass = cn(
-  "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:not-aria-[current=page]:bg-accent",
+  "flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:not-aria-[current=page]:bg-accent",
   "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
   "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
   "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
@@ -31,10 +31,12 @@ export const pageButtonClass = cn(
 
 /**
  * The sidebar column (`app-shell.tsx`): the workspace's sidebar, or
- * Settings' in its place, then what shows at its foot on every page.
+ * Settings' in its place, then what shows at its foot on every page. Its
+ * width is the app shell's (`useSidebarWidth`), which its right edge
+ * changes (`SidebarResizer`).
  */
 export const sidebarColumnClass =
-  "flex w-[264px] shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
+  "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
 
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
 export const sidebarBodyClass =

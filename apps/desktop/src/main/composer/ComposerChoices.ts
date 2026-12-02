@@ -18,7 +18,12 @@ import type { SelectionFile } from "../workspaces/SelectionFile.ts";
  * the root of the user-data folder, beside `appearance.json` and
  * `mac-options.json`, and hold nothing of an account's.
  *
- * The row is shown until the person hides it. A file that is there but
+ * The row is hidden until the person shows it ("Aa"). Before 0.1.10 it
+ * was shown until hidden, and every file written then holds
+ * `formattingShown: true` whether or not the person ever pressed "Aa", so
+ * the file also says whether the row's state is the person's own choice
+ * (`formattingChosen`): only then does `formattingShown` count. A file
+ * from before it counts only a `false`, which was always a choice. A file that is there but
  * cannot be read or decoded (a disk error, a newer app's layout) means
  * the defaults for the run and is never overwritten on Zeke's own
  * initiative, like `mac-options.json`: only the person's next change
@@ -44,12 +49,15 @@ export class ComposerChoicesListener extends Context.Service<
  * are read one by one (`isRecentEmoji`, `isReactionUse`): a bad entry is
  * dropped alone, and never costs the row's choice. `reactionUses` came
  * later; a file without it has none, and an app from before it ignores it
- * (a struct's other keys are not read), so the version stays 1.
+ * (a struct's other keys are not read), so the version stays 1. So did
+ * `formattingChosen`: an app from before it reads `formattingShown` as
+ * ever, and writes a file without it, which reads as no choice.
  */
 const ComposerChoicesFileContents = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
     formattingShown: Schema.Boolean,
+    formattingChosen: Schema.optionalKey(Schema.Boolean),
     recentEmoji: Schema.Array(Schema.Unknown),
     reactionUses: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   }),
@@ -125,11 +133,28 @@ const isRecentEmoji = Schema.is(RecentEmoji);
 
 interface Choices {
   readonly formattingShown: boolean;
+  /** Whether `formattingShown` is the person's own choice, made with "Aa". */
+  readonly formattingChosen: boolean;
   readonly recentEmoji: ReadonlyArray<string>;
   readonly reactionUses: ReadonlyArray<ReactionUse>;
 }
 
-const defaultChoices: Choices = { formattingShown: true, recentEmoji: [], reactionUses: [] };
+const defaultChoices: Choices = {
+  formattingShown: false,
+  formattingChosen: false,
+  recentEmoji: [],
+  reactionUses: [],
+};
+
+/**
+ * Whether the row shows, from the file's two keys: the person's choice
+ * when they made one with "Aa"; a `false` from before `formattingChosen`,
+ * which was always a choice (the row was shown until hidden); else hidden.
+ */
+export const formattingShownOf = (contents: {
+  readonly formattingShown: boolean;
+  readonly formattingChosen?: boolean;
+}): boolean => contents.formattingChosen === true && contents.formattingShown;
 
 /**
  * `recent` with `emoji` first, each emoji once, at most
@@ -158,7 +183,8 @@ const readChoices = (file: ComposerChoicesFile["Service"]) =>
       return defaultChoices;
     }
     return {
-      formattingShown: contents.value.formattingShown,
+      formattingShown: formattingShownOf(contents.value),
+      formattingChosen: contents.value.formattingChosen === true || !contents.value.formattingShown,
       recentEmoji: contents.value.recentEmoji.filter(isRecentEmoji).slice(0, recentEmojiLimit),
       reactionUses: (contents.value.reactionUses ?? [])
         .filter(isReactionUse)
@@ -206,7 +232,8 @@ const makeComposerChoices = Effect.gen(function* () {
 
   return ComposerChoices.of({
     view,
-    setFormattingShown: (shown) => change((current) => ({ ...current, formattingShown: shown })),
+    setFormattingShown: (shown) =>
+      change((current) => ({ ...current, formattingShown: shown, formattingChosen: true })),
     rememberEmoji: (emoji) =>
       change((current) => ({
         ...current,

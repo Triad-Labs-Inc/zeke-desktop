@@ -29,6 +29,7 @@ import {
   slackChannels,
   unreadChannels,
   updatesChannels,
+  windowLayoutChannels,
   workspacesChannels,
 } from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
@@ -120,6 +121,7 @@ import { Unread } from "./unread/Unread.ts";
 import { makeUnreadIpcHandlers, type UnreadIpcHandlers } from "./unread/unreadIpc.ts";
 import { startUpdates } from "./updates/electronServices.ts";
 import { windowFrameFor } from "./windowFrame.ts";
+import { startWindowLayout } from "./windowLayout/electronServices.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
 import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
 import { Workspaces } from "./workspaces/Workspaces.ts";
@@ -162,20 +164,36 @@ let quitting = false;
 let installingUpdate = false;
 
 /**
+ * The narrowest and shortest window: the rail (60), the sidebar at its
+ * default (300), a message list of 324 and an open thread's panel (400)
+ * side by side. A sidebar dragged wider takes from the message list.
+ */
+const windowMinimumSize = { width: 1084, height: 600 } as const;
+
+/** What a new window needs from the window's layout (`windowLayout/electronServices.ts`). */
+interface WindowLayoutOptions {
+  windowOptions(minimum: typeof windowMinimumSize): {
+    bounds: { x: number; y: number; width: number; height: number };
+    pageArgument: string;
+  };
+  follow(window: BrowserWindow): void;
+}
+
+/**
  * Builds the app's window. `isKeepRunningOn` is "Keep Zeke running when the
  * window is closed", asked at each close, so the switch applies at once.
+ * It opens where it was last, or filling the screen the first time
+ * (`windowLayout/windowBounds.ts`), and remembers where it goes.
  */
-const createWindow = (isKeepRunningOn: () => boolean) =>
+const createWindow = (isKeepRunningOn: () => boolean, windowLayout: WindowLayoutOptions) =>
   Effect.sync(() => {
     // macOS hides its title bar and tells the page; elsewhere this adds nothing.
     const frame = windowFrameFor(process.platform);
+    const layout = windowLayout.windowOptions(windowMinimumSize);
     const mainWindow = new BrowserWindow({
-      width: 1280,
-      height: 800,
-      // The narrowest window that fits the rail (60), the sidebar (264), a
-      // message list of 360 and an open thread's panel (400) side by side.
-      minWidth: 1084,
-      minHeight: 600,
+      ...layout.bounds,
+      minWidth: windowMinimumSize.width,
+      minHeight: windowMinimumSize.height,
       title: "Zeke",
       // Hidden until the page has painted, so the empty white window never flashes.
       show: false,
@@ -186,8 +204,13 @@ const createWindow = (isKeepRunningOn: () => boolean) =>
         nodeIntegration: false,
         sandbox: true,
         ...frame.webPreferences,
+        additionalArguments: [
+          ...(frame.webPreferences.additionalArguments ?? []),
+          layout.pageArgument,
+        ],
       },
     });
+    windowLayout.follow(mainWindow);
 
     mainWindow.once("ready-to-show", () => mainWindow.show());
 
@@ -487,6 +510,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     );
     answerWindowCalls(composerChoicesChannels, Promise.resolve(composerChoices.handlers));
 
+    // The window's size, place and sidebar width, before the window opens
+    // with them; at the root of the user-data folder: they belong to the
+    // computer.
+    const windowLayout = yield* startWindowLayout(path.join(userData, "window.json"));
+    answerWindowCalls(windowLayoutChannels, Promise.resolve(windowLayout.handlers));
+
     // A window that hid has not closed, so this runs only after a real
     // close. Registered before the first window opens: without a listener
     // Electron would quit on its own.
@@ -515,7 +544,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     }
 
     yield* startRunner;
-    yield* createWindow(macOptions.isKeepRunningOn);
+    yield* createWindow(macOptions.isKeepRunningOn, windowLayout);
 
     // The Dock icon clicked, or the app opened again: the window hidden by
     // a close shows again as it was. A new one is built only when there is
@@ -523,7 +552,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         installingUpdate = false;
-        Effect.runSync(createWindow(macOptions.isKeepRunningOn));
+        Effect.runSync(createWindow(macOptions.isKeepRunningOn, windowLayout));
       } else {
         Effect.runSync(showAppWindows(appPageUrl()));
       }

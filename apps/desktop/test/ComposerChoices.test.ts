@@ -3,6 +3,7 @@ import { type ComposerChoicesView, recentEmojiLimit } from "@zeke/shared";
 import { Effect, Layer, Logger } from "effect";
 import { IpcChannel } from "../src/ipc.ts";
 import {
+  formattingShownOf,
   ComposerChoices,
   ComposerChoicesFile,
   ComposerChoicesListener,
@@ -58,13 +59,13 @@ const viewOf = Effect.gen(function* () {
 });
 
 describe("ComposerChoices", () => {
-  it.effect("shows the row and knows no emoji when nothing is remembered, writing nothing", () =>
+  it.effect("hides the row and knows no emoji when nothing is remembered, writing nothing", () =>
     Effect.gen(function* () {
       const world = makeWorld();
       const view = yield* viewOf.pipe(Effect.provide(world.layer));
       assert.deepStrictEqual(view, {
         _tag: "ComposerChoicesView",
-        formattingShown: true,
+        formattingShown: false,
         recentEmoji: [],
         quickReactions: ["👍", "✅", "🎉"],
       });
@@ -92,12 +93,12 @@ describe("ComposerChoices", () => {
       ]) {
         const world = makeWorld(contents);
         const view = yield* viewOf.pipe(Effect.provide(world.layer));
-        assert.isTrue(view.formattingShown, contents);
+        assert.isFalse(view.formattingShown, contents);
         assert.strictEqual(world.file.contents, contents);
       }
       const unreadable = makeWorld();
       unreadable.file.failRead = true;
-      assert.isTrue((yield* viewOf.pipe(Effect.provide(unreadable.layer))).formattingShown);
+      assert.isFalse((yield* viewOf.pipe(Effect.provide(unreadable.layer))).formattingShown);
     }),
   );
 
@@ -130,6 +131,7 @@ describe("ComposerChoices", () => {
         JSON.stringify({
           version: 1,
           formattingShown: false,
+          formattingChosen: true,
           recentEmoji: ["👍", "🎉"],
           reactionUses: [],
         }),
@@ -137,6 +139,59 @@ describe("ComposerChoices", () => {
       assert.strictEqual(world.views.length, 4);
     }),
   );
+
+  it.effect(
+    "folds the row away for a file from before the choice was kept, unless it was hidden",
+    () =>
+      Effect.gen(function* () {
+        // Every file from before held `true` whether or not the person
+        // pressed "Aa": not a choice, so the new default applies.
+        const older = makeWorld(
+          JSON.stringify({ version: 1, formattingShown: true, recentEmoji: ["😀"] }),
+        );
+        const fromOlder = yield* viewOf.pipe(Effect.provide(older.layer));
+        assert.isFalse(fromOlder.formattingShown);
+        assert.deepStrictEqual(fromOlder.recentEmoji, ["😀"]);
+        // An emoji used later writes the row's state as no choice.
+        yield* Effect.gen(function* () {
+          yield* (yield* ComposerChoices).rememberEmoji("🎉");
+        }).pipe(Effect.provide(older.layer));
+        assert.include(
+          older.file.contents ?? "",
+          '"formattingShown":false,"formattingChosen":false',
+        );
+      }),
+  );
+
+  it.effect("keeps the row shown for someone who chose to show it", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      yield* Effect.gen(function* () {
+        yield* (yield* ComposerChoices).setFormattingShown(true);
+      }).pipe(Effect.provide(world.layer));
+      // The next run reads it back as the person's choice.
+      const again = makeWorld(world.file.contents);
+      assert.isTrue((yield* viewOf.pipe(Effect.provide(again.layer))).formattingShown);
+      // Chosen and then hidden stays hidden.
+      const hidden = makeWorld(
+        JSON.stringify({
+          version: 1,
+          formattingShown: false,
+          formattingChosen: true,
+          recentEmoji: [],
+        }),
+      );
+      assert.isFalse((yield* viewOf.pipe(Effect.provide(hidden.layer))).formattingShown);
+    }),
+  );
+
+  it("reads the row's state from the file's two keys", () => {
+    assert.isFalse(formattingShownOf({ formattingShown: true }));
+    assert.isFalse(formattingShownOf({ formattingShown: false }));
+    assert.isTrue(formattingShownOf({ formattingShown: true, formattingChosen: true }));
+    assert.isFalse(formattingShownOf({ formattingShown: false, formattingChosen: true }));
+    assert.isFalse(formattingShownOf({ formattingShown: true, formattingChosen: false }));
+  });
 
   it.effect("keeps a change for the run when it cannot be written", () =>
     Effect.gen(function* () {
@@ -232,7 +287,7 @@ describe("quick reactions", () => {
       const again = makeWorld(written);
       const reread = yield* viewOf.pipe(Effect.provide(again.layer));
       assert.deepStrictEqual(reread.quickReactions, ["🙏", "🚀", "👍"]);
-      assert.isTrue(reread.formattingShown);
+      assert.isFalse(reread.formattingShown);
       // A file from before reactions has none, and keeps its other choices.
       const older = makeWorld(
         JSON.stringify({ version: 1, formattingShown: false, recentEmoji: ["😀"] }),
@@ -255,9 +310,9 @@ describe("ComposerChoices IPC handlers", () => {
       yield* Effect.gen(function* () {
         const handlers = yield* makeComposerChoicesIpcHandlers;
         const first = yield* handlers[IpcChannel.getComposerChoices](undefined);
-        assert.isTrue(first.formattingShown);
-        const hidden = yield* handlers[IpcChannel.setFormattingShown]({ shown: false });
-        assert.isFalse(hidden.formattingShown);
+        assert.isFalse(first.formattingShown);
+        const shown = yield* handlers[IpcChannel.setFormattingShown]({ shown: true });
+        assert.isTrue(shown.formattingShown);
         const used = yield* handlers[IpcChannel.rememberEmoji]({ emoji: "🎉" });
         assert.deepStrictEqual(used.recentEmoji, ["🎉"]);
         for (const input of [undefined, { shown: "yes-secret" }, true]) {

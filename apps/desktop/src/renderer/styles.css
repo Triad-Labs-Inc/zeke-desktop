@@ -128,6 +128,30 @@
    */
   --slack-mark: #9b9a97;
   /*
+   * Links in a message's text (message-text.tsx), and the message box's
+   * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
+   * 6.1:1, and still above 5:1 on the hover and thread bands.
+   */
+  --link: #1d5fbf;
+  /*
+   * The quieter grey of a message's details: its times, "(edited)" and
+   * the thread line's last reply (message-rows.tsx). A step quieter than
+   * --muted-foreground, still 4.6:1 on white. Only for those details:
+   * the box's placeholder and every other muted text keep
+   * --muted-foreground.
+   */
+  --message-meta: #767571;
+  /*
+   * The background behind the message under the pointer or the keyboard
+   * (message-rows.tsx): warm, and a step stronger than --sidebar.
+   */
+  --message-hover: #f4f2ee;
+  /*
+   * A pressed toggle that must read as on at a glance: "Aa" while the
+   * formatting row shows (composer-formatting.tsx).
+   */
+  --pressed: #e9e9e7;
+  /*
    * Both clays are the design's own values. White 11px text on them is
    * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
    * every mark also says itself in words to screen readers.
@@ -166,6 +190,12 @@
   --connected: #4cc47e;
   /* A step closer to the background than --muted-foreground, as in light. */
   --slack-mark: #85827d;
+  /* #83b5f0 on #191816 is about 8.3:1. */
+  --link: #83b5f0;
+  /* About 5.1:1 on #191816. */
+  --message-meta: #8c8985;
+  --message-hover: #2b2724;
+  --pressed: #34312f;
   color-scheme: dark;
 }
 
@@ -174,6 +204,24 @@
   --color-online: var(--online);
   --color-connected: var(--connected);
   --color-slack-mark: var(--slack-mark);
+  --color-link: var(--link);
+  --color-message-meta: var(--message-meta);
+  --color-message-hover: var(--message-hover);
+  --color-pressed: var(--pressed);
+  /*
+   * The size of a message's text, in the message list, the thread panel
+   * and the message box: 15 on 22. The rest of the window keeps the
+   * body's 14 on 22.
+   */
+  --text-message: 15px;
+  --text-message--line-height: 22px;
+  /*
+   * The gap above the first message of an author's group (message-rows.tsx).
+   * The hover background starts 6 pixels above the message, and the band
+   * of an open thread has 6 pixels of its own: both are worked out from
+   * this 12 there, so change them together.
+   */
+  --spacing-message-gap: 12px;
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);

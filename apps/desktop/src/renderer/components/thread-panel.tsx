@@ -469,7 +469,7 @@ function ThreadStatus({
         {children}
       </div>
       {unsent.rows.length === 0 ? null : (
-        <ol aria-label="Replies" className="pb-4">
+        <ol aria-label="Replies" className="pb-4 text-message">
           <UnsentRows
             viewerId={unsent.entry.accountId}
             rows={unsent.rows}
@@ -580,10 +580,6 @@ function ThreadReplies({
   const replyCount = parent.thread?.replyCount ?? 0;
   const loadingReplies =
     thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
-  // The count's line is drawn, and nothing stands between it and the
-  // replies: no "Load older replies", no line about loading them.
-  const countJustAboveReplies =
-    replyCount > 0 && !thread.hasOlder && thread.olderStatus === "idle" && !loadingReplies;
 
   return (
     <section
@@ -608,7 +604,7 @@ function ThreadReplies({
                 <MessageBarContext value={bar}>
                   {/* Each list that can hold the edit box reads it from here. */}
                   <EditBoxContext value={place}>
-                    <ol>
+                    <ol className="text-message">
                       <MessageRows
                         messages={[parent]}
                         // The panel draws no day lines: each time says its day.
@@ -646,14 +642,11 @@ function ThreadReplies({
                       Loading the replies…
                     </p>
                   ) : null}
-                  {/* Right under the count, pulled up 8 pixels: a group brings 20
-              above itself, and the first reply sits 12 under the count, as
-              the count does under the message. */}
+                  {/* Right under the count: a group brings its 12 pixels above
+              itself, so the first reply sits 12 under the count, as the
+              count does under the message. */}
                   <EditBoxContext value={place}>
-                    <ol
-                      aria-label="Replies"
-                      className={countJustAboveReplies ? "-mt-2" : undefined}
-                    >
+                    <ol aria-label="Replies" className="text-message">
                       <MessageRows
                         messages={thread.replies}
                         days="in-times"

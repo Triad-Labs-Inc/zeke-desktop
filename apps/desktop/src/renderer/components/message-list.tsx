@@ -331,7 +331,8 @@ function MessageList({
                 <DownloadAnnouncements>
                   <SlackProfiles>
                     <SlackHistoryContext value={slackHistory}>
-                      <ol>
+                      {/* A message's text is 15 on 22 (`--text-message`). */}
+                      <ol className="text-message">
                         <MessageRows
                           messages={view.messages}
                           newAfterSequence={newAfterSequence}

@@ -222,7 +222,7 @@ function MessageLink({
       href={url}
       title={url}
       rel="noreferrer noopener"
-      className="text-primary underline underline-offset-2"
+      className="text-link underline decoration-link/40 underline-offset-2 hover:decoration-link"
       onClick={open}
       onAuxClick={(event) => {
         // A middle click opens the link like a click. Any other button,
