@@ -139,25 +139,23 @@ describe("ComposerChoices", () => {
     }),
   );
 
-  it.effect(
-    "folds the row away for a file from before the choice was kept, unless it was hidden",
-    () =>
-      Effect.gen(function* () {
-        // Every file from before held `true` whether or not the person
-        // pressed "Aa": not a choice, so the new default applies.
-        const older = makeWorld(
-          JSON.stringify({ version: 1, formattingShown: true, recentEmoji: ["😀"] }),
-        );
-        const fromOlder = yield* viewOf.pipe(Effect.provide(older.layer));
-        assert.isFalse(fromOlder.formattingShown);
-        assert.deepStrictEqual(fromOlder.recentEmoji, ["😀"]);
-        // An emoji used later writes the row's state as no choice.
-        yield* Effect.gen(function* () {
-          yield* (yield* ComposerChoices).rememberEmoji("🎉");
-        }).pipe(Effect.provide(older.layer));
-        const written: unknown = JSON.parse(older.file.contents ?? "{}");
-        assert.deepInclude(written, { formattingShown: false, formattingChosen: false });
-      }),
+  it.effect("folds the row away for a file from before the choice was kept", () =>
+    Effect.gen(function* () {
+      // Every file from before held `true` whether or not the person
+      // pressed "Aa": not a choice, so the new default applies.
+      const older = makeWorld(
+        JSON.stringify({ version: 1, formattingShown: true, recentEmoji: ["😀"] }),
+      );
+      const fromOlder = yield* viewOf.pipe(Effect.provide(older.layer));
+      assert.isFalse(fromOlder.formattingShown);
+      assert.deepStrictEqual(fromOlder.recentEmoji, ["😀"]);
+      // An emoji used later writes the row's state as no choice.
+      yield* Effect.gen(function* () {
+        yield* (yield* ComposerChoices).rememberEmoji("🎉");
+      }).pipe(Effect.provide(older.layer));
+      const written: unknown = JSON.parse(older.file.contents ?? "{}");
+      assert.deepInclude(written, { formattingShown: false, formattingChosen: false });
+    }),
   );
 
   it.effect("keeps the row shown for someone who chose to show it", () =>

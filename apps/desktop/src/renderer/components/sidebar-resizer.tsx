@@ -16,7 +16,7 @@ import { type SidebarWidth, sidebarWidthAfterKey } from "../lib/useSidebarWidth.
  * width is remembered at once. It is the sidebar's last 8 pixels, inside
  * the column so no part of it lies under the main column's header (a
  * drag region on macOS, which takes every press over it), and shows the
- * focus ring and, on hover, a line over the border.
+ * focus ring and, on hover, a line beside the border.
  *
  * During a drag the width is written straight onto the column (its parent)
  * and the separator, so a move renders nothing; the app shell's state
@@ -66,7 +66,10 @@ export function SidebarResizer({ sidebar }: { sidebar: SidebarWidth }) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    sidebar.commit(current.width);
+    // A press with no move (a click, each click of a double click) changes nothing.
+    if (current.width !== current.startWidth) {
+      sidebar.commit(current.width);
+    }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const next = sidebarWidthAfterKey(sidebar.width, event.key, event.shiftKey);

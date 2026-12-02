@@ -82,6 +82,7 @@ describe("The sidebar's edge", () => {
     fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 360 });
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 380 });
     expect(column.style.width).toBe("320px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 900 });
     expect(column.style.width).toBe("360px");
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 0 });
@@ -95,5 +96,20 @@ describe("The sidebar's edge", () => {
     fireEvent.doubleClick(handle);
     expect(column.style.width).toBe("300px");
     expect(zeke.sidebarWidthCalls).toEqual([280, 300]);
+  });
+
+  it("ends a drag back where it started at that width, remembering nothing new", () => {
+    const { zeke, handle, column } = show();
+    handle.setPointerCapture = () => {};
+    handle.releasePointerCapture = () => {};
+    handle.hasPointerCapture = () => true;
+    fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 300 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 380 });
+    expect(column.style.width).toBe("360px");
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 300 });
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 300 });
+    expect(column.style.width).toBe("300px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+    expect(zeke.sidebarWidthCalls).toEqual([]);
   });
 });

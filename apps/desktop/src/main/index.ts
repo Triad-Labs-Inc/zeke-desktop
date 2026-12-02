@@ -179,7 +179,7 @@ const createWindow = (
     // Where it was last, or filling the screen the first time, and its minimum size.
     const layout = windowLayout.windowOptions();
     const mainWindow = new BrowserWindow({
-      ...layout.bounds,
+      ...layout.sizeAndPlace,
       title: "Zeke",
       // Hidden until the page has painted, so the empty white window never flashes.
       show: false,

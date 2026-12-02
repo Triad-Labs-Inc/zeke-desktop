@@ -33,10 +33,10 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
 import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
+import { cn } from "../lib/utils.ts";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
-import { cn } from "../lib/utils.ts";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {

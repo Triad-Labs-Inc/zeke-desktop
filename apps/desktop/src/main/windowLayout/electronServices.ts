@@ -51,7 +51,7 @@ export const startWindowLayout = (filePath: string) =>
     const windowOptions = () => {
       const layout = Effect.runSync(windowLayout.layout);
       return {
-        bounds: {
+        sizeAndPlace: {
           ...initialWindowBounds({
             saved: layout.bounds,
             displays: screen.getAllDisplays().map(displayArea),

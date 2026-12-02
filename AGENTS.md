@@ -701,10 +701,11 @@ ui-sdk.dev) as the behaviour layer underneath.
   placeholder's), the background behind the message under the pointer
   (`--message-hover`) and the pressed "Aa" (`--pressed`). The size of a
   message's text (`--text-message`, 15 on 22: the lists and the message
-  box; the rest of the window keeps the body's 14) and the gap above an
-  author's group (`--spacing-message-gap`, 12) are theme values there
-  too; `lib/utils.ts` tells tailwind-merge about both, or `text-message`
-  would read as a colour.
+  box, through `messageListClass`; the rest of the window keeps the
+  body's 14) is a theme value there too, and `lib/utils.ts` tells
+  tailwind-merge about it, or `text-message` would read as a colour. The
+  gap above an author's group is `messageGroupGap` (12) in
+  `message-rows.tsx`, `pt-3` on the rows.
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
