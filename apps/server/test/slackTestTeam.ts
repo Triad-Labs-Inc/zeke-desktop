@@ -189,7 +189,7 @@ export const withSlackTeam = <A, E>(
           // takes another test's read, with another stand-in for Slack.
           sweepOnly: [team.workspaceId],
         });
-      const fetchWith = (service: Slack["Service"]) => {
+      const fetchWith = (service: Slack["Service"], withSetUp: SlackSetUp | undefined) => {
         const handler = HttpEffect.toWebHandler(
           handleRequest.pipe(
             Effect.provideService(DatabaseHealth, DatabaseHealth.none),
@@ -199,7 +199,10 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Invites, Invites.unavailable),
             Effect.provideService(Channels, team.channels),
             Effect.provideService(Conversations, Conversations.fromDatabase(team.database)),
-            Effect.provideService(Messages, Messages.fromDatabase(team.database)),
+            Effect.provideService(
+              Messages,
+              Messages.fromDatabase(team.database, { slackBot: withSetUp?.botOn === true }),
+            ),
             Effect.provideService(MessageFiles, MessageFiles.fromDatabase(team.database)),
             Effect.provideService(FileStore, files.store),
             Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
@@ -214,10 +217,10 @@ export const withSlackTeam = <A, E>(
           Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));
       };
       const slackService = serviceWith(setUp ?? undefined);
-      const fetchSlack = fetchWith(slackService);
+      const fetchSlack = fetchWith(slackService, setUp ?? undefined);
       const withSetUp = (other: SlackSetUp) => {
         const service = serviceWith(other);
-        return { service, fetchSlack: fetchWith(service) };
+        return { service, fetchSlack: fetchWith(service, other) };
       };
       const takeQueued = () => slackService.takeEvents(queued.splice(0));
       // As the live queue does: a job answered with a delay comes back.

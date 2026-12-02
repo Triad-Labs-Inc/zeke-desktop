@@ -43,8 +43,8 @@ import {
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
 import {
-  checkSlackWrite,
-  isInSlack,
+  checkSlackChange,
+  checkSlackLength,
   isSlackAuthor,
   queueSlackJob,
   type SlackAccountNeeded,
@@ -189,11 +189,13 @@ export interface EditedMessage {
  *    locked: the author's own message while they are no longer in the
  *    channel (someone who only views a public channel, or who left it)
  *    fails with {@link WorkspaceRoleNotAllowed}, as a send does;
- * 6. in a channel synced with Slack (`slackOutbound.ts`), the editor's
- *    own connected Slack account ({@link SlackAccountNeeded}) and at most
- *    `slackTextMaxLength` characters ({@link SlackTextTooLong}); a message
- *    from Slack only when that account is its Slack author, and never once
- *    the channel is not synced ({@link MessageNotEditable}, `from-slack`).
+ * 6. in a channel synced with Slack (`slackOutbound.ts`), the token that
+ *    posted it (`checkSlackChange`: the bot's for a bot post, else the
+ *    editor's own connected Slack account, {@link SlackAccountNeeded}) and
+ *    at most `slackTextMaxLength` characters ({@link SlackTextTooLong});
+ *    a message from Slack only when that account is its Slack author, and
+ *    never once the channel is not synced ({@link MessageNotEditable},
+ *    `from-slack`).
  *    The edit then inserts its job to Slack, for a message in Slack;
  * 7. in a one-to-one whose other person left the workspace, as for a new
  *    message, {@link ConversationPersonGone}.
@@ -238,6 +240,8 @@ export const editMessage = (
     readonly editId?: string | undefined;
     /** Read only for a text with `<!here>`; none when left out. */
     readonly onlineUserIds?: ReadonlyArray<string>;
+    /** `SLACK_BOT=on`: Zeke Sync posts and edits for people without an account. */
+    readonly slackBot?: boolean;
   },
 ): Effect.Effect<
   EditedMessage,
@@ -307,14 +311,27 @@ export const editMessage = (
         if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
-        const slackUserId = sync === undefined ? null : yield* checkSlackWrite(sync, input.text);
+        const sync =
+          channel.kind === "channel"
+            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
+            : undefined;
+        const change =
+          sync === undefined
+            ? undefined
+            : yield* checkSlackChange(tx, access, sync, {
+                messageId: row.id,
+                fromSlack: row.slackAuthorId !== null,
+              });
+        if (change !== undefined) {
+          yield* checkSlackLength(input.text);
+        }
+        const editAs = change?.as ?? null;
         // A message from Slack changes only in Slack, as its own Slack
         // author: Zeke edits it there with their token, or not at all.
         if (
           row.slackAuthorId !== null &&
-          (slackUserId === null ||
-            !(yield* isSlackAuthor(tx, access, row.slackAuthorId, slackUserId)))
+          (editAs === null ||
+            !(yield* isSlackAuthor(tx, access, row.slackAuthorId, editAs.slackUserId)))
         ) {
           return yield* new MessageNotEditable({ reason: "from-slack" });
         }
@@ -330,16 +347,12 @@ export const editMessage = (
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
         });
-        const editsInSlack =
-          sync !== undefined &&
-          slackUserId !== null &&
-          (row.slackAuthorId !== null || (yield* isInSlack(tx, access, row.id)));
-        if (!editsInSlack) {
+        if (sync === undefined || editAs === null || change?.inSlack !== true) {
           return edited;
         }
         const slackJobId = yield* queueSlackJob(tx, access, sync, {
           messageId: row.id,
-          slackUserId,
+          as: editAs,
           kind: "edit",
         });
         return { ...edited, slackJobId };

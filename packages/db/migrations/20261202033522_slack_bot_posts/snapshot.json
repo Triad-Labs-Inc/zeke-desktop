@@ -1,0 +1,316 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bc564574-1ea4-4db0-8cb1-42aee0f2036c",
+  "prevIds": [
+    "c11788f7-9a2b-435a-9c02-3916b0e3d234"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_inbox",
+        "dedupe_key"
+      ],
+      "writes": [
+        "s|col|public.slack_inbox.dedupe_key",
+        "n|col|public.slack_inbox.dedupe_key",
+        "e|col|public.slack_inbox.dedupe_key"
+      ],
+      "reads": [
+        "n|tbl|public.slack_inbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_messages",
+        "posted_by"
+      ],
+      "writes": [
+        "s|col|public.slack_messages.posted_by",
+        "n|col|public.slack_messages.posted_by",
+        "e|col|public.slack_messages.posted_by"
+      ],
+      "reads": [
+        "n|tbl|public.slack_messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_outbound",
+        "poster"
+      ],
+      "writes": [
+        "s|col|public.slack_outbound.poster",
+        "n|col|public.slack_outbound.poster",
+        "e|col|public.slack_outbound.poster"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_outbound",
+        "sent_username"
+      ],
+      "writes": [
+        "s|col|public.slack_outbound.sent_username",
+        "n|col|public.slack_outbound.sent_username",
+        "e|col|public.slack_outbound.sent_username"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_inbox",
+        "slack_inbox_dedupe_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_inbox_dedupe_idx",
+        "n|idx|public.slack_inbox_dedupe_idx",
+        "e|idx|public.slack_inbox_dedupe_idx",
+        "n|rel|public.slack_inbox_dedupe_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_inbox",
+        "n|sch|public",
+        "n|col|public.slack_inbox.dedupe_key",
+        "n|col|public.slack_inbox.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_inbox"
+      ],
+      "writes": [
+        "s|ck|public.slack_inbox.slack_inbox_dedupe_check",
+        "n|ck|public.slack_inbox.slack_inbox_dedupe_check",
+        "e|ck|public.slack_inbox.slack_inbox_dedupe_check",
+        "n|con|public.slack_inbox.slack_inbox_dedupe_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_inbox",
+        "n|sch|public",
+        "n|col|public.slack_inbox.dedupe_key"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_messages"
+      ],
+      "writes": [
+        "s|ck|public.slack_messages.slack_messages_posted_by_check",
+        "n|ck|public.slack_messages.slack_messages_posted_by_check",
+        "e|ck|public.slack_messages.slack_messages_posted_by_check",
+        "n|con|public.slack_messages.slack_messages_posted_by_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_messages",
+        "n|sch|public",
+        "n|col|public.slack_messages.posted_by"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_outbound"
+      ],
+      "writes": [
+        "s|ck|public.slack_outbound.slack_outbound_poster_check",
+        "n|ck|public.slack_outbound.slack_outbound_poster_check",
+        "e|ck|public.slack_outbound.slack_outbound_poster_check",
+        "n|con|public.slack_outbound.slack_outbound_poster_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public",
+        "n|col|public.slack_outbound.poster",
+        "n|col|public.slack_outbound.sent_username"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_outbound"
+      ],
+      "writes": [
+        "s|ck|public.slack_outbound.slack_outbound_failure_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public",
+        "n|col|public.slack_outbound.state",
+        "n|col|public.slack_outbound.failure",
+        "e|col|public.slack_outbound.state",
+        "e|col|public.slack_outbound.failure"
+      ],
+      "sqlHash": "73b7d0066f61f304"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_inbox",
+        "name": "dedupe_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
+        "name": "posted_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "poster",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'person'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "sent_username",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_inbox",
+        "name": "slack_inbox_dedupe_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "dedupe_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"dedupe_key\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_inbox",
+        "name": "slack_inbox_dedupe_check",
+        "value": "char_length(coalesce(\"dedupe_key\", 'x')) between 1 and 512",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
+        "name": "slack_messages_posted_by_check",
+        "value": "\"posted_by\" is null or \"posted_by\" in ('person', 'bot')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "slack_outbound_poster_check",
+        "value": "\"poster\" in ('person', 'bot')\n        and char_length(coalesce(\"sent_username\", 'x')) between 1 and 400",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"slack_outbound\",\"slack_outbound_failure_check\"]",
+      "set": {
+        "value": "(\"state\" = 'failed') = (\"failure\" is not null)\n        and (\"failure\" is null or \"failure\" in ('account', 'not-in-channel', 'channel-closed', 'too-long', 'not-allowed', 'restricted', 'refused', 'unavailable', 'link-off', 'no-thread', 'files-only', 'other-account', 'file-refused', 'bot'))"
+      }
+    }
+  ]
+}

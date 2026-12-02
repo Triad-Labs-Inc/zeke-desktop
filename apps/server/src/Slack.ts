@@ -9,11 +9,13 @@ import {
   disconnectOwnSlackAccount,
   disconnectSlackWorkspace,
   type EncryptedSlackToken,
+  ensureSlackIcon,
   endSlackConnectAttempt,
   findReadySlackBotOfTeam,
   findSlackAccountToken,
   findSlackBotTarget,
   findSlackBotToken,
+  findSlackJobAuthorName,
   findSlackJobToken,
   findSlackChannelRow,
   findSlackConnectFinish,
@@ -42,6 +44,7 @@ import {
   pauseSlackLinkBoundaryReads,
   markSlackAppUninstalled,
   markSlackBotDead,
+  markSlackBotNotInChannel,
   markSlackTokensRevoked,
   matchSlackPerson,
   queueSlackTokenRevoke,
@@ -51,6 +54,7 @@ import {
   saveSlackLinkBoundary,
   saveSlackPersonFromEvent,
   settleSlackTokenRevoke,
+  slackBotCheckStart,
   type SlackChannelEvent,
   type SlackLinkMade,
   type SlackLinkToRead,
@@ -103,6 +107,8 @@ import {
   type WorkspacesUnavailable,
 } from "@zeke/shared";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
+import { slackBotUsername } from "@zeke/shared/slackBot";
+import { slackIconPath } from "@zeke/shared/slackIcons";
 import { Context, DateTime, Duration, Effect, Option, Redacted, Result } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import { decodePeopleCursor, encodePeopleCursor } from "./slack/peopleCursor.ts";
@@ -123,6 +129,7 @@ import {
   makeSlackApi,
   type SlackCallFailure,
   slackFailureName,
+  type SlackPostIdentity,
   SlackMissingScope,
   SlackNotInChannel,
   SlackRateLimited,
@@ -1513,6 +1520,10 @@ export class Slack extends Context.Service<
         if (setUp === undefined) {
           return Option.none<A>();
         }
+        // With `SLACK_BOT=off` no call is made as the bot, whatever is stored.
+        if (job.poster === "bot" && !setUp.botOn) {
+          return Option.none<A>();
+        }
         const stored = yield* run(findSlackJobToken(job));
         if (stored === undefined) {
           return Option.none<A>();
@@ -1520,11 +1531,46 @@ export class Slack extends Context.Service<
         return Option.some(
           yield* withStoredToken(
             setUp.tokenKeyBytes,
-            { workspaceId: job.workspaceId, userId: job.userId },
-            stored,
+            stored.kind === "bot"
+              ? { kind: "bot", workspaceId: job.workspaceId, slackTeamId: stored.slackTeamId }
+              : { workspaceId: job.workspaceId, userId: job.userId },
+            stored.token,
             call,
           ),
         );
+      });
+
+    /**
+     * Who a bot post of `job` is shown as: its author's Zeke name made safe,
+     * and their picture's icon address (`ensureSlackIcon`, each write a
+     * statement of its own, outside any transaction). A picture that cannot
+     * be read now (a database failure, a member no longer active) leaves
+     * the address out: never a failed post.
+     */
+    const botPostIdentity = (job: SlackJob) =>
+      Effect.gen(function* () {
+        const name = yield* run(findSlackJobAuthorName(job));
+        // No icon token is made for a post that cannot go: with
+        // `SLACK_BOT=off`, or no ready bot of the job's Slack user.
+        const canGo = setUp?.botOn === true && (yield* run(findSlackJobToken(job)))?.kind === "bot";
+        const token = !canGo
+          ? null
+          : yield* run(
+              findWorkspaceMember({ workspaceId: job.workspaceId, userId: job.userId }).pipe(
+                Effect.flatMap(ensureSlackIcon),
+              ),
+            ).pipe(
+              Effect.catch(() =>
+                Effect.logInfo("A bot post's picture could not be read; it goes without.").pipe(
+                  Effect.as(null),
+                ),
+              ),
+            );
+        const identity: SlackPostIdentity = {
+          username: slackBotUsername(name ?? ""),
+          iconUrl: token === null ? null : `${options.publicOrigin}${slackIconPath(token)}`,
+        };
+        return identity;
       });
 
     const outbound = makeSlackOutbound({
@@ -1532,6 +1578,46 @@ export class Slack extends Context.Service<
       slackApi,
       rooms,
       withJobToken,
+      identity: botPostIdentity,
+      botCheckStart: run(slackBotCheckStart),
+      botNotInChannel: (job, linked, input) =>
+        Effect.gen(function* () {
+          const changed = yield* run(
+            markSlackBotNotInChannel({
+              workspaceId: job.workspaceId,
+              slackChannelId: linked.slackChannelId,
+              botUserId: job.slackUserId,
+              startedAt: input.startedAt,
+            }),
+          );
+          if (changed) {
+            yield* tellChanged(job.workspaceId, false);
+          }
+          if (!input.join) {
+            return false;
+          }
+          const target = yield* run(
+            findSlackBotTarget({ workspaceId: job.workspaceId, linkId: linked.linkId }),
+          );
+          // A private channel is never joined, nor one someone took the bot out of.
+          if (target === undefined || target.isPrivate || target.botRemoved) {
+            return false;
+          }
+          const tried = yield* botMembership.ensure(target, null, { recheck: true });
+          if (tried.changed) {
+            yield* tellChanged(job.workspaceId, false);
+          }
+          const after = yield* run(
+            findSlackBotTarget({ workspaceId: job.workspaceId, linkId: linked.linkId }),
+          );
+          return after?.botMember === true;
+        }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Zeke Sync could not be put back in a linked channel.").pipe(
+              Effect.as(false),
+            ),
+          ),
+        ),
       enqueue: (jobIds) => options.work.enqueueOutbound(jobIds),
       enqueueUploads: (jobIds) => options.work.enqueueSlackUploads(jobIds),
       readFile: (workspaceId, fileId) => store.read(fileKeys(workspaceId, fileId).file, undefined),

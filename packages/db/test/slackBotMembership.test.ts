@@ -19,6 +19,7 @@ import {
   listSlackChannels,
   markSlackBotDead,
   markSlackBotJoined,
+  markSlackBotNotInChannel,
   markSlackBotTried,
   markSlackBotJoinFailed,
   saveSlackBotChannels,
@@ -1082,5 +1083,82 @@ describe("a try with no answer", () => {
         }),
       ),
     timeout,
+  );
+});
+
+describe("a bot post's not_in_channel", () => {
+  it.live(
+    "notes the bot out with no removal, never over a newer write, and only for the ready bot of the approval",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          yield* readUsual(team);
+          const linkId = yield* linkNamed(team, "design");
+          const target = yield* targetOf(team, linkId);
+          const ids = { workspaceId: team.workspaceId, linkId, activation: target.activation };
+          const joined = yield* slackBotCheckStart;
+          yield* markSlackBotJoined({ ...ids, slackChannelId: "C0000DES01", startedAt: joined });
+          assert.isTrue((yield* botColumnsOf(team, "C0000DES01")).botMember);
+          const out = { workspaceId: team.workspaceId, slackChannelId: "C0000DES01" };
+
+          // Another bot user's answer changes nothing.
+          const started = yield* slackBotCheckStart;
+          assert.isFalse(
+            yield* markSlackBotNotInChannel({
+              ...out,
+              botUserId: "U0000BOT99",
+              startedAt: started,
+            }),
+          );
+          assert.isTrue((yield* botColumnsOf(team, "C0000DES01")).botMember);
+
+          // A join Zeke received after the post started keeps the bot in.
+          yield* botEvent(team, "memberJoined", "C0000DES01", 1_800_000_200);
+          assert.isFalse(
+            yield* markSlackBotNotInChannel({ ...out, botUserId, startedAt: started }),
+          );
+          assert.isTrue((yield* botColumnsOf(team, "C0000DES01")).botMember);
+
+          // Started after it: out, but not taken out; the tab says adding.
+          const later = yield* slackBotCheckStart;
+          assert.isTrue(yield* markSlackBotNotInChannel({ ...out, botUserId, startedAt: later }));
+          const columns = yield* botColumnsOf(team, "C0000DES01");
+          assert.isFalse(columns.botMember);
+          assert.isFalse(columns.botRemoved);
+          assert.isFalse((yield* targetOf(team, linkId)).botRemoved);
+          // Out already: a second answer changes nothing.
+          assert.isFalse(
+            yield* markSlackBotNotInChannel({
+              ...out,
+              botUserId,
+              startedAt: yield* slackBotCheckStart,
+            }),
+          );
+          // A shape that is not a timestamp is never sent.
+          assert.isFalse(
+            yield* markSlackBotNotInChannel({ ...out, botUserId, startedAt: "yesterday" }),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("writes nothing for a workspace with no ready bot", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam(false);
+        yield* readUsual(team);
+        yield* linkNamed(team, "design");
+        assert.isFalse(
+          yield* markSlackBotNotInChannel({
+            workspaceId: team.workspaceId,
+            slackChannelId: "C0000DES01",
+            botUserId,
+            startedAt: yield* slackBotCheckStart,
+          }),
+        );
+      }),
+    ),
   );
 });

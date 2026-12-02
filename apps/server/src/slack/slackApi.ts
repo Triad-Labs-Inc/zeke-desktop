@@ -936,7 +936,10 @@ export interface SlackApi {
    * own; a reply names its parent's `thread_ts`, and `replyBroadcast`
    * shows it in the channel too. `chat:write`, the special posting limit
    * of about one message a second per channel
-   * (https://docs.slack.dev/reference/methods/chat.postMessage).
+   * (https://docs.slack.dev/reference/methods/chat.postMessage). With
+   * the Zeke Sync bot's token, `as` names the author it posts for
+   * (`username`, and `icon_url` when they have a picture; the bot's
+   * `chat:write.customize`).
    */
   readonly postMessage: (
     token: Redacted.Redacted,
@@ -945,6 +948,7 @@ export interface SlackApi {
       readonly text: string;
       readonly threadTs: string | null;
       readonly replyBroadcast: boolean;
+      readonly as?: SlackPostIdentity;
     },
   ) => Effect.Effect<string, SlackCallFailure>;
   /**
@@ -1032,6 +1036,7 @@ export interface SlackApi {
    * reply, with `initialComment` as its text (mrkdwn, already escaped).
    * Its answer names the files only, not the message. Tier 4, `files:write`
    * (https://docs.slack.dev/reference/methods/files.completeUploadExternal).
+   * With the bot's token, `as` names the author, as for `postMessage`.
    */
   readonly completeUpload: (
     token: Redacted.Redacted,
@@ -1040,9 +1045,28 @@ export interface SlackApi {
       readonly slackChannelId: string;
       readonly threadTs: string | null;
       readonly initialComment: string;
+      readonly as?: SlackPostIdentity;
     },
   ) => Effect.Effect<void, SlackCallFailure>;
 }
+
+/**
+ * Who a Zeke Sync bot post is shown as: the author's Zeke name, made safe
+ * (`slackBotUsername`), and their picture's address, left out when they
+ * have none (Slack then shows the app's icon). `chat.update` and
+ * `chat.delete` take neither: a bot post is changed by the bot's token
+ * alone (https://docs.slack.dev/reference/methods/chat.update).
+ */
+export interface SlackPostIdentity {
+  readonly username: string;
+  readonly iconUrl: string | null;
+}
+
+/** A bot post's identity as Slack's form fields. */
+const identityFields = (as: SlackPostIdentity | undefined): Record<string, string> =>
+  as === undefined
+    ? {}
+    : { username: as.username, ...(as.iconUrl === null ? {} : { icon_url: as.iconUrl }) };
 
 /** A Slack file as `files.info` describes it: what the file copy and a post's mapping read. */
 export interface SlackFileInfo {
@@ -1356,6 +1380,7 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         link_names: "false",
         ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }),
         ...(input.threadTs !== null && input.replyBroadcast ? { reply_broadcast: "true" } : {}),
+        ...identityFields(input.as),
       },
       PostMessageAnswer,
     ).pipe(Effect.map((answer) => answer.ts)),
@@ -1437,6 +1462,7 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         channel_id: input.slackChannelId,
         ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }),
         ...(input.initialComment === "" ? {} : { initial_comment: input.initialComment }),
+        ...identityFields(input.as),
       },
       OkAnswer,
     ).pipe(Effect.asVoid),

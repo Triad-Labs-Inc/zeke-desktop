@@ -40,15 +40,24 @@ import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
 import { tellSlackSyncChanged } from "../tellRooms.ts";
 import type { FileStepResult } from "./slackFiles.ts";
-import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
+import type { SlackApi, SlackCallFailure, SlackPostIdentity } from "./slackApi.ts";
 import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
+import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
 
 /**
  * The jobs a Zeke write in a channel synced with Slack leaves
  * (`slack_outbound`, `slackOutbound.ts` in `@zeke/db`), run by the live
  * queue's consumer: each posts, edits, deletes or reacts in Slack with the
- * author's own token, never another's, and Zeke Sync never posts as
- * itself. Only Zeke's own writes make jobs, so a message that came from
+ * token of who it goes as (`poster`, decided in the write): the author's
+ * own, never another person's, or the Zeke Sync bot's for someone with no
+ * connected account (`SLACK_BOT=on`). A bot post always carries its
+ * author's Zeke name (`username`, `slackBotUsername`) and their picture
+ * (`icon_url`, an icon address from `ensureSlackIcon`, left out when they
+ * have none or it cannot be read now), so Zeke Sync never posts as
+ * itself; its edits and deletes go with the bot's token, which Slack keeps
+ * the name on (untried). A bot job with no bot to call with (not ready,
+ * another bot user, or `SLACK_BOT=off`) fails `bot` without calling
+ * Slack. Only Zeke's own writes make jobs, so a message that came from
  * Slack is never posted back.
  *
  * The live queue carries Slack's events and these jobs alike, so one
@@ -104,7 +113,11 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  * Failures: Slack's `Retry-After` is saved per workspace and method
  * (`slack_pauses`), so every consumer waits it out, and does not count as
  * a try; a token Slack says is dead marks the account (`withJobToken`)
- * and the job fails (`account`), as one with no account does; Slack's
+ * and the job fails (`account`), as one with no account does (for the
+ * bot: the bot is marked, and `bot`); a bot call Slack answers
+ * `not_in_channel` notes the bot out of the channel (no removal) and, for
+ * a post, joins a public channel nobody took it out of once and posts
+ * again, else fails `bot`; Slack's
  * refusals become the job's failure (`not-in-channel`, `channel-closed`,
  * `too-long`, `not-allowed`, `restricted`, `refused`; a missing scope is
  * `account`); Slack out of reach, its own passing trouble answered as
@@ -136,16 +149,38 @@ export interface SlackOutboundDeps {
   /** Sends posts' uploads to the history queue (`SlackWork.enqueueSlackUploads`). */
   readonly enqueueUploads: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /**
-   * Runs `call` with the job's author's own stored token (`Slack`'s
-   * `withStoredToken` over `findSlackJobToken`): `None` when they have no
-   * connected account as the job's Slack user; a token that does not
-   * decrypt, or that Slack answers is dead, marks that account and fails
-   * with `SlackTokenRevoked`.
+   * Runs `call` with the job's stored token (`Slack`'s `withStoredToken`
+   * over `findSlackJobToken`): the author's own, or for a job of the bot
+   * the bot's. `None` when there is none as the job's Slack user (for the
+   * bot: not ready, another bot user, or `SLACK_BOT=off`); a token that
+   * does not decrypt, or that Slack answers is dead, marks that account
+   * (or the bot) and fails with `SlackTokenRevoked`.
    */
   readonly withJobToken: <A>(
     job: SlackJob,
     call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
   ) => Effect.Effect<Option.Option<A>, SlackCallFailure | DatabaseError | TimeoutError>;
+  /**
+   * Who a bot post of `job` is shown as: its author's Zeke name, made safe
+   * (`slackBotUsername`), and their picture's icon address, or none when
+   * they have no picture or it cannot be read now (never a failed post).
+   */
+  readonly identity: (
+    job: SlackJob,
+  ) => Effect.Effect<SlackPostIdentity, DatabaseError | TimeoutError>;
+  /** Our clock just before a bot call (`slackBotCheckStart`), for a `not_in_channel` it may answer. */
+  readonly botCheckStart: Effect.Effect<string, DatabaseError | TimeoutError>;
+  /**
+   * Slack answered the bot's call `not_in_channel`, for a call started at
+   * `startedAt`: notes the bot out of the channel (no removal), and for a
+   * post (`join`) puts it in a public channel nobody took it out of, once.
+   * Answers whether the bot is in the channel now, so the post goes again.
+   */
+  readonly botNotInChannel: (
+    job: SlackJob,
+    linked: LinkedChannel,
+    input: { readonly startedAt: string; readonly join: boolean },
+  ) => Effect.Effect<boolean>;
   /** A message file's bytes from the file store, streamed; `None` when nothing is stored. */
   readonly readFile: (
     workspaceId: string,
@@ -285,6 +320,26 @@ const fileRefusedCodes = new Set([
 /** Codes that say Slack already is as the job wants it. */
 const alreadyCodes = new Set(["already_reacted", "no_reaction", "message_not_found"]);
 
+/**
+ * The failure of a job with no token to call with, or whose token Slack
+ * says is dead or lacks a scope: the author's account (`account`), or for
+ * a job of the bot, the bot (`bot`).
+ */
+const tokenFailure = (job: SlackJob): "bot" | "account" =>
+  job.poster === "bot" ? "bot" : "account";
+
+/**
+ * Whether Slack's `message` was sent as `job` goes: by the author's
+ * Slack user, or for a bot post by the bot (`isZekeSyncPost`) under the
+ * name the post carried (`showsSentName`).
+ */
+const isSender = (job: SlackJob, linked: LinkedChannel, message: object) => {
+  const sender = senderOf(message);
+  return job.poster === "person"
+    ? sender.user === job.slackUserId
+    : isZekeSyncPost(linked.zekeSyncBot, sender) && showsSentName(job.sentUsername, sender);
+};
+
 export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
   const { slackApi, rooms } = deps;
 
@@ -355,14 +410,19 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           : ({ kind: "retry", delaySeconds: backoffSeconds(job.attempts), counted: true } as const);
       }
       if (Predicate.isTagged(failure, "SlackTokenRevoked")) {
-        return { kind: "failed", reason: "account" } as const;
+        return { kind: "failed", reason: tokenFailure(job) } as const;
       }
       if (Predicate.isTagged(failure, "SlackNotInChannel")) {
-        return { kind: "failed", reason: "not-in-channel" } as const;
+        // The bot not in the channel: Zeke Sync can't post here now.
+        return {
+          kind: "failed",
+          reason: job.poster === "bot" ? "bot" : "not-in-channel",
+        } as const;
       }
       if (Predicate.isTagged(failure, "SlackMissingScope")) {
-        // Connecting again asks Slack for the scopes the app has now.
-        return { kind: "failed", reason: "account" } as const;
+        // Connecting again asks Slack for the scopes the app has now; for
+        // the bot, approving it again with the settings file's scopes.
+        return { kind: "failed", reason: tokenFailure(job) } as const;
       }
       const code = failure.code;
       if (alreadyCodes.has(code) && call === "other") {
@@ -393,9 +453,12 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     });
 
   /**
-   * Calls Slack with the author's token, after Slack's pause of `method`
-   * and once the job is `posting` with what it sends; answers the call's
-   * result, or the job's outcome when it cannot or did not go.
+   * Calls Slack with the job's token (the author's, or the bot's), after
+   * Slack's pause of `method` and once the job is `posting` with what it
+   * sends; answers the call's result, or the job's outcome when it cannot
+   * or did not go. A bot call Slack answers `not_in_channel` notes the bot
+   * out of `linked`'s channel; a bot post (`kind` `post`) then joins a
+   * public channel nobody took it out of and goes once more.
    */
   const callAs = <A>(
     job: SlackJob,
@@ -403,6 +466,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     sending: Parameters<typeof startSlackPosting>[1],
     call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
     kind: "post" | "other",
+    linked: LinkedChannel,
+    joined = false,
   ): Effect.Effect<Result.Result<A, SlackJobOutcome>, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       const paused = yield* deps.run(slackPauseLeft(job.workspaceId, method));
@@ -414,6 +479,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           nothingWent: true,
         } as const);
       }
+      const startedAt = job.poster === "bot" ? yield* deps.botCheckStart : null;
       if (!(yield* deps.run(startSlackPosting(job, sending)))) {
         // The claim no longer holds: its lease ran out, and another
         // consumer may have claimed the job since. Nothing goes, and the
@@ -428,7 +494,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       const answer = yield* deps.withJobToken(job, call).pipe(Effect.result);
       if (Result.isSuccess(answer)) {
         return Option.isNone(answer.success)
-          ? Result.fail({ kind: "failed", reason: "account" } as const)
+          ? Result.fail({ kind: "failed", reason: tokenFailure(job) } as const)
           : Result.succeed(answer.success.value);
       }
       const failure = answer.failure;
@@ -437,6 +503,20 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         Predicate.isTagged(failure, "TimeoutError")
       ) {
         return yield* failure;
+      }
+      if (
+        Predicate.isTagged(failure, "SlackNotInChannel") &&
+        job.poster === "bot" &&
+        startedAt !== null
+      ) {
+        // Nothing went. One join of a public channel, then the post once more.
+        const inNow = yield* deps.botNotInChannel(job, linked, {
+          startedAt,
+          join: kind === "post" && !joined,
+        });
+        if (inNow && kind === "post" && !joined) {
+          return yield* callAs(job, method, sending, call, kind, linked, true);
+        }
       }
       const outcome = yield* outcomeOf(job, method, failure, kind);
       // Slack answered this call: a refusal says the post did not go.
@@ -545,7 +625,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           } as const;
         }
         if (Option.isNone(answer.success)) {
-          return { kind: "outcome", outcome: { kind: "failed", reason: "account" } } as const;
+          return {
+            kind: "outcome",
+            outcome: { kind: "failed", reason: tokenFailure(job) },
+          } as const;
         }
         if (page === 0) {
           yield* deps.run(clearSlackLiveReadWaiting(job.workspaceId, method));
@@ -556,7 +639,6 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           if (typeof message !== "object" || message === null) {
             continue;
           }
-          const user: unknown = Reflect.get(message, "user");
           const text: unknown = Reflect.get(message, "text");
           const ts: unknown = Reflect.get(message, "ts");
           if (typeof ts !== "string" || !isSlackTs(ts)) {
@@ -573,7 +655,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           if (
             ts !== threadTs &&
             inWindow &&
-            user === job.slackUserId &&
+            isSender(job, linked, message) &&
             typeof text === "string" &&
             (yield* readBack(linked, text)) === sent
           ) {
@@ -691,6 +773,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
             : ({ kind: "failed", reason: "unavailable" } as const);
         }
       }
+      const as = job.poster === "bot" ? yield* deps.identity(job) : undefined;
       const shared = yield* callAs(
         job,
         "files.completeUploadExternal",
@@ -700,6 +783,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           slackTs: null,
           reactionOn: null,
           sharesFiles: true,
+          sentUsername: as?.username ?? null,
         },
         (token) =>
           slackApi.completeUpload(token, {
@@ -710,8 +794,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
             slackChannelId: linked.slackChannelId,
             threadTs,
             initialComment: text,
+            ...(as === undefined ? {} : { as }),
           }),
         "post",
+        linked,
       );
       if (Result.isFailure(shared)) {
         return shared.failure;
@@ -753,7 +839,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         return yield* outcomeOf(job, method, failure, "other");
       }
       if (Option.isNone(address.success)) {
-        return { kind: "failed", reason: "account" } as const;
+        return { kind: "failed", reason: tokenFailure(job) } as const;
       }
       const { uploadUrl, slackFileId } = address.success.value;
       const body = yield* deps
@@ -859,18 +945,28 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (text.trim() === "") {
         return { kind: "skipped" } as const;
       }
+      // A bot post carries its author's Zeke name, and their picture.
+      const as = job.poster === "bot" ? yield* deps.identity(job) : undefined;
       const posted = yield* callAs(
         job,
         "chat.postMessage",
-        { sentText: text, threadTs, slackTs: null, reactionOn: null },
+        {
+          sentText: text,
+          threadTs,
+          slackTs: null,
+          reactionOn: null,
+          sentUsername: as?.username ?? null,
+        },
         (token) =>
           slackApi.postMessage(token, {
             slackChannelId: linked.slackChannelId,
             text,
             threadTs,
             replyBroadcast: message.alsoInChannel,
+            ...(as === undefined ? {} : { as }),
           }),
         "post",
+        linked,
       );
       if (Result.isFailure(posted)) {
         return posted.failure;
@@ -934,6 +1030,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           { sentText: null, threadTs: null, slackTs: ts, reactionOn: null },
           (token) => slackApi.deleteMessage(token, target),
           "other",
+          linked,
         );
         return Result.isFailure(deleted) ? deleted.failure : { kind: "done" };
       }
@@ -952,6 +1049,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           { sentText: null, threadTs: null, slackTs: ts, reactionOn: null },
           (token) => slackApi.updateMessage(token, { ...target, text }),
           "other",
+          linked,
         );
         return Result.isFailure(edited) ? edited.failure : { kind: "done" };
       }
@@ -966,6 +1064,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         { sentText: null, threadTs: null, slackTs: ts, reactionOn: on },
         (token) => slackApi.setReaction(token, { ...target, name, on }),
         "other",
+        linked,
       );
       return Result.isFailure(reacted) ? reacted.failure : { kind: "done" };
     });

@@ -22,10 +22,10 @@ import {
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
 import {
-  checkSlackAccount,
   isInSlack,
   queueSlackJob,
   type SlackAccountNeeded,
+  slackReactionAs,
   slackSyncOf,
 } from "./slackOutbound.ts";
 
@@ -278,9 +278,11 @@ const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionT
  *    in a one-to-one only);
  * 3b. in a channel synced with Slack (`slackOutbound.ts`), adding one
  *    needs the person's own connected Slack account
- *    ({@link SlackAccountNeeded}), checked after step 4; taking their own
- *    back does not, and changes Zeke only; a message from Slack takes
- *    their reaction as any other;
+ *    ({@link SlackAccountNeeded}), checked after step 4, but where the
+ *    Zeke Sync bot posts for them (`slackBot`) it changes Zeke only, with
+ *    no job (`slackReactionAs`); taking their own back needs none, and
+ *    changes Zeke only; a message from Slack takes their reaction as any
+ *    other;
  * 4. adding a reaction the person has, or taking back one they do not,
  *    changes nothing (`changed: false`);
  * 5. a new emoji on a message with `maxReactionsPerMessage` different ones
@@ -303,7 +305,13 @@ const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionT
  */
 export const setReaction = (
   access: ChannelAccess,
-  input: { readonly messageId: string; readonly emoji: string; readonly on: boolean },
+  input: {
+    readonly messageId: string;
+    readonly emoji: string;
+    readonly on: boolean;
+    /** `SLACK_BOT=on`: a reaction of someone without an account stays in Zeke where the bot posts for them. */
+    readonly slackBot?: boolean;
+  },
 ): Effect.Effect<
   ReactionSet,
   | NotAWorkspaceMember
@@ -342,28 +350,31 @@ export const setReaction = (
         if (channel.peopleKey !== null) {
           yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
         }
-        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
+        const sync =
+          channel.kind === "channel"
+            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
+            : undefined;
         const changed = input.on ? !facts.mine : facts.mine;
         if (!changed) {
           return null;
         }
         // Taking one's own reaction back needs no Slack account: it changes
         // Zeke only (Slack keeps theirs until they connect and change it
-        // there). Adding one needs it.
-        const slackUserId =
-          sync === undefined ? null : input.on ? yield* checkSlackAccount(sync) : sync.slackUserId;
+        // there). Adding one needs it, but where Zeke Sync posts for them it
+        // stays in Zeke: the bot never reacts.
+        const reactAs = sync === undefined ? null : yield* slackReactionAs(sync, input.on);
         if (input.on && !facts.emojiUsed && (facts.emojiCount ?? 0) >= maxReactionsPerMessage) {
           return yield* new ReactionLimitReached();
         }
         const change = yield* writeReaction(tx, access, target);
         const reactsInSlack =
           sync !== undefined &&
-          slackUserId !== null &&
+          reactAs !== null &&
           (facts.fromSlack || (yield* isInSlack(tx, access, input.messageId)));
         const slackJobId = reactsInSlack
           ? yield* queueSlackJob(tx, access, sync, {
               messageId: input.messageId,
-              slackUserId,
+              as: reactAs,
               kind: "reaction",
               emoji: input.emoji,
             })

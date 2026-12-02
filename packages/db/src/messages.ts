@@ -61,7 +61,7 @@ import {
 } from "./schema.ts";
 import { unreadCountOf } from "./readPositions.ts";
 import {
-  checkSlackWrite,
+  checkSlackPost,
   queueSlackJob,
   type SlackAccountNeeded,
   slackSyncOf,
@@ -275,11 +275,13 @@ export const checkConversationPerson = (
  * server checks that rule (`SendMessageRequest`).
  *
  * Slack (`slackOutbound.ts`): in a channel synced with Slack, a new
- * message needs the sender's own connected Slack account
- * ({@link SlackAccountNeeded}) and a text of at most `slackTextMaxLength`
- * characters written as Slack's ({@link SlackTextTooLong}), checked after
- * the one-to-one rule (a retry is answered before), and its job to Slack
- * is inserted after it: its text is posted as the sender, with its files. Every new
+ * message needs someone to post it (`checkSlackPost`): the sender's own
+ * connected Slack account, or with `slackBot` the Zeke Sync bot under
+ * their Zeke name ({@link SlackAccountNeeded} with neither), and a text of
+ * at most `slackTextMaxLength` characters written as Slack's
+ * ({@link SlackTextTooLong}), checked after the one-to-one rule (a retry
+ * is answered before), and its job to Slack is inserted after it, with
+ * who it goes as: its text is posted, with its files. Every new
  * message gets its job, so whatever cannot go (a reply whose thread is
  * not in Slack) says
  * so to its author, never silently. A channel not synced costs one index
@@ -295,6 +297,8 @@ export const sendMessage = (
     readonly onlineUserIds?: ReadonlyArray<string>;
     /** The person's completed uploads to send with it, in order; none when left out. */
     readonly fileIds?: ReadonlyArray<string>;
+    /** `SLACK_BOT=on`: Zeke Sync may post for a sender without an account. */
+    readonly slackBot?: boolean;
   },
 ): Effect.Effect<
   SentMessage,
@@ -358,8 +362,11 @@ export const sendMessage = (
         if (conversationPeopleIds !== null) {
           yield* checkConversationPerson(tx, access, conversationPeopleIds);
         }
-        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
-        const slackUserId = sync === undefined ? null : yield* checkSlackWrite(sync, input.text);
+        const sync =
+          channel.kind === "channel"
+            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
+            : undefined;
+        const postAs = sync === undefined ? null : yield* checkSlackPost(sync, input.text);
         const parentMessageId =
           input.reply === null
             ? null
@@ -384,14 +391,14 @@ export const sendMessage = (
         // The job decides when it runs what can go (`slackOutbound.ts` in
         // `apps/server`): a reply needs its thread in Slack; files go with
         // the text.
-        const postsToSlack = sync !== undefined && slackUserId !== null;
-        const slackJobId = postsToSlack
-          ? yield* queueSlackJob(tx, access, sync, {
-              messageId: inserted.messageId,
-              slackUserId,
-              kind: "post",
-            })
-          : undefined;
+        const slackJobId =
+          sync !== undefined && postAs !== null
+            ? yield* queueSlackJob(tx, access, sync, {
+                messageId: inserted.messageId,
+                as: postAs,
+                kind: "post",
+              })
+            : undefined;
         const sent: SentMessage = {
           message: yield* readMessage(tx, access, inserted.messageId),
           latestSequence: sequence,

@@ -141,6 +141,52 @@ export const fakeBotScopes =
 export const fakeBotUserId = (teamId: string) => `U0BOT${teamId.slice(-6)}`;
 export const fakeBotId = (teamId: string) => `B0BOT${teamId.slice(-6)}`;
 
+/** The stand-in Slack app's id (Zeke Sync's), as its events and its bot posts carry it. */
+export const fakeAppId = "A0000TEST1";
+
+/**
+ * Who a message posted with a token is from, as the stand-in stores it: a
+ * person's `user`; for a bot token, the shape of a bot's post as Slack's
+ * pages show it (`subtype` `bot_message`, `bot_id`, `app_id`, and with
+ * `chat:write.customize` the `username` and `icons` asked for; no
+ * `user`). How Slack really shapes a customized bot post is untried.
+ */
+const postedBy = (
+  known: { readonly userId: string; readonly botId?: string },
+  form: URLSearchParams,
+): Record<string, unknown> => {
+  if (known.botId === undefined) {
+    return { user: known.userId };
+  }
+  const username = form.get("username");
+  const iconUrl = form.get("icon_url");
+  return {
+    subtype: "bot_message",
+    bot_id: known.botId,
+    app_id: fakeAppId,
+    ...(username === null ? {} : { username }),
+    ...(iconUrl === null ? {} : { icons: { image_48: iconUrl } }),
+  };
+};
+
+/** Whether `message` was posted with `known`'s token: its person, or its bot. */
+const postedWith = (
+  message: Record<string, unknown>,
+  known: { readonly userId: string; readonly botId?: string },
+) =>
+  known.botId === undefined ? message["user"] === known.userId : message["bot_id"] === known.botId;
+
+/**
+ * A bot token asking for a name or a picture needs `chat:write.customize`
+ * (https://docs.slack.dev/reference/methods/chat.postMessage).
+ */
+const customizeRefused = (
+  known: { readonly scopes: ReadonlyArray<string>; readonly botId?: string },
+  form: URLSearchParams,
+) =>
+  (form.has("username") || form.has("icon_url")) &&
+  (known.botId === undefined || !known.scopes.includes("chat:write.customize"));
+
 /** The scopes the stand-in grants unless told otherwise: everything Zeke asks for. */
 export const fakeGrantedScopes =
   "channels:read,groups:read,channels:history,groups:history,chat:write,reactions:read,reactions:write,files:read,files:write,users:read,users:read.email,team:read,channels:write,groups:write";
@@ -1067,12 +1113,15 @@ export const makeFakeSlack = () => {
           if (text.length > 4000) {
             return json({ ok: false, error: "msg_too_long" });
           }
+          if (customizeRefused(known, form)) {
+            return json({ ok: false, error: "missing_scope" });
+          }
           posted += 1;
           const ts = `${Math.floor(Date.now() / 1000)}.${String(posted).padStart(6, "0")}`;
           const threadTs = form.get("thread_ts");
           full.push({
             type: "message",
-            user: known.userId,
+            ...postedBy(known, form),
             text,
             ts,
             ...(threadTs === null ? {} : { thread_ts: threadTs }),
@@ -1084,7 +1133,7 @@ export const makeFakeSlack = () => {
             ok: true,
             channel: channel.id,
             ts,
-            message: { type: "message", user: known.userId, text, ts },
+            message: { type: "message", ...postedBy(known, form), text, ts },
           });
         }
         const target = full.find(
@@ -1095,7 +1144,7 @@ export const makeFakeSlack = () => {
         }
         const index = full.indexOf(target);
         if (method === "chat.update") {
-          if (target["user"] !== known.userId) {
+          if (!postedWith(target, known)) {
             return json({ ok: false, error: "cant_update_message" });
           }
           if (text.length > 4000) {
@@ -1113,7 +1162,7 @@ export const makeFakeSlack = () => {
           return json({ ok: true, channel: channel.id, ts: target.ts, text });
         }
         if (method === "chat.delete") {
-          if (target["user"] !== known.userId) {
+          if (!postedWith(target, known)) {
             return json({ ok: false, error: "cant_delete_message" });
           }
           full.splice(index, 1);
@@ -1239,6 +1288,9 @@ export const makeFakeSlack = () => {
         if (!channel.members.includes(known.userId)) {
           return json({ ok: false, error: "not_in_channel" });
         }
+        if (customizeRefused(known, form)) {
+          return json({ ok: false, error: "missing_scope" });
+        }
         written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
         posted += 1;
         const ts = `${Math.floor(Date.now() / 1000)}.${String(posted).padStart(6, "0")}`;
@@ -1262,7 +1314,9 @@ export const makeFakeSlack = () => {
         full.push({
           type: "message",
           subtype: "file_share",
-          user: known.userId,
+          ...postedBy(known, form),
+          // A bot's share keeps `file_share`, as Slack's file messages do (untried).
+          ...(known.botId === undefined ? {} : { subtype: "file_share" }),
           text: form.get("initial_comment") ?? "",
           ts,
           upload: true,

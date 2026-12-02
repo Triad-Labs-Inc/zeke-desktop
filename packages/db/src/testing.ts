@@ -1022,6 +1022,7 @@ export const slackJobsForTests = (workspaceId: string) =>
         messageId: slackOutbound.messageId,
         userId: slackOutbound.userId,
         slackUserId: slackOutbound.slackUserId,
+        poster: slackOutbound.poster,
         kind: slackOutbound.kind,
         emoji: slackOutbound.emoji,
         reactionOn: slackOutbound.reactionOn,
@@ -1087,7 +1088,11 @@ export const slackTsOfMessageForTests = (messageId: string) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
-      .select({ slackTs: slackMessages.slackTs, origin: slackMessages.origin })
+      .select({
+        slackTs: slackMessages.slackTs,
+        origin: slackMessages.origin,
+        postedBy: slackMessages.postedBy,
+      })
       .from(slackMessages)
       .where(eq(slackMessages.messageId, messageId))
       .pipe(Effect.mapError(toDatabaseError));
@@ -1424,6 +1429,20 @@ export const setUserImageForTests = (
     yield* drizzle
       .update(users)
       .set({ image })
+      .where(eq(users.id, userId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Sets a person's name (`users.name`), as their account would say it. For tests only. */
+export const setUserNameForTests = (
+  userId: string,
+  name: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(users)
+      .set({ name })
       .where(eq(users.id, userId))
       .pipe(Effect.mapError(toDatabaseError));
   });
