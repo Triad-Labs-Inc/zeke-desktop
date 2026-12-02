@@ -165,6 +165,16 @@ export interface MessageStretch {
    * {@link lastSequenceAfter}.
    */
   readonly lastSequence?: Sequence | undefined;
+  /**
+   * The channel's latest sequence when the stretch was read, read before
+   * its rows (a page's `latestSequence`), for {@link isLateSummary}. Set
+   * for every page of the server (newest, before and feed), whatever its
+   * span, unlike {@link lastSequence}, which a stretch carries only when
+   * its span ends at the channel's largest position; never for a send's
+   * answer (its summaries are as fresh as any) or a page of the cache
+   * (whose parents keep their summaries forward already).
+   */
+  readonly readSequence?: Sequence | undefined;
 }
 
 /** Whether a message shows in the main list: every one but a plain reply. */
@@ -192,6 +202,7 @@ export const newestPageStretch = (page: PositionedPage, fresh = false): MessageS
     messages: page.messages,
     latestChange: page.latestChange ?? 0,
     lastSequence: asSequence(page.latestSequence),
+    readSequence: asSequence(page.latestSequence),
     ...(fresh ? { fresh } : {}),
   };
 };
@@ -208,6 +219,7 @@ export const beforePageStretch = (page: PositionedPage, before: Position): Messa
   kind: "page",
   messages: page.messages,
   latestChange: page.latestChange ?? 0,
+  readSequence: asSequence(page.latestSequence),
 });
 
 /**
@@ -228,6 +240,7 @@ export const feedPageStretch = (page: PositionedPage, after: Position): MessageS
     kind: "feed",
     messages: page.messages,
     latestChange: page.latestChange ?? 0,
+    readSequence: asSequence(page.latestSequence),
     ...(page.hasMore || last !== page.latestPosition
       ? {}
       : { lastSequence: asSequence(page.latestSequence) }),
@@ -477,6 +490,31 @@ export const summaryGoesWhole = (
     (held.lastReply === undefined || (copy.lastReply ?? 0) >= held.lastReply)
   );
 };
+
+/**
+ * Late summaries: a reply whose parent the run does not hold (older than
+ * the run) tells of the parent's summary all the same, and the app keeps
+ * that summary while the run lasts (the state's `unheldSummaries`, the
+ * cache's reply rows), up to {@link maxLateSummaries} of them. A copy of
+ * the parent that arrives later, in a stretch read before that reply,
+ * cannot know of it: the parent takes the kept summary, forward only, as
+ * {@link isLateSummary} decides, the same in the state (`unheldSummaries.ts`)
+ * and the cache (`write` in `cacheMessages.ts`). A copy read after it
+ * keeps its own (the reply may have been deleted since), and a run
+ * replaced forgets what it kept, as the cache's rows go with it.
+ */
+
+/** At most how many late summaries the app keeps for a run, or reads for a stretch. */
+export const maxLateSummaries = 200;
+
+/**
+ * Whether a kept summary whose last reply is `lastReply` is newer than a
+ * parent's copy in a stretch read when the channel's latest sequence was
+ * `readSequence` (`MessageStretch.readSequence`): that reply was written
+ * after the copy was read. Never for a stretch that does not say.
+ */
+export const isLateSummary = (lastReply: number, readSequence: Sequence | undefined): boolean =>
+  readSequence !== undefined && lastReply > readSequence;
 
 /** The messages of `stretch` in its channel and inside its span, by position, each once. */
 export const messagesInSpan = (

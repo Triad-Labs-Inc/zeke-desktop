@@ -832,7 +832,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           lastSequence ?? null,
           channelId,
         );
-        rows.write(runId, span, stretch, messages);
+        rows.write(runId, span, stretch, messages, runId !== current.runId);
         if (runId !== current.runId) {
           rows.keepNewerSummaries(current.runId, runId, messages);
           statements.dropRun.run(current.runId);

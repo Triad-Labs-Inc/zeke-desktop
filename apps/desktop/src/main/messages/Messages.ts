@@ -82,7 +82,7 @@ import {
   latestChangeOf,
   raiseLatestChange,
   raiseLatestKnown,
-  raiseLatestKnownOfWorkspace,
+  settleLatestKnownOfWorkspace,
 } from "./latestKnown.ts";
 import {
   cancelDelete,
@@ -1305,6 +1305,9 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       // Read before the request goes out: see `keepOnlyChannels` below.
       const channelSavesBefore = yield* cache.channelSaves(session.accountId, workspaceId);
+      // What was heard before it, which its answer may correct downwards
+      // (`settleLatestKnownOfWorkspace`).
+      const heard = yield* Ref.get(state);
       const answer = yield* server
         .listChannelSequences(session.token, workspaceId, { positions: true })
         .pipe(Effect.result);
@@ -1363,7 +1366,7 @@ const makeMessages = Effect.gen(function* () {
       }
       // Not told to the window: the numbers are not in the view.
       yield* Ref.update(state, (current) =>
-        raiseLatestKnownOfWorkspace(current, session.accountId, workspaceId, sequences),
+        settleLatestKnownOfWorkspace(current, session.accountId, workspaceId, sequences, heard),
       );
       yield* catchUpCachedChanges(session.accountId, workspaceId);
       if (!onScreenHere) {

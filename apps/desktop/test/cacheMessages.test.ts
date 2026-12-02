@@ -8,6 +8,7 @@ import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts
 import { messageRowStatements } from "../src/main/cache/cacheMessages.ts";
 import {
   asPosition,
+  beforePageStretch,
   feedPageStretch,
   newestPageStretch,
   type PlacedMessage,
@@ -144,6 +145,15 @@ describe("the statements on message rows", () => {
           assert.include(
             text,
             "messages_thread_idx (run_id=? AND parent_message_id=? AND sequence<?)",
+            `${name}: ${text}`,
+          );
+          assert.notInclude(text, "TEMP B-TREE", `${name}: ${text}`);
+        }
+        if (name === "laterReplies") {
+          // One range of the primary key, newest first: what arrived since.
+          assert.include(
+            text,
+            "sqlite_autoindex_messages_1 (run_id=? AND sequence>?)",
             `${name}: ${text}`,
           );
           assert.notInclude(text, "TEMP B-TREE", `${name}: ${text}`);
@@ -1360,6 +1370,56 @@ describe("deletes in the cache", () => {
     );
     assert.strictEqual(parentNow()?.thread?.replyCount, 2);
     database.close();
+  });
+
+  it("keep a parent's newer summary when an older page read before a live reply is saved after it (#38)", () => {
+    const parent = { ...written(10), thread: threadOf(2, 40) };
+    const savedWith = (olderPageReadAt: number) => {
+      const { database } = openFile();
+      // The run holds 51 to 60.
+      database.saveMessages(
+        engine,
+        generalId,
+        newestPageStretch({
+          _tag: "MessagePage",
+          messages: Array.from({ length: 10 }, (_, index) => written(51 + index)),
+          latestSequence: 60,
+          latestPosition: 60,
+          hasMore: true,
+        }),
+      );
+      // A reply to message 10, older than the run, comes in the feed: the third.
+      database.saveMessages(engine, generalId, feed([replyTo(parent, 61, 3)], 60));
+      // Then the older page, with the parent as it was when it was read.
+      database.saveMessages(
+        engine,
+        generalId,
+        beforePageStretch(
+          {
+            _tag: "MessagePage",
+            messages: [
+              ...Array.from({ length: 9 }, (_, index) => written(1 + index)),
+              parent,
+              ...Array.from({ length: 40 }, (_, index) => written(11 + index)),
+            ],
+            latestSequence: olderPageReadAt,
+            latestPosition: olderPageReadAt,
+            hasMore: false,
+          },
+          asPosition(51),
+        ),
+      );
+      const thread = database.messagesBefore(engine, generalId, asPosition(11), 1)?.messages[0]
+        ?.thread;
+      database.close();
+      return thread;
+    };
+    // Read before the reply: the reply's count stands.
+    assert.strictEqual(savedWith(60)?.replyCount, 3);
+    assert.strictEqual(savedWith(60)?.lastReplySequence, 61);
+    // Read after it, the page's copy knew of the reply: its own count
+    // stands, even a lower one (as a delete of the reply would leave it).
+    assert.strictEqual(savedWith(62)?.replyCount, 2);
   });
 
   it("never put a parent's earlier text back when its edit is answered before a delete of its reply", () => {

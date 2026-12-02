@@ -17,9 +17,11 @@ import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
   asPosition,
+  isLateSummary,
   isPlaced,
   knowledgeAfterThreadPage,
   lateMessagePlace,
+  maxLateSummaries,
   type MessageStretch,
   type PlacedMessage,
   type Position,
@@ -27,6 +29,7 @@ import {
   positionOf,
   positionPlus,
   repliesInSpan,
+  type Sequence,
   summaryGoesWhole,
   type ThreadCursor,
   type ThreadStretch,
@@ -322,6 +325,14 @@ export const messageRowStatements = {
       AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)
       AND NOT EXISTS (SELECT 1 FROM messages d
         WHERE d.run_id = ? AND d.sequence = ? AND d.deleted_at IS NOT NULL)`,
+  // The replies of the run written after `?` (a stretch's `readSequence`),
+  // newest first, with the summary each was read with, at most `?`
+  // (`maxLateSummaries`): one range of the primary key, which holds only
+  // what arrived while the stretch was out.
+  laterReplies: `SELECT parent_message_id, parent_sequence, reply_count, last_reply_at,
+      last_reply_sequence, recent_repliers, thread_following, thread_seen FROM messages
+    WHERE run_id = ? AND sequence > ? AND parent_message_id IS NOT NULL
+    ORDER BY sequence DESC LIMIT ?`,
   // Only forward, each on its own, and only on a parent.
   seenForward: `UPDATE messages
     SET thread_following = max(thread_following, ?), thread_seen = max(thread_seen, ?)
@@ -513,6 +524,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     parent: database.prepare(messageRowStatements.parent),
     insert: database.prepare(messageRowStatements.insert),
     summaryForward: database.prepare(messageRowStatements.summaryForward),
+    laterReplies: database.prepare(messageRowStatements.laterReplies),
     seenForward: database.prepare(messageRowStatements.seenForward),
     seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
@@ -845,6 +857,61 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     }
   };
 
+  /**
+   * The cache's side of late summaries (the rule is at `isLateSummary` in
+   * `messageRuns.ts`): moves forward, on each parent among `messages`, a
+   * stretch's read when the channel's latest sequence was `readSequence`,
+   * the summary a reply of the run written since was read with, when it
+   * is late. One statement over the replies written since (the newest
+   * `maxLateSummaries`), then one update per such reply whose parent the
+   * stretch carries; `summaryForward` moves only forward, and never to a
+   * last reply the run holds as deleted.
+   */
+  const moveLateSummariesForward = (
+    runId: string,
+    messages: ReadonlyArray<Message>,
+    readSequence: Sequence,
+  ) => {
+    const later = statements.laterReplies.all(runId, readSequence, maxLateSummaries);
+    if (later.length === 0) {
+      return;
+    }
+    const parents = new Map<string, number>();
+    for (const message of messages) {
+      if (message.reply === null && message.event === null && !isDroppedMessage(message)) {
+        parents.set(message.id, message.sequence);
+      }
+    }
+    for (const reply of later) {
+      const parentId = textOf(reply["parent_message_id"]);
+      const parentSequence = parents.get(parentId);
+      const lastReply =
+        reply["last_reply_sequence"] === null ? undefined : numberOf(reply["last_reply_sequence"]);
+      if (
+        parentSequence === undefined ||
+        lastReply === undefined ||
+        !isLateSummary(lastReply, readSequence)
+      ) {
+        continue;
+      }
+      statements.summaryForward.run(
+        numberOf(reply["reply_count"]),
+        textOrNull(reply["last_reply_at"]),
+        lastReply,
+        textOrNull(reply["recent_repliers"]),
+        runId,
+        parentSequence,
+        parentId,
+        lastReply,
+        runId,
+        lastReply,
+      );
+      const following = numberOf(reply["thread_following"]);
+      const seen = numberOf(reply["thread_seen"]);
+      statements.seenForward.run(following, seen, runId, parentSequence, parentId, following, seen);
+    }
+  };
+
   /** The parent's row in the run, with where the run knows its thread from; `undefined` when not there. */
   const parentRow = (runId: string, parent: { readonly id: string; readonly sequence: number }) =>
     statements.parent.get(runId, parent.sequence, parent.id);
@@ -1080,7 +1147,10 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     /**
      * Writes `messages`, the rows of `stretch` that joined the run `runId`
      * (whose span is now `run`), and what they tell of threads: every
-     * summary moves forward on its parent, and, for a stretch that holds
+     * summary moves forward on its parent, and so does a late summary a
+     * reply the run already held tells of a parent the stretch carries
+     * (`isLateSummary`; not in a run the stretch just started, which holds
+     * only its own rows), and, for a stretch that holds
      * replies, a thread the run knew nothing of is known from the
      * stretch's first position (`knowledgeAfterThreadPage`). Inside a
      * transaction.
@@ -1090,11 +1160,15 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       run: PositionSpan,
       stretch: MessageStretch,
       messages: ReadonlyArray<PlacedMessage>,
+      newRun: boolean,
     ) => {
       for (const message of messages) {
         insert(runId, message);
       }
       moveSummariesForward(runId, messages);
+      if (!newRun && stretch.readSequence !== undefined) {
+        moveLateSummariesForward(runId, messages, stretch.readSequence);
+      }
       if (stretch.kind === "page") {
         return;
       }

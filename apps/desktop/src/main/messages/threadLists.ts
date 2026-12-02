@@ -335,8 +335,15 @@ export const finishThreadLoad = (
     // catch-up of changes then reads.
     return [undefined, withThreadParentGone(loaded, started, thread.parent)];
   }
+  // Only a page starts the stale thread's load again: a failure, or a
+  // parent not found, starts nothing (a failed load's caller would not run
+  // it, and the thread would wait with a load out for ever). A thread left
+  // stale and unreachable loads again at the next trigger of `retry` (the
+  // window's focus, a live open or passed check) or the channel's next
+  // answer (`startStaleThreadLoad` there).
+  const settle = outcome.kind === "loaded" ? startStaleThreadLoad : noLoad;
   if (started.older) {
-    return startStaleThreadLoad({
+    return settle({
       ...loaded,
       thread: {
         ...thread,
@@ -345,7 +352,7 @@ export const finishThreadLoad = (
       },
     });
   }
-  return startStaleThreadLoad({
+  return settle({
     ...loaded,
     thread: {
       ...thread,
@@ -361,6 +368,9 @@ export const finishThreadLoad = (
     },
   });
 };
+
+/** `state`, with no load to start. */
+const noLoad = (state: MessagesState): ThreadLoadStep => [undefined, state];
 
 /**
  * The open thread's parent `parent`, of `key`, answered `MessageNotFound`:
