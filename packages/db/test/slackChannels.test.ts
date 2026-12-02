@@ -1601,31 +1601,36 @@ describe("the channel list", () => {
           const member = yield* team.memberOf(team.owner);
           const drizzle = drizzleOf(yield* Database);
           yield* analyzePlanDatabase;
-          const plan = yield* inTransaction(drizzle, (tx) =>
-            Effect.gen(function* () {
-              yield* tx.execute(sql`set local enable_seqscan = off`);
-              yield* tx.execute(sql`set local enable_bitmapscan = off`);
-              const result = yield* tx.execute(
-                sql`explain (format json) ${channelListQuery(tx, member.workspaceId, member.userId, and(eq(channels.workspaceId, member.workspaceId))).getSQL()}`,
-              );
-              return JSON.stringify(result.rows);
-            }).pipe(Effect.mapError(toDatabaseError)),
-          );
-          // Both tables are read through an index, never scanned whole.
-          // Which index depends on the statistics of tables this near empty;
-          // each bounds the read to this workspace's rows (an active link
-          // per channel at most, a Slack channel by its unique key or the
-          // workspace's listing).
-          const scans = indexScansOf(JSON.parse(plan));
-          assert.oneOf(scans.get("slack_links"), [
-            "slack_links_active_channel_idx",
-            "slack_links_active_slack_channel_idx",
-            "slack_links_pair_key",
-          ]);
-          assert.oneOf(scans.get("slack_channels"), [
-            "slack_channels_workspace_slack_channel_key",
-            "slack_channels_listed_idx",
-          ]);
+          // With the bot off, and with it on (`botPosts`, which reads the
+          // connected row once more by its key).
+          for (const options of [{}, { slackBot: true }]) {
+            const plan = yield* inTransaction(drizzle, (tx) =>
+              Effect.gen(function* () {
+                yield* tx.execute(sql`set local enable_seqscan = off`);
+                yield* tx.execute(sql`set local enable_bitmapscan = off`);
+                const result = yield* tx.execute(
+                  sql`explain (format json) ${channelListQuery(tx, member.workspaceId, member.userId, and(eq(channels.workspaceId, member.workspaceId)), options).getSQL()}`,
+                );
+                return JSON.stringify(result.rows);
+              }).pipe(Effect.mapError(toDatabaseError)),
+            );
+            // Both tables are read through an index, never scanned whole.
+            // Which index depends on the statistics of tables this near empty;
+            // each bounds the read to this workspace's rows (an active link
+            // per channel at most, a Slack channel by its unique key or the
+            // workspace's listing).
+            const scans = indexScansOf(JSON.parse(plan));
+            assert.oneOf(scans.get("slack_links"), [
+              "slack_links_active_channel_idx",
+              "slack_links_active_slack_channel_idx",
+              "slack_links_pair_key",
+            ]);
+            assert.oneOf(scans.get("slack_channels"), [
+              "slack_channels_workspace_slack_channel_key",
+              "slack_channels_listed_idx",
+            ]);
+            assert.notStrictEqual(scans.get("slack_workspaces") ?? "none", "seq");
+          }
         }),
       ),
     planTestTimeout,

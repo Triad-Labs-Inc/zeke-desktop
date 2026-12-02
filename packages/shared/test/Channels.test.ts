@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit, Schema } from "effect";
 import {
   AddChannelMemberRequest,
+  Channel,
   ChannelList,
   ChannelMemberList,
   channelMemberPath,
@@ -217,6 +218,41 @@ describe("ChannelList and ChannelMemberList", () => {
       assert.strictEqual(memberList.members[0]?.role, "guest");
       assert.deepStrictEqual(yield* Schema.encodeEffect(ChannelMemberList)(memberList), members);
     }),
+  );
+});
+
+/** A channel of the list with `slack` as its Slack side, encoded. */
+const channelWithSlack = (slack: object) => ({
+  _tag: "Channel",
+  id: channelId,
+  name: "general",
+  visibility: "public",
+  isGeneral: true,
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 3,
+  slack,
+});
+
+describe("a channel's Slack side", () => {
+  it.effect(
+    "decodes with and without botPosts, and an older server's slack without it reads as no",
+    () =>
+      Effect.gen(function* () {
+        const decode = Schema.decodeUnknownEffect(Channel);
+        for (const botPosts of [true, false]) {
+          const decoded = yield* decode(
+            channelWithSlack({ channelName: "general", synced: true, botPosts }),
+          );
+          assert.strictEqual(decoded.slack?.botPosts, botPosts);
+        }
+        const older = yield* decode(channelWithSlack({ channelName: "general", synced: true }));
+        assert.notProperty(older.slack ?? {}, "botPosts");
+        // A key the app does not know is dropped, never a failure.
+        const newer = yield* decode(channelWithSlack({ channelName: "general", somethingNew: 1 }));
+        assert.notProperty(newer.slack ?? {}, "somethingNew");
+        yield* fails(decode(channelWithSlack({ channelName: "general", botPosts: "yes" })));
+      }),
   );
 });
 

@@ -107,7 +107,7 @@ import {
   type WorkspacesUnavailable,
 } from "@zeke/shared";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
-import { slackBotUsername } from "@zeke/shared/slackBot";
+import { grantsBotInvites, slackBotUsername } from "@zeke/shared/slackBot";
 import { slackIconPath } from "@zeke/shared/slackIcons";
 import { Context, DateTime, Duration, Effect, Option, Redacted, Result } from "effect";
 import type { SignedInUser } from "./Auth.ts";
@@ -426,6 +426,13 @@ const toConnection = (
           revokedReason: details.account.revokedReason,
           connectedAt: DateTime.fromDateUnsafe(details.account.connectedAt),
           readMarks: readMarkStateOf(readMarksOn, details.account),
+          // Only with `SLACK_BOT=on`: the link dialog says a private
+          // channel's link adds the bot only when it can.
+          ...(botView !== null &&
+          details.account.status === "connected" &&
+          grantsBotInvites(details.account.scopes)
+            ? { invitesBot: true }
+            : {}),
         },
 });
 
@@ -553,6 +560,11 @@ export class Slack extends Context.Service<
          * background; nothing otherwise.
          */
         readonly addBot: Effect.Effect<ReadonlyArray<SlackChange>>;
+        /**
+         * Zeke Sync was approved with this finish (`SLACK_BOT=on` only):
+         * the channel list's `botPosts` changes with it.
+         */
+        readonly botApproved: boolean;
       },
       | SlackNotSetUp
       | SlackConnectNotFound
@@ -1069,6 +1081,13 @@ export class Slack extends Context.Service<
     /** Tells the workspace's room `SlackChanged`, after the request. */
     const tellChanged = (workspaceId: string, linksChanged: boolean) =>
       inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }));
+    /**
+     * A change of the Zeke Sync bot (its state, or where it is): with
+     * `SLACK_BOT=on` the channel list says it (`botPosts`), so the apps
+     * read that again too (`linksChanged`); with it off, as before.
+     */
+    const botChangesLinks = setUp?.botOn === true;
+    const tellBotChanged = (workspaceId: string) => tellChanged(workspaceId, botChangesLinks);
     const slackApi = makeSlackApi(options.fetch);
     const icons = makeSlackIcons({
       run,
@@ -1302,7 +1321,7 @@ export class Slack extends Context.Service<
                   ? "A stored Slack bot token no longer decrypts; the bot is marked revoked."
                   : "Slack said a stored Slack bot token is dead; the bot is marked revoked.",
               ).pipe(
-                Effect.andThen(tellChanged(workspaceId, false)),
+                Effect.andThen(tellBotChanged(workspaceId)),
                 Effect.andThen(reason === "slack" ? revokeQueuedSoon(changed.queued) : Effect.void),
               ),
         ),
@@ -1469,7 +1488,8 @@ export class Slack extends Context.Service<
       botOn: setUp?.botOn === true,
       run,
       withBotToken,
-      tellChanged: (workspaceId) => tellChanged(workspaceId, false),
+      // A bot noted out of a channel: the channel list's `botPosts` may change.
+      tellChanged: tellBotChanged,
     });
 
     const peopleReader = makePeopleReader({
@@ -1609,7 +1629,7 @@ export class Slack extends Context.Service<
             }),
           );
           if (changed) {
-            yield* tellChanged(job.workspaceId, false);
+            yield* tellBotChanged(job.workspaceId);
           }
           if (!input.join) {
             return false;
@@ -1623,7 +1643,7 @@ export class Slack extends Context.Service<
           }
           const tried = yield* botMembership.ensure(target, null, { recheck: true });
           if (tried.changed) {
-            yield* tellChanged(job.workspaceId, false);
+            yield* tellBotChanged(job.workspaceId);
           }
           const after = yield* run(
             findSlackBotTarget({ workspaceId: job.workspaceId, linkId: linked.linkId }),
@@ -1764,7 +1784,7 @@ export class Slack extends Context.Service<
         ),
         Effect.flatMap((targets) => ensureBotIn(targets, member, { recheck: true })),
         Effect.map((changed): ReadonlyArray<SlackChange> =>
-          changed ? [{ workspaceId: member.workspaceId, linksChanged: false }] : [],
+          changed ? [{ workspaceId: member.workspaceId, linksChanged: botChangesLinks }] : [],
         ),
         Effect.catch(() =>
           Effect.logWarning(
@@ -2306,6 +2326,7 @@ export class Slack extends Context.Service<
               finished.botApproved && withBot
                 ? addApprovedBot(member)
                 : Effect.succeed<ReadonlyArray<SlackChange>>([]),
+            botApproved: finished.botApproved && withBot,
           };
         }),
 
@@ -2580,7 +2601,8 @@ export class Slack extends Context.Service<
           Effect.map((revoked) =>
             revoked.workspaceIds.map((workspaceId) => ({
               workspaceId,
-              linksChanged: revoked.disconnected,
+              // The bot's token ended: the channel list's `botPosts` with it.
+              linksChanged: revoked.disconnected || (botChangesLinks && botUserIds.length > 0),
             })),
           ),
           Effect.catchTags(databaseFailures),
@@ -2763,7 +2785,7 @@ export class Slack extends Context.Service<
           for (const workspaceId of new Set(botTargets.map((target) => target.workspaceId))) {
             const ofWorkspace = botTargets.filter((target) => target.workspaceId === workspaceId);
             if (yield* ensureBotIn(ofWorkspace, null)) {
-              note(workspaceId, false);
+              note(workspaceId, botChangesLinks);
             }
           }
         }

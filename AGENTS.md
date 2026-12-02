@@ -4101,7 +4101,9 @@ not reach Slack, and the window's words for it, are
   keeps it): a new message as the writer's own account, else through the
   bot where it may post (`chooseSlackPoster`, `SlackSyncBot.canPost`:
   ready, and in the channel or a public one nobody took it out of; an
-  agent always the bot); an edit or a delete with the token that posted
+  agent always the bot; the channel list says so per linked channel
+  as `slack.botPosts`, the same rule in `channelListQuery`, only with
+  `SLACK_BOT=on`); an edit or a delete with the token that posted
   it (`checkSlackChange`: `slack_messages.posted_by`, else the open
   post's poster), so a bot post is changed by the bot even after its
   author connects, and one posted as its author without their account

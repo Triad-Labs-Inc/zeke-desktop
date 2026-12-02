@@ -306,6 +306,13 @@ export const slackConnectionFields = {
        * answer from a server before read marks still reads.
        */
       readMarks: Schema.optionalKey(Schema.Literals(slackReadMarkStates)),
+      /**
+       * Whether this connected account granted a scope that invites the
+       * Zeke Sync bot to a private channel it is in (`grantsBotInvites`),
+       * so linking one adds the bot. Only from a server with
+       * `SLACK_BOT=on`; left out otherwise.
+       */
+      invitesBot: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   /**
