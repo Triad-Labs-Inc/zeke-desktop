@@ -1113,16 +1113,36 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   Zeke's own rows, taken under the channel lock from the end of
   `messages_channel_id_position_key` and clamped so a clock that goes back
   never gives one below the largest; even for Slack history copied at or
-  before a link's boundary, below the link's place. `sequence` stays what
-  everything reads; nothing reads `position` yet. The column is NOT NULL:
+  before a link's boundary, below the link's place. The column is NOT NULL:
   every insert of a message sets one, by these rules and no other way.
   The migration that added it filled every row already there by the same
   rules (`message_positions_fill`). Accepted while production holds only a
   test workspace: in a deploy's few seconds an older Worker's insert,
   which sets no position, fails (the desktop app tries a send again), and
   rolling the server back below positions needs the column dropped first.
-  A position crossing into JavaScript goes through
-  `checkedPosition`.
+  Every position that crosses into JavaScript, a write's or a read's, goes
+  through `checkedPosition`; a channel's largest, which is 0 for a channel
+  with no message, through `checkedLatestPosition`.
+- Reads by position are the desktop app's from 0.1.7: `positions=1` on the
+  newest page, `beforePosition` and `afterPosition` (a 400 beside `before`
+  or `after`), `positions=1` on a thread (still by sequence), a send,
+  `?changedAfter=` and `channel-sequences`. They answer `position`,
+  `parentPosition` and `latestPosition`, the largest read before the rows
+  with the latest sequence (`readLatestPositionsByPosition`). The main
+  list by position goes through `messages_main_list_position_idx`, whose
+  condition every such query repeats (`isMainListRow`), and shows rows by
+  `isShownInPositionsRow`. Unread, mentions, threads and read marks stay
+  by sequence. Every answer by sequence stays exactly what it was, byte
+  for byte (the desktop 0.1.6 reads them): add a key only by position
+  (`toMessage` in `messageRoutes.ts`), and a notice's key only optional.
+- A link to an existing channel writes its line: the band's top row as
+  kind `slack-linked` with the Slack channel's name, still deleted, so
+  pages by sequence never show it and nothing (edit, delete, reaction,
+  reply, `?changedAfter=`) reaches it. Only pages by position show it, as
+  the `SlackLinked` event, not deleted; an app before it refuses an event
+  it does not know, so never send it by sequence. Each link activation
+  writes one; a channel made by its link keeps the plain hidden row.
+  `ChannelMessage` notices carry the channel's largest `position`.
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must
@@ -4578,7 +4598,9 @@ confirm in a real window on a Mac.
 Messages' positions (`messagePositions.ts`) have run only in tests:
 the migration's fill on production's database, and positions against
 Slack's real clock (copied rows near a link's time, the commit and
-boundary race) are for a maintainer to confirm.
+boundary race) are for a maintainer to confirm. So are the link's line in
+a real link and relink, and the desktop 0.1.6 against a Worker that reads
+by position (`docs/operations/slack-bridge.md`, section 6).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

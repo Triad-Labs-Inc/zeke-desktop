@@ -142,9 +142,14 @@ stays in Slack. "Copying history · N%" (Settings › Slack › Channels, and
 the channel's "History from Slack" line) is the share of time copied, not
 of messages.
 
-Every message also has a position, its place in the channel by time
-(`packages/db/src/messagePositions.ts`); copied history takes even ones
-by its Slack time, below the link's place. Nothing reads them yet.
+Every message has a position, its place by time (section 6). The desktop
+app from 0.1.7 draws a channel by it, so history copied into an existing
+channel sits among that channel's own messages by time, under a line
+"Linked to Slack's #name" at the link's place; each link (a relink too)
+writes its own line, and a channel made by its link has none. The desktop
+0.1.6 keeps drawing by sequence: history in one block above the live
+messages, with no line. Messages Zeke had before the link never go to
+Slack.
 
 ### Writing to Slack
 
@@ -566,6 +571,26 @@ again picks it up. What each costs:
    person connects again under the older (layer 6 or 7) Worker, whose
    finish does not know the column: their read marks stay "refused" until
    they connect again under a Worker with layer 8.
+
+## 6. Messages' positions
+
+A message's `position` is its place in the channel by time, fixed once
+written (`packages/db/src/messagePositions.ts`): odd for Zeke's own rows,
+even for Slack history copied at or before a link's boundary. Every
+message has one. Pages by position (`positions=1`, `beforePosition`,
+`afterPosition`) are what the desktop app from 0.1.7 reads; everything
+else (unread, mentions, threads, read marks, the desktop 0.1.6) stays by
+sequence, and its answers are what they were.
+
+- **Deploy:** positions and the reads by position ship in one production
+  deploy; release the desktop 0.1.7 after it is live.
+- **Rolling back** below it needs the `position` column dropped first
+  (a Worker from before positions writes rows without one, which the
+  column refuses). The desktop 0.1.7 cannot load a channel from such a
+  server (its pages carry no `latestPosition`); it keeps its cache and
+  loads again once the server is back. A link's line (a `slack-linked`
+  row) stays hidden there: it is a deleted row to a server from before it,
+  as to every page by sequence.
 
 ## Scopes
 
