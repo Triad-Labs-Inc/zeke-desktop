@@ -100,12 +100,13 @@ the other.
   while the same Slack account is connected in Zeke or held by a waiting
   attempt: Slack hands back the same grant on every authorization.
 - **The bot's token** (`SLACK_BOT=on`) comes with a workspace connection
-  (an Approve, in the desktop release that adds it, is one: it connects
-  again to the same Slack workspace). It is kept on the workspace (`slack_workspaces.bot_*`)
-  and leaves it, to the same revocation queue (kind `bot`), with a
-  disconnect, an uninstall, the last user token, or a token that no
-  longer works; Slack's `tokens_revoked` naming the bot ends it alone and
-  the workspace stays connected (an admin approves again). A grant with
+  (the desktop's **Approve Zeke Sync in Slack**, from 0.1.8, is one: it
+  connects again to the same Slack workspace). It is kept on the
+  workspace (`slack_workspaces.bot_*`) and leaves it, to the same
+  revocation queue (kind `bot`), with a disconnect, an uninstall, the
+  last user token, or a token that no longer works; Slack's
+  `tokens_revoked` naming the bot ends it alone and the workspace stays
+  connected (an admin approves again). A grant with
   expiring tokens (token rotation on) is refused. A queued bot token is
   never revoked while that bot is ready on the workspace.
 - Tokens are encrypted with AES-256-GCM before they reach Postgres. The
@@ -326,6 +327,8 @@ adopted by its job (its thread, its text and the name it carried), and
 any other is dropped with "A Slack message Zeke Sync posted was not
 saved as a new message."; a change of one the map holds as the bot's is
 ignored, a delete applies.
+What the desktop app shows of this, by version, is in
+[slack-app.md](slack-app.md) ("In the desktop app").
 With `SLACK_BOT=off` the bot is never chosen and every rule is as before
 it, except that a bot post's edit or delete is refused. A message there is
 at most 4,000 characters as Slack holds its text (`&` counts as five, `<`
@@ -745,6 +748,11 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   event, naming one installation).
 - **Untried with real Slack, the bot as a reader:** listed above, under
   the bot in linked channels.
+- **Untried:** Desktop 0.1.8's Zeke Sync screens have run only in jsdom
+  and with the fake server: Approve against a real Slack and server (the
+  browser, Slack's admin approval, and the app link back while the
+  workspace is already connected), Add Zeke Sync against a real server,
+  and an installed 0.1.7 updating to it.
 - **Two people with the same Zeke name** who post the same text in one
   thread at once can have their posts' echoes swapped, only when both
   posts' answers were lost (cosmetic: each Zeke message then maps to the
