@@ -27,6 +27,7 @@ import {
   StartSlackConnectRequest,
 } from "@zeke/shared";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
+import { slackIconsPathPrefix, slackIconTokenOf } from "@zeke/shared/slackIcons";
 import { Effect, Option, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -52,6 +53,7 @@ import {
   slackCallbackScriptPath,
   slackCallbackScriptResponse,
 } from "./callbackPage.ts";
+import { slackIconCacheControl } from "./slackIcons.ts";
 import { slackEventsMaxBodySize } from "./slackSignature.ts";
 
 /**
@@ -90,6 +92,9 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   channel events ({@link channelEventOf}) do anything, in the background
  *   after the answer. Every other event is
  *   answered 200 and not stored. It never asks `Auth`.
+ * - `GET /api/slack/icons/<token>`: the picture of a Zeke Sync bot
+ *   post's author, public, never asking `Auth`; one plain 404 for any
+ *   token not served, and for all while `SLACK_BOT=off`.
  *
  * Every change tells the workspace's room `SlackChanged`. Nothing here
  * ever logs or answers a token, a code, a name or an id.
@@ -996,8 +1001,49 @@ const slackEvents = Effect.gen(function* () {
   return received;
 });
 
+/**
+ * The one answer for every icon that is not served: the plain 404 of any
+ * unknown address, so a token that does not exist, one retired, one of a
+ * member removed or without a picture, and every token while
+ * `SLACK_BOT=off` all look alike, and alike to an address never served.
+ */
+const iconNotFound = () => HttpServerResponse.text("Not found", { status: 404 });
+
+/**
+ * The headers of an icon: its kind, read from its bytes; `nosniff`; a
+ * policy that runs nothing; readable by any site (Slack fetches it, and a
+ * Slack client may show it from Slack's address or ours); kept a day by
+ * anyone, the token's picture never changing. No cookie is ever set here.
+ */
+const iconHeaders = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox",
+  "cross-origin-resource-policy": "cross-origin",
+  "cache-control": slackIconCacheControl,
+};
+
+/**
+ * `GET /api/slack/icons/<token>`: the picture of a Zeke Sync bot post's
+ * author (`slack/slackIcons.ts`). Public: Slack fetches it with no
+ * credentials, so it never asks `Auth`. Nothing here logs or answers the
+ * token.
+ */
+const slackIcon = (token: string) =>
+  Effect.gen(function* () {
+    const icon = yield* (yield* Slack).icon(token);
+    if (Option.isNone(icon)) {
+      return iconNotFound();
+    }
+    return HttpServerResponse.uint8Array(icon.value.bytes, {
+      status: 200,
+      contentType: fileContentTypes[icon.value.kind],
+      headers: iconHeaders,
+    });
+  });
+
 /** Whether a request path is one of the Slack routes outside `/api/workspaces`. */
 export const isSlackPath = (pathname: string) =>
+  pathname.startsWith(slackIconsPathPrefix) ||
   pathname === slackConnectFinishPath ||
   pathname === slackOAuthCallbackPath ||
   pathname === slackCallbackScriptPath ||
@@ -1021,6 +1067,12 @@ export const handleSlackRequest = Effect.gen(function* () {
   }
   if (pathname === slackCallbackScriptPath && request.method === "GET") {
     return slackCallbackScriptResponse();
+  }
+  if (pathname.startsWith(slackIconsPathPrefix)) {
+    const token = slackIconTokenOf(pathname);
+    return request.method === "GET" && token !== undefined
+      ? yield* answerFailures(slackIcon(token))
+      : iconNotFound();
   }
   return HttpServerResponse.text("Not found", { status: 404 });
 });
