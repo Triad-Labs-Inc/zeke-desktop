@@ -13,6 +13,7 @@ export {
   slackChannelsQueryMaxLength,
   slackChannelsReloadMaxSize,
 } from "./slackChannelLimits.ts";
+import { slackBotChannelStates } from "./slackBot.ts";
 import { slackLinkAttentions, slackUnlinkReasons } from "./slackChannelLimits.ts";
 import { ChannelId, ChannelVisibility, SlackHistory } from "./Channels.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
@@ -58,6 +59,14 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * unlinks it, all for owners and admins; a link and an unlink answer the
  * row as it is then. Refresh reads the channels from Slack again too. No answer
  * carries a Slack id: a channel's `id` is Zeke's own.
+ *
+ * The Zeke Sync bot in the linked channels (only on a server with
+ * `SLACK_BOT=on`, once approved): each linked row says where the bot
+ * stands (`bot`), and `POST workspaceSlackLinkBotPath` ("Add Zeke Sync",
+ * owners and admins) tries to put it there again, answering
+ * {@link SlackLinkBotAdded}. A server with `SLACK_BOT=off` leaves the
+ * keys out and answers that path 404 for any signed-in member of the
+ * workspace.
  */
 
 /** The server path of a workspace's Slack connection: `GET` answers it for any member. */
@@ -126,6 +135,16 @@ export const workspaceSlackLinkChoicesPath = (workspaceId: string, slackChannelI
 /** `DELETE` turns one link off (owners and admins). */
 export const workspaceSlackLinkPath = (workspaceId: string, linkId: string) =>
   `${workspaceSlackLinksPath(workspaceId)}/${encodeURIComponent(linkId)}`;
+
+/**
+ * `POST` puts the Zeke Sync bot in the link's Slack channel ("Add Zeke
+ * Sync", owners and admins): a public channel's join with the bot's token,
+ * or a private one's invite with the person's own token. The one way back
+ * for a bot someone took out in Slack. 404 for any signed-in member of the
+ * workspace on a server with `SLACK_BOT=off`.
+ */
+export const workspaceSlackLinkBotPath = (workspaceId: string, linkId: string) =>
+  `${workspaceSlackLinkPath(workspaceId, linkId)}/bot`;
 
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
@@ -445,6 +464,20 @@ export const SlackChannel = Schema.Struct({
       attention: Schema.NullOr(SlackLinkAttention),
       /** How its history copy stands, or `null` for none; missing from a server before it. */
       history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+      /**
+       * Where the Zeke Sync bot stands in the Slack channel
+       * (`@zeke/shared/slackBot`). Only from a server with `SLACK_BOT=on`
+       * whose Zeke Sync is approved (its bot ready); left out otherwise,
+       * and by a server before it, so nothing promises the bot.
+       */
+      bot: Schema.optionalKey(Schema.Literals(slackBotChannelStates)),
+      /**
+       * Whether the person asking may press "Add Zeke Sync" for it: an
+       * owner or admin, the bot not in it, and for a private channel their
+       * own connected Slack account in it with a scope that invites
+       * (`grantsBotInvites`). Left out otherwise.
+       */
+      canAddBot: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   /**
@@ -515,6 +548,17 @@ export const SlackChannelUnlinked = Schema.TaggedStruct("SlackChannelUnlinked", 
 });
 
 export type SlackChannelUnlinked = typeof SlackChannelUnlinked.Type;
+
+/**
+ * `POST workspaceSlackLinkBotPath`: the Channels tab's row as it is after
+ * the try, for the person who pressed, or `null` when the tab no longer
+ * lists it for them. Its `bot` says how the try went.
+ */
+export const SlackLinkBotAdded = Schema.TaggedStruct("SlackLinkBotAdded", {
+  channel: Schema.NullOr(SlackChannel),
+});
+
+export type SlackLinkBotAdded = typeof SlackLinkBotAdded.Type;
 
 /** A Zeke channel the link dialog offers, with how many people are in it. */
 export const SlackLinkChoice = Schema.Struct({
