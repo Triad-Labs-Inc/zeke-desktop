@@ -185,14 +185,16 @@ export const makeThreadLoads = (deps: {
     start,
     /**
      * Loads the open thread's newest page again when its last load did not
-     * work: for the window's focus, and when the live connection opens or
+     * work (`unreachable`, or `loading` while its account was checked):
+     * for the window's focus, and when the live connection opens or
      * passes a check (the server can be reached again). Never a thread
-     * whose parent was deleted: it is gone.
+     * whose parent was deleted (it is gone), nor one the server answered
+     * not found, whose answer a focus does not change: it loads again
+     * only when the person opens it again or its parent arrives
+     * (`threadAfterStretch`).
      */
     retry: runStarted((current) =>
-      current.thread !== undefined &&
-      current.thread.status !== "loaded" &&
-      current.thread.status !== "deleted"
+      current.thread?.status === "unreachable" || current.thread?.status === "loading"
         ? startThreadLoad(current)
         : ([undefined, current] as const),
     ),

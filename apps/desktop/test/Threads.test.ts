@@ -4,7 +4,7 @@ import { Effect, Fiber } from "effect";
 import { afterEach } from "vitest";
 import { catchUpPageSize, maxCatchUpPages } from "../src/main/messages/messageLists.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
-import { ada, grace, requestUrl, settle, type TestWorld } from "./accountsFakes.ts";
+import { ada, grace, holdRequests, requestUrl, settle, type TestWorld } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import { waitForMessages } from "./messagesFakes.ts";
 import {
@@ -431,6 +431,51 @@ describe("Opening a thread", () => {
     }),
   );
 
+  it.effect(
+    "tries a thread again whose request failed with a 503 just after the run was replaced (#37)",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, question, messageRoutes } = threadsWorld();
+        messageRoutes.reply(question, grace, "First");
+        const path = repliesPath(engine, general.id, question.id);
+        const view = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            const held = holdRequests(world, path, { count: 1 });
+            const opening = yield* Effect.forkChild(openThread(engine, question));
+            yield* waitForMessages(() => held.held() === 1);
+            // While the thread's request is out, the newest page replaces the run.
+            messageRoutes.postMany(general, grace, farBehind + 10);
+            const latest = messageRoutes.reply(question, grace, "After the gap");
+            const messages = yield* Messages;
+            yield* messages.channelAdvanced(
+              { accountId: ada.id, workspaceId: engine, channelId: general.id },
+              asPosition(latest.position),
+            );
+            yield* waitForMessages(() =>
+              queriesTo(world, messagesPath(engine, general.id)).includes("limit=50"),
+            );
+            // Then the thread's request is answered 503.
+            world.server.mode = "unavailable";
+            held.release();
+            yield* Fiber.join(opening);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "unreachable");
+            world.server.mode = "up";
+            // The window's focus tries it again.
+            yield* messages.refresh;
+            return yield* threadLoaded;
+          }),
+        );
+        assert.deepStrictEqual(
+          view.channel?.thread?.replies.map((reply) => reply.text),
+          ["First", "After the gap"],
+        );
+        // The failed request, then the one the focus started: no loop.
+        assert.strictEqual(queriesTo(world, path).length, 2);
+      }),
+  );
+
   it.effect("pages a long thread's older replies, never in one request", () =>
     Effect.gen(function* () {
       const { world, engine, general, question, messageRoutes } = threadsWorld();
@@ -518,5 +563,35 @@ describe("Opening a thread", () => {
       assert.isNull(closed.channel?.thread);
       assert.isNull(notFound.notice);
     }),
+  );
+
+  it.effect(
+    "never asks again for a thread the server does not find on a focus, only when opened again (#39)",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general } = threadsWorld();
+        const missingId = crypto.randomUUID();
+        const path = repliesPath(engine, general.id, missingId);
+        const asked = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            const messages = yield* Messages;
+            yield* messages.openThread(ada.id, engine, general.id, missingId);
+            yield* waitForMessages((view) => view.channel?.thread?.status === "not-found");
+            const once = queriesTo(world, path).length;
+            // The window gets focus again and again, and the live connection passes a check.
+            yield* messages.refresh;
+            yield* messages.refresh;
+            yield* settle;
+            const afterFocus = queriesTo(world, path).length;
+            // The person opens it again: that asks once more.
+            yield* messages.openThread(ada.id, engine, general.id, missingId);
+            yield* settle;
+            return [once, afterFocus, queriesTo(world, path).length] as const;
+          }),
+        );
+        assert.deepStrictEqual(asked, [1, 1, 2]);
+      }),
   );
 });

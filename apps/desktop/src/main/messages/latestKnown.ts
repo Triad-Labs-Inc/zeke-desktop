@@ -11,7 +11,12 @@ import { asPosition, type Position } from "../cache/messageRuns.ts";
  * the run is by position (`messageRuns.ts`). A notice that carries no
  * position (an older Worker's) raises nothing here; `Messages` checks for
  * newer messages instead. A number that arrives late, twice or out of order
- * only raises one that is already as high, so it changes nothing. Plain
+ * only raises one that is already as high, so it changes nothing. The one
+ * way down is the latest positions of a workspace, read by the server
+ * itself: one heard higher before that request went out, and not raised
+ * since, was never true (a notice's number is only the room's word), and
+ * would keep the channel on screen catching up, and "could not check",
+ * for ever ({@link settleLatestKnownOfWorkspace}). Plain
  * values and pure functions over the state that holds them, which return the
  * very same state when nothing changed.
  *
@@ -107,13 +112,38 @@ export const raiseLatestChange = <S extends HoldsLatestKnown>(
     : withMaps(state, state.latestKnown, raisedIn(state.latestChanges, key, change));
 
 /**
+ * `map` with `key` set to `value` from the server's own read, when it
+ * holds a higher one that `heard` (the map when the read went out) held
+ * already: nothing raised it while the read was out, so it was never
+ * true. Else raised as {@link raisedIn} does. `map` itself when nothing
+ * changes.
+ */
+const settledIn = (
+  map: LatestKnown,
+  heard: LatestKnown,
+  key: ChannelKey,
+  value: number,
+): LatestKnown => {
+  const text = keyOf(key);
+  const known = map.get(text);
+  return known !== undefined && known > value && heard.get(text) === known
+    ? new Map(map).set(text, value)
+    : raisedIn(map, key, value);
+};
+
+/**
  * The server answered the latest values of each channel the person is in
  * in a workspace, as `{ channelId, latestPosition?, latestChange? }`
- * (`channel-sequences` asked by position): each is raised as
- * {@link raiseLatestKnown} and {@link raiseLatestChange} do. An older
- * server's answer has no `latestPosition`, which raises nothing.
+ * (`channel-sequences` asked by position), read after `heard` (the state
+ * when the request went out): each is raised as {@link raiseLatestKnown}
+ * and {@link raiseLatestChange} do, and lowered to the answer when the app
+ * held a higher one already when the request went out and heard nothing
+ * higher since (see the top of this file: a number a notice made up). A
+ * number heard while the request was out stays, since the answer may have
+ * been read before it; the next answer settles it. An older server's
+ * answer has no `latestPosition`, which changes nothing.
  */
-export const raiseLatestKnownOfWorkspace = <S extends HoldsLatestKnown>(
+export const settleLatestKnownOfWorkspace = <S extends HoldsLatestKnown>(
   state: S,
   accountId: string,
   workspaceId: string,
@@ -122,12 +152,19 @@ export const raiseLatestKnownOfWorkspace = <S extends HoldsLatestKnown>(
     readonly latestPosition?: number | undefined;
     readonly latestChange?: number | undefined;
   }>,
+  heard: HoldsLatestKnown,
 ): S =>
   sequences.reduce((next, { channelId, latestPosition, latestChange }) => {
     const key = { accountId, workspaceId, channelId };
-    const raised =
-      latestPosition === undefined ? next : raiseLatestKnown(next, key, asPosition(latestPosition));
-    return raiseLatestChange(raised, key, latestChange);
+    return withMaps(
+      next,
+      latestPosition === undefined
+        ? next.latestKnown
+        : settledIn(next.latestKnown, heard.latestKnown, key, latestPosition),
+      latestChange === undefined
+        ? next.latestChanges
+        : settledIn(next.latestChanges, heard.latestChanges, key, latestChange),
+    );
   }, state);
 
 /**

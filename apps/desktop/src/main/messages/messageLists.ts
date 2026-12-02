@@ -53,6 +53,7 @@ import { threadAfterStretch, threadForView, threadWithout } from "./openThread.t
 import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
 import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
 import { withThreadMarksShown } from "./threadSeen.ts";
+import { unheldAfter, withLateSummaries } from "./unheldSummaries.ts";
 
 /**
  * What the app knows about the messages of the channel on screen, and
@@ -299,6 +300,7 @@ export const followChannel = (
           changeLoad: undefined,
           lateAdded: 0,
           dropped: new Map(),
+          unheldSummaries: new Map(),
           ...withSlackReads(noSlackLines, cachedNotDeleted),
           reveal: undefined,
         },
@@ -658,7 +660,17 @@ export const addMessages = (
     dropped.size === 0
       ? spanned
       : spanned.filter((message) => dropped.get(message.sequence) !== message.id);
-  const summaries = summariesIn(inSpan, key.accountId, dropped);
+  const told = summariesIn(inSpan, key.accountId, dropped);
+  // With the summaries kept for parents not held that this stretch, read
+  // before their last reply, carries (`isLateSummary` in `messageRuns.ts`).
+  const summaries = withLateSummaries(
+    told,
+    channel.unheldSummaries,
+    inSpan,
+    stretch.readSequence,
+    dropped,
+    key.accountId,
+  );
   const change = joinRun(channel.run, stretch);
   const run = runAfter(channel.run, stretch.span, change);
   const lastSequence = lastSequenceAfter(channel.run, channel.lastSequence, stretch, change, run);
@@ -678,6 +690,11 @@ export const addMessages = (
     ),
     droppedIds,
   );
+  const unheldSummaries = unheldAfter(
+    channel.unheldSummaries,
+    { change, summaries: told, entered: incoming, messages, dropped },
+    key.accountId,
+  );
   const changesKnown = changesKnownAfter(channel.changesKnown, change, stretch);
   const followed = threadAfterStretch(
     state.thread,
@@ -691,7 +708,8 @@ export const addMessages = (
     lastSequence === channel.lastSequence &&
     thread === state.thread &&
     changesKnown === channel.changesKnown &&
-    dropped === channel.dropped
+    dropped === channel.dropped &&
+    unheldSummaries === channel.unheldSummaries
   ) {
     return state;
   }
@@ -707,6 +725,7 @@ export const addMessages = (
             lastSequence,
             changesKnown,
             dropped,
+            unheldSummaries,
             // A page that says otherwise (its `hasMore`) overrides this in
             // `finishNewestLoad` and `finishOlderLoad`.
             hasOlder: run.first > 1,
@@ -714,7 +733,7 @@ export const addMessages = (
             olderStatus: "idle",
             lateAdded: 0,
           }
-        : { ...channel, messages, run, lastSequence, changesKnown, dropped },
+        : { ...channel, messages, run, lastSequence, changesKnown, dropped, unheldSummaries },
   };
 };
 

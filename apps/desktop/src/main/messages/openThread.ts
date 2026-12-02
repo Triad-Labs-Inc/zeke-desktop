@@ -221,12 +221,23 @@ export const threadAfterStretch = (
     thread.parentPosition ??
     (arrived === undefined ? undefined : positionOf(arrived)) ??
     (markPosition === undefined ? undefined : asPosition(markPosition));
+  // A thread the server answered not found whose parent a stretch now
+  // brings (it was written, or became visible, since) loads again
+  // (`stale`): `threads.retry` never asks for one.
+  const reappeared =
+    thread.status === "not-found" && thread.parent === undefined && arrived !== undefined;
   const updated =
     parent === thread.parent &&
     parentSequence === thread.parentSequence &&
     parentPosition === thread.parentPosition
       ? thread
-      : { ...thread, parent, parentSequence, parentPosition };
+      : {
+          ...thread,
+          parent,
+          parentSequence,
+          parentPosition,
+          ...(reappeared ? { stale: true } : {}),
+        };
   if (change === "replace") {
     return forgotten(updated);
   }

@@ -497,7 +497,7 @@ export const withoutMessages = (
  * parent's own, a reply read by position), else `undefined`, and the
  * parent is found by its id.
  */
-interface ToldSummary {
+export interface ToldSummary {
   readonly parentPosition: number | undefined;
   readonly summary: SummaryViewEncoded;
 }
@@ -575,6 +575,19 @@ const indexOfPosition = (messages: ReadonlyArray<MessageViewEncoded>, position: 
   }
   return -1;
 };
+
+/**
+ * Whether `messages`, ordered by position, hold the parent `parentId`:
+ * found by its position when known (a binary search), else by its id.
+ */
+export const holdsMessage = (
+  messages: ReadonlyArray<MessageViewEncoded>,
+  parentId: string,
+  parentPosition: number | undefined,
+) =>
+  parentPosition === undefined
+    ? messages.some((message) => message.id === parentId)
+    : messages[indexOfPosition(messages, parentPosition)]?.id === parentId;
 
 /**
  * `messages`, ordered by position, with the newer summaries of `summaries`:

@@ -131,7 +131,8 @@ A pnpm workspace run by Turborepo.
   a workspace's sends; `messagesState.ts` the state's shape;
   `messageLists.ts` the main list; `openThread.ts`, `threadLists.ts`
   and `threadLoads.ts` the open thread; `threadSeen.ts` marking the open
-  thread seen;
+  thread seen; `unheldSummaries.ts` the summaries replies told of
+  parents not held;
   `messageEdits.ts` editing the person's messages; `messageDeletes.ts`
   deleting messages; `messageReactions.ts` the person's reactions;
   `changeCatchUp.ts` catching up changes to messages;
@@ -1772,8 +1773,12 @@ explained in the file named:
   says (a notice's `position`; one with none, an older Worker's, checks
   the channel on screen for newer messages), and `catchUpWorkspace`,
   after each open or passed check, for every channel's largest position
-  in one request. Catching up pages forward after the run's `last`, one
-  load at a time, and loads the newest page instead once
+  in one request, whose answer also lowers a largest position (and
+  latest change) heard before it went out and not raised since: a
+  notice's number is only the room's word, and one too high would keep
+  the channel catching up for ever (`settleLatestKnownOfWorkspace`).
+  Catching up pages forward after the run's `last`, one load at a time,
+  and loads the newest page instead once
   `maxCatchUpPages` pages in a row said more follow (`messageLists.ts`):
   positions are times, so a distance says nothing of how many are
   missing.
@@ -1787,10 +1792,16 @@ explained in the file named:
   every feed page that joins the run is known from where it read, with
   or without a reply of it, so a page read while the channel moved on
   still joins; the cache sets it only for the threads whose replies a
-  page carries. A run replaced forgets it. A thread's summary moves only forward (a larger
-  `lastReplySequence`), from any reply read, and a run replaced keeps the
+  page carries. A run replaced forgets it. A thread's summary moves only
+  forward (a larger `lastReplySequence`), from any reply read, and a run
+  replaced keeps the
   newer summary of a parent the old run held too (`withSummariesKeptFrom`,
   `keepNewerSummaries`): never take a summary because it arrived later.
+  A reply whose parent the run does not hold keeps its summary while
+  the run lasts, for a copy of the parent in a stretch read before that
+  reply: one rule, `isLateSummary` in `messageRuns.ts` (with
+  `maxLateSummaries`), for the state (`unheldSummaries.ts`) and the
+  cache (`moveLateSummariesForward`).
   What the person has seen of it (`following`, `lastSeenSequence`) moves
   forward on its own, from any read, the mark's answer and the live
   `ThreadRead`, so an answer read before they opened the thread never
@@ -1799,7 +1810,11 @@ explained in the file named:
   there by `threadHasNewReplies` alone, for the main list and the panel.
   A thread page whose latest sequence is past the run's end starts the
   catch-up, and an open thread that did not load tries again when the
-  live connection opens or passes a check.
+  live connection opens or passes a check, or the window gets focus
+  (`threads.retry`); a failed load itself starts nothing
+  (`finishThreadLoad`). A thread the server did not find is never asked
+  for again that way, only when the person opens it again or a page
+  brings its parent (`threadAfterStretch`).
 - The open thread is marked seen by the facts that mark a channel read
   (`Unread.watched`, followed through `Unread.followWatched`, so
   `Messages` depends on `Unread` and never the other way); the rules are

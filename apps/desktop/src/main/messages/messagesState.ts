@@ -23,6 +23,7 @@ import {
 } from "./messageReactions.ts";
 import type { OpenThread } from "./openThread.ts";
 import type { ThreadMark } from "./threadSeen.ts";
+import type { UnheldSummaries } from "./unheldSummaries.ts";
 
 /**
  * The shape of the messages' state, which `Messages` keeps in one `Ref`,
@@ -89,6 +90,13 @@ export interface ChannelMessages {
    * own tombstones.
    */
   readonly dropped: ReadonlyMap<number, string>;
+  /**
+   * The summaries replies told of parents the main list does not hold
+   * (older than the run), kept while the run lasts for a copy of the
+   * parent read before them (`unheldSummaries.ts`, by the rule of
+   * `isLateSummary` in `messageRuns.ts`).
+   */
+  readonly unheldSummaries: UnheldSummaries;
   /**
    * The person's messages of this channel deleted in Zeke whose delete did
    * not reach Slack (a deleted message read with `slackNotSent`), by id.

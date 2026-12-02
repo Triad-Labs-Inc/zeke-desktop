@@ -3,6 +3,7 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   asPosition,
+  maxLateSummaries,
   type MessageStretch,
   type PlacedMessage,
   type PositionedPage,
@@ -20,6 +21,8 @@ import {
   withChangedMessagesIn,
 } from "../src/main/messages/changeCatchUp.ts";
 import { newThread } from "../src/main/messages/openThread.ts";
+import { summariesIn } from "../src/main/messages/messageViews.ts";
+import { unheldAfter } from "../src/main/messages/unheldSummaries.ts";
 import {
   forgetChannel,
   forgetWorkspace,
@@ -27,7 +30,7 @@ import {
   latestKnownOf,
   raiseLatestChange,
   raiseLatestKnown,
-  raiseLatestKnownOfWorkspace,
+  settleLatestKnownOfWorkspace,
 } from "../src/main/messages/latestKnown.ts";
 import {
   addMessages,
@@ -268,10 +271,16 @@ describe("opening from the cache", () => {
 describe("latest sequences", () => {
   it("are kept for every channel, so one opened later knows it is behind", () => {
     const loaded = loadedWith(page(range(1, 3), 3, false));
-    const noted = raiseLatestKnownOfWorkspace(loaded, general.accountId, general.workspaceId, [
-      { channelId: general.channelId, latestPosition: 5 },
-      { channelId: design.channelId, latestPosition: 9 },
-    ]);
+    const noted = settleLatestKnownOfWorkspace(
+      loaded,
+      general.accountId,
+      general.workspaceId,
+      [
+        { channelId: general.channelId, latestPosition: 5 },
+        { channelId: design.channelId, latestPosition: 9 },
+      ],
+      loaded,
+    );
     const [step] = startCatchUp(noted);
     expect(step).toMatchObject({ kind: "after", after: 3 });
     // Lower numbers change nothing.
@@ -285,6 +294,54 @@ describe("latest sequences", () => {
     const forgotten = forgetWorkspace(noted, general.accountId, general.workspaceId);
     expect(forgotten.latestKnown.size).toBe(0);
     expect(forgetChannel(noted, design).latestKnown.size).toBe(1);
+  });
+
+  it("correct a number a notice made up, unless one was heard while the request was out (#30)", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    // A notice says the channel got to 1,000,000, which is not true: the
+    // channel keeps catching up and never confirms it is up to date.
+    const misled = raiseLatestChange(heardAt(loaded, general, 1_000_000), general, 500);
+    expect(startCatchUp(misled)[0]).toMatchObject({ kind: "after", after: 3 });
+    const failed = {
+      ...misled,
+      channel: misled.channel && { ...misled.channel, status: "unreachable" as const },
+    };
+    expect(confirmUpToDate(failed, general)).toBe(failed);
+    // The latest positions, asked after that, say 3: the number comes down.
+    const settled = settleLatestKnownOfWorkspace(
+      failed,
+      general.accountId,
+      general.workspaceId,
+      [{ channelId: general.channelId, latestPosition: 3, latestChange: 0 }],
+      failed,
+    );
+    expect(latestKnownOf(settled, general)).toBe(3);
+    expect(
+      settled.latestChanges.get(`${general.accountId} ${general.workspaceId} ${general.channelId}`),
+    ).toBe(0);
+    expect(startCatchUp(settled)[0]).toBeUndefined();
+    expect(confirmUpToDate(settled, general).channel?.status).toBe("loaded");
+    // A number heard while the request was out stays: the answer may have
+    // been read before it. The next answer settles it.
+    const heardMeanwhile = heardAt(loaded, general, 7);
+    const kept = settleLatestKnownOfWorkspace(
+      heardMeanwhile,
+      general.accountId,
+      general.workspaceId,
+      [{ channelId: general.channelId, latestPosition: 3 }],
+      loaded,
+    );
+    expect(latestKnownOf(kept, general)).toBe(7);
+    // An answer that names no position (an older server) changes nothing.
+    expect(
+      settleLatestKnownOfWorkspace(
+        misled,
+        general.accountId,
+        general.workspaceId,
+        [{ channelId: general.channelId }],
+        misled,
+      ),
+    ).toBe(misled);
   });
 
   it("confirm the channel on screen is up to date after a failure, only when nothing is missing", () => {
@@ -957,7 +1014,90 @@ const replyCounting = (sequence: number, parent: number, count: number): PlacedM
       };
 };
 
+/** The page of 1 to 50 read when the channel's latest was `latest`, its parent at 10 counting two replies. */
+const olderPage = (latest: number) =>
+  page(
+    range(1, 50).map((entry) => (entry.sequence === 10 ? parentWith(10, 2, 40) : entry)),
+    latest,
+    false,
+  );
+
+/** The summaries replies at `sequence` onwards tell of `parents`, each the second reply. */
+const tell = (parents: ReadonlyArray<number>, sequence: number) =>
+  summariesIn(
+    parents.map((parent, index) => replyCounting(sequence + index, parent, 2)),
+    general.accountId,
+  );
+
+/** `unheld` after a merged stretch told of `summaries` and brought no parent. */
+const noted = (summaries: ReturnType<typeof tell>, unheld: ReturnType<typeof tell>) =>
+  unheldAfter(
+    unheld,
+    { change: "merge", summaries, entered: [], messages: [], dropped: new Map() },
+    general.accountId,
+  );
+
 describe("a thread's summary", () => {
+  it("is not lost when an older page read before a live reply arrives after it (#38)", () => {
+    // The run holds 51 to 100; an older page is asked for.
+    const setUp = () => {
+      const loaded = loadedWith(page(range(51, 100), 100, true));
+      const [older, loadingOlder] = startOlderLoad(loaded);
+      // Meanwhile a reply (101) to message 10, older than the run, comes
+      // live: the catch-up brings it, telling of three replies.
+      const [catchUp, catchingUp] = startCatchUp(heardAt(loadingOlder, general, 101));
+      if (catchUp?.kind !== "after") throw new Error("No catch-up");
+      const fed = stateOf(
+        finishCatchUp(catchingUp, catchUp, {
+          kind: "loaded",
+          page: page([replyCounting(101, 10, 3)], 101, false),
+        }),
+      );
+      expect(fed.channel?.unheldSummaries.get(uuid(10))?.summary.replyCount).toBe(3);
+      return { fed, older: older ?? { load: 0, before: asPosition(0) } };
+    };
+
+    // The older page was read before the reply: its parent says two.
+    const { fed, older } = setUp();
+    const merged = stateOf(finishOlderLoad(fed, older, { kind: "loaded", page: olderPage(100) }));
+    const parent = merged.channel?.messages.find((entry) => entry.id === uuid(10));
+    expect(parent?.thread?.replyCount).toBe(3);
+    expect(parent?.thread?.lastReplySequence).toBe(101);
+    expect(merged.channel?.unheldSummaries.size).toBe(0);
+
+    // Read after the reply, the page's copy knew of it: its own count
+    // stands, even a lower one (as a delete of the reply would leave it).
+    const again = setUp();
+    const after = stateOf(
+      finishOlderLoad(again.fed, again.older, { kind: "loaded", page: olderPage(102) }),
+    );
+    const parentAfter = after.channel?.messages.find((entry) => entry.id === uuid(10));
+    expect(parentAfter?.thread?.replyCount).toBe(2);
+
+    // A run replaced forgets what it kept, as the cache's rows go with it.
+    const replacing = setUp();
+    const [newest, loadingNewest] = startNewestLoad(replacing.fed);
+    const replaced = stateOf(
+      finishNewestLoad(loadingNewest, newest?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(200, 249), 249, true),
+      }),
+    );
+    expect(replaced.channel?.unheldSummaries.size).toBe(0);
+  });
+
+  it("keeps at most a bounded number of late summaries, the oldest noted going first", () => {
+    const all = Array.from({ length: maxLateSummaries + 1 }, (_, index) => index + 1);
+    const full = noted(tell(all, 10_000), new Map());
+    expect(full.size).toBe(maxLateSummaries);
+    expect(full.has(uuid(1))).toBe(false);
+    // Parent 2 told of again, newer: it counts as noted last, so 3 goes next.
+    const again = noted(tell([2], 20_000), full);
+    const more = noted(tell([maxLateSummaries + 2], 30_000), again);
+    expect(more.has(uuid(2))).toBe(true);
+    expect(more.has(uuid(3))).toBe(false);
+  });
+
   it("never goes back to an edit's copy read before a reply the feed brought first", () => {
     // The parent at 1 has three replies, the last at 4; it was edited
     // while away (change 5), and reply 6 came since.
@@ -1196,5 +1336,33 @@ describe("the cached channels not on screen", () => {
     expect(endsCachedPass(new WorkspaceNotFound({ message: "No." }))).toBe(true);
     expect(endsCachedPass(new ServerUnreachable({ reason: "unexpected-answer" }))).toBe(false);
     expect(endsCachedPass(new ChannelNotFound({ message: "No." }))).toBe(false);
+  });
+});
+
+describe("a thread the server did not find", () => {
+  it("loads again when a page brings its parent, and not before (#39)", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const notFound = {
+      ...loaded,
+      thread: newThread(uuid(5), loaded.channel?.messages ?? [], "not-found"),
+    };
+    // A page without the parent starts nothing.
+    const [catchUp, catchingUp] = startCatchUp(heardAt(notFound, general, 4));
+    if (catchUp?.kind !== "after") throw new Error("No catch-up");
+    const [none, without] = finishCatchUp(catchingUp, catchUp, {
+      kind: "loaded",
+      page: page([message(4)], 4, false),
+    });
+    expect(none).toBeUndefined();
+    expect(without.thread?.status).toBe("not-found");
+    // The parent arrives (written, or shown, since): the thread asks again.
+    const [next, nextLoading] = startCatchUp(heardAt(without, general, 5));
+    if (next?.kind !== "after") throw new Error("No catch-up");
+    const [again, withParent] = finishCatchUp(nextLoading, next, {
+      kind: "loaded",
+      page: page([message(5)], 5, false),
+    });
+    expect(again?.parentMessageId).toBe(uuid(5));
+    expect(withParent.thread?.parent?.id).toBe(uuid(5));
   });
 });
