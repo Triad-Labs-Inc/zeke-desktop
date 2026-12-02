@@ -139,8 +139,14 @@ again once it is on, and the server refuses an expiring token
   admin approval for apps asks a Slack admin to approve it. Whether
   approving again hands back the same bot token is untried with a real
   Slack. Slack revoking the bot's token leaves the workspace connected.
-- With `SLACK_BOT=off` the server works exactly as before the bot, with
+- With `SLACK_BOT=off` the server works as before the bot, with
   either settings file: no `scope=`, nothing in the app promises the bot.
+  One difference is deliberate, and applies whatever the switch says: a
+  grant whose person's token carries `refresh_token` or `expires_in`
+  (token rotation on) is refused and its tokens queued for revoking. It
+  is safe: the settings file keeps token rotation off, so Slack sends
+  neither, and the refusal guards against rotation being turned on, which
+  Slack cannot undo.
 
 ### Owner's steps
 
@@ -148,9 +154,9 @@ In this order; each state between these steps is safe:
 
 1. Merge and deploy the server with `SLACK_BOT=off` and the old settings
    file. Nothing changes for anyone.
-2. Release the desktop version that adds **Approve Zeke Sync in Slack**.
-   With `SLACK_BOT=off` it shows no Approve and no bot features; sending
-   works as today.
+2. Release 0.1.8, the desktop version that adds **Approve Zeke Sync in
+   Slack**. With `SLACK_BOT=off` it shows no Approve and no bot features;
+   sending works as today.
 3. Set the app icon in both Slack apps (dev and production).
 4. Paste the new settings file into both apps (replace the addresses;
    keep the dev copy's name). Let Slack check the events address again.
@@ -168,7 +174,10 @@ Rollback: set `SLACK_BOT=off`, wait a connection attempt's lifetime (ten
 minutes) plus one hourly sweep by the new Worker, then roll back. A Worker
 from before the bot cannot revoke queued bot tokens (it reads them as
 unreadable and retries them); they are revoked once the new Worker is
-deployed again, within seven days of their queueing.
+deployed again, within seven days of their queueing. A disconnect or an
+uninstall by the older Worker leaves the bot's token unqueued; the new
+Worker, deployed again, queues it at the next sweep, or at the next
+connection of that workspace.
 
 ## Scopes
 

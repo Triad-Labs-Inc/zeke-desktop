@@ -3061,12 +3061,16 @@ the steps are the header of
   `docs/operations/slack-app.md`): with it off and the settings file from
   before the bot, nothing changes, nothing in the view promises the bot
   (`workspace.bot` and `canApproveBot` are left out), and no bot path is
-  chosen. Rolling back below the bot: set `SLACK_BOT=off`, wait a
+  chosen. The one deliberate difference, whatever the switch: a grant
+  whose person's token rotates (`refresh_token` or `expires_in`) is
+  refused (`docs/operations/slack-app.md` says why it is safe). Rolling back below the bot: set `SLACK_BOT=off`, wait a
   connection attempt's lifetime plus one sweep by the new Worker, then
   roll back (`docs/operations/slack-bridge.md`, section 5). The attempts'
   check allows a Worker from before the bot to empty the user token
   alone; such a Worker cannot revoke `bot` rows of the queue, which wait
-  for the new Worker.
+  for the new Worker. Its disconnect or uninstall leaves the bot ready on
+  a disconnected row: the next finish of that workspace, and the hourly
+  sweep (`releaseSlackBotsOfDisconnected`), queue that bot's token.
 - The bot's token (`slack_workspaces.bot_*`, `bot_state` `none`, `ready`
   or `revoked`; the whole token if and only if ready) comes with a
   workspace connection; with the bot on, a workspace connection started
@@ -3139,7 +3143,13 @@ the steps are the header of
   that write; the route hands the ids to `Slack.revokeQueuedSoon`), and
   every token the callback does not keep (`queueSlackTokenRevoke`: an
   Enterprise install, `auth.test` failing, an attempt that could not hold
-  it). Never call `auth.revoke` anywhere else. The server revokes the
+  it). Never call `auth.revoke` anywhere else, but for one exception: a
+  bot token the callback does not keep whose team or bot user is unknown
+  (an Enterprise install, or no `bot_user_id` with `auth.test` failing)
+  cannot be queued, since the queue keeps a token by its team and Slack
+  user, so it is revoked at once with itself, as a best effort, unless it
+  is the very token a ready bot of that team holds (on any connected
+  workspace, as the claim spares it). The server revokes the
   queued rows right after, each apart from the others (parallel, each
   call with its own timeout); the hourly sweep retries what is left, at
   most `revokesPerClaim` a run, after `Retry-After` or a backoff, and

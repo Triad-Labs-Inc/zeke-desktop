@@ -47,8 +47,11 @@ state, and roll back. Creating the Slack app step by step is
    Keep it `off` until both Slack apps have the settings file with the
    bot (the owner's steps in
    [slack-app.md](slack-app.md#the-zeke-sync-bot)); with it off Slack works
-   exactly as before the bot. `on` asks for the bot's scopes when a
-   workspace connects and asks everyone for `groups:write.invites`.
+   as before the bot, but for one deliberate difference: a grant whose
+   person's token rotates (`refresh_token` or `expires_in`) is refused
+   ([slack-app.md](slack-app.md#the-zeke-sync-bot) says why it is safe).
+   `on` asks for the bot's scopes when a workspace connects and asks
+   everyone for `groups:write.invites`.
 5. **Run the server at the app's address.** Development:
    `pnpm db:up`, `pnpm db:migrate`, then `pnpm dev:tunnel`, which serves
    `pnpm alchemy dev` at `https://<your tunnel address>` and never prints
@@ -557,9 +560,12 @@ wait lets attempts holding a bot token finish or expire; the new
 Worker's sweep queues what they left. A Worker from before the bot cannot
 revoke queued bot tokens (it reads them as unreadable and retries them):
 they are revoked once the new Worker is deployed again, within seven
-days of their queueing. Its migration (`slack_bot_token`) only adds
-columns and checks, and the attempts' check allows what an older Worker
-writes (it empties the user token alone).
+days of their queueing. A disconnect or an uninstall by the older Worker
+leaves the bot ready on the disconnected workspace; the new Worker,
+deployed again, queues that token at its next hourly sweep, or at the
+next connection of that workspace. Its migration (`slack_bot_token`)
+only adds columns and checks, and the attempts' check allows what an
+older Worker writes (it empties the user token alone).
 
 Otherwise, rolling the Worker back
 ([production-deploy.md](production-deploy.md), section 9) past a layer
