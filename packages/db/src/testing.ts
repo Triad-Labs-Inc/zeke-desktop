@@ -12,7 +12,7 @@
 
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -56,6 +56,20 @@ import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspac
 
 export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
 export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
+
+/**
+ * For the bulk inserts below: the position of the `n`th row (from 1) of
+ * one insert into a channel. It mirrors `livePositionSql` in
+ * `messagePositions.ts` (the next odd position after the channel's
+ * largest, clamped to the clock), for many rows at once and by Postgres'
+ * clock.
+ */
+const testPositionOf = (channelId: string, n: SQL) =>
+  sql`(select greatest(
+        2 * (extract(epoch from clock_timestamp()) * 1000000)::bigint + 1,
+        latest.m + 2 - mod(latest.m + 1, 2)) + 2 * (${n} - 1)
+      from (select coalesce(max(position), 0) as m from ${messages}
+          where channel_id = ${channelId}::uuid) as latest)`;
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
@@ -245,10 +259,10 @@ export const insertMessagesForTests = (input: {
     const copiedFromSlack = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack)
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
             ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
-            ${copiedFromSlack}::boolean
+            ${copiedFromSlack}::boolean, ${testPositionOf(input.channelId, sql`n`)}
           from generate_series(1, ${input.count}::int) as n,
             (select coalesce(max(sequence), 0) as sequence from ${messages}
               where channel_id = ${input.channelId}::uuid) as latest`,
@@ -790,6 +804,7 @@ export const channelRowsForTests = (channelId: string) =>
       .select({
         id: messages.id,
         sequence: messages.sequence,
+        position: messages.position,
         text: messages.text,
         parentMessageId: messages.parentMessageId,
         alsoInChannel: messages.alsoInChannel,
@@ -823,6 +838,7 @@ export const slackHistoryCopiesForTests = (channelId: string) =>
         failure: slackHistoryCopies.failure,
         waiting: slackHistoryCopies.waiting,
         top: slackHistoryCopies.top,
+        topPosition: slackHistoryCopies.topPosition,
         boundaryTs: slackHistoryCopies.boundaryTs,
         fromTs: slackHistoryCopies.fromTs,
         walkTs: slackHistoryCopies.walkTs,
@@ -1282,9 +1298,10 @@ export const insertSlackMessagesForTests = (input: {
             )}]::text[]`}) with ordinality as given(ts, n)
           ),
           written as (
-            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, position)
             select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
-              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts
+              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts,
+              ${testPositionOf(input.channelId, sql`given.n`)}
             from given,
               (select coalesce(max(sequence), 0) as sequence from ${messages}
                 where channel_id = ${input.channelId}::uuid) as latest

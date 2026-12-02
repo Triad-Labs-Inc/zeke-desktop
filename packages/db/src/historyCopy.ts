@@ -45,6 +45,10 @@ import type { ChannelAccess } from "./channels.ts";
  * Reactions (`message_reactions`) are not copied either: a copied message
  * starts with none.
  *
+ * Each copy keeps its original's `position` (`messagePositions.ts`), so the
+ * copied history keeps its order by time as it keeps its sequences, and the
+ * history line written after it comes after them.
+ *
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
  * row is one of the original's people, all of whom are in the new
@@ -62,7 +66,7 @@ export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
         last_reply_at, last_reply_sequence, mentions, recent_replier_ids, deleted_at,
-        files_not_copied
+        files_not_copied, position
       )
       select
         ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
@@ -75,7 +79,8 @@ export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =
         case
           when original.deleted_at is not null then 0
           else least(original.files_not_copied + original.file_count, ${sql.raw(String(maxFilesPerMessage))})
-        end
+        end,
+        original.position
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`;

@@ -235,8 +235,8 @@ import {
  * transaction, after the link row: the pair's stopped copies (13,
  * `resumeSlackHistoryCopies`), the new copy row (13), then the band's
  * hidden row and the read positions (16). A copy's step, its start and an
- * event held for it lock the channel row, (a step) its authors' and
- * reactors' `slack_people` rows for share in `id` order, the Slack
+ * event held for it lock the channel row for update, then (a step) its
+ * authors' and reactors' `slack_people` rows for share in `id` order, the Slack
  * channel's row for share and the link row (`lockLinkedWithAuthors`, 2,
  * 8, 10 and 12), then the copy row (13), then
  * the map (15) and the channel's messages and reactions (16), then the

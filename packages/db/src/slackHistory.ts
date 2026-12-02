@@ -30,6 +30,7 @@ import {
   tsMicros,
 } from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
+import { copiedPositionWanted, evenPositions, nextLivePositions } from "./messagePositions.ts";
 import { readLatestSequence } from "./messageRows.ts";
 import { resolveMentionsOfMany } from "./mentions.ts";
 import {
@@ -171,12 +172,12 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * event whose copy stopped (an unlink, nobody left who can read) is
  * settled within hours.
  *
- * Lock order (the header of `slackConnections.ts`): the channel row, a
- * step's authors and reactors for share, the Slack channel's row for
- * share and the link row (`lockLinkedWithAuthors`, steps 2, 8, 10 and
- * 12), then the copy row (13), then `slack_messages` (15), the channel's
- * messages and reactions (16), then `slack_history_holds` and their
- * `slack_inbox` rows (17).
+ * Lock order (the header of `slackConnections.ts`): the channel row for
+ * update, then a step's authors and reactors for share, the Slack
+ * channel's row for share and the link row (`lockLinkedWithAuthors`,
+ * steps 2, 8, 10 and 12), then the copy row (13), then `slack_messages`
+ * (15), the channel's messages and reactions (16), then
+ * `slack_history_holds` and their `slack_inbox` rows (17).
  *
  * Exception to design decision 1: the steps act for nobody, on the id of
  * our own copy row that our own queue message carried, through a
@@ -1343,6 +1344,7 @@ export const saveSlackHistoryStep = (
         const [copy] = yield* tx
           .select({
             top: slackHistoryCopies.top,
+            topPosition: slackHistoryCopies.topPosition,
             boundaryTs: slackHistoryCopies.boundaryTs,
             fromTs: slackHistoryCopies.fromTs,
             oldestTs: slackHistoryCopies.oldestTs,
@@ -1372,17 +1374,17 @@ export const saveSlackHistoryStep = (
           return { kind: "stale" } as const;
         }
         const range = { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs };
-        const wanted = input.messages.flatMap(
-          (message): ReadonlyArray<{ message: SlackHistoryMessage; sequence: number | "next" }> => {
-            if (message.aboveBand) {
-              return message.threadTs !== null && isSlackTsAfter(message.ts, range.boundaryTs)
-                ? [{ message, sequence: "next" }]
-                : [];
-            }
-            const sequence = historySequenceOf(range, message.ts);
-            return sequence === undefined ? [] : [{ message, sequence }];
-          },
-        );
+        const wanted = input.messages.flatMap((message): ReadonlyArray<CopiedPlace> => {
+          if (message.aboveBand) {
+            return message.threadTs !== null && isSlackTsAfter(message.ts, range.boundaryTs)
+              ? [{ message, sequence: "next", topPosition: null }]
+              : [];
+          }
+          const sequence = historySequenceOf(range, message.ts);
+          return sequence === undefined
+            ? []
+            : [{ message, sequence, topPosition: copy.topPosition }];
+        });
         const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors, {
           fillSkipped: false,
         });
@@ -1489,15 +1491,46 @@ const latestChangeNow = (tx: Transaction, linked: LinkedChannel) =>
       ),
     );
 
-/** The writes of a step's messages; see {@link saveSlackHistoryStep}. */
+/**
+ * Where a copied message goes: at the sequence its `ts` names in a band,
+ * below that copy's `topPosition`, or at the channel's next sequence
+ * (`next`).
+ */
+interface CopiedPlace {
+  readonly message: SlackHistoryMessage;
+  readonly sequence: number | "next";
+  readonly topPosition: number | null;
+}
+
+/** A message a step writes, at the sequence it takes. */
+interface FreshRow {
+  readonly message: SlackHistoryMessage;
+  readonly sequence: number;
+  /**
+   * Whether it takes the channel's next sequence (above every band), and
+   * so the next of Zeke's positions; else it is a band's row.
+   */
+  readonly next: boolean;
+  /**
+   * A band's row's copy's top position, read only when `next` is false
+   * (and never null then: every copy that writes has one). Always null
+   * for a row at the next sequence.
+   */
+  readonly topPosition: number | null;
+}
+
+/**
+ * The writes of a step's messages; see {@link saveSlackHistoryStep}. Each
+ * takes its position (`messagePositions.ts`): one in a band an even one
+ * below its copy's `top_position`, by its `ts`; one at the channel's next
+ * sequence the next of Zeke's own, in sequence order. Two statements more
+ * at most.
+ */
 const writeCopied = (
   tx: Transaction,
   linked: LinkedChannel,
   kind: ChannelKind,
-  wanted: ReadonlyArray<{
-    readonly message: SlackHistoryMessage;
-    readonly sequence: number | "next";
-  }>,
+  wanted: ReadonlyArray<CopiedPlace>,
   authors: ReadonlyMap<string, string | null>,
   options: {
     /**
@@ -1538,7 +1571,7 @@ const writeCopied = (
     const deletedFirst = new Set(
       mappedRows.filter((row) => row.messageId === null && !row.skipped).map((row) => row.slackTs),
     );
-    const fresh: Array<{ readonly message: SlackHistoryMessage; readonly sequence: number }> = [];
+    const fresh: Array<FreshRow> = [];
     let aboveBandSequence: number | null = null;
     const waiting = wanted.filter(
       ({ message }) =>
@@ -1565,14 +1598,28 @@ const writeCopied = (
       }
       if (entry.sequence === "next") {
         aboveBandSequence = (aboveBandSequence ?? (yield* readLatestSequence(tx, scope))) + 1;
-        fresh.push({ message, sequence: aboveBandSequence });
+        fresh.push({ message, sequence: aboveBandSequence, topPosition: null, next: true });
       } else {
-        fresh.push({ message, sequence: entry.sequence });
+        fresh.push({
+          message,
+          sequence: entry.sequence,
+          topPosition: entry.topPosition,
+          next: false,
+        });
       }
     }
     if (fresh.length === 0) {
       return none;
     }
+    const positions = yield* copiedRowPositions(tx, scope, fresh);
+    const positionOf = (ts: string) => {
+      const position = positions.get(ts);
+      if (position === undefined) {
+        // `copiedRowPositions` gives every row of `fresh` one.
+        throw new Error("A copied message has no position.");
+      }
+      return position;
+    };
     const [latest] = yield* tx
       .execute<{ readonly change: string | number }>(
         sql`select ${latestChangeOf(linked.workspaceId, linked.channelId)} as change`,
@@ -1590,6 +1637,7 @@ const writeCopied = (
         workspaceId: linked.workspaceId,
         channelId: linked.channelId,
         sequence,
+        position: positionOf(message.ts),
         authorUserId:
           message.author === null ? null : (authors.get(message.author.slackPersonId) ?? null),
         clientMessageId: message.clientMessageId,
@@ -1756,6 +1804,51 @@ const writeCopied = (
       writtenTses: writtenMessages.map(({ message }) => message.ts),
       filesQueued,
     };
+  });
+
+/**
+ * The positions of a step's rows, by `ts` (`messagePositions.ts`): the
+ * rows at the channel's next sequence the next of Zeke's own, in their
+ * sequence order; the band's rows even ones below their copy's top
+ * position, all in one pass, so two copies' rows never meet. A band's row
+ * whose copy has no top position cannot be: a copy that found no room
+ * writes nothing, every other takes one when it is made, and the
+ * migration gave each earlier copy its own.
+ */
+const copiedRowPositions = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly channelId: string },
+  fresh: ReadonlyArray<FreshRow>,
+) =>
+  Effect.gen(function* () {
+    const positions = new Map<string, number>();
+    const next = fresh.filter((entry) => entry.next).toSorted((a, b) => a.sequence - b.sequence);
+    const live = yield* nextLivePositions(tx, scope, next.length);
+    next.forEach((entry, index) => {
+      const position = live[index];
+      if (position !== undefined) {
+        positions.set(entry.message.ts, position);
+      }
+    });
+    // In sequence order, so rows held at the same slot keep it (`evenPositions`).
+    const band = fresh
+      .filter((entry) => !entry.next)
+      .toSorted((left, right) => left.sequence - right.sequence);
+    const wanted: Array<bigint> = [];
+    for (const entry of band) {
+      if (entry.topPosition === null) {
+        return yield* Effect.die(new Error("A history copy has no top position."));
+      }
+      wanted.push(copiedPositionWanted(entry.topPosition, entry.message.ts));
+    }
+    const even = yield* evenPositions(tx, scope, wanted);
+    band.forEach((entry, index) => {
+      const position = even[index];
+      if (position !== undefined) {
+        positions.set(entry.message.ts, position);
+      }
+    });
+    return positions;
   });
 
 /**
@@ -2057,6 +2150,7 @@ export const saveSlackPickedUp = (
         const copies = yield* tx
           .select({
             top: slackHistoryCopies.top,
+            topPosition: slackHistoryCopies.topPosition,
             boundaryTs: slackHistoryCopies.boundaryTs,
             fromTs: slackHistoryCopies.fromTs,
             oldestTs: slackHistoryCopies.oldestTs,
@@ -2074,7 +2168,7 @@ export const saveSlackPickedUp = (
               ts,
             );
             if (sequence !== undefined) {
-              return sequence;
+              return { sequence, topPosition: copy.topPosition };
             }
           }
           return undefined;
@@ -2092,11 +2186,11 @@ export const saveSlackPickedUp = (
                 ? -1
                 : 0,
         );
-        const wanted = ordered.map((message) => {
+        const wanted = ordered.map((message): CopiedPlace => {
           const band = bandOf(message.ts);
           return band === undefined
-            ? { message: { ...message, aboveBand: true }, sequence: "next" as const }
-            : { message: { ...message, aboveBand: false }, sequence: band };
+            ? { message: { ...message, aboveBand: true }, sequence: "next", topPosition: null }
+            : { message: { ...message, aboveBand: false }, ...band };
         });
         const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors, {
           fillSkipped: true,

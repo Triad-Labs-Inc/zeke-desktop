@@ -21,6 +21,7 @@ import {
 } from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
 import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
+import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
 import {
   checkMentionClaims,
@@ -420,9 +421,15 @@ export interface MessageToInsert {
  * as a mention for (`null` for nobody). {@link sendMessage} and the Slack
  * writer (`slackMessages.ts`) both write through it, so a message from
  * Slack is the same row, counted and mentioned the same way.
+ *
+ * The insert also takes the next position of Zeke's rows
+ * (`livePositionSql`, `messagePositions.ts`): one probe at the end of the
+ * `(channel_id, position)` unique index inside the insert, no statement
+ * more.
  */
 export const insertMessage = (tx: Transaction, scope: ChannelScope, input: MessageToInsert) =>
   Effect.gen(function* () {
+    const position = yield* livePositionNow(scope);
     const [inserted] = yield* tx
       .insert(messages)
       .values({
@@ -438,13 +445,15 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         mentions: input.mentions,
         fileCount: input.fileCount,
         slackAuthorId: input.slackAuthorId,
+        position,
       })
-      .returning({ id: messages.id })
+      .returning({ id: messages.id, position: messages.position })
       .pipe(Effect.mapError(toDatabaseError));
     if (inserted === undefined) {
       // `insert ... returning` gives back the row it wrote.
       return yield* Effect.die(new Error("Saving a message returned no row."));
     }
+    yield* checkedPosition(inserted.position);
     if (input.parentMessageId !== null) {
       // The people it names by name follow the thread from now on.
       yield* countReply(

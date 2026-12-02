@@ -1,0 +1,108 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c8c582ac-1a54-4716-b4d4-6e8a86de5a2c",
+  "prevIds": [
+    "3e3c0b1d-6625-4fc1-b3ff-025b7b188709"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "position"
+      ],
+      "writes": [
+        "s|col|public.messages.position",
+        "n|col|public.messages.position",
+        "e|col|public.messages.position"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_history_copies",
+        "top_position"
+      ],
+      "writes": [
+        "s|col|public.slack_history_copies.top_position",
+        "n|col|public.slack_history_copies.top_position",
+        "e|col|public.slack_history_copies.top_position"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_copies",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.kind",
+        "n|col|public.messages.text",
+        "e|col|public.messages.kind",
+        "e|col|public.messages.text"
+      ],
+      "sqlHash": "c2ef46fc8ab7a18f"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "position",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "top_position",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"messages\",\"messages_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('text', 'people-added', 'slack-linked')"
+      }
+    }
+  ]
+}
