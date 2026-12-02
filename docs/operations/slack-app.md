@@ -180,27 +180,35 @@ again once it is on, and the server refuses an expiring token
   swapped, only when both posts' answers were lost (cosmetic). A bot
   post's `@channel` and `@here` are written `＠channel` and `＠here`,
   never a broadcast.
-- **Reading.** In a linked channel it is in, the bot reads for Zeke
-  before anyone's own token (`channels:history`, `groups:history`,
-  `files:read`): the link's boundary, the history copy, a message a live
-  event needs, the look for a lost post, and a download of a file left
-  in Slack. Its `message.channels` and `message.groups` deliveries are
-  worked like a person's and stored once, so a private linked channel
-  nobody connected is in keeps syncing while the bot is in it. It never
-  reads a channel that is not linked, and who sees a private channel in
-  Zeke still goes by people's own memberships. Untried with a real
-  Slack: `conversations.history` and `conversations.replies` with the
-  bot's token (their tier and limit for the app, and whether its calls
-  share a person's limit of the method), which answer a bot not in the
-  channel gets (`not_in_channel` or `channel_not_found`; both count as
-  not in), whether a refused call counts toward the limit (if it does,
-  the fallback right after it waits for the pause), and `files.info` and
-  a file download with the bot's token. Any `channel_not_found` notes
-  the bot out, a passing one or one of a channel id change included; in
-  a private channel that means no bot posts until someone adds it again.
-  Decided: if the last connected person leaves a private channel the bot
-  is in, the bot keeps syncing it to the private Zeke channel's members,
-  as it does while another connected person stays.
+- **Reading.** In a linked channel it is in, the bot reads for Zeke before
+  anyone's own token (`channels:history`, `groups:history`, `files:read`,
+  `users:read`): the link's boundary, the history copy, a message a live
+  event needs and its author, the look for a lost post, and a download of
+  a file left in Slack (as one of its four readers). It never has
+  `users:read.email`, so it reads no email. A workspace approved before
+  the bot had `users:read` must press **Approve Zeke Sync in Slack**
+  again for the bot to read authors. A missing scope keeps it off that
+  read for an hour. A message whose author nobody can read is kept under
+  "Slack user" until a later read names them (an hourly ask, or the next
+  read of Slack's people). Its
+  `message.channels` and `message.groups` deliveries are worked like a
+  person's and stored once, so a private linked channel nobody connected
+  is in keeps syncing while the bot is in it. It never reads a channel
+  that is not linked, and who sees a private channel in Zeke still goes by
+  people's own memberships. Untried with a real Slack:
+  `conversations.history` and `conversations.replies` with the bot's token
+  (their tier and limit for the app, and whether its calls share a
+  person's limit of the method), which answer a bot not in the channel
+  gets (`not_in_channel` or `channel_not_found`; both count as not in),
+  whether a refused call counts toward the limit (if it does, the fallback
+  right after it waits for the pause), and `files.info` and a file
+  download with the bot's token, and `users.info` and `bots.info` with it.
+  Any `channel_not_found` notes the bot out, a passing one or one of a
+  channel id change included; in a private channel that means no bot posts
+  until someone adds it again. Decided: if the last connected person
+  leaves a private channel the bot is in, the bot keeps syncing it to the
+  private Zeke channel's members, as it does while another connected
+  person stays.
 - With `SLACK_BOT=off` the server works as before the bot, with
   either settings file: no `scope=`, nothing in the app promises the bot,
   nothing joins, invites, reads or posts as the bot, and people without
@@ -254,7 +262,8 @@ in, its edits and deletes included, as before the bot (a Worker from
 before that skip writes it); one that names a person is written as
 before. In a narrow case, a message of someone who just joined,
 delivered through the bot alone, is skipped before Zeke has read their
-membership.
+membership. Reactions are not part of that skip: the bot has no reaction
+events.
 
 ## Scopes
 

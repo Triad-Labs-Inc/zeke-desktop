@@ -3078,37 +3078,55 @@ the steps are the header of
   `SLACK_BOT=on` only, else no query is made and every read goes as
   before): in a linked channel it is in (`findSlackBotReader`: a ready
   bot, an active link, `botInNow`), `readAsBot` reads first, through
-  `withBotToken`, for `conversations.history` and `conversations.replies`
-  in `readSlack` (the history copy, live reads such as `liveMessageAt`),
-  the link's boundary, the lost-post read of a person's post (a bot
-  post's is read once, with the bot's token), and downloads of files
-  left in Slack (the `bot` source of `slackFileReaders.ts`); people's
-  tokens read only when it does not. Never a channel that is not linked,
-  and its answer goes only where a person's would; a private channel is
-  still listed by people's own memberships alone (`listedChannels`).
-  `not_in_channel` (or any `channel_not_found`) notes the bot out
-  (`markSlackBotNotInChannel`, never a removal) and a dead token marks it
-  revoked; both fall back to people's tokens in the same run. Every other
-  answer is the caller's, as a person's would be: a rate limit or Slack
-  out of reach waits, pausing the method in `slack_pauses` (Slack's limit
-  is per app, workspace and method, whatever the token), so no other
-  token spends the shared call; a deleted file ends a download; another
-  refusal tries people's tokens. Its `users.info`, `team.info`,
-  `bots.info` (no `users:read`), `conversations.info`,
-  `chat.getPermalink` and the file copy keep people's tokens. Slack's
-  `message.*` deliveries through the bot are stored like any (the route
-  never reads `authorizations`, which names one installation of several)
-  and once (`dedupe_key`). With `SLACK_BOT=off` the live consumer skips
-  a message delivered through the bot alone (every stored
-  `authorizations` entry `is_bot`) of a private linked channel nobody
-  connected is in (`slackChannelHasConnectedMember`, the tab's
-  `no-member` test), as before the bot, its edits and deletes included; a
-  delivery naming a person, or whose `authorizations` do not read, is
-  worked as before. In a narrow case, a message of someone who just
-  joined, delivered through the bot alone, is skipped before Zeke has
-  read their membership. Decided: if the last connected person leaves a private
-  channel the bot is in, the bot keeps syncing it to the private Zeke
-  channel's members, as it does while another connected person stays.
+  `withBotToken`, for `conversations.history`, `conversations.replies`,
+  `users.info` and `bots.info` in `readSlack` (the history copy, live
+  reads such as `liveMessageAt`, a message's author), the link's boundary,
+  the lost-post read of a person's post (a bot post's is read once, with
+  the bot's token), and downloads of files left in Slack (the `bot` source
+  of `slackFileReaders.ts`, which takes one of the four readers' places);
+  people's tokens read only when it does not. Never a channel that is not
+  linked, and its answer goes only where a person's would; a private
+  channel is still listed by people's own memberships alone
+  (`listedChannels`). `not_in_channel` (or any `channel_not_found`) notes
+  the bot out (`markSlackBotNotInChannel`, never a removal) and a dead
+  token marks it revoked; both fall back to people's tokens in the same
+  run. Every other answer is the caller's, as a person's would be: a rate
+  limit or Slack out of reach waits, pausing the method in `slack_pauses`
+  (Slack's limit is per app, workspace and method, whatever the token), so
+  no other token spends the shared call; a deleted file ends a download;
+  another refusal tries people's tokens. A missing scope (`missing_scope`)
+  keeps the bot off that method in that workspace for an hour
+  (`botMissingScopeMillis`, the Worker's memory), people's tokens reading
+  meanwhile. The bot has `users:read` and never `users:read.email`: a
+  person it reads tells Zeke no email (`emailTold` false), so a stored
+  email and its match stay. Its `team.info`, `conversations.info`,
+  `chat.getPermalink` and the file copy keep people's tokens. With
+  `SLACK_BOT=on`, a message whose author nobody can read is never dropped:
+  a Slack user is kept as "Slack user" (`saveUnreadSlackPerson`, never
+  over a row a read saved, then `rematch`, so a member whose own account
+  it is is matched at once). Such a row counts as not read (a person named
+  "Slack user" with no display name, picture or match, no column of its
+  own): `users.info` is asked again for a message of theirs an hour after
+  the last try (`rereadDue`, `markSlackPersonReadTried` on `updated_at`),
+  and a read, the next read of Slack's people or a `user_change` writes it
+  over, the authors' pass then naming and matching their messages. An app
+  known only by its bot id is skipped when Slack refused it, as before,
+  and tried again later only when nobody could ask. With it off, such a
+  message is skipped, as before the bot. Slack's `message.*` deliveries
+  through the bot are stored like any (the route never reads
+  `authorizations`, which names one installation of several) and once
+  (`dedupe_key`). With `SLACK_BOT=off` the live consumer skips a message
+  delivered through the bot alone (every stored `authorizations` entry
+  `is_bot`) of a private linked channel nobody connected is in
+  (`slackChannelHasConnectedMember`, the tab's `no-member` test), as
+  before the bot, its edits and deletes included; a delivery naming a
+  person, or whose `authorizations` do not read, is worked as before. In a
+  narrow case, a message of someone who just joined, delivered through the
+  bot alone, is skipped before Zeke has read their membership. Reactions
+  are not part of that skip (the bot has no reaction events, so none come
+  through it alone). Decided: if the last connected person leaves a
+  private channel the bot is in, the bot keeps syncing it to the private
+  Zeke channel's members, as it does while another connected person stays.
 - The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
   the rules, `slack/slackBotMembership.ts` makes the calls; only with
   `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or
@@ -3783,10 +3801,11 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   server.
 - An unknown author is read once (`users.info`, `team.info` for another
   company's name, `bots.info` for an app) with the first token of the
-  channel that answers (`listSlackChannelReaders`: those in it first);
-  a revoked token marks that account and the next one is tried. Slack's
-  `Retry-After` is saved per workspace and method in `slack_pauses`, so
-  every consumer waits it out.
+  channel that answers (with `SLACK_BOT=on`, the bot first for
+  `users.info` and `bots.info`; then `listSlackChannelReaders`: those in
+  it first); a revoked token marks that account and the next one is tried.
+  Slack's `Retry-After` is saved per workspace and method in
+  `slack_pauses`, so every consumer waits it out.
 - Text: `packages/shared/src/slackText.ts` reads Slack's `text` (not its
   blocks) into Zeke's Markdown; `<@U…>` becomes a member's token for a
   matched person (so they are notified as for any mention), else the
@@ -4888,19 +4907,19 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   posts' answers were lost.
 - The history copy on Slack's slow tier, and the lost-post lookup's
   pages of 15.
-- The bot as a reader: `conversations.history` and
-  `conversations.replies` with the bot's token (their tier and limit for
-  our app, and whether its calls share a person's limit of the method, as
-  Zeke assumes), which answer a bot not in the channel gets (Slack lists
-  `not_in_channel` for `conversations.history`, only
-  `channel_not_found` for `conversations.replies`; both count as not in),
-  whether a refused call counts toward the limit (if it does, the
-  fallback right after it waits for the pause), and `files.info` and a
-  file download with the bot's token. Any `channel_not_found` notes the
-  bot out, a passing one or one of a channel id change included; in a
-  private channel that means no bot posts until someone adds it again.
-  (Which duplicate shape Slack sends is listed with the bot's posts;
-  Slack's events page says one delivery per event, naming one
+- The bot as a reader: `conversations.history` and `conversations.replies`
+  with the bot's token (their tier and limit for our app, and whether its
+  calls share a person's limit of the method, as Zeke assumes), which
+  answer a bot not in the channel gets (Slack lists `not_in_channel` for
+  `conversations.history`, only `channel_not_found` for
+  `conversations.replies`; both count as not in), whether a refused call
+  counts toward the limit (if it does, the fallback right after it waits
+  for the pause), and `files.info` and a file download with the bot's
+  token, and `users.info` and `bots.info` with it. Any `channel_not_found`
+  notes the bot out, a passing one or one of a channel id change included;
+  in a private channel that means no bot posts until someone adds it
+  again. (Which duplicate shape Slack sends is listed with the bot's
+  posts; Slack's events page says one delivery per event, naming one
   installation.)
 - Writing to Slack: whether a user-token post shows an app label, whether
   its event carries `client_msg_id` and the text unchanged, the clock
