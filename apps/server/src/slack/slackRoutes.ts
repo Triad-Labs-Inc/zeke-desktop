@@ -1081,10 +1081,10 @@ const iconHeaders = {
 };
 
 /**
- * `GET /api/slack/icons/<token>`: the picture of a Zeke Sync bot post's
- * author (`slack/slackIcons.ts`). Public: Slack fetches it with no
- * credentials, so it never asks `Auth`. Nothing here logs or answers the
- * token.
+ * `GET /api/slack/icons/<token>` (and `HEAD`, the same with no body):
+ * the picture of a Zeke Sync bot post's author (`slack/slackIcons.ts`).
+ * Public: Slack fetches it with no credentials, so it never asks `Auth`.
+ * Nothing here logs or answers the token.
  */
 const slackIcon = (token: string) =>
   Effect.gen(function* () {
@@ -1098,6 +1098,26 @@ const slackIcon = (token: string) =>
       headers: iconHeaders,
     });
   });
+
+/**
+ * The answer to `HEAD`: `GET`'s status and headers (its content type and
+ * length among them), with no body. An icon's `HEAD` takes the same
+ * checks, and the same cache read or picture fetch, as its `GET`, in case
+ * Slack or a proxy asks it first (untried).
+ */
+const withoutBody = (answer: HttpServerResponse.HttpServerResponse) => {
+  const body = answer.body;
+  const headers: Record<string, string> = { ...answer.headers };
+  const contentType: unknown = Reflect.get(body, "contentType");
+  const contentLength: unknown = Reflect.get(body, "contentLength");
+  if (typeof contentType === "string") {
+    headers["content-type"] = contentType;
+  }
+  if (typeof contentLength === "number") {
+    headers["content-length"] = String(contentLength);
+  }
+  return HttpServerResponse.empty({ status: answer.status, headers });
+};
 
 /** Whether a request path is one of the Slack routes outside `/api/workspaces`. */
 export const isSlackPath = (pathname: string) =>
@@ -1128,9 +1148,12 @@ export const handleSlackRequest = Effect.gen(function* () {
   }
   if (pathname.startsWith(slackIconsPathPrefix)) {
     const token = slackIconTokenOf(pathname);
-    return request.method === "GET" && token !== undefined
-      ? yield* answerFailures(slackIcon(token))
-      : iconNotFound();
+    const method = request.method;
+    const answer =
+      (method === "GET" || method === "HEAD") && token !== undefined
+        ? yield* answerFailures(slackIcon(token))
+        : iconNotFound();
+    return method === "HEAD" ? withoutBody(answer) : answer;
   }
   return HttpServerResponse.text("Not found", { status: 404 });
 });

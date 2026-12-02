@@ -106,6 +106,9 @@ export const fetchPicture = (
     },
     catch: () => new PictureRefused(),
   }).pipe(
+    // The body is read under the same time limit. A timeout interrupts
+    // the read without cancelling the body's stream: the Worker drops it
+    // when the response ends.
     Effect.flatMap((body) =>
       body === undefined ? Effect.succeed(undefined) : readPicture(body, rules),
     ),
