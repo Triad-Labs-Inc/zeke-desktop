@@ -64,7 +64,7 @@ interface Inviting {
  * works, else "Not in Zeke". A server before tabs answers every person
  * (apps and other companies included, as 0.1.10 showed them), with no
  * filter. The main process holds the pages of the tab on screen only
- * (`view.people.tab`), and this tab's loads are those of every paged tab
+ * (`view.people.show`), and this tab's loads are those of every paged tab
  * (`useSlackTabLoads`), with the next page on Show more, after which the
  * focus moves to the first new row. Owners and admins match a member by
  * hand ("Match", "Change") and make a single-use invite link for one not
