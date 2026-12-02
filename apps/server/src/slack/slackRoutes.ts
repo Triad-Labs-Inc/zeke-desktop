@@ -890,7 +890,10 @@ const slackEvents = Effect.gen(function* () {
     const revoked = decodeTokensRevoked(json);
     if (Option.isSome(revoked)) {
       const event: TokensRevokedEvent = revoked.value.event;
-      yield* tellSlackChangedAfter(slack.tokensRevoked(teamId, event.tokens.oauth ?? []));
+      // A bot user's revoked token ends the bot alone; the workspace stays.
+      yield* tellSlackChangedAfter(
+        slack.tokensRevoked(teamId, event.tokens.oauth ?? [], event.tokens.bot ?? []),
+      );
     }
   } else if (envelope.value.event.type === "app_uninstalled") {
     yield* tellSlackChangedAfter(

@@ -34,6 +34,7 @@ import {
   readTokenKeyBytes,
   SlackTokenKeyInvalid,
   SlackTokenUnreadable,
+  tokenAdditionalData,
 } from "../src/slack/slackTokens.ts";
 import { fakeSlackApp, makeFakeSlack } from "./fakeSlack.ts";
 
@@ -72,6 +73,38 @@ describe("token encryption", () => {
       ]) {
         assert.instanceOf(yield* Effect.flip(attempt), SlackTokenUnreadable);
       }
+    }),
+  );
+
+  it.effect("binds a bot token to the workspace and the Slack team, never to a person's row", () =>
+    Effect.gen(function* () {
+      const key = yield* Effect.promise(() => importTokenKey(new Uint8Array(32).fill(7)));
+      const bot = { kind: "bot", workspaceId: owner.workspaceId, slackTeamId: "T0TEST" } as const;
+      const stored = yield* encryptToken(key, "a-made-up-bot-token", bot);
+      assert.strictEqual(yield* decryptToken(key, stored, bot), "a-made-up-bot-token");
+      assert.strictEqual(
+        new TextDecoder().decode(tokenAdditionalData(bot)),
+        `slack-bot-token:v1:${owner.workspaceId}:T0TEST`,
+      );
+      for (const attempt of [
+        decryptToken(key, stored, { ...bot, slackTeamId: "T0OTHER" }),
+        decryptToken(key, stored, {
+          ...bot,
+          workspaceId: "00000000-0000-4000-8000-000000000002",
+        }),
+        // A person whose id is the team's reads it as a user token: refused.
+        decryptToken(key, stored, { workspaceId: owner.workspaceId, userId: "T0TEST" }),
+      ]) {
+        assert.instanceOf(yield* Effect.flip(attempt), SlackTokenUnreadable);
+      }
+      const userStored = yield* encryptToken(key, "a-made-up-user-token", {
+        workspaceId: owner.workspaceId,
+        userId: "T0TEST",
+      });
+      assert.instanceOf(
+        yield* Effect.flip(decryptToken(key, userStored, bot)),
+        SlackTokenUnreadable,
+      );
     }),
   );
 

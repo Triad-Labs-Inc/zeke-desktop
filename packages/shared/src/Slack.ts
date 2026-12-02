@@ -210,6 +210,9 @@ export const FinishSlackConnectRequest = Schema.Struct({ code: SlackFinishCode }
 
 export type FinishSlackConnectRequest = typeof FinishSlackConnectRequest.Type;
 
+/** The Zeke Sync bot of a workspace's Slack connection: never approved, ready, or its token gone. */
+export const slackBotStates = ["none", "ready", "revoked"] as const;
+
 /** Whether a Zeke workspace's link to its Slack workspace is in use. */
 export const SlackWorkspaceStatus = Schema.Literals(["connected", "disconnected"]);
 
@@ -238,6 +241,29 @@ export const slackConnectionFields = {
        * app was uninstalled there). `null` while connected.
        */
       disconnectedBy: Schema.NullOr(Schema.Literals(["admin", "slack"])),
+      /**
+       * The Zeke Sync bot, which posts for people with no connected Slack
+       * account: `none` (never approved), `ready`, or `revoked` (its token
+       * went: Slack ended it, this server can no longer read it, or the
+       * connection ended), and who approved it, while ready (left out once
+       * that user is deleted). Left out entirely by a server with
+       * `SLACK_BOT=off`, and by one before the bot: then nothing may
+       * promise the bot. Optional, so such an answer still reads.
+       */
+      bot: Schema.optionalKey(
+        Schema.Struct({
+          state: Schema.Literals(slackBotStates),
+          approvedByName: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /**
+       * Whether this member may approve Zeke Sync in Slack ("Approve Zeke
+       * Sync in Slack", which connects the workspace again to the same
+       * Slack workspace, asking for the bot): an owner or admin of a
+       * connected workspace on a server with `SLACK_BOT=on`. Left out
+       * otherwise.
+       */
+      canApproveBot: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   /**

@@ -16,6 +16,12 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   (https://docs.slack.dev/reference/methods/oauth.v2.access).
  * - `auth.test`, `auth.revoke`: by the bearer token; a revoked token is
  *   `token_revoked`.
+ * - With a bot ({@link FakeSlack.approve}'s last argument, as `scope=`
+ *   asks), the answer carries the team's one bot token too (the same one
+ *   while it works), `token_type` `bot`, its scopes, `bot_user_id` and
+ *   `app_id`, and `auth.test` with it answers the bot's user and
+ *   `bot_id`; it can carry `refresh_token` and `expires_in`, as token
+ *   rotation would.
  * - Approving again as a person whose token still works answers that same
  *   token, as Slack hands the same grant back with the scopes added
  *   (https://docs.slack.dev/authentication/installing-with-oauth#appending_scopes).
@@ -116,6 +122,14 @@ export const fakeSlackSetUp: SlackSetUp = {
   botOn: false,
 };
 
+/** The bot's scopes the stand-in grants unless told otherwise. */
+export const fakeBotScopes =
+  "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history";
+
+/** The stand-in's bot user of a team (Zeke Sync's), and the bot's id. */
+export const fakeBotUserId = (teamId: string) => `U0BOT${teamId.slice(-6)}`;
+export const fakeBotId = (teamId: string) => `B0BOT${teamId.slice(-6)}`;
+
 /** The scopes the stand-in grants unless told otherwise: everything Zeke asks for. */
 export const fakeGrantedScopes =
   "channels:read,groups:read,channels:history,groups:history,chat:write,reactions:read,reactions:write,files:read,files:write,users:read,users:read.email,team:read,channels:write,groups:write";
@@ -154,13 +168,24 @@ interface PendingCode {
   readonly redirectUri: string;
   /** The scopes granted, or `undefined` for those of {@link FakeSlack.grantScopes} at the exchange. */
   readonly scopes: string | undefined;
+  /** The bot Slack installs too (`scope=` asked), and whether its grant rotates. */
+  readonly bot: FakeBotApproval | undefined;
   used: boolean;
+}
+
+/** How {@link FakeSlack.approve} installs the bot: its scopes, rotating tokens, or no `bot_user_id`. */
+export interface FakeBotApproval {
+  readonly scopes?: string;
+  readonly rotating?: boolean;
+  readonly omitBotUserId?: boolean;
 }
 
 interface IssuedToken {
   readonly teamId: string;
   readonly userId: string;
   readonly scopes: ReadonlyArray<string>;
+  /** The bot's id, for a bot token. */
+  readonly botId?: string;
   revoked: boolean;
 }
 
@@ -497,6 +522,7 @@ export const makeFakeSlack = () => {
   let posted = 0;
   let omitTeamName = false;
   let enterpriseInstall = false;
+  let nullBotFields = false;
   let grantedScopes: string = fakeGrantedScopes;
   let issued = 0;
   const heldUntilNext = new Set<string>();
@@ -542,14 +568,55 @@ export const makeFakeSlack = () => {
           scopes: scopes.split(","),
           revoked: false,
         });
+        // The team's one bot: the same token again while it works, as an
+        // installation keeps one bot token.
+        const bot = pending.bot;
+        const botUserId = fakeBotUserId(pending.teamId);
+        const botToken =
+          bot === undefined
+            ? undefined
+            : ([...tokens.entries()].find(
+                ([, known]) =>
+                  !known.revoked && known.teamId === pending.teamId && known.botId !== undefined,
+              )?.[0] ?? `fake-bot-token-${crypto.randomUUID()}`);
+        if (bot !== undefined && botToken !== undefined) {
+          tokens.set(botToken, {
+            teamId: pending.teamId,
+            userId: botUserId,
+            scopes: (bot.scopes ?? fakeBotScopes).split(","),
+            botId: fakeBotId(pending.teamId),
+            revoked: false,
+          });
+        }
         return json({
           ok: true,
           app_id: "A0000TEST1",
+          ...(bot === undefined || botToken === undefined
+            ? nullBotFields
+              ? {
+                  access_token: null,
+                  token_type: null,
+                  scope: null,
+                  bot_user_id: null,
+                  refresh_token: null,
+                  expires_in: null,
+                }
+              : {}
+            : {
+                access_token: botToken,
+                token_type: "bot",
+                scope: bot.scopes ?? fakeBotScopes,
+                ...(bot.omitBotUserId === true ? {} : { bot_user_id: botUserId }),
+                ...(bot.rotating === true
+                  ? { refresh_token: "fake-refresh-token", expires_in: 43_200 }
+                  : {}),
+              }),
           authed_user: {
             id: pending.userId,
             scope: scopes,
             access_token: token,
             token_type: "user",
+            ...(nullBotFields ? { refresh_token: null, expires_in: null } : {}),
           },
           ...(enterpriseInstall
             ? {
@@ -587,9 +654,10 @@ export const makeFakeSlack = () => {
           ok: true,
           url: "https://example-team.slack.com/",
           team: teamName(known.teamId),
-          user: "ada",
+          user: known.botId === undefined ? "ada" : "zeke_sync",
           team_id: known.teamId,
           user_id: known.userId,
+          ...(known.botId === undefined ? {} : { bot_id: known.botId }),
         });
       }
       case "bots.info":
@@ -1377,6 +1445,7 @@ export const makeFakeSlack = () => {
       person: { readonly id: string; readonly teamId: string },
       redirectUri: string,
       scopes?: string,
+      bot?: FakeBotApproval,
     ) => {
       const code = `0000.${crypto.randomUUID()}`;
       codes.set(code, {
@@ -1384,10 +1453,16 @@ export const makeFakeSlack = () => {
         userId: person.id,
         redirectUri,
         scopes,
+        bot,
         used: false,
       });
       return code;
     },
+    /** The live bot token of `teamId`, if Slack installed the bot there. */
+    botTokenOf: (teamId: string) =>
+      [...tokens.entries()].find(
+        ([, known]) => !known.revoked && known.teamId === teamId && known.botId !== undefined,
+      )?.[0],
     /** Adds a person to the stand-in's Slack (or replaces the one with that id). */
     addUser: (user: FakeSlackUser) => {
       const index = users.findIndex((entry) => entry.id === user.id);
@@ -1481,6 +1556,10 @@ export const makeFakeSlack = () => {
     answerAsEnterpriseInstall: () => {
       enterpriseInstall = true;
     },
+    /** A user-only `oauth.v2.access` answers the bot's fields as `null` from now on. */
+    answerNullBotFields: () => {
+      nullBotFields = true;
+    },
   };
 };
 
@@ -1536,11 +1615,15 @@ export const slackEvents = {
     challenge,
     type: "url_verification",
   }),
-  tokensRevoked: (teamId: string, userIds: ReadonlyArray<string>) => ({
+  tokensRevoked: (
+    teamId: string,
+    userIds: ReadonlyArray<string>,
+    botUserIds: ReadonlyArray<string> = [],
+  ) => ({
     token: "XXYYZZ",
     team_id: teamId,
     api_app_id: "A0000TEST1",
-    event: { type: "tokens_revoked", tokens: { oauth: [...userIds], bot: [] } },
+    event: { type: "tokens_revoked", tokens: { oauth: [...userIds], bot: [...botUserIds] } },
     type: "event_callback",
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     event_time: 1_700_000_000,
