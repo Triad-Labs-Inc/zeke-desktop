@@ -560,6 +560,46 @@ describe("the positions backfill", () => {
   );
 
   it.live(
+    "finds a ready channel to mend however many channels wait for their backfill, whatever their ids",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ids = [team.channelId];
+          for (const name of ["one", "two", "three"]) {
+            const id = (yield* createChannel(yield* team.memberOf(team.owner), {
+              name,
+              visibility: "public",
+            })).id;
+            ids.push(id);
+          }
+          const sorted = ids.toSorted();
+          const ready = sorted.at(-1) ?? "";
+          for (const id of ids) {
+            yield* team.send(`in ${id}`, { to: id });
+          }
+          // More waiting channels than the limit, all with lower ids.
+          for (const id of sorted.slice(0, -1)) {
+            yield* forgetPositionsForTests(id);
+          }
+          const [row] = yield* rowsOf(ready);
+          yield* clearMessagePositionForTests(row?.id ?? "");
+          const run = yield* backfillMessagePositions({
+            budgetMillis: 60_000,
+            onlyWorkspaceIds: [team.workspaceId],
+            mendLimit: 2,
+          });
+          assert.deepStrictEqual([run.mended, run.channelsReady], [1, 4]);
+          for (const id of ids) {
+            assertSequenceOrder(yield* rowsOf(id), id);
+            assert.isTrue((yield* positionStateForTests(id)).positionsReady);
+          }
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
     "places copied rows whose copy is gone by their time in sequence order, and starts a channel again when one turns up behind the first pass",
     () =>
       atLocalDatabase(

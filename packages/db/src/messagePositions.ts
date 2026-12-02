@@ -405,6 +405,8 @@ export const backfillMessagePositions = (options: {
   readonly budgetMillis: number;
   readonly batchSize?: number;
   readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+  /** How many channels it mends at most; for tests. */
+  readonly mendLimit?: number;
 }): Effect.Effect<PositionBackfillRun, DatabaseError, Database> =>
   Effect.gen(function* () {
     const batchSize = options.batchSize ?? positionBatchSize;
@@ -414,7 +416,10 @@ export const backfillMessagePositions = (options: {
       batches: 0,
       failures: 0,
       restarted: 0,
-      mended: yield* mendChannelsMissingPositions(options.onlyWorkspaceIds),
+      mended: yield* mendChannelsMissingPositions(
+        options.onlyWorkspaceIds,
+        options.mendLimit ?? mendLimit,
+      ),
       timeUp: false,
     };
     for (;;) {
@@ -954,38 +959,36 @@ const lockCopies = (
     .for("update")
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
-/** How many channels one run looks at for rows with no position. */
-const mendProbes = 1000;
+/** How many channels one run mends at most (each a locked reset, see below). */
+const mendLimit = 100;
 
 /**
- * The walk that finds the channels with rows that have no position: one
- * probe of `messages_position_missing_idx` per such channel, in channel
- * order, ready or not, at most {@link mendProbes}; then only the ready
- * ones are kept. Exported for the plan test.
+ * The ready channels that have rows with no position, the first `limit`
+ * by id. It reads only ready channels (`channels` is small) and asks
+ * `messages_position_missing_idx` one probe each, so channels waiting for
+ * their backfill, however many and whatever their ids, never hide a ready
+ * one, and once every channel is ready the index is empty and each probe
+ * finds nothing at once. The cost is bounded by the channels table, read
+ * once an hour. A walk over the index's distinct channels would count
+ * the waiting ones too, and a cursor kept between runs would need a
+ * column. Exported for the plan test.
  */
-export const mendWalkStatement = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
-  sql`with recursive missing(channel_id, step) as (
-      (select channel_id, 1 from ${messages} where position is null
-        order by channel_id limit 1)
-      union all
-      select (select next.channel_id from ${messages} as next
-          where next.position is null and next.channel_id > missing.channel_id
-          order by next.channel_id limit 1),
-        missing.step + 1
-      from missing
-      where missing.channel_id is not null and missing.step < ${mendProbes}
-    )
-    select channel.id, channel.workspace_id
-    from missing
-    join ${channels} as channel on channel.id = missing.channel_id
-    where channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}`;
+export const mendWalkStatement = (
+  onlyWorkspaceIds: ReadonlyArray<string> | undefined,
+  limit: number = mendLimit,
+) =>
+  sql`select channel.id, channel.workspace_id from ${channels} as channel
+    where channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}
+      and exists (select 1 from ${messages} as missing
+        where missing.channel_id = channel.id and missing.position is null)
+    order by channel.id
+    limit ${limit}`;
 
 /**
  * Mends the ready channels that have rows with no position (see the top).
- * The walk ({@link mendWalkStatement}) visits every channel with rows
- * missing a position, ready or not, at most {@link mendProbes} a run, so
- * while many channels wait for the backfill a ready one may only be found
- * in a later run. Each one found is made not ready in one transaction:
+ * They are found by {@link mendWalkStatement}, which looks only at ready
+ * channels, at most {@link mendLimit} mended a run (the rest at the next).
+ * Each one found is made not ready in one transaction:
  * the channel row locked for update and checked again, its copies' rows
  * locked, every position of its messages and copies back to null,
  * `positions_ready` false and any progress row deleted. The backfill then
@@ -1001,12 +1004,13 @@ export const mendWalkStatement = (onlyWorkspaceIds: ReadonlyArray<string> | unde
  */
 export const mendChannelsMissingPositions = (
   onlyWorkspaceIds: ReadonlyArray<string> | undefined,
+  limit: number = mendLimit,
 ): Effect.Effect<number, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const broken = yield* drizzle
       .execute<{ readonly id: string; readonly workspace_id: string }>(
-        mendWalkStatement(onlyWorkspaceIds),
+        mendWalkStatement(onlyWorkspaceIds, limit),
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
