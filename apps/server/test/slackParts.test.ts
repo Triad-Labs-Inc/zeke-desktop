@@ -25,6 +25,7 @@ import {
 } from "../src/slack/slackOAuth.ts";
 import { SlackMessage, slackFilesOf } from "../src/slack/slackInbound.ts";
 import { slackEventDedupeKey, slackUserEvents } from "../src/slack/slackRoutes.ts";
+import { isZekeSyncPost, senderOf } from "../src/slack/zekeSyncPosts.ts";
 import { askReadMarksOf, botOnOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
 import { isSlackSigned, slackSignatureOf } from "../src/slack/slackSignature.ts";
 import {
@@ -651,5 +652,42 @@ describe("what a stored Slack event is about", () => {
       ),
     );
     assert.isNull(slackEventDedupeKey(envelope({ type: "channel_rename" })));
+  });
+});
+
+describe("a message of the workspace's own Zeke Sync bot", () => {
+  const ours = { botId: "B0000ZEK01", botUserId: "U0000ZEK01", appId: "A0000ZEK01" };
+  const withoutUser = { ...ours, botUserId: null };
+
+  it("is known by any of its ids, never with another person's user once the bot user is known", () => {
+    assert.isTrue(isZekeSyncPost(ours, senderOf({ bot_id: "B0000ZEK01" })));
+    assert.isTrue(isZekeSyncPost(ours, senderOf({ user: "U0000ZEK01" })));
+    assert.isTrue(isZekeSyncPost(ours, senderOf({ bot_id: "B0000OTH01", app_id: "A0000ZEK01" })));
+    assert.isFalse(isZekeSyncPost(ours, senderOf({ app_id: "A0000ZEK01" })));
+    assert.isFalse(
+      isZekeSyncPost(
+        ours,
+        senderOf({ user: "U0000ADA01", bot_id: "B0000ZEK01", app_id: "A0000ZEK01" }),
+      ),
+    );
+    assert.isFalse(isZekeSyncPost(null, senderOf({ bot_id: "B0000ZEK01" })));
+  });
+
+  it("with its bot user unknown, a message with a user is ours by our bot id alone, never our app id", () => {
+    assert.isTrue(
+      isZekeSyncPost(withoutUser, senderOf({ user: "U0000ZEK01", bot_id: "B0000ZEK01" })),
+    );
+    assert.isFalse(
+      isZekeSyncPost(withoutUser, senderOf({ user: "U0000ADA01", app_id: "A0000ZEK01" })),
+    );
+    assert.isFalse(
+      isZekeSyncPost(
+        withoutUser,
+        senderOf({ user: "U0000ADA01", bot_id: "B0000OTH01", app_id: "A0000ZEK01" }),
+      ),
+    );
+    assert.isTrue(
+      isZekeSyncPost(withoutUser, senderOf({ bot_id: "B0000OTH01", app_id: "A0000ZEK01" })),
+    );
   });
 });

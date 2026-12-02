@@ -36,23 +36,25 @@ export const senderOf = (message: unknown): SlackSender => ({
 
 /**
  * Whether a message is a post of `bot` (the workspace's Zeke Sync bot,
- * `LinkedChannel.zekeSyncBot`): never one with a person's `user`; else its
- * `bot_id`, its bot user as `user`, or our app's `app_id` on a bot's
- * message (with a `bot_id`). A person's own post made through our app is
- * never ours by its `app_id` alone.
+ * `LinkedChannel.zekeSyncBot`): its `bot_id`, its bot user as `user`, or
+ * our app's `app_id` on a bot's message (with a `bot_id`).
+ *
+ * - With our bot user known, a message whose `user` is someone else is
+ *   never ours: a person's own post made through our app may carry our
+ *   `app_id`.
+ * - With our bot user unknown, a message with a `user` is ours only by
+ *   our `bot_id`, never by our `app_id`: a person's own post may carry
+ *   the app's id, but never the bot's.
  */
 export const isZekeSyncPost = (bot: LinkedChannel["zekeSyncBot"], sender: SlackSender) => {
   if (bot === null) {
     return false;
   }
-  if (sender.user !== null && sender.user !== bot.botUserId) {
-    return false;
+  const byBotId = bot.botId !== null && sender.botId === bot.botId;
+  if (sender.user !== null) {
+    return bot.botUserId === null ? byBotId : sender.user === bot.botUserId;
   }
-  return (
-    (bot.botId !== null && sender.botId === bot.botId) ||
-    (bot.botUserId !== null && sender.user === bot.botUserId) ||
-    (bot.appId !== null && sender.botId !== null && sender.appId === bot.appId)
-  );
+  return byBotId || (bot.appId !== null && sender.botId !== null && sender.appId === bot.appId);
 };
 
 /**

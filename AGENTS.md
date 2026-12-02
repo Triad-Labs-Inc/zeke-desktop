@@ -3674,9 +3674,10 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   person found in none of them is refused, as one with no picture.
 - The Zeke Sync bot's own posts (`isZekeSyncPost` in
   `slack/zekeSyncPosts.ts`, shared with the consumer's lost-post read:
-  never a message with a person's `user`; else the workspace's bot id, its
-  bot user, or our app's id on a bot's message, from
-  `LinkedChannel.zekeSyncBot`) are never written as new messages: one
+  never a message with another person's `user` once the bot user is known,
+  and with it unknown a message with a `user` only by the bot id; else the
+  workspace's bot id, its bot user, or our app's id on a bot's message,
+  from `LinkedChannel.zekeSyncBot`) are never written as new messages: one
   whose answer is not back is adopted by its bot job (thread, text, and
   the name it carried), any other is dropped with a fixed log line; a
   `message_changed` of one the map holds as posted by the bot is ignored;

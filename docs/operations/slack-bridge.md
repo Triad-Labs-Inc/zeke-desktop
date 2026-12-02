@@ -660,10 +660,11 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   is copied as the Zeke Sync app, under Slack's name for the app, not as
   its author. Live, Zeke's own bot posts are never copied back.
 - **Untried with real Slack:** how Slack shapes the event of a bot post
-  with a `username` and `icon_url` (which of `bot_id`, `user` and
-  `app_id` it carries, and its subtype; any one id counts as ours, never
-  with a person's `user`), whether `chat.update` keeps the name and
-  picture of a bot post, whether a person's own post through our app
+  with a `username` and `icon_url` (which of `bot_id`, `user` and `app_id`
+  it carries, and its subtype; any one id counts as ours, never with
+  another person's `user`; with our bot user unknown, a message with a
+  `user` counts only by our bot id), whether `chat.update` keeps the name
+  and picture of a bot post, whether a person's own post through our app
   carries our `app_id`, `@channel` and `@here` posted by the bot (they
   are sent as for a person's post; a workspace that limits them answers
   `restricted`), `conversations.join` after a bot post's
