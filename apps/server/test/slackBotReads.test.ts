@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ageSlackPersonForTests,
   makeSlackEventsDueForTests,
   makeSlackJobsDueForTests,
   slackJobsForTests,
@@ -1280,6 +1281,261 @@ describe("a message's author, read as the bot", () => {
             assert.deepStrictEqual(callersOf(team, "users.info"), [team.slack.people.ada.id]);
             assert.strictEqual(botCalls(team).length, callsBefore);
             assert.include(yield* textsOf(team, linked, off.fetchSlack), "Dana while off");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+describe("a message whose author nobody can read", () => {
+  it.live(
+    "is kept under a Slack user, whom the next read of Slack's people names and matches",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            team.slack.refuseCalls("users.info", "user_not_found");
+            yield* deliverAndTake(
+              team,
+              hiringMessage(team, { user: dana, text: "Unread author", ts: liveTs() }, [
+                { userId: botUserOf(team), isBot: true },
+              ]),
+            );
+            const before = (yield* pageOf(team, linked, team.ada)).find(
+              (message) => message.text === "Unread author",
+            );
+            assert.strictEqual(before?.slackAuthor?.name, "Slack user");
+            assert.isNull(before?.author);
+            // Slack answers again, and Dana's email is Grace's: the next read
+            // of Slack's people (here Refresh) names her, and the authors'
+            // pass names and matches her message.
+            team.slack.refuseCalls("users.info", null);
+            team.slack.addUser({
+              id: dana,
+              teamId: team.slack.teams.test.id,
+              realName: "Dana Okafor",
+              email: team.grace.user.email,
+              emailConfirmed: true,
+            });
+            const refreshed = yield* team.fetchSlack(
+              workspaceSlackRefreshPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {}),
+            );
+            assert.strictEqual(refreshed.status, 200);
+            yield* team.takeAuthors();
+            const after = (yield* pageOf(team, linked, team.ada)).find(
+              (message) => message.text === "Unread author",
+            );
+            assert.deepInclude(after?.author ?? {}, { userId: team.grace.user.id });
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "with SLACK_BOT=off: skipped, as before the bot",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const off = team.withSetUp(fakeSlackSetUp);
+            team.slack.refuseCalls("users.info", "user_not_found");
+            const response = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.message(team.slack.teams.test.id, general, {
+                  type: "message",
+                  user: dana,
+                  text: "Unread while off",
+                  ts: liveTs(),
+                }),
+              ),
+            );
+            assert.strictEqual(response.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.notInclude(yield* textsOf(team, linked, off.fetchSlack), "Unread while off");
+            assert.isTrue(
+              team.logLines.some((line) =>
+                line.includes("A Slack message with no author Zeke can read was skipped."),
+              ),
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+/** Dana's message in hiring, delivered through the bot. */
+const fromDana = (team: SlackTeam, text: string) =>
+  deliverAndTake(
+    team,
+    hiringMessage(team, { user: dana, text, ts: liveTs() }, [
+      { userId: botUserOf(team), isBot: true },
+    ]),
+  );
+
+/** The Slack author's name of the message with `text`, as Ada reads it. */
+const authorNameOf = (team: SlackTeam, linked: Linked, text: string) =>
+  Effect.gen(function* () {
+    return (yield* pageOf(team, linked, team.ada)).find((message) => message.text === text)
+      ?.slackAuthor?.name;
+  });
+
+describe("a Slack user not read yet", () => {
+  it.live(
+    "is read again an hour after the last try, and named by it",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            team.slack.refuseCalls("users.info", "user_not_found");
+            yield* fromDana(team, "First");
+            assert.strictEqual(yield* authorNameOf(team, linked, "First"), "Slack user");
+            team.slack.refuseCalls("users.info", null);
+            team.slack.addUser({
+              id: dana,
+              teamId: team.slack.teams.test.id,
+              realName: "Dana Okafor",
+            });
+            // Within the hour: not asked again.
+            team.slack.callers.splice(0);
+            yield* fromDana(team, "Second");
+            assert.deepStrictEqual(callersOf(team, "users.info"), []);
+            assert.strictEqual(yield* authorNameOf(team, linked, "Second"), "Slack user");
+            // An hour later: asked, and named; the authors' pass names the rest.
+            yield* onDatabase(
+              team.database,
+              ageSlackPersonForTests(team.workspaceId, dana, 2 * 3600),
+            );
+            yield* fromDana(team, "Third");
+            assert.deepStrictEqual(callersOf(team, "users.info"), [botUserOf(team)]);
+            assert.strictEqual(yield* authorNameOf(team, linked, "Third"), "Dana Okafor");
+            yield* team.takeAuthors();
+            assert.strictEqual(yield* authorNameOf(team, linked, "First"), "Dana Okafor");
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "a read that fails again keeps them, and waits another hour",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            team.slack.refuseCalls("users.info", "user_not_found");
+            yield* fromDana(team, "First");
+            yield* onDatabase(
+              team.database,
+              ageSlackPersonForTests(team.workspaceId, dana, 2 * 3600),
+            );
+            team.slack.callers.splice(0);
+            yield* fromDana(team, "Second");
+            assert.deepStrictEqual(callersOf(team, "users.info"), [botUserOf(team)]);
+            assert.strictEqual(yield* authorNameOf(team, linked, "Second"), "Slack user");
+            team.slack.callers.splice(0);
+            yield* fromDana(team, "Third");
+            assert.deepStrictEqual(callersOf(team, "users.info"), []);
+            assert.strictEqual(yield* authorNameOf(team, linked, "Third"), "Slack user");
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "a member whose own account is that Slack user is matched at once",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            const grace = "U0000GRA01";
+            yield* connect(
+              team,
+              team.grace,
+              { id: grace, teamId: team.slack.teams.test.id },
+              { purpose: "own" },
+            );
+            team.slack.refuseCalls("users.info", "user_not_found");
+            yield* deliverAndTake(
+              team,
+              hiringMessage(team, { user: grace, text: "Grace in Slack", ts: liveTs() }, [
+                { userId: botUserOf(team), isBot: true },
+              ]),
+            );
+            const shown = (yield* pageOf(team, linked, team.ada)).find(
+              (message) => message.text === "Grace in Slack",
+            );
+            assert.deepInclude(shown?.author ?? {}, { userId: team.grace.user.id });
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+});
+
+/** An unknown app's message in hiring, delivered through the bot. */
+const appMessage = (team: SlackTeam, text: string) =>
+  hiringMessage(team, { subtype: "bot_message", bot_id: "B0000UNK01", text, ts: liveTs() }, [
+    { userId: botUserOf(team), isBot: true },
+  ]);
+
+describe("an app's message nobody can read", () => {
+  it.live(
+    "is skipped when Slack refused it, as before, with no retry",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            const results = yield* deliverAndTake(team, appMessage(team, "Unknown app"));
+            assert.deepStrictEqual(callersOf(team, "bots.info").slice(-1), [botUserOf(team)]);
+            assert.deepStrictEqual(
+              results.map((result) => result.retryInSeconds),
+              [null],
+            );
+            assert.notInclude(yield* textsOf(team, linked), "Unknown app");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "is tried again later when nobody could ask Slack",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            yield* linkHiringThenLeave(team);
+            // The bot is taken out too: nobody may read hiring now.
+            leaveQuietly(team, hiring, botUserOf(team));
+            yield* sendEvent(team, {
+              type: "member_left_channel",
+              user: botUserOf(team),
+              channel: hiring,
+              channel_type: "G",
+              team: team.slack.teams.test.id,
+            });
+            const results = yield* deliverAndTake(team, appMessage(team, "Nobody to ask"));
+            assert.lengthOf(results, 1);
+            assert.isNotNull(results[0]?.retryInSeconds);
           }),
         botOn,
       ),

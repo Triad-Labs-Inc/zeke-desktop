@@ -1,7 +1,7 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { maxReactionsPerMessage, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
-import { and, asc, eq, inArray, isNull, type SQLWrapper, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { Effect, Predicate, Schema } from "effect";
 import {
   Database,
@@ -50,6 +50,7 @@ import { fileObjectColumns, markedRemoving } from "./messageFileRows.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
 import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
+import { rematch } from "./slackPeople.ts";
 import type { SlackReadToken } from "./slackPeopleReads.ts";
 import { findReplyParent } from "./threads.ts";
 import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
@@ -122,6 +123,11 @@ export interface SlackAuthorRef {
   readonly slackPersonId: string;
   /** The active member matched to them, or `null` for someone only in Slack (or an app). */
   readonly matchedUserId: string | null;
+  /**
+   * A person kept while not read yet ({@link saveUnreadSlackPerson}) whose
+   * last read or try is an hour old: `users.info` is asked again.
+   */
+  readonly rereadDue?: boolean;
 }
 
 /**
@@ -210,7 +216,11 @@ export const findSlackAuthor = (
     }
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
-      .select({ slackPersonId: slackPeople.id, matchedUserId: workspaceMembers.userId })
+      .select({
+        slackPersonId: slackPeople.id,
+        matchedUserId: workspaceMembers.userId,
+        rereadDue: sql<boolean>`(${notReadYet} and ${slackPeople.updatedAt} < now() - interval '1 hour')`,
+      })
       .from(slackPeople)
       .leftJoin(
         workspaceMembers,
@@ -243,6 +253,46 @@ export interface SlackAppInput {
 }
 
 /**
+ * Inserts `values` as a row of `slack_people` of the linked channel's
+ * workspace unless one that `existing` names is there: answers that row's
+ * id, and whether it was inserted now. Under the workspace's Slack lock,
+ * as every write of `slack_people`; `afterInsert` runs in the same
+ * transaction, only for a row inserted.
+ */
+const insertSlackPersonOnce = (
+  linked: LinkedChannel,
+  existing: SQL,
+  values: typeof slackPeople.$inferInsert,
+  afterInsert: (tx: Transaction) => Effect.Effect<unknown, DatabaseError> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockSlackOf(tx, linked.workspaceId);
+        const [found] = yield* tx
+          .select({ slackPersonId: slackPeople.id })
+          .from(slackPeople)
+          .where(and(eq(slackPeople.workspaceId, linked.workspaceId), existing))
+          .limit(1)
+          .pipe(Effect.mapError(toDatabaseError));
+        if (found !== undefined) {
+          return found.slackPersonId;
+        }
+        const [inserted] = yield* tx
+          .insert(slackPeople)
+          .values(values)
+          .returning({ slackPersonId: slackPeople.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (inserted !== undefined) {
+          yield* afterInsert(tx);
+        }
+        return inserted?.slackPersonId;
+      }),
+    );
+  });
+
+/**
  * Saves the Slack app a bot's message came from, as an app of the linked
  * channel's workspace (never matched to a member), unless Zeke has a row
  * for its bot or its user already: answers the row. Under the workspace's
@@ -259,61 +309,127 @@ export const saveSlackApp = (
     ) {
       return undefined;
     }
-    const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        yield* lockSlackOf(tx, linked.workspaceId);
-        const [found] = yield* tx
-          .select({ slackPersonId: slackPeople.id })
-          .from(slackPeople)
-          .where(
-            and(
-              eq(slackPeople.workspaceId, linked.workspaceId),
-              app.slackUserId === null
-                ? eq(slackPeople.botId, app.botId)
-                : sql`(${slackPeople.botId} = ${app.botId} or ${slackPeople.slackUserId} = ${app.slackUserId})`,
-            ),
-          )
-          .limit(1)
-          .pipe(Effect.mapError(toDatabaseError));
-        if (found !== undefined) {
-          return { slackPersonId: found.slackPersonId, matchedUserId: null };
-        }
-        const name = cleanSlackText(app.name, slackPersonNameMaxLength) || "Slack app";
-        const imageUrl =
-          app.imageUrl !== null &&
-          app.imageUrl.startsWith("https://") &&
-          app.imageUrl.length <= 1024
-            ? app.imageUrl
-            : null;
-        const [inserted] = yield* tx
-          .insert(slackPeople)
-          .values({
-            workspaceId: linked.workspaceId,
-            slackUserId: app.slackUserId,
-            slackTeamId: linked.teamId,
-            name,
-            displayName: null,
-            sortKey: name.toLowerCase(),
-            imageUrl,
-            email: null,
-            kind: "app",
-            botId: app.botId,
-            appId: app.appId !== null && isSlackIdShape(app.appId) ? app.appId : null,
-            isExternal: false,
-            companyName: null,
-            deleted: false,
-            match: "none",
-            adminUnmatched: false,
-          })
-          .returning({ slackPersonId: slackPeople.id })
-          .pipe(Effect.mapError(toDatabaseError));
-        return inserted === undefined
-          ? undefined
-          : { slackPersonId: inserted.slackPersonId, matchedUserId: null };
-      }),
+    const name = cleanSlackText(app.name, slackPersonNameMaxLength) || "Slack app";
+    const imageUrl =
+      app.imageUrl !== null && app.imageUrl.startsWith("https://") && app.imageUrl.length <= 1024
+        ? app.imageUrl
+        : null;
+    const slackPersonId = yield* insertSlackPersonOnce(
+      linked,
+      app.slackUserId === null
+        ? eq(slackPeople.botId, app.botId)
+        : sql`(${slackPeople.botId} = ${app.botId} or ${slackPeople.slackUserId} = ${app.slackUserId})`,
+      {
+        workspaceId: linked.workspaceId,
+        slackUserId: app.slackUserId,
+        slackTeamId: linked.teamId,
+        name,
+        displayName: null,
+        sortKey: name.toLowerCase(),
+        imageUrl,
+        email: null,
+        kind: "app",
+        botId: app.botId,
+        appId: app.appId !== null && isSlackIdShape(app.appId) ? app.appId : null,
+        isExternal: false,
+        companyName: null,
+        deleted: false,
+        match: "none",
+        adminUnmatched: false,
+      },
     );
+    return slackPersonId === undefined ? undefined : { slackPersonId, matchedUserId: null };
   }).pipe(Effect.withSpan("saveSlackApp"));
+
+/** The name a Slack person not read yet is kept under. */
+const unreadSlackPersonName = "Slack user";
+
+/**
+ * A row {@link saveUnreadSlackPerson} keeps, told apart with no column
+ * of its own: a person named {@link unreadSlackPersonName}, with no
+ * display name, no picture and no match. (Someone Slack really names so,
+ * with neither, is read again too, at most hourly, which changes nothing.)
+ */
+const notReadYet = sql<boolean>`(${slackPeople.kind} = 'person' and ${slackPeople.name} = ${unreadSlackPersonName} and ${slackPeople.displayName} is null and ${slackPeople.imageUrl} is null and ${slackPeople.match} = 'none')`;
+
+/**
+ * Keeps a Slack person Zeke could not read yet (`users.info` refused, or
+ * nobody to ask), so their message is never dropped: a person of the
+ * linked channel's workspace named {@link unreadSlackPersonName}, with no
+ * email, no match and no picture, unless Zeke has a row for that Slack
+ * user already (one a read saved meanwhile is never written over), then
+ * their matches worked out (`rematch`: a member whose own account is that
+ * Slack user is matched at once). Answers the row's id (the caller reads
+ * the author again, with its match, as for any person saved).
+ *
+ * Such a row counts as not read ({@link SlackAuthorRef.rereadDue}): a
+ * message of theirs an hour after the last try asks `users.info` again
+ * ({@link markSlackPersonReadTried} notes a try that failed). A read, the
+ * next read of Slack's people or a `user_change` event writes it over
+ * (`upsertPeople`, by their Slack user), which sets `names_due` and, once
+ * matched, `authors_due`: the authors' pass then stamps their messages
+ * with the name and rewrites their author (`slackAuthors.ts`).
+ */
+export const saveUnreadSlackPerson = (
+  linked: LinkedChannel,
+  slackUserId: string,
+): Effect.Effect<string | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackIdShape(slackUserId)) {
+      return undefined;
+    }
+    return yield* insertSlackPersonOnce(
+      linked,
+      eq(slackPeople.slackUserId, slackUserId),
+      {
+        workspaceId: linked.workspaceId,
+        slackUserId,
+        slackTeamId: linked.teamId,
+        name: unreadSlackPersonName,
+        displayName: null,
+        sortKey: unreadSlackPersonName.toLowerCase(),
+        imageUrl: null,
+        email: null,
+        kind: "person",
+        botId: null,
+        appId: null,
+        isExternal: false,
+        companyName: null,
+        deleted: false,
+        match: "none",
+        adminUnmatched: false,
+      },
+      (tx) => rematch(tx, linked.workspaceId, slackUserId),
+    );
+  }).pipe(Effect.withSpan("saveUnreadSlackPerson"));
+
+/**
+ * A read of a person kept while not read yet failed again: their row's
+ * `updated_at` moves, so `users.info` is asked again an hour later at the
+ * soonest. Only while the row is still that, so a read that named them
+ * meanwhile is untouched. One statement by the unique index; it changes
+ * nothing anyone sees, so it needs no Slack lock.
+ */
+export const markSlackPersonReadTried = (
+  linked: LinkedChannel,
+  slackUserId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackIdShape(slackUserId)) {
+      return;
+    }
+    yield* drizzleOf(yield* Database)
+      .update(slackPeople)
+      .set({ updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(slackPeople.workspaceId, linked.workspaceId),
+          eq(slackPeople.slackUserId, slackUserId),
+          notReadYet,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("markSlackPersonReadTried"));
 
 /** A connected account's token that may read the linked channel, those in it first. */
 export interface SlackChannelReader extends SlackReadToken {

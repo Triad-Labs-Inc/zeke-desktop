@@ -426,6 +426,8 @@ export {
   listSlackChannelReaders,
   recordSkippedSlackMessage,
   saveSlackApp,
+  saveUnreadSlackPerson,
+  markSlackPersonReadTried,
   sendSlackMessage,
   setSlackReaction,
   type SlackAppInput,

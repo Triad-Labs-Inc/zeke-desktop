@@ -24,6 +24,9 @@ import {
   recordSkippedSlackMessage,
   saveSlackApp,
   saveSlackPersonFromEvent,
+  saveUnreadSlackPerson,
+  markSlackPersonReadTried,
+  findSlackBotReader,
   slackChannelHasConnectedMember,
   slackHistoryReadsThread,
   slackLiveReadWaiting,
@@ -886,7 +889,8 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const slackUserId = who.user;
       const found = yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
-      if (found !== undefined) {
+      // A person kept while not read yet is read again, at most hourly.
+      if (found !== undefined && found.rereadDue !== true) {
         return found;
       }
       // Its email counts only when the token that read it may see emails.
@@ -905,7 +909,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         toPersonInput(value, linked.teamId, emailsReadable, { tellsNoEmail: byBot }),
       );
       if (Option.isNone(person)) {
-        return undefined;
+        if (found !== undefined) {
+          // Still unread: kept as it is, and asked again an hour later.
+          yield* query(markSlackPersonReadTried(linked, slackUserId), attempts);
+        }
+        return found;
       }
       let input = person.value;
       if (input.isExternal && input.companyName === null && input.slackTeamId !== null) {
@@ -924,6 +932,51 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (saved?.shownChanged === true) {
         yield* tellOf(tellSlackChanged(saved.workspaceId, false));
       }
+      return yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
+    });
+
+  /**
+   * With `SLACK_BOT=on`, a message whose author nobody could read is never
+   * dropped (the bot may be all a private channel has): a Slack user is
+   * kept as a person Zeke has not read yet (`saveUnreadSlackPerson`, named
+   * "Slack user"), whom a later read names and the authors' pass then
+   * names and matches on their messages. An app known only by its bot id
+   * is tried again later, as a database failure is, only when nobody
+   * could ask Slack about it (neither the bot nor a person may read the
+   * channel): no read fills an app in by its bot id, and one Slack
+   * refused is skipped, as before. With `SLACK_BOT=off`, `undefined`: the
+   * message is skipped, as before the bot.
+   */
+  const unreadAuthorOf = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    attempts: number,
+  ): Effect.Effect<SlackAuthorRef | undefined, RetryLater | GiveUp> =>
+    Effect.gen(function* () {
+      if (!deps.botOn) {
+        return undefined;
+      }
+      const slackUserId = message.user ?? null;
+      if (slackUserId === null) {
+        if ((message.bot_id ?? null) === null) {
+          return undefined;
+        }
+        const someoneAsked =
+          (yield* query(
+            findSlackBotReader({
+              workspaceId: linked.workspaceId,
+              slackChannelId: linked.slackChannelId,
+            }),
+            attempts,
+          )) !== undefined || (yield* query(listSlackChannelReaders(linked), attempts)).length > 0;
+        if (someoneAsked) {
+          return undefined;
+        }
+        yield* Effect.logInfo("A Slack app's message waits until someone can read the app.");
+        return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+      }
+      yield* query(saveUnreadSlackPerson(linked, slackUserId), attempts);
+      yield* Effect.logInfo("A Slack message's author could not be read; kept as a Slack user.");
       return yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
     });
 
@@ -1149,11 +1202,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (origin.readFromSlack && !(yield* stillPublic(linked, attempts, origin))) {
         return;
       }
-      const author = yield* authorOf(
-        linked,
-        { user: message.user ?? null, botId: message.bot_id ?? null },
-        attempts,
-      );
+      const author =
+        (yield* authorOf(
+          linked,
+          { user: message.user ?? null, botId: message.bot_id ?? null },
+          attempts,
+        )) ?? (yield* unreadAuthorOf(linked, message, attempts));
       if (author === undefined) {
         yield* Effect.logInfo("A Slack message with no author Zeke can read was skipped.");
         return;
