@@ -127,7 +127,6 @@ import {
   SlackNotInChannel,
   SlackRateLimited,
   SlackRefused,
-  type SlackPicture,
   SlackTokenRevoked,
   SlackUnavailable,
 } from "./slack/slackApi.ts";
@@ -180,6 +179,7 @@ import { type SlackFileReaderSource, slackFileReaderSources } from "./slack/slac
 import { FileStore, fileKeys } from "./FileStore.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
+import type { Picture } from "./pictureFetch.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -604,7 +604,7 @@ export class Slack extends Context.Service<
     readonly picture: (
       member: WorkspaceMember,
       personId: string,
-    ) => Effect.Effect<SlackPicture, SlackPersonNotFound | WorkspacesUnavailable>;
+    ) => Effect.Effect<Picture, SlackPersonNotFound | WorkspacesUnavailable>;
 
     /**
      * An owner's or admin's choice for a Slack person: a member, "Not in
