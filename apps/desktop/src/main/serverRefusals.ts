@@ -86,17 +86,36 @@ const RefusalMessageBody = Schema.Struct({
 /**
  * `refusal`, with the sentence of its body when it is the
  * `WorkspaceActionNotAllowed` our server sent with one (see
- * {@link refusalSentence}).
+ * {@link refusalSentence}), or a `SlackAccountNeeded` whose sentence is
+ * not the usual one (`slackPostedAsYouRefusal`: an edit or a delete of a
+ * message posted to Slack as its author, whose account is gone; see
+ * {@link slackAccountSentence}).
  */
 export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
-  if (!(refusal instanceof WorkspaceActionNotAllowed)) {
+  if (!(refusal instanceof WorkspaceActionNotAllowed) && !(refusal instanceof SlackAccountNeeded)) {
     return refusal;
   }
   const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
-  return Option.isSome(sentence)
-    ? new WorkspaceActionNotAllowed({ message: sentence.value.message })
-    : refusal;
+  if (Option.isNone(sentence)) {
+    return refusal;
+  }
+  if (refusal instanceof SlackAccountNeeded) {
+    if (sentence.value.message === slackAccountNeededRefusal) {
+      return refusal;
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed (`refusal` is one), with the server's sentence
+    return new SlackAccountNeeded({ message: sentence.value.message }) as typeof refusal;
+  }
+  return new WorkspaceActionNotAllowed({ message: sentence.value.message });
 };
+
+/**
+ * The sentence our server sent with a `SlackAccountNeeded` when it is not
+ * the usual one (`slackAccountNeededRefusal`), which the window shows as
+ * it is; `undefined` for the usual one.
+ */
+export const slackAccountSentence = (failure: SlackAccountNeeded) =>
+  failure.message === slackAccountNeededRefusal ? undefined : failure.message;
 
 const RetryAfterBody = Schema.Struct({
   retryAfterSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

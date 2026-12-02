@@ -69,6 +69,9 @@ export interface FakeSlackChannel {
       readonly visibility: "public" | "private";
     } | null;
     readonly attention: "deleted" | "archived" | "unreadable" | "no-member" | null;
+    /** Where the Zeke Sync bot stands, only once the bot is on (`botOn`). */
+    readonly bot?: "in" | "adding" | "add-by-hand" | "removed";
+    readonly canAddBot?: true;
   } | null;
   /** Why Zeke turned its link off, for a channel with none. */
   readonly unlinkedReason: "now-private" | null;
@@ -91,6 +94,8 @@ export const installSlackRoutes = (server: FakeServer) => {
       status: "connected" | "disconnected";
       connectedByName: string | null;
       disconnectedBy: "admin" | "slack" | null;
+      /** The Zeke Sync bot, as a server with `SLACK_BOT=on` says it. */
+      bot?: { state: "none" | "ready" | "revoked" };
     }
   >();
   const accounts = new Map<string, "connected" | "revoked">();
@@ -124,6 +129,11 @@ export const installSlackRoutes = (server: FakeServer) => {
       undefined | { readonly status: number; readonly tag: string; readonly message?: string },
     /** Whether a link's and an unlink's answers carry the row (`false`: a server before it). */
     linkAnswersRow: true,
+    /**
+     * Whether "Add Zeke Sync" works (`SLACK_BOT=on`); `false`, the default,
+     * answers it 404 as a plain-text page, as a server with the bot off does.
+     */
+    botOn: false,
     /** The link dialog's choices the server answers, for any Slack channel it knows. */
     linkChoices: [] as Array<{
       readonly id: string;
@@ -170,7 +180,7 @@ export const installSlackRoutes = (server: FakeServer) => {
   server.answer = async (input, init) => {
     const url = requestUrl(input);
     const workspaceMatch =
-      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+))?$/.exec(
+      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot))?$/.exec(
         url.pathname,
       );
     if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
@@ -278,6 +288,30 @@ export const installSlackRoutes = (server: FakeServer) => {
       return known
         ? json(200, { _tag: "SlackLinkChoices", channels: routes.linkChoices })
         : json(404, { _tag: "SlackChannelNotFound", message: "No." });
+    }
+    const botAction = /^links\/([^/]+)\/bot$/.exec(action);
+    if (botAction !== null) {
+      if (!routes.botOn) {
+        return new Response("Not found", { status: 404 });
+      }
+      if (method !== "POST" || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      const linkId = decodeURIComponent(botAction[1] ?? "");
+      const linked = channelsOf(workspaceId).find((channel) => channel.link?.id === linkId);
+      if (linked?.link === null || linked?.link === undefined) {
+        return json(404, { _tag: "SlackLinkNotFound", message: "No." });
+      }
+      linked.link = {
+        id: linked.link.id,
+        channel: linked.link.channel,
+        attention: null,
+        bot: "in",
+      };
+      return json(200, { _tag: "SlackLinkBotAdded", channel: { ...linked } });
     }
     if (action === "links" || action.startsWith("links/")) {
       const expected = action === "links" ? "POST" : "DELETE";

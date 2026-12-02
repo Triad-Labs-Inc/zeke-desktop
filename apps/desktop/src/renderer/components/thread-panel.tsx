@@ -98,6 +98,8 @@ export function ThreadPanel({
   mentions = noComposerMentions,
   editBlocked,
   canPost,
+  composerHint = null,
+  reactionNote = null,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -119,6 +121,10 @@ export function ThreadPanel({
   editBlocked: string | null;
   /** Whether the person may post here: whoever may also reacts. */
   canPost: boolean;
+  /** The line under its text box about who a reply goes as (`MessageComposer`'s `hint`). */
+  composerHint?: ReactNode;
+  /** What the reactions say while they work, or `null` (`ListReacting.note`). */
+  reactionNote?: string | null;
 }) {
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
@@ -271,6 +277,7 @@ export function ThreadPanel({
           focusAfterDeleted={focusAfterDeleted}
           editing={editing}
           editBlocked={editBlocked}
+          reactionNote={reactionNote}
           canPost={canPost}
           mentions={mentions}
         />
@@ -289,6 +296,7 @@ export function ThreadPanel({
               autoFocus
               typing={typing}
               queueLine={queueLine}
+              hint={composerHint}
               onQueued={() => setAlsoInChannel(false)}
               onEditLast={editLast}
               footer={
@@ -347,6 +355,7 @@ function ThreadBody({
   focusAfterDeleted,
   editing,
   editBlocked,
+  reactionNote,
   canPost,
   mentions,
 }: {
@@ -359,6 +368,7 @@ function ThreadBody({
   focusAfterDeleted: (closeButton: HTMLElement | null) => void;
   editing: MessageEditing;
   editBlocked: string | null;
+  reactionNote: string | null;
   canPost: boolean;
   mentions: ComposerMentions;
 }) {
@@ -429,6 +439,7 @@ function ThreadBody({
       offlineLineShown={queueLine?.kind === "offline"}
       editing={editing}
       editBlocked={editBlocked}
+      reactionNote={reactionNote}
       canPost={canPost}
       mentions={mentions}
     />
@@ -489,6 +500,7 @@ function ThreadReplies({
   offlineLineShown,
   editing,
   editBlocked,
+  reactionNote,
   canPost,
   mentions,
 }: {
@@ -501,6 +513,7 @@ function ThreadReplies({
   offlineLineShown: boolean;
   editing: MessageEditing;
   editBlocked: string | null;
+  reactionNote: string | null;
   canPost: boolean;
   mentions: ComposerMentions;
 }) {
@@ -544,6 +557,7 @@ function ThreadReplies({
   const listReacting = useListReacting({
     canReact: canPost,
     blocked: editBlocked,
+    note: reactionNote,
     failures: messages.view?.channel?.reactionFailures ?? noReactionFailures,
     actions,
   });

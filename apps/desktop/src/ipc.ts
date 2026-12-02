@@ -86,6 +86,7 @@ export const IpcChannel = {
   moreSlackChannels: "slack:more-channels",
   linkSlackChannel: "slack:link-channel",
   unlinkSlackChannel: "slack:unlink-channel",
+  addSlackBot: "slack:add-bot",
   slackLinkChoices: "slack:link-choices",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
@@ -277,6 +278,7 @@ export const slackChannels = [
   IpcChannel.moreSlackChannels,
   IpcChannel.linkSlackChannel,
   IpcChannel.unlinkSlackChannel,
+  IpcChannel.addSlackBot,
   IpcChannel.slackLinkChoices,
 ] as const;
 
@@ -653,6 +655,17 @@ export interface ZekeApi {
    * again after.
    */
   unlinkSlackChannel(
+    accountId: string,
+    workspaceId: string,
+    slackChannelId: string,
+    linkId: string,
+  ): Promise<SlackViewEncoded>;
+  /**
+   * "Add Zeke Sync": puts the Zeke Sync bot in the Slack channel of the
+   * link `linkId`. Owners and admins, where the row offers it. Answers
+   * once the server did: the tab and the connection load again after.
+   */
+  addSlackBot(
     accountId: string,
     workspaceId: string,
     slackChannelId: string,

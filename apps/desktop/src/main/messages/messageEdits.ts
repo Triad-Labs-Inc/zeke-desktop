@@ -12,6 +12,8 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
+import { slackBotPostOffRefusal, slackPostedAsYouRefusal } from "@zeke/shared/workspacePermissions";
+import { refusalSentence, slackAccountSentence } from "../serverRefusals.ts";
 import {
   type DeleteMessageFailure,
   type EditMessageFailure,
@@ -58,6 +60,8 @@ export interface MessageEdit {
   readonly status: "saving" | "failed";
   /** Why it was not saved; `null` while `saving`. */
   readonly problem: MessageEditProblem | null;
+  /** The server's sentence for that refusal, when it sent one (`MessageEditView.refusal`). */
+  readonly refusal?: string;
   /**
    * The text of the request out, if one is: when it differs from `text`,
    * `text` waits behind it.
@@ -119,7 +123,10 @@ export const startEdit = (
 ): readonly [EditRequest | undefined, MessageEdits] => {
   const known = edits.get(editKeyOf(key, messageId));
   if (known?.out !== undefined) {
-    return [undefined, withEdit(edits, { ...known, text, status: "saving", problem: null })];
+    return [
+      undefined,
+      withEdit(edits, { ...withoutRefusal(known), text, status: "saving", problem: null }),
+    ];
   }
   const edit: MessageEdit = {
     key,
@@ -137,7 +144,21 @@ export const startEdit = (
 export type EditOutcome =
   | { readonly kind: "saved" }
   | { readonly kind: "gone" }
-  | { readonly kind: "failed"; readonly problem: MessageEditProblem };
+  | {
+      readonly kind: "failed";
+      readonly problem: MessageEditProblem;
+      /** The server's sentence for the refusal, when it sent one. */
+      readonly refusal?: string;
+    };
+
+/**
+ * An edit or a delete without the server's sentence of an earlier failure
+ * (`refusal`), the one way both drop it.
+ */
+export const withoutRefusal = <Change extends { readonly refusal?: string }>({
+  refusal: _refusal,
+  ...change
+}: Change): Omit<Change, "refusal"> => change;
 
 /**
  * The answer to the request `sent` came: the edit ends when it was saved
@@ -162,7 +183,7 @@ export const finishEdit = (
   }
   if (known.text !== sent.text) {
     const newer: MessageEdit = {
-      ...known,
+      ...withoutRefusal(known),
       status: "saving",
       problem: null,
       out: known.text,
@@ -175,7 +196,13 @@ export const finishEdit = (
   }
   return [
     undefined,
-    withEdit(edits, { ...known, status: "failed", problem: outcome.problem, out: undefined }),
+    withEdit(edits, {
+      ...withoutRefusal(known),
+      status: "failed",
+      problem: outcome.problem,
+      ...(outcome.refusal === undefined ? {} : { refusal: outcome.refusal }),
+      out: undefined,
+    }),
   ];
 };
 
@@ -192,7 +219,12 @@ export const retryEdit = (
   if (known === undefined || known.status !== "failed") {
     return [undefined, edits];
   }
-  const again: MessageEdit = { ...known, status: "saving", problem: null, out: known.text };
+  const again: MessageEdit = {
+    ...withoutRefusal(known),
+    status: "saving",
+    problem: null,
+    out: known.text,
+  };
   return [requestOf(again), withEdit(edits, again)];
 };
 
@@ -241,6 +273,7 @@ export const editsForView = (
       text: edit.text,
       status: edit.status,
       problem: edit.problem,
+      ...(edit.refusal === undefined ? {} : { refusal: edit.refusal }),
     }));
 
 /**
@@ -254,7 +287,7 @@ export const editsForView = (
  *   is taken away as for a load, and the edit ends.
  */
 export type EditFailureOutcome =
-  | { readonly kind: "failed"; readonly problem: MessageEditProblem }
+  | { readonly kind: "failed"; readonly problem: MessageEditProblem; readonly refusal?: string }
   | { readonly kind: "sign-in" }
   | { readonly kind: "gone" }
   | { readonly kind: "place-gone" };
@@ -271,6 +304,8 @@ export const classifyMessageChangeFailure = (
   | {
       readonly kind: "failed";
       readonly problem: "offline" | "not-allowed" | "slack-account" | "not-done";
+      /** The server's sentence for the refusal, when it sent one, shown as it is. */
+      readonly refusal?: string;
     }
   | { readonly kind: "sign-in" }
   | { readonly kind: "gone" }
@@ -289,18 +324,42 @@ export const classifyMessageChangeFailure = (
     return { kind: "gone" };
   }
   // Their own Slack account is not connected in a channel synced with
-  // Slack: the window says so in the server's words.
+  // Slack: the window says so in the server's words. The two refusals of
+  // a change in Slack that the window's own words would get wrong carry
+  // their own sentence (`shownRefusal`).
   if (failure instanceof SlackAccountNeeded) {
-    return { kind: "failed", problem: "slack-account" };
+    const refusal = shownRefusal(slackAccountSentence(failure));
+    return {
+      kind: "failed",
+      problem: "slack-account",
+      ...(refusal === undefined ? {} : { refusal }),
+    };
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
-    return { kind: "failed", problem: "not-allowed" };
+    const refusal = shownRefusal(refusalSentence(failure));
+    return {
+      kind: "failed",
+      problem: "not-allowed",
+      ...(refusal === undefined ? {} : { refusal }),
+    };
   }
   if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
     return { kind: "place-gone" };
   }
   return { kind: "failed", problem: "not-done" };
 };
+
+/**
+ * The server's sentence for a refused edit or delete, when it is one the
+ * window shows as it is: a message posted through Zeke Sync while it is
+ * off (`slackBotPostOffRefusal`), or one posted to Slack as its author
+ * whose account is gone (`slackPostedAsYouRefusal`). Any other keeps the
+ * window's own words, as before.
+ */
+const shownRefusal = (sentence: string | undefined) =>
+  sentence === slackBotPostOffRefusal || sentence === slackPostedAsYouRefusal
+    ? sentence
+    : undefined;
 
 /** {@link classifyMessageChangeFailure}, with the refusals only an edit gets. */
 export const classifyEditFailure = (failure: EditMessageFailure): EditFailureOutcome => {

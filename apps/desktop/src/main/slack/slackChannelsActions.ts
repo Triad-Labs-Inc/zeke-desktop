@@ -1,6 +1,7 @@
 import type {
   SlackChannelLinked,
   SlackChannelUnlinked,
+  SlackLinkBotAdded,
   SlackLinkChoicesView,
   SlackLinkRequest,
   SlackLinkTarget,
@@ -33,6 +34,8 @@ export const makeChannelsActions = (
     readonly reloadConnection: Effect.Effect<void>;
     /** Runs `effect` apart, in `Slack`'s scope: what follows an answer never holds the call. */
     readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
+    /** "Add Zeke Sync" worked: the channel list's `botPosts` may change (`Slack.followBot`). */
+    readonly botAdded: Effect.Effect<void>;
   },
 ) => {
   const { server, getState, updateState, sessionFor, afterRefusal, inBackground } = deps;
@@ -49,12 +52,13 @@ export const makeChannelsActions = (
   );
 
   /**
-   * Runs a link or an unlink of Slack channel `slackChannelId` on the
-   * workspace on screen. Its row shows as being saved until the row as the
-   * server answered it is in place; an answer without it leaves the row
-   * outdated until the tab's reload brings it, however that reload goes,
-   * so its switch is never pressable in its old position. The call
-   * answers as soon as the server does; the reloads run after it.
+   * Runs a link, an unlink or an "Add Zeke Sync" of Slack channel
+   * `slackChannelId` on the workspace on screen. Its row shows as being
+   * saved until the row as the server answered it is in place; an answer
+   * without it leaves the row outdated until the tab's reload brings it,
+   * however that reload goes, so its switch is never pressable in its old
+   * position. The call answers as soon as the server does; the reloads
+   * run after it.
    */
   const changeLink = (
     accountId: string,
@@ -75,10 +79,15 @@ export const makeChannelsActions = (
           withRowSaving(channelsTab, current, accountId, workspaceId, slackChannelId, on),
         );
       yield* saving(true);
-      const call: Effect.Effect<SlackChannelLinked | SlackChannelUnlinked, SlackCallFailure> =
+      const call: Effect.Effect<
+        SlackChannelLinked | SlackChannelUnlinked | SlackLinkBotAdded,
+        SlackCallFailure
+      > =
         request.kind === "link"
           ? server.linkSlackChannel(session.token, workspaceId, slackChannelId, request.target)
-          : server.unlinkSlackChannel(session.token, workspaceId, request.linkId);
+          : request.kind === "unlink"
+            ? server.unlinkSlackChannel(session.token, workspaceId, request.linkId)
+            : server.addSlackBot(session.token, workspaceId, request.linkId);
       const answer = yield* Effect.result(call);
       /** The row is outdated until a reload started now brings it. */
       const outdatedUntilReload = updateState((current) =>
@@ -87,8 +96,9 @@ export const makeChannelsActions = (
       const reloadConnection = inBackground(deps.reloadConnection);
       if (Result.isSuccess(answer)) {
         const row = answer.success.channel;
-        if (row === undefined) {
-          // A server whose answer does not carry the row.
+        if (row === undefined || row === null) {
+          // A server whose answer does not carry the row, or a row the
+          // person no longer sees: the reload says.
           yield* outdatedUntilReload;
         } else {
           yield* updateState((current) =>
@@ -104,12 +114,20 @@ export const makeChannelsActions = (
           // Others' rows may have changed meanwhile.
           yield* inBackground(loads.reload);
         }
+        if (request.kind === "bot") {
+          yield* inBackground(deps.botAdded);
+        }
         yield* reloadConnection;
         return;
       }
       const failure = answer.failure;
-      const what = request.kind === "link" ? "Linking" : "Unlinking";
-      yield* Effect.logWarning(`${what} a Slack channel failed: ${describeFailure(failure)}`);
+      const what =
+        request.kind === "link"
+          ? "Linking a Slack channel"
+          : request.kind === "unlink"
+            ? "Unlinking a Slack channel"
+            : "Adding Zeke Sync to a Slack channel";
+      yield* Effect.logWarning(`${what} failed: ${describeFailure(failure)}`);
       if (request.kind === "unlink" && failure instanceof SlackLinkNotFound) {
         // The link is off already, as the person asked.
         yield* outdatedUntilReload;
@@ -187,5 +205,11 @@ export const makeChannelsActions = (
       slackChannelId: string,
       linkId: string,
     ) => changeLink(accountId, workspaceId, slackChannelId, { kind: "unlink", linkId }),
+    /**
+     * "Add Zeke Sync": puts the bot in the Slack channel of link `linkId`
+     * (owners and admins, where the row offers it: `canAddBot`).
+     */
+    addBot: (accountId: string, workspaceId: string, slackChannelId: string, linkId: string) =>
+      changeLink(accountId, workspaceId, slackChannelId, { kind: "bot", linkId }),
   };
 };

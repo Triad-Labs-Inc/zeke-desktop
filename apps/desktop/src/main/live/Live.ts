@@ -128,7 +128,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   channel's Slack mark) unless the notice says no link changed
  *   (`linksChanged: false`; a notice without it, from an older room, may
  *   have changed one), for the selected workspace only; others load again
- *   when selected.
+ *   when selected. `Channels.refresh` also follows the Zeke Sync bot
+ *   (`Slack.followBot`): a change of its state in the connection, or an
+ *   "Add Zeke Sync" that worked, reads the list's `botPosts` again.
  * - `Hello`, `Presence`, `Typing` and `ThreadTyping` are kept here, for
  *   the window: typing in a thread apart from typing in the channel.
  *
@@ -333,6 +335,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
     const reloadSlack = coalesced("slack", slack.refreshQuietly);
+    // The channel list says where Zeke Sync may post (`botPosts`): read it
+    // again when the bot changes, whatever a notice said of the links.
+    yield* slack.followBot(reloadChannels);
     const reloadWorkspaces = (accountId: string) =>
       coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
     // A channel the server listed that the person's list lacks is a

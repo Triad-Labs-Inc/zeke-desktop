@@ -4,7 +4,8 @@ import { type FormEvent, useEffect, useEffectEvent, useId, useState } from "reac
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { peopleCount } from "../lib/useChannels.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
-import type { SlackChannelRow } from "./slack-channel-rows.tsx";
+import { type SlackChannelRow, slackBotStateLine } from "./slack-channel-rows.tsx";
+import { slackBotReady } from "./slack-connect-bar.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import {
   AlertDialog,
@@ -261,6 +262,17 @@ function LinkForm({
         <p className="border-t pt-3.5 text-[13px]/[19px] text-muted-foreground">
           New messages go both ways straight away. The last 180 days are copied in the background.
         </p>
+        {slackBotReady(view) ? (
+          // Only with Zeke Sync approved: an older server, or one with the
+          // bot off, sends no bot. A private channel takes it only from a
+          // linker whose own account may invite it (`invitesBot`; the tab
+          // lists an unlinked private channel only to someone in it).
+          <p className="text-[13px]/[19px] text-muted-foreground">
+            {!row.isPrivate || view.connection?.account?.invitesBot === true
+              ? `Zeke Sync will be added to #${row.name} in Slack.`
+              : slackBotStateLine("add-by-hand", row.name)}
+          </p>
+        ) : null}
         <DialogFooter>
           <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
           <Button type="submit" disabled={!ready}>

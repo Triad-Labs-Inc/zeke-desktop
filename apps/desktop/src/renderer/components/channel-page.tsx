@@ -41,7 +41,14 @@ import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
-import { isSlackLocked, SlackConnectBar, slackLockedReason } from "./slack-connect-bar.tsx";
+import {
+  isSlackLocked,
+  postsThroughSlackBot,
+  SlackBotHint,
+  slackBotReactionNote,
+  SlackConnectBar,
+  slackLockedReason,
+} from "./slack-connect-bar.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
@@ -205,11 +212,25 @@ export function ChannelPage({
   const thread = shownMessages?.thread ?? null;
   const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
   // A channel synced with Slack takes writes only from someone whose own
-  // Slack account is connected: the text box is the locked one until then,
-  // and Edit, Delete and reacting are off with the same reason.
+  // Slack account is connected, or for whom Zeke Sync posts there: the text
+  // box is the locked one until then, and Edit, Delete and reacting are off
+  // with the same reason. Through Zeke Sync the box says so under it, and
+  // the reactions say they stay in Zeke.
   const slackView = slackOf(slack.view, entry.accountId, entry.workspace.id);
+  const botPosts = channel?.slack?.botPosts;
   const slackLocked =
-    canPost && conversation === undefined && isSlackLocked(isSyncedWithSlack(channel), slackView);
+    canPost &&
+    conversation === undefined &&
+    isSlackLocked(isSyncedWithSlack(channel), slackView, botPosts);
+  const throughSlackBot =
+    canPost &&
+    conversation === undefined &&
+    postsThroughSlackBot(isSyncedWithSlack(channel), slackView, botPosts);
+  const composerHint =
+    throughSlackBot && slackView !== undefined ? (
+      <SlackBotHint slack={slack} view={slackView} />
+    ) : null;
+  const reactionNote = throughSlackBot ? slackBotReactionNote : null;
   const editBlocked = slackLocked
     ? slackLockedReason
     : editBlockedReason(shownMessages?.editAvailability, shownLive?.connection === "reconnecting");
@@ -353,6 +374,7 @@ export function ChannelPage({
                   )}
                   editing={mainEditing}
                   editBlocked={editBlocked}
+                  reactionNote={reactionNote}
                   mentions={composerMentions}
                 />
               </div>
@@ -375,6 +397,7 @@ export function ChannelPage({
                     (typing) => typing.userIds,
                   )}
                   queueLine={queueLine}
+                  hint={composerHint}
                   mentions={composerMentions}
                   onEditLast={editLast}
                 />
@@ -389,6 +412,8 @@ export function ChannelPage({
                 thread={thread}
                 postingBar={postingBar}
                 queueLine={queueLine}
+                composerHint={composerHint}
+                reactionNote={reactionNote}
                 typing={whoIsTyping(
                   entry,
                   channel,

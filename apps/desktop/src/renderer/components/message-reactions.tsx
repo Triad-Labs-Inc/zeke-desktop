@@ -97,6 +97,13 @@ export interface ListReacting {
   readonly canReact: boolean;
   /** Why reacting is off now ("You are offline"), or `null`: the same reason as Edit's. */
   readonly blocked: string | null;
+  /**
+   * What the reactions say while they work, or `null`: where the person
+   * writes through Zeke Sync, that their reactions stay in Zeke
+   * (`slackBotReactionNote`). The picker's footer and the tooltips over
+   * Add reaction and the pills show it.
+   */
+  readonly note: string | null;
   /** The presses that did not take (`ChannelMessagesView.reactionFailures`). */
   readonly failures: ReadonlyArray<ReactionFailureViewEncoded>;
   readonly picker: ReactionPicker;
@@ -125,11 +132,13 @@ export interface ListReacting {
 export function useListReacting({
   canReact,
   blocked,
+  note = null,
   failures,
   actions,
 }: {
   canReact: boolean;
   blocked: string | null;
+  note?: string | null;
   failures: ReadonlyArray<ReactionFailureViewEncoded>;
   actions: Pick<MessageActions, "setReaction" | "retryReaction" | "dismissReactionFailure">;
 }): ListReacting {
@@ -162,6 +171,7 @@ export function useListReacting({
     () => ({
       canReact,
       blocked,
+      note: canReact ? note : null,
       failures,
       picker,
       tip,
@@ -173,6 +183,7 @@ export function useListReacting({
     [
       canReact,
       blocked,
+      note,
       failures,
       picker,
       tip,
@@ -209,7 +220,7 @@ export function ListReactionPicker({
   rows: ReadonlyArray<MessageViewEncoded>;
   bar: MessageBarStore;
 }) {
-  const { picker, onReact } = reacting;
+  const { picker, onReact, note } = reacting;
   // Only this picker reads them: a change renders no row.
   const { recentEmoji, rememberEmoji } = useComposerChoicesContext();
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -310,18 +321,35 @@ export function ListReactionPicker({
           const opener = picker.getPayload()?.opener;
           return opener?.isConnected === true ? opener : undefined;
         }}
-        className={cn(emojiPopoverClass, "relative")}
+        className={cn(emojiPopoverClass, "relative", note === null ? null : "flex flex-col")}
       >
         {(state) => {
           const { payload } = state;
-          // Mounted only while open: the search starts empty each time.
-          return state.open && payload !== undefined ? (
-            <>
+          const panel =
+            payload === undefined ? null : (
               <EmojiPickerPanel
                 key={payload.messageId}
                 recent={recentEmoji}
                 onPick={(emoji) => pick(payload, emoji)}
               />
+            );
+          // Mounted only while open: the search starts empty each time.
+          return state.open && payload !== undefined ? (
+            <>
+              {note === null ? (
+                panel
+              ) : (
+                <>
+                  <div className="min-h-0 flex-1">{panel}</div>
+                  {/* Its footer: where the reactions go, read with the picker. */}
+                  <p
+                    data-reaction-note=""
+                    className="shrink-0 border-t px-3 py-2 text-xs/[18px] text-muted-foreground"
+                  >
+                    {note}
+                  </p>
+                </>
+              )}
               {refusal === null ? null : (
                 <p
                   role="alert"
@@ -378,7 +406,7 @@ export function ListReactionTooltip({
   rows: ReadonlyArray<MessageViewEncoded>;
   content: RefObject<HTMLElement | null>;
 }) {
-  const { tip, canReact, blocked } = reacting;
+  const { tip, canReact, blocked, note } = reacting;
   const describedId = useId();
   useReactionTips(content, tip, describedId);
   return (
@@ -396,9 +424,13 @@ export function ListReactionTooltip({
           const reactions = message?.reactions ?? [];
           const off = canReact ? blocked : null;
           if (shown.emoji === null) {
+            const reason = reactBlockedReason(reactions, null, off);
             return (
               <span id={describedId}>
-                {reactBlockedReason(reactions, null, off) ?? "Add reaction"}
+                {reason ?? "Add reaction"}
+                {reason !== null || note === null ? null : (
+                  <span className="block text-background/70">{note}</span>
+                )}
               </span>
             );
           }
@@ -412,7 +444,11 @@ export function ListReactionTooltip({
                 {reactorsPieces(reaction).map((piece, index) =>
                   piece.name ? <bdi key={index}>{piece.text}</bdi> : piece.text,
                 )}
-                {off === null ? null : <span className="block text-background/70">{off}</span>}
+                {off !== null ? (
+                  <span className="block text-background/70">{off}</span>
+                ) : note === null ? null : (
+                  <span className="block text-background/70">{note}</span>
+                )}
               </span>
             </>
           );
@@ -829,9 +865,12 @@ export function BarReactions({
   // Taken once, when the bar mounts (see above).
   const [quick] = useState(quickReactions);
   const names = useEmojiNames();
-  const blocked = useRowsBlocked().react;
+  const { react: blocked, reactNote: note } = useRowsBlocked();
   const reactions = useMemo(() => reactionsFromKey(reactionsKey), [reactionsKey]);
   const addOff = reactBlockedReason(reactions, null, blocked);
+  // A tooltip's words: why it is off, else where the reaction goes, if that is said.
+  const tipOf = (label: string, off: string | null) =>
+    off !== null ? `${label}. ${off}` : note === null ? label : `${label}. ${note}`;
   return (
     <>
       {quick.map((emoji) => {
@@ -854,7 +893,7 @@ export function BarReactions({
             >
               <span aria-hidden="true">{emoji}</span>
             </TooltipTrigger>
-            <TooltipContent side="top">{off === null ? label : `${label}. ${off}`}</TooltipContent>
+            <TooltipContent side="top">{tipOf(label, off)}</TooltipContent>
           </Tooltip>
         );
       })}
@@ -881,7 +920,9 @@ export function BarReactions({
         >
           <SmilePlusIcon aria-hidden="true" />
         </TooltipTrigger>
-        <TooltipContent side="top">{addOff ?? "Add reaction"}</TooltipContent>
+        <TooltipContent side="top">
+          {addOff ?? (note === null ? "Add reaction" : `Add reaction. ${note}`)}
+        </TooltipContent>
       </Tooltip>
     </>
   );

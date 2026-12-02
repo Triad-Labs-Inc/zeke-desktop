@@ -75,10 +75,15 @@ export const SlackPeopleView = Schema.Struct({
 
 export type SlackPeopleView = typeof SlackPeopleView.Type;
 
-/** A link or an unlink the window asked for, as Try again sends it again. */
+/**
+ * A link, an unlink, or an "Add Zeke Sync" (`bot`, on a link) the window
+ * asked for, as Try again sends it again. Between the main process and
+ * the window only.
+ */
 export const SlackLinkRequest = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("link"), target: SlackLinkTarget }),
   Schema.Struct({ kind: Schema.Literal("unlink"), linkId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("bot"), linkId: Schema.String }),
 ]);
 
 export type SlackLinkRequest = typeof SlackLinkRequest.Type;

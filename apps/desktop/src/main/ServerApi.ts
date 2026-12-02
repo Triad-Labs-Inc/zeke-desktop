@@ -131,6 +131,7 @@ import {
   type SlackChannelNotFound,
   SlackChannelsPage,
   SlackChannelUnlinked,
+  SlackLinkBotAdded,
   SlackLinkChoices,
   SlackConnection,
   SlackConnectFinished,
@@ -159,6 +160,7 @@ import {
   workspaceSlackDisconnectPath,
   workspaceSlackLinkChoicesPath,
   workspaceSlackLinkPath,
+  workspaceSlackLinkBotPath,
   workspaceSlackLinksPath,
   workspaceSlackPath,
   workspaceSlackPeoplePath,
@@ -343,6 +345,7 @@ const decodeSlackPersonMatched = Schema.decodeUnknownEffect(SlackPersonMatched);
 const decodeSlackChannelsPage = Schema.decodeUnknownEffect(SlackChannelsPage);
 const decodeSlackChannelLinked = Schema.decodeUnknownEffect(SlackChannelLinked);
 const decodeSlackChannelUnlinked = Schema.decodeUnknownEffect(SlackChannelUnlinked);
+const decodeSlackLinkBotAdded = Schema.decodeUnknownEffect(SlackLinkBotAdded);
 const decodeSlackLinkChoices = Schema.decodeUnknownEffect(SlackLinkChoices);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
@@ -1211,6 +1214,18 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<SlackChannelUnlinked, SlackCallFailure>;
 
     /**
+     * "Add Zeke Sync": puts the bot in the link's Slack channel, at `POST
+     * …/slack/links/<id>/bot`. Owners and admins, on a server with
+     * `SLACK_BOT=on`; any other answers 404, which reads as an answer the
+     * app did not expect.
+     */
+    addSlackBot(
+      token: string,
+      workspaceId: string,
+      linkId: string,
+    ): Effect.Effect<SlackLinkBotAdded, SlackCallFailure>;
+
+    /**
      * The Zeke channels a Slack channel (the Channels tab's `id`) may be
      * linked to, at `GET …/slack/link-choices`. Owners and admins.
      */
@@ -1825,6 +1840,14 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, slackLinkNotFound],
         decodeSlackChannelUnlinked,
+      ),
+
+    addSlackBot: (token, workspaceId, linkId) =>
+      sendReadingRefusals(
+        workspaceSlackLinkBotPath(workspaceId, linkId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace, slackLinkNotFound],
+        decodeSlackLinkBotAdded,
       ),
 
     slackLinkChoices: (token, workspaceId, slackChannelId) =>

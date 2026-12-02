@@ -248,8 +248,9 @@ export function MessageRows({
       edit: editing.blocked,
       delete: deleting.blocked,
       react: reacting.canReact ? reacting.blocked : null,
+      reactNote: reacting.note,
     }),
-    [editing.blocked, deleting.blocked, reacting.canReact, reacting.blocked],
+    [editing.blocked, deleting.blocked, reacting.canReact, reacting.blocked, reacting.note],
   );
   const rowOf = ({ message, startsGroup, dayLabel, startsNew, when }: MessageLayout) => {
     if (message.deleted) {
@@ -311,6 +312,7 @@ export function MessageRows({
         pendingText={edit?.text ?? null}
         editStatus={edit?.status ?? null}
         editProblem={edit?.problem ?? null}
+        editRefusal={edit?.refusal ?? null}
         draftNotSaved={editing.notSaved.has(message.id)}
         isPlainReply={message.reply !== null && !message.reply.alsoInChannel}
         savesEmpty={savesEmptyText(message)}
@@ -322,6 +324,7 @@ export function MessageRows({
         deleteRefusal={deleteRefusal}
         deleteStatus={pendingDelete?.status ?? null}
         deleteProblem={pendingDelete?.problem ?? null}
+        deleteServerRefusal={pendingDelete?.refusal ?? null}
         onDelete={deleting.onDelete}
         onRetryDelete={deleting.onRetry}
         onCancelDelete={deleting.onCancel}
@@ -646,6 +649,7 @@ const MessageRow = memo(function MessageRow({
   pendingText,
   editStatus,
   editProblem,
+  editRefusal,
   draftNotSaved,
   isPlainReply,
   savesEmpty,
@@ -657,6 +661,7 @@ const MessageRow = memo(function MessageRow({
   deleteRefusal,
   deleteStatus,
   deleteProblem,
+  deleteServerRefusal,
   onDelete,
   onRetryDelete,
   onCancelDelete,
@@ -717,6 +722,8 @@ const MessageRow = memo(function MessageRow({
   pendingText: string | null;
   editStatus: "saving" | "failed" | null;
   editProblem: ListEditing["edits"][number]["problem"];
+  /** The server's own sentence for its edit's refusal, or `null` (`MessageEditView.refusal`). */
+  editRefusal: string | null;
   /** Its last save was not taken and what was typed waits as its draft (`ListEditing.notSaved`). */
   draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
@@ -745,6 +752,8 @@ const MessageRow = memo(function MessageRow({
   /** Where the person's delete of it stands, or `null` for none. */
   deleteStatus: "deleting" | "failed" | null;
   deleteProblem: ListDeleting["deletes"][number]["problem"];
+  /** The server's own sentence for its delete's refusal, or `null` (`MessageDeleteView.refusal`). */
+  deleteServerRefusal: string | null;
   /** Opens the list's delete confirmation. */
   onDelete: (messageId: string) => void;
   onRetryDelete: (messageId: string) => Promise<unknown>;
@@ -943,7 +952,7 @@ const MessageRow = memo(function MessageRow({
           {editFailedShown ? (
             <FailedChangeLine
               messageId={messageId}
-              line={editProblemLine(editProblem)}
+              line={editProblemLine(editProblem, editRefusal)}
               announce={announceEditFailed}
               retrying="Saving"
               onRetry={onRetryEdit}
@@ -956,7 +965,7 @@ const MessageRow = memo(function MessageRow({
           {deleteFailedShown ? (
             <FailedChangeLine
               messageId={messageId}
-              line={deleteProblemLine(deleteProblem)}
+              line={deleteProblemLine(deleteProblem, deleteServerRefusal)}
               announce={announceDeleteFailed}
               retrying="Deleting"
               onRetry={onRetryDelete}

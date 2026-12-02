@@ -226,6 +226,19 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
           : refused("a Slack unlink request"),
       );
     },
+    [IpcChannel.addSlackBot]: (input) => {
+      const request = decodeUnlink(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.addBot(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.slackChannelId,
+              request.value.linkId,
+            )
+          : refused("an Add Zeke Sync request"),
+      );
+    },
     [IpcChannel.slackLinkChoices]: (input) => {
       const request = decodeChoices(input);
       return Option.isSome(request)

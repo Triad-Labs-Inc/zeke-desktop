@@ -177,6 +177,7 @@ type SlackCall =
   | "moreSlackChannels"
   | "linkSlackChannel"
   | "unlinkSlackChannel"
+  | "addSlackBot"
   | "slackLinkChoices";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
@@ -730,6 +731,8 @@ export function stubZeke(
       respondSlack("linkSlackChannel", accountId, workspaceId, slackChannelId, target),
     unlinkSlackChannel: (accountId, workspaceId, slackChannelId, linkId) =>
       respondSlack("unlinkSlackChannel", accountId, workspaceId, slackChannelId, linkId),
+    addSlackBot: (accountId, workspaceId, slackChannelId, linkId) =>
+      respondSlack("addSlackBot", accountId, workspaceId, slackChannelId, linkId),
     slackLinkChoices: (accountId, workspaceId, slackChannelId) => {
       slackCalls.push({
         name: "slackLinkChoices",

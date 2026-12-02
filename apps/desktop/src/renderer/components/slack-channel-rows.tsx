@@ -1,4 +1,5 @@
 import type { SlackHistory, SlackLinkRequest } from "@zeke/shared";
+import type { SlackBotChannelState } from "@zeke/shared/slackBot";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackLinkAttentionLines, slackUnlinkReasonLines } from "@zeke/shared/slackChannelLimits";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -49,6 +50,7 @@ export function ChannelsBody({
   canManage,
   copies,
   onSwitch,
+  onAddBot,
   onSendAgain,
   onTryAgain,
   onMore,
@@ -59,6 +61,8 @@ export function ChannelsBody({
   /** Each Zeke channel's history copy, as the channel list says it. */
   copies: ReadonlyMap<string, SlackHistory | null>;
   onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
+  /** "Add Zeke Sync" pressed on a row whose link offers it (`canAddBot`). */
+  onAddBot: (row: SlackChannelRow, linkId: string) => void;
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
   onTryAgain: () => void;
   onMore: () => void;
@@ -164,6 +168,7 @@ export function ChannelsBody({
               outdated={tab.outdated.includes(row.id)}
               failure={failures.get(row.id)}
               onSwitch={onSwitch}
+              onAddBot={onAddBot}
               onSendAgain={onSendAgain}
             />
           ))}
@@ -204,6 +209,7 @@ function ChannelRows({
   outdated,
   failure,
   onSwitch,
+  onAddBot,
   onSendAgain,
 }: {
   row: SlackChannelRow;
@@ -217,6 +223,7 @@ function ChannelRows({
   outdated: boolean;
   failure: LinkFailure | undefined;
   onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
+  onAddBot: (row: SlackChannelRow, linkId: string) => void;
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
 }) {
   const switchRef = useRef<HTMLButtonElement>(null);
@@ -273,6 +280,15 @@ function ChannelRows({
             history={history}
             unlinkedReason={canManage ? row.unlinkedReason : null}
           />
+          {link?.bot === undefined ? null : (
+            <BotStatus
+              state={link.bot}
+              channelName={row.name}
+              canAdd={link.canAddBot === true}
+              saving={saving}
+              onAdd={() => onAddBot(row, link.id)}
+            />
+          )}
         </TableCell>
         <TableCell className="text-right">
           {saving ? (
@@ -312,6 +328,60 @@ function ChannelRows({
         </TableRow>
       )}
     </>
+  );
+}
+
+/**
+ * Where the Zeke Sync bot stands in a linked Slack channel, said only by a
+ * server with `SLACK_BOT=on` whose bot is approved (`link.bot`), so
+ * nothing here shows otherwise.
+ */
+export const slackBotStateLine = (state: SlackBotChannelState, channelName: string): string =>
+  state === "add-by-hand"
+    ? `Add @Zeke Sync to #${channelName} in Slack (/invite @Zeke Sync)`
+    : slackBotStateLines[state];
+
+/** The bot's states that need no channel name to say. */
+const slackBotStateLines: Readonly<Record<Exclude<SlackBotChannelState, "add-by-hand">, string>> = {
+  in: "Zeke Sync is in the channel.",
+  adding: "Adding Zeke Sync…",
+  removed: "Zeke Sync was removed in Slack.",
+};
+
+/**
+ * Under a linked row's status: where the bot stands, and "Add Zeke Sync"
+ * for an owner or admin the server offers it to (`canAddBot`), off while
+ * the row saves.
+ */
+function BotStatus({
+  state,
+  channelName,
+  canAdd,
+  saving,
+  onAdd,
+}: {
+  state: SlackBotChannelState;
+  channelName: string;
+  canAdd: boolean;
+  saving: boolean;
+  onAdd: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-start pl-3.5" data-slack-bot={state}>
+      <span className="text-xs/4 text-muted-foreground">
+        {slackBotStateLine(state, channelName)}
+      </span>
+      {canAdd ? (
+        <Button
+          variant="link"
+          className="h-4 px-0 py-0 text-xs/4"
+          disabled={saving}
+          onClick={onAdd}
+        >
+          Add Zeke Sync
+        </Button>
+      ) : null}
+    </div>
   );
 }
 

@@ -183,6 +183,8 @@ export interface ComposerEdit {
  *   first, in an alert dialog: "Edit message" goes back to the text, which
  *   stays, and "Send anyway" sends. Not for a plain thread reply, where
  *   neither notifies anyone.
+ * - Under the box, where the person writes through Zeke Sync, the line
+ *   that says so (`hint`, `SlackBotHint`), with Connect.
  * - Under the box, one quiet line, whose height is always kept so the page
  *   never moves: what the send queue has to say (`queueLine`: offline, the
  *   sign-in being checked, or messages not saved on this computer), with
@@ -266,6 +268,11 @@ interface MessageComposerProps {
   queueLine: SendQueueLine | null;
   /** What shows just under the box, above its quiet line, such as a thread's "Also send to". */
   footer?: ReactNode;
+  /**
+   * A line just under the box, above `footer`, about who the message goes
+   * as: "You post as Zeke Sync…" where the person writes through Zeke Sync.
+   */
+  hint?: ReactNode;
   /** Called once the main process queued a message from this box. */
   onQueued?: () => void;
   /** Who the picker offers and what the warning says (see {@link ComposerMentions}). */
@@ -287,6 +294,7 @@ function ComposerBox({
   typing,
   queueLine,
   footer = null,
+  hint = null,
   onQueued,
   mentions = noComposerMentions,
   onEditLast,
@@ -945,6 +953,7 @@ function ComposerBox({
       {files === null ? null : <FileLines files={files} />}
       {edit === undefined ? (
         <>
+          {hint}
           {footer}
           {/* Its height is kept when empty, so the page does not move when it changes. */}
           <div className="flex h-[18px] min-w-0 items-center gap-2">

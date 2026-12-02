@@ -1147,6 +1147,52 @@ describe("What the room says", () => {
       }),
   );
 
+  it.effect(
+    "loads the channels again when Zeke Sync's state changes, even on a notice that says no link changed",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine } = adaWorld();
+        const count = (path: string) =>
+          world.server.requests.filter(
+            (request) => request.method === "GET" && request.path === path,
+          ).length;
+        const slackPath = `/api/workspaces/${engine}/slack`;
+        const channelsPath = `/api/workspaces/${engine}/channels`;
+        const connected = {
+          teamName: "Example Team",
+          status: "connected" as const,
+          connectedByName: "Grace",
+          disconnectedBy: null,
+        };
+        const loads = yield* run(world, liveWorld, () =>
+          Effect.gen(function* () {
+            liveWorld.slackRoutes.connections.set(engine, { ...connected, bot: { state: "none" } });
+            const notify = (bot: "none" | "ready" | "revoked") =>
+              Effect.gen(function* () {
+                liveWorld.slackRoutes.connections.set(engine, {
+                  ...connected,
+                  bot: { state: bot },
+                });
+                const slackBefore = count(slackPath);
+                const channelsBefore = count(channelsPath);
+                room.openSockets(engine)[0]?.notify({ _tag: "SlackChanged", linksChanged: false });
+                yield* waitUntil("Slack reloaded", () => count(slackPath) > slackBefore);
+                yield* settleALot;
+                return count(channelsPath) - channelsBefore;
+              });
+            // The first answer with the bot: then each change of its state.
+            yield* notify("none");
+            return {
+              approved: yield* notify("ready"),
+              same: yield* notify("ready"),
+              revoked: yield* notify("revoked"),
+            };
+          }),
+        );
+        assert.deepStrictEqual(loads, { approved: 1, same: 0, revoked: 1 });
+      }),
+  );
+
   it.effect("loads the channels again when the members changed, for a person who left", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine, workspace, routes } = adaWorld();

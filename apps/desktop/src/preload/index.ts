@@ -127,6 +127,13 @@ const api: ZekeApi = {
       slackChannelId,
       target,
     }),
+  addSlackBot: (accountId, workspaceId, slackChannelId, linkId) =>
+    ipcRenderer.invoke(IpcChannel.addSlackBot, {
+      accountId,
+      workspaceId,
+      slackChannelId,
+      linkId,
+    }),
   unlinkSlackChannel: (accountId, workspaceId, slackChannelId, linkId) =>
     ipcRenderer.invoke(IpcChannel.unlinkSlackChannel, {
       accountId,
