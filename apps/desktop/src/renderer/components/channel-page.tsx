@@ -50,6 +50,7 @@ import {
   slackLockedReason,
 } from "./slack-connect-bar.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
+import { SendingPausedNotice } from "./sending-paused.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
@@ -208,7 +209,7 @@ export function ChannelPage({
     canPostInChannel(channel) &&
     (conversation === undefined || canPostInConversation(conversation.conversation));
   const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
-  const slackActions = useSlackRetry(messages, entry, channel);
+  const retryActions = useRetryActions(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
   const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
   // A channel synced with Slack takes writes only from someone whose own
@@ -381,7 +382,13 @@ export function ChannelPage({
               <SlackNotDeletedList
                 rows={shownMessages?.slackNotDeleted ?? []}
                 retrying={shownMessages?.slackRetrying ?? []}
-                onRetry={slackActions.retrySlackSync}
+                onRetry={retryActions.retrySlackSync}
+              />
+              <SendingPausedNotice
+                // Per channel, so a Retry all still out shows nowhere else.
+                key={`sending paused ${channelKey(entry, channel)}`}
+                paused={shownMessages?.sendingPaused === true}
+                onRetryAll={retryActions.retryAllUnsent}
               />
               {postingBar ?? (
                 <MessageComposer
@@ -876,10 +883,11 @@ function LeaveChannelDialog({
 }
 
 /**
- * Try again for what did not reach Slack in the channel on screen, naming
- * the channel, so a press after it changed does nothing to another.
+ * Try again for what did not reach Slack in the channel on screen, and
+ * Retry all while sending is paused, each naming the channel, so a press
+ * after it changed does nothing to another.
  */
-function useSlackRetry(
+function useRetryActions(
   messages: MessagesController,
   entry: AccountWorkspace,
   channel: ChannelEntry | undefined,
@@ -894,6 +902,11 @@ function useSlackRetry(
         channelId === undefined
           ? Promise.resolve(undefined)
           : act(() => window.zeke.retrySlackSync(accountId, workspaceId, channelId, messageId)),
+      // Retry all on the notice that sending is paused in the workspace.
+      retryAllUnsent: () =>
+        channelId === undefined
+          ? Promise.resolve(undefined)
+          : act(() => window.zeke.retryAllUnsent(accountId, workspaceId, channelId)),
     }),
     [act, accountId, workspaceId, channelId],
   );

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { App } from "../src/renderer/App.tsx";
 import { deleteBatchesOf } from "../src/renderer/components/messages-not-sent.tsx";
+import { sendingPausedText } from "../src/renderer/components/sending-paused.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import {
   adaAccount,
@@ -1391,6 +1392,54 @@ const offlineMessages = (
     sendQueueStatus,
   }),
   unsentCounts: [unsentCount(general.id, waiting)],
+});
+
+describe("Sending paused", () => {
+  it("shows one notice with Retry all while sending is paused, the messages still waiting", async () => {
+    const paused = {
+      ...messagesView({
+        unsent: [unsentRow("u-1", "First"), unsentRow("u-2", "Second")],
+        sendingPaused: true,
+      }),
+      unsentCounts: [unsentCount(general.id, 2)],
+    };
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: paused,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const notice = await screen.findByRole("status", { name: "Sending paused" });
+    expect(notice.textContent).toContain(sendingPausedText);
+    expect(screen.getAllByRole("status", { name: "Sending paused" })).toHaveLength(1);
+    // The messages keep waiting: no Not sent, no Try again on a row.
+    const list = await messageList();
+    expect(within(list).queryAllByRole("button", { name: "Try again" })).toHaveLength(0);
+    expect(within(list).getAllByRole("listitem").at(-1)?.textContent).toContain("Waiting to send");
+    const retryAll = within(notice).getByRole("button", {
+      name: "Retry all",
+      description: sendingPausedText,
+    });
+    await user.click(retryAll);
+    expect(zeke.messageCalls.filter((call) => call.name === "retryAllUnsent")).toEqual([
+      { name: "retryAllUnsent", arguments: [adaAccount.id, engineId, general.id] },
+    ]);
+  });
+
+  it("shows no notice while sending is not paused", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ unsent: [unsentRow("u-1", "First")] }),
+    });
+    render(<App />);
+    await messageList();
+    expect(screen.queryByRole("status", { name: "Sending paused" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry all" })).toBeNull();
+  });
 });
 
 describe("Unsent messages", () => {

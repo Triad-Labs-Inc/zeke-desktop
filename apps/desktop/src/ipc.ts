@@ -125,6 +125,7 @@ export const IpcChannel = {
   revealHandled: "messages:reveal-handled",
   loadOlderReplies: "messages:load-older-replies",
   retryUnsentMessage: "messages:retry-unsent",
+  retryAllUnsent: "messages:retry-all-unsent",
   deleteUnsentMessage: "messages:delete-unsent",
   deleteGoneUnsent: "messages:delete-gone",
   editMessage: "messages:edit",
@@ -332,6 +333,7 @@ export const messagesChannels = [
   IpcChannel.revealHandled,
   IpcChannel.loadOlderReplies,
   IpcChannel.retryUnsentMessage,
+  IpcChannel.retryAllUnsent,
   IpcChannel.deleteUnsentMessage,
   IpcChannel.deleteGoneUnsent,
   IpcChannel.editMessage,
@@ -901,6 +903,17 @@ export interface ZekeApi {
     workspaceId: string,
     channelId: string,
     clientMessageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Retry all, on the notice that sending is paused
+   * (`channel.sendingPaused`): sending goes on in the workspace of the
+   * channel on screen, and every message waiting there is sent now. It
+   * does nothing from a channel that is not on screen.
+   */
+  retryAllUnsent(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
   ): Promise<MessagesViewEncoded>;
   /**
    * Delete: takes the not-sent message `clientMessageId` of

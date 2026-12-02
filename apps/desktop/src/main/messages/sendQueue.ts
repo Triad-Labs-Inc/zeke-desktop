@@ -61,11 +61,28 @@ import { fileViewOf } from "./messageViews.ts";
  *   expect (a 500, a 413, a body it cannot read, a 403 or 400 without
  *   our server's tag, see `failureFor` in `ServerApi.ts`) counts against
  *   the message only while the server answers other calls
- *   ({@link unexpectedAnswerCounts}), and after
- *   {@link maxUnexpectedAnswers} it is "Not sent", so the ones after it
- *   go; while nothing else succeeds it is taken for the server being
- *   down. The answer to the person's Try again always counts, and makes
- *   the message "Not sent" again at once. A 401 keeps it waiting and
+ *   ({@link unexpectedAnswerCounts}); while nothing else succeeds it is
+ *   taken for the server being down. After {@link maxUnexpectedAnswers}
+ *   that counted, it depends on the message's workspace (through that
+ *   account; `sendPauses.ts` holds the rule): if another send there
+ *   succeeded since this message's first counted answer, sends work and
+ *   this message does not, so it is "Not sent" and the ones after it go;
+ *   if none did, the send route is taken for broken while the rest of the
+ *   server works, so sending pauses in the workspace: every message there
+ *   keeps waiting, and the window shows one notice with Retry all. While
+ *   paused, one message there is tried at a time, after a pause that
+ *   grows (`pausedProbePause`); and each time any live connection of the
+ *   account opens or passes a check (whatever its workspace), every
+ *   paused workspace of the account tries one message once. A send there
+ *   that succeeds ends the pause. So does Retry all, which sends them all
+ *   again, each channel's first message counting as the person's (one the
+ *   server still fails is "Not sent" at once, and the rest go). Try again
+ *   on a message not sent there makes its channel the next try, in the
+ *   channel's order, and only a success ends the pause. A message's count
+ *   is not forgotten when a pause ends, so a route still broken pauses
+ *   again after the channels' next tries. The answer to
+ *   the person's Try again always counts, and makes the message "Not
+ *   sent" again at once. A 401 keeps it waiting and
  *   hands the token to `Accounts` (see `TokenDoubts` in `tokenDoubts.ts`
  *   for when sending goes on by itself); a refusal (a 403, 400 or 404 with our
  *   server's tag) marks it "Not sent". A message "Not sent" offers Try
@@ -112,11 +129,33 @@ export const sendRetryPause = (failures: number) =>
 
 /**
  * How many answers the app does not expect one message may get, counted
- * as {@link unexpectedAnswerCounts} says, before it is "Not sent": a few,
+ * as {@link unexpectedAnswerCounts} says, before it is "Not sent" or
+ * sending pauses in its workspace (see the top of this file): a few,
  * since a server may fail for a moment, but not forever, or the one
- * message would hold up its channel.
+ * message would hold up its channel with a try every couple of seconds.
  */
 export const maxUnexpectedAnswers = 3;
+
+/**
+ * The channels of `accountId`'s `queue` in `workspaceId` with a message
+ * still to send (waiting, and not one the server saved that waits only
+ * to be shown: `saved`), each once, in the order of their first one:
+ * where a paused workspace's try goes, and whether its notice shows.
+ */
+export const channelsWaitingIn = (
+  queue: ReadonlyArray<UnsentMessage>,
+  accountId: string,
+  workspaceId: string,
+  saved: ReadonlySet<string>,
+): ReadonlyArray<ChannelKey> =>
+  channelsWaiting(
+    queue.filter(
+      (entry) =>
+        entry.accountId === accountId &&
+        entry.workspaceId === workspaceId &&
+        !saved.has(entry.clientMessageId),
+    ),
+  );
 
 /**
  * How recent, in milliseconds, a success of another call with the
@@ -184,7 +223,8 @@ export const queueFull = (
  * - `keep-waiting`: the server could not be reached, or said it is busy;
  *   try again later, for as long as it takes.
  * - `unexpected`: an answer the app does not expect; try again later, but
- *   it counts against the message ({@link maxUnexpectedAnswers}).
+ *   it counts against the message, and enough of them make it "Not sent"
+ *   or pause sending in its workspace ({@link maxUnexpectedAnswers}).
  * - `sign-in`: 401; the message waits for the account's fate.
  * - `refused`: the server will not save it as it is; `gone` names what the
  *   404 said is gone for the person, whose other waiting messages are

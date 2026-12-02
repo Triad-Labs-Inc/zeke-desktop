@@ -26,6 +26,7 @@ import {
   Fiber,
   FiberMap,
   Layer,
+  Option,
   Random,
   Ref,
   Result,
@@ -166,6 +167,7 @@ import {
   canDeleteUnsent,
   canTryAgainUnsent,
   channelsWaiting,
+  channelsWaitingIn,
   classifySendFailure,
   goneNotice,
   goneRowsOf,
@@ -182,6 +184,7 @@ import {
   unsentCountsOf,
   unsentRowsFor,
 } from "./sendQueue.ts";
+import { makeSendPauses } from "./sendPauses.ts";
 import {
   followRefusals,
   noTokenDoubts,
@@ -370,11 +373,15 @@ const applyDeleteStep = (current: MessagesState, step: DeleteStep) =>
 /** A channel in an account's set of running sending loops (`draining`); ids hold no space. */
 const slotOf = (key: ChannelKey) => `${key.workspaceId} ${key.channelId}`;
 
+/** A paused workspace of an account, for its timer (`pauseTimers`); ids hold no space. */
+const pauseTimerKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
+
 /**
  * How a channel's sending loop ended: nothing left, the server could not
- * be reached, an answer to try again later, or no session to send with.
+ * be reached, an answer to try again later, no session to send with, or
+ * sending paused in its workspace.
  */
-type DrainEnd = "done" | "offline" | "later" | "stopped";
+type DrainEnd = "done" | "offline" | "later" | "stopped" | "paused";
 
 const makeMessages = Effect.gen(function* () {
   const accounts = yield* Accounts;
@@ -440,11 +447,16 @@ const makeMessages = Effect.gen(function* () {
   const failedTries = new Map<string, number>();
   const retryTimers = yield* FiberMap.make<string>();
   // - each message's answers the app did not expect, by id, that count
-  //   against it (`unexpectedAnswerCounts`), and how many calls of its
-  //   account had succeeded at the last one; forgotten once it is saved,
+  //   against it (`unexpectedAnswerCounts`), how many calls of its
+  //   account had succeeded at the last one, and how many sends of its
+  //   workspace had succeeded at its first that counted
+  //   (`limitReachedOutcome`); forgotten once it is saved,
   //   not sent, sent again with Try again, after a failure that keeps it
   //   waiting, or once out of the queue (`forgetLeftAnswers`);
-  const unexpectedAnswers = new Map<string, { count: number; successesThen: number }>();
+  const unexpectedAnswers = new Map<
+    string,
+    { count: number; successesThen: number; sendsAtFirst: number }
+  >();
   // - the messages sent again with Try again whose answer has not come
   //   yet: that answer always counts (`unexpectedAnswerCounts`);
   const askedByPerson = new Set<string>();
@@ -482,6 +494,12 @@ const makeMessages = Effect.gen(function* () {
   const confirmedTokens = new Map<string, string>();
   // - each account's next turn of the try while offline (`probeChannel`);
   const probeTurns = new Map<string, number>();
+  // - sending in each workspace of each account: how many sends there
+  //   succeeded, and whether it is paused, with the pause's tries and its
+  //   chosen channel (`sendPauses.ts`), and one timer per paused workspace
+  //   for its next try, by `pauseTimerKey` (`schedulePausedProbe`);
+  const sendPauses = makeSendPauses();
+  const pauseTimers = yield* FiberMap.make<string>();
   // - while an account's file may hold unsent messages not read yet
   //   (`Cache.queueUnread`), one timer per account that looks again, with
   //   its own count of tries, so that wait never lengthens the pause after
@@ -666,6 +684,8 @@ const makeMessages = Effect.gen(function* () {
         editAvailability: unconfirmed ? "unconfirmed" : offline ? "offline" : "available",
         queueFull: queueFull(queue, target),
         savedOnComputer: !(yield* cache.unsentNotSaved).has(target.accountId),
+        // A pause ends once nothing waits there (`endEmptyPauses`).
+        sendingPaused: sendPauses.isPaused(target.accountId, target.workspaceId),
       });
     }
     // A queue kept for an account that lost its sign-in is never shown
@@ -1747,6 +1767,148 @@ const makeMessages = Effect.gen(function* () {
       );
     });
 
+  /** Whether sending is paused in `key`'s workspace (`sendPauses.ts`). */
+  const isPaused = (key: { readonly accountId: string; readonly workspaceId: string }) =>
+    sendPauses.isPaused(key.accountId, key.workspaceId);
+
+  /**
+   * Sends in the workspace kept getting answers the app does not expect,
+   * with none succeeding there meanwhile (see the top of `sendQueue.ts`):
+   * sending pauses there, every message keeping its place and its waiting
+   * state, and the window shows one notice. A timer then tries one message
+   * now and then (`schedulePausedProbe`). Pausing a workspace already
+   * paused changes nothing.
+   */
+  const pauseSending = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      if (!sendPauses.pause(accountId, workspaceId)) {
+        return;
+      }
+      yield* settleAndPublish;
+      yield* schedulePausedProbe(accountId, workspaceId, false);
+    });
+
+  /**
+   * Stops the timer of the paused workspace's tries, without waiting for
+   * it (this can run inside another service's change, or inside the try
+   * the timer started).
+   */
+  const stopPauseTimer = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      const timer = yield* FiberMap.get(pauseTimers, pauseTimerKey(accountId, workspaceId));
+      if (Option.isSome(timer)) {
+        yield* Effect.forkIn(Fiber.interrupt(timer.value), scope);
+      }
+    });
+
+  /**
+   * Ends the pause of sending in `workspaceId` of the account, if it was
+   * paused, and says whether it was. It only ends it: whoever calls starts
+   * sending as they mean to. The state changes before the timer is
+   * stopped, so nothing in between can find the pause still on.
+   */
+  const endPause = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      if (!sendPauses.end(accountId, workspaceId)) {
+        return false;
+      }
+      yield* settleAndPublish;
+      yield* stopPauseTimer(accountId, workspaceId);
+      return true;
+    });
+
+  /**
+   * Sets the timer of a paused workspace's next try, after a pause that
+   * grows with each try in a row (`nextProbePause`). A timer already set
+   * is left as it is, unless `replacing`: the timer's own try sets the
+   * next while it is still finishing, so it replaces itself.
+   */
+  const schedulePausedProbe = (
+    accountId: string,
+    workspaceId: string,
+    replacing: boolean,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const key = pauseTimerKey(accountId, workspaceId);
+      if (
+        !sendPauses.isPaused(accountId, workspaceId) ||
+        (!replacing && (yield* FiberMap.has(pauseTimers, key)))
+      ) {
+        return;
+      }
+      const pause = sendPauses.nextProbePause(accountId, workspaceId);
+      yield* FiberMap.run(
+        pauseTimers,
+        key,
+        Effect.sleep(pause).pipe(
+          // The try runs apart, so stopping this timer never stops it.
+          Effect.andThen(
+            Effect.forkIn(
+              Effect.andThen(
+                probePaused(accountId, workspaceId),
+                schedulePausedProbe(accountId, workspaceId, true),
+              ),
+              scope,
+            ),
+          ),
+        ),
+      );
+    });
+
+  /**
+   * A paused workspace's try: the next message of one of its channels with
+   * one waiting, a different channel each time (`chooseNext`), which
+   * `flushAccount` starts as any channel (`mayFlush`) and `drainChannel`
+   * lets send once (`takeStart`). Its success ends the pause, and its
+   * channel goes on. None while a channel of the workspace is sending
+   * already. With nothing left to send there, the pause ends.
+   */
+  const probePaused = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      if (!sendPauses.isPaused(accountId, workspaceId)) {
+        return;
+      }
+      const waiting = channelsWaitingIn(
+        yield* cache.unsentMessages(accountId),
+        accountId,
+        workspaceId,
+        new Set(savedNotShown.keys()),
+      );
+      if (waiting.length === 0) {
+        yield* endPause(accountId, workspaceId);
+        return;
+      }
+      const running = draining.get(accountId) ?? new Set<string>();
+      if (waiting.some((key) => running.has(slotOf(key)))) {
+        return;
+      }
+      const key = sendPauses.chooseNext(accountId, workspaceId, waiting);
+      if (key !== undefined && !(yield* flushAccount(accountId, false, key))) {
+        // Nothing started it (no session, the queue unread, offline with
+        // another loop running): the next try chooses again.
+        sendPauses.clearChoice(accountId, workspaceId);
+      }
+    });
+
+  /**
+   * Ends the pauses where nothing waits any more (the person deleted the
+   * waiting messages, say), so the view and the state agree. Runs on every
+   * change of a queue.
+   */
+  const endEmptyPauses = Effect.gen(function* () {
+    for (const [accountId, workspaceId] of sendPauses.pausedAll()) {
+      const waiting = channelsWaitingIn(
+        yield* cache.unsentMessages(accountId),
+        accountId,
+        workspaceId,
+        new Set(savedNotShown.keys()),
+      );
+      if (waiting.length === 0) {
+        yield* endPause(accountId, workspaceId);
+      }
+    }
+  });
+
   /**
    * The account's file may hold unsent messages this run could not read
    * yet: one timer tries the account again (`flushAccount` reads the file
@@ -1856,8 +2018,15 @@ const makeMessages = Effect.gen(function* () {
           // anyone's message (`Channels.bumpConversation`).
           yield* channels.bumpConversation(key, message.sequence);
         }
+        // Sends work in the workspace: a pause there ends, and its tries'
+        // count starts again.
+        sendPauses.noteSuccess(key.accountId, key.workspaceId);
+        const wasPaused = yield* endPause(key.accountId, key.workspaceId);
         yield* sendSucceeded(session);
         yield* serverAnswered(key.accountId);
+        if (wasPaused) {
+          yield* flushAccount(key.accountId, false);
+        }
         return "answered";
       }
       const failure = answer.failure;
@@ -1890,7 +2059,18 @@ const makeMessages = Effect.gen(function* () {
           successesNow,
         });
         const answers = (previous?.count ?? 0) + (counted ? 1 : 0);
-        unexpectedAnswers.set(clientMessageId, { count: answers, successesThen: successesNow });
+        // The workspace's sends that had succeeded at this message's first
+        // answer that counted: one since says the message is the problem.
+        const sendsAtFirst = sendPauses.noteUnexpected(
+          key.accountId,
+          key.workspaceId,
+          previous !== undefined && previous.count > 0 ? previous.sendsAtFirst : undefined,
+        );
+        unexpectedAnswers.set(clientMessageId, {
+          count: answers,
+          successesThen: successesNow,
+          sendsAtFirst,
+        });
         if (!counted) {
           // Nothing else of the session succeeded recently, or since its
           // last one: as far as the app can tell the server is failing,
@@ -1903,20 +2083,31 @@ const makeMessages = Effect.gen(function* () {
         }
         // The server answered, so it is reachable: the account's other
         // channels go now if it counted as offline. But not as the app
-        // expects: a few may pass; more, and the message is not sent, so
-        // it stops holding up its channel. The person's Try again is
-        // answered at once: they are waiting for it. The retry this
+        // expects: a few may pass; more, and either this message is the
+        // problem (another send of its workspace succeeded since its first
+        // one: it is not sent, so it stops holding up its channel), or the
+        // send route is (none did: sending pauses in the workspace, the
+        // message still waiting, `pauseSending`). The person's Try again
+        // is answered at once: they are waiting for it. The retry this
         // channel needs is set after, since being reachable stops the timer.
         yield* serverAnswered(key.accountId);
-        if (answers < maxUnexpectedAnswers && !askedNow) {
+        const messageProblem =
+          answers >= maxUnexpectedAnswers &&
+          sendPauses.limitReached(key.accountId, key.workspaceId, sendsAtFirst) === "not-sent";
+        if (askedNow || messageProblem) {
+          unexpectedAnswers.delete(clientMessageId);
+          yield* cache.setUnsentStatus(key.accountId, clientMessageId, "not-sent", "not-done");
+          yield* sendEnded;
+          return "answered";
+        }
+        if (answers < maxUnexpectedAnswers && !isPaused(key)) {
           yield* sendEnded;
           yield* scheduleRetry(key.accountId, false);
           return "later";
         }
-        unexpectedAnswers.delete(clientMessageId);
-        yield* cache.setUnsentStatus(key.accountId, clientMessageId, "not-sent", "not-done");
         yield* sendEnded;
-        return "answered";
+        yield* pauseSending(key.accountId, key.workspaceId);
+        return "paused";
       }
       if (outcome.kind === "sign-in") {
         // `Accounts` decides what the 401 means; the message waits for it.
@@ -1958,13 +2149,19 @@ const makeMessages = Effect.gen(function* () {
 
   /**
    * Sends the channel's waiting messages, one at a time in the order
-   * written, until none is left, the server cannot be reached, or the
-   * account cannot send. Each turn reads the queue again, so a message
-   * written meanwhile, or sent again with Try again, takes its turn.
+   * written, until none is left, the server cannot be reached, the
+   * account cannot send, or sending is paused in its workspace. Each turn
+   * reads the queue again, so a message written meanwhile, or sent again
+   * with Try again, takes its turn. In a paused workspace, only a try's
+   * channel sends, one message (`sendPauses.takeStart`, `probePaused`); it
+   * goes on once that ended the pause.
    */
   const drainChannel = (key: ChannelKey, byPerson: boolean): Effect.Effect<DrainEnd> =>
     Effect.gen(function* () {
       while (true) {
+        if (!sendPauses.takeStart(key.accountId, key.workspaceId, key.channelId)) {
+          return "paused";
+        }
         const session = yield* sendingSession(key.accountId, byPerson);
         if (session === undefined) {
           return "stopped";
@@ -2011,31 +2208,44 @@ const makeMessages = Effect.gen(function* () {
    *   `serverAnswered`;
    * - the accounts changed (start-up, a sign-in, an account confirmed
    *   again): `accountsChanged`;
-   * - the retry timer: `scheduleRetry`.
+   * - the retry timer: `scheduleRetry`;
+   * - sending paused in a workspace ended (a send there succeeded, Retry
+   *   all), or a paused workspace's try: `probePaused`.
+   *
+   * A workspace whose sending is paused is left out, but for its try's
+   * channel (`sendPauses.mayFlush`).
+   *
+   * Says whether `preferred`'s loop runs after it (started now, or
+   * already), so a try or a Try again that did not start can be undone.
    */
   const flushAccount = (
     accountId: string,
     byPerson: boolean,
     preferred?: ChannelKey,
-  ): Effect.Effect<void> =>
+  ): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const running = draining.get(accountId) ?? new Set<string>();
+      const runsPreferred = () => preferred !== undefined && running.has(slotOf(preferred));
       const queue = yield* cache.unsentMessages(accountId);
       if ((yield* sendingSession(accountId, byPerson)) === undefined) {
-        return;
+        return runsPreferred();
       }
       if (yield* cache.queueUnread(accountId)) {
         // The file may hold older messages this run could not read yet (it
         // was busy): sending a newer one first would break the order of
         // its channel. Tried again, the file read again, after a pause.
         yield* waitForQueueRead(accountId);
-        return;
+        return runsPreferred();
       }
       unreadTries.delete(accountId);
       yield* FiberMap.remove(unreadTimers, accountId);
-      const waiting = channelsWaiting(queue).filter((key) => !running.has(slotOf(key)));
+      const waiting = channelsWaiting(queue).filter(
+        (key) =>
+          !running.has(slotOf(key)) &&
+          sendPauses.mayFlush(key.accountId, key.workspaceId, key.channelId),
+      );
       if (waiting.length === 0) {
-        return;
+        return runsPreferred();
       }
       let toStart: ReadonlyArray<ChannelKey> = waiting;
       if ((yield* Ref.get(state)).offline.has(accountId)) {
@@ -2062,6 +2272,7 @@ const makeMessages = Effect.gen(function* () {
           }),
         );
       }
+      return runsPreferred();
     });
 
   /** Takes the channel's loop out of `draining`. */
@@ -2110,7 +2321,7 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       failedTries.delete(accountId);
       yield* FiberMap.remove(retryTimers, accountId);
-      yield* flushAccount(accountId, true, preferred);
+      return yield* flushAccount(accountId, true, preferred);
     });
 
   /**
@@ -2122,6 +2333,10 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* markReachable(accountId);
       yield* flushAccount(accountId, false);
+      // Each paused workspace tries one message now: it stays paused.
+      for (const workspaceId of sendPauses.pausedIn(accountId)) {
+        yield* probePaused(accountId, workspaceId);
+      }
       yield* tellReachable(accountId);
     });
 
@@ -2270,7 +2485,51 @@ const makeMessages = Effect.gen(function* () {
       unexpectedAnswers.delete(clientMessageId);
       askedByPerson.add(clientMessageId);
       yield* cache.setUnsentStatus(accountId, clientMessageId, "waiting", null);
+      // In a paused workspace its channel is the next try's, in the
+      // channel's order (an older message waiting there goes first), and
+      // only a success ends the pause.
+      sendPauses.choose(accountId, workspaceId, channelId);
+      if (!(yield* tryNow(accountId, key))) {
+        // Nothing started its channel (no session, the queue unread,
+        // offline with another loop running): it waits, as the others do.
+        sendPauses.clearChoice(accountId, workspaceId);
+        askedByPerson.delete(clientMessageId);
+      }
+    });
+
+  const retryAllUnsent = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "send every waiting message again"))) {
+        return;
+      }
+      // Each waiting channel's first message counts as asked by the
+      // person: one the server still fails is "Not sent" at once, so the
+      // messages behind it go, and the person sees which one it is.
+      const queue = yield* cache.unsentMessages(accountId);
+      const { sending } = yield* Ref.get(state);
+      const saved = new Set(savedNotShown.keys());
+      const heads: Array<{ channel: ChannelKey; clientMessageId: string }> = [];
+      for (const waiting of channelsWaitingIn(queue, accountId, workspaceId, saved)) {
+        const head = nextToSend(queue, waiting, sending, saved);
+        if (head !== undefined) {
+          askedByPerson.add(head.clientMessageId);
+          heads.push({ channel: waiting, clientMessageId: head.clientMessageId });
+        }
+      }
+      // The pause ends; its tries' count is kept.
+      yield* endPause(accountId, workspaceId);
       yield* tryNow(accountId, key);
+      // A channel the try did not start (no session, the queue unread,
+      // offline with another loop running) waits as the others do: its
+      // first message's later automatic try is not the person's.
+      const running = draining.get(accountId);
+      for (const head of heads) {
+        if (running?.has(slotOf(head.channel)) !== true) {
+          askedByPerson.delete(head.clientMessageId);
+        }
+      }
     });
 
   const deleteUnsent = (
@@ -3191,7 +3450,24 @@ const makeMessages = Effect.gen(function* () {
       // The channel on screen did not load with it meanwhile.
       yield* Effect.forkIn(checkForNewer, scope);
     }
+    // Pauses of an account signed out or removed are forgotten, their
+    // timers stopped; an account that cannot send now keeps its pauses but
+    // stops their timers, set again once it can.
+    for (const [accountId, workspaceId] of sendPauses.forgetAccountsExcept(kept)) {
+      yield* stopPauseTimer(accountId, workspaceId);
+    }
+    for (const account of listed) {
+      if (!sessions.some((session) => session.accountId === account.id)) {
+        for (const workspaceId of sendPauses.pausedIn(account.id)) {
+          sendPauses.clearChoice(account.id, workspaceId);
+          yield* stopPauseTimer(account.id, workspaceId);
+        }
+      }
+    }
     for (const session of sessions) {
+      for (const workspaceId of sendPauses.pausedIn(session.accountId)) {
+        yield* schedulePausedProbe(session.accountId, workspaceId, false);
+      }
       yield* flushAccount(session.accountId, false);
     }
     yield* settleAndPublish;
@@ -3250,7 +3526,9 @@ const makeMessages = Effect.gen(function* () {
 
   // Every change of a queue, whoever made it (a channel left, an account
   // forgotten, a write that failed), reaches the window.
-  yield* cache.followUnsent(forgetLeftAnswers.pipe(Effect.andThen(settleAndPublish)));
+  yield* cache.followUnsent(
+    forgetLeftAnswers.pipe(Effect.andThen(endEmptyPauses), Effect.andThen(settleAndPublish)),
+  );
   // The queues saved by an earlier run, and what can be sent at once.
   yield* accountsChanged;
 
@@ -3315,6 +3593,7 @@ const makeMessages = Effect.gen(function* () {
         reachableListeners.push(follower);
       }),
     retryUnsent,
+    retryAllUnsent,
     deleteUnsent,
     deleteGone,
     editMessage,
@@ -3542,6 +3821,13 @@ export class Messages extends Context.Service<
       channelId: string,
       clientMessageId: string,
     ): Effect.Effect<void>;
+    /**
+     * Retry all: sending paused in the workspace of the channel on screen
+     * (`ChannelMessagesView.sendingPaused`) goes on, and every waiting
+     * message there is sent now, as the person's sends are (`tryNow`).
+     * Does nothing from a channel that is not on screen.
+     */
+    retryAllUnsent(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * Delete: takes the message `clientMessageId` of the channel on screen
      * out of the queue for good: one not sent, or one waiting that failed

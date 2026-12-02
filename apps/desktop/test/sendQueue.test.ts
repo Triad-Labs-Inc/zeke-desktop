@@ -21,6 +21,7 @@ import {
   canDeleteUnsent,
   canTryAgainUnsent,
   channelsWaiting,
+  channelsWaitingIn,
   classifySendFailure,
   goneNotice,
   goneRowsOf,
@@ -169,6 +170,23 @@ describe("the pause before trying again", () => {
     [0, 2_000],
   ])("after %d failed tries in a row is %d ms", (failures, pause) => {
     expect(sendRetryPause(failures)).toBe(pause);
+  });
+});
+
+describe("the channels a paused workspace tries", () => {
+  it("tries only channels of that workspace with a message still to send", () => {
+    const queue = [
+      unsent(1, "general", { status: "not-sent" }),
+      unsent(2, "design"),
+      unsent(3, "plans"),
+      unsent(4, "general", { workspaceId: "compilers" }),
+      unsent(5, "lounge", { accountId: "grace" }),
+    ];
+    expect(
+      channelsWaitingIn(queue, "ada", "engine", new Set(["id-plans-3"])).map(
+        (channel) => channel.channelId,
+      ),
+    ).toEqual(["design"]);
   });
 });
 

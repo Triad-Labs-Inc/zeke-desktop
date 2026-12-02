@@ -217,6 +217,12 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.clientMessageId,
         ),
     ),
+    [IpcChannel.retryAllUnsent]: withRequest(
+      decodeChannel,
+      "a retry of every waiting message",
+      (request) =>
+        messages.retryAllUnsent(request.accountId, request.workspaceId, request.channelId),
+    ),
     [IpcChannel.deleteUnsentMessage]: withRequest(
       decodeUnsent,
       "an unsent message to delete",
