@@ -1327,6 +1327,25 @@ const copied = (message: Message, change: number): Message => ({
   slackHistory: true,
 });
 
+describe("the line of a Slack link in the cache", () => {
+  it("keeps the line with its Slack channel's name, as any history line", () => {
+    const { database } = openFile();
+    const line = {
+      ...written(2),
+      author: null,
+      text: "",
+      event: { _tag: "SlackLinked" as const, slackChannelName: "general" },
+    };
+    database.saveMessages(engine, generalId, feed([written(1), line, written(3)], 0));
+    const read = cachedMessages(database.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(
+      read.map((message) => message.event),
+      [null, { _tag: "SlackLinked", slackChannelName: "general" }, null],
+    );
+    database.close();
+  });
+});
+
 describe("late inserts in the cache (the Slack history copy)", () => {
   it("add a changed message the run does not hold inside its span, leave one below it, and keep it a copy", () => {
     const { database } = openFile();

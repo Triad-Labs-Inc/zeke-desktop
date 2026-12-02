@@ -627,7 +627,11 @@ describe("Adding people to a conversation", () => {
         }),
       );
       assert.deepStrictEqual(
-        messagesView.channel?.messages.map((message) => message.event?.sharedHistory),
+        messagesView.channel?.messages.map((message) =>
+          message.event !== null && "sharedHistory" in message.event
+            ? message.event.sharedHistory
+            : undefined,
+        ),
         [false],
       );
     }),

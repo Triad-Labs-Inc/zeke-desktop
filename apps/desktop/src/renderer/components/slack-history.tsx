@@ -11,8 +11,10 @@ import { Progress } from "./ui/progress.tsx";
  * oldest message the history copy wrote (`Message.slackHistory`), with a
  * pill that opens the copy's panel ("Synced with Slack # general", and
  * "Copying history · 62%" with its bar, or "History copied"). The main
- * list puts it above that message only once nothing older is left to load
- * there (`layoutMessages`), as its own list item, so no message row reads
+ * list puts it above the first such message only, and only once nothing
+ * older is left to load (`layoutMessages`), as its own list item: a copy
+ * into a channel that had messages sits among them by time, and the line
+ * is drawn once. No message row reads
  * the copy's progress: the line reads it from {@link SlackHistoryContext},
  * which the list fills from the channel's view (`ChannelView.slack`).
  */
@@ -37,6 +39,18 @@ export const historyLineDay = (sentAt: string, now: Date = new Date()) => {
     ? lineDayFormat.format(date)
     : lineDayWithYearFormat.format(date);
 };
+
+/**
+ * "Linked to Slack #general on 5 June", the line where a Slack channel was
+ * linked to a channel that had messages (`SlackLinkedLine` in
+ * `message-rows.tsx`): its Slack name then, and the day it was linked
+ * (`sentAt`), in the person's locale, with the year when not `now`'s.
+ */
+export const slackLinkedWords = (
+  slackChannelName: string,
+  sentAt: string,
+  now: Date = new Date(),
+) => `Linked to Slack #${slackChannelName} on ${historyLineDay(sentAt, now)}`;
 
 /** "Copying history · 62%", the words of a copy still running. */
 export const copyingHistoryLabel = (percent: number) => `Copying history · ${percent}%`;

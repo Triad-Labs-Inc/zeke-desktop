@@ -34,6 +34,18 @@ export const MessageEventView = Schema.Struct({
 export type MessageEventView = typeof MessageEventView.Type;
 
 /**
+ * The line of a Slack link to an existing channel, from the server's
+ * `SlackLinkedEvent`: the Slack channel's name when it was linked. The
+ * message's `sentAt` is when, and its place in the main list is the
+ * link's place by time: the history copied from Slack sits above it.
+ */
+export const SlackLinkedEventView = Schema.Struct({
+  slackChannelName: Schema.String,
+});
+
+export type SlackLinkedEventView = typeof SlackLinkedEventView.Type;
+
+/**
  * One of a thread's recent repliers, for the reply line's avatars: the
  * name their account has now, or `null` for an account deleted since,
  * which the window draws as the unknown person's "?".
@@ -227,9 +239,11 @@ export const MessageView = Schema.Struct({
   /**
    * `null` for a written message. For a history line ("Ada added Linus
    * and shared the history"), what it says; its `text` is empty and
-   * `author` is who added them.
+   * `author` is who added them. For the line of a Slack link
+   * ({@link SlackLinkedEventView}), the Slack channel's name, with no
+   * author.
    */
-  event: Schema.NullOr(MessageEventView),
+  event: Schema.NullOr(Schema.Union([MessageEventView, SlackLinkedEventView])),
   /**
    * `null` unless the message has replies: then its thread, for the line
    * under it. A reply never has one: a thread is one level deep.

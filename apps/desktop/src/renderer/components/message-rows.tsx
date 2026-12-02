@@ -72,7 +72,8 @@ import {
   ReactionPills,
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
-import { SlackHistoryLine } from "./slack-history.tsx";
+import { SlackHistoryLine, slackLinkedWords } from "./slack-history.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import { FileTileList } from "./file-tile.tsx";
 import {
   filesKeyOf,
@@ -167,7 +168,8 @@ export const offersNoThread = (): RowThread => noThread;
 /**
  * The rows of `messages`, oldest first, grouped and with a day above each
  * new day (`layoutMessages`): written messages as {@link MessageRow},
- * history lines as {@link HistoryLine}. `threadOf` says what each written
+ * history lines as {@link HistoryLine}, and the line of a Slack link as
+ * {@link SlackLinkedLine}. `threadOf` says what each written
  * one shows about threads. With `newAfterSequence` (the main list only),
  * the "NEW" line sits above the first message past it that someone else
  * wrote. `editing` says which of the person's messages has its edit box
@@ -337,6 +339,13 @@ export function MessageRows({
         onRetrySlack={onRetrySlack}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
+      />
+    ) : "slackChannelName" in message.event ? (
+      <SlackLinkedLine
+        key={message.id}
+        slackChannelName={message.event.slackChannelName}
+        sentAt={message.sentAt}
+        dayLabel={dayLabel}
       />
     ) : (
       <HistoryLine
@@ -1381,6 +1390,43 @@ const HistoryLine = memo(function HistoryLine({
         <time dateTime={sentAt} className="text-xs/5">
           {formatTime(sentAt)}
         </time>
+      </p>
+    </li>
+  );
+});
+
+/**
+ * Where a Slack channel was linked to this channel, which had messages
+ * already: "Linked to Slack #general on 5 June", the day in the person's
+ * locale (`slackLinkedWords`), as one quiet centred line with Slack's
+ * mark, at the link's place by time (the history copied from Slack sits
+ * above it), with the day above it when the day changed. Never a
+ * person's message: no avatar, no name, no menu. Memoised on plain
+ * values, like {@link HistoryLine}.
+ */
+const SlackLinkedLine = memo(function SlackLinkedLine({
+  slackChannelName,
+  sentAt,
+  dayLabel,
+}: {
+  slackChannelName: string;
+  sentAt: string;
+  dayLabel: string | null;
+}) {
+  return (
+    <li
+      className={cn(
+        "px-6 [content-visibility:auto]",
+        dayLabel === null
+          ? "[contain-intrinsic-size:auto_42px]"
+          : "[contain-intrinsic-size:auto_82px]",
+      )}
+      data-slack-linked-line=""
+    >
+      {dayLabel === null ? null : <DayHeading label={dayLabel} />}
+      <p className="flex items-center justify-center gap-[7px] pt-5 text-[13px]/5 text-muted-foreground">
+        <SlackMark className="size-[11px] shrink-0 text-slack-mark" />
+        <span>{slackLinkedWords(slackChannelName, sentAt)}</span>
       </p>
     </li>
   );

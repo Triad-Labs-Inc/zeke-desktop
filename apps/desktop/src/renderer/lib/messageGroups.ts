@@ -34,8 +34,8 @@ export interface MessageLayout {
   readonly startsNew: boolean;
   /**
    * Whether "History from Slack" sits above it: the oldest message the
-   * Slack history copy wrote, once nothing older is left to load above it
-   * (see {@link layoutMessages}).
+   * Slack history copy wrote, once nothing older is left to load above it,
+   * and never more than one message of a list (see {@link layoutMessages}).
    */
   readonly startsSlackHistory: boolean;
   /**
@@ -72,16 +72,16 @@ const authorKeyOf = (message: MessageViewEncoded) =>
 
 /**
  * The layout of `messages`, oldest first, in one pass. A message starts a
- * group when it is the first of its day, when its author differs from the
- * one before, when more than {@link groupWindowMs} passed since the one
- * before, when either has no author (two deleted accounts may be two
- * different people), when either is a history line ("Ada added
- * Linus…"), which the list draws apart from the messages around it, or
- * when either is a deleted message ("This message was deleted.", which
- * keeps its place for its replies): it stands apart as a different
- * author would. A message of files alone (no text) after one with files
- * starts a group too: grouped, its pictures would sit just under the
- * previous message's and read as one message.
+ * group when it is the first of its day, when its author differs from the one
+ * before, when more than {@link groupWindowMs} passed since the one before,
+ * when either has no author (two deleted accounts may be two different
+ * people), when either is a history line ("Ada added Linus…", or the line of
+ * a Slack link), which the list draws apart from the messages around it, or
+ * when either is a deleted message ("This message was deleted.", which keeps
+ * its place for its replies): it stands apart as a different author would. A
+ * message of files alone (no text) after one with files starts a group too:
+ * grouped, its pictures would sit just under the previous message's and read
+ * as one message.
  *
  * `days` says where the day is written ({@link DayStyle}). Either way the
  * first message of a day starts a group, so with `in-times` every day's
@@ -94,13 +94,15 @@ const authorKeyOf = (message: MessageViewEncoded) =>
  * copy wrote never count as unread, so they never carry it: a deleted
  * message is not new, and history is never unread.
  *
- * A message the Slack history copy wrote (`slackHistory`) right after one
- * it did not write carries "History from Slack" above it, and starts a
- * group: the oldest copied message. So does the first message, unless
- * `olderToLoad` says older ones may still come above it (the copy may
- * have written more there): the line waits for them. Only the main list
- * draws the line (`slackHistoryLine`): a thread's copied replies carry
- * none.
+ * The first message the Slack history copy wrote (`slackHistory`) carries
+ * "History from Slack" above it, and starts a group: the oldest copied
+ * message. Only the first: in a channel that had messages when it was
+ * linked, the copied history sits among them by time, so copied and
+ * written messages take turns, and the line is drawn once. It waits while
+ * `olderToLoad` says older messages may still come above (the copy may
+ * have written older ones there, among the channel's own), so it never
+ * jumps up as they load. Only the main list draws the line
+ * (`slackHistoryLine`): a thread's copied replies carry none.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -122,6 +124,7 @@ export function layoutMessages(
   const layout: MessageLayout[] = [];
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
   let newLineDrawn = newAfterSequence === null;
+  let slackHistoryDrawn = !slackHistoryLine;
   for (const message of messages) {
     const sentAt = new Date(message.sentAt);
     const time = sentAt.getTime();
@@ -139,10 +142,11 @@ export function layoutMessages(
     if (startsNew) {
       newLineDrawn = true;
     }
-    const startsSlackHistory =
-      slackHistoryLine &&
-      message.slackHistory === true &&
-      (previous === undefined ? !olderToLoad : previous.message.slackHistory !== true);
+    const startsSlackHistory = !slackHistoryDrawn && message.slackHistory === true && !olderToLoad;
+    if (message.slackHistory === true) {
+      // Drawn here or not, no later message carries it.
+      slackHistoryDrawn = true;
+    }
     const startsGroup =
       startsNew ||
       startsSlackHistory ||

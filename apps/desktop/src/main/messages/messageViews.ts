@@ -185,17 +185,18 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     isOwn: message.author?.userId === accountId,
     text: message.text,
     sentAt: message.createdAt,
-    // Only pages by position carry a Slack link's line, which this app
-    // does not ask for yet.
-    event: !Predicate.isTagged(message.event, "PeopleAdded")
-      ? null
-      : {
-          people: message.event.people.map((person) => ({
-            userId: person.userId,
-            name: person.name,
-          })),
-          sharedHistory: message.event.sharedHistory,
-        },
+    event:
+      message.event === null
+        ? null
+        : Predicate.isTagged(message.event, "SlackLinked")
+          ? { slackChannelName: message.event.slackChannelName }
+          : {
+              people: message.event.people.map((person) => ({
+                userId: person.userId,
+                name: person.name,
+              })),
+              sharedHistory: message.event.sharedHistory,
+            },
     thread: message.thread === null ? null : summaryViewOf(message.thread, accountId),
     reply:
       message.reply === null
