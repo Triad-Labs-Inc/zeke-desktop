@@ -389,6 +389,32 @@ export const tellHistoryRepliesWritten = (
   });
 
 /**
+ * A link to an existing channel wrote its line (`reserveSlackHistory` in
+ * `@zeke/db`) at the channel's latest sequence and largest position: a
+ * `ChannelMessage` of it with no facts (`sent: null`), so an app that
+ * pages by position reads the line, and nobody counts or is notified. An
+ * app that pages by sequence reads nothing new there: the line is hidden
+ * from it. In the background, as every telling is.
+ */
+export const tellSlackLinked = (
+  place: MessagePlace,
+  line: { readonly sequence: number; readonly position: number },
+) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(
+      rooms.tell(place.workspaceId, {
+        kind: "ChannelMessage",
+        channelId: place.channelId,
+        sequence: line.sequence,
+        position: line.position,
+        isPublic: place.visibility === "public",
+        sent: null,
+      }),
+    );
+  });
+
+/**
  * Whether what someone wrote reached Slack changed for a message (a job
  * to Slack failed, or Try again queued it again, `slack/slackOutbound.ts`):
  * the channel's latest change is now `change`, routed as an edit's notice

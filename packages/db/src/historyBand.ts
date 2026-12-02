@@ -229,6 +229,17 @@ export const stampRepliesUntil = (tx: Transaction, copyIds: ReadonlyArray<string
  * copies at or before the boundary sits below it (`messagePositions.ts`).
  * One statement more, the channel's largest position.
  *
+ * With `line` (a link to an existing channel), the hidden row is the
+ * link's line: kind `slack-linked`, with the Slack channel's name, still
+ * deleted (`deleted_at` set), so every page by sequence (the desktop
+ * 0.1.6, a rolled-back Worker) reads it as the hidden row it always was,
+ * and only the pages by position show it, at the link's place by time,
+ * among the messages it copies below and the channel's own. A link that
+ * made its channel passes none: the channel starts with the link, and its
+ * row stays the plain hidden one. Each link, a pair linked again
+ * included, writes its own row, so each has its own line. Answers the
+ * line's sequence and position, for its notice.
+ *
  * Four statements, in the lock order (the copy row before the channel's
  * messages): the latest sequence, the copy, the hidden row, the read
  * positions.
@@ -239,8 +250,17 @@ export const reserveSlackHistory = (
   input: {
     readonly linkId: string;
     readonly fromTs: string | null;
+    /** For a link to an existing channel: the Slack channel's name, for its line. */
+    readonly line: { readonly slackChannelName: string } | null;
   },
-) =>
+): Effect.Effect<
+  {
+    readonly copyId: string;
+    /** The line written, for a link given `line`. */
+    readonly line: { readonly sequence: number; readonly position: number } | null;
+  } | null,
+  DatabaseError
+> =>
   Effect.gen(function* () {
     const latest = yield* readLatestSequence(tx, scope);
     const top = latest + historyBand;
@@ -266,6 +286,7 @@ export const reserveSlackHistory = (
     if (topPosition === null) {
       return null;
     }
+    const { line } = input;
     yield* tx
       .insert(messages)
       .values({
@@ -275,7 +296,12 @@ export const reserveSlackHistory = (
         authorUserId: null,
         clientMessageId: sql`gen_random_uuid()`,
         text: "",
-        kind: "text",
+        ...(line === null
+          ? { kind: "text" as const }
+          : {
+              kind: "slack-linked" as const,
+              event: { slackChannelName: line.slackChannelName },
+            }),
         deletedAt: sql`now()`,
         position: topPosition,
       })
@@ -291,7 +317,10 @@ export const reserveSlackHistory = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return copy.id;
+    return {
+      copyId: copy.id,
+      line: line === null ? null : { sequence: top, position: topPosition },
+    };
   });
 
 /** What a copy's row becomes when it ends `failed` with `failure`. */
