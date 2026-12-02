@@ -28,6 +28,7 @@ import type { SlackSetUp } from "../src/Slack.ts";
 import {
   type FakeBotApproval,
   type FakeSlackFile,
+  fakeBotId,
   fakeBotUserId,
   fakeSlackSetUp,
   signedEventRequest,
@@ -53,6 +54,7 @@ const botOn: SlackSetUp = { ...fakeSlackSetUp, botOn: true };
 
 const general = "C0000GEN01";
 const design = "C0000DES01";
+const hiring = "G0000HIR01";
 const boundary = "1700000000.000100";
 
 /** What Slack says when the file is shared: past Zeke's copy limit, so it stays in Slack. */
@@ -865,6 +867,305 @@ describe("the lost-post read", () => {
             );
           }),
         botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+/** Slack's signed channel event, delivered to the events address. */
+const sendEvent = (team: SlackTeam, event: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetchSlack(
+      slackEventsPath,
+      yield* signedEventRequest(slackEvents.channel(team.slack.teams.test.id, event)),
+    );
+    assert.strictEqual(response.status, 200);
+  });
+
+/** A `message` event of hiring (private), delivered through `authorizations`. */
+const hiringMessage = (
+  team: SlackTeam,
+  fields: Record<string, unknown> & { readonly ts: string },
+  authorizations: ReadonlyArray<{ readonly userId: string; readonly isBot: boolean }>,
+) => {
+  const teamId = team.slack.teams.test.id;
+  const event = slackEvents.message(teamId, hiring, { type: "message", ...fields });
+  return {
+    ...event,
+    event: { ...event.event, channel_type: "group" },
+    authorizations: authorizations.map((entry) => ({
+      team_id: teamId,
+      user_id: entry.userId,
+      is_bot: entry.isBot,
+      is_enterprise_install: false,
+    })),
+  };
+};
+
+/**
+ * Slack's private hiring (Ada alone) is linked by Ada to a new private
+ * Zeke channel, which only she is in, and the bot is invited with her
+ * token. Then Ada leaves hiring in Slack: nobody who connected their
+ * Slack is in it any more, only the bot. Linus (connected) and Grace
+ * (not) were never in it, in Slack or in Zeke.
+ */
+const linkHiringThenLeave = (team: SlackTeam) =>
+  Effect.gen(function* () {
+    const teamId = team.slack.teams.test.id;
+    const { ada } = team.slack.people;
+    team.slack.addChannel({
+      id: hiring,
+      teamId,
+      name: "hiring",
+      isPrivate: true,
+      members: [ada.id],
+      messages: [boundary],
+    });
+    yield* team.fetchSlack(
+      workspaceSlackRefreshPath(team.workspaceId),
+      jsonRequest("POST", team.ada.token, {}),
+    );
+    const linked = yield* linkNew(team, "hiring");
+    leaveQuietly(team, hiring, ada.id);
+    yield* sendEvent(team, {
+      type: "member_left_channel",
+      user: ada.id,
+      channel: hiring,
+      channel_type: "G",
+      team: teamId,
+    });
+    return linked;
+  });
+
+/** The hiring row as `session`'s tab shows it, or `undefined` when it is not listed. */
+const hiringRow = (team: SlackTeam, session: TestSession, fetchSlack = team.fetchSlack) =>
+  Effect.gen(function* () {
+    return (yield* tabOf(team, session, fetchSlack)).find((entry) => entry.name === "hiring");
+  });
+
+describe("a private linked channel nobody connected is in", () => {
+  it.live(
+    "with the bot in it: no longer needs attention, Slack's deliveries through the bot are written once, and nobody new sees it",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            assert.deepStrictEqual(team.slack.membersOf(hiring), [botUserOf(team)]);
+            // Listed as before: for Ada, who is in its Zeke channel; never for
+            // Linus or Grace, whatever the bot's membership.
+            const row = yield* hiringRow(team, team.ada);
+            assert.isNull(row?.link?.attention);
+            assert.strictEqual(row?.link?.bot, "in");
+            assert.isUndefined(yield* hiringRow(team, team.linus));
+            assert.isUndefined(yield* hiringRow(team, team.grace));
+            const bot = { userId: botUserOf(team), isBot: true };
+            const person = { userId: team.slack.people.ada.id, isBot: false };
+            // Delivered through the bot's subscription alone.
+            const first = {
+              user: team.slack.people.ada.id,
+              text: "Only the bot sees this",
+              ts: liveTs(),
+            };
+            yield* deliverAndTake(team, hiringMessage(team, first, [bot]));
+            // Through both subscriptions under two event ids, and in one
+            // delivery naming both (with Slack's retry of it).
+            const second = { user: team.slack.people.ada.id, text: "Seen twice", ts: liveTs() };
+            const third = {
+              user: team.slack.people.ada.id,
+              text: "One delivery, two readers",
+              ts: liveTs(),
+            };
+            const both = hiringMessage(team, third, [person, bot]);
+            yield* deliverAndTake(
+              team,
+              hiringMessage(team, second, [person]),
+              hiringMessage(team, second, [bot]),
+              both,
+              both,
+            );
+            // The bot's own post, delivered through its own subscription: never new.
+            yield* deliverAndTake(
+              team,
+              hiringMessage(
+                team,
+                {
+                  subtype: "bot_message",
+                  bot_id: fakeBotId(team.slack.teams.test.id),
+                  username: "Someone",
+                  text: "Ours",
+                  ts: liveTs(),
+                },
+                [bot],
+              ),
+            );
+            // Authorizations of a shape Zeke does not expect never drop the event.
+            yield* deliverAndTake(team, {
+              ...hiringMessage(
+                team,
+                { user: team.slack.people.ada.id, text: "Odd authorizations", ts: liveTs() },
+                [],
+              ),
+              authorizations: "not a list",
+            });
+            assert.deepStrictEqual(yield* textsOf(team, linked), [
+              "Only the bot sees this",
+              "Seen twice",
+              "One delivery, two readers",
+              "Odd authorizations",
+            ]);
+            // A reaction's message Zeke never saw: only the bot can read it.
+            const ts = liveTs();
+            team.slack.addMessage(hiring, {
+              type: "message",
+              user: team.slack.people.ada.id,
+              text: "Read by the bot alone",
+              ts,
+            });
+            team.slack.callers.splice(0);
+            yield* deliverAndTake(team, {
+              ...slackEvents.reaction(team.slack.teams.test.id, {
+                type: "reaction_added",
+                user: team.slack.people.ada.id,
+                reaction: "eyes",
+                channel: hiring,
+                ts,
+              }),
+              authorizations: [
+                {
+                  team_id: team.slack.teams.test.id,
+                  user_id: botUserOf(team),
+                  is_bot: true,
+                  is_enterprise_install: false,
+                },
+              ],
+            });
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            assert.include(yield* textsOf(team, linked), "Read by the bot alone");
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "with SLACK_BOT=off, after a rollback with the bot still in it: as before, a delivery through the bot alone is skipped, and a person's is written",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const linked = yield* linkHiringThenLeave(team);
+            const off = team.withSetUp(fakeSlackSetUp);
+            const callsBefore = botCalls(team).length;
+            const row = yield* hiringRow(team, team.ada, off.fetchSlack);
+            assert.strictEqual(row?.link?.attention, "no-member");
+            assert.isUndefined(row?.link?.bot);
+            assert.isUndefined(yield* hiringRow(team, team.linus, off.fetchSlack));
+            assert.isUndefined(yield* hiringRow(team, team.grace, off.fetchSlack));
+            // A reaction's message Zeke never saw: nobody may read it now.
+            const ts = liveTs();
+            team.slack.addMessage(hiring, {
+              type: "message",
+              user: team.slack.people.ada.id,
+              text: "Unread while off",
+              ts,
+            });
+            const response = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.reaction(team.slack.teams.test.id, {
+                  type: "reaction_added",
+                  user: team.slack.people.ada.id,
+                  reaction: "eyes",
+                  channel: hiring,
+                  ts,
+                }),
+              ),
+            );
+            assert.strictEqual(response.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.notInclude(yield* textsOf(team, linked, off.fetchSlack), "Unread while off");
+            // Slack still delivers its messages through the bot: none is written.
+            const delivered = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                hiringMessage(
+                  team,
+                  { user: team.slack.people.ada.id, text: "Delivered while off", ts: liveTs() },
+                  [{ userId: botUserOf(team), isBot: true }],
+                ),
+              ),
+            );
+            assert.strictEqual(delivered.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.notInclude(yield* textsOf(team, linked, off.fetchSlack), "Delivered while off");
+            assert.isTrue(
+              team.logLines.some((line) =>
+                line.includes(
+                  "A message delivered through Zeke Sync alone, with the bot off, was skipped.",
+                ),
+              ),
+            );
+            // Ada joins it again in Slack, Zeke not knowing yet: her own
+            // delivery is written, as before the bot.
+            team.slack.changeChannel(hiring, {
+              members: [...team.slack.membersOf(hiring), team.slack.people.ada.id],
+            });
+            const throughAda = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                hiringMessage(
+                  team,
+                  { user: team.slack.people.ada.id, text: "Through Ada while off", ts: liveTs() },
+                  [{ userId: team.slack.people.ada.id, isBot: false }],
+                ),
+              ),
+            );
+            assert.strictEqual(throughAda.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.include(yield* textsOf(team, linked, off.fetchSlack), "Through Ada while off");
+            // Authorizations that do not read count as not the bot's alone: written.
+            const odd = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest({
+                ...hiringMessage(
+                  team,
+                  { user: team.slack.people.ada.id, text: "Odd while off", ts: liveTs() },
+                  [],
+                ),
+                authorizations: [{ is_bot: "yes" }],
+              }),
+            );
+            assert.strictEqual(odd.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.include(yield* textsOf(team, linked, off.fetchSlack), "Odd while off");
+            assert.strictEqual(botCalls(team).length, callsBefore);
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "with the settings file from before the bot: it needs attention, and is listed, as before",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* setUp(team, { bot: false });
+          yield* linkHiringThenLeave(team);
+          const row = yield* hiringRow(team, team.ada);
+          assert.strictEqual(row?.link?.attention, "no-member");
+          assert.isUndefined(row?.link?.bot);
+          assert.isUndefined(yield* hiringRow(team, team.linus));
+          assert.isUndefined(yield* hiringRow(team, team.grace));
+          assert.deepStrictEqual(botCalls(team), []);
+        }),
       ),
     timeout * 2,
   );

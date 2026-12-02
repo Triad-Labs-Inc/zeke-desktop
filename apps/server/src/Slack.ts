@@ -1504,6 +1504,7 @@ export class Slack extends Context.Service<
       slackApi,
       withReaderToken: withReadToken,
       readAsBot,
+      botOn: setUp?.botOn === true,
       rooms,
       enqueueFiles: options.work.enqueueSlackFiles,
       removeFiles,

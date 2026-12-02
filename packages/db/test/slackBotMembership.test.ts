@@ -27,6 +27,7 @@ import {
   saveSlackChannelsListPage,
   saveSlackChannelsMemberPage,
   slackBotCheckStart,
+  slackChannelHasConnectedMember,
   type SlackChannelInput,
   spendSlackConnectState,
   startSlackConnectAttempt,
@@ -1279,6 +1280,59 @@ describe("the bot as a reader", () => {
           });
           assert.isTrue(revoked.botRevoked);
           assert.isUndefined(yield* findSlackBotReader(design));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "nobody connected in a linked channel needs attention, unless the bot is in it (SLACK_BOT=on only)",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          // A public channel the owner is not in: nobody connected is in it.
+          yield* readUsual(team, [channel("C0000RAN01", "random")]);
+          const linkId = yield* linkNamed(team, "random");
+          const attention = (withBot: boolean) =>
+            Effect.gen(function* () {
+              return rowNamed(yield* tabOf(team, team.owner, withBot), "random").link?.attention;
+            });
+          assert.strictEqual(yield* attention(true), "no-member");
+          // The live consumer's test with SLACK_BOT=off is the same one.
+          assert.isFalse(
+            yield* slackChannelHasConnectedMember({
+              workspaceId: team.workspaceId,
+              slackChannelId: "C0000RAN01",
+            }),
+          );
+          assert.isTrue(
+            yield* slackChannelHasConnectedMember({
+              workspaceId: team.workspaceId,
+              slackChannelId: "C0000GEN01",
+            }),
+          );
+          const target = yield* targetOf(team, linkId);
+          yield* markSlackBotJoined({
+            workspaceId: team.workspaceId,
+            linkId,
+            activation: target.activation,
+            slackChannelId: "C0000RAN01",
+            startedAt: yield* slackBotCheckStart,
+          });
+          assert.isNull(yield* attention(true));
+          // With the bot left out (SLACK_BOT=off): as before.
+          assert.strictEqual(yield* attention(false), "no-member");
+          // Noted out again: it needs attention again.
+          assert.isTrue(
+            yield* markSlackBotNotInChannel({
+              workspaceId: team.workspaceId,
+              slackChannelId: "C0000RAN01",
+              botUserId,
+              startedAt: yield* slackBotCheckStart,
+            }),
+          );
+          assert.strictEqual(yield* attention(true), "no-member");
         }),
       ),
     timeout,

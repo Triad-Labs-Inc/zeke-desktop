@@ -266,6 +266,7 @@ describe("@zeke/db exports", () => {
       "skipSlackChannelsMember",
       "slackAuthorsBatchRows",
       "slackBotCheckStart",
+      "slackChannelHasConnectedMember",
       "slackFileMaxAttempts",
       "slackFilesDueIn",
       "slackHistoryReadsThread",

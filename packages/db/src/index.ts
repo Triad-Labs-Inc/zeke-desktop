@@ -275,6 +275,7 @@ export {
   countSlackChannels,
   findSlackChannelRow,
   listSlackChannels,
+  slackChannelHasConnectedMember,
   type SlackChannelEvent,
   type SlackChannelEventOutcome,
   type SlackChannelInput,

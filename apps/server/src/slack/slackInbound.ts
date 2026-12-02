@@ -24,6 +24,7 @@ import {
   recordSkippedSlackMessage,
   saveSlackApp,
   saveSlackPersonFromEvent,
+  slackChannelHasConnectedMember,
   slackHistoryReadsThread,
   slackLiveReadWaiting,
   noteSlackLiveReadWaiting,
@@ -156,6 +157,15 @@ import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
  * A database failure tries the row again later, except a statement
  * Postgres refuses for its data (a constraint, a NUL in a text), which
  * would fail the same way: the row is `failed` at once.
+ *
+ * With `SLACK_BOT=off`, a message event that came through the bot's
+ * authorization alone (every one of the stored payload's
+ * `authorizations` `is_bot`) is skipped when its linked channel is
+ * private and nobody connected is in it (the Channels tab's
+ * `no-member`): after a rollback Slack may still deliver such a channel's
+ * messages through a bot left in it, and before the bot nothing came
+ * from it. A delivery that names a person, names nobody, or whose
+ * `authorizations` do not read, is worked as before.
  *
  * Every Slack read uses a connected account's token that may read the
  * channel (`listSlackChannelReaders`): a token Slack says is revoked marks
@@ -534,6 +544,29 @@ const ReactionEvent = Schema.Struct({
 const Envelope = Schema.Struct({ team_id: Schema.String, event: Schema.Unknown });
 
 const decodeEnvelope = Schema.decodeUnknownOption(Envelope);
+
+/**
+ * The installations a delivery came through: one of those who see it
+ * (https://docs.slack.dev/apis/events-api/), a bot's with `is_bot`. Read
+ * on its own, so a shape Zeke does not expect never drops the event.
+ */
+const Authorizations = Schema.Struct({
+  authorizations: Schema.Array(Schema.Struct({ is_bot: Schema.optional(Schema.Boolean) })),
+});
+
+const decodeAuthorizations = Schema.decodeUnknownOption(Authorizations);
+
+/**
+ * Whether a stored delivery came through the bot's authorization alone:
+ * at least one authorization, each a bot's. Any other shape, none
+ * included, is not.
+ */
+const throughBotOnlyOf = (payload: unknown) =>
+  Option.match(decodeAuthorizations(payload), {
+    onNone: () => false,
+    onSome: ({ authorizations }) =>
+      authorizations.length > 0 && authorizations.every((entry) => entry.is_bot === true),
+  });
 const decodeMessageEvent = Schema.decodeUnknownOption(MessageEvent);
 const decodeReactionEvent = Schema.decodeUnknownOption(ReactionEvent);
 
@@ -640,6 +673,12 @@ export interface SlackInboundDeps {
   ) => Effect.Effect<A, SlackCallFailure>;
   /** A read as the Zeke Sync bot, first, in a linked channel it is in (`slackBotReads.ts`). */
   readonly readAsBot: ReadAsBot;
+  /**
+   * `SLACK_BOT=on`. Off, a message delivered through the bot alone, of a
+   * private linked channel nobody connected is in, is skipped, as before
+   * the bot.
+   */
+  readonly botOn: boolean;
   readonly rooms: Rooms["Service"];
   /**
    * Slack's channel event `madePrivate` for the channel (`Slack`'s
@@ -1415,7 +1454,13 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       return true;
     });
 
-  const onMessage = (teamId: string, event: unknown, attempts: number, eventTime: number) =>
+  const onMessage = (
+    teamId: string,
+    event: unknown,
+    attempts: number,
+    eventTime: number,
+    throughBotOnly: boolean,
+  ) =>
     Effect.gen(function* () {
       const decoded = decodeMessageEvent(event);
       if (Option.isNone(decoded)) {
@@ -1434,6 +1479,29 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       // channel's visibility is the one `findLinkedChannel` read.
       if (decoded.value.channel_type === "group" && linked.channelVisibility === "public") {
         yield* turnOffPublicLink(teamId, channel, attempts, eventTime);
+        return;
+      }
+      // With `SLACK_BOT=off`, a delivery through the bot alone, of a
+      // private channel with nobody connected in it, is skipped, as
+      // before the bot: after a rollback Slack may still deliver its messages
+      // through a bot left in it. Slack names one installation of those
+      // who see a message, so a public channel's, or one people are
+      // known to be in, is worked as before whoever is named.
+      if (
+        !deps.botOn &&
+        throughBotOnly &&
+        linked.slackChannelPrivate &&
+        !(yield* query(
+          slackChannelHasConnectedMember({
+            workspaceId: linked.workspaceId,
+            slackChannelId: linked.slackChannelId,
+          }),
+          attempts,
+        ))
+      ) {
+        yield* Effect.logInfo(
+          "A message delivered through Zeke Sync alone, with the bot off, was skipped.",
+        );
         return;
       }
       if (subtype === undefined || subtype === null || newMessageSubtypes.has(subtype)) {
@@ -1656,7 +1724,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const { team_id: teamId, event } = envelope.value;
       if (row.eventType === "message") {
-        yield* onMessage(teamId, event, row.attempts, row.eventTime);
+        yield* onMessage(teamId, event, row.attempts, row.eventTime, throughBotOnlyOf(row.payload));
       } else if (row.eventType === "reaction_added" || row.eventType === "reaction_removed") {
         yield* onReaction(teamId, event, row.attempts, row.eventTime);
       }
