@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   ageSlackJobsForTests,
+  makeSlackEventsDueForTests,
   makeSlackJobsDueForTests,
   setUserImageForTests,
   setUserNameForTests,
+  slackInboxRowsForTests,
   slackJobsForTests,
   slackTsOfMessageForTests,
 } from "@zeke/db/testing";
@@ -46,6 +48,8 @@ import { Effect } from "effect";
 import type { SlackSetUp } from "../src/Slack.ts";
 import {
   type FakeBotApproval,
+  fakeAppId,
+  fakeBotId,
   fakeBotUserId,
   fakeSlackSetUp,
   signedEventRequest,
@@ -1106,6 +1110,325 @@ describe("files through the bot", () => {
             assert.match(share?.form["icon_url"] ?? "", new RegExp(slackIconsPathPrefix));
             const mapped = yield* onDatabase(team.database, slackTsOfMessageForTests(saved.id));
             assert.strictEqual(mapped?.postedBy, "bot");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+/** A Slack `ts` just after the link's boundary, and after every one before it here. */
+let liveCount = 0;
+const liveTs = () => {
+  liveCount += 1;
+  return `${Math.floor(Date.now() / 1000)}.${String(900_000 + liveCount).padStart(6, "0")}`;
+};
+
+/** Delivers Slack's signed events, then hands what was queued to the live queue's consumer. */
+const deliverAndTake = (team: SlackTeam, ...bodies: ReadonlyArray<unknown>) =>
+  Effect.gen(function* () {
+    for (const body of bodies) {
+      const response = yield* team.fetchSlack(slackEventsPath, yield* signedEventRequest(body));
+      assert.strictEqual(response.status, 200);
+    }
+    yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+    return yield* team.takeQueued();
+  });
+
+/** The texts of the channel's newest page, oldest first, as Ada reads it. */
+const textsOf = (team: SlackTeam, linked: Linked) =>
+  Effect.gen(function* () {
+    const { messages } = yield* pageOf(team, linked, team.ada);
+    return messages.map((message) => message.text).filter((text) => text !== "");
+  });
+
+describe("Slack's events of the bot's own posts", () => {
+  it.live(
+    "a new message of ours adds nothing, a change of ours is ignored, and a delete applies",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const posted = yield* sent(team, linked, team.grace, "Through the bot");
+            yield* runJobs(team);
+            const mapped = yield* onDatabase(team.database, slackTsOfMessageForTests(posted.id));
+            const ts = mapped?.slackTs ?? "";
+            const [inSlack] = team.slack.messagesIn(general).filter((entry) => entry.ts === ts);
+            assert.strictEqual(inSlack?.["bot_id"], fakeBotId(team.slack.teams.test.id));
+            assert.strictEqual(inSlack?.["username"], "Grace");
+            const teamId = team.slack.teams.test.id;
+            // Slack's event of it, as a person's subscription and the bot's might send it.
+            yield* deliverAndTake(
+              team,
+              slackEvents.message(teamId, general, { type: "message", ...inSlack, ts }),
+            );
+            // A change of it that Zeke did not make: Zeke keeps its own text.
+            const at = liveTs();
+            yield* deliverAndTake(
+              team,
+              slackEvents.messageChanged(
+                teamId,
+                general,
+                { ...inSlack, ts, text: "Changed in Slack" },
+                at,
+                { ...inSlack, ts },
+              ),
+            );
+            assert.deepStrictEqual(yield* textsOf(team, linked), ["Through the bot"]);
+            // A delete of it in Slack (an admin's) deletes the Zeke message.
+            yield* deliverAndTake(team, slackEvents.messageDeleted(teamId, general, ts, liveTs()));
+            assert.deepStrictEqual(yield* textsOf(team, linked), []);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a bot post whose answer was lost is adopted by its job from Slack's event, by its text and name",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            team.slack.loseAnswerNext("chat.postMessage");
+            const posted = yield* sent(team, linked, team.grace, "Answer lost");
+            yield* runJobs(team);
+            assert.strictEqual((yield* jobs(team))[0]?.state, "unknown");
+            const [inSlack] = team.slack
+              .messagesIn(general)
+              .filter((entry) => entry["text"] === "Answer lost");
+            assert.isDefined(inSlack);
+            yield* deliverAndTake(
+              team,
+              slackEvents.message(team.slack.teams.test.id, general, {
+                type: "message",
+                ...inSlack,
+              }),
+            );
+            const [job] = yield* jobs(team);
+            assert.strictEqual(job?.state, "done");
+            const mapped = yield* onDatabase(team.database, slackTsOfMessageForTests(posted.id));
+            assert.deepStrictEqual(mapped, {
+              slackTs: inSlack?.ts ?? "",
+              origin: "zeke",
+              postedBy: "bot",
+            });
+            assert.deepStrictEqual(yield* textsOf(team, linked), ["Answer lost"]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a post of ours no job waits for is dropped with a fixed log; another app's bot message is written as before",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const teamId = team.slack.teams.test.id;
+            team.slack.addBot({ id: "B0000NOR01", appId: "A0000NOR01", name: "Northwind Alerts" });
+            yield* deliverAndTake(
+              team,
+              // Ours, by each of the ids Slack may put on it.
+              slackEvents.message(teamId, general, {
+                type: "message",
+                subtype: "bot_message",
+                bot_id: fakeBotId(teamId),
+                username: "Someone",
+                text: "Ours by bot id",
+                ts: liveTs(),
+              }),
+              slackEvents.message(teamId, general, {
+                type: "message",
+                user: botUserOf(team),
+                text: "Ours by bot user",
+                ts: liveTs(),
+              }),
+              slackEvents.message(teamId, general, {
+                type: "message",
+                subtype: "bot_message",
+                bot_id: "B0000OTH01",
+                app_id: fakeAppId,
+                text: "Ours by app",
+                ts: liveTs(),
+              }),
+              slackEvents.message(teamId, general, {
+                type: "message",
+                subtype: "bot_message",
+                bot_id: "B0000NOR01",
+                text: "Deploy finished",
+                ts: liveTs(),
+              }),
+              // A person's user is never ours, whatever bot id it carries.
+              slackEvents.message(teamId, general, {
+                type: "message",
+                user: team.slack.people.ada.id,
+                bot_id: fakeBotId(teamId),
+                app_id: fakeAppId,
+                text: "Ada through an app",
+                ts: liveTs(),
+              }),
+            );
+            assert.deepStrictEqual(yield* textsOf(team, linked), [
+              "Deploy finished",
+              "Ada through an app",
+            ]);
+            assert.strictEqual(
+              team.logLines.filter((line) =>
+                line.includes("A Slack message Zeke Sync posted was not saved as a new message."),
+              ).length,
+              3,
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "with SLACK_BOT=off and no bot, another app's bot message is written as before",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* setUp(team, { bot: false });
+          team.slack.addBot({ id: "B0000NOR01", appId: "A0000NOR01", name: "Northwind Alerts" });
+          yield* deliverAndTake(
+            team,
+            slackEvents.message(team.slack.teams.test.id, general, {
+              type: "message",
+              subtype: "bot_message",
+              bot_id: "B0000NOR01",
+              app_id: "A0000NOR01",
+              text: "Deploy finished",
+              ts: liveTs(),
+            }),
+          );
+          assert.deepStrictEqual(yield* textsOf(team, linked), ["Deploy finished"]);
+        }),
+      ),
+    timeout * 2,
+  );
+});
+
+describe("one Slack message delivered more than once", () => {
+  it.live(
+    "through two subscriptions, under two event ids: stored once and written once",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const teamId = team.slack.teams.test.id;
+            const ts = liveTs();
+            const fields = {
+              type: "message",
+              user: team.slack.people.ada.id,
+              text: "Delivered twice",
+              ts,
+            };
+            const asPerson = slackEvents.message(teamId, general, fields);
+            const asBot = {
+              ...slackEvents.message(teamId, general, fields),
+              authorizations: [
+                {
+                  team_id: teamId,
+                  user_id: botUserOf(team),
+                  is_bot: true,
+                  is_enterprise_install: false,
+                },
+              ],
+            };
+            assert.notStrictEqual(asPerson.event_id, asBot.event_id);
+            yield* deliverAndTake(team, asPerson, asBot);
+            const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
+            assert.lengthOf(rows, 1);
+            assert.deepStrictEqual(yield* textsOf(team, linked), ["Delivered twice"]);
+            // A change and a reaction, each delivered twice, are applied once.
+            const at = liveTs();
+            yield* deliverAndTake(
+              team,
+              slackEvents.messageChanged(
+                teamId,
+                general,
+                { ...fields, text: "Edited once" },
+                at,
+                fields,
+              ),
+              slackEvents.messageChanged(
+                teamId,
+                general,
+                { ...fields, text: "Edited once" },
+                at,
+                fields,
+              ),
+            );
+            const reaction = {
+              type: "reaction_added" as const,
+              user: team.slack.people.linus.id,
+              reaction: "eyes",
+              channel: general,
+              ts,
+              eventTs: liveTs(),
+            };
+            yield* deliverAndTake(
+              team,
+              slackEvents.reaction(teamId, reaction),
+              slackEvents.reaction(teamId, reaction),
+            );
+            assert.lengthOf(
+              yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId)),
+              3,
+            );
+            const { messages } = yield* pageOf(team, linked, team.ada);
+            const shown = messages.find((message) => message.text === "Edited once");
+            assert.isDefined(shown);
+            assert.deepStrictEqual(
+              (shown?.reactions ?? []).map((entry) => entry.count),
+              [1],
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "in one delivery naming several authorizations: stored once and written once",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const teamId = team.slack.teams.test.id;
+            const event = slackEvents.message(teamId, general, {
+              type: "message",
+              user: team.slack.people.linus.id,
+              text: "One delivery, two readers",
+              ts: liveTs(),
+            });
+            const withBoth = {
+              ...event,
+              authorizations: [
+                ...event.authorizations,
+                {
+                  team_id: teamId,
+                  user_id: botUserOf(team),
+                  is_bot: true,
+                  is_enterprise_install: false,
+                },
+              ],
+            };
+            // Slack's retry of the same delivery, too.
+            yield* deliverAndTake(team, withBoth, withBoth);
+            assert.lengthOf(
+              yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId)),
+              1,
+            );
+            assert.deepStrictEqual(yield* textsOf(team, linked), ["One delivery, two readers"]);
           }),
         botOn,
       ),

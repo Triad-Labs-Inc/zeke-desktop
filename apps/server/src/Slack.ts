@@ -833,13 +833,16 @@ export class Slack extends Context.Service<
      * A signed `message`, `reaction_added` or `reaction_removed` event of
      * Slack team `teamId` about Slack channel `slackChannelId`, with its
      * envelope as Slack sent it: stored in `slack_inbox` only when that
-     * channel has an active link (a second delivery adds nothing) and
-     * handed to the live queue. Answers `false` only when the database
-     * failed, for the route to ask Slack to send it again.
+     * channel has an active link (a second delivery adds nothing, nor
+     * does the same message under another `event_id`, by `dedupeKey`:
+     * `slackEventDedupeKey` in `slackRoutes.ts`) and handed to the live
+     * queue. Answers `false` only when the database failed, for the route
+     * to ask Slack to send it again.
      */
     readonly receiveEvent: (input: {
       readonly teamId: string;
       readonly slackChannelId: string;
+      readonly dedupeKey: string | null;
       readonly eventId: string;
       readonly eventType: string;
       readonly eventTime: number;

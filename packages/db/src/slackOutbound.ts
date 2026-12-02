@@ -1575,6 +1575,10 @@ export interface SlackPostOut {
   readonly messageId: string;
   /** The Slack text it sent; `null` for a post of files Slack shared, known by its files. */
   readonly sentText: string | null;
+  /** Who it went as: the bot's posts are listed by the bot's Slack user. */
+  readonly poster: SlackPoster;
+  /** For a bot post: the name it carried (`username`), which Slack's event of it shows. */
+  readonly sentUsername: string | null;
   readonly threadTs: string | null;
   /** Seconds since its call started. */
   readonly ageSeconds: number;
@@ -1607,6 +1611,8 @@ export const listSlackPostsOut = (
         id: slackOutbound.id,
         messageId: slackOutbound.messageId,
         sentText: slackOutbound.sentText,
+        poster: slackOutbound.poster,
+        sentUsername: slackOutbound.sentUsername,
         threadTs: slackOutbound.threadTs,
         ageSeconds: sql<number>`extract(epoch from (now() - ${slackOutbound.postingAt}))`.mapWith(
           Number,

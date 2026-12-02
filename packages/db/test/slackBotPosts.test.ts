@@ -8,6 +8,7 @@ import {
   slackPosterStatement,
   slackReactionAs,
 } from "../src/slackOutbound.ts";
+import { storedSlackEventStatement } from "../src/slackInbox.ts";
 import { analyzePlanDatabase, atPlanDatabase, planTestTimeout } from "./testDatabase.ts";
 
 /**
@@ -105,6 +106,35 @@ describe("who posted a message", () => {
           );
           assert.include(plan, `"Index Name":"slack_messages_message_id_idx"`);
           assert.include(plan, `"Index Name":"slack_outbound_message_idx"`);
+          assert.notInclude(plan, `"Node Type":"Seq Scan"`);
+        }),
+      ),
+    planTestTimeout,
+  );
+});
+
+describe("an event already stored", () => {
+  it.live(
+    "by its dedupe key is found through slack_inbox_dedupe_idx, the key first",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          yield* analyzePlanDatabase;
+          const drizzle = drizzleOf(yield* Database);
+          const statement = storedSlackEventStatement({
+            teamId: "T0TEST0001",
+            eventId: "Ev0000000001",
+            dedupeKey: "message::C0000GEN01:1800000000.000100:",
+          });
+          const plan = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              const result = yield* tx.execute(sql`explain (format json) ${statement}`);
+              return JSON.stringify(result.rows);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          assert.include(plan, `"Index Name":"slack_inbox_dedupe_idx"`);
+          assert.include(plan, `"Index Cond":"(dedupe_key = `);
           assert.notInclude(plan, `"Node Type":"Seq Scan"`);
         }),
       ),

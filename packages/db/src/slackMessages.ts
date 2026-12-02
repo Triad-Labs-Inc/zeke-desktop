@@ -407,6 +407,8 @@ export interface SlackMapped {
   readonly skipped: boolean;
   /** The Slack version of the text Zeke holds (`edited.ts`, else `ts`), if known. */
   readonly versionTs: string | null;
+  /** Zeke posted it through the Zeke Sync bot (`posted_by` `bot`). */
+  readonly postedByBot: boolean;
 }
 
 /** What the map holds for `tses` in the linked channel: one statement by its primary key. */
@@ -436,6 +438,7 @@ export const mappedIn = (
       skipped: sql<boolean>`(${slackMessages.skippedAt} is not null
         and ${slackMessages.messageId} is null and ${slackMessages.deletedAt} is null)`,
       versionTs: slackMessages.versionTs,
+      postedByBot: sql<boolean>`coalesce(${slackMessages.postedBy} = 'bot', false)`,
     })
     .from(slackMessages)
     .where(

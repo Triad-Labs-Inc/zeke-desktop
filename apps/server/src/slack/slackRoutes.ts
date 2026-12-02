@@ -619,6 +619,63 @@ const queuedEventChannelOf = (json: unknown) =>
     "channel" in event ? event.channel : event.item.channel,
   );
 
+/** A Slack field read loosely: a non-empty string, else `""`. */
+const fieldOf = (value: unknown, key: string): string => {
+  if (typeof value !== "object" || value === null) {
+    return "";
+  }
+  const field: unknown = Reflect.get(value, key);
+  return typeof field === "string" ? field : "";
+};
+
+/**
+ * What a stored event is about, whatever delivered it, for `slack_inbox`'s
+ * `dedupe_key`: one Slack message can come through each subscription that
+ * sees it (a person's `message.channels` and the bot's), or in one
+ * delivery that names several authorizations, under another `event_id`
+ * each time (which shape Slack sends is untried). Built from the event
+ * alone: its type and subtype, its channel, and Slack's own times, which
+ * every delivery of the same message carries alike.
+ *
+ * - `message`: the subtype, the channel, the event's `ts`, and the `ts`
+ *   it acts on (`message.ts` for a change, `deleted_ts` for a delete).
+ *   Each change and delete is an event of its own, at its own `ts`.
+ * - `reaction_added` and `reaction_removed`: the message's channel and
+ *   `ts`, the reactor, the emoji and the event's `event_ts`.
+ *
+ * `null` when a part is missing (never deduplicated, as before), so two
+ * different events never share a key.
+ */
+export const slackEventDedupeKey = (json: unknown): string | null => {
+  const event: unknown =
+    typeof json === "object" && json !== null ? Reflect.get(json, "event") : undefined;
+  const type = fieldOf(event, "type");
+  if (type === "message") {
+    const channel = fieldOf(event, "channel");
+    const ts = fieldOf(event, "ts");
+    if (channel === "" || ts === "") {
+      return null;
+    }
+    const message: unknown =
+      typeof event === "object" && event !== null ? Reflect.get(event, "message") : undefined;
+    const target = fieldOf(message, "ts") || fieldOf(event, "deleted_ts");
+    return ["message", fieldOf(event, "subtype"), channel, ts, target].join(":");
+  }
+  if (type === "reaction_added" || type === "reaction_removed") {
+    const item: unknown =
+      typeof event === "object" && event !== null ? Reflect.get(event, "item") : undefined;
+    const parts = [
+      fieldOf(item, "channel"),
+      fieldOf(item, "ts"),
+      fieldOf(event, "user"),
+      fieldOf(event, "reaction"),
+      fieldOf(event, "event_ts"),
+    ];
+    return parts.includes("") ? null : [type, ...parts].join(":");
+  }
+  return null;
+};
+
 /**
  * `file_deleted` and `file_unshared`: the Slack file alone, no channel
  * (https://docs.slack.dev/reference/events/file_deleted,
@@ -932,6 +989,7 @@ const slackEvents = Effect.gen(function* () {
     const kept = yield* slack.receiveEvent({
       teamId,
       slackChannelId: slackChannelId.value,
+      dedupeKey: slackEventDedupeKey(json),
       eventId,
       eventType,
       eventTime,
