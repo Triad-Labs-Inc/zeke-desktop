@@ -13,8 +13,8 @@ import {
 /**
  * What the route tests against the real local Postgres share: requests,
  * reading answers, and signed-in users and a team that are deleted after
- * each test. Start the database and apply the migrations first:
- * `pnpm db:up && pnpm db:migrate`.
+ * each test, on the test database. Start the local Postgres first:
+ * `pnpm db:up`.
  */
 
 /** Long enough for a test that signs in several people through Better Auth. */

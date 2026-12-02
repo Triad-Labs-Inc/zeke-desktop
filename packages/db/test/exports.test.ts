@@ -324,6 +324,8 @@ describe("@zeke/db exports", () => {
       "markSlackChannelPrivateForTests",
       "messageFileStatusesForTests",
       "messageFilesOfWorkspaceForTests",
+      "prepareTestDatabase",
+      "refuseDevelopmentDatabase",
       "removeConversationReachForTests",
       "sequencesByPositionForTests",
       "setMessagePositionForTests",
@@ -343,6 +345,9 @@ describe("@zeke/db exports", () => {
       "slackReadMarksForTests",
       "slackTsMicrosForTests",
       "slackTsOfMessageForTests",
+      "testDatabase",
+      "testDatabaseUrl",
+      "testDatabaseUrlFor",
       "tombstoneAsBeforeFilesForTests",
     ]);
   });

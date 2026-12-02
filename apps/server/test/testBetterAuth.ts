@@ -1,5 +1,10 @@
-import { localDatabaseUrl, makeAuthDatabase, makeDatabase } from "@zeke/db";
-import { makeScopedAuthDatabaseForTests, makeScopedDatabaseForTests } from "@zeke/db/testing";
+import { makeAuthDatabase, makeDatabase } from "@zeke/db";
+import {
+  makeScopedAuthDatabaseForTests,
+  makeScopedDatabaseForTests,
+  refuseDevelopmentDatabase,
+  testDatabaseUrl,
+} from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
@@ -27,9 +32,9 @@ import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
 
 /**
- * Better Auth over the real local Postgres, for tests. Users and sessions
- * are created here, in test code, through Better Auth's own internal
- * adapter: the server has no sign-in path other than Google.
+ * Better Auth over the test database of the real local Postgres, for tests.
+ * Users and sessions are created here, in test code, through Better Auth's
+ * own internal adapter: the server has no sign-in path other than Google.
  */
 
 /** Obviously fake values; tests never see a real secret. */
@@ -40,16 +45,16 @@ export const testSecrets = {
 };
 
 /** Better Auth over the database at `url`, with the test secrets, at the local address. */
-export const makeTestBetterAuth = (url = localDatabaseUrl) =>
+export const makeTestBetterAuth = (url = testDatabaseUrl) =>
   makeBetterAuth(
-    makeAuthDatabase(Effect.succeed(Redacted.make(url))),
+    makeAuthDatabase(Effect.succeed(Redacted.make(refuseDevelopmentDatabase(url)))),
     testSecrets,
     localServerOrigin,
   );
 
 /** The database at `url`, through `@zeke/db`'s operations only. */
-export const makeTestDatabase = (url = localDatabaseUrl) =>
-  makeDatabase(Effect.succeed(Redacted.make(url)));
+export const makeTestDatabase = (url = testDatabaseUrl) =>
+  makeDatabase(Effect.succeed(Redacted.make(refuseDevelopmentDatabase(url))));
 
 /** A signed-in `Auth` that never touches a database: Ada, with one session. */
 export const fakeSignedInAuth = Auth.of({
@@ -120,7 +125,7 @@ export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}
 /**
  * Builds Better Auth, the workspace, member, invite, channel, conversation, message and
  * routing note services and a `fetch` to the Worker over them, all on the
- * local database, with rooms that record what they are told (`roomsTold`).
+ * test database, with rooms that record what they are told (`roomsTold`).
  * `database` is for `@zeke/db/testing`.
  */
 export const makeSignInServer = Effect.gen(function* () {
@@ -128,12 +133,12 @@ export const makeSignInServer = Effect.gen(function* () {
   // Worker opens, cost a new Postgres connection for every request a test
   // made (`makeScopedDatabaseForTests` says more).
   const betterAuth = yield* makeBetterAuth(
-    yield* makeScopedAuthDatabaseForTests(localDatabaseUrl),
+    yield* makeScopedAuthDatabaseForTests(testDatabaseUrl),
     testSecrets,
     localServerOrigin,
   );
   const auth = authFromBetterAuth(betterAuth);
-  const database = yield* makeScopedDatabaseForTests(localDatabaseUrl);
+  const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
   const recordedRooms = makeRecordingRooms();
   const fileStore = makeMemoryFileStore();
   const services = {

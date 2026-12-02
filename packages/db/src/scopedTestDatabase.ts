@@ -7,6 +7,7 @@ import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { Effect, Redacted } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { databaseOver } from "./Database.ts";
+import { refuseDevelopmentDatabase } from "./localTestDatabase.ts";
 
 /**
  * A `Database` over one pool that stays open for the caller's scope. For
@@ -21,9 +22,10 @@ import { databaseOver } from "./Database.ts";
  */
 export const makeScopedDatabaseForTests = (url: string) =>
   Effect.gen(function* () {
-    const client = yield* PgClient.make({ url: Redacted.make(url), prepare: false }).pipe(
-      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
-    );
+    const client = yield* PgClient.make({
+      url: Redacted.make(refuseDevelopmentDatabase(url)),
+      prepare: false,
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
     const drizzle = yield* PgDrizzle.makeWithDefaults().pipe(
       Effect.provideService(PgClient.PgClient, client),
     );

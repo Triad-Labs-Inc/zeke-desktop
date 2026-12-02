@@ -20,10 +20,11 @@ jobs:
     # time, not this limit; see AGENTS.md's Commands and slowness rule.
     timeout-minutes: 15
     # The same local-only Postgres as docker-compose.yml, for the database
-    # tests. These credentials are not secrets. Keep them in sync with
-    # packages/db/src/localDatabase.ts. The health check uses TCP, as the
-    # tests do, so the temporary socket-only server of first start does not
-    # count as ready.
+    # tests, which create and migrate their own database on it
+    # (packages/db/src/prepareTestDatabase.ts). These credentials are not
+    # secrets. Keep them in sync with packages/db/src/localDatabase.ts. The
+    # health check uses TCP, as the tests do, so the temporary socket-only
+    # server of first start does not count as ready.
     services:
       postgres:
         image: postgres:18-alpine
@@ -55,8 +56,6 @@ jobs:
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck
-      # Creates the tables the database tests use.
-      - run: pnpm db:migrate
       # Temporary files on tmpfs: the desktop cache's tests sync their SQLite
       # files to disk on every queue write and checkpoint, as the app must,
       # and a sync to the runner's disk is slow for no gain in a test.

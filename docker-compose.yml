@@ -1,5 +1,7 @@
-# The local Postgres for development and tests. The deployed `prod` stage
-# uses PlanetScale Postgres behind Hyperdrive instead
+# The local Postgres for development and tests. The tests use their own
+# database on it, zeke_desktop_test, which their global setup creates and
+# migrates (packages/db/src/prepareTestDatabase.ts). The deployed `prod`
+# stage uses PlanetScale Postgres behind Hyperdrive instead
 # (docs/operations/production-deploy.md); other deployed stages have none.
 #
 # Start: pnpm db:up    Stop: pnpm db:down (keeps the data volume)

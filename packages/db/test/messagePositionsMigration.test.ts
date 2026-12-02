@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { Effect } from "effect";
-import { localDatabaseUrl } from "../src/index.ts";
+import { refuseDevelopmentDatabase, testDatabaseUrl, testDatabaseUrlFor } from "../src/testing.ts";
 import { planTestTimeout } from "./testDatabase.ts";
 
 /**
@@ -31,14 +31,8 @@ const band = 2n ** 44n;
 /** A scratch database, its name of the plan databases' form (their stale clean-up drops it). */
 const scratchName = () => `zeke_plan_${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
 
-const urlOf = (name: string) => {
-  const url = new URL(localDatabaseUrl);
-  url.pathname = `/${name}`;
-  return url.toString();
-};
-
 const withClient = async <A>(url: string, run: (client: Client) => Promise<A>) => {
-  const client = new Client({ connectionString: url });
+  const client = new Client({ connectionString: refuseDevelopmentDatabase(url) });
   await client.connect();
   try {
     return await run(client);
@@ -85,9 +79,9 @@ describe("the migration of messages' positions", () => {
     () =>
       Effect.promise(async () => {
         const name = scratchName();
-        const url = urlOf(name);
+        const url = testDatabaseUrlFor(name);
         const before = mkdtempSync(join(tmpdir(), "zeke-positions-"));
-        await withClient(localDatabaseUrl, (admin) => admin.query(`create database "${name}"`));
+        await withClient(testDatabaseUrl, (admin) => admin.query(`create database "${name}"`));
         try {
           for (const entry of readdirSync(migrationsFolder)) {
             if (!isPositionsMigration(entry)) {
@@ -253,7 +247,7 @@ describe("the migration of messages' positions", () => {
           assert.isBelow(Number(position(ids.first)), Number(position(ids.before)));
         } finally {
           rmSync(before, { recursive: true, force: true });
-          await withClient(localDatabaseUrl, (admin) =>
+          await withClient(testDatabaseUrl, (admin) =>
             admin.query(`drop database if exists "${name}" with (force)`),
           );
         }

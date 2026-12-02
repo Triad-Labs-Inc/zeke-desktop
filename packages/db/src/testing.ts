@@ -55,8 +55,15 @@ import { maxSlackHistoryHolds } from "./slackHistory.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
-export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
+export { makeScopedAuthDatabaseForTests } from "./scopedAuthTestDatabase.ts";
 export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
+export {
+  refuseDevelopmentDatabase,
+  testDatabase,
+  testDatabaseUrl,
+  testDatabaseUrlFor,
+} from "./localTestDatabase.ts";
+export { prepareTestDatabase } from "./prepareTestDatabase.ts";
 
 /**
  * For the bulk inserts below: the position of the `n`th row (from 1) of

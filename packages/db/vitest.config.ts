@@ -14,8 +14,12 @@ import { defineConfig } from "vitest/config";
 // A test that names no timeout gets the package's `timeout` (10 seconds,
 // `test/testDatabase.ts`), not Vitest's 5: beside the server's and the
 // desktop's tests, a short test of many round trips took over 5.
+//
+// The global setup creates and migrates the test database
+// (`src/prepareTestDatabase.ts`); no test uses the development database.
 export default defineConfig({
   test: {
+    globalSetup: ["./test/globalSetup.ts"],
     isolate: false,
     maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
     testTimeout: 10_000,
