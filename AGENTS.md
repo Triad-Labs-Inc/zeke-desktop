@@ -75,8 +75,8 @@ The build order is the `desktop` issues on the
   themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) is decided
   to post for people with no connected account, under their Zeke name,
   never as itself, joining only linked channels (being built: so far the
-  server keeps its token and puts it in the linked channels). Never call
-  it "Zeke". See
+  server keeps its token, puts it in the linked channels and serves the
+  pictures its posts will use). Never call it "Zeke". See
   "Slack bridge on the server" below.
 
 ## How it works
@@ -327,7 +327,10 @@ A pnpm workspace run by Turborepo.
   `src/slackFileRoutes.ts`);
   `slackReadMarks.ts`, its consumer of read marks;
   `slackBotMembership.ts`, putting the Zeke Sync bot in linked channels
-  and reading where it is;
+  and reading where it is; `slackIcons.ts`, the pictures of its posts
+  (`GET /api/slack/icons/<token>`), fetched through
+  `src/pictureFetch.ts`, the one fetch of another site's picture (Slack
+  people's too);
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
@@ -374,7 +377,8 @@ A pnpm workspace run by Turborepo.
   strict Schema of the published `release-notes.json`. `Slack.ts` holds
   the Slack routes' Schemas, `DesktopSlack.ts` the window's view of them,
   `slackBot.ts` the scope that invites the bot and where it stands in a
-  linked channel,
+  linked channel, `slackIcons.ts` its posts' picture addresses, the
+  token's shape and which pictures they may serve,
   and `desktopSlackLinks.ts` the app link that finishes a connection
   (`<scheme>://slack#code=…`), `slackPeopleLimits.ts` the People
   tab's limits and `slackChannelLimits.ts` the Channels tab's (with the
@@ -400,7 +404,8 @@ A pnpm workspace run by Turborepo.
   member (`slackOutbound.ts`) and the read marks it sets there
   (`slackReadMarks.ts`), and the Slack files of messages from Slack
   (`slackFiles.ts`), and the Zeke Sync bot's membership of linked
-  channels (`slackBotMembership.ts`), and messages' positions by time
+  channels (`slackBotMembership.ts`), and the tokens of its posts'
+  pictures (`slackIcons.ts`), and messages' positions by time
   (`messagePositions.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
@@ -544,7 +549,9 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    call made with it (matched by that token's IV), and the workspace's
    bot token the same way (`markSlackBotDead`), reading the bot token of
    a connected workspace for a call that acts for nobody
-   (`findSlackBotToken`), queueing a token the
+   (`findSlackBotToken`), reading the picture behind a bot post's icon
+   token for a public request (`findSlackIconPicture`: the token is the
+   capability), queueing a token the
    callback did not keep, sweeping expired attempts, and claiming and
    settling the revocation queue (`slack_tokens_to_revoke`, which acts
    for nobody and has no foreign key: a queued token outlives its row).
@@ -3090,6 +3097,28 @@ the steps are the header of
   lock step: the Slack lock, `slack_channels` (10), `slack_links` (12).
   The tab row's `bot` and `canAddBot` are optional keys, left out with
   `SLACK_BOT=off`.
+- The bot posts' pictures (`slackIcons.ts` in `@zeke/shared` and
+  `@zeke/db`, `slack/slackIcons.ts`): a post's `icon_url` will be
+  `GET /api/slack/icons/<token>`, a random token per member of a
+  workspace and picture (`slack_icons`; `ensureSlackIcon` makes it, and a
+  new one when the picture changes, retiring the old). A member's picture
+  has one source, `users.image` from Google's sign-in; Zeke stores no
+  picture of its own, so a new source must be served with the same rules.
+  The route is public and matched before `Auth`: it reads the token back
+  every time (current, member active, the picture's digest unchanged),
+  fetches through `pictureFetch.ts` from Google's picture hosts alone
+  (https, redirects by hand within the list, 256 KiB while streaming,
+  PNG, JPEG or GIF by the bytes, 5 seconds), answers with `nosniff`, the
+  sandbox policy, CORP `cross-origin`, a day's immutable public cache
+  and no cookie, and keeps it in `caches.default` keyed by the server's
+  own address and the token alone (a refused fetch as a marker for five
+  minutes, so Google is not asked on every hit; read only after the
+  token's check; written after the answer). Only GET: HEAD is the 404
+  too. Every token not served, and
+  every token with `SLACK_BOT=off` (asked first), is the plain 404 of an
+  unknown address: never tell them apart. No picture means no `icon_url`
+  (Slack shows the app's icon). Never log a token. Writes are single
+  statements, never inside another transaction (no new lock step).
 - `SLACK_BOT` (`slackSetUp.ts`) is `off` unless `on`; anything else stops
   the start. It ships `off`, and stays off until the Slack apps have the
   new settings file (the owner's steps in
@@ -4743,6 +4772,11 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   `member_left_channel` events for the bot could be handled before
   `tokens_revoked` and count as a person's removal, which lasts across
   approvals.
+- The bot posts' pictures: Slack fetching and keeping `icon_url` (and
+  whether a retired token breaks an old post's picture), Google's picture
+  hosts beyond `lh3.googleusercontent.com` and whether they redirect,
+  `caches.default` in the deployed Worker, and whether Slack's image
+  proxy sends a HEAD first (answered 404).
 - The history copy on Slack's slow tier, and the lost-post lookup's
   pages of 15.
 - Writing to Slack: whether a user-token post shows an app label, whether

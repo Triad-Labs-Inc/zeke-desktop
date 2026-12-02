@@ -127,7 +127,6 @@ import {
   SlackNotInChannel,
   SlackRateLimited,
   SlackRefused,
-  type SlackPicture,
   SlackTokenRevoked,
   SlackUnavailable,
 } from "./slack/slackApi.ts";
@@ -180,6 +179,8 @@ import { type SlackFileReaderSource, slackFileReaderSources } from "./slack/slac
 import { FileStore, fileKeys } from "./FileStore.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
+import type { Picture } from "./pictureFetch.ts";
+import { makeSlackIcons, noSlackIconCache, type SlackIconCache } from "./slack/slackIcons.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -604,7 +605,7 @@ export class Slack extends Context.Service<
     readonly picture: (
       member: WorkspaceMember,
       personId: string,
-    ) => Effect.Effect<SlackPicture, SlackPersonNotFound | WorkspacesUnavailable>;
+    ) => Effect.Effect<Picture, SlackPersonNotFound | WorkspacesUnavailable>;
 
     /**
      * An owner's or admin's choice for a Slack person: a member, "Not in
@@ -696,6 +697,16 @@ export class Slack extends Context.Service<
 
     /** `SLACK_BOT=on`: the bot's routes and keys exist. */
     readonly botOn: boolean;
+
+    /**
+     * The picture of a Zeke Sync bot post's icon token
+     * (`GET /api/slack/icons/<token>`, `slack/slackIcons.ts`), or `None`:
+     * with `SLACK_BOT=off`, before anything is read, and for a token of
+     * another shape, unknown or retired, of a member removed, without a
+     * picture, or one Google did not give within the rules. Fails only
+     * when the database cannot answer.
+     */
+    readonly icon: (token: string) => Effect.Effect<Option.Option<Picture>, WorkspacesUnavailable>;
 
     /** Turns a link off, keeping its channel: owners and admins. */
     readonly unlink: (
@@ -957,6 +968,7 @@ export class Slack extends Context.Service<
     link: () => Effect.fail(workspacesUnavailable),
     addBot: () => Effect.fail(workspacesUnavailable),
     botOn: false,
+    icon: () => Effect.succeed(Option.none()),
     unlink: () => Effect.fail(workspacesUnavailable),
     linkChoices: () => Effect.fail(workspacesUnavailable),
     channelChanged: () => Effect.fail(workspacesUnavailable),
@@ -1028,6 +1040,11 @@ export class Slack extends Context.Service<
        */
       readonly fileStore?: FileStore["Service"];
       /**
+       * The cache in front of Google for the bot posts' icons
+       * (`caches.default` in the Worker); none when left out.
+       */
+      readonly iconCache?: SlackIconCache;
+      /**
        * The workspaces the hourly sweep acts on (expired attempts, queued
        * tokens, people and channels to read); every one when left out.
        * Tests name their own, since test files share one Postgres.
@@ -1042,6 +1059,13 @@ export class Slack extends Context.Service<
     const tellChanged = (workspaceId: string, linksChanged: boolean) =>
       inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }));
     const slackApi = makeSlackApi(options.fetch);
+    const icons = makeSlackIcons({
+      run,
+      fetch: options.fetch,
+      cache: options.iconCache ?? noSlackIconCache,
+      publicOrigin: options.publicOrigin,
+      inBackground: options.rooms.inBackground,
+    });
     const redirectUri = slackRedirectUri(options.publicOrigin);
     let tokenKey: Promise<TokenKey> | undefined;
     // Imported once, on first use: Web Crypto keys are made asynchronously.
@@ -2312,6 +2336,8 @@ export class Slack extends Context.Service<
         }),
 
       botOn: withBot,
+
+      icon: (token) => (withBot ? icons.icon(token) : Effect.succeed(Option.none())),
 
       addBot: (member, linkId) =>
         Effect.gen(function* () {

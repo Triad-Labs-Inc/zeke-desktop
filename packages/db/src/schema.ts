@@ -2888,3 +2888,47 @@ export const slackReadMarks = pgTable(
     ),
   ],
 );
+
+/**
+ * The address a Zeke Sync bot post gives Slack for its author's picture
+ * (`icon_url`, `GET /api/slack/icons/<token>`; `slackIcons.ts` says the
+ * rules): one row per member of a workspace and picture.
+ *
+ * - `token` is 16 random bytes as base64url: the address names no person
+ *   and no workspace, and one person in two workspaces has two unrelated
+ *   tokens.
+ * - `source_digest` is the SHA-256 (hex) of the picture's address
+ *   (`users.image`) when the token was made. The route serves the token
+ *   only while the address still has that digest, so a token never
+ *   serves another picture than its own.
+ * - `retired_at`: a newer picture, or none, took over; a retired token is
+ *   never served again. At most one row per member is not retired.
+ * - Removing the member (or the account, or the workspace) deletes the
+ *   rows.
+ */
+export const slackIcons = pgTable(
+  "slack_icons",
+  {
+    token: text("token").primaryKey(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    sourceDigest: text("source_digest").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: "slack_icons_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    uniqueIndex("slack_icons_current_idx")
+      .on(table.workspaceId, table.userId)
+      .where(sql`${table.retiredAt} is null`),
+    // The member's removal deletes retired rows too, which the partial
+    // index above does not hold.
+    index("slack_icons_member_idx").on(table.workspaceId, table.userId),
+    check("slack_icons_token_check", sql`${table.token} ~ '^[A-Za-z0-9_-]{22}$'`),
+    check("slack_icons_digest_check", sql`${table.sourceDigest} ~ '^[0-9a-f]{64}$'`),
+  ],
+);

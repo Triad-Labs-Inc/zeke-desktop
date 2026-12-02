@@ -30,6 +30,7 @@ import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts"
 import type { SlackFileDownloadTiming } from "../src/slack/slackFileDownloads.ts";
 import type { SlackFileReaderSource } from "../src/slack/slackFileReaders.ts";
 import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
+import type { SlackIconCache } from "../src/slack/slackIcons.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
 import type { OutboundResult } from "../src/slack/slackOutbound.ts";
 import type { ReadMarkResult } from "../src/slack/slackReadMarks.ts";
@@ -131,6 +132,8 @@ export const withSlackTeam = <A, E>(
     readonly fileReaderSources?: (
       sources: ReadonlyArray<SlackFileReaderSource>,
     ) => ReadonlyArray<SlackFileReaderSource>;
+    /** The cache in front of Google for the bot posts' icons. */
+    readonly iconCache?: SlackIconCache;
   } = {},
 ) =>
   withTeam((team) =>
@@ -172,6 +175,7 @@ export const withSlackTeam = <A, E>(
           ...(options.fileReaderSources === undefined
             ? {}
             : { fileReaderSources: options.fileReaderSources }),
+          ...(options.iconCache === undefined ? {} : { iconCache: options.iconCache }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           ...(options.authorsPassRows === undefined
             ? {}

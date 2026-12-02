@@ -140,6 +140,36 @@ export const isDeterministicDatabaseError = (error: DatabaseError) => {
   );
 };
 
+/**
+ * Whether `error` is a statement that broke the foreign key `constraint`
+ * (SQLSTATE 23503): its row's parent went in a race. The driver reports it
+ * as a `ConstraintError` whose cause holds the code and the constraint.
+ */
+export const isForeignKeyViolation = (error: DatabaseError, constraint: string) => {
+  if (error.reason !== "query") {
+    return false;
+  }
+  const query: unknown = error.cause;
+  if (!Predicate.hasProperty(query, "cause")) {
+    return false;
+  }
+  const driverError = Cause.isCause(query.cause) ? Cause.squash(query.cause) : query.cause;
+  if (
+    !Predicate.hasProperty(driverError, "reason") ||
+    !Predicate.isTagged(driverError.reason, "ConstraintError")
+  ) {
+    return false;
+  }
+  const reason = driverError.reason;
+  const pgError = Predicate.hasProperty(reason, "cause") ? reason.cause : undefined;
+  return (
+    Predicate.hasProperty(pgError, "code") &&
+    pgError.code === "23503" &&
+    Predicate.hasProperty(pgError, "constraint") &&
+    pgError.constraint === constraint
+  );
+};
+
 /** The `tx` a Drizzle transaction hands to its body. */
 export type Transaction = Parameters<Parameters<EffectPgDatabase["transaction"]>[0]>[0];
 

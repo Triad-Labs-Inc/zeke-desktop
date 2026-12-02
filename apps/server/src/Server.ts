@@ -32,6 +32,7 @@ import {
 import { Slack } from "./Slack.ts";
 import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slackHistoryQueue.ts";
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
+import type { SlackIconCache } from "./slack/slackIcons.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -50,6 +51,36 @@ const readSignInSecrets = Effect.gen(function* () {
     googleClientSecret: yield* Config.Redacted("GOOGLE_CLIENT_SECRET"),
   };
 });
+
+/**
+ * Cloudflare's cache of the data centre running the request
+ * (`caches.default`, https://developers.cloudflare.com/workers/runtime-apis/cache/),
+ * in front of Google for the bot posts' icons. Reached only when an icon
+ * is asked for, inside the Worker: the Stack's plan runs in Node, which
+ * has no such cache.
+ */
+const cloudflareIconCache: SlackIconCache = {
+  match: (key) => defaultCache()?.match(key) ?? Promise.resolve(undefined),
+  put: (key, response) => defaultCache()?.put(key, response) ?? Promise.resolve(),
+};
+
+/** Whether `value` has a cache's `match` and `put`. */
+const isIconCache = (value: unknown): value is SlackIconCache =>
+  typeof value === "object" &&
+  value !== null &&
+  "match" in value &&
+  typeof value.match === "function" &&
+  "put" in value &&
+  typeof value.put === "function";
+
+/** `caches.default`, or `undefined` outside Cloudflare's runtime. */
+const defaultCache = (): SlackIconCache | undefined => {
+  const storage: unknown = Reflect.get(globalThis, "caches");
+  if (typeof storage !== "object" || storage === null || !("default" in storage)) {
+    return undefined;
+  }
+  return isIconCache(storage.default) ? storage.default : undefined;
+};
 
 /**
  * The services that need a database, reached through Hyperdrive: the
@@ -97,6 +128,7 @@ const makeDatabaseServices = (
         rooms,
         work: slackWork,
         fileStore,
+        iconCache: cloudflareIconCache,
       }),
     };
   });
