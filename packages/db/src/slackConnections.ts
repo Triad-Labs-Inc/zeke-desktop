@@ -810,6 +810,47 @@ export const findSlackBotToken = (
   }).pipe(Effect.withSpan("findSlackBotToken"));
 
 /**
+ * The ready bot token of the Zeke workspace connected to Slack team
+ * `teamId`, if any, with that workspace's id (it was encrypted for it):
+ * for the callback to leave alone a bot token it cannot queue that is the
+ * very token held there, as the queue's claim spares a ready bot of the
+ * team. By the connected team's unique index.
+ */
+export const findReadySlackBotOfTeam = (
+  teamId: string,
+): Effect.Effect<
+  { readonly workspaceId: string; readonly token: EncryptedSlackToken } | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (teamId.includes("\u0000")) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        workspaceId: slackWorkspaces.workspaceId,
+        ciphertext: slackWorkspaces.botTokenCiphertext,
+        iv: slackWorkspaces.botTokenIv,
+        keyVersion: slackWorkspaces.botTokenKeyVersion,
+      })
+      .from(slackWorkspaces)
+      .where(
+        and(
+          eq(slackWorkspaces.slackTeamId, teamId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.botState, "ready"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const token = row === undefined ? undefined : tokenOf(row);
+    return row === undefined || token === undefined
+      ? undefined
+      : { workspaceId: row.workspaceId, token };
+  }).pipe(Effect.withSpan("findReadySlackBotOfTeam"));
+
+/**
  * Starts connecting: records an attempt with the hash of the `state` the
  * server sends to Slack. `workspace`: only an owner or admin
  * (`canManageSlack`), by the role locked now. `own`: any member, only
@@ -1273,9 +1314,15 @@ export const finishSlackConnect = (
                   botUserId: current.botUserId,
                   token: previousBotToken,
                 });
+          // A ready bot on a row that is not connected was left by a Worker
+          // from before the bot (its disconnect or uninstall never let go
+          // of it): it goes too, so a reconnection never makes it usable
+          // again unrevoked. The same bot user's token, if it is the same
+          // grant, is then forgotten by the claim (the bot is ready again).
           const previousBotGoes =
             previousBot !== undefined &&
-            (previousBot.slackTeamId !== teamId ||
+            (current?.status !== "connected" ||
+              previousBot.slackTeamId !== teamId ||
               (bot !== undefined && bot.botUserId !== previousBot.slackUserId));
           if (previousBotGoes) {
             botsReleased.push(previousBot);
@@ -2080,6 +2127,86 @@ export const sweepSlackConnectAttempts = (
       }),
     );
   }).pipe(Effect.withSpan("sweepSlackConnectAttempts"));
+
+/** The most disconnected workspaces with a ready bot one sweep lets go of. */
+const leftBotsPerSweep = 200;
+
+/**
+ * Lets go of the bot tokens a Worker from before the bot left ready on a
+ * disconnected workspace (its disconnect or uninstall cleared only the
+ * people's tokens): each such bot turns `revoked` and its token moves to
+ * the revocation queue, at most {@link leftBotsPerSweep} a run, in one
+ * transaction (the rows, step 5, skipping rows another write holds; then
+ * the queue, step 14). Answers the queued rows' ids. `onlyWorkspaceIds`
+ * keeps it to those workspaces, as the other sweeps do.
+ */
+export const releaseSlackBotsOfDisconnected = (
+  options: { readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const left = and(
+          eq(slackWorkspaces.botState, "ready"),
+          eq(slackWorkspaces.status, "disconnected"),
+          options.onlyWorkspaceIds === undefined
+            ? undefined
+            : inArray(
+                slackWorkspaces.workspaceId,
+                options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+              ),
+        );
+        const held = yield* tx
+          .select({
+            workspaceId: slackWorkspaces.workspaceId,
+            slackTeamId: slackWorkspaces.slackTeamId,
+            botUserId: slackWorkspaces.botUserId,
+            ciphertext: slackWorkspaces.botTokenCiphertext,
+            iv: slackWorkspaces.botTokenIv,
+            keyVersion: slackWorkspaces.botTokenKeyVersion,
+          })
+          .from(slackWorkspaces)
+          .where(left)
+          .orderBy(asc(slackWorkspaces.workspaceId))
+          .limit(leftBotsPerSweep)
+          .for("update", { skipLocked: true })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (held.length === 0) {
+          return [];
+        }
+        yield* tx
+          .update(slackWorkspaces)
+          .set(botRevoked)
+          .where(
+            and(
+              left,
+              inArray(
+                slackWorkspaces.workspaceId,
+                held.map((row) => row.workspaceId),
+              ),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        return yield* insertToRevoke(
+          tx,
+          held.flatMap((row) => {
+            const token = tokenOf(row);
+            return token === undefined || row.botUserId === null
+              ? []
+              : [
+                  botToRevoke({
+                    workspaceId: row.workspaceId,
+                    slackTeamId: row.slackTeamId,
+                    botUserId: row.botUserId,
+                    token,
+                  }),
+                ];
+          }),
+        );
+      }),
+    );
+  }).pipe(Effect.withSpan("releaseSlackBotsOfDisconnected"));
 
 /** The most queued tokens one claim takes: one `auth.revoke` call each. */
 export const revokesPerClaim = 50;

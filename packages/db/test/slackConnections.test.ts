@@ -19,6 +19,7 @@ import {
   markSlackBotDead,
   markSlackTokensRevoked,
   queueSlackTokenRevoke,
+  releaseSlackBotsOfDisconnected,
   removeWorkspaceMember,
   settleSlackTokenRevoke,
   spendSlackConnectState,
@@ -1239,6 +1240,19 @@ const connectWith = (
     return yield* finishSlackConnect(yield* team.memberOf(userId), held.finishCodeHash);
   });
 
+/** Disconnects as a Worker from before the bot would: the bot stays ready. */
+const oldWorkerDisconnect = (workspaceId: string) =>
+  Effect.gen(function* () {
+    yield* drizzleOf(yield* Database)
+      .update(slackWorkspaces)
+      .set({
+        status: "disconnected",
+        disconnectedAt: sql`now()`,
+        disconnectReason: "admin",
+      })
+      .where(eq(slackWorkspaces.workspaceId, workspaceId));
+  });
+
 describe("the Zeke Sync bot's token", () => {
   it.live(
     "a connection with the bot keeps it ready; the same bot user replaces it in place, another bot user's is queued, and one without the bot keeps it",
@@ -1635,6 +1649,64 @@ describe("the Zeke Sync bot's token", () => {
           yield* ageAttempt(old.attemptId);
           const swept = yield* sweepSlackConnectAttempts({ onlyWorkspaceIds: [team.workspaceId] });
           assert.deepStrictEqual(yield* queuedTokens(swept.queued), [["", 51]]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a ready bot a Worker from before the bot left on a disconnected row is queued by a reconnection without a bot, and by the sweep",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const teamId = newTeamId();
+          yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          yield* oldWorkerDisconnect(team.workspaceId);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "ready");
+          // Reconnected to the same team, without a bot (SLACK_BOT=off).
+          const again = yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+          });
+          assert.deepStrictEqual(yield* queuedTokens(again.revokeIds), [["", 50]]);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "revoked");
+          assert.isUndefined(yield* findSlackBotToken(team.workspaceId));
+
+          // The sweep: a disconnected row's ready bot is queued; a connected
+          // one's is left alone.
+          const left = yield* makeTeam;
+          const leftTeam = newTeamId();
+          yield* connectWith(left, left.owner, {
+            teamId: leftTeam,
+            slackUserId: "U0000ADA01",
+            tokenByte: 2,
+            bot: { botUserId: "U0000BOT02", tokenByte: 60 },
+          });
+          yield* oldWorkerDisconnect(left.workspaceId);
+          const kept = yield* makeTeam;
+          yield* connectWith(kept, kept.owner, {
+            teamId: newTeamId(),
+            slackUserId: "U0000ADA01",
+            tokenByte: 3,
+            bot: { botUserId: "U0000BOT03", tokenByte: 70 },
+          });
+          const swept = yield* releaseSlackBotsOfDisconnected({
+            onlyWorkspaceIds: [left.workspaceId, kept.workspaceId],
+          });
+          assert.deepStrictEqual(yield* queuedTokens(swept), [["", 60]]);
+          assert.strictEqual((yield* botOf(left.workspaceId))?.state, "revoked");
+          assert.strictEqual((yield* botOf(kept.workspaceId))?.state, "ready");
+          assert.deepStrictEqual(
+            yield* releaseSlackBotsOfDisconnected({ onlyWorkspaceIds: [left.workspaceId] }),
+            [],
+          );
         }),
       ),
     timeout,

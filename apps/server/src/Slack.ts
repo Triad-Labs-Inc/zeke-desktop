@@ -10,6 +10,7 @@ import {
   disconnectSlackWorkspace,
   type EncryptedSlackToken,
   endSlackConnectAttempt,
+  findReadySlackBotOfTeam,
   findSlackAccountToken,
   findSlackBotToken,
   findSlackJobToken,
@@ -41,6 +42,7 @@ import {
   markSlackTokensRevoked,
   matchSlackPerson,
   queueSlackTokenRevoke,
+  releaseSlackBotsOfDisconnected,
   requestSlackChannelsRefresh,
   requestSlackPeopleRefresh,
   saveSlackLinkBoundary,
@@ -1713,6 +1715,7 @@ export class Slack extends Context.Service<
         const owner = { workspaceId: attempt.workspaceId, userId: attempt.userId };
         const grantTeamId = grant.teamId;
         const botGrant = grant.bot;
+        const key = yield* keyOf(setUp.tokenKeyBytes);
         /** `auth.test` with the bot's token, asked at most once: whose bot it is. */
         let botIdentity:
           | Option.Option<{
@@ -1753,7 +1756,8 @@ export class Slack extends Context.Service<
          * here (the same grant may be connected already). The bot's is
          * queued once, encrypted for the workspace and the team, by its
          * Slack user; without a team (an Enterprise install) or a known bot
-         * user it cannot be queued and is left at Slack, logged.
+         * user it cannot be queued, and is revoked at once instead, unless
+         * it is the very token the team's connected workspace's bot holds.
          */
         const giveUp = (what: "all" | "bot") =>
           Effect.gen(function* () {
@@ -1766,9 +1770,35 @@ export class Slack extends Context.Service<
             botGivenUp = true;
             const botUserId = yield* botUserIdOf;
             if (grantTeamId === null || botUserId === null) {
+              // The token the ready bot of the team's connected workspace
+              // holds (this one or another) is left alone, as the queue's
+              // claim would leave it.
+              const held =
+                grantTeamId === null ? undefined : yield* run(findReadySlackBotOfTeam(grantTeamId));
+              if (held !== undefined && grantTeamId !== null) {
+                const heldToken = yield* decryptToken(key, held.token, {
+                  kind: "bot",
+                  workspaceId: held.workspaceId,
+                  slackTeamId: grantTeamId,
+                }).pipe(Effect.option);
+                if (Option.contains(heldToken, Redacted.value(botGrant.token))) {
+                  return;
+                }
+              }
+              // It cannot be queued (the queue keeps a token by its team
+              // and Slack user), so it is revoked here, once, as a best
+              // effort: `auth.revoke` with the token itself needs nothing
+              // else. A failure leaves it at Slack.
               yield* Effect.logWarning(
-                "A Slack bot token whose bot user is unknown could not be queued for revoking; it is left at Slack.",
+                "A Slack bot token whose team or bot user is unknown cannot be queued; it is revoked at once.",
               );
+              yield* slackApi
+                .revoke(botGrant.token)
+                .pipe(
+                  Effect.catch((failure) =>
+                    logSlackFailure("Revoking a Slack bot token that cannot be queued", failure),
+                  ),
+                );
               return;
             }
             yield* queueGrant(
@@ -1799,7 +1829,6 @@ export class Slack extends Context.Service<
           yield* giveUp("all");
           return { kind: "refused" } as const;
         }
-        const key = yield* keyOf(setUp.tokenKeyBytes);
         // The bot is kept only for a workspace connection with
         // `SLACK_BOT=on`, once `auth.test` says it is a bot of this team;
         // any other bot token is queued and the person's connection goes on.
@@ -2294,6 +2323,23 @@ export class Slack extends Context.Service<
             deleted === 0
               ? Effect.void
               : Effect.logInfo(`The Slack sweep removed ${deleted} expired attempts.`),
+          ),
+          Effect.catchTags(databaseFailures),
+          Effect.ignore,
+        );
+        // A bot a Worker from before the bot left ready on a disconnected
+        // workspace (a rollback) is queued, then revoked with the rest.
+        yield* run(
+          releaseSlackBotsOfDisconnected(
+            options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
+          Effect.tap((queued) =>
+            queued.length === 0
+              ? Effect.void
+              : Effect.logInfo(
+                  `The Slack sweep queued ${queued.length} bot tokens of disconnected workspaces.`,
+                ),
           ),
           Effect.catchTags(databaseFailures),
           Effect.ignore,

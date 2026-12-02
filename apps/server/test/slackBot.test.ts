@@ -5,9 +5,11 @@ import {
   SlackConnectFinished,
   SlackConnectStarted,
   slackEventsPath,
+  Workspace,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
   workspaceSlackPath,
+  workspacesPath,
 } from "@zeke/shared";
 import { Effect, Option, Redacted } from "effect";
 import { makeSlackApi } from "../src/slack/slackApi.ts";
@@ -61,10 +63,15 @@ import {
 const botOn = { ...fakeSlackSetUp, botOn: true };
 
 /** Presses Connect (or Approve) as `session` and answers Slack's address, read. */
-const start = (team: SlackTeam, session: TestSession, purpose: "workspace" | "own") =>
+const start = (
+  team: SlackTeam,
+  session: TestSession,
+  purpose: "workspace" | "own",
+  workspaceId = team.workspaceId,
+) =>
   Effect.gen(function* () {
     const response = yield* team.fetchSlack(
-      workspaceSlackConnectPath(team.workspaceId),
+      workspaceSlackConnectPath(workspaceId),
       jsonRequest("POST", session.token, { purpose, desktopBuild: "development" }),
     );
     const started = yield* expectJson(response, 200, SlackConnectStarted);
@@ -211,6 +218,30 @@ describe("with SLACK_BOT=off and the settings file from before the bot", () => {
           assert.strictEqual(reconnected.connection.workspace?.status, "connected");
           assert.notProperty(reconnected.connection.workspace ?? {}, "bot");
           assert.isUndefined(team.slack.botTokenOf(team.slack.teams.test.id));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "with SLACK_BOT=off, an unasked bot token with no bot_user_id whose auth.test fails is revoked at once",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          // The person's auth.test is the first; the bot's the second.
+          team.slack.rateLimitCall("auth.test", 2, 1);
+          const { state } = yield* start(team, team.ada, "workspace");
+          const page = yield* approveAndReturn(team, state, team.slack.people.ada, {
+            omitBotUserId: true,
+          });
+          yield* expectJson(
+            yield* finish(team, team.ada, pageCode(page.html).code),
+            200,
+            SlackConnectFinished,
+          );
+          assert.isUndefined(team.slack.botTokenOf(teamId));
+          assert.notInclude((yield* view(team, team.ada)).raw, '"bot"');
         }),
       ),
     timeout,
@@ -544,6 +575,103 @@ describe("with SLACK_BOT=on", () => {
             yield* uninstall();
             assert.deepStrictEqual((yield* view(team, team.ada)).raw, gone.raw);
             assert.strictEqual(slackChangedFor(team).length, toldGone);
+          }),
+        botOn,
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a bot token whose team or bot user is unknown is revoked at once, unless it is the token this workspace's bot holds",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            const authTests = () =>
+              team.slack.callers.filter((call) => call.method === "auth.test").length;
+            // This workspace's bot, ready.
+            yield* connectWithBot(team, team.ada, team.slack.people.ada);
+            const botToken = team.slack.botTokenOf(teamId);
+            assert.isDefined(botToken);
+
+            // Linus's own connection comes back with that same bot token, no
+            // bot_user_id, and auth.test of it fails: it is the token held
+            // here, so it is left alone.
+            team.slack.rateLimitCall("auth.test", authTests() + 2, 1);
+            yield* connectWithBot(team, team.linus, team.slack.people.linus, "own", {
+              omitBotUserId: true,
+            });
+            assert.strictEqual(team.slack.botTokenOf(teamId), botToken);
+            // Neither queued (the claim would say it kept it) nor revoked.
+            assert.isFalse(team.logLines.some((line) => line.includes("kept at Slack")));
+            assert.isFalse(team.logLines.some((line) => line.includes("revoked at once")));
+
+            // Disconnected (the bot token is revoked), then an Enterprise
+            // install with a bot: no team, so its new bot token is revoked
+            // at once, and its person's token is queued as before.
+            const disconnected = yield* team.fetchSlack(
+              workspaceSlackDisconnectPath(team.workspaceId),
+              { method: "POST", headers: jsonHeaders(team.ada.token) },
+            );
+            assert.strictEqual(disconnected.status, 200);
+            assert.isUndefined(team.slack.botTokenOf(teamId));
+            team.slack.answerAsEnterpriseInstall();
+            const { state } = yield* start(team, team.ada, "workspace");
+            const page = yield* approveAndReturn(team, state, team.slack.people.ada, {});
+            assert.strictEqual(pageCode(page.html).code, "");
+            assert.isUndefined(team.slack.botTokenOf(teamId));
+            assert.deepStrictEqual(team.slack.liveTokens(), []);
+            assert.isTrue(
+              team.logLines.some((line) =>
+                line.includes("cannot be queued; it is revoked at once"),
+              ),
+            );
+          }),
+        botOn,
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a bot token that cannot be queued is left alone when it is the token another Zeke workspace's ready bot holds",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            yield* connectWithBot(team, team.ada, team.slack.people.ada);
+            const botToken = team.slack.botTokenOf(teamId);
+            assert.isDefined(botToken);
+            // Eve's own Zeke workspace tries the same Slack team: Slack hands
+            // back that installation's bot token, with no bot_user_id, and
+            // auth.test of it fails.
+            const other = yield* expectJson(
+              yield* team.fetchSlack(
+                workspacesPath,
+                jsonRequest("POST", team.eve.token, { name: "Other" }),
+              ),
+              200,
+              Workspace,
+            );
+            const authTests = team.slack.callers.filter(
+              (call) => call.method === "auth.test",
+            ).length;
+            team.slack.rateLimitCall("auth.test", authTests + 2, 1);
+            const { state } = yield* start(team, team.eve, "workspace", other.id);
+            const page = yield* approveAndReturn(team, state, team.slack.people.linus, {
+              omitBotUserId: true,
+            });
+            // Refused (the bot it was given cannot be identified), its
+            // person's token queued; the bot token is the first workspace's,
+            // so it is not revoked and that bot still works.
+            assert.strictEqual(page.status, 400);
+            assert.strictEqual(team.slack.botTokenOf(teamId), botToken);
+            assert.isFalse(team.logLines.some((line) => line.includes("revoked at once")));
+            assert.deepStrictEqual(
+              (yield* view(team, team.ada)).connection.workspace?.bot?.state,
+              "ready",
+            );
           }),
         botOn,
       ),
