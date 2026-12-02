@@ -190,8 +190,8 @@ again once it is on, and the server refuses an expiring token
   before. The Channels tab says where the bot stands in each linked
   channel, the step to do by hand ("Add @Zeke Sync to #name in Slack
   (/invite @Zeke Sync)"), and offers **Add Zeke Sync** where the server
-  does; the link dialog says "Zeke Sync will be added to #name in
-  Slack." while the bot is approved (for a private channel, only when
+  does; the link dialog says "Zeke will try to add Zeke Sync to #name
+  in Slack." while the bot is approved (for a private channel, only when
   the linker's own account can invite it; otherwise the step by hand).
   Once approved, the card offers **Approve again**, needed only by a
   workspace approved before the bot's current permissions. A refused

@@ -648,6 +648,35 @@ describe("Settings › Slack › Channels with Zeke Sync", () => {
     });
   });
 
+  it("says under the row why Add Zeke Sync was refused, with no Try again", async () => {
+    const user = userEvent.setup();
+    const rows = [linkedRow("s-gone", "board", false, { bot: "removed", canAddBot: true })];
+    const notice =
+      "Only workspace owners and admins can add Zeke Sync to a channel. Ask one of them to add it.";
+    renderSettings(
+      "owner",
+      slackView({
+        account: "connected",
+        bot: ready,
+        channels: {
+          ...tabOf(rows),
+          linkFailures: [
+            {
+              slackChannelId: "s-gone",
+              channelName: "board",
+              notice,
+              request: { kind: "bot", linkId: "link-s-gone" },
+              canRetry: false,
+            },
+          ],
+        },
+      }),
+    );
+    const table = await within(await openSlack(user)).findByRole("table");
+    expect(table.textContent).toContain(notice);
+    expect(within(table).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("shows no bot state, no step and no Add Zeke Sync with none of the bot's keys", async () => {
     const user = userEvent.setup();
     const rows = [linkedRow("s-in", "general", false, {}), unlinkedRow];
@@ -708,7 +737,11 @@ describe("Settings › Slack › Channels with Zeke Sync", () => {
     const table = await within(await openSlack(user)).findByRole("table");
     await user.click(within(rowNamed(table, row.name)).getByRole("switch"));
     const text = (await screen.findByRole("dialog")).textContent ?? "";
-    expect(text.includes(`Zeke Sync will be added to #${row.name} in Slack.`)).toBe(said === "add");
+    expect(text.includes(`Zeke will try to add Zeke Sync to #${row.name} in Slack.`)).toBe(
+      said === "add",
+    );
+    // Never a promise: Slack can still refuse the join or the invite.
+    expect(text.includes("will be added")).toBe(false);
     expect(text.includes(`Add @Zeke Sync to #${row.name} in Slack (/invite @Zeke Sync)`)).toBe(
       said === "hand",
     );

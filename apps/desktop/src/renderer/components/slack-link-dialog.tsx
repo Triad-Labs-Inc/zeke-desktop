@@ -266,10 +266,11 @@ function LinkForm({
           // Only with Zeke Sync approved: an older server, or one with the
           // bot off, sends no bot. A private channel takes it only from a
           // linker whose own account may invite it (`invitesBot`; the tab
-          // lists an unlinked private channel only to someone in it).
+          // lists an unlinked private channel only to someone in it). Said
+          // as a try: Slack can still refuse it, and the row says after.
           <p className="text-[13px]/[19px] text-muted-foreground">
             {!row.isPrivate || view.connection?.account?.invitesBot === true
-              ? `Zeke Sync will be added to #${row.name} in Slack.`
+              ? `Zeke will try to add Zeke Sync to #${row.name} in Slack.`
               : slackBotStateLine("add-by-hand", row.name)}
           </p>
         ) : null}
