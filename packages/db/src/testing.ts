@@ -21,6 +21,7 @@ import {
   inTransaction,
   toDatabaseError,
 } from "./Database.ts";
+import { tsMicros } from "./historyBand.ts";
 import {
   channelMembers,
   channels,
@@ -70,6 +71,27 @@ const testPositionOf = (channelId: string, n: SQL) =>
         latest.m + 2 - mod(latest.m + 1, 2)) + 2 * (${n} - 1)
       from (select coalesce(max(position), 0) as m from ${messages}
           where channel_id = ${channelId}::uuid) as latest)`;
+
+/**
+ * A Slack `ts` in microseconds (`tsMicros`), for tests that check copied
+ * positions; throws on one not of Slack's shape. For tests only.
+ */
+export const slackTsMicrosForTests = (ts: string) => {
+  const micros = tsMicros(ts);
+  if (micros === undefined) {
+    throw new Error(`Not a Slack ts: ${ts}`);
+  }
+  return micros;
+};
+
+/**
+ * The rows' sequences ordered by their positions: equal to their sequences
+ * in sequence order wherever position order is sequence order. For tests
+ * only.
+ */
+export const sequencesByPositionForTests = (
+  rows: ReadonlyArray<{ readonly sequence: number; readonly position: number }>,
+) => rows.toSorted((left, right) => left.position - right.position).map((row) => row.sequence);
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
@@ -1354,3 +1376,18 @@ const analyzeMessages: Effect.Effect<void, DatabaseError, Database> = Effect.gen
   const drizzle = drizzleOf(yield* Database);
   yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
 });
+
+/**
+ * Gives one message a position, past whatever the channel's rules would
+ * give, for the tests of the integers JavaScript holds exactly. For tests
+ * only.
+ */
+export const setMessagePositionForTests = (messageId: string, position: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ position: sql`${position}::bigint` })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
