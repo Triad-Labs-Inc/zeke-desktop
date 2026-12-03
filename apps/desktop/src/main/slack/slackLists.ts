@@ -7,6 +7,7 @@ import type {
   SlackStatus,
   SlackWorkspaceView,
 } from "@zeke/shared";
+import { type AutoSyncFailure, autoSyncForView } from "./slackAutoSyncLists.ts";
 import type { SlackFinishCode } from "./slackCode.ts";
 import { channelsForView, type LinkFailure } from "./slackChannelsLists.ts";
 import type { PagedTab } from "./slackPagedLists.ts";
@@ -66,7 +67,11 @@ import {
  *   disconnect is kept per workspace too (`failures`), for the row it was
  *   taken from to say why with Try again, until that action runs again.
  * - The People tab is `slackPeopleLists.ts`, the Channels tab
- *   `slackChannelsLists.ts`.
+ *   `slackChannelsLists.ts`, auto-sync's list `slackAutoSyncLists.ts`.
+ * - Turning "New Slack channels" on or off is kept per workspace while it
+ *   is out (`switchingAutoSync`); one that failed says why under its row
+ *   (`autoSyncSwitchFailure`, with what it asked for), until it runs
+ *   again.
  */
 
 /** How many of this run's starts are remembered by their attempt's id. */
@@ -156,7 +161,24 @@ export interface SlackState {
   readonly people: PagedTab<SlackPerson, MatchFailure, PeopleExtra, PeopleShow>;
   /** The target's Channels tab (`slackChannelsLists.ts`). */
   readonly channels: PagedTab<SlackChannel, LinkFailure, null, null>;
+  /** The target's auto-sync list (`slackAutoSyncLists.ts`). */
+  readonly autoSync: PagedTab<SlackChannel, AutoSyncFailure, null, null>;
+  /** The workspaces a turn of "New Slack channels" is out for. */
+  readonly switchingAutoSync: ReadonlyArray<string>;
+  /** The last turn of "New Slack channels" that failed, until it runs again. */
+  readonly autoSyncSwitchFailure: AutoSyncSwitchFailure | undefined;
   readonly notice: string | null;
+}
+
+/** A turn of "New Slack channels" that failed, for its row. */
+export interface AutoSyncSwitchFailure {
+  /** The workspace, as a {@link workspaceKey}. */
+  readonly key: string;
+  readonly notice: string;
+  /** What it asked for, which Try again asks again. */
+  readonly on: boolean;
+  /** Only when the server could not be reached. */
+  readonly canRetry: boolean;
 }
 
 /** The actions whose failure their row shows. */
@@ -187,6 +209,9 @@ export const noSlack: SlackState = {
   lastLoad: 0,
   people: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
   channels: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
+  autoSync: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
+  switchingAutoSync: [],
+  autoSyncSwitchFailure: undefined,
   notice: null,
 };
 
@@ -216,6 +241,14 @@ const keptAcrossTargets = (state: SlackState) => ({
     list: undefined,
     lastLoad: state.channels.lastLoad,
   },
+  autoSync: {
+    shown: false,
+    wanted: state.autoSync.wanted,
+    list: undefined,
+    lastLoad: state.autoSync.lastLoad,
+  },
+  switchingAutoSync: state.switchingAutoSync,
+  autoSyncSwitchFailure: state.autoSyncSwitchFailure,
 });
 
 /** One key per workspace through one account. */
@@ -563,6 +596,16 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     disconnectAccountFailure: failureOf(state, key, "disconnectingAccount"),
     people: peopleForView(state.people.list),
     channels: channelsForView(state.channels.list),
+    autoSync: autoSyncForView(state.autoSync.list),
+    switchingAutoSync: state.switchingAutoSync.includes(key),
+    autoSyncSwitchFailure:
+      state.autoSyncSwitchFailure?.key === key
+        ? {
+            notice: state.autoSyncSwitchFailure.notice,
+            on: state.autoSyncSwitchFailure.on,
+            canRetry: state.autoSyncSwitchFailure.canRetry,
+          }
+        : null,
   };
 };
 
@@ -581,3 +624,34 @@ export const botStateChanged = (before: SlackState, after: SlackState): boolean 
   before.connection !== null &&
   after.connection !== null &&
   before.connection.workspace?.bot?.state !== after.connection.workspace?.bot?.state;
+
+/**
+ * Marks a turn of "New Slack channels" out, or no longer out, for one
+ * workspace; one that starts forgets the earlier failure of that workspace.
+ */
+export const withAutoSyncSwitching = (
+  state: SlackState,
+  accountId: string,
+  workspaceId: string,
+  out: boolean,
+): SlackState => {
+  const key = workspaceKey(accountId, workspaceId);
+  const others = state.switchingAutoSync.filter((candidate) => candidate !== key);
+  return {
+    ...state,
+    switchingAutoSync: out ? [...others, key] : others,
+    autoSyncSwitchFailure:
+      out && state.autoSyncSwitchFailure?.key === key ? undefined : state.autoSyncSwitchFailure,
+  };
+};
+
+/** A turn of "New Slack channels" failed: its row says why. */
+export const withAutoSyncSwitchFailed = (
+  state: SlackState,
+  accountId: string,
+  workspaceId: string,
+  failure: { readonly notice: string; readonly on: boolean; readonly canRetry: boolean },
+): SlackState => ({
+  ...state,
+  autoSyncSwitchFailure: { key: workspaceKey(accountId, workspaceId), ...failure },
+});

@@ -146,6 +146,14 @@ import {
   SlackConnectStarted,
   type SlackLinkNotFound,
   type SlackLinkNotPrivate,
+  type SlackLinkNotPublic,
+  type SlackAutoSyncKept,
+  type SlackAutoSyncNotFound,
+  SlackAutoSyncAction,
+  SlackAutoSyncDone,
+  SlackAutoSyncList,
+  workspaceSlackAutoSyncPath,
+  workspaceSlackAutoSyncChannelPath,
   type SlackLinkTaken,
   type SlackLinkTarget,
   type SlackMatchTaken,
@@ -210,6 +218,9 @@ import {
   slackConnectNotFound,
   slackLinkNotFound,
   slackLinkNotPrivate,
+  slackLinkNotPublic,
+  slackAutoSyncKept,
+  slackAutoSyncNotFound,
   slackLinkTaken,
   slackMatchTaken,
   slackNotConnected,
@@ -355,6 +366,9 @@ const decodeSlackChannelLinked = Schema.decodeUnknownEffect(SlackChannelLinked);
 const decodeSlackChannelUnlinked = Schema.decodeUnknownEffect(SlackChannelUnlinked);
 const decodeSlackLinkBotAdded = Schema.decodeUnknownEffect(SlackLinkBotAdded);
 const decodeSlackLinkChoices = Schema.decodeUnknownEffect(SlackLinkChoices);
+const decodeSlackAutoSyncList = Schema.decodeUnknownEffect(SlackAutoSyncList);
+const decodeSlackAutoSyncDone = Schema.decodeUnknownEffect(SlackAutoSyncDone);
+const encodeSlackAutoSyncAction = Schema.encodeEffect(SlackAutoSyncAction);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -402,7 +416,10 @@ export type SlackCallFailure =
   | SlackChannelNotFound
   | SlackLinkTaken
   | SlackLinkNotPrivate
+  | SlackLinkNotPublic
   | SlackLinkNotFound
+  | SlackAutoSyncNotFound
+  | SlackAutoSyncKept
   | ChannelNotFound
   | ChannelNameTaken
   | MemberNotFound
@@ -1303,6 +1320,33 @@ export class ServerApi extends Context.Service<
       slackChannelId: string,
     ): Effect.Effect<SlackLinkChoices, SlackCallFailure>;
 
+    /**
+     * Turns "Auto-sync new channels" on or off, at `PUT …/slack/auto-sync`,
+     * answering the connection. Owners and admins.
+     */
+    setSlackAutoSync(
+      token: string,
+      workspaceId: string,
+      on: boolean,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /** The held and auto-synced channels, at `GET …/slack/auto-sync`. Everyone but guests. */
+    listSlackAutoSync(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackAutoSyncList, SlackCallFailure>;
+
+    /**
+     * Decides for one held or auto-synced Slack channel (the Channels tab's
+     * `id`), at `POST …/slack/auto-sync/<id>`. Owners and admins.
+     */
+    decideSlackAutoSync(
+      token: string,
+      workspaceId: string,
+      slackChannelId: string,
+      action: SlackAutoSyncAction,
+    ): Effect.Effect<SlackAutoSyncDone, SlackCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -1937,6 +1981,44 @@ const makeServerApi = ({
         [noSuchWorkspace, slackChannelNotFound],
         decodeSlackLinkChoices,
       ),
+
+    setSlackAutoSync: (token, workspaceId, on) =>
+      sendReadingRefusals(
+        workspaceSlackAutoSyncPath(workspaceId),
+        jsonRequest("PUT", JSON.stringify({ on }), bearer(token)),
+        [noSuchWorkspace, slackNotConnected],
+        decodeSlackConnection,
+      ),
+
+    listSlackAutoSync: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackAutoSyncPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeSlackAutoSyncList,
+      ),
+
+    decideSlackAutoSync: (token, workspaceId, slackChannelId, action) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeSlackAutoSyncAction(action));
+        return yield* sendReadingRefusals(
+          workspaceSlackAutoSyncChannelPath(workspaceId, slackChannelId),
+          jsonRequest("POST", body, bearer(token)),
+          [
+            noSuchWorkspace,
+            noSuchChannel,
+            nameTaken,
+            slackNotSetUp,
+            slackChannelNotFound,
+            slackLinkTaken,
+            slackLinkNotPrivate,
+            slackLinkNotPublic,
+            slackAutoSyncNotFound,
+            slackAutoSyncKept,
+          ],
+          decodeSlackAutoSyncDone,
+        );
+      }),
 
     listMembers: (token, workspaceId) =>
       sendReadingRefusals(

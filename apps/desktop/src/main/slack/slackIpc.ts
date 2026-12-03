@@ -2,6 +2,7 @@ import {
   AccountId,
   ChannelId,
   maxPastedSlackCodeLength,
+  SlackAutoSyncAction,
   SlackConnectPurpose,
   slackChannelsQueryMaxLength,
   type SlackLinkChoicesView,
@@ -84,6 +85,13 @@ const decodeChoices = Schema.decodeUnknownOption(
 );
 const decodeUnlink = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId, linkId: zekeId }),
+);
+
+const decodeAutoSyncSwitch = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, on: Schema.Boolean }),
+);
+const decodeAutoSyncDecision = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId, action: SlackAutoSyncAction }),
 );
 
 const refused = (what: string) =>
@@ -240,6 +248,43 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
               request.value.linkId,
             )
           : refused("an Add Zeke Sync request"),
+      );
+    },
+    [IpcChannel.loadSlackAutoSync]: withWorkspace(
+      "an auto-sync list request",
+      (accountId, workspaceId) => slack.loadAutoSync(accountId, workspaceId),
+    ),
+    [IpcChannel.reportSlackAutoSyncShown]: (input) => {
+      const report = decodeShown(input);
+      return answer(
+        Option.isSome(report)
+          ? slack.setAutoSyncShown(
+              report.value.accountId,
+              report.value.workspaceId,
+              report.value.shown,
+            )
+          : refused("an auto-sync list report"),
+      );
+    },
+    [IpcChannel.setSlackAutoSync]: (input) => {
+      const request = decodeAutoSyncSwitch(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.setAutoSync(request.value.accountId, request.value.workspaceId, request.value.on)
+          : refused("an auto-sync switch request"),
+      );
+    },
+    [IpcChannel.decideSlackAutoSync]: (input) => {
+      const request = decodeAutoSyncDecision(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.decideAutoSync(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.slackChannelId,
+              request.value.action,
+            )
+          : refused("an auto-sync decision"),
       );
     },
     [IpcChannel.slackLinkChoices]: (input) => {

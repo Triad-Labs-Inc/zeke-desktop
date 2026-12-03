@@ -184,6 +184,10 @@ type SlackCall =
   | "linkSlackChannel"
   | "unlinkSlackChannel"
   | "addSlackBot"
+  | "loadSlackAutoSync"
+  | "reportSlackAutoSyncShown"
+  | "setSlackAutoSync"
+  | "decideSlackAutoSync"
   | "slackLinkChoices";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
@@ -320,7 +324,9 @@ type CallArgument =
   | SendReplyRequest
   | MatchSlackPersonRequest
   | { readonly kind: "new" }
-  | { readonly kind: "existing"; readonly channelId: string };
+  | { readonly kind: "existing"; readonly channelId: string }
+  | { readonly kind: "link" | "skip" | "undo" }
+  | { readonly kind: "create"; readonly name: string };
 
 /** `args`, then `optional` only when the window passed it. */
 const withOptional = (
@@ -766,6 +772,14 @@ export function stubZeke(
       respondSlack("unlinkSlackChannel", accountId, workspaceId, slackChannelId, linkId),
     addSlackBot: (accountId, workspaceId, slackChannelId, linkId) =>
       respondSlack("addSlackBot", accountId, workspaceId, slackChannelId, linkId),
+    loadSlackAutoSync: (accountId, workspaceId) =>
+      respondSlack("loadSlackAutoSync", accountId, workspaceId),
+    reportSlackAutoSyncShown: (accountId, workspaceId, shown) =>
+      respondSlack("reportSlackAutoSyncShown", accountId, workspaceId, shown),
+    setSlackAutoSync: (accountId, workspaceId, on) =>
+      respondSlack("setSlackAutoSync", accountId, workspaceId, on),
+    decideSlackAutoSync: (accountId, workspaceId, slackChannelId, action) =>
+      respondSlack("decideSlackAutoSync", accountId, workspaceId, slackChannelId, action),
     slackLinkChoices: (accountId, workspaceId, slackChannelId) => {
       slackCalls.push({
         name: "slackLinkChoices",

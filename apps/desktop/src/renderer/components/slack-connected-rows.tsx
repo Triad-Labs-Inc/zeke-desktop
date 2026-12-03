@@ -5,6 +5,7 @@ import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { slackBotReady } from "./slack-connect-bar.tsx";
+import { AutoSyncSwitchRow } from "./slack-auto-sync.tsx";
 import { WaitingForBrowser } from "./slack-connect-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackMark } from "./slack-mark.tsx";
@@ -39,7 +40,9 @@ export function connectedDay(iso: string) {
  * just finished (`focusWhenConnectedRef`), the row it connected takes the
  * focus (its heading) and asks the page to say so (`onConnected`,
  * `onOwnConnected`). A Refresh from Slack that failed says so under the
- * workspace's row, with Try again.
+ * workspace's row, with Try again. Under the person's own account, for
+ * everyone but guests (`showAutoSync`), the "New Slack channels" row
+ * (`slack-auto-sync.tsx`).
  */
 export function ConnectedRows({
   view,
@@ -51,6 +54,7 @@ export function ConnectedRows({
   onConnected,
   onOwnConnected,
   onDisconnect,
+  showAutoSync,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
@@ -62,6 +66,8 @@ export function ConnectedRows({
   onOwnConnected: () => void;
   /** Disconnect Slack… was chosen: the confirmation opens. */
   onDisconnect: () => void;
+  /** Whether the "New Slack channels" row shows: never for a guest. */
+  showAutoSync: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const workspace = view.connection?.workspace;
@@ -147,6 +153,7 @@ export function ConnectedRows({
         focusWhenConnectedRef={focusWhenConnectedRef}
         onConnected={onOwnConnected}
       />
+      {showAutoSync ? <AutoSyncSwitchRow view={view} slack={slack} /> : null}
     </div>
   );
 }

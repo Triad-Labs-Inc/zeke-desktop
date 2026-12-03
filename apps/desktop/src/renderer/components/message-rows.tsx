@@ -362,6 +362,7 @@ export function MessageRows({
       <SlackLinkedLine
         key={message.id}
         slackChannelName={message.event.slackChannelName}
+        automatic={message.event.automatic === true}
         sentAt={message.sentAt}
         dayLabel={dayLabel}
       />
@@ -1555,10 +1556,13 @@ const HistoryLine = memo(function HistoryLine({
  */
 const SlackLinkedLine = memo(function SlackLinkedLine({
   slackChannelName,
+  automatic,
   sentAt,
   dayLabel,
 }: {
   slackChannelName: string;
+  /** Auto-sync made and linked the channel: the line says "automatically". */
+  automatic: boolean;
   sentAt: string;
   dayLabel: string | null;
 }) {
@@ -1575,7 +1579,7 @@ const SlackLinkedLine = memo(function SlackLinkedLine({
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       <p className="flex items-center justify-center gap-[7px] pt-5 text-[13px]/5 text-muted-foreground">
         <SlackMark className="size-[11px] shrink-0 text-slack-mark" />
-        <span>{slackLinkedWords(slackChannelName, sentAt)}</span>
+        <span>{slackLinkedWords(slackChannelName, sentAt, automatic)}</span>
       </p>
     </li>
   );

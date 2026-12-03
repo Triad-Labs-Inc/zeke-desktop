@@ -667,6 +667,7 @@ export {
   workspaceSlackRefreshPath,
 } from "./Slack.ts";
 export {
+  SlackAutoSyncView,
   SlackChannelsView,
   SlackConnecting,
   SlackLinkChoicesView,

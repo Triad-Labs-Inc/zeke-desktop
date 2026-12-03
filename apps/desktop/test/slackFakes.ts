@@ -102,6 +102,16 @@ export interface FakeSlackChannel {
   } | null;
   /** Why Zeke turned its link off, for a channel with none. */
   readonly unlinkedReason: "now-private" | null;
+  /** What auto-sync did with it, as the server's list says. */
+  autoSync?:
+    | {
+        readonly state: "held";
+        readonly reason: "name-taken";
+        readonly name: string;
+        readonly at: string;
+        readonly canLink?: true;
+      }
+    | { readonly state: "synced"; readonly at: string; readonly canUndo?: true };
 }
 
 /** A field of a parsed JSON body, if it is an object with one. */
@@ -168,6 +178,15 @@ export const installSlackRoutes = (server: FakeServer) => {
     /** A refusal "Add Zeke Sync" answers with, by its tag, while set (the bot on). */
     botRefusal: undefined as
       undefined | { readonly status: number; readonly tag: string; readonly message?: string },
+    /** "Auto-sync new channels" per workspace, once a test sets it (else the key is left out). */
+    autoSyncOn: new Map<string, boolean>(),
+    /** The held and auto-synced channels per workspace, as `GET …/auto-sync` answers them. */
+    autoSyncChannels: new Map<string, Array<FakeSlackChannel>>(),
+    /** Each auto-sync decision's body, as sent. */
+    autoSyncDecisions: [] as Array<unknown>,
+    /** A refusal every auto-sync decision answers with, by its tag, while set. */
+    autoSyncRefusal: undefined as
+      undefined | { readonly status: number; readonly tag: string; readonly message?: string },
     /** The link dialog's choices the server answers, for any Slack channel it knows. */
     linkChoices: [] as Array<{
       readonly id: string;
@@ -180,7 +199,21 @@ export const installSlackRoutes = (server: FakeServer) => {
   const channelsOf = (workspaceId: string) => slackChannels.get(workspaceId) ?? [];
 
   const connectionOf = (workspaceId: string, userId: string) => {
-    const workspace = connections.get(workspaceId);
+    const known = connections.get(workspaceId);
+    const autoSyncOn = routes.autoSyncOn.get(workspaceId);
+    const role = server.workspaces
+      .find((candidate) => candidate.id === workspaceId)
+      ?.roles.get(userId);
+    const workspace =
+      known === undefined || autoSyncOn === undefined || known.status !== "connected"
+        ? known
+        : {
+            ...known,
+            autoSync: {
+              on: autoSyncOn,
+              ...(role !== undefined && canManageSlack(role) ? { canChange: true as const } : {}),
+            },
+          };
     const account = accounts.get(`${workspaceId}/${userId}`);
     const listed = people.get(workspaceId);
     const read = slackChannels.get(workspaceId);
@@ -220,7 +253,7 @@ export const installSlackRoutes = (server: FakeServer) => {
   server.answer = async (input, init) => {
     const url = requestUrl(input);
     const workspaceMatch =
-      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot))?$/.exec(
+      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot|auto-sync|auto-sync\/[^/]+))?$/.exec(
         url.pathname,
       );
     if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
@@ -336,6 +369,54 @@ export const installSlackRoutes = (server: FakeServer) => {
         _tag: "SlackChannelsPage",
         channels: matching.slice(start, start + size),
         nextCursor: start + size < matching.length ? String(start + size) : null,
+      });
+    }
+    if (action === "auto-sync" || action.startsWith("auto-sync/")) {
+      const listed = routes.autoSyncChannels.get(workspaceId) ?? [];
+      if (action === "auto-sync" && method === "GET") {
+        if (role === "guest") return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+        return json(200, {
+          _tag: "SlackAutoSyncList",
+          held: listed.filter((channel) => channel.autoSync?.state === "held"),
+          synced: listed.filter((channel) => channel.autoSync?.state === "synced"),
+        });
+      }
+      const expected = action === "auto-sync" ? "PUT" : "POST";
+      if (method !== expected || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      if (action === "auto-sync") {
+        if (connections.get(workspaceId)?.status !== "connected") {
+          return json(409, { _tag: "SlackNotConnected", message: "Not connected." });
+        }
+        routes.autoSyncOn.set(workspaceId, field(parsed, "on") === true);
+        return json(200, connectionOf(workspaceId, user.id));
+      }
+      routes.autoSyncDecisions.push(parsed);
+      if (routes.autoSyncRefusal !== undefined) {
+        return json(routes.autoSyncRefusal.status, {
+          _tag: routes.autoSyncRefusal.tag,
+          message: routes.autoSyncRefusal.message ?? "No.",
+        });
+      }
+      const slackChannelId = decodeURIComponent(action.slice("auto-sync/".length));
+      const decided = listed.find((channel) => channel.id === slackChannelId);
+      if (decided === undefined) {
+        return json(404, { _tag: "SlackAutoSyncNotFound", message: "No." });
+      }
+      routes.autoSyncChannels.set(
+        workspaceId,
+        listed.filter((channel) => channel !== decided),
+      );
+      const kind = field(parsed, "kind");
+      return json(200, {
+        _tag: "SlackAutoSyncDone",
+        channelId: kind === "link" || kind === "create" ? crypto.randomUUID() : null,
+        channel: null,
       });
     }
     if (action === "link-choices") {

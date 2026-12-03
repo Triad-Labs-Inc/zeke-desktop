@@ -15,6 +15,7 @@ import { findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { ConnectCard } from "./slack-connect-card.tsx";
 import { ConnectedRows } from "./slack-connected-rows.tsx";
+import { HeldChannels } from "./slack-auto-sync.tsx";
 import { ConnectionTabs } from "./slack-connection-tabs.tsx";
 import { DisconnectSlackDialog, type SlackDialogTarget } from "./slack-dialogs.tsx";
 import { Button } from "./ui/button.tsx";
@@ -44,7 +45,9 @@ import { Button } from "./ui/button.tsx";
  * whose connection it was, so switching to another connected workspace
  * meanwhile moves and says nothing.
  *
- * Under them, for everyone but guests, the connection's tabs
+ * Under them, for an owner or admin, the new Slack channels auto-sync
+ * holds for a name taken in Zeke (`slack-auto-sync.tsx`); then, for
+ * everyone but guests, the connection's tabs
  * (`slack-connection-tabs.tsx`): Channels (`slack-channels.tsx`), then
  * People (`slack-people.tsx`).
  */
@@ -170,7 +173,12 @@ export function SlackSettings({
             onDisconnect={() =>
               setConfirming({ accountId: view.accountId, workspaceId: view.workspaceId })
             }
+            showAutoSync={canSeeSlackPeople(selected.workspace.role)}
           />
+          {connection.workspace?.autoSync?.canChange === true ? (
+            // Keyed like the tabs: another workspace asks for its own list.
+            <HeldChannels key={keyOf(view)} view={view} slack={slack} />
+          ) : null}
           {canSeeSlackPeople(selected.workspace.role) ? (
             <ConnectionTabs
               // Another workspace starts its tabs afresh: the tab, the

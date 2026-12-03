@@ -2113,7 +2113,8 @@ explained in the file named:
   `addMessages` like any other. So does the line of a Slack link to a
   channel that had messages (`SlackLinked`, only in reads by position),
   which the window draws as `SlackLinkedLine` ("Linked to Slack #general
-  on 5 June", the day in the person's words) at the link's place;
+  on 5 June", the day in the person's words; "… automatically on …" for
+  a channel auto-sync made, the event's `automatic`) at the link's place;
   "History from Slack" is drawn once, above the oldest copied message
   loaded (`layoutMessages`). Copied history keeps each
   `clientMessageId`, so one can be in two channels: never key anything
@@ -4533,6 +4534,25 @@ channel, newest first, through the history queue. Running it is
   a row made private starts the link form again; a row gone, linked by
   someone else, or whose link someone else turned off closes the dialog
   with a sentence in the tab's polite region.
+- "New Slack channels" (auto-sync, issue #97; `slack-auto-sync.tsx`,
+  the window's rules `lib/slackAutoSync.ts`; the main process's
+  `slackAutoSyncLists.ts` and `slackAutoSyncActions.ts`): its switch row
+  sits under "Your Slack account" for everyone but guests, off-limits
+  unless the connection's `workspace.autoSync.canChange`; it moves only
+  with the server's answer (`switchingAutoSync`), and a failed turn says
+  why under it (`autoSyncSwitchFailure`, Try again only when
+  unreachable). For an owner or admin, Settings › Slack holds auto-sync's
+  list (`GET …/slack/auto-sync`) as a paged tab of one page, by the same
+  rules (`reportSlackAutoSyncShown`, its ask in `wanted`, reloaded by
+  `refreshQuietly`): "Waiting for you" above the tabs lists the held
+  channels with Link to it (off with why unless `canLink`), Create as a
+  new channel (a name checked as typed; the server's refusal stays in the
+  dialog) and Dismiss, and the Channels tab's rows take Undo (which asks
+  first) from the list's `canUndo`, never from their own page, which
+  carries none, and "New from Slack" for a week from `autoSync.at`. A
+  decision leaves its row outdated until the list's reload, then the
+  Channels tab and the connection load again. The sidebar has no "New"
+  for such a channel: unread already marks it.
 - A linked channel's `ChannelView.slack` carries its Slack name for the
   mark (`ChannelLabel`: at the row's end in the sidebar; in the header
   `SlackSyncedMark`, after the heading and outside it, so the heading's
@@ -5631,7 +5651,11 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   token, whether the creator gets `member_joined_channel` for a private
   channel they created, Slack's and Postgres' clocks near the second
   auto-sync starts from, and an Undo of a channel with a long copied
-  history (its batches of deletes) on a real database.
+  history (its batches of deletes) on a real database. Its desktop side
+  (the switch row, "Waiting for you" and its create dialog, "New from
+  Slack" and Undo on the Channels tab, the automatic line) has run only
+  with the fake server and in jsdom: in a real window, in both themes,
+  against a real server.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

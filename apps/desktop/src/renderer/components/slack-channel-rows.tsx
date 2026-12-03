@@ -3,6 +3,7 @@ import type { SlackBotChannelState } from "@zeke/shared/slackBot";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackLinkAttentionLines, slackUnlinkReasonLines } from "@zeke/shared/slackChannelLimits";
 import { useId, useLayoutEffect, useRef } from "react";
+import { isNewFromSlack } from "../lib/slackAutoSync.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
@@ -17,6 +18,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 export type ChannelsTab = NonNullable<SlackWorkspace["channels"]>;
 export type SlackChannelRow = ChannelsTab["channels"][number];
 type LinkFailure = ChannelsTab["linkFailures"][number];
+type AutoSyncView = NonNullable<SlackWorkspace["autoSync"]>;
+type AutoSyncFailure = AutoSyncView["failures"][number];
 
 /**
  * What the tab says when the server refused the channels for the person's
@@ -54,6 +57,9 @@ export function ChannelsBody({
   onSendAgain,
   onTryAgain,
   onMore,
+  autoSync,
+  onUndo,
+  onSendAutoSyncAgain,
 }: {
   tab: ChannelsTab | null;
   query: string;
@@ -66,6 +72,11 @@ export function ChannelsBody({
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
   onTryAgain: () => void;
   onMore: () => void;
+  /** Auto-sync's list, held for an owner or admin: what Undo may do on each row. */
+  autoSync: AutoSyncView | null;
+  /** Undo pressed on a row auto-sync linked: its confirmation opens. */
+  onUndo: (row: SlackChannelRow, element: HTMLElement) => void;
+  onSendAutoSyncAgain: (slackChannelId: string, action: AutoSyncFailure["action"]) => void;
 }) {
   const managedId = useId();
   const tableRef = useRef<HTMLTableElement>(null);
@@ -117,6 +128,14 @@ export function ChannelsBody({
     );
   }
   const failures = new Map(tab.linkFailures.map((failure) => [failure.slackChannelId, failure]));
+  const undoFailures = new Map(
+    (autoSync?.failures ?? []).map((failure) => [failure.slackChannelId, failure]),
+  );
+  const undoable = new Set(
+    (autoSync?.synced ?? []).flatMap((row) =>
+      row.autoSync?.state === "synced" && row.autoSync.canUndo === true ? [row.id] : [],
+    ),
+  );
   const shownIds = new Set(tab.channels.map((row) => row.id));
   // A failure whose row the reload took away says so above the list.
   const orphaned = tab.linkFailures.filter((failure) => !shownIds.has(failure.slackChannelId));
@@ -170,6 +189,18 @@ export function ChannelsBody({
               onSwitch={onSwitch}
               onAddBot={onAddBot}
               onSendAgain={onSendAgain}
+              undo={
+                canManage && row.link !== null && undoable.has(row.id)
+                  ? {
+                      busy:
+                        (autoSync?.deciding.includes(row.id) ?? false) ||
+                        (autoSync?.outdated.includes(row.id) ?? false),
+                    }
+                  : undefined
+              }
+              undoFailure={undoFailures.get(row.id)}
+              onUndo={onUndo}
+              onSendAutoSyncAgain={onSendAutoSyncAgain}
             />
           ))}
         </TableBody>
@@ -211,6 +242,10 @@ function ChannelRows({
   onSwitch,
   onAddBot,
   onSendAgain,
+  undo,
+  undoFailure,
+  onUndo,
+  onSendAutoSyncAgain,
 }: {
   row: SlackChannelRow;
   canManage: boolean;
@@ -225,8 +260,16 @@ function ChannelRows({
   onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
   onAddBot: (row: SlackChannelRow, linkId: string) => void;
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
+  /** Undo, while an owner or admin may still remove this auto-synced channel; `busy` while it saves. */
+  undo: { readonly busy: boolean } | undefined;
+  /** Its Undo that failed, with why. */
+  undoFailure: AutoSyncFailure | undefined;
+  onUndo: (row: SlackChannelRow, element: HTMLElement) => void;
+  onSendAutoSyncAgain: (slackChannelId: string, action: AutoSyncFailure["action"]) => void;
 }) {
   const switchRef = useRef<HTMLButtonElement>(null);
+  const announceUndoFailure = useAnnouncedLine(undoFailure !== undefined);
+  const newFromSlack = row.autoSync?.state === "synced" && isNewFromSlack(row.autoSync.at);
   const savingId = useId();
   const outdatedId = useId();
   const link = row.link;
@@ -252,6 +295,11 @@ function ChannelRows({
             {row.isShared ? (
               <Badge variant="tag" className="shrink-0">
                 Shared with another company
+              </Badge>
+            ) : null}
+            {newFromSlack ? (
+              <Badge variant="tag" className="shrink-0">
+                New from Slack
               </Badge>
             ) : null}
           </div>
@@ -289,6 +337,21 @@ function ChannelRows({
               onAdd={() => onAddBot(row, link.id)}
             />
           )}
+          {undo === undefined ? null : (
+            <div className="pl-3.5">
+              <Button
+                variant="link"
+                className="h-4 px-0 py-0 text-xs/4"
+                aria-label={`Undo: remove ${spacedChannelName(row.name)} from Zeke`}
+                aria-disabled={undo.busy ? true : undefined}
+                onClick={(event) => {
+                  if (!undo.busy) onUndo(row, event.currentTarget);
+                }}
+              >
+                Undo
+              </Button>
+            </div>
+          )}
         </TableCell>
         <TableCell className="text-right">
           {saving ? (
@@ -323,6 +386,21 @@ function ChannelRows({
               text={failure.notice}
               announce={announceFailure}
               onTryAgain={failure.canRetry ? () => onSendAgain(row.id, failure.request) : undefined}
+            />
+          </TableCell>
+        </TableRow>
+      )}
+      {undoFailure === undefined ? null : (
+        <TableRow className="border-t-0">
+          <TableCell colSpan={4} className="pb-2">
+            <FailureLine
+              text={undoFailure.notice}
+              announce={announceUndoFailure}
+              onTryAgain={
+                undoFailure.canRetry
+                  ? () => onSendAutoSyncAgain(row.id, undoFailure.action)
+                  : undefined
+              }
             />
           </TableCell>
         </TableRow>

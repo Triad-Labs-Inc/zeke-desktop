@@ -1,5 +1,10 @@
 import {
   ChannelNameTaken,
+  InvalidWorkspaceRequest,
+  type SlackAutoSyncAction,
+  SlackAutoSyncKept,
+  SlackAutoSyncNotFound,
+  SlackLinkNotPublic,
   ChannelNotFound,
   MemberNotFound,
   NotSignedIn,
@@ -18,6 +23,7 @@ import {
   SlackTooManyAttempts,
   WorkspaceActionNotAllowed,
 } from "@zeke/shared";
+import { channelNameRule } from "@zeke/shared/channelNames";
 import { sessionNotices } from "../accounts/accountSessions.ts";
 import { refusalSentence } from "../serverRefusals.ts";
 import { type SlackCallFailure, ServerUnreachable } from "../ServerApi.ts";
@@ -50,6 +56,12 @@ export const slackNotices = {
   zekeChannelGone: "That channel is no longer in Zeke.",
   noFreeName:
     "Zeke could not find a free name for the new channel. Link an existing channel instead.",
+  linkNotPublic: "A public Slack channel can only be linked to a public channel.",
+  notAllowedAutoSync: "Only owners and admins can decide how new Slack channels sync.",
+  autoSyncGone: "That channel was decided already, or you can no longer see it.",
+  autoSyncKept:
+    "Someone wrote in this channel from Zeke, so it can't be removed. Turn its link off instead.",
+  nameTakenForNew: "A channel in Zeke has that name. Choose another.",
   notAllowedBot:
     "Only workspace owners and admins can add Zeke Sync to a channel. Ask one of them to add it.",
   botLinkGone:
@@ -80,7 +92,10 @@ export const noticeFor = (
   if (failure instanceof SlackChannelNotFound) return slackNotices.slackChannelGone;
   if (failure instanceof SlackLinkTaken) return slackNotices.linkTaken;
   if (failure instanceof SlackLinkNotPrivate) return slackNotices.linkNotPrivate;
+  if (failure instanceof SlackLinkNotPublic) return slackNotices.linkNotPublic;
   if (failure instanceof SlackLinkNotFound) return slackNotices.linkGone;
+  if (failure instanceof SlackAutoSyncNotFound) return slackNotices.autoSyncGone;
+  if (failure instanceof SlackAutoSyncKept) return slackNotices.autoSyncKept;
   if (failure instanceof ChannelNotFound) return slackNotices.zekeChannelGone;
   if (failure instanceof ChannelNameTaken) return slackNotices.noFreeName;
   if (failure instanceof WorkspaceActionNotAllowed) {
@@ -108,4 +123,19 @@ export const addBotNoticeFor = (failure: SlackCallFailure) => {
     return slackNotices.botNotAdded;
   }
   return noticeFor(failure);
+};
+
+/**
+ * The notice for a failed decision on a held or auto-synced channel
+ * (`POST …/slack/auto-sync/<id>`): a name refused for "Create as a new
+ * channel" says what to change, and the rest reads as any Slack call's.
+ */
+export const autoSyncNoticeFor = (failure: SlackCallFailure, action: SlackAutoSyncAction) => {
+  if (action.kind === "create" && failure instanceof ChannelNameTaken) {
+    return slackNotices.nameTakenForNew;
+  }
+  if (action.kind === "create" && failure instanceof InvalidWorkspaceRequest) {
+    return channelNameRule;
+  }
+  return noticeFor(failure, slackNotices.notAllowedAutoSync);
 };

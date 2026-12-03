@@ -199,7 +199,7 @@ const nameHint = "Lowercase letters, numbers, hyphens and underscores.";
  * `toChannelName`); `problem` shows under it once they tried to save a
  * name that still does not fit.
  */
-function ChannelNameField({
+export function ChannelNameField({
   value,
   onChange,
   showProblem,

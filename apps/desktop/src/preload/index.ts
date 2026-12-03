@@ -145,6 +145,19 @@ const api: ZekeApi = {
       slackChannelId,
       linkId,
     }),
+  loadSlackAutoSync: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.loadSlackAutoSync, { accountId, workspaceId }),
+  reportSlackAutoSyncShown: (accountId, workspaceId, shown) =>
+    ipcRenderer.invoke(IpcChannel.reportSlackAutoSyncShown, { accountId, workspaceId, shown }),
+  setSlackAutoSync: (accountId, workspaceId, on) =>
+    ipcRenderer.invoke(IpcChannel.setSlackAutoSync, { accountId, workspaceId, on }),
+  decideSlackAutoSync: (accountId, workspaceId, slackChannelId, action) =>
+    ipcRenderer.invoke(IpcChannel.decideSlackAutoSync, {
+      accountId,
+      workspaceId,
+      slackChannelId,
+      action,
+    }),
   slackLinkChoices: (accountId, workspaceId, slackChannelId) =>
     ipcRenderer.invoke(IpcChannel.slackLinkChoices, { accountId, workspaceId, slackChannelId }),
   onSlackChanged: (listener) => {

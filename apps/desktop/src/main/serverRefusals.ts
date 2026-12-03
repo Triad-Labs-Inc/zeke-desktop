@@ -16,10 +16,13 @@ import {
   SlackFileUnreachable,
   SlackAccountNeeded,
   SlackAlreadyConnected,
+  SlackAutoSyncKept,
+  SlackAutoSyncNotFound,
   SlackChannelNotFound,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
+  SlackLinkNotPublic,
   SlackLinkTaken,
   SlackMatchTaken,
   SlackNotConnected,
@@ -259,6 +262,17 @@ export const slackLinkTaken = new SlackLinkTaken({ message: "That channel is lin
 
 /** Only linking answers it: a private Slack channel to a public Zeke channel. */
 export const slackLinkNotPrivate = new SlackLinkNotPrivate({ message: "Not a private channel." });
+
+/** Only auto-sync's "Link to it" answers it: a public Slack channel to a private Zeke channel. */
+export const slackLinkNotPublic = new SlackLinkNotPublic({ message: "Not a public channel." });
+
+/** Only auto-sync's decisions answer it: no such held or auto-synced channel. */
+export const slackAutoSyncNotFound = new SlackAutoSyncNotFound({
+  message: "No such channel to decide for.",
+});
+
+/** Only auto-sync's Undo answers it: someone wrote in the channel from Zeke. */
+export const slackAutoSyncKept = new SlackAutoSyncKept({ message: "The channel stays." });
 
 /** Only unlinking answers it: no such link. */
 export const slackLinkNotFound = new SlackLinkNotFound({ message: "No such link." });
