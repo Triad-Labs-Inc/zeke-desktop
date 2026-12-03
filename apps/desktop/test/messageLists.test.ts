@@ -654,7 +654,9 @@ describe("finishSavedSend", () => {
     expect(step.reload).toMatchObject({ kind: "after", after: 4 });
     expect(step.reload?.load).toBe(next.channel?.catchUp);
     expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
-    expect(next.sending.has(uuid(1))).toBe(false);
+    // Still marked as being sent: `Messages` ends that as it takes the
+    // message out of the queue (`leaveQueue`).
+    expect(next.sending.has(uuid(1))).toBe(true);
   });
 
   it("joins the run at once when it took the next sequence, however far its position is", () => {

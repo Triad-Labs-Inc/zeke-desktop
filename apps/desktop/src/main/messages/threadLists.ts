@@ -123,13 +123,16 @@ export const openThreadPlaceOf = (state: MessagesState): OpenThreadPlace | undef
 export const isThreadOpen = (state: MessagesState, key: ChannelKey, parentMessageId: string) =>
   isOnScreen(state, key) && state.thread?.parentMessageId === parentMessageId;
 
-/** The load the open thread starts, numbered, with the token to use, if any. */
+/**
+ * The load numbered `load` the open thread starts, with the token to use
+ * (none when refused); `undefined` when no thread is open.
+ */
 const startedFor = (
   state: MessagesState,
   load: number,
   before: ThreadCursor | undefined,
   older: boolean,
-) => {
+): StartedThreadLoad | undefined => {
   const { channel, thread } = state;
   if (channel === undefined || thread === undefined) {
     return undefined;
@@ -152,9 +155,7 @@ const startedFor = (
 type ThreadLoadStep = readonly [StartedThreadLoad | undefined, MessagesState];
 
 /** Starts a load of the open thread's newest page, unless one is out. */
-export const startThreadLoad = (
-  state: MessagesState,
-): readonly [StartedThreadLoad | undefined, MessagesState] => {
+export const startThreadLoad = (state: MessagesState): ThreadLoadStep => {
   const { thread } = state;
   const load = state.lastLoad + 1;
   const started =
@@ -182,9 +183,7 @@ export const startStaleThreadLoad = (state: MessagesState): ThreadLoadStep =>
  * none, so the page's claim, which ends just before that reply, joins.
  * With no reply held, the newest page, which reaches the run's end.
  */
-export const startOlderRepliesLoad = (
-  state: MessagesState,
-): readonly [StartedThreadLoad | undefined, MessagesState] => {
+export const startOlderRepliesLoad = (state: MessagesState): ThreadLoadStep => {
   const { thread } = state;
   const load = state.lastLoad + 1;
   const first = thread?.replies[0];
@@ -284,7 +283,7 @@ export const addCachedThreadPage = (
   );
 };
 
-/** The page of `outcome`, as the stretch it claims. */
+/** `page`, read before `before` (the newest page when `undefined`), as the stretch it claims. */
 export const threadStretchOf = (
   page: PositionedThreadPage,
   before: ThreadCursor | undefined,

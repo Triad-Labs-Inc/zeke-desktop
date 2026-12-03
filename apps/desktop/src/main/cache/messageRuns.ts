@@ -315,6 +315,17 @@ export const lastSequenceAfter = (
 export const liesPastRun = (run: PositionSpan, span: PositionSpan) => span.first > run.last + 1;
 
 /**
+ * `run`, unless there is none yet or `span` lies past it with a gap
+ * ({@link liesPastRun}): then `undefined`, and a stretch of `span` cannot
+ * join a run. A page then starts or replaces the run, and a send's answer
+ * is left out ({@link joinRun}, `finishSavedSend` in `messageLists.ts`).
+ */
+export const runUnlessPast = (
+  run: PositionSpan | undefined,
+  span: PositionSpan,
+): PositionSpan | undefined => (run === undefined || liesPastRun(run, span) ? undefined : run);
+
+/**
  * What a stretch of messages does to a run:
  *
  * - `merge`: it overlaps the run or touches either end, so together they
@@ -354,13 +365,14 @@ export const joinRun = (
   if (span.last < span.first) {
     return "ignore";
   }
-  if (run === undefined || liesPastRun(run, span)) {
+  const reached = runUnlessPast(run, span);
+  if (reached === undefined) {
     return incoming.kind === "sent" ? "ignore" : "replace";
   }
-  if (span.last < run.first - 1) {
+  if (span.last < reached.first - 1) {
     return "ignore";
   }
-  if (incoming.kind === "page" && span.last > run.last) {
+  if (incoming.kind === "page" && span.last > reached.last) {
     return "replace";
   }
   return "merge";

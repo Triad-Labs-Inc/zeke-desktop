@@ -15,7 +15,6 @@ import {
   isMainListMessage,
   joinRun,
   lastSequenceAfter,
-  liesPastRun,
   type MessageStretch,
   messagesInSpan,
   newestPageStretch,
@@ -24,6 +23,7 @@ import {
   type PositionedPage,
   positionOf,
   runAfter,
+  runUnlessPast,
   sentStretchAfter,
 } from "../cache/messageRuns.ts";
 import { latestKnownOf, raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
@@ -39,7 +39,6 @@ import {
   confirmToken,
   isOnScreen,
   isTarget,
-  markSending,
   type MessagesState,
   noSlackLines,
   withSlackReads,
@@ -852,7 +851,8 @@ export const savedSendShown = (
  *   after the one the run's end was read with, `sentStretchAfter`, or a
  *   load brought it already), or lies in the history before it, which
  *   older pages bring, or its channel is not on screen: nothing waits for
- *   it, and it is no longer being sent. `reload`, if any, looks for what
+ *   it, and `Messages` takes it out of the queue, which also ends its
+ *   being sent (`leaveQueue`, the one place that does). `reload`, if any, looks for what
  *   others posted meanwhile (a feed page, which never replaces the run).
  * - `left-out`: on screen, the run could not take it: there is none yet
  *   (the first load failed, or is still out), or it lies past the run's end
@@ -862,7 +862,8 @@ export const savedSendShown = (
  *   is no run, as for a channel the app has nothing of, else the page after the
  *   run's end. `Messages` keeps it in the queue, shown as being sent but
  *   holding up no other message, until a load brings the run to it,
- *   however many fail first (`settleSavedSends`). `load` is `undefined`
+ *   however many fail first (`settleSavedSends`, which then takes it out
+ *   of the queue through the same `leaveQueue`). `load` is `undefined`
  *   while a load of the newest messages is out already: that load's
  *   caller catches up after it, as far as this message, since its channel
  *   is now known up to it.
@@ -893,7 +894,7 @@ export const finishSavedSend = (
     state.channel?.lastSequence,
     send.message,
   );
-  const leftOut = onScreen && (run === undefined || liesPastRun(run, stretch.span));
+  const leftOut = onScreen && runUnlessPast(run, stretch.span) === undefined;
   const saved = raiseLatestKnown(
     addMessages(state, send, stretch),
     send,
@@ -903,11 +904,10 @@ export const finishSavedSend = (
     const [load, loading] = startCheckForNewer(saved);
     return [{ kind: "left-out", load }, loading];
   }
-  const done = markSending(saved, send.clientMessageId, false);
   if (!onScreen) {
-    return [{ kind: "done", reload: undefined }, done];
+    return [{ kind: "done", reload: undefined }, saved];
   }
-  const [reload, reloading] = startCheckForNewer(done);
+  const [reload, reloading] = startCheckForNewer(saved);
   return [{ kind: "done", reload }, reloading];
 };
 
