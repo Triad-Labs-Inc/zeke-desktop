@@ -32,7 +32,9 @@ import {
 import { Slack } from "./Slack.ts";
 import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slackHistoryQueue.ts";
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
-import type { SlackIconCache } from "./slack/slackIcons.ts";
+import type { PictureCache } from "./pictureCache.ts";
+import { LinkPreviews } from "./LinkPreviews.ts";
+import { dnsOverHttpsResolver } from "./linkPreviews/dnsOverHttps.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -55,17 +57,18 @@ const readSignInSecrets = Effect.gen(function* () {
 /**
  * Cloudflare's cache of the data centre running the request
  * (`caches.default`, https://developers.cloudflare.com/workers/runtime-apis/cache/),
- * in front of Google for the bot posts' icons. Reached only when an icon
- * is asked for, inside the Worker: the Stack's plan runs in Node, which
- * has no such cache.
+ * in front of Google for the bot posts' icons, and of other sites for
+ * link previews' pictures (`pictureCache.ts`). Reached only when a
+ * picture is asked for, inside the Worker: the Stack's plan runs in
+ * Node, which has no such cache.
  */
-const cloudflareIconCache: SlackIconCache = {
+const cloudflarePictureCache: PictureCache = {
   match: (key) => defaultCache()?.match(key) ?? Promise.resolve(undefined),
   put: (key, response) => defaultCache()?.put(key, response) ?? Promise.resolve(),
 };
 
 /** Whether `value` has a cache's `match` and `put`. */
-const isIconCache = (value: unknown): value is SlackIconCache =>
+const isPictureCache = (value: unknown): value is PictureCache =>
   typeof value === "object" &&
   value !== null &&
   "match" in value &&
@@ -74,12 +77,12 @@ const isIconCache = (value: unknown): value is SlackIconCache =>
   typeof value.put === "function";
 
 /** `caches.default`, or `undefined` outside Cloudflare's runtime. */
-const defaultCache = (): SlackIconCache | undefined => {
+const defaultCache = (): PictureCache | undefined => {
   const storage: unknown = Reflect.get(globalThis, "caches");
   if (typeof storage !== "object" || storage === null || !("default" in storage)) {
     return undefined;
   }
-  return isIconCache(storage.default) ? storage.default : undefined;
+  return isPictureCache(storage.default) ? storage.default : undefined;
 };
 
 /**
@@ -108,8 +111,16 @@ const makeDatabaseServices = (
       secrets,
       publicOrigin,
     );
+    const linkPreviews = LinkPreviews.fromDatabase(database, {
+      // Called as a plain function, never as a method of another object.
+      fetch: (input, init) => fetch(input, init),
+      resolve: dnsOverHttpsResolver((input, init) => fetch(input, init)),
+      cache: cloudflarePictureCache,
+      publicOrigin,
+    });
     return {
       databaseHealth: DatabaseHealth.fromDatabase(database),
+      linkPreviews,
       auth: authFromBetterAuth(betterAuth),
       workspaces: Workspaces.fromDatabase(database),
       members: Members.fromDatabase(database),
@@ -128,7 +139,8 @@ const makeDatabaseServices = (
         rooms,
         work: slackWork,
         fileStore,
-        iconCache: cloudflareIconCache,
+        iconCache: cloudflarePictureCache,
+        linkPreviews,
       }),
     };
   });
@@ -146,6 +158,7 @@ const servicesWithoutDatabase = {
   messageFiles: MessageFiles.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
+  linkPreviews: LinkPreviews.none,
   slack: Slack.unavailable,
 };
 
@@ -228,6 +241,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       messageFiles,
       notificationSettings,
       routingNotes,
+      linkPreviews,
       slack,
     } =
       serverDatabase.kind === "none"
@@ -262,7 +276,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // The same hourly run sweeps expired Slack connection attempts and
       // goes on with the reads of Slack's people still due, telling the
       // rooms of the workspaces whose people changed, each sweep on its
-      // own: a failure of one never skips the other.
+      // own: a failure of one never skips the other. Link previews sweep
+      // the pages no message links any more, and the counts of fetches
+      // whose window ended.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
         runSweepsApart([
           sweepFiles(store, messageFiles),
@@ -278,6 +294,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
           ),
           slack.sweepInbox,
           slack.sweepHistory,
+          linkPreviews.sweep,
         ]),
       );
     }
@@ -308,6 +325,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),
         Effect.provideService(Slack, slack),
+        Effect.provideService(LinkPreviews, linkPreviews),
       ),
     };
   }).pipe(

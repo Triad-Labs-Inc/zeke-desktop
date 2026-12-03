@@ -184,7 +184,13 @@ describe("previewing and accepting an invite", () => {
           const joined = yield* expectJson(yield* accept(), 200, AcceptedInvite);
           assert.deepStrictEqual(joined, {
             _tag: "AcceptedInvite",
-            workspace: { _tag: "Workspace", id: team.workspaceId, name: "Team", role: "member" },
+            workspace: {
+              _tag: "Workspace",
+              id: team.workspaceId,
+              name: "Team",
+              role: "member",
+              linkPreviews: true,
+            },
             alreadyMember: false,
           });
           const again = yield* expectJson(yield* accept(), 200, AcceptedInvite);
@@ -308,7 +314,13 @@ describe("previewing and accepting an invite", () => {
             );
             assert.deepStrictEqual(accepted, {
               _tag: "AcceptedInvite",
-              workspace: { _tag: "Workspace", id: team.workspaceId, name: "Team", role: "member" },
+              workspace: {
+                _tag: "Workspace",
+                id: team.workspaceId,
+                name: "Team",
+                role: "member",
+                linkPreviews: true,
+              },
               alreadyMember: true,
             });
           }

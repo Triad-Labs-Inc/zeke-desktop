@@ -50,6 +50,7 @@ import {
   type slackHistoryHoldKinds,
   type slackHistoryWaitings,
   slackLiveReadsWaiting,
+  type StoredLinkPreview,
   type StoredMentions,
   workspaceMembers,
 } from "./schema.ts";
@@ -1233,6 +1234,8 @@ export interface SlackHistoryMessage {
   readonly reactions: ReadonlyArray<{ readonly emoji: string; readonly reactor: SlackAuthorRef }>;
   /** Its Slack files, for the file copy (`slackFiles.ts`); its text may be empty when it has some. */
   readonly files: ReadonlyArray<SlackFileInput>;
+  /** Slack's own unfurls of its links (`linkPreviews.ts`); `null` for none. */
+  readonly linkPreviews: ReadonlyArray<StoredLinkPreview> | null;
 }
 
 /** What {@link saveSlackHistoryStep} did. */
@@ -1657,6 +1660,7 @@ const writeCopied = (
         // A reply after the boundary sits among live messages, above the band.
         slackHistory: !message.aboveBand,
         copiedFromSlack: true,
+        linkPreviews: message.deleted ? null : message.linkPreviews,
       };
     };
     // Every message's mentions from one statement for the whole step (one

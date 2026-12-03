@@ -1,4 +1,4 @@
-import type { ChannelMessage, ChannelMessagePage, PageBy, ThreadSummaryDetails } from "@zeke/db";
+import type { ChannelMessagePage, PageBy } from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -6,7 +6,6 @@ import {
   InvalidWorkspaceRequest,
   MarkChannelReadRequest,
   MarkThreadReadRequest,
-  type Message,
   MessageChanges,
   messageChangesMaxLimit,
   MessageDeleted,
@@ -24,16 +23,15 @@ import {
   SlackSyncRetried,
   ThreadPage,
   ThreadReadPosition,
-  type ThreadSummary,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
-import { ByteSize, DateTime, Effect } from "effect";
+import { ByteSize, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
-import { toMessageFile } from "./MessageFiles.ts";
+import { readLinkPreviewsLater, routeLinkPreviews } from "./linkPreviewRoutes.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -42,6 +40,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
+import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
@@ -291,22 +290,6 @@ const readWholeNumber = (value: string) => {
   return Number.isSafeInteger(number) ? number : undefined;
 };
 
-/**
- * The names `query` holds, each once and each one of `allowed`, and its
- * `positions`, which may only say `1`: `undefined` when it breaks a rule.
- */
-const readQueryNames = (query: URLSearchParams, allowed: ReadonlyArray<string>) => {
-  const names = [...query.keys()];
-  if (names.some((name) => !allowed.includes(name)) || new Set(names).size !== names.length) {
-    return undefined;
-  }
-  const positions = query.get("positions");
-  if (positions !== null && positions !== "1") {
-    return undefined;
-  }
-  return { positions: positions !== null };
-};
-
 /** A `limit` of 1 to `maximum`, `fallback` when missing; `undefined` when it breaks a rule. */
 const readLimit = (raw: string | null, fallback: number, maximum: number) => {
   const limit = raw === null ? fallback : readWholeNumber(raw);
@@ -424,126 +407,6 @@ const readThreadQuery = (query: URLSearchParams) => {
  */
 const asksByPosition = (query: URLSearchParams) => query.get("positions") === "1";
 
-const invalidAnswerQuery = new InvalidWorkspaceRequest({
-  message: "Ask with no query, or with positions=1 alone for the message by position.",
-});
-
-/**
- * Whether an edit, a delete or a reaction asks its answer by position:
- * `positions=1` alone in its query, so an app that replaces its row with
- * the answer keeps the row's place. With no query the answer is by
- * sequence, exactly as before positions; anything else is refused, as a
- * page refuses it.
- */
-const readAnswerByPosition = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-  const names = readQueryNames(new URL(request.originalUrl).searchParams, ["positions"]);
-  if (names === undefined) {
-    return yield* invalidAnswerQuery;
-  }
-  return names.positions;
-});
-
-const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
-  replyCount: summary.replyCount,
-  lastReplyAt: DateTime.fromDateUnsafe(summary.lastReplyAt),
-  lastReplySequence: summary.lastReplySequence,
-  recentRepliers: summary.recentRepliers,
-  following: summary.following,
-  lastSeenSequence: summary.lastSeenSequence,
-});
-
-/**
- * A message as the wire carries it. By sequence (`byPosition` false, the
- * answers every app reads, the desktop 0.1.6's among them) it is exactly
- * what it was before positions: no `position`, no `parentPosition`, and
- * the line of a Slack link (which no page by sequence holds, nor any
- * change) reads as the hidden row it is there, a deleted message with no
- * event. By position it carries both positions, and the link's line is
- * the `SlackLinked` event, not deleted.
- */
-const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
-  const isLinkLine = message.event?.kind === "slack-linked";
-  const deletedAt = byPosition && isLinkLine ? null : message.deletedAt;
-  return {
-    _tag: "Message",
-    id: message.id,
-    channelId: message.channelId,
-    sequence: message.sequence,
-    ...(byPosition ? { position: message.position } : {}),
-    clientMessageId: message.clientMessageId,
-    author: message.author === null ? null : { _tag: "Person", ...message.author },
-    text: message.text,
-    createdAt: DateTime.fromDateUnsafe(message.createdAt),
-    event: toEvent(message, byPosition),
-    thread: message.thread === null ? null : toThreadSummary(message.thread),
-    reply:
-      message.reply === null
-        ? null
-        : {
-            parentMessageId: message.reply.parentMessageId,
-            parentSequence: message.reply.parentSequence,
-            ...(byPosition ? { parentPosition: message.reply.parentPosition } : {}),
-            parentExcerpt: message.reply.parentExcerpt,
-            parentExcerptCut: message.reply.parentExcerptCut,
-            alsoInChannel: message.reply.alsoInChannel,
-            thread: toThreadSummary(message.reply.thread),
-          },
-    mentions: toMentions(message.mentions, byPosition),
-    mentionsReader: message.mentionsReader,
-    mentionChange: message.mentionChange,
-    editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
-    change: message.change,
-    deletedAt: deletedAt === null ? null : DateTime.fromDateUnsafe(deletedAt),
-    reactions: message.reactions,
-    files: message.files.map(toMessageFile),
-    ...(message.filesNotCopied > 0 ? { filesNotCopied: message.filesNotCopied } : {}),
-    ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
-    ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
-    ...(message.fromSlack ? { fromSlack: true } : {}),
-    ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
-    ...(message.slackHistory ? { slackHistory: true } : {}),
-    ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
-    // What the reader wrote about it that did not reach Slack, a tombstone's
-    // failed delete included.
-    ...(message.slackNotSent ? { slackNotSent: true } : {}),
-    ...(message.slackNotSentReason === null
-      ? {}
-      : { slackNotSentReason: message.slackNotSentReason }),
-    ...(message.slackPending ? { slackPending: true } : {}),
-  };
-};
-
-/**
- * A message's mentions on the wire. Someone only in Slack it names is a
- * person like any other by sequence, exactly the shape it always had (an
- * app from before shows them by name); only by position do they say
- * `slack`, which the window draws as a chip with the Slack mark.
- */
-const toMentions = (
-  mentions: ChannelMessage["mentions"],
-  byPosition: boolean,
-): Message["mentions"] =>
-  mentions === null || byPosition
-    ? mentions
-    : {
-        ...mentions,
-        people: mentions.people.map((person) => ({ userId: person.userId, name: person.name })),
-      };
-
-/** A message's event on the wire; see {@link toMessage} for the link's line. */
-const toEvent = (message: ChannelMessage, byPosition: boolean): Message["event"] => {
-  const event = message.event;
-  if (event === null) {
-    return null;
-  }
-  if (event.kind === "slack-linked") {
-    // An app from before it refuses an event it does not know.
-    return byPosition ? { _tag: "SlackLinked", slackChannelName: event.slackChannelName } : null;
-  }
-  return { _tag: "PeopleAdded", people: event.people, sharedHistory: event.sharedHistory };
-};
-
 const messagePageResponse = (page: ChannelMessagePage, byPosition: boolean) =>
   encodeMessagePage(
     {
@@ -596,6 +459,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     });
     yield* tellMessageSent(access, sent);
     yield* sendToSlack(sent.slackJobId);
+    yield* readLinkPreviewsLater(access, sent.message);
     return yield* encodeMessageSent(
       {
         _tag: "MessageSent",
@@ -629,6 +493,9 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     });
     yield* tellMessageEdited(access, edited);
     yield* sendToSlack(edited.slackJobId);
+    if (edited.changed) {
+      yield* readLinkPreviewsLater(access, edited.message);
+    }
     return yield* encodeMessageEdited(
       { _tag: "MessageEdited", message: toMessage(edited.message, byPosition) },
       privateResponse,
@@ -942,6 +809,15 @@ export const routeMessages = (
   }
   if (item === "slack-files") {
     return routeSlackFiles(method, rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId), rest);
+  }
+  if (item === "link-previews") {
+    return routeLinkPreviews(
+      method,
+      rawWorkspaceId,
+      rawChannelId,
+      decodeSegment(rawMessageId),
+      rest,
+    );
   }
   if (item === "slack-retry" && rest.length === 0 && method === "POST") {
     return answerFailures(retrySlack(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));

@@ -33,6 +33,7 @@ import {
   noteSlackLiveReadWaiting,
   clearSlackLiveReadWaiting,
   sendSlackMessage,
+  setSlackLinkPreviews,
   setSlackReaction,
   settleSlackInboxRow,
   type SlackAuthorRef,
@@ -51,10 +52,13 @@ import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
+import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
+import { type LinkPreviews, pagesToReadOf } from "../LinkPreviews.ts";
 import { Rooms } from "../Rooms.ts";
 import {
   tellChannelMessage,
   tellMessageDeleted,
+  tellLinkPreviewsChanged,
   tellMessageEdited,
   tellReactionChanged,
   tellSlackChanged,
@@ -707,6 +711,8 @@ export interface SlackInboundDeps {
    * in the background (`removeFilesInBackground`'s work). Never fails.
    */
   readonly removeFiles: (objects: ReadonlyArray<FileObjects>) => Effect.Effect<void>;
+  /** Reads a message's pages for its link previews (`LinkPreviews.readPages`). */
+  readonly linkPreviews: LinkPreviews["Service"];
 }
 
 /**
@@ -1252,6 +1258,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           openInSlackUrl: openInSlackUrl === null ? null : slackPermalinkOf(openInSlackUrl),
           onlineUserIds: yield* onlineFor(linked, text),
           files,
+          linkPreviews: slackLinkPreviewsOf(message.attachments),
         }),
         attempts,
       );
@@ -1351,6 +1358,39 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     });
 
   /**
+   * A `message_changed` that keeps the text: how Slack adds a link's
+   * unfurl, or takes one away. Only a change that shows attachments, now
+   * or before, can say so; the one write of Slack's unfurls after a
+   * message is saved (`setSlackLinkPreviews`, which takes them only for
+   * a message from Slack) then tells the room quietly.
+   */
+  const syncUnfurls = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    previous: Option.Option<SlackMessage>,
+    attempts: number,
+  ) =>
+    Effect.gen(function* () {
+      const showedBefore = Option.match(previous, {
+        onNone: () => false,
+        onSome: (value) => (value.attachments ?? null) !== null,
+      });
+      if (!isSlackTs(message.ts) || ((message.attachments ?? null) === null && !showedBefore)) {
+        return;
+      }
+      const unfurled = yield* query(
+        setSlackLinkPreviews(linked, {
+          slackTs: message.ts,
+          linkPreviews: slackLinkPreviewsOf(message.attachments),
+        }),
+        attempts,
+      );
+      if (unfurled.kind === "changed") {
+        yield* tellOf(tellLinkPreviewsChanged(unfurled.place, unfurled.change));
+      }
+    });
+
+  /**
    * Slack's `message_changed`. It also comes for changes that are not an
    * edit (a reply added to the thread, a link's preview, the language
    * detected): only a change of Slack's own text is an edit, never one
@@ -1383,7 +1423,13 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       yield* syncFiles(linked, message, previous, attempts);
       if (Option.isSome(previous) && slackTextOf(previous.value) === slackTextOf(message)) {
-        if (!isSlackTs(message.ts) || !isLiveMessage(linked, message)) {
+        if (!isSlackTs(message.ts)) {
+          return;
+        }
+        // How Slack adds a link's unfurl, or takes one away: only a change
+        // that shows attachments, now or before, can say so.
+        yield* syncUnfurls(linked, message, previous, attempts);
+        if (!isLiveMessage(linked, message)) {
           return;
         }
         const mapped = yield* query(findSlackMessages(linked, [message.ts]), attempts);
@@ -1428,11 +1474,27 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           versionTs: versionOf(message),
           text,
           onlineUserIds: yield* onlineFor(linked, text),
+          linkPreviews: slackLinkPreviewsOf(message.attachments),
         }),
         attempts,
       );
       if (outcome.kind === "edited") {
         yield* tellOf(tellMessageEdited(outcome.place, outcome.edited));
+        if (outcome.readsPages) {
+          // A message written in Zeke keeps Zeke's previews: their pages
+          // are read after this event, in the background, as a write's
+          // are (`LinkPreviews.ts`), so a slow page never holds up the
+          // live queue's one lane.
+          yield* rooms.inBackground(
+            deps.linkPreviews.readPages(
+              pagesToReadOf(outcome.place, outcome.edited.message),
+              rooms,
+            ),
+          );
+        }
+      } else if (outcome.kind === "unchanged") {
+        // The text reads as Zeke has it: only the unfurls may have changed.
+        yield* syncUnfurls(linked, message, previous, attempts);
       } else if (outcome.kind === "unmapped") {
         // A message of the channel at or before the boundary is the copy's
         // to write; a reply goes through `create`, which holds it for its

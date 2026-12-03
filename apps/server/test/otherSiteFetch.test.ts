@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { isMemberPictureAddress } from "@zeke/shared/slackIcons";
 import { Duration, Effect, Exit } from "effect";
-import { fetchPicture, type PictureRules } from "../src/pictureFetch.ts";
+import { allowedBy, fetchPicture, type PictureRules } from "../src/otherSiteFetch.ts";
 
 /**
- * The one picture fetch (`pictureFetch.ts`) with a stand-in `fetch`: the
+ * The one picture fetch (`otherSiteFetch.ts`) with a stand-in `fetch`: the
  * host check on every hop, the redirects' limit, the bound before and
  * while reading, the kinds by bytes and the time limit.
  */
@@ -21,7 +21,7 @@ const hops = [
 ] as const;
 
 const rules: PictureRules = {
-  isAllowed: isMemberPictureAddress,
+  isAllowed: allowedBy(isMemberPictureAddress),
   kinds: ["png", "jpeg", "gif"],
   maxBytes: 1024,
   redirects: 2,

@@ -28,6 +28,7 @@ import {
 import { emojiOfSlackName, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Data, Effect, Option, Predicate, type Redacted, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
+import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
 import { Rooms } from "../Rooms.ts";
 import { tellHistoryCopied, tellHistoryRepliesWritten } from "../tellRooms.ts";
 import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
@@ -548,6 +549,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
             hasReplies,
             reactions: [],
             files: [],
+            linkPreviews: null,
           });
           continue;
         }
@@ -605,6 +607,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           hasReplies,
           reactions,
           files,
+          linkPreviews: slackLinkPreviewsOf(message.attachments),
         });
       }
       if (skipped + nothingShown.length > 0) {

@@ -22,6 +22,7 @@ import { type Transaction, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, type ChannelScope, NoChannelAccess } from "./channels.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition } from "./messagePositions.ts";
+import { decodeLinkPreviews, type LinkPreviewDetails, linkPreviewsOf } from "./linkPreviewRows.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
 import {
   type MessageKind,
@@ -252,6 +253,13 @@ export interface ChannelMessage {
    * message and for a deleted one.
    */
   readonly filesNotCopied: number;
+  /**
+   * Its link previews as the reader may see them (`linkPreviews.ts`): in
+   * order, without the removed ones and those with nothing to show; empty
+   * for a message with none, a deleted one, and in a workspace whose
+   * switch is off.
+   */
+  readonly linkPreviews: ReadonlyArray<LinkPreviewDetails>;
 }
 
 /** A Slack file of a message from Slack that is not one of its own files. */
@@ -437,6 +445,7 @@ const ownColumns = {
   slackAuthorId: messages.slackAuthorId,
   slackHistory: messages.slackHistory,
   copiedFromSlack: messages.copiedFromSlack,
+  linkPreviews: messages.linkPreviews,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -514,6 +523,10 @@ export interface MessageRow {
   readonly slackPending: boolean;
   /** The Slack files read with it, unchecked; `null` for a row not from Slack, or with none. */
   readonly slackFiles: unknown;
+  /** Its stored previews (`messages.link_previews`), unchecked; `null` for none. */
+  readonly linkPreviews: unknown;
+  /** Its previews as read ({@link linkPreviewsOf}), unchecked; `null` for none to read. */
+  readonly linkPreviewsRead: unknown;
 }
 
 /**
@@ -857,6 +870,7 @@ export const toChannelMessages = (
         slackNotSentReason: row.slackNotSentReason,
         slackPending: row.slackPending,
         slackFiles: deleted || row.slackFiles === null ? [] : decodeSlackFiles(row.slackFiles),
+        linkPreviews: deleted ? [] : decodeLinkPreviews(row.linkPreviewsRead),
       };
     });
   });
@@ -963,6 +977,10 @@ const slackMentionPeopleOf = (mentions: SQLWrapper, workspaceId: string) =>
  * So are the reactions ({@link reactionsOf}): for each of the page's rows,
  * one range of `message_reactions`' primary key, after the limit, so a
  * message with no reaction costs one index probe that finds nothing.
+ * So are the link previews, for a row that has some (`link_previews`,
+ * {@link linkPreviewsOf}): the workspace's row of each link by its primary
+ * key, and the workspace's switch once per statement. A row with none
+ * reads nothing more.
  * So are the files, for a row the send attached some to (`file_count`)
  * and that is not deleted: its `ready` files in order, through
  * `message_files_message_idx`, at most `maxFilesPerMessage` per row. A row
@@ -1103,6 +1121,7 @@ export const selectMessages = (
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,
       reactions: reactionsOf(page.id, access.userId),
+      linkPreviewsRead: linkPreviewsOf(page, access.workspaceId),
       files: sql<unknown>`case when ${page.fileCount} > 0 and ${page.deletedAt} is null then (
         select coalesce(
           json_agg(json_build_object(

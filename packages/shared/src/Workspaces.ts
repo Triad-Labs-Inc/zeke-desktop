@@ -16,6 +16,13 @@ export const workspacesPath = "/api/workspaces";
  */
 export const workspacePath = (id: string) => `${workspacesPath}/${encodeURIComponent(id)}`;
 
+/**
+ * `PUT` with `{ "on": <boolean> }` (`SetWorkspaceLinkPreviewsRequest`): the
+ * workspace's "Show link previews", for owners and admins, answered with
+ * the {@link Workspace}.
+ */
+export const workspaceLinkPreviewsPath = (id: string) => `${workspacePath(id)}/link-previews`;
+
 /** A workspace id: a UUID, in lower or upper case hex. */
 export const WorkspaceId = Schema.String.check(Schema.isUUID());
 
@@ -71,11 +78,17 @@ export const WorkspaceRole = Schema.Literals(["owner", "admin", "member", "guest
 
 export type WorkspaceRole = typeof WorkspaceRole.Type;
 
-/** A workspace as the signed-in person sees it. `role` is their own role. */
+/**
+ * A workspace as the signed-in person sees it. `role` is their own role.
+ * `linkPreviews` is its "Show link previews" switch (on unless an owner
+ * or admin turned it off): off, no message of it shows a preview.
+ * Missing from a server from before link previews, which shows none.
+ */
 export const Workspace = Schema.TaggedStruct("Workspace", {
   id: WorkspaceId,
   name: Schema.String,
   role: WorkspaceRole,
+  linkPreviews: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Workspace = typeof Workspace.Type;

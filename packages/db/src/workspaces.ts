@@ -57,6 +57,8 @@ export interface WorkspaceOfMember {
   readonly id: string;
   readonly name: string;
   readonly role: WorkspaceRole;
+  /** Its "Show link previews" switch (`linkPreviews.ts`). */
+  readonly linkPreviews: boolean;
 }
 
 /**
@@ -158,7 +160,12 @@ export const createWorkspace = (input: {
           .values({ channelId: general.id, workspaceId: workspace.id, userId: input.userId })
           .pipe(Effect.mapError(toDatabaseError));
         yield* restoreConversations(tx, workspace.id, input.userId);
-        return { id: workspace.id, name: workspace.name, role: "owner" as const };
+        return {
+          id: workspace.id,
+          name: workspace.name,
+          role: "owner" as const,
+          linkPreviews: true,
+        };
       }),
     );
   }).pipe(Effect.withSpan("createWorkspace"));
@@ -175,7 +182,12 @@ export const listWorkspacesOf = (
     const drizzle = drizzleOf(yield* Database);
     return yield* (
       drizzle
-        .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role })
+        .select({
+          id: workspaces.id,
+          name: workspaces.name,
+          role: workspaceMembers.role,
+          linkPreviews: workspaces.linkPreviews,
+        })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
         .where(and(eq(workspaceMembers.userId, userId), activeMember))
@@ -506,13 +518,22 @@ export const renameWorkspace = (
             // process's clock.
             .set({ name })
             .where(eq(workspaces.id, member.workspaceId))
-            .returning({ id: workspaces.id, name: workspaces.name })
+            .returning({
+              id: workspaces.id,
+              name: workspaces.name,
+              linkPreviews: workspaces.linkPreviews,
+            })
             .pipe(Effect.mapError(toDatabaseError))
         );
         if (workspace === undefined) {
           return yield* new NotAWorkspaceMember();
         }
-        return { id: workspace.id, name: workspace.name, role: actor.role };
+        return {
+          id: workspace.id,
+          name: workspace.name,
+          role: actor.role,
+          linkPreviews: workspace.linkPreviews,
+        };
       }),
     );
   }).pipe(Effect.withSpan("renameWorkspace"));

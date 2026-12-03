@@ -328,7 +328,18 @@ A pnpm workspace run by Turborepo.
   `src/MessageFiles.ts`, their rows; `src/FileStore.ts`, the bytes'
   service; `src/files` its R2 bucket (`messageFilesBucket.ts`), the
   removal and the sweep (`fileRemoval.ts`) and the bodies' limits
-  (`fileBodies.ts`). See "Message files on the server" below. The Slack
+  (`fileBodies.ts`). See "Message files on the server" below.
+  `src/messageWire.ts` is a message as the routes answer it
+  (`toMessage`). Link previews: `src/LinkPreviews.ts`, the service
+  (reading pages after a write, serving pictures);
+  `src/linkPreviewRoutes.ts`, its routes and the hook a send and an edit
+  call; `src/linkPreviews` its parts (`publicFetch.ts`, its fetch, every
+  hop checked; `dnsOverHttps.ts`, resolving a name; `pageHead.ts`,
+  reading a page's head; `previewText.ts`, plain text;
+  `slackUnfurls.ts`, Slack's unfurls). `src/live/windowLimits.ts` holds
+  the rooms' one fixed-window limit, which reactions, link preview
+  fetches and Slack download starts are configurations of. See "Link
+  previews on the server" below. The Slack
   bridge: `src/Slack.ts`, the service; `src/slack` its parts
   (`slackApi.ts`, the one Slack Web API module; `slackSignature.ts`,
   Slack's request signatures; `slackTokens.ts`, the tokens' encryption;
@@ -350,8 +361,10 @@ A pnpm workspace run by Turborepo.
   and reading where it is; `slackBotReads.ts`, its reads for Zeke in
   linked channels it is in (`readAsBot`); `slackIcons.ts`, the pictures
   of its posts (`GET /api/slack/icons/<token>`), fetched through
-  `src/pictureFetch.ts`, the one fetch of another site's picture (Slack
-  people's too);
+  `src/otherSiteFetch.ts`, the one loop of every fetch of another site
+  (`followRedirects`, each hop checked) and on it the one fetch of a
+  picture (Slack people's and link previews' too), and kept in
+  `src/pictureCache.ts`, the one cache of other sites' pictures;
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
@@ -391,8 +404,13 @@ A pnpm workspace run by Turborepo.
   `messageFileRules.ts` (message files' limits, kinds read from bytes,
   the name rule, and what the desktop app decodes for a preview),
   `imageSizes.ts` (an image's size from its header, without decoding
-  it), `draftKeys.ts` (the one key of a message box's draft, for the
-  main process and the window), `fileSizes.ts` (a file's size in words),
+  it), `linkPreviewAddresses.ts` (the one rule of what address a link
+  preview may fetch), `linkPreviewRules.ts` (which links get a preview,
+  their limits and one rule of an image's claimed size),
+  `LinkPreviews.ts` (their Schemas; their paths are beside the
+  messages' and workspaces'), `draftKeys.ts` (the one key of a message
+  box's draft, for the main process and the window), `fileSizes.ts` (a
+  file's size in words),
   `uuids.ts` (the one UUID pattern), `unsentMessages.ts` and
   `releaseNotes.ts` (the
   release notes' format and parser), are for the window to use
@@ -431,7 +449,10 @@ A pnpm workspace run by Turborepo.
   (`slackFiles.ts`), and the Zeke Sync bot's membership of linked
   channels (`slackBotMembership.ts`), and the tokens of its posts'
   pictures (`slackIcons.ts`), and messages' positions by time
-  (`messagePositions.ts`). It
+  (`messagePositions.ts`), and link previews (`linkPreviews.ts`, the
+  operations and the pages' sweep; `linkPreviewRows.ts`, the stored
+  column and its read; `linkPreviewUserReads.ts`, a person's count of
+  fetches across workspaces). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -642,7 +663,19 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    nobody, by the ids of one person in one channel that the mark route's
    own queue message carries (or the sweep, from our rows), read that
    person's membership and own account again, and mark only with their
-   token.
+   token. The server's reads of a message's link pages
+   (`packages/db/src/linkPreviews.ts` lists the steps) run for nobody, by
+   the ids of the message the send or edit just wrote, on the
+   workspace's own `link_preview_pages` rows (one workspace never reads
+   another's), and answer links and states only; the picture route and
+   the author's Remove preview take the reader's `ChannelAccess`, and
+   the switch the `WorkspaceMember`. Their hourly sweep
+   (`sweepLinkPreviewPages`) acts for nobody, on expired rows no message
+   of their workspace links. A person's count of link preview fetches
+   across workspaces (`link_preview_user_reads`,
+   `packages/db/src/linkPreviewUserReads.ts`) is keyed by the user alone,
+   as the notification settings are: only a message's author read from
+   our rows or the session's user reaches it, and it answers yes or no.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -1275,6 +1308,123 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
   copy's own steps (one file a step, its size from `files.info`), and an
   unfinished one is an unsent upload the sweep removes a day later.
 
+### Link previews on the server
+
+The server reads a message's link pages and serves their pictures; the
+desktop app never fetches a page. The rules of what a message keeps are
+the header of `packages/db/src/linkPreviews.ts`, the fetching the header
+of `apps/server/src/LinkPreviews.ts`, the limits
+`@zeke/shared/linkPreviewRules`, and running it
+`docs/operations/link-previews.md`. The traps:
+
+- Every address fetched, a page, each redirect (followed by hand, three
+  at most) and each picture, passes the one rule,
+  `@zeke/shared/linkPreviewAddresses` (`http(s)`, its default port, no
+  credentials, no local or single-label name, no private, loopback,
+  link-local, CGNAT, unique-local, multicast or reserved address, never
+  Zeke's own zone, `zeke.so` and every name under it, derived from
+  `productionServerOrigin`), is not the server's public origin's host or
+  a name under it, and a name resolves (DNS over HTTPS,
+  `dnsOverHttps.ts`) to public addresses only, every one of them, at
+  every hop, through `publicFetch.ts` (on `followRedirects`) alone. Never
+  fetch a preview's address another way. Our own addresses are refused
+  because `caches.default` is shared with fetches of the same zone: a
+  link or an `og:image` naming one could read what the server keeps for
+  another workspace.
+- The pictures' cache keys live under `pictureCacheOrigin`
+  (`https://picture-cache.invalid`, `pictureCache.ts`), a host no request
+  can name, for link previews and the bot posts' icons alike. Never key
+  an entry by a real address.
+- Which links get a preview is `linkPreviewUrlOf` in
+  `@zeke/shared/linkPreviewRules`, for the database and the server alike:
+  the address rule, then never a one-time link (`looksLikeOneTimeLink`: a
+  path word such as `reset`, `login`, `invite`, `token` or `sso`, or a
+  query or fragment key such as `token`, `code`, `sig`, `secret` or
+  `ticket`, as a word of a longer one too),
+  then normalised so one page is one preview (`https:` for `http:`, read
+  over https only; no trailing dot on the host) before the cap of three
+  counts it. A link that gets none is left out, as a refused address is.
+  Someone's notes (a conversation whose people key names only them)
+  keep no preview at all, decided by the send and the edit from the
+  channel row (`linkPreviewUrlsIn`).
+- A message's previews are `messages.link_previews`, set by the send's
+  insert, an edit's update and the Slack writer, so a message without
+  links costs nothing; a page's read is the workspace's
+  `link_preview_pages` row, never shared between workspaces. Reads take
+  both in the page's one statement, only for a row with previews
+  (`linkPreviewsOf`), with the workspace's switch.
+- `linkPreviews` is on a message only by position (`toMessage`): every
+  answer by sequence stays byte for byte. A `LinkPreview.state` an app
+  does not know breaks its page: a new state needs a new key.
+- A send or an edit never waits: the reads run in the request's
+  background (`Rooms.inBackground`, ten seconds; a page has five, a wait
+  for another message's read four), for every message whose text has a
+  link that may get a preview. Whether a page is read is the stored
+  state's (`findLinkPreviewWork`), never what a read shows: a page never
+  read, a read lost (out over a minute), or one expired (a day after
+  ready, an hour after none) is read again, for a new message linking
+  it; a message is never read again when someone views it.
+- Each page is counted first against the message's author, and each
+  picture the cache misses against its reader, in the room
+  (`Rooms.admitLinkPreview`, `linkPreviewLimits` in
+  `live/windowLimits.ts`, memory only, refusing when the room cannot
+  answer), then, once the room lets it through, across all their
+  workspaces in Postgres (`admitLinkPreviewUserFetch`, the same limits,
+  one upsert, refusing when the database cannot answer). No Durable
+  Object is keyed by person, and page reads are rare (a person's own
+  links, a page a workspace has not read that day) and pictures counted
+  only on a cache miss, so one row per person and kind costs little; the
+  hourly sweep deletes rows whose window ended. That count is what
+  bounds links that differ only in their query string, each its own
+  page and picture. Over either limit a page shows no preview and a
+  picture is not served, never a refusal of the message.
+- The message then takes the channel's next change, and the room hears
+  a quiet `MessagesChanged` (`quietChange` in `tellRooms.ts`:
+  `reactionOnly`, no count, no notification); so do the author's Remove
+  preview and Show previews and a change of Slack's unfurls, every one
+  through `stampLinkPreviews`.
+- `loading` lasts a minute at most (a read out, or a message written
+  within the minute with no read yet), so a lost background read never
+  leaves a placeholder.
+- An icon is offered only when the page's `<link>` does not say, by its
+  `type` or extension, that it is ICO or SVG, which the picture route
+  never serves (`mayServeIcon`); any other that fails is the one 404,
+  and the window falls back to the site's initial.
+- A message from Slack has Slack's unfurls (its `attachments`,
+  `slackUnfurls.ts`), never a fetch, and keeps them through a Zeke edit;
+  its author cannot remove them (`canRemoveLinkPreview`). A Zeke message
+  posted to Slack keeps Zeke's previews, whatever Slack unfurls there:
+  edited in Slack, it gets its new text's links' previews, whose pages
+  the live consumer reads in the background, never on its one lane
+  (`previewsAfterSlackChange` in `slackMessages.ts`, the one rule of
+  what Slack may write there).
+  Slack's unfurl changes carry no version: the last one worked wins.
+- The switch off answers no preview, reads nothing and serves no picture;
+  a change tells everyone `MembersChanged`, so apps load the workspaces
+  again. Known limit: turned on again, messages sent while it was off
+  have no read and show none; nothing reads them afterwards.
+- A page's head is decoded as the answer's `content-type` charset says,
+  else its own `<meta charset>` or `http-equiv` in its first 1024 bytes
+  (`metaCharsetOf`), else UTF-8, a label the
+  runtime does not know passed over (`decodeHead` in `pageHead.ts`).
+- The hourly cron's `LinkPreviews.sweep`, run apart from the other
+  sweeps, deletes at most `linkPreviewPagesPerSweep` rows of
+  `link_preview_pages` a run that expired over a day ago and that no
+  message of their workspace links (`messages_link_previews_idx`, a GIN
+  index of the messages with previews, whose condition the sweep
+  repeats, with sequential scans off in its transaction: Postgres
+  guesses `@>` matches one row in a hundred and would otherwise walk the
+  messages for each page no message links; a plan test holds it); a row
+  still linked is stamped (`sweep_checked_at`) so the next run looks at
+  others. Tests keep it to their own workspaces
+  (`sweepOnly`).
+- Known limit: DNS rebinding. The fetch resolves a name again after the
+  check, so a name whose answer changes between the two could lead it
+  elsewhere; deployed Workers cannot reach private addresses, but under
+  `alchemy dev` the developer's own network is exposed.
+- Never log an address, a title or a page's text;
+  `test/linkPreviews.test.ts` checks the captured logs.
+
 ### Conversations on the server
 
 A conversation is a `channels` row of the kind `conversation` with a
@@ -1444,7 +1594,7 @@ touching either side.
   hears, with `reactionOnly` (no mention, no `countsChanged`, no
   `deletedSequence`, never an emoji or an id); one that changed nothing
   tells nothing. The room also counts each member's reaction requests for
-  the Worker (`admitReaction`, `live/reactionLimits.ts`), in memory, as
+  the Worker (`admitReaction`, `live/windowLimits.ts`), in memory, as
   its rate limits are; a request it refuses writes and tells nothing. It
   counts each member's Slack file downloads the same way
   (`admitSlackDownload`, `releaseSlackDownload`,
@@ -3314,12 +3464,13 @@ the steps are the header of
   picture of its own, so a new source must be served with the same rules.
   The route is public and matched before `Auth`: it reads the token back
   every time (current, member active, the picture's digest unchanged),
-  fetches through `pictureFetch.ts` from Google's picture hosts alone
+  fetches through `otherSiteFetch.ts` from Google's picture hosts alone
   (https, redirects by hand within the list, 256 KiB while streaming,
   PNG, JPEG or GIF by the bytes, 5 seconds), answers with `nosniff`, the
   sandbox policy, CORP `cross-origin`, a day's immutable public cache
-  and no cookie, and keeps it in `caches.default` keyed by the server's
-  own address and the token alone (a refused fetch as a marker for five
+  and no cookie, and keeps it in `caches.default` keyed by the token
+  alone under a host no request names (`pictureCacheOrigin`, a
+  `.invalid` name), so no request can reach an entry (a refused fetch as a marker for five
   minutes, so Google is not asked on every hit; read only after the
   token's check; written after the answer). `HEAD` is answered as `GET`
   (same checks, status and headers, no body). A picture that changed, or
@@ -5220,6 +5371,16 @@ line, a long copy landing inside the run on screen, cache layout 18's
 step on a large file (its index builds and the chunked deletion of every
 old run), and an installed 0.1.6 updating to it are for a maintainer to
 confirm.
+
+Link previews on the server have run only in tests, against the local
+Postgres with a stand-in for the web (no test reaches the network): real
+pages and their heads, Cloudflare's DNS over HTTPS answers, Workers'
+`fetch` with `redirect: "manual"` to other sites, `caches.default` for the
+pictures (and that it takes a key under a `.invalid` host), Workers'
+`TextDecoder` with legacy charsets, the sweep in the deployed Cron
+Trigger, the room's count on a deployed room, and real Slack unfurls in
+`attachments` (and Slack adding one later through `message_changed`) are
+for a maintainer to confirm, following `docs/operations/link-previews.md`.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

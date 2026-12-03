@@ -10,7 +10,8 @@ import { localServerOrigin, WorkspacesUnavailable, workspaceMemberPath } from "@
 import { slackIconPath, slackIconTokenShape } from "@zeke/shared/slackIcons";
 import { Effect, Option } from "effect";
 import { Slack } from "../src/Slack.ts";
-import type { SlackIconCache } from "../src/slack/slackIcons.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
+import { type PictureCache, pictureCacheOrigin } from "../src/pictureCache.ts";
 import { noSlackWork } from "../src/slack/slackWork.ts";
 import { fakeSlackSetUp } from "./fakeSlack.ts";
 import { makeTestDatabase } from "./testBetterAuth.ts";
@@ -56,7 +57,7 @@ const answer =
 const memoryCache = () => {
   const entries = new Map<string, { bytes: Uint8Array<ArrayBuffer>; headers: Headers }>();
   const matched: Array<string> = [];
-  const cache: SlackIconCache = {
+  const cache: PictureCache = {
     match: (key) => {
       matched.push(key);
       const entry = entries.get(key);
@@ -173,7 +174,7 @@ describe("Slack icons", () => {
             assert.deepStrictEqual(team.slack.picturesAsked, [address]);
 
             // Signed in, with a cookie, with a query: the same picture,
-            // from the one cache entry, keyed by the server's own address.
+            // from the one cache entry, keyed by the token under a host no request names.
             const again = [
               yield* on.fetchSlack(path, { headers: bearer(team.ada.token) }),
               yield* on.fetchSlack(path, { headers: { cookie: team.ada.cookie } }),
@@ -187,8 +188,8 @@ describe("Slack icons", () => {
                 tinyPng(),
               );
             }
-            assert.deepStrictEqual([...entries.keys()], [`${localServerOrigin}${path}`]);
-            assert.isTrue(matched.every((key) => key === `${localServerOrigin}${path}`));
+            assert.deepStrictEqual([...entries.keys()], [`${pictureCacheOrigin}${path}`]);
+            assert.isTrue(matched.every((key) => key === `${pictureCacheOrigin}${path}`));
             assert.deepStrictEqual(team.slack.picturesAsked, [address]);
 
             // The token stops (its picture changed): its cached picture is
@@ -305,12 +306,12 @@ describe("Slack icons", () => {
             const asked = team.slack.picturesAsked.length;
             assert.deepStrictEqual(yield* seen(yield* on.fetchSlack(slackIconPath(last))), plain);
             assert.strictEqual(team.slack.picturesAsked.length, asked);
-            const marker = entries.get(`${localServerOrigin}${slackIconPath(last)}`);
+            const marker = entries.get(`${pictureCacheOrigin}${slackIconPath(last)}`);
             assert.strictEqual(marker?.headers.get("cache-control"), "public, max-age=300");
             assert.strictEqual(marker?.bytes.byteLength, 0);
 
             // The marker gone (its five minutes over), Google is asked again.
-            entries.delete(`${localServerOrigin}${slackIconPath(last)}`);
+            entries.delete(`${pictureCacheOrigin}${slackIconPath(last)}`);
             team.slack.addPicture(picture("failing"), answer(tinyPng()));
             assert.strictEqual((yield* on.fetchSlack(slackIconPath(last))).status, 200);
             assert.strictEqual(team.slack.picturesAsked.length, asked + 1);
@@ -452,6 +453,7 @@ describe("Slack icons", () => {
       Effect.gen(function* () {
         const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
         const service = Slack.fromDatabase(yield* makeTestDatabase(closedPortUrl), {
+          linkPreviews: LinkPreviews.none,
           publicOrigin: localServerOrigin,
           setUp: botOn,
           fetch: () => Promise.reject(new Error("no fetch here")),

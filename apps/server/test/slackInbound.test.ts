@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import {
   applySlackChannelEvent,
   type ChannelMessage,
@@ -1794,6 +1795,7 @@ describe("Slack pictures", () => {
                 openInSlackUrl: null,
                 onlineUserIds: [],
                 files: [],
+                linkPreviews: null,
               });
               assert.strictEqual(sent.kind, "sent");
             }),
@@ -2323,6 +2325,7 @@ describe("live sync's safe side: privacy, order and failures", () => {
               channelMadePrivate: () => Effect.void,
               enqueueFiles: () => Effect.void,
               removeFiles: () => Effect.void,
+              linkPreviews: LinkPreviews.none,
             });
           };
           const logs: Array<string> = [];
@@ -2763,6 +2766,7 @@ describe("a reaction's message read from Slack, and the people behind writes", (
                   openInSlackUrl: null,
                   onlineUserIds: [],
                   files: [],
+                  linkPreviews: null,
                 }).pipe(Effect.flip),
                 yield* setSlackReaction(linkedChannel, {
                   slackTs: live(1),
@@ -2890,6 +2894,86 @@ describe("a Slack channel linked again to another Zeke channel", () => {
               [live(11), true],
             ],
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** A Slack unfurl of one link, titled `title`. */
+const unfurl = (title: string) => ({
+  from_url: "https://news.example.com/a",
+  title,
+  text: "A <b>story</b> &amp; more",
+  service_name: "News",
+  image_url: "https://images.example.com/a.png",
+  image_width: 800,
+  image_height: 400,
+});
+
+describe("Slack's unfurls as link previews", () => {
+  it.live(
+    "keeps a message's unfurls as Slack gave them, follows Slack adding and taking them away, and never fetches",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const text = "Look <https://news.example.com/a>";
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text, ts: live(1), attachments: [unfurl("First")] }),
+          );
+          const saved = only(yield* mainList(team, linked));
+          assert.deepStrictEqual(saved.linkPreviews, [
+            {
+              position: 0,
+              url: "https://news.example.com/a",
+              state: "ready",
+              source: "slack",
+              siteName: "News",
+              title: "First",
+              description: "A story & more",
+              hasImage: true,
+              hasIcon: false,
+              imageWidth: 800,
+              imageHeight: 400,
+            },
+          ]);
+          team.recordedRooms.told.splice(0);
+
+          // Slack's change of the unfurl alone, the text the same.
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(
+              team.slack.teams.test.id,
+              general,
+              { user: dana, text, ts: live(1), attachments: [unfurl("Second")] },
+              live(2),
+              { user: dana, text, ts: live(1), attachments: [unfurl("First")] },
+            ),
+          );
+          const changed = only(yield* mainList(team, linked));
+          assert.strictEqual(changed.linkPreviews[0]?.title, "Second");
+          assert.strictEqual(changed.text, saved.text);
+          assert.isNull(changed.editedAt);
+          assert.isAbove(changed.change ?? 0, saved.change ?? 0);
+          const told = team.recordedRooms.told.map((entry) => entry.command);
+          assert.isTrue(
+            told.some((command) => command.kind === "MessagesChanged" && command.reactionOnly),
+          );
+
+          // The unfurl taken away in Slack.
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(
+              team.slack.teams.test.id,
+              general,
+              { user: dana, text, ts: live(1) },
+              live(3),
+              { user: dana, text, ts: live(1), attachments: [unfurl("Second")] },
+            ),
+          );
+          assert.deepStrictEqual(only(yield* mainList(team, linked)).linkPreviews, []);
         }),
       ),
     timeout,

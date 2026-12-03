@@ -12,7 +12,9 @@ import {
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
+  canChangeLinkPreviews,
   canDeleteMessage,
+  canRemoveLinkPreview,
   deleteAsOf,
   canEditMessage,
   canLeaveWorkspace,
@@ -569,6 +571,30 @@ describe("canDeleteMessage", () => {
     for (const role of roles) {
       assert.isFalse(canDeleteMessage({ isAuthor: false, role, kind: "conversation" }), role);
     }
+  });
+});
+
+describe("canRemoveLinkPreview", () => {
+  it("lets only the author who may still post there remove a preview, never of a message from Slack", () => {
+    assert.isTrue(canRemoveLinkPreview({ isAuthor: true, isInChannel: true, fromSlack: false }));
+    assert.isFalse(canRemoveLinkPreview({ isAuthor: true, isInChannel: false, fromSlack: false }));
+    assert.isFalse(canRemoveLinkPreview({ isAuthor: false, isInChannel: true, fromSlack: false }));
+    assert.isFalse(canRemoveLinkPreview({ isAuthor: true, isInChannel: true, fromSlack: true }));
+    assert.isFalse(canRemoveLinkPreview({ isAuthor: false, isInChannel: false, fromSlack: true }));
+  });
+});
+
+describe("canChangeLinkPreviews", () => {
+  it("lets owners and admins turn the workspace's previews on or off", () => {
+    assert.deepStrictEqual(
+      roles.map((role) => [role, canChangeLinkPreviews(role)]),
+      [
+        ["owner", true],
+        ["admin", true],
+        ["member", false],
+        ["guest", false],
+      ],
+    );
   });
 });
 

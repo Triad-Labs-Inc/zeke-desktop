@@ -323,10 +323,10 @@ interface AcceptedInvite {
 
 /** The answer for a person who is already a member: their row, unchanged. */
 const alreadyAMember = (
-  workspace: { readonly id: string; readonly name: string },
+  workspace: { readonly id: string; readonly name: string; readonly linkPreviews: boolean },
   role: WorkspaceRole,
 ): AcceptedInvite => ({
-  workspace: { id: workspace.id, name: workspace.name, role },
+  workspace: { id: workspace.id, name: workspace.name, role, linkPreviews: workspace.linkPreviews },
   alreadyMember: true,
   slackPersonId: null,
 });
@@ -392,6 +392,7 @@ export const acceptInvite = (input: {
           .select({
             workspaceId: workspaceInvites.workspaceId,
             workspaceName: workspaces.name,
+            linkPreviews: workspaces.linkPreviews,
             role: workspaceInvites.role,
             guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
             slackPersonId: workspaceInvites.slackPersonId,
@@ -405,7 +406,11 @@ export const acceptInvite = (input: {
           // The invite's foreign key deletes it with its workspace.
           return yield* new InviteNotValid();
         }
-        const workspace = { id: invite.workspaceId, name: invite.workspaceName };
+        const workspace = {
+          id: invite.workspaceId,
+          name: invite.workspaceName,
+          linkPreviews: invite.linkPreviews,
+        };
 
         const [existing] = yield* lockMemberRows(tx, invite.workspaceId, [input.userId]);
         if (existing?.isActive === true) {

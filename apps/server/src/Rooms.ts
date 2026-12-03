@@ -1,5 +1,6 @@
 import { WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Duration, Effect, Option } from "effect";
+import type { LinkPreviewFetch } from "./live/windowLimits.ts";
 import * as Headers from "effect/http/Headers";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -72,6 +73,12 @@ export interface RoomTransport {
    * failure here refuses the reaction.
    */
   readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean, unknown>;
+  /** Counts one link preview fetch of `kind` for `userId`; whether it is within their limit. */
+  readonly admitLinkPreview: (
+    workspaceId: string,
+    userId: string,
+    kind: LinkPreviewFetch,
+  ) => Effect.Effect<boolean, unknown>;
   /**
    * Counts one start of a Slack file's download and holds its lease when
    * it may go. A room still on code from before the limit answers yes, as
@@ -171,7 +178,7 @@ export class Rooms extends Context.Service<
     /**
      * Counts one reaction request of `userId` (read from the session) in
      * the workspace's room, before the write, and answers whether it is
-     * within `reactionToggleLimit` (`live/reactionLimits.ts`). It never
+     * within `reactionToggleLimit` (`live/windowLimits.ts`). It never
      * fails: when the room cannot be asked, or takes more than a second,
      * it answers no (logged as a fixed sentence), and the route refuses
      * with 429 `ReactingTooFast`. Answering yes there would let a burst
@@ -181,6 +188,24 @@ export class Rooms extends Context.Service<
      * reactions through, and the transport answers yes for it.
      */
     readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
+
+    /**
+     * Counts one link preview fetch in the workspace's room: a `page` the
+     * server would read for a message of `userId` (its author, read from
+     * our rows), or a `picture` the cache did not hold, for `userId`
+     * reading it (from the session); answers whether it is within its
+     * limit (`linkPreviewLimits` in `live/windowLimits.ts`). It never
+     * fails: a room that cannot be asked, takes more than a second, or
+     * runs code from before the limit answers no, and that page is not
+     * read (no preview shows; the message is never refused), or that
+     * picture not served. A preview is a nicety: refusing is the safe
+     * side.
+     */
+    readonly admitLinkPreview: (
+      workspaceId: string,
+      userId: string,
+      kind: LinkPreviewFetch,
+    ) => Effect.Effect<boolean>;
 
     /**
      * Counts one start of a download of a Slack file left in Slack by the
@@ -232,6 +257,7 @@ export class Rooms extends Context.Service<
     tell: () => Effect.void,
     onlineUsers: () => Effect.succeed([]),
     admitReaction: () => Effect.succeed(true),
+    admitLinkPreview: () => Effect.succeed(false),
     admitSlackDownload: () => Effect.succeed(true),
     releaseSlackDownload: () => Effect.void,
     inBackground: () => Effect.void,
@@ -313,6 +339,23 @@ export class Rooms extends Context.Service<
           ),
           Effect.catchCause(() =>
             Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(false)),
+          ),
+        ),
+
+      admitLinkPreview: (workspaceId, userId, kind) =>
+        transport.admitLinkPreview(workspaceId, userId, kind).pipe(
+          Effect.timeoutOption(admitTimeout),
+          Effect.flatMap((answer) =>
+            Option.isNone(answer)
+              ? Effect.logWarning(
+                  "Asking a room to count a link preview's read failed: it timed out.",
+                ).pipe(Effect.as(false))
+              : Effect.succeed(answer.value),
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Asking a room to count a link preview's read failed.").pipe(
+              Effect.as(false),
+            ),
           ),
         ),
 

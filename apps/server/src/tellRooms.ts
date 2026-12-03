@@ -437,6 +437,34 @@ export const tellSlackSyncChanged = (place: MessagePlace, change: number) =>
   });
 
 /**
+ * The room command of a quiet change of a message (the channel's latest
+ * change is now `change`): routed as an edit's notice is, quiet as a
+ * reaction's (`reactionOnly`): no count moves, nobody is notified, and
+ * apps read it a moment later. A message's link previews changing is one
+ * (`linkPreviews.ts` in `@zeke/db`): the author removed one or showed
+ * them again, Slack's unfurls of a message from Slack changed, or the
+ * server's own reads of its pages ended (`LinkPreviews.ts`).
+ */
+export const quietChange = (place: MessagePlace, change: number): RoomCommand => ({
+  kind: "MessagesChanged",
+  channelId: place.channelId,
+  change,
+  isPublic: place.visibility === "public",
+  mentioned: null,
+  mentionsRemoved: false,
+  countsChanged: false,
+  deletedSequence: null,
+  reactionOnly: true,
+  reacted: null,
+});
+
+/** A message's link previews changed: the room hears {@link quietChange}. */
+export const tellLinkPreviewsChanged = (place: MessagePlace, change: number) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(place.workspaceId, quietChange(place, change));
+  });
+
+/**
  * The Slack history copy wrote messages into a linked channel
  * (`slack/slackHistory.ts`): the channel's latest change is now `change`,
  * routed as an edit's notice is, with `copied` (apps holding a span the

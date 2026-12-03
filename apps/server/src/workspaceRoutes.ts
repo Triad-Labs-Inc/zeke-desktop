@@ -2,6 +2,7 @@ import {
   CreateWorkspaceRequest,
   InvalidWorkspaceRequest,
   RenameWorkspaceRequest,
+  SetWorkspaceLinkPreviewsRequest,
   Workspace,
   WorkspaceList,
   workspaceNameMaxLength,
@@ -24,6 +25,7 @@ import {
 import { routeLive } from "./liveRoutes.ts";
 import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
+import { tellNotesChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -34,6 +36,12 @@ import { Workspaces } from "./Workspaces.ts";
  *   its owner.
  * - `PATCH /api/workspaces/<id>` with `{ "name": "…" }`: renames one; owners
  *   only.
+ * - `PUT /api/workspaces/<id>/link-previews` with `{ "on": <boolean> }`:
+ *   turns its "Show link previews" on or off; owners and admins only
+ *   (403 `WorkspaceActionNotAllowed` for anyone else). Answers the
+ *   `Workspace` with its switch. A change tells everyone in the workspace
+ *   `MembersChanged`, so their apps load the workspaces again, and reads
+ *   answer previews, or none, from then on.
  * - The member routes (`memberRoutes.ts`): `GET <id>/members`,
  *   `PATCH` and `DELETE <id>/members/<userId>`, `POST <id>/leave`.
  * - The invite link routes (`inviteRoutes.ts`): `GET` and `POST
@@ -101,6 +109,26 @@ const renameWorkspace = (rawWorkspaceId: string) =>
     return yield* encodeWorkspace(toWorkspace(workspace), privateResponse);
   });
 
+const invalidLinkPreviewsRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "on": true } or { "on": false }.',
+});
+
+/** `PUT /api/workspaces/<id>/link-previews`. */
+const setLinkPreviews = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const workspaces = yield* Workspaces;
+    const member = yield* workspaces.memberOf(user, rawWorkspaceId);
+    const body = yield* decodeJsonBody(SetWorkspaceLinkPreviewsRequest, invalidLinkPreviewsRequest);
+    const set = yield* workspaces.setLinkPreviews(member, body.on);
+    if (set.changed) {
+      // Nobody's channels changed: the room only tells everyone the
+      // workspace changed, and their apps load the workspaces again.
+      yield* tellNotesChanged(member, [], { membersChanged: true });
+    }
+    return yield* encodeWorkspace(toWorkspace(set.workspace), privateResponse);
+  });
+
 /**
  * The route for a path under `/api/workspaces/`, split into its segments,
  * with its failures answered, or `undefined` when there is none. Every
@@ -133,6 +161,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === undefined) {
     return method === "PATCH" ? answerFailures(renameWorkspace(workspaceId)) : undefined;
+  }
+  if (collection === "link-previews" && item === undefined) {
+    return method === "PUT" ? answerFailures(setLinkPreviews(workspaceId)) : undefined;
   }
   if (collection === "live") {
     return routeLive(method, workspaceId, item);

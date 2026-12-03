@@ -176,6 +176,34 @@ export {
 } from "./messageReactions.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export {
+  claimLinkPreviewPages,
+  findLinkPreviewPicture,
+  findLinkPreviewWork,
+  finishLinkPreviews,
+  LinkPreviewMessageNotFound,
+  LinkPreviewNotRemovable,
+  type LinkPreviewPlace,
+  type LinkPreviewsFinished,
+  type LinkPreviewsSet,
+  type LinkPreviewWork,
+  linkPreviewPagesBeingRead,
+  linkPreviewPagesPerSweep,
+  type LinkPreviewPagesSwept,
+  saveLinkPreviewPage,
+  setLinkPreviewRemoved,
+  setWorkspaceLinkPreviews,
+  sweepLinkPreviewPages,
+  type WorkspaceLinkPreviewsSet,
+} from "./linkPreviews.ts";
+export {
+  admitLinkPreviewUserFetch,
+  type LinkPreviewUserFetch,
+  type LinkPreviewUserLimit,
+  pruneLinkPreviewUserReads,
+} from "./linkPreviewUserReads.ts";
+export { type LinkPreviewDetails } from "./linkPreviewRows.ts";
+export { type LinkPreviewContent, type StoredLinkPreview } from "./schema.ts";
+export {
   FileWritesUsedUp,
   findOwnFileState,
   findOwnUpload,
@@ -421,6 +449,8 @@ export {
   deleteSlackMessage,
   dropSlackFiles,
   editSlackMessage,
+  setSlackLinkPreviews,
+  type SlackPreviewsOutcome,
   findSlackAuthor,
   findSlackMessages,
   findSlackPeopleNamed,

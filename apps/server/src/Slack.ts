@@ -188,8 +188,10 @@ import { type SlackFileReaderSource, slackFileReaderSources } from "./slack/slac
 import { FileStore, fileKeys } from "./FileStore.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
-import type { Picture } from "./pictureFetch.ts";
-import { makeSlackIcons, noSlackIconCache, type SlackIconCache } from "./slack/slackIcons.ts";
+import type { Picture } from "./otherSiteFetch.ts";
+import { makeSlackIcons } from "./slack/slackIcons.ts";
+import { noPictureCache, type PictureCache } from "./pictureCache.ts";
+import type { LinkPreviews } from "./LinkPreviews.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -1075,7 +1077,13 @@ export class Slack extends Context.Service<
        * The cache in front of Google for the bot posts' icons
        * (`caches.default` in the Worker); none when left out.
        */
-      readonly iconCache?: SlackIconCache;
+      readonly iconCache?: PictureCache;
+      /**
+       * Link previews, for a message written in Zeke and edited in Slack,
+       * whose pages are read again (`LinkPreviews.none` in the tests that
+       * are about something else).
+       */
+      readonly linkPreviews: LinkPreviews["Service"];
       /**
        * The workspaces the hourly sweep acts on (expired attempts, queued
        * tokens, people and channels to read); every one when left out.
@@ -1101,8 +1109,7 @@ export class Slack extends Context.Service<
     const icons = makeSlackIcons({
       run,
       fetch: options.fetch,
-      cache: options.iconCache ?? noSlackIconCache,
-      publicOrigin: options.publicOrigin,
+      cache: options.iconCache ?? noPictureCache,
       inBackground: options.rooms.inBackground,
     });
     const redirectUri = slackRedirectUri(options.publicOrigin);
@@ -1537,6 +1544,7 @@ export class Slack extends Context.Service<
       rooms,
       enqueueFiles: options.work.enqueueSlackFiles,
       removeFiles,
+      linkPreviews: options.linkPreviews,
       // Defined below; called only once a batch runs.
       channelMadePrivate: (teamId, slackChannelId, eventTime) =>
         Effect.suspend(() =>

@@ -1,7 +1,14 @@
 import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { admitReactionOf, type ReactionWindow } from "../src/live/reactionLimits.ts";
+import {
+  admitOf,
+  type LimitWindow,
+  type LinkPreviewFetch,
+  linkPreviewLimits,
+  reactionLimit,
+  type WindowLimit,
+} from "../src/live/windowLimits.ts";
 import {
   admitSlackDownloadOf,
   noSlackDownloads,
@@ -30,11 +37,23 @@ export interface RecordedRooms {
   readonly online: Array<string>;
   /** The workspace and user of every reaction a route asked a room to count. */
   readonly reactionAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
+  /** Every link preview fetch the server asked a room to count. */
+  readonly linkPreviewAsks: Array<{
+    readonly workspaceId: string;
+    readonly userId: string;
+    readonly kind: LinkPreviewFetch;
+  }>;
   /**
    * The rooms' Slack download limits, by workspace: a test clears it to
    * start a new minute, as the room would after its window.
    */
   readonly slackDownloads: Map<string, SlackDownloadLimits>;
+  /**
+   * Background work runs inline unless a test sets `hold`: then it waits in
+   * `held` until the test runs it, so the test sees what a request or a
+   * queue message did before its background work.
+   */
+  readonly background: { hold: boolean; readonly held: Array<Effect.Effect<void>> };
 }
 
 /**
@@ -51,8 +70,16 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const onlineAsks: Array<string> = [];
   const online: Array<string> = [];
   const reactionAsks: RecordedRooms["reactionAsks"] = [];
-  // The room's own limit, per workspace, by the wall clock.
-  const reactionWindows = new Map<string, Map<string, ReactionWindow>>();
+  const linkPreviewAsks: RecordedRooms["linkPreviewAsks"] = [];
+  const background: RecordedRooms["background"] = { hold: false, held: [] };
+  // The rooms' own fixed windows, per workspace and limit, by the wall clock.
+  const windows = new Map<string, Map<string, LimitWindow>>();
+  const admit = (workspaceId: string, name: string, userId: string, rule: WindowLimit) => {
+    const key = `${workspaceId} ${name}`;
+    const held = windows.get(key) ?? new Map<string, LimitWindow>();
+    windows.set(key, held);
+    return admitOf(held, userId, Date.now(), rule);
+  };
   // The room's Slack download limits, per workspace, by the wall clock.
   const slackDownloads = new Map<string, SlackDownloadLimits>();
   const slackDownloadsOf = (workspaceId: string) => {
@@ -76,18 +103,33 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     admitReaction: (workspaceId, userId) =>
       Effect.sync(() => {
         reactionAsks.push({ workspaceId, userId });
-        const windows = reactionWindows.get(workspaceId) ?? new Map<string, ReactionWindow>();
-        reactionWindows.set(workspaceId, windows);
-        return admitReactionOf(windows, userId, Date.now());
+        return admit(workspaceId, "reaction", userId, reactionLimit);
+      }),
+    admitLinkPreview: (workspaceId, userId, kind) =>
+      Effect.sync(() => {
+        linkPreviewAsks.push({ workspaceId, userId, kind });
+        return admit(workspaceId, kind, userId, linkPreviewLimits[kind]);
       }),
     admitSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => admitSlackDownloadOf(slackDownloadsOf(workspaceId), lease, Date.now())),
     releaseSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => releaseSlackDownloadOf(slackDownloadsOf(workspaceId), lease)),
-    inBackground: (effect) => effect,
+    inBackground: (effect) =>
+      background.hold ? Effect.sync(() => void background.held.push(effect)) : effect,
     ...transport,
   });
-  return { rooms, told, checks, connects, onlineAsks, online, reactionAsks, slackDownloads };
+  return {
+    rooms,
+    told,
+    checks,
+    connects,
+    onlineAsks,
+    online,
+    reactionAsks,
+    linkPreviewAsks,
+    slackDownloads,
+    background,
+  };
 };
 
 /** `message` without its position, after checking it is a whole number of 1 or more. */

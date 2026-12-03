@@ -375,6 +375,9 @@ export const workspaces = pgTable("workspaces", {
     .defaultNow()
     .$onUpdate(() => new Date())
     .notNull(),
+  // "Show link previews" (`linkPreviews.ts`): on unless an owner or admin
+  // turned it off. A Worker from before it never reads it.
+  linkPreviews: boolean("link_previews").default(true).notNull(),
 });
 
 /**
@@ -779,6 +782,53 @@ export interface StoredMentions {
 }
 
 /**
+ * One of a message's link previews, in `messages.link_previews`
+ * (`linkPreviews.ts` says the rules): the link (`url`, as `safeLinkUrl`
+ * normalised it) and where its preview comes from.
+ *
+ * - `page`: a page the server reads; what it read is the workspace's
+ *   {@link linkPreviewPages} row of the link, shared by every message of
+ *   the workspace that links it. `skipped` marks one the server did not
+ *   fetch for this message (the person's limit), which shows no preview.
+ * - `slack`: Slack's own unfurl of a message from Slack, kept here as
+ *   Slack gave it, already plain text, each part missing when Slack gave
+ *   none. Its pictures' addresses are never answered: the server fetches
+ *   them for the picture route.
+ *
+ * `removed` is the author's "Remove preview": the preview stays here, and
+ * reads leave it out.
+ */
+export type StoredLinkPreview =
+  | {
+      readonly source: "page";
+      readonly url: string;
+      readonly removed?: true;
+      readonly skipped?: true;
+    }
+  | ({
+      readonly source: "slack";
+      readonly url: string;
+      readonly removed?: true;
+    } & LinkPreviewContent);
+
+/**
+ * What a preview shows, already plain text and addresses the rule allows,
+ * each part missing when there is none: a Slack unfurl's, kept on the
+ * message, and a page's read, kept on its {@link linkPreviewPages} row.
+ * The pictures' addresses are never answered: the server fetches them for
+ * the picture route.
+ */
+export interface LinkPreviewContent {
+  readonly siteName?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly imageUrl?: string;
+  readonly iconUrl?: string;
+  readonly imageWidth?: number;
+  readonly imageHeight?: number;
+}
+
+/**
  * Whether a `messages` row shows in its channel's main list: every row but
  * a plain reply (a reply not sent with `also_in_channel`). The partial
  * index `messages_main_list_idx` is built on this condition, and every
@@ -964,6 +1014,7 @@ export const messages = pgTable(
     slackHistory: boolean("slack_history").default(false).notNull(),
     copiedFromSlack: boolean("copied_from_slack").default(false).notNull(),
     position: bigint("position", { mode: "number" }).notNull(),
+    linkPreviews: jsonb("link_previews").$type<ReadonlyArray<StoredLinkPreview>>(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -1056,6 +1107,15 @@ export const messages = pgTable(
     index("messages_main_list_position_idx")
       .on(table.channelId, table.position)
       .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
+    // The messages with link previews, by what they hold: whether any
+    // message of a workspace still links a page, for the sweep of
+    // `link_preview_pages` (`sweepLinkPreviewPages`, which repeats the
+    // condition). Only rows with previews are in it; built by its
+    // migration without `concurrently`, while no deployed message had
+    // previews.
+    index("messages_link_previews_idx")
+      .using("gin", table.linkPreviews.op("jsonb_path_ops"))
+      .where(sql`${table.linkPreviews} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
@@ -1192,6 +1252,88 @@ export const messageMentions = pgTable(
     // for the count.
     index("message_mentions_count_idx").on(table.userId, table.channelId, table.sequence),
     check("message_mentions_sequence_check", sql`${table.sequence} >= 1`),
+  ],
+);
+
+/**
+ * What the server read of a page for a link preview, one row per
+ * workspace and link (`linkPreviews.ts` says the rules): kept per
+ * workspace, never shared between workspaces, so no workspace can learn
+ * from a fast answer that another posted a link. Every message of the
+ * workspace that links the page reads its row.
+ *
+ * `state` is what the last read gave: `loading` until the first read of
+ * the link ends, then `ready` (the texts and pictures below, already plain
+ * text and addresses the rule allows) or `none` (nothing to show).
+ * `fetching_since` is set while a read is out (the first, or one after
+ * `expires_at`), and cleared when it ends; a read out longer than a
+ * minute is taken for lost. `expires_at` is when the link may be read
+ * again for a new message: a day after a ready read, an hour after none.
+ * A read never changes a row of another workspace.
+ *
+ * The workspace's foreign key cascades. The hourly sweep
+ * (`sweepLinkPreviewPages`) removes a row a day after it expired (or after
+ * a read was lost on its first read) once no message of the workspace
+ * links it; `sweep_checked_at` is when the sweep last found one that
+ * still does, so each run looks at the rows looked at longest ago first
+ * and a row still linked never holds the others back.
+ */
+export const linkPreviewPages = pgTable(
+  "link_preview_pages",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    state: text("state", { enum: ["loading", "ready", "none"] }).notNull(),
+    fetchingSince: timestamp("fetching_since", { withTimezone: true }),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    siteName: text("site_name"),
+    title: text("title"),
+    description: text("description"),
+    imageUrl: text("image_url"),
+    iconUrl: text("icon_url"),
+    imageWidth: integer("image_width"),
+    imageHeight: integer("image_height"),
+    sweepCheckedAt: timestamp("sweep_checked_at", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.url] }),
+    // The sweep's walk: rows never looked at first, then the oldest look.
+    index("link_preview_pages_sweep_idx").on(table.sweepCheckedAt.asc().nullsFirst()),
+    check("link_preview_pages_state_check", sql`${table.state} in ('loading', 'ready', 'none')`),
+    check("link_preview_pages_url_check", sql`char_length(${table.url}) <= 2000`),
+  ],
+);
+
+/**
+ * How many link preview fetches one person started in the current window,
+ * across every workspace (`linkPreviewUserReads.ts` says the rules): one
+ * row per person and kind (`page` for their messages' links, `picture`
+ * for the pictures they asked for that the cache did not hold). The
+ * rooms count the same per workspace in memory; this row bounds a person
+ * in many workspaces. Keyed by the user alone, like
+ * `notification_settings`: only a message's author read from our rows or
+ * the session's user reaches it. The hourly sweep deletes rows whose
+ * window ended over an hour ago, so there are at most two per person who
+ * fetched in the last hour.
+ */
+export const linkPreviewUserReads = pgTable(
+  "link_preview_user_reads",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["page", "picture"] }).notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    taken: integer("taken").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.kind] }),
+    index("link_preview_user_reads_window_idx").on(table.windowStartedAt),
+    check("link_preview_user_reads_kind_check", sql`${table.kind} in ('page', 'picture')`),
+    check("link_preview_user_reads_taken_check", sql`${table.taken} >= 1`),
   ],
 );
 

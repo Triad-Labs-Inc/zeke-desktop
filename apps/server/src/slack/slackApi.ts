@@ -3,7 +3,7 @@ import { fileKinds } from "@zeke/shared/messageFileRules";
 import { isSlackFileAddress } from "@zeke/shared/slackFiles";
 import { slackPictureMaxBytes } from "@zeke/shared/slackPictures";
 import { Duration, Effect, Option, Redacted, Schema } from "effect";
-import { fetchPicture, type Picture, type PictureRules } from "../pictureFetch.ts";
+import { allowedBy, fetchPicture, type Picture, type PictureRules } from "../otherSiteFetch.ts";
 
 /**
  * The one module that calls Slack's Web API (design decision 7): plain
@@ -111,7 +111,7 @@ export const isSlackPictureAddress = (address: string) => {
  * {@link slackPictureMaxBytes}, any of the four kinds.
  */
 const slackPictureRules: PictureRules = {
-  isAllowed: isSlackPictureAddress,
+  isAllowed: allowedBy(isSlackPictureAddress),
   kinds: fileKinds,
   maxBytes: slackPictureMaxBytes,
   redirects: 2,

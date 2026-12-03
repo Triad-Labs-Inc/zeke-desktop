@@ -23,6 +23,7 @@ import {
 } from "@zeke/shared";
 import { Effect, Exit, Option } from "effect";
 import { Slack } from "../src/Slack.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { makeSlackApi } from "../src/slack/slackApi.ts";
 import { slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
 import { noSlackWork } from "../src/slack/slackWork.ts";
@@ -753,6 +754,7 @@ describe("a dead token", () => {
           const { finishCode } = yield* connectUntilCode(team, team.ada);
           yield* expectJson(yield* finish(team, team.ada, finishCode), 200, SlackConnectFinished);
           const otherKey = Slack.fromDatabase(team.database, {
+            linkPreviews: LinkPreviews.none,
             publicOrigin: localServerOrigin,
             setUp: { ...fakeSlackSetUp, tokenKeyBytes: new Uint8Array(32).fill(0x2b) },
             fetch: team.slack.fetch,

@@ -1,9 +1,10 @@
-import { slackDownloadStartLimit, slackDownloadWindowSeconds } from "@zeke/shared";
+import { admitOf, type LimitWindow, slackDownloadStartWindow } from "./windowLimits.ts";
 
 /**
  * How a room limits each person's downloads of Slack files left in Slack
  * in its workspace, as pure functions: at most `slackDownloadStartLimit`
- * starts per `slackDownloadWindowSeconds`, and one download at a time per
+ * starts per `slackDownloadWindowSeconds` (the rooms' one fixed window,
+ * `windowLimits.ts`), and one download at a time per
  * person and file. The Worker asks the room before reading Slack
  * (`Rooms.admitSlackDownload`) and tells it when the stream ends or is
  * cancelled (`Rooms.releaseSlackDownload`).
@@ -12,7 +13,7 @@ import { slackDownloadStartLimit, slackDownloadWindowSeconds } from "@zeke/share
  * as the stream, which can be minutes, and a Worker cannot hold a
  * database lock across a response; and the room is the one place of a
  * workspace that outlives a request, already counting reactions the same
- * way (`reactionLimits.ts`). Both counts cost one call to the room per
+ * way (`windowLimits.ts`). Both counts cost one call to the room per
  * start and one per end, and nothing in the database. A room may be
  * evicted from memory between events, which forgets the counts and lets a
  * few more through; a loop of requests keeps it awake, which is when the
@@ -29,14 +30,7 @@ import { slackDownloadStartLimit, slackDownloadWindowSeconds } from "@zeke/share
 /** How long a download holds its lease when nothing releases it. */
 export const slackDownloadLeaseMinutes = 15;
 
-const windowMilliseconds = slackDownloadWindowSeconds * 1000;
 const leaseMilliseconds = slackDownloadLeaseMinutes * 60 * 1000;
-
-/** One person's window: when it started, and how many starts it took. */
-interface StartWindow {
-  readonly startedAt: number;
-  readonly taken: number;
-}
 
 /** A download on its way: its lease's id, and when the lease ends by itself. */
 interface Lease {
@@ -47,7 +41,7 @@ interface Lease {
 /** A room's counts, kept in memory only. */
 export interface SlackDownloadLimits {
   /** By user id. */
-  readonly windows: Map<string, StartWindow>;
+  readonly windows: Map<string, LimitWindow>;
   /** By {@link leaseKeyOf}. */
   readonly onTheirWay: Map<string, Lease>;
 }
@@ -81,24 +75,14 @@ export const admitSlackDownloadOf = (
   lease: SlackDownloadLease,
   now: number,
 ): boolean => {
-  for (const [someone, window] of limits.windows) {
-    if (now - window.startedAt >= windowMilliseconds) {
-      limits.windows.delete(someone);
-    }
-  }
   for (const [key, held] of limits.onTheirWay) {
     if (now >= held.endsAt) {
       limits.onTheirWay.delete(key);
     }
   }
-  const window = limits.windows.get(lease.userId);
-  const next: StartWindow =
-    window === undefined
-      ? { startedAt: now, taken: 1 }
-      : { startedAt: window.startedAt, taken: window.taken + 1 };
-  limits.windows.set(lease.userId, next);
+  const withinRate = admitOf(limits.windows, lease.userId, now, slackDownloadStartWindow);
   const key = leaseKeyOf(lease);
-  if (next.taken > slackDownloadStartLimit || limits.onTheirWay.has(key)) {
+  if (!withinRate || limits.onTheirWay.has(key)) {
     return false;
   }
   limits.onTheirWay.set(key, { leaseId: lease.leaseId, endsAt: now + leaseMilliseconds });

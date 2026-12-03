@@ -27,6 +27,7 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Slack } from "../src/Slack.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
@@ -82,6 +83,7 @@ export interface TestServices {
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
   readonly slack?: Slack["Service"];
+  readonly linkPreviews?: LinkPreviews["Service"];
 }
 
 /**
@@ -110,6 +112,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),
       Effect.provideService(Slack, services.slack ?? Slack.unavailable),
+      Effect.provideService(LinkPreviews, services.linkPreviews ?? LinkPreviews.none),
     ),
   );
   return (path: string, init?: RequestInit) =>

@@ -62,11 +62,14 @@ export const limitPiece = (body: ReadableStream<Uint8Array>, length: number): Pi
 /**
  * The whole of `body` when it holds at most `maxBytes` bytes, else
  * `None`: reading stops, and the body is cancelled, at the first byte
- * past the cap.
+ * past the cap, and when the effect is interrupted (a time limit).
  */
 export const readAtMost = (body: ReadableStream<Uint8Array>, maxBytes: number) =>
-  Effect.promise(async (): Promise<Option.Option<Uint8Array>> => {
+  Effect.promise(async (signal): Promise<Option.Option<Uint8Array>> => {
     const reader = body.getReader();
+    signal.addEventListener("abort", () => void reader.cancel().catch(() => undefined), {
+      once: true,
+    });
     const chunks: Array<Uint8Array> = [];
     let total = 0;
     try {
