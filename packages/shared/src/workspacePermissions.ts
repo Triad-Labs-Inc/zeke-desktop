@@ -416,14 +416,37 @@ export const slackBotPostOffRefusal =
   "This message was posted through Zeke Sync, which is off. Try again later.";
 
 /**
- * The refusal of an owner's or admin's delete of someone else's message in
- * a channel synced with Slack: Slack lets a person's token delete only
- * what that person may delete in Slack
- * (https://docs.slack.dev/reference/methods/chat.delete), and Zeke never
- * deletes with someone else's token.
+ * The refusals of an owner's or admin's delete of someone else's message
+ * in a channel synced with Slack (issue #121). Zeke never removes a
+ * message from Zeke alone while it is in Slack, so the server deletes it
+ * in Slack first, in the request, and only then in Zeke: as the Zeke Sync
+ * bot for a post it made, else with the moderator's own connected Slack
+ * account (Slack decides whether that account may). The server sends each
+ * with `WorkspaceActionNotAllowed`, and the window shows it as it is.
+ *
+ * - `refused`: Slack refused the delete (`cant_delete_message` and the
+ *   like): that account may not delete it there.
+ * - `noAccount`: neither the bot nor an own account can delete it there.
+ * - `onItsWay`: its post to Slack has not been answered yet, so Zeke does
+ *   not know which message to delete there.
+ * - `unreachable`: Slack could not be reached, or asked Zeke to wait.
  */
-export const slackModeratorRefusal =
-  "This channel is synced with Slack. Only the author can delete this message here; a Slack admin can delete it in Slack.";
+export const slackModeratorDeleteRefusals = {
+  refused: "Slack didn't let you delete this. Delete it in Slack, and it disappears here too.",
+  noAccount:
+    "Zeke can't delete this message in Slack for you. Connect your Slack, or delete it in Slack, and it disappears here too.",
+  onItsWay: "This message is still on its way to Slack. Try again in a moment.",
+  unreachable: "Slack could not be reached, so nothing was deleted. Try again.",
+} as const;
+
+/**
+ * Whether a refused delete is worth trying again as it is: a
+ * {@link slackModeratorDeleteRefusals} sentence that says to wait. The
+ * other two will be refused again, so the window offers only Dismiss.
+ */
+export const isFinalDeleteRefusal = (sentence: string | undefined) =>
+  sentence === slackModeratorDeleteRefusals.refused ||
+  sentence === slackModeratorDeleteRefusals.noAccount;
 
 /** The refusal of a message or an edit longer than Slack takes, in a channel synced with Slack. */
 export const slackTextTooLongMessage =
@@ -444,18 +467,22 @@ export const deleteAsOf = (
     readonly canEdit: boolean;
     readonly deleted: boolean;
     readonly event: unknown;
-    /**
-     * A message from a linked Slack channel: only its own Slack author
-     * deletes it from Zeke (`canEdit` says it is theirs), never a moderator.
-     */
+    /** A message from a linked Slack channel. */
     readonly fromSlack?: boolean | undefined;
   },
   moderates: boolean,
+  /**
+   * The channel is synced with Slack: a moderator's delete goes to Slack
+   * first (`slackModeratorDeleteRefusals`), so a message from Slack may be
+   * deleted too. Once it is not synced, a message from Slack is changed in
+   * Slack only.
+   */
+  slackSynced = false,
 ): "own" | "moderator" | null => {
   if (message.canEdit) {
     return "own";
   }
-  if (message.fromSlack === true) {
+  if (message.fromSlack === true && !slackSynced) {
     return null;
   }
   return moderates && !message.deleted && message.event === null ? "moderator" : null;

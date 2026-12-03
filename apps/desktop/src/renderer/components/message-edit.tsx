@@ -332,7 +332,8 @@ export function FailedChangeLine({
   line: ReactNode;
   announce: boolean;
   retrying: string;
-  onRetry: (messageId: string) => Promise<unknown>;
+  /** Missing for a failure Try again would only repeat: the line offers Cancel (or Dismiss) alone. */
+  onRetry?: ((messageId: string) => Promise<unknown>) | undefined;
   onEdit?: ((messageId: string) => void) | undefined;
   onCancel: (messageId: string) => Promise<unknown>;
   cancelLabel?: string;
@@ -374,15 +375,17 @@ export function FailedChangeLine({
       >
         {line}
       </p>
-      <Button
-        variant="outline"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        pendingAnnouncement={retrying}
-        onClick={press(onRetry)}
-      >
-        Try again
-      </Button>
+      {onRetry === undefined ? null : (
+        <Button
+          variant="outline"
+          className="px-2 py-0.5"
+          aria-describedby={reasonId}
+          pendingAnnouncement={retrying}
+          onClick={press(onRetry)}
+        >
+          Try again
+        </Button>
+      )}
       {onEdit === undefined ? null : (
         <Button
           variant="ghost"

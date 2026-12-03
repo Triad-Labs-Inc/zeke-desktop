@@ -169,6 +169,8 @@ export {
   DeletedMessageNotFound,
   deleteMessage,
   MessageNotDeletable,
+  type ModeratorSlackDelete,
+  planModeratorDelete,
 } from "./messageDeletes.ts";
 export {
   MessageNotReactable,

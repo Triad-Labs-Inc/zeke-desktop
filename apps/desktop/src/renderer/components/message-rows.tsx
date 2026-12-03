@@ -12,6 +12,7 @@ import { historyLineText } from "../lib/conversations.ts";
 import {
   deletedMessageText,
   deleteProblemLine,
+  deleteRetries,
   deletesById,
   deletingLabel,
   offersEdit,
@@ -43,12 +44,7 @@ import {
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import { useMessageBar } from "../lib/messageBar.ts";
-import {
-  type RowsBlocked,
-  RowsBlockedContext,
-  slackModeratorMenuReason,
-  useRowsBlocked,
-} from "../lib/rowsBlocked.ts";
+import { type RowsBlocked, RowsBlockedContext, useRowsBlocked } from "../lib/rowsBlocked.ts";
 import { reactionFailuresByMessage, reactionsKeyOf } from "../lib/messageReactions.ts";
 import {
   MessageActionBar,
@@ -278,26 +274,20 @@ export function MessageRows({
     const edit = shownEditOf(message, edits, editing.justSaved);
     const pendingDelete = deletes.get(message.id);
     const canEdit = offersEdit(message, deletes);
-    const canDelete = deleteAsOf(message, deleting.moderates) !== null;
+    const canDelete = deleteAsOf(message, deleting.moderates, deleting.slackModerated) !== null;
     // A message from Slack is changed from Zeke only by its own Slack
     // author while the channel is synced (`canEdit`, which Zeke then sends
     // to Slack as them). Otherwise the More menu shows what the person
     // would do, off, with "Change it in Slack": its own author once the
     // channel is no longer synced (the main process turned `canEdit` off),
-    // and a moderator (`deleteAsOf` is off for it).
+    // and a moderator once the channel is not synced (`deleteAsOf` is off
+    // for it). While it is synced, a moderator deletes it in Slack first.
     const fromSlack = message.fromSlack === true;
     const editInSlack = fromSlack && message.isOwn && !message.canEdit;
-    // Delete off with its reason: a message from Slack is changed in Slack;
-    // in a channel synced with Slack, someone else's message from Zeke is
-    // its author's to delete (the menu's short `slackModeratorMenuReason`
-    // for the server's `slackModeratorRefusal`).
-    const deleteRefusal = canDelete
-      ? null
-      : fromSlack && (message.isOwn || deleting.moderates || deleting.slackModerated)
-        ? slackMessageRefusal
-        : deleting.slackModerated && !message.isOwn && message.event === null
-          ? slackModeratorMenuReason
-          : null;
+    // Delete off with its reason: a message from Slack, once the channel is
+    // not synced, is changed in Slack.
+    const deleteRefusal =
+      !canDelete && fromSlack && (message.isOwn || deleting.moderates) ? slackMessageRefusal : null;
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -769,10 +759,8 @@ const MessageRow = memo(function MessageRow({
   editInSlack: boolean;
   /**
    * Why the More menu shows Delete off on it, or `null` for none: it came
-   * from Slack and the person would otherwise delete it (the member
-   * matched to its author, or a moderator), or, in a channel synced with
-   * Slack, it is someone else's and the person would moderate (the
-   * menu's short line, `slackModeratorMenuReason`).
+   * from Slack, the channel is no longer synced, and the person would
+   * otherwise delete it (the member matched to its author, or a moderator).
    */
   deleteRefusal: string | null;
   /** Where the person's delete of it stands, or `null` for none. */
@@ -1042,8 +1030,11 @@ const MessageRow = memo(function MessageRow({
               line={deleteProblemLine(deleteProblem, deleteServerRefusal)}
               announce={announceDeleteFailed}
               retrying="Deleting"
-              onRetry={onRetryDelete}
+              onRetry={deleteRetries(deleteServerRefusal) ? onRetryDelete : undefined}
               onCancel={onCancelDelete}
+              {...(deleteRetries(deleteServerRefusal)
+                ? {}
+                : { cancelLabel: "Dismiss", cancelling: "Dismissing" })}
             />
           ) : null}
           {showsReactions ? (

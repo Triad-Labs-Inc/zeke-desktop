@@ -4440,11 +4440,11 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   `message_deleted` applies. Another app's `bot_message` is written as
   before. The history copy and the pickup still write a bot post the map
   lacks as the Zeke Sync app (a known limit).
-- A message from Slack (one with `slack_author_id`) is edited and
-  deleted from Zeke only by its own Slack author while the channel is
-  synced (see "Writing to Slack from Zeke"); otherwise `editMessage` and
-  `deleteMessage` refuse it with the `from-slack` reason, its matched
-  author and the moderators alike, in one sentence (`slackMessageRefusal`
+- A message from Slack (one with `slack_author_id`) is edited from
+  Zeke only by its own Slack author while the channel is synced, and
+  deleted by them or a moderator only while synced (see "Writing to
+  Slack from Zeke"); otherwise `editMessage` and `deleteMessage` refuse
+  it with the `from-slack` reason, in one sentence (`slackMessageRefusal`
   in `workspacePermissions.ts`). `Message.fromSlack` tells the app (the
   cache keeps it in `from_slack`, layout 14).
 - Every reaction made in Slack is a `slack_reactions` row keyed by its
@@ -4907,10 +4907,25 @@ not reach Slack, and the window's words for it, are
   (`slackSyncOf`). There every write needs someone to go as
   (`SlackAccountNeeded`), a text of at most
   `slackTextMaxLength` counted as Slack's text (`slackLengthOf`; the box
-  counts the same), and nobody deletes another's message
-  (`slackModeratorRefusal`, checked before the account). Taking one's own
-  reaction back needs no account (Zeke only). A message from Slack is
-  changed from Zeke only by its own Slack author, and only while synced.
+  counts the same). Taking one's own reaction back needs no account
+  (Zeke only). A message from Slack is changed from Zeke only by its own
+  Slack author, and only while synced.
+- A moderator's delete of another's message there (issue #121) calls
+  `chat.delete` in the request, before the tombstone, and queues no job:
+  `deleteMessage` answers `slack-first`, the route reads
+  `planModeratorDelete` (the Slack ids, and the moderator's own encrypted
+  token), `Slack.deleteForModerator` calls Slack (a bot post with the
+  ready bot's token, anything else with the moderator's own), then the
+  route deletes again with `deletedInSlack`. Zeke never removes alone a
+  message that is in Slack: no account, a dead token, Slack's refusal, a
+  post still on its way, a rate limit (paused in `slack_pauses`) or Slack
+  out of reach each refuse with a sentence of
+  `slackModeratorDeleteRefusals`, which the window shows as it is (only
+  `isFinalDeleteRefusal`'s offer Dismiss alone). `message_not_found`
+  counts as deleted. A message never in Slack (no post job) is deleted
+  in Zeke alone. Slack's `message_deleted` first makes the second
+  delete answer `alreadyDeleted`, told to nobody; after, it finds the
+  tombstone and changes nothing. No new scope or event (`chat:write`).
 - The job is inserted in the write's own transaction, and only Zeke's
   four writes make jobs: nothing from Slack goes back.
 - Never call Slack with a token other than the job's author's, as the

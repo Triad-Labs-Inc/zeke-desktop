@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EditMessageRequest, messageChangesMaxLimit, type MessagesViewEncoded } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
-import { slackBotPostOffRefusal, slackPostedAsYouRefusal } from "@zeke/shared/workspacePermissions";
+import {
+  slackBotPostOffRefusal,
+  slackModeratorDeleteRefusals,
+  slackPostedAsYouRefusal,
+} from "@zeke/shared/workspacePermissions";
 import { Effect, Logger, Random, Schema } from "effect";
 import { afterEach } from "vitest";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -398,6 +402,51 @@ describe("Editing a message", () => {
             yield* editMessage(setup, question, "Changed again");
             const saving = yield* messages.view;
             assert.notProperty(saving.channel?.edits[0] ?? {}, "refusal");
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "shows each sentence of a moderator's delete the server could not do in Slack, and keeps the message",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, engine, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            const answering = world.server.answer;
+            const messagePath = `/api/workspaces/${engine}/channels/${general.id}/messages/${hello.id}`;
+            for (const sentence of Object.values(slackModeratorDeleteRefusals)) {
+              world.server.answer = async (input, init) =>
+                requestUrl(input).pathname === messagePath
+                  ? new Response(
+                      JSON.stringify({ _tag: "WorkspaceActionNotAllowed", message: sentence }),
+                      { status: 403, headers: { "content-type": "application/json" } },
+                    )
+                  : answering(input, init);
+              // Ada owns the workspace: Grace's message is hers to delete.
+              yield* messages.deleteMessage(ada.id, engine, general.id, hello.id);
+              const notDeleted = yield* waitForMessages(
+                (view) => view.channel?.deletes[0]?.status === "failed",
+              );
+              assert.deepStrictEqual(notDeleted.channel?.deletes, [
+                {
+                  messageId: hello.id,
+                  status: "failed",
+                  problem: "not-allowed",
+                  refusal: sentence,
+                },
+              ]);
+              assert.isDefined(
+                notDeleted.channel?.messages.find((message) => message.id === hello.id),
+              );
+              yield* messages.cancelMessageDelete(ada.id, engine, general.id, hello.id);
+              yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+            }
           }),
         );
       }),

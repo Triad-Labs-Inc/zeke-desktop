@@ -16,6 +16,7 @@ import {
   listThreadReplies,
   markChannelRead,
   markThreadRead,
+  planModeratorDelete,
   type LinkPreviewsSet,
   type ReactionSet,
   type ReplyTo,
@@ -48,7 +49,7 @@ import {
   slackPostedAsYouRefusal,
   SlackTextTooLong,
   slackMessageRefusal,
-  slackModeratorRefusal,
+  slackModeratorDeleteRefusals,
   slackTextTooLongMessage,
   TooManyReactions,
   tooManyMentionsMessage,
@@ -58,9 +59,10 @@ import {
   customEmojiSentences,
 } from "@zeke/shared";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";
 import { fileNotFound } from "./MessageFiles.ts";
+import type { ModeratorDeletePlan } from "./Slack.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
@@ -147,8 +149,41 @@ const slackBotPostOff = new WorkspaceActionNotAllowed({ message: slackBotPostOff
 const accountNeeded = (refusal: { readonly postedAsYou: boolean }) =>
   Effect.fail(refusal.postedAsYou ? slackPostedAsYou : slackAccountNeeded);
 
-/** The answer to an owner's or admin's delete of another's message in a channel synced with Slack. */
-const slackModerator = new WorkspaceActionNotAllowed({ message: slackModeratorRefusal });
+/**
+ * The answers to an owner's or admin's delete of another's message in a
+ * channel synced with Slack that cannot go to Slack now: nobody can
+ * delete it there for them, or its post is not answered yet.
+ */
+const slackModeratorNoAccount = new WorkspaceActionNotAllowed({
+  message: slackModeratorDeleteRefusals.noAccount,
+});
+const slackModeratorOnItsWay = new WorkspaceActionNotAllowed({
+  message: slackModeratorDeleteRefusals.onItsWay,
+});
+
+/**
+ * Not an answer: an owner's or admin's delete of another's message in a
+ * channel synced with Slack must be done in Slack first
+ * (`Messages.planSlackDelete`, then `Slack.deleteForModerator`), then
+ * asked again with `deletedInSlack`. The delete route catches it; it holds
+ * nothing.
+ */
+export class DeleteInSlackFirst extends Schema.TaggedError<
+  DeleteInSlackFirst,
+  { readonly brand: unique symbol }
+>()("DeleteInSlackFirst", {}) {}
+
+/** The refusals of a delete, by `MessageNotDeletable`'s reason (`slack-first` is not one). */
+const deleteRefusalOf = (
+  reason: "not-allowed" | "not-text" | "from-slack" | "synced" | "slack-pending",
+) =>
+  ({
+    "not-allowed": notYoursToDelete,
+    "from-slack": fromSlack,
+    synced: slackModeratorNoAccount,
+    "slack-pending": slackModeratorOnItsWay,
+    "not-text": notDeletable,
+  })[reason];
 
 /** The answer to a message or an edit longer than Slack takes, in a channel synced with Slack. */
 const slackTextTooLong = new SlackTextTooLong({ message: slackTextTooLongMessage });
@@ -279,8 +314,26 @@ export class Messages extends Context.Service<
      */
     readonly remove: (
       access: ChannelAccess,
+      input: {
+        readonly messageId: string;
+        /** The server deleted it in Slack already, in this request (`deleteMessage` in `@zeke/db`). */
+        readonly deletedInSlack?: boolean;
+      },
+    ) => Effect.Effect<
+      DeletedMessage,
+      ChannelWriteFailure | MessageNotFound | SlackAccountNeeded | DeleteInSlackFirst
+    >;
+
+    /**
+     * After {@link DeleteInSlackFirst}: where message `messageId` is in
+     * Slack and who deletes it there (`planModeratorDelete` in
+     * `@zeke/db`), with the same refusals as {@link remove}. `undefined`
+     * when it is no longer such a delete: the caller deletes as usual.
+     */
+    readonly planSlackDelete: (
+      access: ChannelAccess,
       input: { readonly messageId: string },
-    ) => Effect.Effect<DeletedMessage, ChannelWriteFailure | MessageNotFound | SlackAccountNeeded>;
+    ) => Effect.Effect<ModeratorDeletePlan | undefined, ChannelWriteFailure | MessageNotFound>;
 
     /**
      * The author's "Remove preview" of the link `url` of message
@@ -419,6 +472,7 @@ export class Messages extends Context.Service<
     send: () => Effect.fail(workspacesUnavailable),
     edit: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
+    planSlackDelete: () => Effect.fail(workspacesUnavailable),
     react: () => Effect.fail(workspacesUnavailable),
     setLinkPreviewRemoved: () => Effect.fail(workspacesUnavailable),
     retrySlack: () => Effect.fail(workspacesUnavailable),
@@ -493,17 +547,26 @@ export class Messages extends Context.Service<
             NoChannelAccess: channelFailures.NoChannelAccess,
             DeletedMessageNotFound: () => Effect.fail(messageNotFound),
             MessageNotDeletable: (refusal) =>
-              Effect.fail(
-                refusal.reason === "not-allowed"
-                  ? notYoursToDelete
-                  : refusal.reason === "from-slack"
-                    ? fromSlack
-                    : refusal.reason === "synced"
-                      ? slackModerator
-                      : notDeletable,
-              ),
+              refusal.reason === "slack-first"
+                ? Effect.fail(new DeleteInSlackFirst())
+                : Effect.fail(deleteRefusalOf(refusal.reason)),
             SlackAccountNeeded: accountNeeded,
             SlackBotPostOff: () => Effect.fail(slackBotPostOff),
+          }),
+        ),
+
+      planSlackDelete: (access, input) =>
+        run(planModeratorDelete(access, { ...input, slackBot })).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
+            NoChannelAccess: channelFailures.NoChannelAccess,
+            DeletedMessageNotFound: () => Effect.fail(messageNotFound),
+            MessageNotDeletable: (refusal) =>
+              // `slack-first` is never this step's answer: it plans that very delete.
+              Effect.fail(
+                deleteRefusalOf(refusal.reason === "slack-first" ? "synced" : refusal.reason),
+              ),
           }),
         ),
 

@@ -1035,10 +1035,11 @@ export const ChannelMessagesView = Schema.Struct({
    */
   slackSent: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
-   * Whether the person would delete others' messages here but the channel
-   * is synced with Slack, where Slack lets a token delete only its own
-   * (`slackModeratorRefusal`): the window shows Delete off with that
-   * reason on others' messages. Missing means not.
+   * Whether the person deletes others' messages here (`moderates`) in a
+   * channel synced with Slack: the server deletes them in Slack first, so
+   * the confirmation says so, a message from Slack is theirs to delete
+   * too (`deleteAsOf`), and a refusal comes back as one of
+   * `slackModeratorDeleteRefusals`, shown as it is. Missing means not.
    */
   slackModerated: Schema.optionalKey(Schema.Literal(true)),
   /** Whether editing and deleting can work now (see {@link EditAvailability}). */

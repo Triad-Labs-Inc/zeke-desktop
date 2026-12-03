@@ -259,6 +259,7 @@ describe("@zeke/db exports", () => {
       "pauseSlackLinkBoundaryReads",
       "pauseSlackMethod",
       "pauseSlackPeopleRead",
+      "planModeratorDelete",
       "planSlackEmojiImport",
       "postponeSlackReadMark",
       "pruneLinkPreviewUserReads",

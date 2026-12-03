@@ -62,9 +62,10 @@ export interface ListDeleting {
    */
   readonly moderates: boolean;
   /**
-   * Whether the person would delete others' messages here but for the
-   * channel's sync with Slack (`ChannelMessagesView.slackModerated`): Delete
-   * shows off on others' messages, with the reason.
+   * Whether the person deletes others' messages here in Slack too: the
+   * channel is synced with Slack (`ChannelMessagesView.slackModerated`), so
+   * a message from Slack is theirs to delete as well (`deleteAsOf`), and
+   * the confirmation says it goes from Slack too.
    */
   readonly slackModerated: boolean;
   /** The person's deletes not done yet (`ChannelMessagesView.deletes`). */
@@ -226,9 +227,10 @@ const shownOf = (
   rows: ReadonlyArray<MessageViewEncoded>,
   edits: ReadonlyArray<MessageEditViewEncoded>,
   moderates: boolean,
+  slackModerated: boolean,
 ): Shown | undefined => {
   const message = rows.find((row) => row.id === messageId);
-  const deleteAs = message === undefined ? null : deleteAsOf(message, moderates);
+  const deleteAs = message === undefined ? null : deleteAsOf(message, moderates, slackModerated);
   if (message === undefined || deleteAs === null) {
     return undefined;
   }
@@ -288,6 +290,7 @@ export function DeleteMessageDialog({
   ref,
   rows,
   moderates,
+  slackModerated,
   droppedIds,
   edits,
   viewerId,
@@ -299,6 +302,8 @@ export function DeleteMessageDialog({
   rows: ReadonlyArray<MessageViewEncoded>;
   /** Whether the person may delete others' messages here (`ChannelMessagesView.moderates`). */
   moderates: boolean;
+  /** Whether their delete of another's message goes to Slack too (`ChannelMessagesView.slackModerated`). */
+  slackModerated: boolean;
   /** The messages known deleted and dropped from the lists (`ChannelMessagesView.droppedIds`). */
   droppedIds: ReadonlyArray<string> | undefined;
   /** The edits not saved yet, whose text the rows show. */
@@ -321,7 +326,9 @@ export function DeleteMessageDialog({
   // As the list shows the message now; once it is gone, as it was when the
   // dialog opened, while the dialog closes.
   const live =
-    asked === null ? undefined : shownOf(asked.request.messageId, rows, edits, moderates);
+    asked === null
+      ? undefined
+      : shownOf(asked.request.messageId, rows, edits, moderates, slackModerated);
   const shown = live ?? asked?.atOpen ?? null;
   // Its row merely missing for a moment (not known deleted): hidden until
   // the row is back.
@@ -345,7 +352,7 @@ export function DeleteMessageDialog({
     ref,
     () => ({
       open: (request) => {
-        const atOpen = shownOf(request.messageId, rows, edits, moderates);
+        const atOpen = shownOf(request.messageId, rows, edits, moderates, slackModerated);
         if (atOpen === undefined) {
           return;
         }
@@ -357,7 +364,7 @@ export function DeleteMessageDialog({
         setOpen(true);
       },
     }),
-    [rows, moderates, edits],
+    [rows, moderates, slackModerated, edits],
   );
 
   /** The row of the message asked about, if it is still in the list. */
@@ -406,7 +413,8 @@ export function DeleteMessageDialog({
     return focusRowMore() ?? listTextBox(content.current) ?? listScroller(content.current);
   };
 
-  const words = shown === null ? null : deleteDialogWords(shown.deleteAs, shown.authorName);
+  const words =
+    shown === null ? null : deleteDialogWords(shown.deleteAs, shown.authorName, slackModerated);
   const mentions =
     shown === null
       ? mentionNamesOf(null, viewerId, false)

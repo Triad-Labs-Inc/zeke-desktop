@@ -998,9 +998,9 @@ export const messagesForView = (
      */
     readonly slackWritable: boolean;
     /**
-     * Whether the person would delete others' messages here but for the
-     * channel's sync with Slack (`ChannelMessagesView.slackModerated`);
-     * missing counts as no.
+     * Whether the person deletes others' messages here in Slack too: the
+     * channel is synced (`ChannelMessagesView.slackModerated`); missing
+     * counts as no.
      */
     readonly slackModerated?: boolean;
     /**

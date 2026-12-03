@@ -538,7 +538,8 @@ export {
   slackAccountNeededRefusal,
   slackBotPostOffRefusal,
   slackMessageRefusal,
-  slackModeratorRefusal,
+  slackModeratorDeleteRefusals,
+  isFinalDeleteRefusal,
   slackPostedAsYouRefusal,
   slackTextTooLongMessage,
 } from "./workspacePermissions.ts";

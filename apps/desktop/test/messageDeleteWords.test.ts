@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { slackModeratorDeleteRefusals } from "@zeke/shared/workspacePermissions";
 import {
   deleteDialogWords,
   deleteProblemLine,
+  deleteRetries,
   offersEdit,
 } from "../src/renderer/lib/messageDeletes.ts";
 
@@ -28,6 +30,28 @@ describe("deleteDialogWords", () => {
       title: "Delete this message?",
       description: "It is removed for everyone and cannot be brought back.",
     });
+  });
+});
+
+describe("a moderator's delete in a channel synced with Slack", () => {
+  it("says it goes in Slack too, only for someone else's message", () => {
+    assert.deepStrictEqual(deleteDialogWords("moderator", "Maya", true), {
+      title: "Delete Maya's message?",
+      description:
+        "It is removed for everyone and cannot be brought back. It will be deleted in Slack too. Maya is not told.",
+    });
+    assert.strictEqual(
+      deleteDialogWords("own", "Ada Lovelace", true).description,
+      "It is removed for everyone and cannot be brought back.",
+    );
+  });
+
+  it("offers Try again unless Slack or Zeke would refuse it again as it is", () => {
+    assert.isFalse(deleteRetries(slackModeratorDeleteRefusals.refused));
+    assert.isFalse(deleteRetries(slackModeratorDeleteRefusals.noAccount));
+    assert.isTrue(deleteRetries(slackModeratorDeleteRefusals.unreachable));
+    assert.isTrue(deleteRetries(slackModeratorDeleteRefusals.onItsWay));
+    assert.isTrue(deleteRetries(null));
   });
 });
 
