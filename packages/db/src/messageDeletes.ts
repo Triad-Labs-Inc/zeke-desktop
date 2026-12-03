@@ -34,6 +34,9 @@ import {
   queueSlackJob,
   type SlackAccountNeeded,
   type SlackBotPostOff,
+  type SlackPost,
+  slackPostOf,
+  type SlackSync,
   slackSyncOf,
 } from "./slackOutbound.ts";
 
@@ -105,22 +108,49 @@ export class DeletedMessageNotFound extends Schema.TaggedError<
  * The person may not delete this message: `canDeleteMessage` refuses
  * (`not-allowed`: someone else's message, for anyone but an owner or admin
  * in a channel), it is a conversation's history line, which nobody
- * deletes (`not-text`), it came from a linked Slack channel and the
+ * deletes (`not-text`), or it came from a linked Slack channel and the
  * person's own connected Slack account is not its Slack author
- * (`from-slack`, also once the channel is no longer synced), or it is
- * someone else's in a channel synced with Slack (`synced`: an owner or
- * admin deletes it in Slack, with Slack's own rights; Zeke never deletes
- * with another person's token).
+ * (`from-slack`, also once the channel is no longer synced).
+ *
+ * An owner's or admin's delete of someone else's message in a channel
+ * synced with Slack ({@link ModeratorSlackDelete}) has its own reasons:
+ * nobody can delete it in Slack for them (`synced`: Zeke never removes a
+ * message from Zeke alone while it is in Slack), it may be in Slack but
+ * Zeke does not know where yet (`slack-pending`: its post is not answered,
+ * or a post whose call may have gone failed), or its post of files was
+ * never found in Slack (`slack-lost`).
  */
 export class MessageNotDeletable extends Schema.TaggedError<
   MessageNotDeletable,
   { readonly brand: unique symbol }
 >()("MessageNotDeletable", {
-  reason: Schema.Literals(["not-allowed", "not-text", "from-slack", "synced"]),
+  reason: Schema.Literals([
+    "not-allowed",
+    "not-text",
+    "from-slack",
+    "synced",
+    "slack-pending",
+    "slack-lost",
+  ]),
 }) {}
 
-/** What {@link deleteMessage} answers. */
+/** What {@link deleteMessage} answers: deleted, or {@link DeleteInSlackFirst}. */
+export type MessageDeleteOutcome = DeletedMessage | DeleteInSlackFirst;
+
+/**
+ * An owner's or admin's delete of someone else's message in a channel
+ * synced with Slack that must be done in Slack first: nothing was written.
+ * The server deletes it there as `plan` says, then asks
+ * {@link deleteMessage} again with `deletedInSlack: plan`.
+ */
+export interface DeleteInSlackFirst {
+  readonly kind: "inSlackFirst";
+  readonly plan: ModeratorSlackDelete;
+}
+
+/** A message {@link deleteMessage} deleted. */
 export interface DeletedMessage {
+  readonly kind: "deleted";
   /**
    * The rows the delete changed, in ascending order of `change`, as the
    * changed messages read them: the tombstone, then for a reply its parent
@@ -145,6 +175,13 @@ export interface DeletedMessage {
    * author (`slackOutbound.ts`); missing when nothing goes to Slack.
    */
   readonly slackJobId?: string;
+  /**
+   * A delete already deleted in Slack (`deletedInSlack`) found the message
+   * deleted already: Slack's own `message_deleted` came first. `messages`
+   * are the rows as they stand, nothing was written, and nobody needs
+   * telling again.
+   */
+  readonly alreadyDeleted?: true;
 }
 
 /**
@@ -164,9 +201,11 @@ export interface DeletedMessage {
  *    in a one-to-one whose other person left: removing one's own words
  *    needs no right to post), and in a channel its owner and admins; else
  *    {@link MessageNotDeletable} (`not-allowed`);
- * 4. in a channel synced with Slack (`slackOutbound.ts`), only their own
- *    message (`synced` for an owner's or admin's delete of another's,
- *    checked first: no account would let them), the token that posted it
+ * 4. in a channel synced with Slack (`slackOutbound.ts`), an owner's or
+ *    admin's delete of another's message answers {@link DeleteInSlackFirst}
+ *    while it is in Slack ({@link moderatorStepOf}: never deleted in Zeke
+ *    alone), and asked again with `deletedInSlack` is done in Zeke with no
+ *    job. Their own message goes with the token that posted it
  *    (`checkSlackChange`: the bot's for a bot post, else the deleter's own
  *    connected Slack account, {@link SlackAccountNeeded}; a bot post
  *    while the bot is off, {@link SlackBotPostOff}), and for a
@@ -189,9 +228,19 @@ export const deleteMessage = (
     readonly messageId: string;
     /** `SLACK_BOT=on`: Zeke Sync posts and deletes for people without an account. */
     readonly slackBot?: boolean;
+    /**
+     * The server deleted it in Slack already, in this request, as the plan
+     * of an earlier {@link DeleteInSlackFirst} said. Server-only: it is
+     * deleted in Zeke with no job while Slack still holds it at that place
+     * or it is not in Slack, and one found deleted already is answered as
+     * done ({@link DeletedMessage.alreadyDeleted}). Anything else answers
+     * {@link DeleteInSlackFirst} or refuses again, never deleting in Zeke
+     * alone.
+     */
+    readonly deletedInSlack?: ModeratorSlackDelete;
   },
 ): Effect.Effect<
-  DeletedMessage,
+  MessageDeleteOutcome,
   | NotAWorkspaceMember
   | NoChannelAccess
   | DeletedMessageNotFound
@@ -231,6 +280,12 @@ export const deleteMessage = (
           )
           .pipe(Effect.mapError(toDatabaseError));
         if (row === undefined) {
+          if (input.deletedInSlack !== undefined) {
+            const already = yield* alreadyDeletedOf(tx, access, input.messageId);
+            if (already !== undefined) {
+              return already;
+            }
+          }
           return yield* new DeletedMessageNotFound();
         }
         if (row.kind !== "text") {
@@ -244,8 +299,30 @@ export const deleteMessage = (
           channel.kind === "channel"
             ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
             : undefined;
-        if (sync !== undefined && !isAuthor) {
-          return yield* new MessageNotDeletable({ reason: "synced" });
+        if (!isAuthor && sync !== undefined) {
+          const post = yield* slackPostOf(tx, access, row.id);
+          const done = input.deletedInSlack;
+          // Deleted in Slack in this request, where Slack still holds it.
+          const deletedThere =
+            done !== undefined && post.place !== undefined && samePlace(done, post.place);
+          if (!deletedThere) {
+            const step = moderatorStepOf(post, sync);
+            if (step.kind === "refused") {
+              return yield* new MessageNotDeletable({ reason: step.reason });
+            }
+            if (step.kind !== "zeke-only") {
+              return { kind: "inSlackFirst", plan: step } as const;
+            }
+          }
+        }
+        // A moderator's delete not in Slack, or deleted there already in
+        // this request (the channel may have stopped being synced since):
+        // Zeke follows, with no job.
+        if (!isAuthor && (sync !== undefined || input.deletedInSlack !== undefined)) {
+          const removedFiles =
+            row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
+          const deleted = yield* tombstoneMessage(tx, access, row);
+          return { kind: "deleted", ...deleted, removedFiles } as const;
         }
         const change =
           sync === undefined
@@ -268,17 +345,121 @@ export const deleteMessage = (
           row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
         const deleted = yield* tombstoneMessage(tx, access, row);
         if (!deletesInSlack) {
-          return { ...deleted, removedFiles };
+          return { kind: "deleted", ...deleted, removedFiles } as const;
         }
         const slackJobId = yield* queueSlackJob(tx, access, sync, {
           messageId: row.id,
           as: deleteAs,
           kind: "delete",
         });
-        return { ...deleted, removedFiles, slackJobId };
+        return { kind: "deleted", ...deleted, removedFiles, slackJobId } as const;
       }),
     );
   }).pipe(Effect.withSpan("deleteMessage"));
+
+/**
+ * Where an owner's or admin's delete of someone else's message in a
+ * channel synced with Slack goes in Slack (issue #121), and who makes it:
+ * the Zeke Sync bot for its own post (`bot`), else the moderator's own
+ * connected account (`person`), whose token the server reads itself
+ * (`Slack.withAccountToken`); Slack decides whether that account may.
+ */
+export type ModeratorSlackDelete = {
+  readonly kind: "bot" | "person";
+  readonly slackChannelId: string;
+  readonly slackTs: string;
+};
+
+/**
+ * How an owner's or admin's delete of someone else's message in a channel
+ * synced with Slack goes, from where it stands in Slack ({@link SlackPost},
+ * read under the channel's lock) and the channel's sync. Zeke never
+ * removes a message from Zeke alone while it may be in Slack, and a
+ * refusal from Slack must come before Zeke deletes anything, so the server
+ * deletes it in Slack first, in the request, then in Zeke with no job:
+ *
+ * - mapped: the bot deletes its own post while it is on and ready, else
+ *   the moderator's own account ({@link ModeratorSlackDelete}); with
+ *   neither, `synced` (Zeke points to Slack);
+ * - not mapped but posted: `slack-pending` while Zeke waits for Slack's
+ *   answer, `slack-lost` for a post of files Slack never named;
+ * - not posted: `slack-pending` when a post whose call may have gone
+ *   failed, else `zeke-only` (it never reached Slack).
+ */
+const moderatorStepOf = (
+  post: SlackPost,
+  sync: SlackSync,
+):
+  | ModeratorSlackDelete
+  | { readonly kind: "zeke-only" }
+  | { readonly kind: "refused"; readonly reason: "synced" | "slack-pending" | "slack-lost" } => {
+  if (post.place !== undefined) {
+    if (post.poster === "bot" && sync.bot !== null && sync.bot.ready) {
+      return { kind: "bot", ...post.place };
+    }
+    return sync.slackUserId === null
+      ? { kind: "refused", reason: "synced" }
+      : { kind: "person", ...post.place };
+  }
+  if (post.poster !== undefined) {
+    return { kind: "refused", reason: post.shareLost ? "slack-lost" : "slack-pending" };
+  }
+  return post.mayHaveGone ? { kind: "refused", reason: "slack-pending" } : { kind: "zeke-only" };
+};
+
+/** Whether a plan done in Slack names the message where the map holds it now. */
+const samePlace = (
+  done: ModeratorSlackDelete,
+  place: { readonly slackChannelId: string; readonly slackTs: string },
+) => done.slackChannelId === place.slackChannelId && done.slackTs === place.slackTs;
+
+/**
+ * A delete already done in Slack (`deletedInSlack`) whose message Slack's
+ * own `message_deleted` deleted first: the rows as they stand (the
+ * tombstone, and for a reply its parent), so the app drops it as for a
+ * delete of its own. `undefined` when no deleted message of this channel
+ * has that id.
+ */
+const alreadyDeletedOf = (tx: Transaction, access: ChannelScope, messageId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* tx
+      .select({
+        id: messages.id,
+        sequence: messages.sequence,
+        parentMessageId: messages.parentMessageId,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.workspaceId, access.workspaceId),
+          eq(messages.channelId, access.channelId),
+          eq(messages.id, messageId),
+          sql`${messages.deletedAt} is not null`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return undefined;
+    }
+    const ids = row.parentMessageId === null ? [row.id] : [row.id, row.parentMessageId];
+    const rows = yield* selectMessages(tx, access, inArray(messages.id, ids), {
+      order: "ascending",
+      limit: ids.length,
+      by: "change",
+    }).pipe(Effect.mapError(toDatabaseError));
+    const shown = yield* toChannelMessages(tx, access, rows);
+    const answer: DeletedMessage = {
+      kind: "deleted",
+      messages: shown,
+      change: Math.max(0, ...shown.map((message) => message.change ?? 0)),
+      countsChanged: false,
+      mentionsRemoved: false,
+      sequence: row.sequence,
+      removedFiles: [],
+      alreadyDeleted: true,
+    };
+    return answer;
+  });
 
 /**
  * Takes a reply just deleted out of its parent's thread summary, in one

@@ -5,7 +5,7 @@ import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Data
 import {
   chooseSlackPoster,
   type SlackSync,
-  slackPosterStatement,
+  slackPostStatement,
   slackReactionAs,
 } from "../src/slackOutbound.ts";
 import { storedSlackEventStatement } from "../src/slackInbox.ts";
@@ -14,7 +14,9 @@ import { analyzePlanDatabase, atPlanDatabase, planTestTimeout } from "./testData
 /**
  * Who a write to Slack goes as, decided in the write: the rules as
  * functions of what the write read (`chooseSlackPoster`,
- * `slackReactionAs`), and the plan of reading who posted a message. The
+ * `slackReactionAs`), and the plan of reading where a message stands in
+ * Slack (`slackPostStatement`: who posted it, for an edit's or a delete's
+ * token, and where the map holds it, for a moderator's delete). The
  * routes' tests (`slackBotPosts.test.ts` in the server) run every cell
  * against Postgres and the stand-in for Slack.
  */
@@ -81,15 +83,15 @@ describe("who a new post goes as", () => {
   });
 });
 
-describe("who posted a message", () => {
+describe("where a message stands in Slack (who posted it, where, a post that may have gone)", () => {
   it.live(
-    "is read through the map's index on the message, then slack_outbound_message_idx",
+    "is read through the map's index on the message, then slack_outbound_message_idx for each post read",
     () =>
       atPlanDatabase(
         Effect.gen(function* () {
           yield* analyzePlanDatabase;
           const drizzle = drizzleOf(yield* Database);
-          const statement = slackPosterStatement(
+          const statement = slackPostStatement(
             {
               workspaceId: crypto.randomUUID(),
               channelId: crypto.randomUUID(),

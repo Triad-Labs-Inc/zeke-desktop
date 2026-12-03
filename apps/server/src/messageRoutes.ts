@@ -1,4 +1,4 @@
-import type { ChannelMessagePage, PageBy } from "@zeke/db";
+import type { ChannelAccess, ChannelMessagePage, PageBy, WorkspaceMember } from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -29,6 +29,7 @@ import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
 import { readLinkPreviewsLater, routeLinkPreviews } from "./linkPreviewRoutes.ts";
@@ -39,7 +40,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { Messages } from "./Messages.ts";
+import { Messages, moderatorDeleteRefusals } from "./Messages.ts";
 import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
@@ -512,16 +513,43 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
   });
 
 /**
+ * A delete, and for an owner's or admin's delete of another's message in
+ * a channel synced with Slack that answers `inSlackFirst`, the delete in
+ * Slack first, in this request (`Slack.deleteForModerator`), then in Zeke
+ * with `deletedInSlack`: Zeke never removes a message from Zeke alone
+ * while it is in Slack, and a refusal from Slack leaves it everywhere.
+ * Should the second ask want Slack again (where the map holds it moved
+ * meanwhile), it is refused as on its way: nothing is deleted in Zeke.
+ */
+const removeMessage = (member: WorkspaceMember, access: ChannelAccess, messageId: string) =>
+  Effect.gen(function* () {
+    const messages = yield* Messages;
+    const first = yield* messages.remove(access, { messageId });
+    if (first.kind === "deleted") {
+      return first;
+    }
+    yield* (yield* Slack).deleteForModerator(member, first.plan);
+    const after = yield* messages.remove(access, { messageId, deletedInSlack: first.plan });
+    if (after.kind === "deleted") {
+      return after;
+    }
+    return yield* moderatorDeleteRefusals.onItsWay;
+  });
+
+/**
  * `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`,
  * optionally `?positions=1`.
  */
 const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
-    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const member = yield* signedInMember(rawWorkspaceId);
+    const access = yield* (yield* Channels).accessTo(member, rawChannelId);
     const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType;
-    const deleted = yield* (yield* Messages).remove(access, { messageId: rawMessageId });
-    yield* tellMessageDeleted(access, deleted);
+    const deleted = yield* removeMessage(member, access, rawMessageId);
+    if (deleted.alreadyDeleted !== true) {
+      yield* tellMessageDeleted(access, deleted);
+    }
     yield* sendToSlack(deleted.slackJobId);
     // Its files' bytes, then their rows, after the commit and in the background.
     yield* removeFilesInBackground(deleted.removedFiles);

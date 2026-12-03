@@ -7,11 +7,15 @@ import type {
   SlackViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { slackAccountNeededRefusal, slackMessageRefusal } from "@zeke/shared/workspacePermissions";
+import {
+  slackAccountNeededRefusal,
+  slackMessageRefusal,
+  slackModeratorDeleteRefusals,
+} from "@zeke/shared/workspacePermissions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { slackLockedReason } from "../src/renderer/components/slack-connect-bar.tsx";
-import { slackModeratorMenuReason } from "../src/renderer/lib/rowsBlocked.ts";
+import { deletedInSlackToo } from "../src/renderer/lib/messageDeletes.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -536,6 +540,36 @@ const withSlack = (
   return { ...view, channel: { ...view.channel!, ...extra } };
 };
 
+/** The workspaces with Ada an admin of the Analytical Engine. */
+const adminWorkspaces: WorkspacesViewEncoded = {
+  ...workspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role: "admin" }],
+    },
+  ],
+};
+
+/** Grace's message, kept after Ada's delete was refused with `refusal`. */
+const shownWithRefusal = (refusal: string) => {
+  cleanup();
+  stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: adminWorkspaces,
+    channels,
+    messages: withSlack([others("m-zeke", "Still here", false)], {
+      moderates: true,
+      slackModerated: true,
+      deletes: [{ messageId: "m-zeke", status: "failed", problem: "not-allowed", refusal }],
+    }),
+    slack: slack("connected"),
+  });
+  render(<App />);
+  return screen.findByRole("region", { name: "Messages in #general" });
+};
+
 /** Ada's message `id` that did not reach Slack, for `reason`. */
 const reasoned = (id: string, text: string, reason: string) => ({
   ...own(text, true),
@@ -683,50 +717,83 @@ describe("what did not reach Slack, more", () => {
     expect(again.textContent).toContain(`Not deleted. ${slackAccountNeededRefusal}.`);
   });
 
-  it("shows a moderator Delete off with why: another member's message is theirs to delete, Slack's is Slack's", async () => {
+  it("offers a moderator Delete of anyone's message, from Zeke or from Slack, saying it goes in Slack too", async () => {
     const user = userEvent.setup();
     stubZeke({
       view: { ...emptyView, accounts: [adaAccount] },
-      workspaces: {
-        ...workspaces,
-        accounts: [
-          {
-            accountId: adaAccount.id,
-            status: "loaded",
-            workspaces: [{ id: engineId, name: "Analytical Engine", role: "admin" }],
-          },
-        ],
-      },
+      workspaces: adminWorkspaces,
       channels,
       messages: withSlack(
         [others("m-zeke", "From Zeke", false), others("m-slack", "From Slack", true)],
-        {
-          slackModerated: true,
-        },
+        { moderates: true, slackModerated: true },
       ),
       slack: slack("connected"),
     });
     render(<App />);
     const list = await screen.findByRole("region", { name: "Messages in #general" });
-    const menuOf = async (text: string) => {
+    const openMenu = async (text: string) => {
       const row = within(list)
         .getAllByRole("listitem")
         .find((item) => item.textContent?.includes(text))!;
       await user.hover(row);
       const bar = within(row).getByRole("toolbar", { name: "Message actions" });
       await user.click(within(bar).getByRole("button", { name: "More" }));
-      const menu = await screen.findByRole("menu");
-      const items = within(menu).getAllByRole("menuitem").map(menuItemWords);
-      await user.keyboard("{Escape}");
-      return items;
+      return screen.findByRole("menu");
     };
-    expect(await menuOf("From Zeke")).toEqual([
-      "Copy text",
-      `Delete message…, ${slackModeratorMenuReason}`,
-    ]);
-    expect(await menuOf("From Slack")).toEqual([
-      "Copy text",
-      `Delete message…, ${slackMessageRefusal}`,
-    ]);
+    for (const text of ["From Zeke", "From Slack"]) {
+      const menu = await openMenu(text);
+      expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
+        "Copy text",
+        "Delete message…\u2066Backspace\u2069",
+      ]);
+      await user.keyboard("{Escape}");
+    }
+    const menu = await openMenu("From Slack");
+    await user.click(within(menu).getByRole("menuitem", { name: /Delete message…/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain(deletedInSlackToo);
+  });
+
+  it("offers a member no Delete of someone else's message in a synced channel", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: withSlack([others("m-zeke", "From Zeke", false)]),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("From Zeke"))!;
+    await user.hover(row);
+    const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual(["Copy text"]);
+  });
+
+  it("shows a moderator's delete Slack refused as the server said, with Dismiss alone; one Slack may yet take keeps Try again", async () => {
+    for (const refusal of [
+      slackModeratorDeleteRefusals.refused,
+      slackModeratorDeleteRefusals.noAccount,
+    ]) {
+      const list = await shownWithRefusal(refusal);
+      expect(list.textContent).toContain("Still here");
+      expect(list.textContent).toContain(`Not deleted. ${refusal}`);
+      expect(within(list).getByRole("button", { name: "Dismiss" })).toBeTruthy();
+      expect(within(list).queryByRole("button", { name: "Try again" })).toBeNull();
+    }
+    for (const refusal of [
+      slackModeratorDeleteRefusals.unreachable,
+      slackModeratorDeleteRefusals.onItsWay,
+    ]) {
+      const list = await shownWithRefusal(refusal);
+      expect(list.textContent).toContain(`Not deleted. ${refusal}`);
+      expect(within(list).getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(within(list).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    }
   });
 });

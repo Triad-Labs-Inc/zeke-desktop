@@ -165,10 +165,13 @@ export {
   MessageNotEditable,
 } from "./messageEdits.ts";
 export {
+  type DeleteInSlackFirst,
   type DeletedMessage,
   DeletedMessageNotFound,
   deleteMessage,
+  type MessageDeleteOutcome,
   MessageNotDeletable,
+  type ModeratorSlackDelete,
 } from "./messageDeletes.ts";
 export {
   MessageNotReactable,

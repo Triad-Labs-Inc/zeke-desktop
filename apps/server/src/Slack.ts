@@ -42,6 +42,7 @@ import {
   listStuckSlackFiles,
   type FileObjects,
   markSlackAccountDead,
+  type ModeratorSlackDelete,
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
   markSlackAppUninstalled,
@@ -189,6 +190,7 @@ import { toPersonInput } from "./slack/slackUsers.ts";
 import { Rooms } from "./Rooms.ts";
 import { makeSlackInbox } from "./slack/slackInbox.ts";
 import { makeBotMembership } from "./slack/slackBotMembership.ts";
+import { makeModeratorSlackDelete } from "./slack/slackModeratorDeletes.ts";
 import {
   defaultHistorySettings,
   type HistorySettings,
@@ -906,6 +908,17 @@ export class Slack extends Context.Service<
       call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
     ) => Effect.Effect<Option.Option<A>, E | SlackTokenRevoked | WorkspacesUnavailable>;
 
+    /**
+     * An owner's or admin's delete of someone else's message in a channel
+     * synced with Slack, done in Slack first, in the request, as the plan
+     * of `deleteMessage` in `@zeke/db` says (`slack/slackModeratorDeletes.ts`
+     * says the answers). Zeke then deletes it with `deletedInSlack`.
+     */
+    readonly deleteForModerator: (
+      member: WorkspaceMember,
+      plan: ModeratorSlackDelete,
+    ) => Effect.Effect<void, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
     /** Whether a request to the events address is Slack's (`slackSignature.ts`). */
     readonly isSigned: (input: {
       readonly timestamp: string | undefined;
@@ -1146,6 +1159,7 @@ export class Slack extends Context.Service<
     personChanged: () => Effect.fail(workspacesUnavailable),
     withAccountToken: () => Effect.fail(workspacesUnavailable),
     withBotToken: () => Effect.fail(workspacesUnavailable),
+    deleteForModerator: () => Effect.fail(workspacesUnavailable),
     isSigned: () => Effect.succeed(false),
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
@@ -1639,6 +1653,32 @@ export class Slack extends Context.Service<
           ),
         );
       });
+
+    const deleteForModerator = makeModeratorSlackDelete({
+      setUp: setUp !== undefined,
+      run: (query) => run(query).pipe(Effect.catchTags(databaseFailures)),
+      slackApi,
+      withAccountToken,
+      withBotToken,
+      botCheckStart: run(slackBotCheckStart).pipe(Effect.catchTags(databaseFailures)),
+      botNotInChannel: (input) =>
+        Effect.gen(function* () {
+          const bot = yield* run(findSlackBotToken(input.workspaceId));
+          if (bot === undefined) {
+            return;
+          }
+          const changed = yield* run(
+            markSlackBotNotInChannel({ ...input, botUserId: bot.botUserId }),
+          );
+          if (changed) {
+            yield* tellBotChanged(input.workspaceId);
+          }
+        }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Noting Zeke Sync out of a linked Slack channel failed."),
+          ),
+        ),
+    });
 
     /** A connected account's token for a read that acts for nobody (`listSlackReadTokens`). */
     const withReadToken = <A, E = SlackCallFailure>(
@@ -2842,6 +2882,8 @@ export class Slack extends Context.Service<
       withAccountToken,
 
       withBotToken,
+
+      deleteForModerator,
 
       isSigned: ({ timestamp, signature, body }) =>
         setUp === undefined

@@ -57,7 +57,8 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   a post answers a new `ts` and joins the channel's messages (a reply
  *   under its `thread_ts`, a `thread_broadcast` with `reply_broadcast`);
  *   `msg_too_long` past 4,000 characters; only the person's own message is
- *   updated (`cant_update_message`) or deleted (`cant_delete_message`),
+ *   updated (`cant_update_message`) or deleted (`cant_delete_message`,
+ *   but anyone's by a person {@link FakeSlack.letDeleteAny} names),
  *   `message_not_found` for a `ts` it lacks; `already_reacted` and
  *   `no_reaction`. Every such call is kept, with its form, in
  *   {@link FakeSlack.written}
@@ -575,6 +576,9 @@ export const makeFakeSlack = () => {
   const failing = new Set<string>();
   const losing = new Set<string>();
   const refusing = new Map<string, string>();
+  // People whose tokens Slack lets delete anyone's message (a Slack owner
+  // or admin, as a workspace's settings may allow).
+  const deletingAny = new Set<string>();
   /** Every write Zeke made as a person: the method, whose token, and the form sent. */
   const written: Array<{
     readonly method: string;
@@ -1191,7 +1195,7 @@ export const makeFakeSlack = () => {
           return json({ ok: true, channel: channel.id, ts: target.ts, text });
         }
         if (method === "chat.delete") {
-          if (!postedWith(target, known)) {
+          if (!postedWith(target, known) && !deletingAny.has(known.userId)) {
             return json({ ok: false, error: "cant_delete_message" });
           }
           full.splice(index, 1);
@@ -1700,6 +1704,8 @@ export const makeFakeSlack = () => {
     rateLimitNext: (method: string, seconds: number) => void rateLimited.set(method, seconds),
     /** The next call of `method` answers 500. */
     failNext: (method: string) => void failing.add(method),
+    /** Slack lets person `userId`'s tokens delete anyone's message from now on, as an admin. */
+    letDeleteAny: (userId: string) => void deletingAny.add(userId),
     /** Every call of `method` from now on answers `ok: false` with `error`; `null` stops. */
     refuseCalls: (method: string, error: string | null) =>
       void (error === null ? refusing.delete(method) : refusing.set(method, error)),

@@ -51,7 +51,7 @@ import {
   SlackPeoplePage,
   slackAccountNeededRefusal,
   slackEventsPath,
-  slackModeratorRefusal,
+  slackModeratorDeleteRefusals,
   SlackSyncRetried,
   slackTextTooLongMessage,
   workspaceChannelsPath,
@@ -865,7 +865,7 @@ describe("what members write in a channel synced with Slack", () => {
   );
 
   it.live(
-    "a message from Slack: its own Slack author edits it there from Zeke; a moderator deletes nobody else's",
+    "a message from Slack: its own Slack author edits it there from Zeke; a moderator's delete Slack refuses is refused",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -892,12 +892,14 @@ describe("what members write in a channel synced with Slack", () => {
           assert.strictEqual(update?.userId, team.slack.people.ada.id);
           assert.strictEqual(update?.form["ts"], ts);
           const linusMessage = yield* sent(team, linked, team.linus, "Linus's own");
+          yield* team.takeOutbound();
+          // Slack lets Ada's token delete only her own: refused, left everywhere.
           const moderator = yield* team.fetchSlack(
             messagePath(team.workspaceId, linked.channelId, linusMessage.id),
             jsonRequest("DELETE", team.ada.token, {}),
           );
           assert.strictEqual(moderator.status, 403);
-          assert.include(yield* bodyText(moderator), slackModeratorRefusal);
+          assert.include(yield* bodyText(moderator), slackModeratorDeleteRefusals.refused);
         }),
       ),
     timeout,

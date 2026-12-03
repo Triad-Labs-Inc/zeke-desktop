@@ -702,6 +702,7 @@ function ThreadReplies({
         ref={dialogRef}
         rows={rows}
         moderates={moderates}
+        slackModerated={messages.view?.channel?.slackModerated === true}
         droppedIds={droppedIds}
         edits={edits}
         viewerId={entry.accountId}

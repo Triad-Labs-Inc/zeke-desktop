@@ -37,7 +37,11 @@ import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageReactions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  deletedForTests,
+  insertMessagesForTests,
+} from "../src/testing.ts";
 import {
   atLocalDatabase,
   analyzePlanDatabase,
@@ -542,7 +546,9 @@ describe("a reaction racing", () => {
                 Effect.result(
                   setReaction(linus, { messageId: sent.message.id, emoji: "👍", on: true }),
                 ),
-                deleteMessage(access, { messageId: sent.message.id }),
+                deleteMessage(access, { messageId: sent.message.id }).pipe(
+                  Effect.flatMap(deletedForTests),
+                ),
               ],
               { concurrency: "unbounded" },
             );
@@ -718,7 +724,7 @@ describe("deleting a reacted message", () => {
           yield* team.react(team.owner, team.generalId, parent.message.id, "🎉");
           const removed = yield* deleteMessage(yield* team.accessOf(team.ada, team.generalId), {
             messageId: parent.message.id,
-          });
+          }).pipe(Effect.flatMap(deletedForTests));
           assert.deepStrictEqual(removed.messages[0]?.reactions, []);
           assert.deepStrictEqual(yield* storedReactions(parent.message.id), []);
           const shown = (yield* team.mainList(team.owner, team.generalId)).messages[0];

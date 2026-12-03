@@ -12,7 +12,11 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
-import { slackBotPostOffRefusal, slackPostedAsYouRefusal } from "@zeke/shared/workspacePermissions";
+import {
+  slackBotPostOffRefusal,
+  slackModeratorDeleteRefusals,
+  slackPostedAsYouRefusal,
+} from "@zeke/shared/workspacePermissions";
 import { refusalSentence, slackAccountSentence } from "../serverRefusals.ts";
 import {
   type DeleteMessageFailure,
@@ -352,14 +356,22 @@ export const classifyMessageChangeFailure = (
 /**
  * The server's sentence for a refused edit or delete, when it is one the
  * window shows as it is: a message posted through Zeke Sync while it is
- * off (`slackBotPostOffRefusal`), or one posted to Slack as its author
- * whose account is gone (`slackPostedAsYouRefusal`). Any other keeps the
- * window's own words, as before.
+ * off (`slackBotPostOffRefusal`), one posted to Slack as its author whose
+ * account is gone (`slackPostedAsYouRefusal`), or a moderator's delete in
+ * a channel synced with Slack that Slack or Zeke could not do
+ * (`slackModeratorDeleteRefusals`). Any other keeps the window's own
+ * words, as before.
  */
 const shownRefusal = (sentence: string | undefined) =>
-  sentence === slackBotPostOffRefusal || sentence === slackPostedAsYouRefusal
+  sentence === slackBotPostOffRefusal ||
+  sentence === slackPostedAsYouRefusal ||
+  moderatorDeleteSentences.has(sentence ?? "")
     ? sentence
     : undefined;
+
+const moderatorDeleteSentences: ReadonlySet<string> = new Set(
+  Object.values(slackModeratorDeleteRefusals),
+);
 
 /** {@link classifyMessageChangeFailure}, with the refusals only an edit gets. */
 export const classifyEditFailure = (failure: EditMessageFailure): EditFailureOutcome => {

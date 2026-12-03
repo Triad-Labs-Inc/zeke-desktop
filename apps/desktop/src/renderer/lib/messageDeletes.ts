@@ -36,20 +36,26 @@ export const offersEdit = (
  * name, and says they are not told; with no author (an account deleted
  * since, `authorName` null) nobody is there to tell, so it reads as for
  * the person's own. A name ending in "s" takes "'s" all the same: simple,
- * and never wrong to read.
+ * and never wrong to read. A moderator's delete in a channel synced with
+ * Slack (`slackModerated`) is done in Slack first, so it says so.
  */
 export const deleteDialogWords = (
   deleteAs: "own" | "moderator",
   authorName: string | null,
+  slackModerated = false,
 ): { readonly title: string; readonly description: string } => {
   const removed = "It is removed for everyone and cannot be brought back.";
+  const inSlack = deleteAs === "moderator" && slackModerated ? ` ${deletedInSlackToo}` : "";
   return deleteAs === "own" || authorName === null
-    ? { title: "Delete this message?", description: removed }
+    ? { title: "Delete this message?", description: `${removed}${inSlack}` }
     : {
         title: `Delete ${authorName}'s message?`,
-        description: `${removed} ${authorName} is not told.`,
+        description: `${removed}${inSlack} ${authorName} is not told.`,
       };
 };
+
+/** What a moderator's confirmation adds in a channel synced with Slack. */
+export const deletedInSlackToo = "It will be deleted in Slack too.";
 
 /** What a failed delete says under its message, after "Not deleted." */
 const problemSentences: Readonly<Record<MessageDeleteProblem, string>> = {

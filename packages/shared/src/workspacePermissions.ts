@@ -416,14 +416,47 @@ export const slackBotPostOffRefusal =
   "This message was posted through Zeke Sync, which is off. Try again later.";
 
 /**
- * The refusal of an owner's or admin's delete of someone else's message in
- * a channel synced with Slack: Slack lets a person's token delete only
- * what that person may delete in Slack
- * (https://docs.slack.dev/reference/methods/chat.delete), and Zeke never
- * deletes with someone else's token.
+ * The refusals of an owner's or admin's delete of someone else's message
+ * in a channel synced with Slack (issue #121). Zeke never removes a
+ * message from Zeke alone while it is in Slack, so the server deletes it
+ * in Slack first, in the request, and only then in Zeke: as the Zeke Sync
+ * bot for a post it made, else with the moderator's own connected Slack
+ * account (Slack decides whether that account may). The server sends each
+ * with `WorkspaceActionNotAllowed`, and the window shows it as it is.
+ *
+ * - `refused`: Slack refused the delete (`cant_delete_message` and the
+ *   like): that account may not delete it there.
+ * - `botRefused`: the same for a delete as the Zeke Sync bot, whose post
+ *   it is (also when Slack says the bot is not in the channel), in words
+ *   that do not blame the moderator.
+ * - `noAccount`: neither the bot nor an own account can delete it there.
+ * - `onItsWay`: it may be in Slack, but Zeke does not know where yet: its
+ *   post is not answered, or a post whose call may have gone failed.
+ * - `lost`: its post of files was shared, and Slack never named the
+ *   message, for over ten minutes.
+ * - `unreachable`: Slack could not be reached, or asked Zeke to wait; the
+ *   call may have gone through.
  */
-export const slackModeratorRefusal =
-  "This channel is synced with Slack. Only the author can delete this message here; a Slack admin can delete it in Slack.";
+export const slackModeratorDeleteRefusals = {
+  refused: "Slack didn't let you delete this. Delete it in Slack, and it disappears here too.",
+  botRefused: "Slack didn't let Zeke delete this. Delete it in Slack, and it disappears here too.",
+  noAccount:
+    "Zeke can't delete this message in Slack for you. Connect your Slack, or delete it in Slack, and it disappears here too.",
+  onItsWay: "This message is still on its way to Slack. Try again in a moment.",
+  lost: "Zeke can't find this message in Slack. Delete it in Slack, and it disappears here too.",
+  unreachable: "Slack could not be reached. Try again.",
+} as const;
+
+/**
+ * Whether a refused delete is final: a {@link slackModeratorDeleteRefusals}
+ * sentence Slack or Zeke would give again as it is, so the window offers
+ * only Dismiss. The others say to wait and try again.
+ */
+export const isFinalDeleteRefusal = (sentence: string | null | undefined) =>
+  sentence === slackModeratorDeleteRefusals.refused ||
+  sentence === slackModeratorDeleteRefusals.botRefused ||
+  sentence === slackModeratorDeleteRefusals.noAccount ||
+  sentence === slackModeratorDeleteRefusals.lost;
 
 /** The refusal of a message or an edit longer than Slack takes, in a channel synced with Slack. */
 export const slackTextTooLongMessage =
@@ -444,18 +477,23 @@ export const deleteAsOf = (
     readonly canEdit: boolean;
     readonly deleted: boolean;
     readonly event: unknown;
-    /**
-     * A message from a linked Slack channel: only its own Slack author
-     * deletes it from Zeke (`canEdit` says it is theirs), never a moderator.
-     */
+    /** A message from a linked Slack channel. */
     readonly fromSlack?: boolean | undefined;
   },
   moderates: boolean,
+  /**
+   * They moderate a channel synced with Slack
+   * (`ChannelMessagesView.slackModerated`): a moderator's delete goes to
+   * Slack first (`slackModeratorDeleteRefusals`), so a message from Slack
+   * may be deleted too. Once it is not synced, a message from Slack is
+   * changed in Slack only.
+   */
+  slackModerated = false,
 ): "own" | "moderator" | null => {
   if (message.canEdit) {
     return "own";
   }
-  if (message.fromSlack === true) {
+  if (message.fromSlack === true && !slackModerated) {
     return null;
   }
   return moderates && !message.deleted && message.event === null ? "moderator" : null;

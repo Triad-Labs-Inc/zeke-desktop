@@ -393,7 +393,9 @@ A pnpm workspace run by Turborepo.
   Slack the desktop app asks for (`readFromSlack`);
   `slackBotMembership.ts`, putting the Zeke Sync bot in linked channels
   and reading where it is; `slackBotReads.ts`, its reads for Zeke in
-  linked channels it is in (`readAsBot`); `slackIcons.ts`, the pictures
+  linked channels it is in (`readAsBot`); `slackModeratorDeletes.ts`,
+  an owner's or admin's delete of another's message in Slack, before
+  Zeke's; `slackIcons.ts`, the pictures
   of its posts (`GET /api/slack/icons/<token>`), fetched through
   `src/otherSiteFetch.ts`, the one loop of every fetch of another site
   (`followRedirects`, each hop checked) and on it the one fetch of a
@@ -4440,11 +4442,11 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   `message_deleted` applies. Another app's `bot_message` is written as
   before. The history copy and the pickup still write a bot post the map
   lacks as the Zeke Sync app (a known limit).
-- A message from Slack (one with `slack_author_id`) is edited and
-  deleted from Zeke only by its own Slack author while the channel is
-  synced (see "Writing to Slack from Zeke"); otherwise `editMessage` and
-  `deleteMessage` refuse it with the `from-slack` reason, its matched
-  author and the moderators alike, in one sentence (`slackMessageRefusal`
+- A message from Slack (one with `slack_author_id`) is edited from
+  Zeke only by its own Slack author while the channel is synced, and
+  deleted by them or a moderator only while synced (see "Writing to
+  Slack from Zeke"); otherwise `editMessage` and `deleteMessage` refuse
+  it with the `from-slack` reason, in one sentence (`slackMessageRefusal`
   in `workspacePermissions.ts`). `Message.fromSlack` tells the app (the
   cache keeps it in `from_slack`, layout 14).
 - Every reaction made in Slack is a `slack_reactions` row keyed by its
@@ -4689,11 +4691,12 @@ channel, newest first, through the history queue. Running it is
   `RowsBlocked.reactNote`). With neither key (`SLACK_BOT=off`, or a
   server before the bot) nothing of the bot shows anywhere. A refused
   edit or delete shows the server's own sentence as text
-  (`MessageEditView.refusal`) only for the bot-post-off refusal and the
-  posted-as-you one (`shownRefusal` in `messageEdits.ts`); every other
-  refusal keeps the window's words. The channel list is read again
-  when the bot's state changes in the connection, and after an Add Zeke
-  Sync that worked (`Slack.followBot`, which `Live` follows), besides
+  (`MessageEditView.refusal`) only for the bot-post-off refusal, the
+  posted-as-you one and a moderator's delete Slack or Zeke could not do
+  (`slackModeratorDeleteRefusals`; `shownRefusal` in `messageEdits.ts`);
+  every other refusal keeps the window's words. The channel list is
+  read again when the bot's state changes in the connection, and after
+  an Add Zeke Sync that worked (`Slack.followBot`, which `Live` follows), besides
   the server's `linksChanged`. Settings › Slack shows the Zeke Sync
   card only with `canApproveBot` (Approve connects the workspace again,
   `connectSlack`; once approved it says "Approve again"); the Channels
@@ -4907,10 +4910,25 @@ not reach Slack, and the window's words for it, are
   (`slackSyncOf`). There every write needs someone to go as
   (`SlackAccountNeeded`), a text of at most
   `slackTextMaxLength` counted as Slack's text (`slackLengthOf`; the box
-  counts the same), and nobody deletes another's message
-  (`slackModeratorRefusal`, checked before the account). Taking one's own
-  reaction back needs no account (Zeke only). A message from Slack is
-  changed from Zeke only by its own Slack author, and only while synced.
+  counts the same). Taking one's own reaction back needs no account
+  (Zeke only). A message from Slack is changed from Zeke only by its own
+  Slack author, and only while synced.
+- Decided (issue #121): an owner's or admin's delete of another's
+  message there is done in Slack first, in the request, then in Zeke,
+  with no job, and never in Zeke alone while it may be in Slack: the bot
+  deletes its own post, anything else the moderator's own account
+  (Slack decides), and any refusal, Slack's included, leaves it in both;
+  the bot's `not_in_channel` notes it out, as its reads do.
+  `deleteMessage` answers `inSlackFirst` with its plan, the route calls
+  `Slack.deleteForModerator` (`slack/slackModeratorDeletes.ts`), then
+  `deleteMessage` again with `deletedInSlack`; the refusals are
+  `slackModeratorDeleteRefusals`, the rules `moderatorStepOf` in
+  `messageDeletes.ts`. Accepted windows: Slack's delete done and Zeke's
+  after it failed (the moderator demoted meanwhile, a database error)
+  leaves the message in Zeke until Slack's `message_deleted`, which is
+  stored only while the map's Slack channel is the active link's; a post
+  whose call may have gone, or a share of files Slack never named, stays
+  until its author's Try again, or Slack's own delete.
 - The job is inserted in the write's own transaction, and only Zeke's
   four writes make jobs: nothing from Slack goes back.
 - Never call Slack with a token other than the job's author's, as the

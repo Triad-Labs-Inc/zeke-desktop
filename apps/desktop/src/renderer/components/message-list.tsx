@@ -388,6 +388,7 @@ function MessageList({
         ref={dialogRef}
         rows={view.messages}
         moderates={view.moderates}
+        slackModerated={view.slackModerated === true}
         droppedIds={view.droppedIds}
         edits={view.edits}
         viewerId={entry.accountId}
