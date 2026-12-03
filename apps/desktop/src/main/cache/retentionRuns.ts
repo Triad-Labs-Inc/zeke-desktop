@@ -42,12 +42,17 @@ import {
  *   dropped again. Each period is counted in its most days
  *   ({@link retentionMostDays}: a year of 366, six months of 184), so the
  *   cutoff here is never later than Postgres' calendar one.
- * - Only a row not deleted counts: a tombstone holds no text, and a
- *   deleted parent that still has replies is shown by the server, so a run
- *   that holds it must stay. The look is bounded
- *   ({@link retentionLookRows} rows below the cutoff, newest first): the
- *   server deletes the oldest first, so when the newest rows past the
- *   cutoff are all tombstones, the older ones are too.
+ * - Only a written message not deleted counts, as only such a row is the
+ *   server's to delete (`isRetentionCandidateRow` in `@zeke/db`): a
+ *   tombstone holds no text, and a deleted parent that still has replies
+ *   is shown by the server, so a run that holds it must stay; a history
+ *   line ("Ada added Linus") and a Slack link's line (read by position as
+ *   not deleted) carry an `event` and are kept for ever, so a short
+ *   conversation or a quiet linked channel is never dropped for them. The
+ *   look is bounded ({@link retentionLookRows} rows below the cutoff,
+ *   newest first, those lines among them): the server deletes the oldest
+ *   first, so when the newest written rows past the cutoff are all
+ *   tombstones, the older ones are too.
  */
 
 /** Days added to a choice's period before a cached run is dropped for it: see the top. */

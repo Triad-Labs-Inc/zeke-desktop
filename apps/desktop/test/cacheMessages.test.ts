@@ -2357,4 +2357,42 @@ describe("a cached run past its channel's retention", () => {
     );
     database.close();
   });
+
+  it("is kept while what is past the cutoff is a history line, which the server keeps", () => {
+    const { database } = openFile();
+    database.replaceChannels(engine, [general, notes]);
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "7d" },
+    ]);
+    const line: PlacedMessage = {
+      ...writtenAt(1, 50),
+      channelId: conversationId,
+      author: null,
+      text: "",
+      event: { _tag: "PeopleAdded", people: [], sharedHistory: false },
+    };
+    database.saveMessages(
+      engine,
+      conversationId,
+      newestOf([line, { ...writtenAt(2, 150), channelId: conversationId }]),
+    );
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, conversationId, 50)), 2);
+    database.close();
+  });
+
+  it("is kept while what is past the cutoff is a Slack link's line, which the server keeps", () => {
+    const { database } = openFile();
+    database.replaceChannels(engine, [{ ...general, messageRetention: { own: "7d", keep: "7d" } }]);
+    const line: PlacedMessage = {
+      ...writtenAt(1, 50),
+      author: null,
+      text: "",
+      event: { _tag: "SlackLinked", slackChannelName: "general" },
+    };
+    database.saveMessages(engine, generalId, newestOf([line, writtenAt(2, 150)]));
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, generalId, 50)), 2);
+    database.close();
+  });
 });

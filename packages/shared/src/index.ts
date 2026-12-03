@@ -406,6 +406,7 @@ export {
   ConversationView,
   ChannelPeopleView,
   ChannelPersonView,
+  ChannelRetentionView,
   ChannelsStatus,
   ChannelsView,
   type ChannelsViewEncoded,

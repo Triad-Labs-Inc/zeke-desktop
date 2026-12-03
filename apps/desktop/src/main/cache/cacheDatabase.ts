@@ -1,5 +1,6 @@
 import { excerptOfParent, type ParentText } from "@zeke/shared/mentionClaims";
 import {
+  ChannelRetentionView,
   ChannelView,
   ConversationView,
   type Message,
@@ -155,6 +156,9 @@ export const attempt = <A>(work: () => A): Attempt<A> => {
 
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
+const decodeChannelRetention = unusableOnFailure(
+  Schema.decodeUnknownSync(Schema.NullOr(ChannelRetentionView)),
+);
 const encodeConversation = Schema.encodeSync(ConversationView);
 const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
@@ -365,16 +369,18 @@ export const changesKnownOfRunsSql = `SELECT channel_id AS id, changes_known AS 
   FROM channels WHERE workspace_id = ? AND run_first IS NOT NULL`;
 
 /**
- * Whether the run `?` holds a message not deleted below the position `?`,
- * among the {@link retentionLookRows} rows just below it (`retentionRuns.ts`
- * says why that bound is enough). The inner select walks
+ * Whether the run `?` holds a written message (no `event`: never a history
+ * line nor a Slack link's line, which the server keeps for ever) not
+ * deleted below the position `?`, among the {@link retentionLookRows} rows
+ * just below it (`retentionRuns.ts` says why that bound is enough): the
+ * server's `isRetentionCandidateRow`. The inner select walks
  * `messages_position_key` backwards from the position, and stops there
  * (`test/cacheMessages.test.ts` checks the plan).
  */
 export const heldPastRetentionSql = `SELECT 1 AS found FROM (
-    SELECT deleted_at FROM messages WHERE run_id = ? AND position < ?
+    SELECT deleted_at, event FROM messages WHERE run_id = ? AND position < ?
     ORDER BY position DESC LIMIT ${retentionLookRows}
-  ) WHERE deleted_at IS NULL LIMIT 1`;
+  ) WHERE deleted_at IS NULL AND event IS NULL LIMIT 1`;
 
 /** A stored choice of how long messages are kept, `undefined` for NULL or one not known. */
 const retentionChoiceOf = (value: unknown): RetentionChoice | undefined =>
@@ -1068,13 +1074,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         const dropped: Array<string> = [];
         for (const row of statements.retentionOfRuns.all(workspaceId)) {
           const channelId = textOf(row["id"]);
-          const own = jsonColumn(row["messageRetention"]);
-          const keep = keepOfCachedChannel(
-            retentionChoiceOf(
-              typeof own === "object" && own !== null && "keep" in own ? own.keep : undefined,
-            ),
-            workspaceKeep,
-          );
+          // NULL: a conversation, or not said; read as `channels()` reads it.
+          const own = decodeChannelRetention(jsonColumn(row["messageRetention"] ?? null));
+          const keep = keepOfCachedChannel(own?.keep, workspaceKeep);
           const below = positionBelow(keep);
           const run = below === undefined ? undefined : runOf(workspaceId, channelId);
           if (
