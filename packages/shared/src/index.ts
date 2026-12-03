@@ -211,6 +211,7 @@ export {
   FileUploadCompleted,
   FileUploadRemoved,
   FileUploadStarted,
+  fileMediaQuery,
   InstallationId,
   MessageFile,
   MessageFileMedia,

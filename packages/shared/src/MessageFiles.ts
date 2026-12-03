@@ -66,7 +66,10 @@ import {
  * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
  * the session as for every route, answer the bytes to whoever can read
  * the channel, for a file of a message shown there. A preview answers
- * under a neutral name (`preview.<kind>`), never the file's.
+ * under a neutral name (`preview.<kind>`), never the file's. A file of a
+ * media kind answers its own `content-type` only with
+ * {@link fileMediaQuery} (`?media=1`), else `application/octet-stream` as
+ * before media, which is what an app from before them takes.
  *
  * What an app must not trust when it shows a file: a preview is checked
  * only by its first bytes (its kind) and its size, never decoded, so it
@@ -92,6 +95,13 @@ export const channelFilesPath = (workspaceId: string, channelId: string) =>
 /** One file: `GET` reads it, `DELETE` removes the person's own unsent upload. */
 export const channelFilePath = (workspaceId: string, channelId: string, fileId: string) =>
   `${channelFilesPath(workspaceId, channelId)}/${encodeURIComponent(fileId)}`;
+
+/**
+ * The query an app adds to `GET` {@link channelFilePath} when it knows the
+ * media kinds: the file is then answered with its media kind's own
+ * `content-type` (`mediaContentTypes`).
+ */
+export const fileMediaQuery = "media=1";
 
 /** One piece of an upload, numbered from 1: `PUT` its bytes. */
 export const filePiecePath = (

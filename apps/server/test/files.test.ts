@@ -773,10 +773,16 @@ describe("videos, sounds and PDFs", () => {
             hasPreview: false,
           });
 
+          // To an app from before media, which asks nothing, a download as ever.
+          const asBefore = yield* download(team, team.grace, generalId, started.fileId);
+          assert.strictEqual(asBefore.headers.get("content-type"), "application/octet-stream");
+          assert.match(asBefore.headers.get("content-disposition") ?? "", /^attachment;/);
+          const asMediaFor = (fileId: string, headers: Record<string, string> = {}) =>
+            team.fetch(`${channelFilePath(team.workspaceId, generalId, fileId)}?media=1`, {
+              headers: { ...bearer(team.grace.token), ...headers },
+            });
           // A video plays inline, by its bytes, in ranges.
-          const video = yield* download(team, team.grace, generalId, started.fileId, {
-            range: "bytes=4-11",
-          });
+          const video = yield* asMediaFor(started.fileId, { range: "bytes=4-11" });
           assert.strictEqual(video.status, 206);
           assertDownloadHeaders(video);
           assert.strictEqual(video.headers.get("content-type"), "video/mp4");
@@ -784,16 +790,16 @@ describe("videos, sounds and PDFs", () => {
           assert.strictEqual(video.headers.get("content-range"), `bytes 4-11/${mp4Bytes.length}`);
           assert.match(video.headers.get("content-disposition") ?? "", /^inline;/);
           assert.deepStrictEqual(yield* bytesOfResponse(video), mp4Bytes.slice(4, 12));
-          const audio = yield* download(team, team.grace, generalId, sound.id);
+          const audio = yield* asMediaFor(sound.id);
           assert.strictEqual(audio.headers.get("content-type"), "audio/mpeg");
           assert.match(audio.headers.get("content-disposition") ?? "", /^inline;/);
           // A PDF has its own type, but is never opened as a page.
-          const read = yield* download(team, team.grace, generalId, pdf.id);
+          const read = yield* asMediaFor(pdf.id);
           assertDownloadHeaders(read);
           assert.strictEqual(read.headers.get("content-type"), "application/pdf");
           assert.match(read.headers.get("content-disposition") ?? "", /^attachment;/);
           // The renamed file is a download.
-          const other = yield* download(team, team.grace, generalId, fake.id);
+          const other = yield* asMediaFor(fake.id);
           assert.strictEqual(other.headers.get("content-type"), "application/octet-stream");
           assert.match(other.headers.get("content-disposition") ?? "", /^attachment;/);
         }),

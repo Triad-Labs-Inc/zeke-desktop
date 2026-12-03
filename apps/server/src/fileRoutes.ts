@@ -109,10 +109,12 @@ import { signedInAccess } from "./signedInRequests.ts";
  *
  * A download is served by the kind read from the file's bytes, never its
  * name: `image/png`, `image/jpeg`, `image/gif` and `image/webp` inline,
- * and so are a video's and a sound's types (`mediaContentTypes`), to play;
- * a PDF as `application/pdf` but as an attachment, so no browser ever
- * opens it as a page (only the desktop app's own renderer reads its
- * bytes); anything else, SVG and HTML included, `application/octet-stream`
+ * and, for an app that asks with `?media=1`, a video's and a sound's types
+ * (`mediaContentTypes`), to play, and a PDF as `application/pdf` but as an
+ * attachment, so no browser ever opens it as a page (only the desktop
+ * app's own renderer reads its bytes); an app that does not ask (one from
+ * before media, which refuses an answer of any other type as broken) gets
+ * these as it always did; anything else, SVG and HTML included, `application/octet-stream`
  * as an attachment. Every answer says `nosniff`, a sandboxing Content Security
  * Policy that allows nothing and no page to frame it, `private, no-store, no-transform` (Cloudflare neither compresses it nor drops its length; access can be taken
  * away, so no cache keeps a copy), and `same-origin` for other sites'
@@ -474,6 +476,13 @@ const readFile = (
       return yield* fileNotFound;
     }
     const request = yield* HttpServerRequest.HttpServerRequest;
+    // Only an app that asks (`?media=1`, `fileMediaQuery`) is answered a
+    // video's, a sound's or a PDF's own type: an app from before media
+    // takes any other type than the image kinds and
+    // `application/octet-stream` for a broken answer, so for it these stay
+    // the downloads they always were.
+    const withMedia = new URL(request.originalUrl).searchParams.get("media") === "1";
+    const typed = withMedia ? served : { ...served, media: null };
     const range = requestedRangeOf(request.headers);
     const span = range === undefined ? undefined : spanOf(range, served.size);
     if (range !== undefined && span === undefined) {
@@ -492,9 +501,9 @@ const readFile = (
     }
     const headers = {
       ...downloadHeaders,
-      "content-type": contentTypeOf(served),
+      "content-type": contentTypeOf(typed),
       "content-disposition": contentDispositionOf(
-        isInline(served) ? "inline" : "attachment",
+        isInline(typed) ? "inline" : "attachment",
         served.name,
       ),
       "accept-ranges": "bytes",
