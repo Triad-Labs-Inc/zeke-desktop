@@ -7,7 +7,11 @@ import type {
   SlackStatus,
   SlackWorkspaceView,
 } from "@zeke/shared";
-import { type AutoSyncFailure, autoSyncForView } from "./slackAutoSyncLists.ts";
+import {
+  type AutoSyncFailure,
+  type AutoSyncSynced,
+  autoSyncForView,
+} from "./slackAutoSyncLists.ts";
 import type { SlackFinishCode } from "./slackCode.ts";
 import { channelsForView, type LinkFailure } from "./slackChannelsLists.ts";
 import type { PagedTab } from "./slackPagedLists.ts";
@@ -161,7 +165,7 @@ export interface SlackState {
   /** The target's Channels tab (`slackChannelsLists.ts`). */
   readonly channels: PagedTab<SlackChannel, LinkFailure, null, null>;
   /** The target's auto-sync list (`slackAutoSyncLists.ts`). */
-  readonly autoSync: PagedTab<SlackChannel, AutoSyncFailure, ReadonlyArray<SlackChannel>, null>;
+  readonly autoSync: PagedTab<SlackChannel, AutoSyncFailure, AutoSyncSynced, null>;
   /** The workspaces a turn of "New Slack channels" is out for. */
   readonly switchingAutoSync: ReadonlyArray<string>;
   readonly notice: string | null;

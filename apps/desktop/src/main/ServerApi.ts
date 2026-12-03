@@ -147,6 +147,7 @@ import {
   type SlackLinkNotFound,
   type SlackLinkNotPrivate,
   type SlackLinkNotPublic,
+  type SlackLinkWidensAccess,
   type SlackAutoSyncKept,
   type SlackAutoSyncNotFound,
   SlackAutoSyncAction,
@@ -219,6 +220,7 @@ import {
   slackLinkNotFound,
   slackLinkNotPrivate,
   slackLinkNotPublic,
+  slackLinkWidensAccess,
   slackAutoSyncKept,
   slackAutoSyncNotFound,
   slackLinkTaken,
@@ -417,6 +419,7 @@ export type SlackCallFailure =
   | SlackLinkTaken
   | SlackLinkNotPrivate
   | SlackLinkNotPublic
+  | SlackLinkWidensAccess
   | SlackLinkNotFound
   | SlackAutoSyncNotFound
   | SlackAutoSyncKept
@@ -1330,7 +1333,7 @@ export class ServerApi extends Context.Service<
       on: boolean,
     ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
-    /** The held and auto-synced channels, at `GET …/slack/auto-sync`. Everyone but guests. */
+    /** The held and auto-synced channels, at `GET …/slack/auto-sync`. Owners and admins. */
     listSlackAutoSync(
       token: string,
       workspaceId: string,
@@ -2013,6 +2016,7 @@ const makeServerApi = ({
             slackLinkTaken,
             slackLinkNotPrivate,
             slackLinkNotPublic,
+            slackLinkWidensAccess,
             slackAutoSyncNotFound,
             slackAutoSyncKept,
           ],

@@ -123,6 +123,7 @@ const autoSyncList = (extra: Partial<AutoSyncView> = {}): AutoSyncView => ({
   status: "loaded",
   held: [roadmap, offsite],
   synced: [launch, older],
+  heldPrivateUnseen: 0,
   refused: false,
   deciding: [],
   outdated: [],
@@ -444,6 +445,10 @@ describe("Settings › Slack › Waiting for you", () => {
       expect(dialog.textContent).toContain("A channel in Zeke has that name. Choose another."),
     );
     expect(screen.getByRole("dialog", { name: "Create # roadmap as a new channel" })).toBe(dialog);
+    // Said once: in the dialog, not again under the row.
+    expect(
+      document.body.textContent?.split("A channel in Zeke has that name. Choose another."),
+    ).toHaveLength(2);
   });
 
   it("closes the create dialog once the server took it", async () => {
@@ -471,6 +476,142 @@ describe("Settings › Slack › Waiting for you", () => {
       name: "decideSlackAutoSync",
       arguments: [adaAccount.id, engineId, roadmap.id, { kind: "create", name: "roadmap-2" }],
     });
+  });
+});
+
+describe("Settings › Slack › Waiting for you, private and unusable channels", () => {
+  const seeing = { count: 3, names: ["Grace Hopper", "Mary Somerville"], key: "f".repeat(32) };
+  const privateHeld = slackChannel("00000000-0000-4000-8000-0000000000a3", "leadership", {
+    isPrivate: true,
+    autoSync: {
+      state: "held",
+      reason: "name-taken",
+      name: "leadership",
+      at: recently,
+      canLink: true,
+      wouldNewlySee: seeing,
+    },
+  });
+  const unusable = slackChannel("00000000-0000-4000-8000-0000000000a4", "設計", {
+    autoSync: { state: "held", reason: "name-unusable", name: "slack-channel", at: recently },
+  });
+
+  it("asks to confirm who would newly see a private channel's Slack history, and shows a refusal in the dialog", async () => {
+    const refused = slackView({
+      autoSync: autoSyncList({
+        held: [privateHeld],
+        failures: [
+          {
+            slackChannelId: privateHeld.id,
+            channelName: "leadership",
+            notice: "Who would newly see this channel's Slack history changed.",
+            action: { kind: "link", confirmNewlySee: seeing.key },
+            canRetry: false,
+          },
+        ],
+      }),
+    });
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView,
+      slack: slackView({ autoSync: autoSyncList({ held: [privateHeld] }) }),
+      answerSlack: { decideSlackAutoSync: refused },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    await user.click(
+      within(held).getByRole("button", { name: "Link # leadership to # leadership" }),
+    );
+    // Nothing is sent before the confirmation.
+    expect(zeke.slackCalls.some((call) => call.name === "decideSlackAutoSync")).toBe(false);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Link # leadership to # leadership?",
+    });
+    expect(dialog.textContent).toContain("These 3 people will see #leadership's Slack history.");
+    const people = within(dialog).getByRole("list", {
+      name: "People who will see its Slack history",
+    });
+    expect(
+      within(people)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Grace Hopper", "Mary Somerville", "and 1 more"]);
+    await user.click(within(dialog).getByRole("button", { name: "Link and share its history" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "decideSlackAutoSync",
+      arguments: [
+        adaAccount.id,
+        engineId,
+        privateHeld.id,
+        { kind: "link", confirmNewlySee: seeing.key },
+      ],
+    });
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("Who would newly see this channel's Slack history"),
+    );
+    // Said once: in the dialog, not again under the row.
+    expect(
+      document.body.textContent?.split("Who would newly see this channel's Slack history"),
+    ).toHaveLength(2);
+  });
+
+  it("says why Link to it is off only when it is off for a reason, and offers no Link for a name Zeke cannot use", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView,
+      slack: slackView({
+        autoSync: autoSyncList({ held: [offsite, unusable], deciding: [] }),
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const rows = within(held)
+      .getAllByRole("row")
+      .filter((row) => row.hasAttribute("data-held-channel"));
+    expect(rows[0]?.textContent).toContain("can't be linked");
+    expect(rows[1]?.textContent).toContain("#設計 has no name Zeke can use.");
+    expect(within(must(rows[1])).queryByRole("button", { name: /^Link / })).toBeNull();
+    expect(
+      within(must(rows[1])).getByRole("button", { name: "Create # 設計 as a new channel" }),
+    ).not.toBeNull();
+  });
+
+  it("hides the reason while a decision is out, and counts held private channels the admin isn't in", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView,
+      slack: slackView({
+        autoSync: autoSyncList({ held: [offsite], deciding: [offsite.id], heldPrivateUnseen: 2 }),
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    expect(held.textContent).not.toContain("can't be linked");
+    expect(held.textContent).toContain("2 held private channels you aren't in wait.");
+  });
+
+  it("counts held private channels the admin isn't in when none is listed", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView,
+      slack: slackView({ autoSync: autoSyncList({ held: [], heldPrivateUnseen: 1 }) }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    await waitFor(() =>
+      expect(page.textContent).toContain("1 held private channel you aren't in waits."),
+    );
   });
 });
 

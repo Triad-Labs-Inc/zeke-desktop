@@ -1,9 +1,9 @@
 import type { SlackViewEncoded } from "@zeke/shared";
 import { isChannelName, spacedChannelName } from "@zeke/shared/channelNames";
-import { slackAutoSyncHeldLine } from "@zeke/shared/slackAutoSync";
+import { slackAutoSyncHeldLineOf, slackAutoSyncNewlySeeLine } from "@zeke/shared/slackAutoSync";
 import { HashIcon } from "lucide-react";
 import { type FormEvent, useId, useRef, useState } from "react";
-import { autoSyncLine, suggestedNewName } from "../lib/slackAutoSync.ts";
+import { autoSyncLine, heldPrivateUnseenLine, suggestedNewName } from "../lib/slackAutoSync.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
@@ -42,9 +42,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
  *   could not be reached. Anyone else sees whether it is on, off-limits.
  * - {@link HeldChannels}: for an owner or admin, the new Slack channels
  *   that wait because a channel in Zeke has their name ("#name already
- *   exists in Zeke."), each with "Link to it" (off, with why, when the
- *   server says it cannot work for them), "Create as a new channel" (a
- *   name typed in {@link CreateHeldChannelDialog}) and Dismiss. While it
+ *   exists in Zeke."), or Zeke can make no name of theirs, each with
+ *   "Link to it" (off, with why, when the server says it cannot work for
+ *   them; for a private channel, first a confirmation of who would newly
+ *   see its Slack history, {@link LinkHeldChannelDialog}), "Create as a
+ *   new channel" (a name typed in {@link CreateHeldChannelDialog}) and
+ *   Dismiss, and how many held private channels the person is not in. A
+ *   decision taken in a dialog says why it failed there alone. While it
  *   is mounted, the main process holds auto-sync's list
  *   (`reportSlackAutoSyncShown`), which also gives the Channels tab its
  *   Undo.
@@ -147,6 +151,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
   const list = view.autoSync;
   const { accountId, workspaceId } = view;
   const [creating, setCreating] = useState<AutoSyncChannel | undefined>(undefined);
+  const [confirming, setConfirming] = useState<AutoSyncChannel | undefined>(undefined);
   // The button that opened the dialog: the focus goes back to it.
   const opener = useRef<HTMLElement | null>(null);
   const announceUnreachable = useAnnouncedLine(
@@ -176,11 +181,18 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
   const orphanLines = orphaned.map((failure) => (
     <OrphanedFailure key={failure.slackChannelId} failure={failure} />
   ));
+  const unseen =
+    list.heldPrivateUnseen > 0 ? (
+      <p data-held-private-unseen="" className="text-[13px]/[18px] text-muted-foreground">
+        {heldPrivateUnseenLine(list.heldPrivateUnseen)}
+      </p>
+    ) : null;
   if (list.held.length === 0) {
     // A list that never loaded may hide channels that wait: say so.
     return (
       <>
         {orphanLines}
+        {unseen === null ? null : <section className="border-t pt-4">{unseen}</section>}
         {list.status === "unreachable" && !list.refused ? (
           <FailureLine
             text="Zeke could not load the new Slack channels waiting for you."
@@ -194,6 +206,13 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
   const failures = new Map(list.failures.map((failure) => [failure.slackChannelId, failure]));
   const current =
     creating === undefined ? undefined : list.held.find((row) => row.id === creating.id);
+  const confirmingNow =
+    confirming === undefined ? undefined : list.held.find((row) => row.id === confirming.id);
+  // A decision taken in a dialog says why it failed there alone, while it is open.
+  const inDialog = (failure: AutoSyncFailure | undefined) =>
+    failure !== undefined &&
+    ((failure.action.kind === "create" && creating?.id === failure.slackChannelId) ||
+      (failure.action.kind === "link" && confirming?.id === failure.slackChannelId));
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3 border-t pt-4">
       <div className="flex flex-col gap-0.5">
@@ -206,6 +225,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
         </p>
       </div>
       {orphanLines}
+      {unseen}
       <Table>
         <TableHeader className="sr-only">
           <TableRow>
@@ -220,11 +240,15 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
               row={row}
               deciding={list.deciding.includes(row.id)}
               outdated={list.outdated.includes(row.id)}
-              failure={failures.get(row.id)}
+              failure={inDialog(failures.get(row.id)) ? undefined : failures.get(row.id)}
               onDecide={(action) => void slack.act(() => decide(view, row.id, action))}
               onCreate={(element) => {
                 opener.current = element;
                 setCreating(row);
+              }}
+              onConfirmLink={(element) => {
+                opener.current = element;
+                setConfirming(row);
               }}
             />
           ))}
@@ -237,6 +261,14 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
         slack={slack}
         finalFocus={() => (opener.current?.isConnected === true ? opener.current : null)}
         onClose={() => setCreating(undefined)}
+      />
+      <LinkHeldChannelDialog
+        row={confirmingNow ?? confirming}
+        gone={confirming !== undefined && confirmingNow === undefined}
+        view={view}
+        slack={slack}
+        finalFocus={() => (opener.current?.isConnected === true ? opener.current : null)}
+        onClose={() => setConfirming(undefined)}
       />
     </section>
   );
@@ -261,6 +293,7 @@ function HeldRow({
   failure,
   onDecide,
   onCreate,
+  onConfirmLink,
 }: {
   row: AutoSyncChannel;
   deciding: boolean;
@@ -269,14 +302,19 @@ function HeldRow({
   failure: AutoSyncFailure | undefined;
   onDecide: (action: AutoSyncAction) => void;
   onCreate: (element: HTMLElement) => void;
+  /** "Link to it" of a private channel some would newly see: the confirmation first. */
+  onConfirmLink: (element: HTMLElement) => void;
 }) {
   const reasonId = useId();
   const savingId = useId();
   const announceFailure = useAnnouncedLine(failure !== undefined);
   const held = row.autoSync?.state === "held" ? row.autoSync : undefined;
   const takenName = held?.name ?? row.name;
+  const nameTaken = held === undefined || held.reason === "name-taken";
   const canLink = held?.canLink === true;
   const off = deciding || outdated;
+  // Why Link is off, said only when it is off for a reason (not while a decision is out).
+  const showReason = nameTaken && !canLink && !off;
   const spaced = spacedChannelName(row.name);
   return (
     <>
@@ -291,9 +329,11 @@ function HeldRow({
               <span className="sr-only">{row.isPrivate ? ", private" : ", public"}</span>
             </span>
             <span className="text-xs/4 text-muted-foreground">
-              {slackAutoSyncHeldLine(takenName)}
+              {held === undefined
+                ? slackAutoSyncHeldLineOf({ reason: "name-taken", name: takenName }, row.name)
+                : slackAutoSyncHeldLineOf(held, row.name)}
             </span>
-            {canLink ? null : (
+            {!showReason ? null : (
               <span id={reasonId} className="text-xs/4 text-muted-foreground">
                 {`It can't be linked to ${spacedChannelName(takenName)}: that channel is linked already, isn't yours to see, or isn't ${row.isPrivate ? "private" : "public"}.`}
               </span>
@@ -307,19 +347,26 @@ function HeldRow({
             </span>
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button
-              size="md"
-              variant="outline"
-              aria-label={`Link ${spaced} to ${spacedChannelName(takenName)}`}
-              aria-describedby={canLink ? (deciding ? savingId : undefined) : reasonId}
-              // Not `disabled`: the focus stays, and the reason is read with it.
-              aria-disabled={!canLink || off ? true : undefined}
-              onClick={() => {
-                if (canLink && !off) onDecide({ kind: "link" });
-              }}
-            >
-              Link to it
-            </Button>
+            {nameTaken ? (
+              <Button
+                size="md"
+                variant="outline"
+                aria-label={`Link ${spaced} to ${spacedChannelName(takenName)}`}
+                aria-describedby={showReason ? reasonId : deciding ? savingId : undefined}
+                // Not `disabled`: the focus stays, and the reason is read with it.
+                aria-disabled={!canLink || off ? true : undefined}
+                onClick={(event) => {
+                  if (!canLink || off) return;
+                  if (held?.wouldNewlySee === undefined) {
+                    onDecide({ kind: "link" });
+                  } else {
+                    onConfirmLink(event.currentTarget);
+                  }
+                }}
+              >
+                Link to it
+              </Button>
+            ) : null}
             <Button
               size="md"
               variant="outline"
@@ -465,6 +512,133 @@ function CreateForm({
         <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
         <Button type="submit" aria-disabled={pending ? true : undefined} disabled={name === ""}>
           {pending ? "Creating…" : "Create channel"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/**
+ * "Link to it" for a held private channel whose link would let people of
+ * the Zeke channel newly see its Slack history: names them (the first the
+ * server sends, and how many more) and links only once the admin
+ * confirms, sending back the set's `key`. The server's refusal (the set
+ * changed meanwhile) shows here, and the people shown follow the list's
+ * reload, so a second confirm sends the new set. A row decided elsewhere
+ * meanwhile (`gone`) closes it.
+ */
+function LinkHeldChannelDialog({
+  row,
+  gone,
+  view,
+  slack,
+  finalFocus,
+  onClose,
+}: {
+  row: AutoSyncChannel | undefined;
+  gone: boolean;
+  view: SlackWorkspace;
+  slack: SlackController;
+  finalFocus: () => HTMLElement | null;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog
+      open={row !== undefined && !gone}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-[460px]" finalFocus={finalFocus}>
+        {row === undefined ? null : (
+          <LinkConfirmForm key={row.id} row={row} view={view} slack={slack} onClose={onClose} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function LinkConfirmForm({
+  row,
+  view,
+  slack,
+  onClose,
+}: {
+  row: AutoSyncChannel;
+  view: SlackWorkspace;
+  slack: SlackController;
+  onClose: () => void;
+}) {
+  const held = row.autoSync?.state === "held" ? row.autoSync : undefined;
+  const seeing = held?.wouldNewlySee;
+  const takenName = held?.name ?? row.name;
+  const [pending, setPending] = useState(false);
+  const [refusal, setRefusal] = useState<AutoSyncFailure | null>(null);
+  const announceRefusal = useAnnouncedLine(refusal !== null);
+  const send = async () => {
+    if (pending) return;
+    setPending(true);
+    setRefusal(null);
+    let answer: SlackViewEncoded | undefined;
+    const done = await slack.act(async () => {
+      answer = await decide(
+        view,
+        row.id,
+        seeing === undefined ? { kind: "link" } : { kind: "link", confirmNewlySee: seeing.key },
+      );
+      return answer;
+    });
+    setPending(false);
+    const failure = failureIn(answer, row.id);
+    if (failure !== undefined && failure.action.kind === "link") {
+      setRefusal(failure);
+      return;
+    }
+    if (done) onClose();
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void send();
+  };
+  const count = seeing?.count ?? 0;
+  const more = count - (seeing?.names.length ?? 0);
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-4">
+      <DialogHeader>
+        <DialogTitle className="wrap-anywhere">
+          Link {spacedChannelName(row.name)} to {spacedChannelName(takenName)}?
+        </DialogTitle>
+        <DialogDescription className="wrap-anywhere">
+          {count === 0
+            ? `Everyone in ${spacedChannelName(takenName)} is in it in Slack.`
+            : `${slackAutoSyncNewlySeeLine(count, row.name)} They are in ${spacedChannelName(takenName)} in Zeke but not in it in Slack.`}
+        </DialogDescription>
+      </DialogHeader>
+      {seeing === undefined || seeing.names.length === 0 ? null : (
+        <ul
+          aria-label="People who will see its Slack history"
+          className="flex flex-col gap-1 text-sm/5"
+        >
+          {seeing.names.map((name, index) => (
+            // Two people can share a name: the place keeps them apart.
+            <li key={`${index}-${name}`} className="truncate">
+              {name}
+            </li>
+          ))}
+          {more > 0 ? <li className="text-muted-foreground">{`and ${more} more`}</li> : null}
+        </ul>
+      )}
+      {refusal === null ? null : (
+        <FailureLine
+          text={refusal.notice}
+          announce={announceRefusal}
+          onTryAgain={refusal.canRetry ? () => void send() : undefined}
+        />
+      )}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
+        <Button type="submit" aria-disabled={pending ? true : undefined}>
+          {pending ? "Linking…" : "Link and share its history"}
         </Button>
       </DialogFooter>
     </form>

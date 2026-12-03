@@ -14,7 +14,8 @@ import type { PagedList, TabKind } from "./slackPagedLists.ts";
  * (`slackPagedLists.ts` says the rules: only while the window shows it,
  * the window's ask kept until it can start, only the latest load counts,
  * a reload keeps what is shown until its answer). Its rows are the held
- * channels, and what else it holds (`extra`) the synced ones: a row's
+ * channels, and what else it holds (`extra`) the synced ones and the
+ * count of held private channels it leaves out: a row's
  * decision is kept by its `id`, whichever list it is in.
  * `Slack` runs it (`slackAutoSyncActions.ts`).
  *
@@ -37,25 +38,40 @@ export interface AutoSyncFailure {
   readonly canRetry: boolean;
 }
 
-/** The synced channels, held beside the rows (the held channels). */
-type Synced = ReadonlyArray<SlackChannel>;
+/**
+ * What the list holds beside its rows (the held channels): the synced
+ * channels, and how many held private channels it leaves out.
+ */
+export interface AutoSyncSynced {
+  readonly synced: ReadonlyArray<SlackChannel>;
+  readonly heldPrivateUnseen: number;
+}
 
-export type AutoSyncList = PagedList<SlackChannel, AutoSyncFailure, Synced, null>;
+export type AutoSyncList = PagedList<SlackChannel, AutoSyncFailure, AutoSyncSynced, null>;
 
 /** Auto-sync's list in `SlackState`, read as a tab of one page. */
-export const autoSyncTab: TabKind<SlackChannel, AutoSyncFailure, Synced, SlackAutoSyncList, null> =
-  {
-    get: (state) => state.autoSync,
-    set: (state, autoSync) => ({ ...state, autoSync }),
-    sameFilter: () => true,
-    // Moot for a list of one page: they only decide a reload's `limit`,
-    // which the list's request never sends. Set to what an answer can hold.
-    pageSize: slackAutoSyncListMax,
-    reloadMaxSize: slackAutoSyncListMax,
-    emptyExtra: [],
-    readPage: (page) => ({ rows: page.held, nextCursor: null, extra: page.synced }),
-    failureRowId: (failure) => failure.slackChannelId,
-  };
+export const autoSyncTab: TabKind<
+  SlackChannel,
+  AutoSyncFailure,
+  AutoSyncSynced,
+  SlackAutoSyncList,
+  null
+> = {
+  get: (state) => state.autoSync,
+  set: (state, autoSync) => ({ ...state, autoSync }),
+  sameFilter: () => true,
+  // Moot for a list of one page: they only decide a reload's `limit`,
+  // which the list's request never sends. Set to what an answer can hold.
+  pageSize: slackAutoSyncListMax,
+  reloadMaxSize: slackAutoSyncListMax,
+  emptyExtra: { synced: [], heldPrivateUnseen: 0 },
+  readPage: (page) => ({
+    rows: page.held,
+    nextCursor: null,
+    extra: { synced: page.synced, heldPrivateUnseen: page.heldPrivateUnseen ?? 0 },
+  }),
+  failureRowId: (failure) => failure.slackChannelId,
+};
 
 /** The window's view of auto-sync's list, or `null` while it holds none. */
 export const autoSyncForView = (list: AutoSyncList | undefined): SlackAutoSyncView | null =>
@@ -65,7 +81,8 @@ export const autoSyncForView = (list: AutoSyncList | undefined): SlackAutoSyncVi
         status: list.status,
         refused: list.refused,
         held: list.rows,
-        synced: list.extra,
+        synced: list.extra.synced,
+        heldPrivateUnseen: list.extra.heldPrivateUnseen,
         deciding: list.saving,
         outdated: list.outdated.map((entry) => entry.id),
         failures: list.failures,

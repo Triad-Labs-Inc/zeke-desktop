@@ -49,6 +49,15 @@ export const autoSyncLine = ({
   return `Every new public channel in Slack, and every channel ${connector} creates or joins there, private ones too, gets a channel in Zeke by itself. On by default.`;
 };
 
+/**
+ * The line saying how many held private channels the list leaves out:
+ * only an owner or admin in one in Slack may decide it.
+ */
+export const heldPrivateUnseenLine = (count: number) =>
+  count === 1
+    ? "1 held private channel you aren't in waits. Only an owner or admin in it in Slack can decide it."
+    : `${count} held private channels you aren't in wait. Only an owner or admin in them in Slack can decide them.`;
+
 type AutoSyncView = NonNullable<SlackWorkspace["autoSync"]>;
 type AutoSyncFailure = AutoSyncView["failures"][number];
 

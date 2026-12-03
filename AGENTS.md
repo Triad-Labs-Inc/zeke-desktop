@@ -4545,9 +4545,15 @@ channel, newest first, through the history queue. Running it is
   list (`GET …/slack/auto-sync`) as a paged tab of one page, by the same
   rules (`reportSlackAutoSyncShown`, its ask in `wanted`, reloaded by
   `refreshQuietly`): "Waiting for you" above the tabs lists the held
-  channels with Link to it (off with why unless `canLink`), Create as a
-  new channel (a name checked as typed; the server's refusal stays in the
-  dialog) and Dismiss, and the Channels tab's rows take Undo (which asks
+  channels with Link to it (off with why unless `canLink`, the why shown
+  only then; none for a name Zeke cannot use; for a private channel with
+  `wouldNewlySee`, a dialog naming who would newly see its Slack history
+  first, which sends the set's `key` back and shows the server's
+  `SlackLinkWidensAccess` itself), Create as a new channel (a name
+  checked as typed; the server's refusal stays in the dialog, and only
+  there while it is open) and Dismiss, with how many held private
+  channels the admin is not in (`heldPrivateUnseen`), and the Channels
+  tab's rows take Undo (which asks
   first) from the list's `canUndo`, never from their own page, which
   carries none (`undoStateOf`: only an Undo's failure shows there; a held
   channel's shows on its held row, or above the list once the reload took

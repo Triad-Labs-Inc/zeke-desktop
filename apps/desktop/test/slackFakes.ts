@@ -186,7 +186,14 @@ export const installSlackRoutes = (server: FakeServer) => {
     autoSyncDecisions: [] as Array<unknown>,
     /** A refusal every auto-sync decision answers with, by its tag, while set. */
     autoSyncRefusal: undefined as
-      undefined | { readonly status: number; readonly tag: string; readonly message?: string },
+      | undefined
+      | {
+          readonly status: number;
+          readonly tag: string;
+          readonly message?: string;
+          /** More of the refusal's body (a widening's `count`). */
+          readonly fields?: Record<string, unknown>;
+        },
     /** The link dialog's choices the server answers, for any Slack channel it knows. */
     linkChoices: [] as Array<{
       readonly id: string;
@@ -401,6 +408,7 @@ export const installSlackRoutes = (server: FakeServer) => {
         return json(routes.autoSyncRefusal.status, {
           _tag: routes.autoSyncRefusal.tag,
           message: routes.autoSyncRefusal.message ?? "No.",
+          ...routes.autoSyncRefusal.fields,
         });
       }
       const slackChannelId = decodeURIComponent(action.slice("auto-sync/".length));

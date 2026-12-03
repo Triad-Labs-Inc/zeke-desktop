@@ -173,6 +173,8 @@ export const SlackAutoSyncView = Schema.Struct({
   held: Schema.Array(SlackChannel),
   /** The channels auto-sync linked, newest first, each saying whether Undo may still work. */
   synced: Schema.Array(SlackChannel),
+  /** How many held private channels the list leaves out: the person is not in them in Slack. */
+  heldPrivateUnseen: Schema.Number,
   /** The last load was refused for the person's role. */
   refused: Schema.Boolean,
   /** The channels (by `id`) a decision is out for. */

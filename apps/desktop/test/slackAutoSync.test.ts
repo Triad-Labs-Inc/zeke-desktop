@@ -330,6 +330,25 @@ describe("Auto-sync's decisions", () => {
             yield* slack.decideAutoSync(ada.id, engine, id(1), { kind: "link" });
             assert.strictEqual((yield* failureOf(id(1)))?.notice, slackNotices.linkNotPublic);
 
+            // A private channel's link sends the confirmed set's key; a set that
+            // changed is refused with why, and no Try again.
+            routes.autoSyncRefusal = {
+              status: 409,
+              tag: "SlackLinkWidensAccess",
+              fields: { count: 2 },
+            };
+            yield* slack.decideAutoSync(ada.id, engine, id(1), {
+              kind: "link",
+              confirmNewlySee: "a".repeat(32),
+            });
+            assert.deepStrictEqual(routes.autoSyncDecisions.at(-1), {
+              kind: "link",
+              confirmNewlySee: "a".repeat(32),
+            });
+            const widened = yield* failureOf(id(1));
+            assert.strictEqual(widened?.notice, slackNotices.widensChanged);
+            assert.isFalse(widened?.canRetry);
+
             routes.autoSyncRefusal = { status: 404, tag: "SlackAutoSyncNotFound" };
             yield* slack.decideAutoSync(ada.id, engine, id(1), { kind: "skip" });
             assert.strictEqual((yield* failureOf(id(1)))?.notice, slackNotices.autoSyncGone);

@@ -5,6 +5,7 @@ import {
   SlackAutoSyncKept,
   SlackAutoSyncNotFound,
   SlackLinkNotPublic,
+  SlackLinkWidensAccess,
   ChannelNotFound,
   MemberNotFound,
   NotSignedIn,
@@ -62,6 +63,8 @@ export const slackNotices = {
   autoSyncKept:
     "Someone wrote in this channel from Zeke, so it can't be removed. Turn its link off instead.",
   nameTakenForNew: "A channel in Zeke has that name. Choose another.",
+  widensChanged:
+    "Who would newly see this channel's Slack history changed. Check the people again, then link.",
   notAllowedBot:
     "Only workspace owners and admins can add Zeke Sync to a channel. Ask one of them to add it.",
   botLinkGone:
@@ -93,6 +96,7 @@ export const noticeFor = (
   if (failure instanceof SlackLinkTaken) return slackNotices.linkTaken;
   if (failure instanceof SlackLinkNotPrivate) return slackNotices.linkNotPrivate;
   if (failure instanceof SlackLinkNotPublic) return slackNotices.linkNotPublic;
+  if (failure instanceof SlackLinkWidensAccess) return slackNotices.widensChanged;
   if (failure instanceof SlackLinkNotFound) return slackNotices.linkGone;
   if (failure instanceof SlackAutoSyncNotFound) return slackNotices.autoSyncGone;
   if (failure instanceof SlackAutoSyncKept) return slackNotices.autoSyncKept;

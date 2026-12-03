@@ -52,8 +52,9 @@ export const makeAutoSyncActions = (
       }
       const list = autoSyncTab.get(yield* getState).list;
       const channelName =
-        [...(list?.rows ?? []), ...(list?.extra ?? [])].find((row) => row.id === slackChannelId)
-          ?.name ?? "";
+        [...(list?.rows ?? []), ...(list?.extra.synced ?? [])].find(
+          (row) => row.id === slackChannelId,
+        )?.name ?? "";
       yield* updateState((current) =>
         withRowSaving(autoSyncTab, current, accountId, workspaceId, slackChannelId, true),
       );

@@ -731,15 +731,17 @@ export interface ZekeApi {
   setSlackAutoSync(accountId: string, workspaceId: string, on: boolean): Promise<SlackViewEncoded>;
   /**
    * Decides for a held or auto-synced Slack channel (the tab's `id`): link
-   * it to the Zeke channel of its name, create it under `name`, dismiss
-   * it, or Undo. Owners and admins. Answers once the server did.
+   * it to the Zeke channel it clashed with (for a private one, with the
+   * `key` of who would newly see its history, as confirmed), create it
+   * under `name`, dismiss it, or Undo. Owners and admins. Answers once the
+   * server did.
    */
   decideSlackAutoSync(
     accountId: string,
     workspaceId: string,
     slackChannelId: string,
     action:
-      | { readonly kind: "link" }
+      | { readonly kind: "link"; readonly confirmNewlySee?: string }
       | { readonly kind: "create"; readonly name: string }
       | { readonly kind: "skip" }
       | { readonly kind: "undo" },
