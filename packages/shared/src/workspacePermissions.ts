@@ -426,6 +426,9 @@ export const slackBotPostOffRefusal =
  *
  * - `refused`: Slack refused the delete (`cant_delete_message` and the
  *   like): that account may not delete it there.
+ * - `botRefused`: the same for a delete as the Zeke Sync bot, whose post
+ *   it is (also when Slack says the bot is not in the channel), in words
+ *   that do not blame the moderator.
  * - `noAccount`: neither the bot nor an own account can delete it there.
  * - `onItsWay`: it may be in Slack, but Zeke does not know where yet: its
  *   post is not answered, or a post whose call may have gone failed.
@@ -436,6 +439,7 @@ export const slackBotPostOffRefusal =
  */
 export const slackModeratorDeleteRefusals = {
   refused: "Slack didn't let you delete this. Delete it in Slack, and it disappears here too.",
+  botRefused: "Slack didn't let Zeke delete this. Delete it in Slack, and it disappears here too.",
   noAccount:
     "Zeke can't delete this message in Slack for you. Connect your Slack, or delete it in Slack, and it disappears here too.",
   onItsWay: "This message is still on its way to Slack. Try again in a moment.",
@@ -450,6 +454,7 @@ export const slackModeratorDeleteRefusals = {
  */
 export const isFinalDeleteRefusal = (sentence: string | null | undefined) =>
   sentence === slackModeratorDeleteRefusals.refused ||
+  sentence === slackModeratorDeleteRefusals.botRefused ||
   sentence === slackModeratorDeleteRefusals.noAccount ||
   sentence === slackModeratorDeleteRefusals.lost;
 

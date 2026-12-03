@@ -4917,7 +4917,8 @@ not reach Slack, and the window's words for it, are
   message there is done in Slack first, in the request, then in Zeke,
   with no job, and never in Zeke alone while it may be in Slack: the bot
   deletes its own post, anything else the moderator's own account
-  (Slack decides), and any refusal, Slack's included, leaves it in both.
+  (Slack decides), and any refusal, Slack's included, leaves it in both;
+  the bot's `not_in_channel` notes it out, as its reads do.
   `deleteMessage` answers `inSlackFirst` with its plan, the route calls
   `Slack.deleteForModerator` (`slack/slackModeratorDeletes.ts`), then
   `deleteMessage` again with `deletedInSlack`; the refusals are

@@ -156,6 +156,7 @@ const accountNeeded = (refusal: { readonly postedAsYou: boolean }) =>
  */
 export const moderatorDeleteRefusals = {
   refused: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.refused }),
+  botRefused: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.botRefused }),
   noAccount: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.noAccount }),
   onItsWay: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.onItsWay }),
   lost: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.lost }),

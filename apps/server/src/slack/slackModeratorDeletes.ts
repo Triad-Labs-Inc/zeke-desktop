@@ -22,7 +22,8 @@ import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
  * Succeeds once Slack deleted it, or says it is gone already
  * (`message_not_found`). Otherwise 403 `WorkspaceActionNotAllowed` with one
  * of `moderatorDeleteRefusals`, and nothing is deleted anywhere: Slack
- * refused (`refused`), no token can do it (`noAccount`: none, or a dead
+ * refused (`refused`, or `botRefused` as the bot; a bot Slack says is not
+ * in the channel is noted out, `botNotInChannel`, as its reads do), no token can do it (`noAccount`: none, or a dead
  * one, which `withAccountToken` and `withBotToken` mark), or Slack is out
  * of reach or paused `chat.delete` (`unreachable`; its `Retry-After` is
  * saved in `slack_pauses` for every caller, since Slack's limit is per
@@ -46,12 +47,25 @@ export const makeModeratorSlackDelete = (deps: {
     workspaceId: string,
     call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
   ) => Effect.Effect<Option.Option<A>, SlackCallFailure | WorkspacesUnavailable>;
+  /** Postgres' clock before a call as the bot (`slackBotCheckStart`). */
+  readonly botCheckStart: Effect.Effect<string, WorkspacesUnavailable>;
+  /**
+   * Notes the bot out of the Slack channel (`markSlackBotNotInChannel`,
+   * never a removal), for Slack's `not_in_channel` to a call started at
+   * `startedAt`; never fails.
+   */
+  readonly botNotInChannel: (input: {
+    readonly workspaceId: string;
+    readonly slackChannelId: string;
+    readonly startedAt: string;
+  }) => Effect.Effect<void>;
 }) => {
   const method = "chat.delete";
 
   /** What each outcome but `deleted` answers. */
   const refusalOf = {
     refused: moderatorDeleteRefusals.refused,
+    "bot-refused": moderatorDeleteRefusals.botRefused,
     "no-token": moderatorDeleteRefusals.noAccount,
     unreachable: moderatorDeleteRefusals.unreachable,
   } as const;
@@ -70,22 +84,31 @@ export const makeModeratorSlackDelete = (deps: {
           slackChannelId: plan.slackChannelId,
           ts: plan.slackTs,
         });
-      const deleted =
-        plan.kind === "bot"
-          ? deps.withBotToken(member.workspaceId, call)
-          : deps.withAccountToken(member, call);
+      const asBot = plan.kind === "bot";
+      const startedAt = asBot ? yield* deps.botCheckStart : "";
+      const refused = asBot ? ("bot-refused" as const) : ("refused" as const);
+      const deleted = asBot
+        ? deps.withBotToken(member.workspaceId, call)
+        : deps.withAccountToken(member, call);
       return yield* deleted.pipe(
         Effect.map(
           Option.match({ onNone: () => "no-token" as const, onSome: () => "deleted" as const }),
         ),
         Effect.catchTags({
           // Gone in Slack already: Zeke follows.
-          SlackRefused: (refused) =>
-            Effect.succeed(
-              refused.code === "message_not_found" ? ("deleted" as const) : ("refused" as const),
-            ),
-          SlackNotInChannel: () => Effect.succeed("refused" as const),
-          SlackMissingScope: () => Effect.succeed("refused" as const),
+          SlackRefused: (failure) =>
+            Effect.succeed(failure.code === "message_not_found" ? ("deleted" as const) : refused),
+          SlackNotInChannel: () =>
+            asBot
+              ? deps
+                  .botNotInChannel({
+                    workspaceId: member.workspaceId,
+                    slackChannelId: plan.slackChannelId,
+                    startedAt,
+                  })
+                  .pipe(Effect.as(refused))
+              : Effect.succeed(refused),
+          SlackMissingScope: () => Effect.succeed(refused),
           // Marked dead by the token's own step.
           SlackTokenRevoked: () => Effect.succeed("no-token" as const),
           SlackUnavailable: () => Effect.succeed("unreachable" as const),

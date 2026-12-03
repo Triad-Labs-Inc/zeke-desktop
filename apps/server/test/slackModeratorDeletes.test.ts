@@ -25,14 +25,16 @@ import {
   SlackConnectFinished,
   SlackConnectStarted,
   slackEventsPath,
+  slackMessageRefusal,
   slackModeratorDeleteRefusals,
   workspaceChannelsPath,
   workspaceSlackAccountDisconnectPath,
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
+  workspaceSlackLinkPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { channelNotFound } from "../src/Channels.ts";
 import type { SlackSetUp } from "../src/Slack.ts";
 import {
@@ -42,7 +44,15 @@ import {
   signedEventRequest,
   slackEvents,
 } from "./fakeSlack.ts";
-import { callback, pageCode, redirectUri, type SlackTeam, withSlackTeam } from "./slackTestTeam.ts";
+import { slackApiBase } from "../src/slack/slackApi.ts";
+import {
+  callback,
+  pageCode,
+  redirectUri,
+  type SlackTeam,
+  slackChangedFor,
+  withSlackTeam,
+} from "./slackTestTeam.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import { bearer, bodyText, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
 
@@ -64,6 +74,7 @@ const dana = "U0000DAN01";
 
 interface Linked {
   readonly channelId: string;
+  readonly linkId: string;
 }
 
 /** Connects as `session` with `person`'s Slack account, approving the bot when `bot` is given. */
@@ -150,7 +161,7 @@ const setUp = (team: SlackTeam, options: { readonly bot?: boolean } = {}) =>
       SlackChannelLinked,
     );
     team.recordedRooms.told.splice(0);
-    return { channelId: linked.channelId } satisfies Linked;
+    return { channelId: linked.channelId, linkId: linked.linkId } satisfies Linked;
   });
 
 const sent = (
@@ -279,6 +290,43 @@ const deleteAsAda = (
       });
     }),
   );
+
+/** Slack's `general` stops being synced: Ada unlinks it. */
+const unlinkGeneral = (team: SlackTeam, linked: Linked) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetchSlack(
+      workspaceSlackLinkPath(team.workspaceId, linked.linkId),
+      jsonRequest("DELETE", team.ada.token, {}),
+    );
+    assert.strictEqual(response.status, 200);
+  });
+
+/** Dana's message from Slack, delivered live: its id in Zeke. */
+const fromDana = (team: SlackTeam, linked: Linked, text: string, micros: string) =>
+  Effect.gen(function* () {
+    const ts = `${Math.floor(Date.now() / 1000) - 20}.${micros}`;
+    const event = { type: "message", user: dana, text, ts };
+    team.slack.addMessage(general, event);
+    const delivered = yield* team.fetchSlack(
+      slackEventsPath,
+      yield* signedEventRequest(slackEvents.message(team.slack.teams.test.id, general, event)),
+    );
+    assert.strictEqual(delivered.status, 200);
+    yield* team.takeQueued();
+    const message = (yield* pageOf(team, linked, team.ada)).messages.find(
+      (entry) => entry.text === text,
+    );
+    assert.isDefined(message);
+    return { id: message?.id ?? "", ts };
+  });
+
+/** Waits until the stand-in for Slack has been asked `method`. */
+const untilCalled = (team: SlackTeam, method: string) =>
+  Effect.gen(function* () {
+    while (!team.slack.calls.includes(method)) {
+      yield* Effect.sleep("5 millis");
+    }
+  });
 
 /** No log line names the message, its Slack `ts` or its text. */
 const assertQuietLogs = (team: SlackTeam, secrets: ReadonlyArray<string>) => {
@@ -748,6 +796,75 @@ describe("a moderator's delete of someone else's message, synced with Slack", ()
           assert.isFalse(yield* stillShown(team, linked, posted.id, "Mapped"));
           assert.lengthOf(yield* jobs(team), jobsBefore);
         }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a channel unlinked while Slack deletes: Zeke follows with no job; unlinked with no delete in Slack, a message from Slack stays",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* setUp(team);
+          team.slack.letDeleteAny(team.slack.people.ada.id);
+          const first = yield* fromDana(team, linked, "Dana's words", "000500");
+          const kept = yield* fromDana(team, linked, "Dana's other words", "000600");
+          // Slack holds the delete; the channel is unlinked meanwhile.
+          team.slack.holdNextUntilAnother("chat.delete");
+          const deleting = yield* deleteRequest(team, linked, team.ada, first.id).pipe(
+            Effect.forkChild,
+          );
+          yield* untilCalled(team, "chat.delete");
+          yield* unlinkGeneral(team, linked);
+          const jobsBefore = (yield* jobs(team)).length;
+          team.recordedRooms.told.splice(0);
+          // Any other call to Slack lets the held delete answer.
+          yield* Effect.promise(() => team.slack.fetch(new Request(`${slackApiBase}api.test`)));
+          const response = yield* Fiber.join(deleting);
+          const deleted = yield* expectJson(response, 200, MessageDeleted);
+          assert.isTrue(deleted.messages.some((message) => message.id === first.id));
+          assert.isFalse(inSlack(team, first.ts));
+          assert.isFalse(yield* stillShown(team, linked, first.id, "Dana's words"));
+          assert.lengthOf(yield* jobs(team), jobsBefore);
+          assert.isAbove(team.recordedRooms.told.length, 0);
+          // No longer synced, with no delete in Slack: a message from Slack is Slack's.
+          const calls = deletesInSlack(team).length;
+          assert.strictEqual(
+            yield* refusalOf(yield* deleteRequest(team, linked, team.ada, kept.id)),
+            slackMessageRefusal,
+          );
+          assert.lengthOf(deletesInSlack(team), calls);
+          assert.isTrue(yield* stillShown(team, linked, kept.id, "Dana's other words"));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "Zeke Sync's post Slack will not let it delete: refused in words that do not blame the moderator, the bot noted out",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team, { bot: true });
+            yield* disconnectOwn(team, team.linus);
+            const posted = yield* sent(team, linked, team.linus, "Through the bot");
+            yield* runJobs(team);
+            team.slack.refuseCalls("chat.delete", "cant_delete_message");
+            assert.strictEqual(
+              yield* refusalOf(yield* deleteRequest(team, linked, team.grace, posted.id)),
+              slackModeratorDeleteRefusals.botRefused,
+            );
+            team.slack.refuseCalls("chat.delete", "not_in_channel");
+            const told = slackChangedFor(team).length;
+            assert.strictEqual(
+              yield* refusalOf(yield* deleteRequest(team, linked, team.grace, posted.id)),
+              slackModeratorDeleteRefusals.botRefused,
+            );
+            assert.strictEqual(slackChangedFor(team).length, told + 1);
+            assert.isTrue(yield* stillShown(team, linked, posted.id, "Through the bot"));
+          }),
+        botOn,
       ),
     timeout,
   );

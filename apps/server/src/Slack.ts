@@ -1660,6 +1660,24 @@ export class Slack extends Context.Service<
       slackApi,
       withAccountToken,
       withBotToken,
+      botCheckStart: run(slackBotCheckStart).pipe(Effect.catchTags(databaseFailures)),
+      botNotInChannel: (input) =>
+        Effect.gen(function* () {
+          const bot = yield* run(findSlackBotToken(input.workspaceId));
+          if (bot === undefined) {
+            return;
+          }
+          const changed = yield* run(
+            markSlackBotNotInChannel({ ...input, botUserId: bot.botUserId }),
+          );
+          if (changed) {
+            yield* tellBotChanged(input.workspaceId);
+          }
+        }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Noting Zeke Sync out of a linked Slack channel failed."),
+          ),
+        ),
     });
 
     /** A connected account's token for a read that acts for nobody (`listSlackReadTokens`). */

@@ -50,6 +50,7 @@ describe("a moderator's delete in a channel synced with Slack", () => {
 
   it("offers Try again unless Slack or Zeke would refuse it again as it is", () => {
     assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.refused));
+    assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.botRefused));
     assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.noAccount));
     assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.lost));
     assert.isFalse(isFinalDeleteRefusal(slackModeratorDeleteRefusals.unreachable));
