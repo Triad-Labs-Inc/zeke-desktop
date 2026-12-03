@@ -1,6 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
 import { Effect, Option, Schema, Stream } from "effect";
+import type { EmojiImportStepResult } from "./slackEmojiImport.ts";
 import type { FileStepResult } from "./slackFiles.ts";
 import type { HistoryStepResult } from "./slackHistory.ts";
 
@@ -38,6 +39,11 @@ import type { HistoryStepResult } from "./slackHistory.ts";
  *   queue, so an upload of up to 100 MiB never holds the live queue's one
  *   lane. A Worker from before acks such a message unread; the live queue
  *   hands the uploads over again when the post comes due.
+ * - And the steps of an import of Slack's custom emoji
+ *   (`slackEmojiImport.ts`), by its `slack_emoji_imports` row id
+ *   (`{ slackEmojiImportOf }`): a few emoji a step, the next sent as a new
+ *   message. A Worker from before acks such a message unread; the hourly
+ *   sweep sends an import that has not moved again.
  */
 export const slackHistoryQueueName = "zeke-desktop-slack-history";
 
@@ -58,6 +64,8 @@ const FileStepMessage = Schema.Struct({ slackFilesOf: Schema.String });
 const decodeFileStepMessage = Schema.decodeUnknownOption(FileStepMessage);
 const UploadStepMessage = Schema.Struct({ slackUploadsFor: Schema.String });
 const decodeUploadStepMessage = Schema.decodeUnknownOption(UploadStepMessage);
+const EmojiImportStepMessage = Schema.Struct({ slackEmojiImportOf: Schema.String });
+const decodeEmojiImportStepMessage = Schema.decodeUnknownOption(EmojiImportStepMessage);
 
 /** Declares the queue and answers it with the producer its steps send to. */
 export const connectSlackHistoryQueue = Effect.gen(function* () {
@@ -104,7 +112,27 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
             ),
           ),
         );
-  return { queue, enqueueHistory, sendHistory, enqueueSlackFiles, enqueueSlackUploads };
+  const enqueueEmojiImport = (importIds: ReadonlyArray<string>) =>
+    importIds.length === 0
+      ? Effect.void
+      : writer
+          .sendBatch(importIds.map((importId) => ({ body: { slackEmojiImportOf: importId } })))
+          .pipe(
+            Effect.provide(RuntimeContext.phantom),
+            Effect.catch(() =>
+              Effect.logWarning(
+                "A Slack emoji import's step could not be sent to the queue; the sweep sends it.",
+              ),
+            ),
+          );
+  return {
+    queue,
+    enqueueHistory,
+    sendHistory,
+    enqueueSlackFiles,
+    enqueueSlackUploads,
+    enqueueEmojiImport,
+  };
 });
 
 /**
@@ -119,6 +147,8 @@ export const consumeSlackHistoryQueue = (
   fileStep: (messageId: string) => Effect.Effect<FileStepResult>,
   enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>,
   uploadStep: (jobId: string) => Effect.Effect<FileStepResult>,
+  emojiImportStep: (importId: string) => Effect.Effect<EmojiImportStepResult>,
+  enqueueEmojiImport: (importIds: ReadonlyArray<string>) => Effect.Effect<void>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
     Stream.runForEach(stream, (message) =>
@@ -143,6 +173,19 @@ export const consumeSlackHistoryQueue = (
           if (result.kind === "retry") {
             message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
             return;
+          }
+          message.ack();
+          return;
+        }
+        const emoji = decodeEmojiImportStepMessage(message.body);
+        if (Option.isSome(emoji)) {
+          const result = yield* emojiImportStep(emoji.value.slackEmojiImportOf);
+          if (result.kind === "retry") {
+            message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
+            return;
+          }
+          if (result.kind === "next") {
+            yield* enqueueEmojiImport([emoji.value.slackEmojiImportOf]);
           }
           message.ack();
           return;

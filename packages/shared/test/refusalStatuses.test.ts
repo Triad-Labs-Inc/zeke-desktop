@@ -1,5 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ChannelNameTaken, ChannelNotFound, ConversationPersonGone } from "../src/Channels.ts";
+import {
+  CustomEmojiImageRefused,
+  CustomEmojiLimitReached,
+  CustomEmojiNameTaken,
+  CustomEmojiNotFound,
+  SlackEmojiScopeMissing,
+  SlackEmojiTryLater,
+} from "../src/CustomEmoji.ts";
 import { InviteNotFound } from "../src/Invites.ts";
 import {
   DownloadingTooFast,
@@ -88,6 +96,12 @@ describe("refusalStatuses", () => {
       new SlackLinkWidensAccess({ message: "", count: 1 }),
       new SlackAccountNeeded({ message: "" }),
       new SlackTextTooLong({ message: "" }),
+      new CustomEmojiNotFound({ message: "" }),
+      new CustomEmojiNameTaken({ message: "" }),
+      new CustomEmojiLimitReached({ message: "" }),
+      new CustomEmojiImageRefused({ message: "", reason: "too-large" }),
+      new SlackEmojiScopeMissing({ message: "", reason: "scope" }),
+      new SlackEmojiTryLater({ message: "", retryAfterSeconds: 0 }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

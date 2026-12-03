@@ -25,7 +25,7 @@ import {
   ThreadReadPosition,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
-import { maxReactionEmojiLength, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
+import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -123,8 +123,12 @@ import { routeSlackFiles } from "./slackFileRoutes.ts";
  *   or take back the person's reaction, idempotently, and answer
  *   `MessageReactionChanged` with the message as it is now. `<emoji>` is
  *   percent-encoded; decoded, it must be one RGI emoji
- *   (`reactionEmojiOf`), stored in its canonical form, else 400 (checked
- *   after the channel and before the message). A message id that is not a
+ *   (`reactionEmojiOf`), stored in its canonical form, or a custom emoji
+ *   by its name, `:name:` (`reactionOf`), else 400 (checked after the
+ *   channel and before the message). A custom emoji new to the message
+ *   whose name the workspace has no emoji for is 404
+ *   `CustomEmojiNotFound`; one the message carries already may always be
+ *   added, so it counts with the others. A message id that is not a
  *   uuid, not a message of this channel or deleted (also a tombstone
  *   still shown for its thread) is the one 404 `MessageNotFound`; a
  *   history line is 403 `WorkspaceActionNotAllowed`; someone who may not
@@ -549,7 +553,7 @@ const setReaction = (
     const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType.pipe(Effect.mapError(() => invalidReactionRequest));
     const emoji =
-      rawEmoji.length > maxRawEmojiSegmentLength ? null : reactionEmojiOf(decodeSegment(rawEmoji));
+      rawEmoji.length > maxRawEmojiSegmentLength ? null : reactionOf(decodeSegment(rawEmoji));
     if (emoji === null) {
       return yield* invalidReactionRequest;
     }

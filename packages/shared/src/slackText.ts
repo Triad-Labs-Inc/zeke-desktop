@@ -8,6 +8,7 @@ import { blocksWithSpacing, type MessageBlock, type MessageInline } from "./mess
 import { safeLinkUrl } from "./messageLinks.ts";
 import { channelToken, hereToken, maxMentionedPeople, personToken } from "./mentionTokens.ts";
 import { messageMaxLength } from "./messageText.ts";
+import { customReactionOf } from "./customEmojiNames.ts";
 import { reactionEmojiOf } from "./reactionEmoji.ts";
 import { slackEmojiNames } from "./slackEmojiNames.ts";
 import { uuidPattern } from "./uuids.ts";
@@ -53,7 +54,8 @@ import { uuidPattern } from "./uuids.ts";
  *   a date (`<!date^…|fallback>`) its fallback text.
  * - `:name:` (and `:name::skin-tone-N:`) becomes the emoji, from Slack's
  *   standard names (`slackEmojiNames.ts`). A custom emoji's name stays as
- *   typed: custom emoji are not carried over.
+ *   typed, `:name:`: the window shows the workspace's custom emoji of that
+ *   name (`customEmojiNames.ts`), or the name itself when there is none.
  * - Text that would be longer than `messageMaxLength` is cut, with `…`:
  *   Slack's text is cut and converted again, never the converted text, so
  *   a cut can never leave a code span open around a decoded `<`.
@@ -148,6 +150,17 @@ export const emojiOfSlackName = (name: string): string | null => {
   const [first = "", ...others] = Array.from(emoji.replaceAll("\uFE0F", ""));
   return reactionEmojiOf(`${first}${modifier}${others.join("")}`) ?? reactionEmojiOf(emoji);
 };
+
+/**
+ * A Slack reaction's name as Zeke keeps it: the standard emoji
+ * ({@link emojiOfSlackName}), else a custom emoji by its name, `:name:`
+ * (`customReactionOf`), whether or not the workspace has imported it, so
+ * it counts with Zeke's presses of the same name and shows as the emoji
+ * once imported; `null` for a name Zeke cannot keep (too long, other
+ * characters, or a custom emoji with a skin tone).
+ */
+export const reactionOfSlackName = (name: string): string | null =>
+  emojiOfSlackName(name) ?? (name.includes("::") ? null : customReactionOf(`:${name}:`));
 
 /** One `<…>` control sequence's inside, as Slack writes them. */
 interface Token {

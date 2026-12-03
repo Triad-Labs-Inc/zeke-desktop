@@ -5,6 +5,7 @@ import { Auth } from "./Auth.ts";
 import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
+import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
@@ -130,6 +131,7 @@ const makeDatabaseServices = (
       conversations: Conversations.fromDatabase(database),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       messageFiles: MessageFiles.fromDatabase(database),
+      customEmoji: CustomEmoji.fromDatabase(database, fileStore),
       notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
       slack: Slack.fromDatabase(database, {
@@ -157,6 +159,7 @@ const servicesWithoutDatabase = {
   conversations: Conversations.unavailable,
   messages: Messages.unavailable,
   messageFiles: MessageFiles.unavailable,
+  customEmoji: CustomEmoji.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
   linkPreviews: LinkPreviews.none,
@@ -220,6 +223,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
             enqueueHistory: slackHistory.enqueueHistory,
             enqueueSlackFiles: slackHistory.enqueueSlackFiles,
             enqueueSlackUploads: slackHistory.enqueueSlackUploads,
+            enqueueEmojiImport: slackHistory.enqueueEmojiImport,
           };
     // Message files: their private bucket (`files/messageFilesBucket.ts`),
     // for exactly a Worker with a database, decided by the same kind in
@@ -240,6 +244,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       conversations,
       messages,
       messageFiles,
+      customEmoji,
       notificationSettings,
       routingNotes,
       linkPreviews,
@@ -265,6 +270,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
         slack.takeFileStep,
         slackHistory.enqueueSlackFiles,
         slack.takeUploadStep,
+        slack.takeEmojiImportStep,
+        slackHistory.enqueueEmojiImport,
       );
     }
 
@@ -283,6 +290,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
         runSweepsApart([
           sweepFiles(store, messageFiles),
+          customEmoji.sweep,
           slack.sweep.pipe(
             Effect.flatMap((changes) =>
               Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
@@ -319,6 +327,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Messages, messages),
         Effect.provideService(MessageFiles, messageFiles),
         Effect.provideService(FileStore, fileStore),
+        Effect.provideService(CustomEmoji, customEmoji),
         Effect.provideService(NotificationSettings, notificationSettings),
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),

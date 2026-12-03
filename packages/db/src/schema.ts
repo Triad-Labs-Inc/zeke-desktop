@@ -15,6 +15,11 @@ import {
   maxPreviewWrites,
   previewKinds,
 } from "@zeke/shared/messageFileRules";
+import {
+  customEmojiMaxBytes,
+  customEmojiMaxSide,
+  customEmojiNameMaxLength,
+} from "@zeke/shared/customEmojiNames";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
 import {
   slackAutoSyncHeldReasons,
@@ -3322,4 +3327,192 @@ export const slackIcons = pgTable(
     check("slack_icons_token_check", sql`${table.token} ~ '^[A-Za-z0-9_-]{22}$'`),
     check("slack_icons_digest_check", sql`${table.sourceDigest} ~ '^[0-9a-f]{64}$'`),
   ],
+);
+
+/** Where a custom emoji's row stands (`custom_emoji.status`, `customEmoji.ts` says the rules). */
+export const customEmojiStatuses = ["storing", "ready", "removing"] as const;
+
+/** Where a custom emoji came from (`custom_emoji.source`). */
+export const customEmojiSources = ["zeke", "slack"] as const;
+
+/**
+ * A workspace's own custom emoji (`customEmoji.ts` says the rules): one row
+ * per image, its bytes in the message files' store under `emoji/<workspace
+ * id>/<id>` (`customEmojiKey`), written only while the row is `storing`.
+ *
+ * - No foreign key to the workspace, as an unsent upload's row has none:
+ *   no cascade may take a row away while its bytes are stored. Code that
+ *   ever deletes a workspace removes its emoji's bytes first (the tests'
+ *   clean-up deletes the rows; their store is in memory).
+ * - `status`: `storing` (the row before any byte), `ready` (the bytes are
+ *   stored, the emoji is listed and served), `removing` (its names are
+ *   gone; its bytes are deleted, then the row).
+ * - `added_by_user_id` is who added it in Zeke; `null` for one imported
+ *   from Slack (`source` `slack`) or an account deleted since.
+ * - The kind, size and sides are read from the bytes, never from a name or
+ *   from Slack: `customEmojiImageOf`.
+ */
+export const customEmoji = pgTable(
+  "custom_emoji",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    addedByUserId: text("added_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    source: text("source", { enum: customEmojiSources }).notNull(),
+    kind: text("kind", { enum: fileKinds }).notNull(),
+    size: integer("size").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    animated: boolean("animated").notNull(),
+    status: text("status", { enum: customEmojiStatuses }).default("storing").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    removingAt: timestamp("removing_at", { withTimezone: true }),
+  },
+  (table) => [
+    // The workspace's list, newest first, and its count under the emoji lock.
+    index("custom_emoji_workspace_idx")
+      .on(table.workspaceId, table.createdAt)
+      .where(sql`${table.status} <> 'removing'`),
+    // The sweep's rows left `storing` by a request or a step that stopped.
+    index("custom_emoji_storing_idx")
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'storing'`),
+    // The sweep's removals, oldest first.
+    index("custom_emoji_removing_idx")
+      .on(table.removingAt)
+      .where(sql`${table.status} = 'removing'`),
+    // The foreign key to `users` when an account is deleted.
+    index("custom_emoji_added_by_idx").on(table.addedByUserId),
+    check("custom_emoji_source_check", sql`${table.source} in ${valueList(customEmojiSources)}`),
+    check("custom_emoji_kind_check", sql`${table.kind} in ${valueList(fileKinds)}`),
+    check("custom_emoji_status_check", sql`${table.status} in ${valueList(customEmojiStatuses)}`),
+    check(
+      "custom_emoji_size_check",
+      sql`${table.size} between 1 and ${sql.raw(String(customEmojiMaxBytes))}`,
+    ),
+    check(
+      "custom_emoji_sides_check",
+      sql`${table.width} between 1 and ${sql.raw(String(customEmojiMaxSide))} and ${table.height} between 1 and ${sql.raw(String(customEmojiMaxSide))}`,
+    ),
+    check(
+      "custom_emoji_removing_check",
+      sql`(${table.status} = 'removing') = (${table.removingAt} is not null)`,
+    ),
+    check(
+      "custom_emoji_added_by_check",
+      sql`${table.source} = 'zeke' or ${table.addedByUserId} is null`,
+    ),
+  ],
+);
+
+/**
+ * The names of a workspace's custom emoji, its main name and its aliases
+ * (`alias`), one row each, so a name is unique in the workspace whatever
+ * it names (the primary key). `slack` says Slack knows the emoji by this
+ * name (it was imported from Slack under it): a reaction of that name goes
+ * to Slack, any other stays in Zeke. A removal deletes the emoji's names
+ * at once, so the name is free while its bytes go.
+ */
+export const customEmojiNames = pgTable(
+  "custom_emoji_names",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    name: text("name").notNull(),
+    emojiId: uuid("emoji_id")
+      .notNull()
+      .references(() => customEmoji.id, { onDelete: "cascade" }),
+    alias: boolean("alias").notNull(),
+    slack: boolean("slack").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.name] }),
+    // An emoji's names, and the foreign key's cascade.
+    index("custom_emoji_names_emoji_idx").on(table.emojiId),
+    check(
+      "custom_emoji_names_name_check",
+      sql`${table.name} ~ '^[a-z0-9_-]{1,${sql.raw(String(customEmojiNameMaxLength))}}$'`,
+    ),
+  ],
+);
+
+/** Where an import of Slack's emoji stands (`slack_emoji_imports.state`). */
+export const slackEmojiImportStates = ["running", "done"] as const;
+
+/**
+ * One import of the connected Slack workspace's custom emoji
+ * (`slackEmojiImports.ts` says the rules): its counts, and the first
+ * emoji it left out by name. At most one runs per workspace (the partial
+ * unique index); a new import deletes the workspace's older ones.
+ * `moved_at` is when a step last moved it: the hourly sweep sends one that
+ * has not moved for ten minutes again.
+ */
+export const slackEmojiImports = pgTable(
+  "slack_emoji_imports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    startedByUserId: text("started_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    state: text("state", { enum: slackEmojiImportStates }).default("running").notNull(),
+    total: integer("total").notNull(),
+    added: integer("added").default(0).notNull(),
+    skippedClash: integer("skipped_clash").default(0).notNull(),
+    skippedName: integer("skipped_name").default(0).notNull(),
+    skippedTooLarge: integer("skipped_too_large").default(0).notNull(),
+    skippedUnsupported: integer("skipped_unsupported").default(0).notNull(),
+    skippedLimit: integer("skipped_limit").default(0).notNull(),
+    skippedFailed: integer("skipped_failed").default(0).notNull(),
+    leftOut: jsonb("left_out")
+      .$type<ReadonlyArray<{ readonly name: string; readonly reason: string }>>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    movedAt: timestamp("moved_at", { withTimezone: true }).defaultNow().notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("slack_emoji_imports_running_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.state} = 'running'`),
+    index("slack_emoji_imports_workspace_idx").on(table.workspaceId, table.startedAt),
+    // The sweep's imports that stopped moving.
+    index("slack_emoji_imports_moved_idx")
+      .on(table.movedAt)
+      .where(sql`${table.state} = 'running'`),
+    index("slack_emoji_imports_started_by_idx").on(table.startedByUserId),
+    check(
+      "slack_emoji_imports_state_check",
+      sql`${table.state} in ${valueList(slackEmojiImportStates)}`,
+    ),
+    check(
+      "slack_emoji_imports_finished_check",
+      sql`(${table.state} = 'done') = (${table.finishedAt} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * An emoji of Slack's that an import still has to add: its Slack name, its
+ * aliases, and the image's address as Slack gave it (only ever fetched
+ * from Slack's emoji host, `isSlackEmojiAddress`). `emoji_id` names the
+ * `custom_emoji` row a step started for it (`storing`), so a step that
+ * stopped half way is undone before the item is tried again. A settled
+ * item is deleted: the import row keeps the counts.
+ */
+export const slackEmojiImportItems = pgTable(
+  "slack_emoji_import_items",
+  {
+    importId: uuid("import_id")
+      .notNull()
+      .references(() => slackEmojiImports.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    aliases: jsonb("aliases").$type<ReadonlyArray<string>>().notNull(),
+    url: text("url").notNull(),
+    emojiId: uuid("emoji_id"),
+    claimedUntil: timestamp("claimed_until", { withTimezone: true }),
+  },
+  (table) => [primaryKey({ columns: [table.importId, table.name] })],
 );

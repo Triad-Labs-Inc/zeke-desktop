@@ -25,7 +25,7 @@ import {
   type UnstartedSlackHistoryCopy,
   type UntoldSlackHistoryRows,
 } from "@zeke/db";
-import { emojiOfSlackName, slackUserIdsIn } from "@zeke/shared/slackText";
+import { reactionOfSlackName, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Data, Effect, Option, Predicate, type Redacted, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
@@ -584,7 +584,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           openInSlackUrl = permalink === null ? null : slackPermalinkOf(permalink);
         }
         const reactions = (message.reactions ?? []).flatMap((reaction) => {
-          const emoji = emojiOfSlackName(reaction.name);
+          const emoji = reactionOfSlackName(reaction.name);
           if (emoji === null) {
             return [];
           }

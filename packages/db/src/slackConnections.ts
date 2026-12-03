@@ -773,6 +773,61 @@ export const findSlackAccountToken = (
   }).pipe(Effect.withSpan("findSlackAccountToken"));
 
 /**
+ * For an import of the workspace's custom emoji: whether the member's
+ * workspace is connected to Slack, and the member's own connected account
+ * with the scopes it was granted (`emoji:read` is optional) and its token.
+ * By the primary keys.
+ */
+export const findSlackEmojiReader = (
+  member: WorkspaceMember,
+): Effect.Effect<
+  {
+    readonly workspaceConnected: boolean;
+    readonly account: { readonly scopes: string; readonly token: EncryptedSlackToken } | undefined;
+  },
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [workspace] = yield* drizzle
+      .select({ slackTeamId: slackWorkspaces.slackTeamId })
+      .from(slackWorkspaces)
+      .where(
+        and(
+          eq(slackWorkspaces.workspaceId, member.workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (workspace === undefined) {
+      return { workspaceConnected: false, account: undefined };
+    }
+    const [row] = yield* drizzle
+      .select({
+        scopes: slackAccounts.scopes,
+        ciphertext: slackAccounts.tokenCiphertext,
+        iv: slackAccounts.tokenIv,
+        keyVersion: slackAccounts.tokenKeyVersion,
+      })
+      .from(slackAccounts)
+      .where(
+        and(
+          eq(slackAccounts.workspaceId, member.workspaceId),
+          eq(slackAccounts.userId, member.userId),
+          eq(slackAccounts.status, "connected"),
+          eq(slackAccounts.slackTeamId, workspace.slackTeamId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const token = row === undefined ? undefined : tokenOf(row);
+    return {
+      workspaceConnected: true,
+      account: row === undefined || token === undefined ? undefined : { scopes: row.scopes, token },
+    };
+  }).pipe(Effect.withSpan("findSlackEmojiReader"));
+
+/**
  * The workspace's Zeke Sync bot token, while the workspace is connected
  * and its bot ready, with the Slack team and the bot's Slack user;
  * `undefined` otherwise. For a call to Slack as the bot, which acts for

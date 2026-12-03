@@ -349,6 +349,44 @@ the leave. A leave Zeke never hears (nobody connected, and no Zeke Sync
 bot, left in the channel to deliver it) removes nobody: take them out of
 the Zeke channel by hand.
 
+## Importing custom emoji
+
+An owner or admin can import the connected Slack workspace's custom emoji
+into Zeke's own (Settings › Emoji › Import from Slack, issue #99). It is a
+one-time import: pressing it again later adds only what is new; Zeke does
+not follow Slack's changes. It reads `emoji.list`, which needs the user
+scope `emoji:read`. The settings file adds it as an optional scope
+(`user` and `user_optional`), and the server asks for it only when the
+importing person connects their own Slack account for the import
+(`emoji: true` on the connect request, `slackEmojiScopes` in
+`apps/server/src/slack/slackOAuth.ts`): every other connection asks for
+exactly what it asked before.
+
+### Owner's steps
+
+1. Deploy the server. Its migration (`custom_emoji`) adds the emoji
+   tables; nothing else changes until someone adds an emoji.
+2. Paste the new settings file into both Slack apps (replace the
+   addresses; keep the dev copy's name): `emoji:read` is added under
+   `user` and `user_optional`. Do not press **Reinstall**.
+3. Nobody connects again. Only the owner or admin who imports does, once:
+   the first time they press Import, Zeke answers that Slack has not let
+   it read the emoji yet (`SlackEmojiScopeMissing`), and the window
+   offers to connect their own Slack account once more and allow it. If
+   the Slack workspace needs an admin to approve apps, that connection
+   waits for the approval, as any other.
+4. Until step 2 is done, the import keeps answering that refusal: asking
+   Slack for a scope missing from the app's settings may fail on Slack's
+   page, and that breaks only this one connection, never anyone else's
+   (which never asks for it). Nothing crashes, and adding emoji by hand
+   works throughout.
+
+The images are fetched only from Slack's emoji host
+(`emoji.slack-edge.com`, `isSlackEmojiAddress` in `slackApi.ts`), with no
+token. An emoji Slack serves from anywhere else is left out as
+unsupported (untried with a real Slack: an Enterprise Grid or GovSlack
+host would need adding there).
+
 ## Scopes
 
 The people's tokens have user scopes, and the bot has its own. Why each

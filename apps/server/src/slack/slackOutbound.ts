@@ -1,3 +1,4 @@
+import { customEmojiNameOfReaction } from "@zeke/shared/customEmojiNames";
 import {
   claimSlackJobForUploads,
   claimSlackJobs,
@@ -1105,7 +1106,11 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         );
         return Result.isFailure(edited) ? edited.failure : { kind: "done" };
       }
-      const name = job.emoji === null ? null : slackNameOfEmoji(job.emoji);
+      // A custom emoji goes by its name: only one Slack knows is ever queued.
+      const name =
+        job.emoji === null
+          ? null
+          : (customEmojiNameOfReaction(job.emoji) ?? slackNameOfEmoji(job.emoji));
       if (name === null) {
         return { kind: "failed", reason: "refused" } as const;
       }

@@ -23,6 +23,14 @@ headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
   of its own, `files/<workspace>/<file id>/preview/<n>` (`n` from 1 to 5,
   the row naming the one shown), so a preview sent again never replaces
   bytes a row names: ids only, never the name.
+- **Custom emoji** (Settings › Emoji, `apps/server/src/CustomEmoji.ts`)
+  share the bucket, under a prefix of their own: `emoji/<workspace>/<emoji
+id>`, one image of at most 256 KB per emoji, never written over (a new
+  image is a new emoji with a new id). Their rows (`custom_emoji`) keep
+  the same order as a file's: the row before any byte, bytes deleted
+  before the row, and the hourly sweep (`CustomEmoji.sweep`, beside the
+  files' sweep) finishes what a request left half done. 2,000 emoji of
+  256 KB is at most about 500 MB a workspace.
 - **Under `alchemy dev`**: Alchemy's local stand-in, a simulated bucket on
   this machine's disk (under `.alchemy`), with no Cloudflare call. The sweep's
   cron runs on a local timer, and `/cdn-cgi/handler/scheduled` on the local

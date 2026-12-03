@@ -8,7 +8,7 @@ import {
 import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
-import { Effect, Redacted } from "effect";
+import { Effect, Logger, Redacted } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
@@ -17,6 +17,7 @@ import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { Downloads } from "../src/Downloads.ts";
+import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -79,6 +80,7 @@ export interface TestServices {
   readonly messages?: Messages["Service"];
   readonly messageFiles?: MessageFiles["Service"];
   readonly fileStore?: FileStore["Service"];
+  readonly customEmoji?: CustomEmoji["Service"];
   readonly notificationSettings?: NotificationSettings["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
@@ -91,9 +93,19 @@ export interface TestServices {
  * `fetch`. Requests go to the local Worker's address, the `baseURL` Better
  * Auth is built with.
  */
-export const makeTestHandler = (auth: Auth["Service"], services: TestServices = {}) => {
+export const makeTestHandler = (
+  auth: Auth["Service"],
+  services: TestServices = {},
+  /** Collects every line the handler logs, when given. */
+  logLines?: Array<string>,
+) => {
+  const collect = Logger.make((logOptions) => {
+    logLines?.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
+  });
+  const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    logLines === undefined ? effect : effect.pipe(Effect.provide(Logger.layer([collect])));
   const handler = HttpEffect.toWebHandler(
-    handleRequest.pipe(
+    withLogs(handleRequest).pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),
       Effect.provideService(Auth, auth),
       Effect.provideService(Workspaces, services.workspaces ?? Workspaces.unavailable),
@@ -104,6 +116,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
       Effect.provideService(MessageFiles, services.messageFiles ?? MessageFiles.unavailable),
       Effect.provideService(FileStore, services.fileStore ?? FileStore.unavailable),
+      Effect.provideService(CustomEmoji, services.customEmoji ?? CustomEmoji.unavailable),
       Effect.provideService(
         NotificationSettings,
         services.notificationSettings ?? NotificationSettings.unavailable,
@@ -120,8 +133,12 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
 };
 
 /** The same handler, as an Effect-returning `fetch`. */
-export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}) => {
-  const handler = makeTestHandler(auth, services);
+export const makeTestFetch = (
+  auth: Auth["Service"],
+  services: TestServices = {},
+  logLines?: Array<string>,
+) => {
+  const handler = makeTestHandler(auth, services, logLines);
   return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
 };
 
@@ -153,6 +170,7 @@ export const makeSignInServer = Effect.gen(function* () {
     messages: Messages.fromDatabase(database),
     messageFiles: MessageFiles.fromDatabase(database),
     fileStore: fileStore.store,
+    customEmoji: CustomEmoji.fromDatabase(database, fileStore.store),
     notificationSettings: NotificationSettings.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,

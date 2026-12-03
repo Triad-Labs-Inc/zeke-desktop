@@ -58,6 +58,7 @@ import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { deleteFileObjects, sweepBatchSize, sweepFiles } from "../src/files/fileRemoval.ts";
+import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { fileKeys, FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -1928,6 +1929,7 @@ describe("the logs", () => {
               Effect.provideService(Messages, team.messages),
               Effect.provideService(MessageFiles, team.messageFiles),
               Effect.provideService(FileStore, team.memoryFiles.store),
+              Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
               Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
               Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
               Effect.provideService(Rooms, team.rooms),

@@ -19,6 +19,7 @@ import {
   slackBotEvents,
   slackBotInviteScopes,
   slackBotScopes,
+  slackEmojiScopes,
   slackReadMarkScopes,
   slackRequiredUserScopes,
   slackUserScopesToAsk,
@@ -331,13 +332,18 @@ describe("the app's settings file", () => {
   };
 
   it("asks for exactly the user scopes the server asks Slack for with SLACK_BOT=on", () => {
-    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true)]);
+    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true, true)]);
   });
 
-  it("marks exactly the scopes of read marks and the bot's invite optional", () => {
+  it("marks exactly the scopes of read marks, the bot's invite and the emoji optional", () => {
     assert.deepStrictEqual(scopesOf("user_optional"), [
       ...slackReadMarkScopes,
       ...slackBotInviteScopes,
+      ...slackEmojiScopes,
+    ]);
+    assert.deepStrictEqual(slackUserScopesToAsk(false, false, true), [
+      ...slackRequiredUserScopes,
+      ...slackEmojiScopes,
     ]);
     assert.deepStrictEqual(slackUserScopesToAsk(false), [...slackRequiredUserScopes]);
     assert.deepStrictEqual(slackUserScopesToAsk(true), [

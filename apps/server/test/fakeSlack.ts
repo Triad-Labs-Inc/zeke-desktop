@@ -563,6 +563,8 @@ export const makeFakeSlack = () => {
   let nextUploadAddress: "slack" | "off-host" | "redirect" = "slack";
   let uploadsMade = 0;
   const picturesAsked: Array<string> = [];
+  /** The Slack workspace's custom emoji, as `emoji.list` answers them: name → address or `alias:<name>`. */
+  const emojiList = new Map<string, string>();
   const rateLimited = new Map<string, number>();
   const rateLimitedCalls = new Map<string, { readonly call: number; readonly seconds: number }>();
   const users: Array<FakeSlackUser> = [];
@@ -767,6 +769,20 @@ export const makeFakeSlack = () => {
                 },
               },
             });
+      }
+      case "emoji.list": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        if (!known.scopes.includes("emoji:read")) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        return json({ ok: true, emoji: Object.fromEntries(emojiList), cache_ts: "1700000000.000" });
       }
       case "users.list":
       case "users.info":
@@ -1580,6 +1596,18 @@ export const makeFakeSlack = () => {
     addPicture: (address: string, respond: () => Response) => {
       pictures.set(address, respond);
     },
+    /**
+     * The Slack workspace's custom emoji from now on, as `emoji.list`
+     * answers (`name → address`, or `alias:<name>`); each address a test
+     * serves with {@link addPicture}.
+     */
+    setEmoji: (entries: Readonly<Record<string, string>>) => {
+      emojiList.clear();
+      for (const [name, value] of Object.entries(entries)) {
+        emojiList.set(name, value);
+      }
+    },
+
     /**
      * The person approves the app at Slack: answers the code Slack sends
      * the browser back with, for `redirectUri`, granting `scopes` (those of
