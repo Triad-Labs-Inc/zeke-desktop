@@ -1,5 +1,5 @@
 import type { AccountWorkspaces, WorkspaceChannelsView } from "@zeke/shared";
-import { retentionForever } from "@zeke/shared/messageRetention";
+import { type RetentionChoice, retentionForever } from "@zeke/shared/messageRetention";
 
 /**
  * When `Messages` asks the cache to drop the runs that hold messages past
@@ -20,29 +20,55 @@ import { retentionForever } from "@zeke/shared/messageRetention";
 /** How long after a check a workspace whose choices did not change is checked again. */
 export const retentionCheckSpacingMillis = 15 * 60 * 1000;
 
-/** One workspace reached through one account, with what it keeps in words of its own. */
+/** What each channel on screen keeps, in the list's order: `null` when it says nothing. */
+export interface ShownRetention {
+  readonly channelId: string;
+  readonly keep: RetentionChoice | null;
+}
+
+/**
+ * What a workspace keeps, as far as the views say: its own choice, and,
+ * while its channels are on screen, what each of them keeps (`null` while
+ * they are not).
+ */
+export interface RetentionSnapshot {
+  readonly own: RetentionChoice;
+  readonly shown: ReadonlyArray<ShownRetention> | null;
+}
+
+/** One workspace reached through one account, with what it keeps. */
 export interface RetentionCandidate {
   readonly accountId: string;
   readonly workspaceId: string;
-  /** What it keeps, as far as the views say: compared, never read. */
-  readonly signature: string;
+  readonly snapshot: RetentionSnapshot;
 }
 
 /** The last check of each workspace, by `retentionKeyOf`. */
 export type RetentionChecks = ReadonlyMap<
   string,
-  { readonly at: number; readonly signature: string }
+  { readonly at: number; readonly snapshot: RetentionSnapshot }
 >;
-
-/** A signature's own choice, without its channels. */
-const ownOnly = (signature: string) => signature.slice(0, signature.indexOf(";"));
 
 const retentionKeyOf = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
 
+const sameShown = (
+  a: ReadonlyArray<ShownRetention> | null,
+  b: ReadonlyArray<ShownRetention> | null,
+) =>
+  a === null || b === null
+    ? a === b
+    : a.length === b.length &&
+      a.every(
+        (channel, index) =>
+          channel.channelId === b[index]?.channelId && channel.keep === b[index]?.keep,
+      );
+
+const sameSnapshot = (a: RetentionSnapshot, b: RetentionSnapshot) =>
+  a.own === b.own && sameShown(a.shown, b.shown);
+
 /**
- * Every listed workspace, with a signature of what it keeps: its own
- * choice, and, for the workspace whose channels are on screen, what each
- * of them keeps.
+ * Every listed workspace, with what it keeps: its own choice, and, for the
+ * workspace whose channels are on screen, what each of them keeps.
  */
 export const retentionCandidates = (
   accounts: ReadonlyArray<AccountWorkspaces>,
@@ -50,30 +76,33 @@ export const retentionCandidates = (
 ): ReadonlyArray<RetentionCandidate> =>
   accounts.flatMap((account) =>
     account.workspaces.map((workspace) => {
-      const own = workspace.messageRetention ?? retentionForever;
-      const shown =
+      const onScreen =
         channels !== null &&
         channels.accountId === account.accountId &&
-        channels.workspaceId === workspace.id
-          ? channels.channels
-              .map((channel) => `${channel.id}:${channel.messageRetention?.keep ?? ""}`)
-              .join(",")
-          : "";
+        channels.workspaceId === workspace.id;
       return {
         accountId: account.accountId,
         workspaceId: workspace.id,
-        signature: `${own};${shown}`,
+        snapshot: {
+          own: workspace.messageRetention ?? retentionForever,
+          shown: onScreen
+            ? channels.channels.map((channel) => ({
+                channelId: channel.id,
+                keep: channel.messageRetention?.keep ?? null,
+              }))
+            : null,
+        },
       };
     }),
   );
 
 /**
  * The candidates due a check at `nowMillis`, and the checks with them
- * counted as done. A candidate is due when it was never checked, its
- * signature changed, or {@link retentionCheckSpacingMillis} have passed.
- * A signature that only lost its channels (another workspace's channels
- * on screen now) keeps the time of the last check: the channels' rows are
- * in the cache already.
+ * counted as done. A candidate is due when it was never checked, what it
+ * keeps changed, or {@link retentionCheckSpacingMillis} have passed. One
+ * that only lost its channels (another workspace's channels on screen
+ * now), its own choice the same, keeps the time of the last check: the
+ * channels' rows are in the cache already.
  */
 export const dueRetentionChecks = (
   checks: RetentionChecks,
@@ -85,16 +114,14 @@ export const dueRetentionChecks = (
   for (const candidate of candidates) {
     const key = retentionKeyOf(candidate.accountId, candidate.workspaceId);
     const last = checks.get(key);
+    const { snapshot } = candidate;
+    const onlyLostChannels =
+      last !== undefined && snapshot.shown === null && snapshot.own === last.snapshot.own;
     const changed =
-      last === undefined ||
-      (last.signature !== candidate.signature &&
-        !(
-          candidate.signature.endsWith(";") &&
-          ownOnly(candidate.signature) === ownOnly(last.signature)
-        ));
+      last === undefined || (!sameSnapshot(last.snapshot, snapshot) && !onlyLostChannels);
     if (changed || nowMillis - last.at >= retentionCheckSpacingMillis) {
       due.push(candidate);
-      next.set(key, { at: nowMillis, signature: candidate.signature });
+      next.set(key, { at: nowMillis, snapshot });
     }
   }
   return { due, checks: next };

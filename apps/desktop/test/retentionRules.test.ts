@@ -126,6 +126,13 @@ describe("when a workspace is checked", () => {
       shorter.due.map((due) => due.workspaceId),
       ["engine"],
     );
+    // The same channels again: not a change.
+    const same = dueRetentionChecks(
+      shorter.checks,
+      retentionCandidates(accounts("90d"), channelsOf("7d")),
+      now + 4,
+    );
+    assert.deepStrictEqual(same.due, []);
     // Its channels off screen: not a change.
     const offScreen = dueRetentionChecks(
       shorter.checks,
@@ -143,5 +150,16 @@ describe("when a workspace is checked", () => {
       later.due.map((due) => due.workspaceId),
       ["engine", "loom"],
     );
+  });
+});
+
+describe("what a workspace keeps, as the views say", () => {
+  it("is its own choice, and what its channels keep only while they are on screen", () => {
+    const [engine, loom] = retentionCandidates(accounts("90d"), channelsOf("30d"));
+    assert.deepStrictEqual(engine?.snapshot, {
+      own: "90d",
+      shown: [{ channelId: "general", keep: "30d" }],
+    });
+    assert.deepStrictEqual(loom?.snapshot, { own: "forever", shown: null });
   });
 });
