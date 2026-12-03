@@ -13,18 +13,13 @@ import {
 } from "./Database.ts";
 import { ChannelNameInUse, findChannelAccess, NoChannelAccess } from "./channels.ts";
 import { channels, slackAutoSyncs, slackChannels } from "./schema.ts";
-import {
-  SlackAutoSyncMissing,
-  SlackChannelNameNotValid,
-  SlackLinkNotPublic,
-} from "./slackAutoSync.ts";
+import { SlackAutoSyncMissing, SlackChannelNameNotValid } from "./slackAutoSync.ts";
 import { withAutoSyncFacts } from "./slackAutoSyncRows.ts";
 import {
   findSlackChannelRow,
   findSlackChannelRows,
   type SlackChannelRow,
 } from "./slackChannels.ts";
-import { existingLinkRefusal } from "./slackLinkRules.ts";
 import {
   createLinkedChannel,
   linkToExisting,
@@ -33,6 +28,7 @@ import {
   type SlackChannelMissing,
   type SlackLinkMade,
   type SlackLinkNotPrivate,
+  type SlackLinkNotPublic,
   type SlackLinkTaken,
 } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -229,19 +225,12 @@ export const resolveHeldSlackChannel = (
         const access = yield* findChannelAccess(member, channel.id);
         return yield* inTransaction(drizzle, (tx) =>
           Effect.gen(function* () {
-            const locked = yield* lockForExistingLink(tx, member, access, slackChannelRowId);
-            yield* stillHeld(tx, member.workspaceId, locked.slackChannel.slackChannelId);
             // The same visibility both ways: a public Slack channel's
             // messages go to a public channel only here.
-            const refusal = existingLinkRefusal({
-              slackIsPrivate: locked.slackChannel.isPrivate,
-              kind: "channel",
-              visibility: locked.visibility,
+            const locked = yield* lockForExistingLink(tx, member, access, slackChannelRowId, {
               sameVisibility: true,
             });
-            if (refusal === "not-public") {
-              return yield* new SlackLinkNotPublic();
-            }
+            yield* stillHeld(tx, member.workspaceId, locked.slackChannel.slackChannelId);
             const made = yield* linkToExisting(tx, {
               workspaceId: member.workspaceId,
               channelId: access.channelId,

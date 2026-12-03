@@ -6,6 +6,7 @@ import {
   listRoutingNotesInWorkspace,
   listRoutingNotesOfChannel,
   type RoutingNote,
+  type RoutingNotesRead,
   type WorkspaceMember,
 } from "@zeke/db";
 import type { WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
@@ -27,15 +28,20 @@ const toRoomMember = (note: RoutingNote): RoomMember => ({
   readAtMicros: note.readAtMicros,
 });
 
-/**
- * A workspace named by work that acts for nobody (auto-sync of new Slack
- * channels), by an id read from our rows, never from a request: the one
- * scope of {@link RoutingNotes}' `forUsers` that is not a person's.
- */
-export interface NobodysScope {
-  readonly actsForNobody: true;
-  readonly workspaceId: string;
-}
+/** A read of the notes of `userIds` as the room holds it, with who had none. */
+const toRead =
+  (userIds: ReadonlyArray<string>) =>
+  <E>(read: Effect.Effect<RoutingNotesRead, E>) =>
+    read.pipe(
+      Effect.map((notes): RoomNotesRead => {
+        const withNote = new Set(notes.notes.map((note) => note.userId));
+        return {
+          readAtMicros: notes.readAtMicros,
+          notes: notes.notes.map(toRoomMember),
+          withoutNote: [...new Set(userIds)].filter((userId) => !withNote.has(userId)),
+        };
+      }),
+    );
 
 /**
  * The routing notes live delivery hands to a workspace's room: each
@@ -61,7 +67,17 @@ export class RoutingNotes extends Context.Service<
      * named in `withoutNote`: their access had ended by `readAtMicros`.
      */
     readonly forUsers: (
-      scope: WorkspaceMember | ChannelAccess | NobodysScope,
+      scope: WorkspaceMember | ChannelAccess,
+      userIds: ReadonlyArray<string>,
+    ) => Effect.Effect<RoomNotesRead, WorkspacesUnavailable>;
+
+    /**
+     * {@link forUsers} for work that acts for nobody (auto-sync of new
+     * Slack channels): the workspace is `workspaceId`, an id read from our
+     * rows, never from a request.
+     */
+    readonly forUsersInWorkspace: (
+      workspaceId: string,
       userIds: ReadonlyArray<string>,
     ) => Effect.Effect<RoomNotesRead, WorkspacesUnavailable>;
 
@@ -79,13 +95,13 @@ export class RoutingNotes extends Context.Service<
   static readonly unavailable = RoutingNotes.of({
     forMember: () => Effect.fail(workspacesUnavailable),
     forUsers: () => Effect.fail(workspacesUnavailable),
+    forUsersInWorkspace: () => Effect.fail(workspacesUnavailable),
     forChannel: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
   static readonly fromDatabase = (database: Database["Service"]) => {
     const run = runOn(database);
-
     return RoutingNotes.of({
       forMember: (member) =>
         run(findRoutingNote(member)).pipe(
@@ -97,19 +113,14 @@ export class RoutingNotes extends Context.Service<
         ),
 
       forUsers: (scope, userIds) =>
-        run(
-          "actsForNobody" in scope
-            ? listRoutingNotesInWorkspace({ workspaceId: scope.workspaceId, userIds })
-            : listRoutingNotes(scope, userIds),
-        ).pipe(
-          Effect.map((read): RoomNotesRead => {
-            const withNote = new Set(read.notes.map((note) => note.userId));
-            return {
-              readAtMicros: read.readAtMicros,
-              notes: read.notes.map(toRoomMember),
-              withoutNote: [...new Set(userIds)].filter((userId) => !withNote.has(userId)),
-            };
-          }),
+        run(listRoutingNotes(scope, userIds)).pipe(
+          toRead(userIds),
+          Effect.catchTags(databaseFailures),
+        ),
+
+      forUsersInWorkspace: (workspaceId, userIds) =>
+        run(listRoutingNotesInWorkspace({ workspaceId, userIds })).pipe(
+          toRead(userIds),
           Effect.catchTags(databaseFailures),
         ),
 

@@ -23,6 +23,7 @@ import {
   slackChannels,
   slackHistoryCopies,
   slackLinks,
+  slackWorkspaces,
 } from "./schema.ts";
 import { existingLinkRefusal } from "./slackLinkRules.ts";
 import type { WorkspaceMember } from "./workspaces.ts";
@@ -44,6 +45,21 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * Its own module, which imports neither `slackChannels.ts` nor
  * `slackAutoSync.ts`, so both use it.
  */
+
+/**
+ * The second auto-sync counts from, of the `slack_workspaces` row in the
+ * statement: the later of `connected_at` and `auto_sync_since` (when it
+ * was last turned on), truncated to the second. Anything Slack dates
+ * strictly after it is new; the same second is a doubt and is not.
+ */
+export const autoSyncStart = sql`date_trunc('second', greatest(${slackWorkspaces.connectedAt}, ${slackWorkspaces.autoSyncSince}))`;
+
+/** A Postgres `uuid[]` of ids read from our rows, one bound value each. */
+const uuidArray = (ids: ReadonlyArray<string>) =>
+  sql`array[${sql.join(
+    ids.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  )}]`;
 
 export type SlackAutoSyncRowState =
   | {
@@ -141,7 +157,9 @@ const writtenOrUnknown = (walk: { readonly zeke: number; readonly walked: number
  * from Zeke is a row with no Slack author that the copy did not write: a
  * message someone sent in Zeke (deleted ones too), the Zeke Sync bot's
  * posts among them. A message from Slack whose Slack person Zeke forgot
- * since counts too, which only ever keeps a channel. One statement.
+ * since counts too, which only ever keeps a channel. A Zeke reaction, or
+ * a Zeke edit of a message from Slack, does not (an accepted gap: finding
+ * them would walk the whole channel; AGENTS.md says why). One statement.
  */
 export const zekeWriteSeen = (
   db: Transaction | EffectPgDatabase,
@@ -232,8 +250,8 @@ export const withAutoSyncFacts = <Row extends AutoSyncListRow>(
         : (yield* drizzle
             .execute<{ channel_id: string; zeke: number; walked: number }>(
               sql`select pair.channel_id, walk.zeke, walk.walked
-                from unnest(${`{${pairs.map((pair) => pair.channelId).join(",")}}`}::uuid[],
-                  ${`{${pairs.map((pair) => pair.linkId).join(",")}}`}::uuid[]) as pair(channel_id, link_id)
+                from unnest(${uuidArray(pairs.map((pair) => pair.channelId))},
+                  ${uuidArray(pairs.map((pair) => pair.linkId))}) as pair(channel_id, link_id)
                 cross join lateral (${walkAboveBand(sql`pair.channel_id`, sql`pair.link_id`)}) as walk`,
             )
             .pipe(Effect.mapError(toDatabaseError))).rows;

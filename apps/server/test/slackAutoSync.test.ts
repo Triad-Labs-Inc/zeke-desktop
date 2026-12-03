@@ -981,6 +981,13 @@ describe("the review's cases", () => {
           const ops = named(yield* tab(team, team.ada), "ops");
           assert.isNull(ops.link);
           assert.isUndefined(ops.autoSync);
+          // Her join again, after the new start, counts: the note takes its time.
+          yield* sendEventAt(
+            team,
+            { type: "member_joined_channel", user: ada.id, channel: ids.ops, channel_type: "G" },
+            nowSeconds() + 1,
+          );
+          assert.strictEqual(named(yield* tab(team, team.ada), "ops").autoSync?.state, "synced");
         }),
       ),
     timeout * 2,

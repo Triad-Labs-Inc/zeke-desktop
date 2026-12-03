@@ -20,13 +20,12 @@ import { isSlackIdShape, type SlackChannelInput, upsertChannels } from "./slackC
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape } from "./workspaces.ts";
 
-/**
- * One Slack channel saved as Slack's `conversations.info` answered it,
- * after a signed `channel_created` event (auto-sync, `slackAutoSync.ts`):
- * the event's team and channel are only lookup keys, and only Slack's
- * answer says what the channel is. Exception to design decision 1: both
- * steps act for a signed Slack event, on our own rows.
- */
+// One Slack channel saved as Slack's `conversations.info` answered it,
+// after a signed `channel_created` event (auto-sync, `slackAutoSync.ts`):
+// the event's team and channel are only lookup keys, and only Slack's
+// answer says what the channel is. Exception to design decision 1: both
+// steps act for a signed Slack event, on our own rows.
+
 /**
  * Before the server asks Slack about one channel a signed `channel_created`
  * event named (`conversations.info`): the Zeke workspace connected to the

@@ -45,6 +45,15 @@ import type { TimeoutError } from "effect/Cause";
 import type { SlackChange } from "../Slack.ts";
 import { databaseFailures, workspaceActionNotAllowed, writeFailures } from "../Workspaces.ts";
 import {
+  linkNotPrivate,
+  linkNotPublic,
+  linkTaken,
+  notConnected,
+  notSetUp,
+  slackChannelNotFound,
+  zekeChannelNotFound,
+} from "./slackRefusals.ts";
+import {
   type SlackApi,
   type SlackCallFailure,
   SlackRateLimited,
@@ -91,10 +100,6 @@ const autoSyncNotFound = new SlackAutoSyncNotFound({
 
 const autoSyncKept = new SlackAutoSyncKept({
   message: "Someone wrote in that channel from Zeke, so it stays.",
-});
-
-const linkNotPublic = new SlackLinkNotPublic({
-  message: "A public Slack channel can only be linked to a public channel here.",
 });
 
 const nameTaken = new ChannelNameTaken({ message: "A channel with that name already exists." });
@@ -211,12 +216,6 @@ export const makeSlackAutoSync = (deps: {
     member: WorkspaceMember,
     slackChannelRowId: string,
   ) => Effect.Effect<SlackChannel | null | undefined>;
-  readonly notSetUp: SlackNotSetUp;
-  readonly slackChannelNotFound: SlackChannelNotFound;
-  readonly linkTaken: SlackLinkTaken;
-  readonly linkNotPrivate: SlackLinkNotPrivate;
-  readonly zekeChannelNotFound: ChannelNotFound;
-  readonly notConnected: SlackNotConnected;
   /** Tests name their own workspaces: test files share one Postgres. */
   readonly sweepOnly: ReadonlyArray<string> | undefined;
 }): SlackAutoSync => {
@@ -361,7 +360,7 @@ export const makeSlackAutoSync = (deps: {
       run(setSlackAutoSync(member, on)).pipe(
         Effect.catchTags({
           ...writeFailures,
-          SlackChannelsNotConnected: () => Effect.fail(deps.notConnected),
+          SlackChannelsNotConnected: () => Effect.fail(notConnected),
         }),
       ),
 
@@ -386,7 +385,7 @@ export const makeSlackAutoSync = (deps: {
           return yield* workspaceActionNotAllowed;
         }
         if (!deps.setUp) {
-          return yield* deps.notSetUp;
+          return yield* notSetUp;
         }
         if (action.kind === "undo") {
           const undone = yield* run(undoSlackAutoSync(member, slackChannelRowId)).pipe(
@@ -415,11 +414,11 @@ export const makeSlackAutoSync = (deps: {
         const made = yield* run(resolveHeldSlackChannel(member, slackChannelRowId, action)).pipe(
           Effect.catchTags({
             ...writeFailures,
-            NoChannelAccess: () => Effect.fail(deps.zekeChannelNotFound),
+            NoChannelAccess: () => Effect.fail(zekeChannelNotFound),
             SlackAutoSyncMissing: () => Effect.fail(autoSyncNotFound),
-            SlackChannelMissing: () => Effect.fail(deps.slackChannelNotFound),
-            SlackLinkTaken: () => Effect.fail(deps.linkTaken),
-            SlackLinkNotPrivate: () => Effect.fail(deps.linkNotPrivate),
+            SlackChannelMissing: () => Effect.fail(slackChannelNotFound),
+            SlackLinkTaken: () => Effect.fail(linkTaken),
+            SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
             SlackLinkNotPublic: () => Effect.fail(linkNotPublic),
             // The request's Schema checks the name already.
             SlackChannelNameNotValid: () => Effect.fail(invalidChannelName),

@@ -38,7 +38,12 @@ import {
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
-import { autoSyncOfRow, autoSyncStateOf, type SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
+import {
+  autoSyncOfRow,
+  autoSyncStart,
+  autoSyncStateOf,
+  type SlackAutoSyncRowState,
+} from "./slackAutoSyncRows.ts";
 
 /**
  * The channels of a connected Slack workspace (`slack_channels`), which
@@ -1214,7 +1219,9 @@ export const applySlackChannelEvent = (input: {
  * `connected_at` and `auto_sync_since`, so a join in that same second, of
  * unknown order, does not count), a `joined` row notes it, for a channel
  * Zeke does not know yet too (`slackAutoSync.ts` links it once the channel
- * is read and they are in it). A row already there stays as it is. One
+ * is read and they are in it). A row already there stays as it is, but
+ * a `joined` note takes a later join's time: a rejoin after the switch
+ * was turned on again counts. One
  * statement through the workspace's and the accounts' primary keys.
  */
 const noteConnectorJoin = (
@@ -1239,9 +1246,11 @@ const noteConnectorJoin = (
           and ${slackWorkspaces.status} = 'connected'
           and ${slackWorkspaces.autoSync}
           and ${slackAccounts.slackUserId} = ${slackUserId}
-          and to_timestamp(${seconds}) > date_trunc('second',
-            greatest(${slackWorkspaces.connectedAt}, ${slackWorkspaces.autoSyncSince}))
-        on conflict do nothing`,
+          and to_timestamp(${seconds}) > ${autoSyncStart}
+        on conflict (workspace_id, slack_channel_id) do update
+          set joined_event_time = excluded.joined_event_time, updated_at = now()
+          where ${slackAutoSyncs.state} = 'joined'
+            and excluded.joined_event_time > coalesce(${slackAutoSyncs.joinedEventTime}, '-infinity')`,
     )
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
@@ -1671,7 +1680,7 @@ const containsPattern = (text: string) => `%${text.replace(/[\\%_]/g, (char) => 
  * names: one primary-key range of `slack_channel_members` and the
  * accounts' unique index, per row.
  */
-const hasConnectedMember = sql<boolean>`exists (
+export const hasConnectedMember = sql<boolean>`exists (
   select 1 from ${slackChannelMembers}
   join ${slackAccounts}
     on ${slackAccounts.workspaceId} = ${slackChannelMembers.workspaceId}
@@ -2103,8 +2112,8 @@ export const findSlackChannelRow = (
 /**
  * The Channels tab's rows `slackChannelRowIds` as `member` sees them now,
  * in the order given, leaving out those the tab does not list for them
- * (auto-sync's lists, `slackAutoSync.ts`). One statement by the rows'
- * primary keys, then the facts of their auto-sync.
+ * (auto-sync's lists, `slackAutoSyncHeld.ts`). One statement by the rows'
+ * primary keys.
  */
 export const findSlackChannelRows = (
   member: WorkspaceMember,

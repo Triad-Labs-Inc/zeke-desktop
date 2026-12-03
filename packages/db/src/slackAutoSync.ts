@@ -21,7 +21,8 @@ import {
   slackLinks,
   slackWorkspaces,
 } from "./schema.ts";
-import { SlackChannelsNotConnected } from "./slackChannels.ts";
+import { autoSyncStart } from "./slackAutoSyncRows.ts";
+import { botInNow, hasConnectedMember, SlackChannelsNotConnected } from "./slackChannels.ts";
 import { autoSyncMembersIn, createLinkedChannel, type SlackLinkMade } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import {
@@ -124,12 +125,6 @@ export class SlackAutoSyncKept extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackAutoSyncKept", {}) {}
 
-/** "Link to it": a public Slack channel links only to a public Zeke channel here. */
-export class SlackLinkNotPublic extends Schema.TaggedError<
-  SlackLinkNotPublic,
-  { readonly brand: unique symbol }
->()("SlackLinkNotPublic", {}) {}
-
 /** The name typed is not a channel name (`channelNames.ts`). */
 export class SlackChannelNameNotValid extends Schema.TaggedError<
   SlackChannelNameNotValid,
@@ -169,7 +164,7 @@ const readAutoSyncWorkspace = (
   const query = db
     .select({
       teamId: slackWorkspaces.slackTeamId,
-      since: sql<string>`date_trunc('second', greatest(${slackWorkspaces.connectedAt}, ${slackWorkspaces.autoSyncSince}))::text`,
+      since: sql<string>`${autoSyncStart}::text`,
       connectorUserId: slackWorkspaces.connectedBy,
       connectorSlackUserId: sql<string | null>`(select ${slackAccounts.slackUserId}
         from ${slackAccounts}
@@ -265,15 +260,8 @@ const candidatesOf = (
 const readableInPrivate = (tx: Transaction, slackChannelRowId: string, withBot: boolean) =>
   tx
     .select({
-      readable: sql<boolean>`(exists (select 1 from ${slackChannelMembers}
-          join ${slackAccounts} on ${slackAccounts.workspaceId} = ${slackChannelMembers.workspaceId}
-            and ${slackAccounts.slackUserId} = ${slackChannelMembers.slackUserId}
-            and ${slackAccounts.status} = 'connected'
-            and ${slackAccounts.slackTeamId} = ${slackChannels.slackTeamId}
-          where ${slackChannelMembers.workspaceId} = ${slackChannels.workspaceId}
-            and ${slackChannelMembers.slackChannelId} = ${slackChannels.slackChannelId})
-        or (${withBot} and ${slackChannels.botMember} and ${slackWorkspaces.botState} = 'ready'
-          and coalesce(${slackChannels.botMemberMarkedAt} >= ${slackWorkspaces.botApprovedAt}, false)))`,
+      readable: sql<boolean>`(${hasConnectedMember}
+        or (${withBot} and ${slackWorkspaces.botState} = 'ready' and ${botInNow}))`,
     })
     .from(slackChannels)
     .innerJoin(slackWorkspaces, eq(slackWorkspaces.workspaceId, slackChannels.workspaceId))
@@ -492,7 +480,7 @@ export const listSlackAutoSyncWorkspaces = (input: {
                 ),
           ),
         )
-        // Each run starts with the workspaces whose candidates went longest unseen.
+        // In random order: with more workspaces than a run takes, each gets its turn.
         .orderBy(sql`random()`)
         .limit(input.limit)
         .pipe(Effect.mapError(toDatabaseError))

@@ -364,7 +364,6 @@ export {
   type SlackAutoSyncMade,
   SlackAutoSyncMissing,
   SlackChannelNameNotValid,
-  SlackLinkNotPublic,
 } from "./slackAutoSync.ts";
 export {
   type HeldSlackChannelAction,
@@ -395,6 +394,7 @@ export {
   type SlackLinkMade,
   SlackLinkMissing,
   SlackLinkNotPrivate,
+  SlackLinkNotPublic,
   SlackLinkTaken,
   type SlackLinkTarget,
   unlinkSlackChannel,

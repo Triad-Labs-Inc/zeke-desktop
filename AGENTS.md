@@ -4887,7 +4887,9 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   finds is never taken for a join, since a read cannot say when it
   began. A `joined` note counts only while its join is after the start
   too: a switch turned off and on, or a workspace connected again, never
-  syncs a channel joined before.
+  syncs a channel joined before; a later join of a channel still noted
+  `joined` moves the note to its time, so a rejoin after the new start
+  counts.
 - A Slack channel ever in a link (any `slack_links` row) or with any
   row here but `joined` is never taken again: an Undo, a skip and an
   admin's unlink stand. Nothing older is swept up when it is turned on.
@@ -4934,10 +4936,15 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   than it (a fresh copy of history), and the server's role cannot
   `analyze` (not the owner, not `pg_maintain`): so a step is bounded in
   batches, and each step that does not finish sends its row to the back
-  (`updated_at`), so one long removal never holds up the others. "Written from Zeke", which ends Undo, is any message
-  above the link's band with no Slack author that the copy did not
-  write, looked for among at most `slackAutoSyncUndoWalk` messages; past
-  that Undo is refused. A Zeke reaction is not a write.
+  (`updated_at`), so one long removal never holds up the others.
+  "Written from Zeke", which ends Undo, is any message above the link's
+  band with no Slack author that the copy did not write, looked for
+  among at most `slackAutoSyncUndoWalk` messages; past that Undo is
+  refused. Accepted gap: a Zeke reaction, or a Zeke edit of a message
+  from Slack by its own author, is not a write (finding them would walk
+  the whole channel: `message_reactions` has no channel index, and an
+  edit from Zeke leaves no mark of its own on the row). Undo deletes them
+  with the channel; what reached Slack stays there.
 - Settling runs after every channel event and every read: when nothing
   is new it is two indexed statements (the workspace's row, then the
   candidates, through `slack_channels_created_idx` and the `joined`

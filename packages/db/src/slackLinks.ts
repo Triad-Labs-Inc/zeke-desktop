@@ -146,6 +146,12 @@ export class SlackLinkNotPrivate extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackLinkNotPrivate", {}) {}
 
+/** A public Slack channel links only to a public Zeke channel (auto-sync's "Link to it"). */
+export class SlackLinkNotPublic extends Schema.TaggedError<
+  SlackLinkNotPublic,
+  { readonly brand: unique symbol }
+>()("SlackLinkNotPublic", {}) {}
+
 /** No such active link in this workspace. */
 export class SlackLinkMissing extends Schema.TaggedError<
   SlackLinkMissing,
@@ -624,6 +630,7 @@ export const linkSlackChannel = (
   | SlackChannelMissing
   | SlackLinkTaken
   | SlackLinkNotPrivate
+  | SlackLinkNotPublic
   | ChannelNameInUse
   | DatabaseError,
   Database
@@ -645,21 +652,20 @@ export const linkSlackChannel = (
  * locked with the member's (`lockChannel`), an owner's or admin's role
  * checked locked, then the Slack lock and the Slack channel as it is now
  * (`lockedSlackChannel`), and the one rule of a link to an existing
- * channel ({@link existingLinkRefusal}). Answers what the link needs.
+ * channel ({@link existingLinkRefusal}; `sameVisibility` for auto-sync's
+ * "Link to it"), each refusal its error here. Answers what the link needs.
  */
 export const lockForExistingLink = (
   tx: Transaction,
   member: WorkspaceMember,
   access: ChannelAccess,
   slackChannelRowId: string,
+  options: { readonly sameVisibility: boolean },
 ) =>
   Effect.gen(function* () {
     const { actor, channel } = yield* lockChannel(tx, access, []);
     if (!canManageSlack(actor.role)) {
       return yield* new WorkspaceRoleNotAllowed();
-    }
-    if (channel.kind !== "channel") {
-      return yield* new NoChannelAccess();
     }
     yield* lockSlackOf(tx, member.workspaceId);
     const slackChannel = yield* lockedSlackChannel(
@@ -668,14 +674,22 @@ export const lockForExistingLink = (
       slackChannelRowId,
       actor.userId,
     );
-    const refusal = existingLinkRefusal({
-      slackIsPrivate: slackChannel.isPrivate,
-      kind: channel.kind,
-      visibility: channel.visibility,
-      sameVisibility: false,
-    });
-    if (refusal === "not-private") {
-      return yield* new SlackLinkNotPrivate();
+    switch (
+      existingLinkRefusal({
+        slackIsPrivate: slackChannel.isPrivate,
+        kind: channel.kind,
+        visibility: channel.visibility,
+        sameVisibility: options.sameVisibility,
+      })
+    ) {
+      case "not-channel":
+        return yield* new NoChannelAccess();
+      case "not-private":
+        return yield* new SlackLinkNotPrivate();
+      case "not-public":
+        return yield* new SlackLinkNotPublic();
+      case null:
+        break;
     }
     return { actorUserId: actor.userId, visibility: channel.visibility, slackChannel };
   });
@@ -719,7 +733,9 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const locked = yield* lockForExistingLink(tx, member, access, slackChannelRowId);
+        const locked = yield* lockForExistingLink(tx, member, access, slackChannelRowId, {
+          sameVisibility: false,
+        });
         return yield* linkToExisting(tx, {
           workspaceId: member.workspaceId,
           channelId: access.channelId,

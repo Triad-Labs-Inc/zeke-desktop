@@ -91,8 +91,9 @@ import {
   SlackConnectNotFound,
   type SlackConnectStarted,
   SlackLinkNotFound,
-  SlackLinkNotPrivate,
-  SlackLinkTaken,
+  type SlackLinkNotPrivate,
+  type SlackLinkNotPublic,
+  type SlackLinkTaken,
   SlackMatchTaken,
   type SlackAutoSyncAction,
   type SlackAutoSyncList,
@@ -116,6 +117,15 @@ import { slackIconPath } from "@zeke/shared/slackIcons";
 import { Context, DateTime, Duration, Effect, Option, Redacted, Result } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import { decodePeopleCursor, encodePeopleCursor } from "./slack/peopleCursor.ts";
+import {
+  linkNotPrivate,
+  linkNotPublic,
+  linkTaken,
+  notConnected,
+  notSetUp,
+  slackChannelNotFound,
+  zekeChannelNotFound,
+} from "./slack/slackRefusals.ts";
 import {
   type AutoSyncActed,
   type AutoSyncActFailure,
@@ -241,8 +251,6 @@ export type SlackCallbackOutcome =
     }
   | { readonly kind: "expired" | "refused" | "unavailable" | "not-set-up" };
 
-const notSetUp = new SlackNotSetUp({ message: "Slack is not set up on this server." });
-
 const connectNotFound = new SlackConnectNotFound({
   message: "This code does not work. Start connecting Slack again.",
 });
@@ -264,10 +272,6 @@ const tooManyAttempts = new SlackTooManyAttempts({
     "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
 });
 
-const notConnected = new SlackNotConnected({
-  message: "Slack is not connected to this workspace yet.",
-});
-
 const otherTeam = new SlackOtherTeam({
   message: "That Slack account is in a different Slack workspace.",
 });
@@ -285,21 +289,7 @@ const matchMemberNotFound = new MemberNotFound({
   message: "That person is not a member of this workspace.",
 });
 
-const slackChannelNotFound = new SlackChannelNotFound({
-  message: "That Slack channel isn't available to link.",
-});
-
-const linkTaken = new SlackLinkTaken({
-  message: "That channel is linked already. Turn that link off first.",
-});
-
-const linkNotPrivate = new SlackLinkNotPrivate({
-  message: "A private Slack channel can only be linked to a private channel.",
-});
-
 const linkNotFound = new SlackLinkNotFound({ message: "That channel is no longer linked." });
-
-const zekeChannelNotFound = new ChannelNotFound({ message: "That channel was not found." });
 
 const channelNameTaken = new ChannelNameTaken({
   message: "Every name Zeke tried for the new channel is taken. Link an existing channel instead.",
@@ -736,6 +726,7 @@ export class Slack extends Context.Service<
       | SlackChannelNotFound
       | SlackLinkTaken
       | SlackLinkNotPrivate
+      | SlackLinkNotPublic
       | ChannelNotFound
       | ChannelNameTaken
       | WorkspaceNotFound
@@ -2116,12 +2107,6 @@ export class Slack extends Context.Service<
       removeFilesNow,
       inBackground,
       rowAfterChange,
-      notSetUp,
-      slackChannelNotFound,
-      linkTaken,
-      linkNotPrivate,
-      zekeChannelNotFound,
-      notConnected,
       sweepOnly: options.sweepOnly,
     });
 
@@ -2630,6 +2615,8 @@ export class Slack extends Context.Service<
               SlackChannelMissing: () => Effect.fail(slackChannelNotFound),
               SlackLinkTaken: () => Effect.fail(linkTaken),
               SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
+              // Only auto-sync's "Link to it" asks for the same visibility.
+              SlackLinkNotPublic: () => Effect.fail(linkNotPublic),
               ChannelNameInUse: () => Effect.fail(channelNameTaken),
             }),
           );
