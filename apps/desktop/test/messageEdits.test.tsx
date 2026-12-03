@@ -9,6 +9,7 @@ import type {
   MessagesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
@@ -206,7 +207,10 @@ const liveView = (connection: "connected" | "reconnecting"): LiveViewEncoded => 
   },
 });
 
-function renderEdits(options: Partial<Parameters<typeof stubZeke>[0]> = {}) {
+function renderEdits(
+  options: Partial<Parameters<typeof stubZeke>[0]> = {},
+  { strict = false }: { strict?: boolean } = {},
+) {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces,
@@ -214,7 +218,17 @@ function renderEdits(options: Partial<Parameters<typeof stubZeke>[0]> = {}) {
     messages: messagesView(),
     ...options,
   });
-  render(<App />);
+  // The window runs under StrictMode in development, which runs every
+  // effect's clean-up once before running it again.
+  render(
+    strict ? (
+      <StrictMode>
+        <App />
+      </StrictMode>
+    ) : (
+      <App />
+    ),
+  );
   return zeke;
 }
 
@@ -289,6 +303,13 @@ describe("Edit message in More", () => {
     expect(box.value).toBe("Ask @Grace Hopper and <@u-gone> now");
     expect(document.activeElement).toBe(box);
     expect(box.selectionStart).toBe(box.value.length);
+    // Grace's name is one chip, as in the message box; the token of
+    // someone no longer at hand stays words.
+    expect(
+      [...row.querySelectorAll("[data-composer-chips] [data-chip]")].map(
+        (chip) => chip.textContent,
+      ),
+    ).toEqual(["@Grace Hopper"]);
     expect(row.dataset["editing"]).toBe("true");
     // In place of the bar and the name line, with Cancel and Save, and the hint.
     expect(within(row).queryByRole("toolbar", { name: "Message actions" })).toBeNull();
@@ -301,6 +322,32 @@ describe("Edit message in More", () => {
     ).toBeTruthy();
     // The channel's text box stays as it was.
     expect(mainBox().value).toBe("");
+  });
+
+  it("opens a message's mentions as chips, and keeps them as the caret moves", async () => {
+    const both = message(
+      4,
+      "<@" + ada.userId + "> wrap test <@u-grace>",
+      { mentions: { people: [ada, grace], channel: false, here: false } },
+      ada,
+    );
+    renderEdits(
+      { messages: messagesView({ messages: [fromGrace, mine, lunch, both] }) },
+      { strict: true },
+    );
+    const row = rowOf(await mainList(), "wrap test");
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, row);
+    expect(box.value).toBe("@Ada Lovelace wrap test @Grace Hopper");
+    const chips = () =>
+      [...row.querySelectorAll("[data-composer-chips] [data-chip]")].map(
+        (chip) => chip.textContent,
+      );
+    expect(chips()).toEqual(["@Ada Lovelace", "@Grace Hopper"]);
+    // Moving the caret renders the box again, with no typing: the chips stay.
+    await like.keys(box, "ArrowLeft");
+    await like.keys(box, "Home");
+    expect(chips()).toEqual(["@Ada Lovelace", "@Grace Hopper"]);
   });
 
   it("is off without a connection, and says why", async () => {
@@ -575,6 +622,40 @@ describe("Saving and cancelling", () => {
     await user.keyboard("{Escape}");
     const again = await editFromMenu(user, rowOf(list, "First"));
     expect(again.value).toBe("First draft");
+  });
+
+  it("opens a kept draft again with its mentions as chips", async () => {
+    renderEdits(
+      {
+        messages: messagesView({
+          messages: [
+            message(
+              5,
+              "First <@u-grace>",
+              { mentions: { people: [grace], channel: false, here: false } },
+              ada,
+            ),
+            message(6, "Second", {}, ada),
+          ],
+        }),
+      },
+      { strict: true },
+    );
+    const list = await mainList();
+    const user = userEvent.setup();
+    const first = await editFromMenu(user, rowOf(list, "First"));
+    await user.type(first, " draft", { skipClick: true });
+    await editFromMenu(user, rowOf(list, "Second"));
+    await user.keyboard("{Escape}");
+    const row = rowOf(list, "First");
+    const again = await editFromMenu(user, row);
+    expect(again.value).toBe("First @Grace Hopper draft");
+    await like.keys(again, "ArrowLeft");
+    expect(
+      [...row.querySelectorAll("[data-composer-chips] [data-chip]")].map(
+        (chip) => chip.textContent,
+      ),
+    ).toEqual(["@Grace Hopper"]);
   });
 });
 

@@ -257,8 +257,15 @@ A pnpm workspace run by Turborepo.
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
-  picker offers) and `lib/mentionPeople.ts` the people at hand for
-  them; see "Mentions" below. `lib/messageFiles.ts` carries a
+  picker offers), `lib/mentionPeople.ts` the people at hand for
+  them, `lib/mentionChips.ts` the box's chips to the caret and the
+  clipboard, `lib/useComposerChips.ts` their handlers in the box,
+  `lib/pickHistory.ts` the picks undo and redo bring back (in the box
+  through `lib/usePickHistory.ts`),
+  `components/mention-chip.tsx` a chip's one look and
+  `components/composer-chips.tsx` the layer that draws them in the box;
+  see "Mentions" below. `composer-lines.tsx` holds the lines under the
+  message box (what holds its text back, and the quiet line). `lib/messageFiles.ts` carries a
   message's files to its row as one string, as its mentions are, and
   holds the rules of how a saved message lays them out. A saved
   message's files are `message-files.tsx` (its pictures and file
@@ -687,9 +694,9 @@ ui-sdk.dev) as the behaviour layer underneath.
   that says an update is ready or available, `update-dot.tsx`, and the
   ready card's icon), which is also the colour of unread marks, with the
   text on it (`--clay-foreground`: a direct message's count, the rail's
-  dot, the "NEW" line), and a mention in a message's text with the
-  highlight behind a mention of the person and behind `@channel` and
-  `@here` (`--mention`, `--mention-highlight`), and the More menu's
+  dot, the "NEW" line), and the mention chips and the band of a message
+  that mentions the person (`--mention`, `--mention-chip*`,
+  `--mention-solid*`, `--mention-band`; `mention-chip.tsx`), and the More menu's
   lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu), and
   the dot of a link that works, such as Slack's "Connected"
   (`--connected`; `components/ui/status-dot.tsx` draws the three status
@@ -2923,6 +2930,22 @@ TriggerMenu) inserts `@Full Name`, the draft remembers who was picked
 still written, and in a channel `@channel` and `@here`, into tokens
 (`toSentText` in `lib/mentions.ts`). The traps:
 
+- A mention is a chip: tinted clay for someone else, solid clay for the
+  person looking (and `@channel` or `@here` that reached them, as far as
+  the message's `mentionsReader` tells: `broadcastReachedReader`); a
+  message that counts as a mention of them has a faint clay band. In the box a chip is exactly a picked name that will be sent as
+  a token (`draftMentionsOf`, from the send's one reading of the text);
+  `@channel` and `@here` stay words there. The box still holds plain
+  text: `composer-chips.tsx` draws the text behind the text area, whose
+  own text turns transparent while a chip shows; both take
+  `composerTextClass`, and a chip there keeps its words' width and the
+  box's weight. The caret treats a chip as one
+  character (`lib/mentionChips.ts`: arrows, Backspace selects then
+  deletes, Delete the same from before it), and a copy carries its people
+  in `application/x-zeke-mentions`. A paste trusts none of it: a chip
+  comes back only for someone the box may mention, under the name the
+  picker writes (`pastedMentions`), else it is words. Someone only in
+  Slack gets no chip yet.
 - A saved message shows its mentions by what the server answered
   (`MessageView.mentions`): an id it does not name shows as `@unknown`,
   never a name looked up elsewhere. Only an unsent message and a reply's
@@ -2939,6 +2962,14 @@ still written, and in a channel `@channel` and `@here`, into tokens
   drops it. With fewer picks than names (one typed by hand in code), the
   n-th `@Sam` that counts is the n-th Sam. Moving one past the other
   swaps them (`withTokens` in `lib/mentions.ts`).
+- Deleting or cutting a chip drops its pick, so the text area's own undo
+  would bring the name back as words that notify nobody. The box
+  remembers the draft's recent texts that carry picks, bounded in count
+  and characters (`lib/pickHistory.ts`, through `lib/usePickHistory.ts`),
+  and only an `input` whose `inputType` is `historyUndo` or `historyRedo`
+  takes back the picks of the text it brings. A name typed by hand stays
+  words, except that an undo can bring back a pick made moments earlier
+  in the same draft for that very text.
 - An edited message's mentions are resolved again by the server. Its
   `MessagesChanged` says what the edit newly claims, but its `channel` or
   `here` also covers people told before, so a notification of an edit
@@ -4778,6 +4809,12 @@ keyboard and an input method, the mention colours in both themes, the
 online answer from a real room under `pnpm alchemy dev`, and the first
 open after the cache's layout 6 drops the runs are for a maintainer to
 confirm on a Mac.
+The mention chips (0.1.12) have run only in jsdom, which lays nothing
+out: that the box's chip layer lies exactly under the text area's text
+(wrapping, a scroll bar, scrolling past eight lines), the selection and
+caret over it, an input method beside a chip, undo and redo after a
+chip's delete, a cut or a paste (Chromium's `inputType` on them), and copying between two boxes through the system clipboard
+are for a maintainer to confirm on a Mac, in both themes.
 
 Offline sending (the send queue, its retries, the "Waiting to send" and
 "Not sent" rows, the line under the text box, "Messages not sent" and

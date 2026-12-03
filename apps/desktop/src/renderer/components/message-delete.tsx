@@ -409,10 +409,10 @@ export function DeleteMessageDialog({
   const words = shown === null ? null : deleteDialogWords(shown.deleteAs, shown.authorName);
   const mentions =
     shown === null
-      ? mentionNamesOf(null, viewerId)
+      ? mentionNamesOf(null, viewerId, false)
       : shown.pending
         ? pendingEditMentionNames(people, inChannel, shown.mentionsKey, viewerId)
-        : mentionNamesOf(shown.mentionsKey, viewerId);
+        : mentionNamesOf(shown.mentionsKey, viewerId, false);
 
   return (
     <AlertDialog open={shownOpen} onOpenChange={setOpen}>

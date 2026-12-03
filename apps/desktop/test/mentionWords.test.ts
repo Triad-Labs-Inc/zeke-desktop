@@ -298,46 +298,63 @@ describe("two people of the same name", () => {
   });
 });
 
+/** How `@here` shows to Ada in a message that counts as a mention of her. */
+const hereOf = (named: ReadonlyArray<typeof ada>, channel: boolean) =>
+  mentionLook(
+    { kind: "here" },
+    mentionNamesOf(mentionsKeyOf({ people: named, channel, here: true }), ada.userId, true),
+  ).chip;
+
 describe("mentionLook", () => {
   const names = mentionNamesOf(
     mentionsKeyOf({ people: [ada, grace], channel: true, here: false }),
     ada.userId,
+    false,
   );
 
-  it("shows a person by name, highlighted when it is the reader, and @unknown otherwise", () => {
+  it("shows a person by name, the solid chip when it is the reader, and @unknown otherwise", () => {
     assert.deepStrictEqual(mentionLook({ kind: "person", userId: ada.userId }, names), {
       text: "@Ada",
-      isMention: true,
-      highlighted: true,
+      chip: "you",
     });
     assert.deepStrictEqual(mentionLook({ kind: "person", userId: grace.userId }, names), {
       text: "@Grace Hopper",
-      isMention: true,
-      highlighted: false,
+      chip: "other",
     });
     assert.deepStrictEqual(mentionLook({ kind: "person", userId: "u-gone" }, names), {
       text: "@unknown",
-      isMention: true,
-      highlighted: false,
+      chip: "other",
     });
   });
 
-  it("shows the broadcasts highlighted where they counted, as words where they did not", () => {
+  it("shows the broadcasts as chips where they counted, solid when they reached the reader", () => {
     assert.deepStrictEqual(mentionLook({ kind: "channel" }, names), {
       text: "@channel",
-      isMention: true,
-      highlighted: true,
+      chip: "other",
     });
+    const reached = mentionNamesOf(
+      mentionsKeyOf({ people: [], channel: true, here: false }),
+      ada.userId,
+      true,
+    );
+    assert.deepStrictEqual(mentionLook({ kind: "channel" }, reached), {
+      text: "@channel",
+      chip: "you",
+    });
+    // @here is solid only when nothing else could have mentioned the reader.
+    assert.strictEqual(hereOf([grace], false), "you");
+    assert.strictEqual(hereOf([ada], false), "other");
+    assert.strictEqual(hereOf([], true), "other");
     assert.deepStrictEqual(mentionLook({ kind: "here" }, names), {
       text: "@here",
-      isMention: false,
-      highlighted: false,
+      chip: null,
     });
     assert.isNull(mentionsKeyOf(null));
-    // An unsent message counts them in a channel, as the server will.
+    // An unsent message counts them in a channel, as the server will, and
+    // never as reaching the reader, its author.
     const unsent = unsentMentionNames([grace], true, ada.userId);
-    assert.isTrue(mentionLook({ kind: "here" }, unsent).isMention);
-    assert.isFalse(mentionLook({ kind: "here" }, unsentMentionNames([], false, "x")).isMention);
+    assert.strictEqual(mentionLook({ kind: "here" }, unsent).chip, "other");
+    assert.isNull(mentionLook({ kind: "here" }, unsentMentionNames([], false, "x")).chip);
   });
 });
 

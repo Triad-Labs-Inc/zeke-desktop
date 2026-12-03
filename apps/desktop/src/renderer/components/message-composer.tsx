@@ -1,8 +1,4 @@
-import {
-  formatCharacterCount,
-  messageMaxLength,
-  messageTextProblem,
-} from "@zeke/shared/messageText";
+import { messageMaxLength, messageTextProblem } from "@zeke/shared/messageText";
 import { slackTextMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackLengthOf } from "@zeke/shared/slackText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
@@ -49,15 +45,18 @@ import {
   type MentionCandidate,
   mentionsTooMany,
   type NamedPerson,
+  draftMentionsOf,
   pickedStillIn,
   picksAfterChange,
-  toSentText,
   withPickAt,
   writtenName,
 } from "../lib/mentions.ts";
-import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
+import { useComposerChips } from "../lib/useComposerChips.ts";
+import { usePickHistory } from "../lib/usePickHistory.ts";
+import { chipTextAreaClass, ComposerChips, composerTextClass } from "./composer-chips.tsx";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
-import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
+import type { SendQueueLine } from "../lib/sendQueueLine.ts";
+import { ComposerProblemLine, QuietLine } from "./composer-lines.tsx";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { editHintOf, editNotSavedLine } from "../lib/messageEdits.ts";
@@ -77,9 +76,6 @@ import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
-
-/** From this many characters on, the text box shows how many there are. */
-const showCountFrom = 9_000;
 
 /** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
 const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
@@ -168,7 +164,8 @@ export interface ComposerEdit {
  *   name still written becomes the person's token, and in a channel the
  *   words `@channel` and `@here` become theirs (`toSentText`). While the
  *   picker is open, Enter and Tab pick and Escape closes it, keeping the
- *   text. The box itself still shows names, never tokens. A message that
+ *   text. The box itself still shows names, never tokens, a picked name
+ *   as one chip (`composer-chips.tsx`, `useComposerChips`). A message that
  *   names more than `maxMentionedPeople` people is not sent, and a line
  *   says why.
  * - Formatting (`composer-formatting.tsx`): the row above the text, its
@@ -322,16 +319,6 @@ function ComposerBox({
     setSeenPutBack(putBackCount);
     setState((current) => typeText(current, drafts.draftOf(draftKey)));
   }
-  // What the status line last told screen readers: only a change of kind
-  // (offline, the sign-in checked, not saved) is announced again, not each
-  // new count while the same thing holds.
-  const [announced, setAnnounced] = useState(() => ({
-    kind: queueLine?.kind,
-    text: queueLine?.text ?? null,
-  }));
-  if (announced.kind !== queueLine?.kind) {
-    setAnnounced({ kind: queueLine?.kind, text: queueLine?.text ?? null });
-  }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const problemId = useId();
@@ -356,11 +343,21 @@ function ComposerBox({
           key: draftKey,
           unchanged: [edit.start.text, edit.savedTypedText],
           takesFocus: edit.takesFocus,
+          // The draft the box opened with, and its picks (set just above).
+          text: drafts.draftOf(draftKey),
+          picked: drafts.pickedOf(draftKey),
         },
   );
   useEffect(() => {
     if (opened === undefined) {
       return undefined;
+    }
+    // A clean-up that is not a close (StrictMode runs one in development)
+    // dropped the draft as unchanged while the box still shows it: put it
+    // back with its picks, or its mentions would show as words.
+    if (opened.drafts.draftOf(opened.key) === "" && opened.text !== "") {
+      opened.drafts.setDraft(opened.key, opened.text);
+      opened.drafts.setPicked(opened.key, opened.picked);
     }
     const element = textarea.current;
     if (element !== null && opened.takesFocus) {
@@ -402,23 +399,23 @@ function ComposerBox({
       .catch((error: unknown) => console.error("Could not report typing", error));
   };
 
+  // Undo and redo bring a deleted or cut chip back with its person.
+  const { picksFor, setPicks } = usePickHistory(textarea, drafts, draftKey);
+
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
     const before = drafts.draftOf(draftKey);
-    drafts.setDraft(draftKey, next);
-    drafts.setPicked(
-      draftKey,
-      pickedStillIn(
+    const picks = picksFor(before, next, () =>
+      picksAfterChange(
+        before,
         next,
-        picksAfterChange(
-          before,
-          next,
-          drafts.pickedOf(draftKey),
-          textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
-        ),
+        drafts.pickedOf(draftKey),
+        textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
       ),
     );
+    drafts.setDraft(draftKey, next);
+    setPicks(next, pickedStillIn(next, picks));
   };
 
   const edits = useTextEdits(textarea, changeText, () => composing.current);
@@ -493,7 +490,21 @@ function ComposerBox({
   // What would be sent, the picked names as tokens: its length is the
   // one the server counts.
   const picked = pickedStillIn(text, drafts.pickedOf(draftKey));
-  const sentText = toSentText(text, picked, mentions.inChannel);
+  const { sentText, chips: draftChips } = draftMentionsOf(text, picked, mentions.inChannel);
+  // The chips the box draws: none while it shows another text than the
+  // draft (a send being handed over).
+  const chips = boxText === text ? draftChips : [];
+  const chipControls = useComposerChips({
+    textarea,
+    edits,
+    chips,
+    candidates: mentions.candidates,
+    pickedOf: () => drafts.pickedOf(draftKey),
+    setPicked: (next) => setPicks(drafts.draftOf(draftKey), next),
+    isComposing: () => composing.current,
+    isPickerOpen: () => picker.isOpen(),
+  });
+  const { selectedChip } = chipControls;
   // With files, a message may have no text: one being sent, or one being
   // edited that has files (`edit.savesEmpty`).
   // In a channel synced with Slack the server takes at most Slack's 4,000,
@@ -638,6 +649,10 @@ function ComposerBox({
     // Chromium marks that keydown as composing, and older ones as key code 229.
     const composingNow =
       composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+    // The chips' keys first: they say whether they took it.
+    if (chipControls.onKeyDown(event)) {
+      return;
+    }
     if (
       event.key === "ArrowUp" &&
       onEditLast !== undefined &&
@@ -707,39 +722,6 @@ function ComposerBox({
     cancelEdit();
   };
 
-  let line: ReactNode = null;
-  if (problem === "too-long") {
-    line = (
-      <p id={problemId} role="alert" className="text-destructive">
-        This message is {formatCharacterCount(tooLongBy)}{" "}
-        {tooLongBy === 1 ? "character" : "characters"} too long.
-      </p>
-    );
-  } else if (problem === "not-storable") {
-    line = (
-      <p id={problemId} role="alert" className="text-destructive">
-        This message has a character Zeke cannot send.
-      </p>
-    );
-  } else if (tooManyPeople) {
-    line = (
-      <p id={problemId} role="alert" className="text-destructive">
-        A message can mention at most {maxMentionedPeople} people.
-      </p>
-    );
-  } else if (cap !== null) {
-    line = (
-      <p id={problemId} role="status" className="text-muted-foreground">
-        {queueFullLine(cap, isConversation(channel))}
-      </p>
-    );
-  } else if (counted >= Math.min(showCountFrom, maxLength - 1000)) {
-    line = (
-      <p className="text-xs/[18px] text-muted-foreground">
-        {formatCharacterCount(counted)} of {formatCharacterCount(maxLength)} characters
-      </p>
-    );
-  }
   const invalid = problem === "too-long" || problem === "not-storable" || tooManyPeople;
 
   // A press on the bottom row outside its buttons puts the caret in the
@@ -801,41 +783,63 @@ function ComposerBox({
               onLink={openLinkBox}
             />
           ) : null}
-          <TriggerMenuInput
-            render={
-              <Textarea
-                ref={textarea}
-                // The list's own text box, where the focus goes after a
-                // delete takes a row away (`listTextBox`); never an edit box.
-                data-list-text-box={edit === undefined ? "" : undefined}
-                aria-label={label}
-                placeholder={placeholder}
-                autoFocus={autoFocus}
-                rows={1}
-                autoResize
-                value={boxText}
-                onValueChange={changeText}
-                readOnly={sending}
-                aria-invalid={invalid}
-                aria-describedby={invalid || cap !== null ? problemId : undefined}
-                onKeyDown={onKeyDown}
-                onPaste={files === null ? undefined : (event) => files.pasteFiles(event, sending)}
-                onCompositionStart={() => {
-                  composing.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composing.current = false;
-                }}
-                // One line is 36 pixels with the padding (10 + 22 + 4), so the
-                // empty box is 80 high with the bottom row (42) and the border
-                // (2), like the bars that stand in its place (`channel-page.tsx`);
-                // the formatting row, when shown, adds its 38.
-                // Eight lines (190), then it scrolls.
-                // Its text is a message's: 15 on 22 (`--text-message`).
-                className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 text-message focus-visible:ring-0 dark:bg-transparent"
+          <div className="relative">
+            {chips.length === 0 ? null : (
+              <ComposerChips
+                text={boxText}
+                chips={chips}
+                selected={selectedChip}
+                readerId={entry.accountId}
+                textarea={textarea}
               />
-            }
-          />
+            )}
+            <TriggerMenuInput
+              render={
+                <Textarea
+                  ref={textarea}
+                  data-chip-selected={selectedChip === undefined ? undefined : ""}
+                  // The list's own text box, where the focus goes after a
+                  // delete takes a row away (`listTextBox`); never an edit box.
+                  data-list-text-box={edit === undefined ? "" : undefined}
+                  aria-label={label}
+                  placeholder={placeholder}
+                  autoFocus={autoFocus}
+                  rows={1}
+                  autoResize
+                  value={boxText}
+                  onValueChange={changeText}
+                  readOnly={sending}
+                  aria-invalid={invalid}
+                  aria-describedby={invalid || cap !== null ? problemId : undefined}
+                  onKeyDown={onKeyDown}
+                  onPaste={(event) => {
+                    files?.pasteFiles(event, sending);
+                    chipControls.onPaste(event);
+                  }}
+                  onCopy={chipControls.onCopy}
+                  onCut={chipControls.onCut}
+                  onCompositionStart={() => {
+                    composing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composing.current = false;
+                  }}
+                  // One line is 36 pixels with the padding (10 + 22 + 4), so the
+                  // empty box is 80 high with the bottom row (42) and the border
+                  // (2), like the bars that stand in its place (`channel-page.tsx`);
+                  // the formatting row, when shown, adds its 38.
+                  // Eight lines (190), then it scrolls.
+                  // Its text is a message's: 15 on 22 (`--text-message`), as
+                  // the chips' layer under it has (`composerTextClass`).
+                  className={cn(
+                    "relative max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent focus-visible:ring-0 dark:bg-transparent",
+                    composerTextClass,
+                    chips.length > 0 && chipTextAreaClass,
+                  )}
+                />
+              }
+            />
+          </div>
           {files === null ? null : (
             <AttachmentTray
               draft={files.place}
@@ -950,35 +954,22 @@ function ComposerBox({
           return send(true);
         }}
       />
-      {line}
+      <ComposerProblemLine
+        id={problemId}
+        problem={problem}
+        tooLongBy={tooLongBy}
+        tooManyPeople={tooManyPeople}
+        cap={cap}
+        inConversation={isConversation(channel)}
+        counted={counted}
+        maxLength={maxLength}
+      />
       {files === null ? null : <FileLines files={files} />}
       {edit === undefined ? (
         <>
           {hint}
           {footer}
-          {/* Its height is kept when empty, so the page does not move when it changes. */}
-          <div className="flex h-[18px] min-w-0 items-center gap-2">
-            <p
-              title={queueLine?.text}
-              className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
-            >
-              {queueLine?.text ?? typing}
-            </p>
-            {/* Announced apart, so a new count alone does not interrupt the person. */}
-            <p aria-live="polite" className="sr-only">
-              {queueLine === null ? typing : announced.text}
-            </p>
-            {queueLine !== null && queueLine.kind !== "not-saved" ? (
-              <Button
-                variant="link"
-                className="h-[18px] px-0 py-0 text-xs/[18px]"
-                pendingAnnouncement="Trying again"
-                onClick={() => messages.act(() => window.zeke.refreshMessages())}
-              >
-                Try again
-              </Button>
-            ) : null}
-          </div>
+          <QuietLine queueLine={queueLine} typing={typing} messages={messages} />
         </>
       ) : edit.notSaved ? (
         <p className="text-xs/4 text-muted-foreground">

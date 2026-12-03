@@ -402,6 +402,30 @@ const slackProgress = (received: number) => ({
   ],
 });
 
+/**
+ * Every third message mentions the reader and someone else, and every
+ * sixth counts as a mention of the reader (but `bandless`): chips and
+ * bands, as fresh objects each time.
+ */
+const mentioning = (bandless = -1) =>
+  manyMessages(loaded).map((message, index) =>
+    index % 3 === 0
+      ? {
+          ...message,
+          text: `Hi <@${adaAccount.id}> and <@u-1> <!here>`,
+          mentions: {
+            people: [
+              { userId: adaAccount.id, name: "Ada Lovelace" },
+              { userId: "u-1", name: "Grace Hopper" },
+            ],
+            channel: false,
+            here: true,
+          },
+          mentionsReader: index % 6 === 0 && index !== bandless,
+        }
+      : message,
+  );
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -413,6 +437,19 @@ describe("Adding a message to the list", () => {
     act(() => zeke.pushMessages(messagesView(manyMessages(loaded + 1))));
     expect(within(list).getAllByRole("listitem")).toHaveLength(loaded + 1);
     // Only the new row renders; the others compare equal and are skipped.
+    expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no row for an equal view of messages with mention chips and the band, and only the row whose band changed", async () => {
+    const zeke = renderList(mentioning());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    expect(list.querySelectorAll('[data-mention="you"]').length).toBeGreaterThan(0);
+    expect(list.querySelectorAll("[data-mentions-reader]").length).toBeGreaterThan(0);
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushMessages(messagesView(mentioning())));
+    expect(renders).not.toHaveBeenCalled();
+    act(() => zeke.pushMessages(messagesView(mentioning(0))));
     expect(renders).toHaveBeenCalledTimes(1);
   });
 

@@ -1,0 +1,116 @@
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import type { ComposerChip } from "../lib/mentions.ts";
+import { cn } from "../lib/utils.ts";
+import { mentionChipClass } from "./mention-chip.tsx";
+
+/**
+ * The message box's mention chips, drawn behind its text area.
+ *
+ * The box stays a plain `<textarea>` (AGENTS.md, "Mentions"), which cannot
+ * colour part of its text. So while the box holds a chip, this layer sits
+ * under the text area with the same text, padding, font and wrapping, and
+ * draws every character itself, the chips on their tint; the text area
+ * keeps the caret, the selection, the keys, the input method and undo,
+ * with its own text made transparent (`chipTextAreaClass`). Its selected
+ * text still shows, drawn by the text area over this layer, except a
+ * selection that is exactly one chip, which this layer draws as the
+ * selected chip instead (`selected`).
+ *
+ * It follows the text area's scrolling and its width (a scroll bar can
+ * take some), after every render and at each scroll. A chip keeps exactly
+ * the width of its words (`mentionChipClass` with `inBox`), so every
+ * character here lies under the text area's own.
+ */
+export function ComposerChips({
+  text,
+  chips,
+  selected,
+  readerId,
+  textarea,
+}: {
+  text: string;
+  chips: ReadonlyArray<ComposerChip>;
+  /** The chip the selection holds exactly, if any. */
+  selected: ComposerChip | undefined;
+  /** The person writing: a chip of their own name is the solid one. */
+  readerId: string;
+  textarea: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const inner = useRef<HTMLDivElement>(null);
+
+  // Reads and writes only the two elements, so it never changes.
+  const follow = useCallback(() => {
+    const element = textarea.current;
+    const layer = inner.current;
+    if (element === null || layer === null) {
+      return;
+    }
+    layer.style.width = `${element.clientWidth}px`;
+    layer.style.transform = `translateY(${-element.scrollTop}px)`;
+  }, [textarea]);
+  // After every render: the text, the box's height or its width may have changed.
+  useLayoutEffect(follow);
+  useEffect(() => {
+    const element = textarea.current;
+    if (element === null) {
+      return undefined;
+    }
+    element.addEventListener("scroll", follow);
+    return () => element.removeEventListener("scroll", follow);
+  }, [textarea, follow]);
+
+  const pieces: Array<ReactNode> = [];
+  let from = 0;
+  for (const chip of chips) {
+    pieces.push(text.slice(from, chip.start));
+    const look = chip === selected ? "selected" : chip.userId === readerId ? "you" : "other";
+    pieces.push(
+      <span key={chip.start} data-chip={look} className={mentionChipClass(look, true)}>
+        {text.slice(chip.start, chip.end)}
+      </span>,
+    );
+    from = chip.end;
+  }
+  // A last line break needs a character after it to take its line, as it
+  // does in the text area.
+  pieces.push(`${text.slice(from)}​`);
+
+  return (
+    <div
+      aria-hidden="true"
+      data-composer-chips=""
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+    >
+      <div
+        ref={inner}
+        className={cn(composerTextClass, "wrap-break-word whitespace-pre-wrap text-foreground")}
+      >
+        {pieces}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The padding and type of the message box's text, which the text area and
+ * the chips' layer both take, so every character of the layer lies under
+ * the text area's own. The layer adds the text area's own wrapping
+ * (`pre-wrap`, breaking long words).
+ */
+export const composerTextClass = "px-3.5 pt-2.5 pb-1 text-message";
+
+/**
+ * The text area's classes while the box holds a chip: its own text
+ * transparent over {@link ComposerChips}, the caret still the text's
+ * colour, and the selection's text still shown, except a selection that is
+ * exactly one chip (`data-chip-selected`), which the layer draws.
+ */
+export const chipTextAreaClass =
+  "text-transparent caret-foreground data-[chip-selected]:selection:bg-transparent data-[chip-selected]:selection:text-transparent";

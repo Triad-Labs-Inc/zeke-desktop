@@ -126,7 +126,7 @@ export function MessageEditBox({
   // Decided once, when the box opens.
   const [texts] = useState(() => {
     const names = new Map(people.map((person) => [person.userId, person.name]));
-    for (const [userId, name] of mentionNamesOf(mentionsKey, readerId).names) {
+    for (const [userId, name] of mentionNamesOf(mentionsKey, readerId, false).names) {
       names.set(userId, name);
     }
     const saved = toTypedText(savedText, names, inChannel);
