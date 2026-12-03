@@ -2383,40 +2383,40 @@ const mp3Bytes = (size: number) => {
   return bytes;
 };
 
-describe("Videos and sounds through the app's scheme", () => {
-  /** Grace's message with a video (and a poster) and one with a sound, besides Ada's world. */
-  const withMedia = () => {
-    const setup = adaWorld();
-    const clipMessage = setup.messageRoutes.post(setup.general, grace, "The engine running");
-    const clipBytes = mp4Bytes(600_000);
-    const posterBytes = pngBytes(500);
-    const clip = setup.files.sendFile(clipMessage, {
-      name: "engine.mp4",
-      bytes: clipBytes,
-      preview: posterBytes,
-      width: 1280,
-      height: 720,
-      durationMillis: 12_000,
-    });
-    const soundMessage = setup.messageRoutes.post(setup.general, grace, "The engine's hum");
-    const soundBytes = mp3Bytes(200_000);
-    const sound = setup.files.sendFile(soundMessage, {
-      name: "hum.mp3",
-      bytes: soundBytes,
-      durationMillis: 61_000,
-    });
-    return {
-      setup,
-      clip,
-      clipBytes,
-      posterBytes,
-      clipPlace: setup.placeOf(clipMessage, clip.id),
-      sound,
-      soundBytes,
-      soundPlace: setup.placeOf(soundMessage, sound.id),
-    };
+/** Grace's message with a video (and a poster) and one with a sound, besides Ada's world. */
+const withMedia = () => {
+  const setup = adaWorld();
+  const clipMessage = setup.messageRoutes.post(setup.general, grace, "The engine running");
+  const clipBytes = mp4Bytes(600_000);
+  const posterBytes = pngBytes(500);
+  const clip = setup.files.sendFile(clipMessage, {
+    name: "engine.mp4",
+    bytes: clipBytes,
+    preview: posterBytes,
+    width: 1280,
+    height: 720,
+    durationMillis: 12_000,
+  });
+  const soundMessage = setup.messageRoutes.post(setup.general, grace, "The engine's hum");
+  const soundBytes = mp3Bytes(200_000);
+  const sound = setup.files.sendFile(soundMessage, {
+    name: "hum.mp3",
+    bytes: soundBytes,
+    durationMillis: 61_000,
+  });
+  return {
+    setup,
+    clip,
+    clipBytes,
+    posterBytes,
+    clipPlace: setup.placeOf(clipMessage, clip.id),
+    sound,
+    soundBytes,
+    soundPlace: setup.placeOf(soundMessage, sound.id),
   };
+};
 
+describe("Videos and sounds through the app's scheme", () => {
   it.effect("passes the player's range through, with the video's own type", () =>
     Effect.gen(function* () {
       const media = withMedia();

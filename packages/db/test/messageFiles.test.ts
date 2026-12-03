@@ -1305,7 +1305,13 @@ describe("media files", () => {
           }
           const sent = yield* team.send(team.ada, team.generalId, "", [video, sound, pdf, renamed]);
           assert.deepStrictEqual(
-            sent.message.files.map(({ id: _, name: __, size: ___, ...file }) => file),
+            sent.message.files.map((file) => ({
+              kind: file.kind,
+              width: file.width,
+              height: file.height,
+              hasPreview: file.hasPreview,
+              media: file.media,
+            })),
             [
               {
                 kind: null,

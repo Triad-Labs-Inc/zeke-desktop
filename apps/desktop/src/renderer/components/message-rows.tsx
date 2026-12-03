@@ -8,7 +8,7 @@ import {
 } from "@zeke/shared";
 import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
-import { memo, type ReactNode, useId, useMemo } from "react";
+import { memo, type ReactNode, useContext, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
 import {
   deletedMessageText,
@@ -72,14 +72,17 @@ import { SlackHistoryLine, slackLinkedWords } from "./slack-history.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { FileTileList } from "./file-tile.tsx";
 import {
+  filePlaceOf,
   filesKeyOf,
   filesNotCarriedOverHeight,
   filesOfKey,
+  mediaFamilyOfFile,
   slackFilesHeightOf,
   slackFilesKeyOf,
   slackFilesOfKey,
 } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
+import { MessagePlaceContext, useMessageFileActions } from "../lib/useMessageFiles.ts";
 import { useFilesHeight, useLinkPreviewsHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -1124,6 +1127,7 @@ const MessageRow = memo(function MessageRow({
             previews={rowPreviews}
             previewChangeOut={previewChange?.status === "out"}
             previewActions={previewActions}
+            filesKey={filesKey}
           />
         ) : (
           <MessageBarStandIn />
@@ -1176,6 +1180,7 @@ function RowBar({
   previews,
   previewChangeOut,
   previewActions,
+  filesKey,
 }: {
   messageId: string;
   /** Mounted but out of sight: it holds the focus while another row shows its bar. */
@@ -1202,8 +1207,16 @@ function RowBar({
   /** A change of its previews is on its way: "Show previews" waits for it. */
   previewChangeOut: boolean;
   previewActions: PreviewActions;
+  /** Its files (`filesKeyOf`): a video offers its download here too. */
+  filesKey: string | null;
 }) {
   const { people, inChannel } = useMentionPeople();
+  const filePlace = useContext(MessagePlaceContext);
+  const fileActions = useMessageFileActions();
+  const downloadable =
+    filePlace === null
+      ? []
+      : filesOfKey(filesKey).filter((file) => mediaFamilyOfFile(file) !== null);
   const blocked = useRowsBlocked();
   const editBlocked = canEdit ? blocked.edit : null;
   const deleteBlocked = canDelete ? blocked.delete : null;
@@ -1254,6 +1267,18 @@ function RowBar({
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+        {filePlace === null
+          ? null
+          : downloadable.map((file) => (
+              <DropdownMenuItem
+                key={file.id}
+                onSelect={() =>
+                  void fileActions.download(filePlaceOf(filePlace, messageId, file.id))
+                }
+              >
+                Download {file.name}
+              </DropdownMenuItem>
+            ))}
         {previews.mayChange && previews.previews.length > 0 ? (
           <DropdownMenuItem
             disabled={blocked.edit !== null}

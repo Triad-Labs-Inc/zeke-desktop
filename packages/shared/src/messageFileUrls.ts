@@ -107,7 +107,7 @@ export const previewSourceOf = (file: {
   readonly height: number | null;
   readonly hasPreview: boolean;
   /** A video's or a PDF's preview (its poster, its first page) is its `preview`, never the file. */
-  readonly media?: { readonly kind: string } | undefined;
+  readonly media?: { readonly kind: string } | null | undefined;
 }): "preview" | "image" | "none" => {
   if (file.kind === null) {
     const media = file.media?.kind;

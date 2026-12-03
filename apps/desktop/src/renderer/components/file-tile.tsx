@@ -1,5 +1,5 @@
 import { cva } from "class-variance-authority";
-import { DownloadIcon, FileIcon, FileTextIcon } from "lucide-react";
+import { DownloadIcon, FileIcon, FileTextIcon, type LucideIcon } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { cardNameLength, fileDetail, middleCut, tileNameLength } from "../lib/fileWords.ts";
 import { cn } from "../lib/utils.ts";
@@ -23,11 +23,14 @@ function FileFace({
   nameLength = tileNameLength,
   nameTitle = true,
   detailId,
+  icon,
 }: {
   name: string;
   detail: ReactNode;
   problem: boolean;
   dimmed: boolean;
+  /** The icon in its tile, for a file whose kind is known (a video's film); a page by default. */
+  icon?: LucideIcon | undefined;
   /** The icon tile on the surface colour with its border: a card pointed at. */
   raised?: boolean;
   /** How many characters of the name fit before it is cut. */
@@ -37,7 +40,7 @@ function FileFace({
   /** The id of the `detail` line, for a button it describes. */
   detailId?: string;
 }) {
-  const Icon = problem ? FileIcon : FileTextIcon;
+  const Icon = problem ? FileIcon : (icon ?? FileTextIcon);
   return (
     <div className={cn("flex min-w-0 flex-1 items-center gap-2.5", dimmed && "opacity-55")}>
       <span
@@ -173,11 +176,14 @@ export function FileCard({
   pressDisabled = false,
   trailing,
   footer,
+  icon,
 }: {
   name: string;
   detail: ReactNode;
   problem?: boolean;
   dimmed?: boolean;
+  /** The icon in its tile ({@link FileFace}). */
+  icon?: LucideIcon;
   pressLabel?: string;
   onPress?: () => unknown;
   /** The card's button is there but does nothing now (a download on its way). */
@@ -224,6 +230,7 @@ export function FileCard({
           nameLength={cardNameLength}
           nameTitle={!pressable}
           detailId={detailId}
+          icon={icon}
         />
       </div>
       {trailing ?? (pressable && !pressDisabled ? <DownloadMark /> : null)}

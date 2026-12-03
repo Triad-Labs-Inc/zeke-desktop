@@ -50,7 +50,7 @@ import {
   workspacesPath,
   type MessageFile,
 } from "@zeke/shared";
-import { Deferred, Effect, Logger } from "effect";
+import { Deferred, Effect, Logger, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
@@ -760,9 +760,11 @@ describe("videos, sounds and PDFs", () => {
           const bySequence = yield* team.fetch(messagesBeforePath(team.workspaceId, generalId), {
             headers: bearer(team.ada.token),
           });
-          const raw = (yield* Effect.promise(() => bySequence.json())) as {
-            readonly messages: ReadonlyArray<{ readonly files: ReadonlyArray<unknown> }>;
-          };
+          const raw = Schema.decodeUnknownSync(
+            Schema.Struct({
+              messages: Schema.Array(Schema.Struct({ files: Schema.Array(Schema.Unknown) })),
+            }),
+          )(yield* Effect.promise(() => bySequence.json()));
           assert.deepStrictEqual(raw.messages.at(-1)?.files[0], {
             id: started.fileId,
             name: "clip.mp4",

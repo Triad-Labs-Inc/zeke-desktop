@@ -2,10 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { MessageFilesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
-import { messageFileUrl } from "@zeke/shared/messageFileUrls";
+import { messageFileUrl, messageMediaUrl } from "@zeke/shared/messageFileUrls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import { forgetUnplayableForTests } from "../src/renderer/lib/mediaPlayback.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -1026,5 +1027,172 @@ describe("reduced motion", () => {
       viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-1"), "image")}"]`),
     ).not.toBeNull();
     expect(within(viewer).queryByRole("button", { name: "Play" })).toBeNull();
+  });
+});
+
+const clip = (id: string, name: string, extra: Partial<FileEncoded> = {}): FileEncoded => ({
+  id,
+  name,
+  size: 64_000_000,
+  kind: null,
+  width: 1920,
+  height: 1080,
+  hasPreview: true,
+  media: { kind: "mp4", durationMillis: 124_000, pages: null },
+  ...extra,
+});
+
+describe("videos in a saved message", () => {
+  afterEach(() => {
+    forgetUnplayableForTests();
+  });
+
+  it("shows its poster, its length and a play button, and loads nothing of it before play", async () => {
+    renderFiles([message("m-1", "The engine running.", { files: [clip("f-1", "engine.mp4")] })]);
+    const list = await mainList();
+    const play = within(list).getByRole("button", { name: "Play engine.mp4" });
+    const tile = play.closest<HTMLElement>("[data-video-tile]")!;
+    // 1920 by 1080 at 440 wide: 440 by 248, its height following its width.
+    expect(tile.style.width).toBe("440px");
+    expect(tile.style.aspectRatio).toBe("440 / 248");
+    const poster = play.querySelector("img")!;
+    expect(poster.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));
+    expect(within(play).getByText("2:04")).toBeTruthy();
+    expect(within(list).getByText("engine.mp4 · 64 MB")).toBeTruthy();
+    // No player, so no request for the video, until the person presses play.
+    expect(list.querySelector("video")).toBeNull();
+    expect(within(list).getByRole("button", { name: "Download engine.mp4" })).toBeTruthy();
+  });
+
+  it("makes a portrait video a narrower tile, never stretched", async () => {
+    renderFiles([
+      message("m-1", "Tall.", { files: [clip("f-1", "tall.mp4", { width: 1080, height: 1920 })] }),
+    ]);
+    const list = await mainList();
+    const tile = within(list)
+      .getByRole("button", { name: "Play tall.mp4" })
+      .closest<HTMLElement>("[data-video-tile]")!;
+    // At most 280 high: 158 wide.
+    expect(tile.style.aspectRatio).toBe("158 / 280");
+  });
+
+  it("shows a quiet card with a film icon when it has no poster, and no length it does not know", async () => {
+    renderFiles([
+      message("m-1", "No poster.", {
+        files: [
+          clip("f-1", "raw.webm", {
+            hasPreview: false,
+            width: null,
+            height: null,
+            media: { kind: "webm", durationMillis: null, pages: null },
+          }),
+        ],
+      }),
+    ]);
+    const list = await mainList();
+    const play = within(list).getByRole("button", { name: "Play raw.webm" });
+    expect(play.querySelector("img")).toBeNull();
+    expect(play.querySelector("svg.lucide-film")).not.toBeNull();
+    expect(play.textContent).toBe("");
+    // 16 by 9 for a size not known.
+    expect(play.closest<HTMLElement>("[data-video-tile]")!.style.aspectRatio).toBe("440 / 248");
+  });
+
+  it("plays from the app's media address once pressed, with its own dark controls", async () => {
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "Run.", { files: [clip("f-1", "engine.mp4")] })]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play engine.mp4" }));
+    const video = list.querySelector("video")!;
+    expect(video.getAttribute("src")).toBe(messageMediaUrl(placeOf("m-1", "f-1")));
+    expect(video.getAttribute("preload")).toBe("none");
+    expect(video.hasAttribute("controls")).toBe(false);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    const controls = list.querySelector<HTMLElement>("[data-video-controls]")!;
+    expect(within(controls).getByRole("button", { name: "Play engine.mp4" })).toBeTruthy();
+    expect(within(controls).getByText("0:00 / 2:04")).toBeTruthy();
+    const seek = within(controls).getByRole("slider", { name: "Seek engine.mp4" });
+    expect(seek.getAttribute("aria-valuetext")).toBe("0:00 of 2:04");
+    act(() => {
+      fireEvent.play(video);
+    });
+    expect(within(controls).getByRole("button", { name: "Pause engine.mp4" })).toBeTruthy();
+    // The arrow keys skip five seconds.
+    fireEvent.keyDown(seek, { key: "ArrowRight" });
+    expect(video.currentTime).toBe(5);
+    expect(within(controls).getByRole("button", { name: "Turn sound off" })).toBeTruthy();
+    expect(within(controls).getByRole("button", { name: "Full screen" })).toBeTruthy();
+  });
+
+  it("plays one at a time: starting another pauses the one playing", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const paused = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "One.", { files: [clip("f-1", "one.mp4")] }),
+      message("m-2", "Two.", { files: [clip("f-2", "two.mp4")] }),
+    ]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play one.mp4" }));
+    expect(paused).not.toHaveBeenCalled();
+    await user.click(within(list).getByRole("button", { name: "Play two.mp4" }));
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(paused.mock.contexts[0]).toBe(list.querySelector("[data-message-id='m-1'] video"));
+  });
+
+  it("turns into a card that downloads once a play failed, for the rest of the run", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Fake.", { files: [clip("f-1", "fake.mp4")] })]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play fake.mp4" }));
+    act(() => {
+      fireEvent.error(list.querySelector("video")!);
+    });
+    expect(list.querySelector("video")).toBeNull();
+    expect(within(list).getByText("Video · 64 MB · can't play this here")).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Download fake.mp4" }));
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("offers the video's download in the message's More menu", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Run.", { files: [clip("f-1", "engine.mp4")] })]);
+    const list = await mainList();
+    const row = rowOf(list, "m-1");
+    await user.hover(row);
+    await user.click(
+      within(within(row).getByRole("toolbar", { name: "Message actions" })).getByRole("button", {
+        name: "More",
+      }),
+    );
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitem", { name: "Download engine.mp4" }));
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("lays videos and pictures out as tiles in one row, before the cards", async () => {
+    renderFiles([
+      message("m-1", "Both.", {
+        files: [report, clip("f-1", "engine.mp4"), photo("f-2", "sign.jpg")],
+      }),
+    ]);
+    const list = await mainList();
+    const tiles = within(list).getByRole("list", { name: "Pictures and videos" });
+    const shared = within(tiles)
+      .getByRole("button", { name: "Play engine.mp4" })
+      .closest<HTMLElement>("[data-video-tile]")!;
+    // Sharing a row: 320 wide.
+    expect(shared.style.width).toBe("320px");
+    expect(within(tiles).getByRole("button", { name: "Open sign.jpg" }).style.width).toBe("150px");
+    expect(within(list).getByRole("list", { name: "Files" })).toBeTruthy();
   });
 });

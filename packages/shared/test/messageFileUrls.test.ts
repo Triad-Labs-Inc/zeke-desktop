@@ -94,7 +94,7 @@ describe("message file addresses", () => {
 });
 
 describe("A video's or a sound's address", () => {
-  const place = {
+  const mediaPlace = {
     accountId: "acct_1",
     workspaceId: "11111111-1111-4111-8111-111111111111",
     channelId: "22222222-2222-4222-8222-222222222222",
@@ -103,12 +103,12 @@ describe("A video's or a sound's address", () => {
   };
 
   it("reads back as a place, apart from the renditions", () => {
-    const address = messageMediaUrl(place);
+    const address = messageMediaUrl(mediaPlace);
     expect(address.startsWith("zeke-file://media/")).toBe(true);
-    expect(readMessageMediaUrl(address)).toEqual(place);
-    expect(readMessageMediaUrl(`${address}?attempt=2`)).toEqual(place);
+    expect(readMessageMediaUrl(address)).toEqual(mediaPlace);
+    expect(readMessageMediaUrl(`${address}?attempt=2`)).toEqual(mediaPlace);
     expect(readMessageFileUrl(address)).toBeUndefined();
-    expect(readMessageMediaUrl(messageFileUrl(place, "image"))).toBeUndefined();
+    expect(readMessageMediaUrl(messageFileUrl(mediaPlace, "image"))).toBeUndefined();
     expect(readMessageMediaUrl(`${address}/extra`)).toBeUndefined();
   });
 
