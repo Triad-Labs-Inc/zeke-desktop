@@ -570,6 +570,12 @@ class ZekeConverter {
         }
         case "link": {
           const label = this.label(piece.children);
+          if (piece.bare === "domain") {
+            // A bare domain (`zeke.so`) goes as the text typed, as Zeke's
+            // text holds it: Slack's own reading decides whether it links.
+            written += escapeForSlack(label);
+            break;
+          }
           written +=
             label === "" || label === piece.url
               ? this.token(`<${slackLinkTarget(piece.url)}>`)
@@ -634,9 +640,11 @@ const slackTokensIn = (text: string) => Array.from(text.matchAll(/<[^<>]*>/g), (
  *   only `<…>` tokens written are the converter's own: a mention Zeke
  *   counts (`<@U…>` for a member matched to a Slack person, `<!channel>`,
  *   `<!here>`; anyone else is their plain name) and a link Zeke takes
- *   (`<url>`, `<url|label>`). The result is checked last: any other `<…>`
- *   (which no known text makes: `test/slackText.test.ts` fuzzes it) gives
- *   the whole text as escaped plain text instead.
+ *   (`<url>`, `<url|label>`), but a bare domain (`zeke.so`), which goes
+ *   as the escaped text typed, so a post reads back as it was written.
+ *   The result is checked last: any other `<…>` (which no known text
+ *   makes: `test/slackText.test.ts` fuzzes it) gives the whole text as
+ *   escaped plain text instead.
  * - `*bold*`, `_italic_`, `~strike~`, `` `code` ``, code blocks and `>`
  *   quotes are Slack's own; a list is written with `•` or its numbers,
  *   since mrkdwn has none. Emoji stay Unicode, which Slack takes.

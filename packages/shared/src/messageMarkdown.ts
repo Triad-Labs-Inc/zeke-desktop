@@ -1,5 +1,9 @@
 import { type MentionToken, tokenAt } from "./mentionTokens.ts";
+import { bareLinkAt, mayStartBareDomain } from "./bareLinks.ts";
+import { endsUrl, escapable, isWordCharacter } from "./markdownCharacters.ts";
 import { safeLinkUrl } from "./messageLinks.ts";
+
+export { isWordCharacter } from "./markdownCharacters.ts";
 
 /**
  * Reads a message's text, which is Markdown stored exactly as typed, into a
@@ -66,8 +70,13 @@ import { safeLinkUrl } from "./messageLinks.ts";
  *   `[label](url)` as typed. `![alt](url)` is a `!` followed by a link:
  *   there are no images.
  * - A bare `http://` or `https://` URL becomes a link, without trailing
- *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`. It ends
- *   before a backslash that escapes punctuation, so the escape holds.
+ *   punctuation such as `.` `,` `!` `?`, a closing quote, `…` or `。`, or
+ *   an unbalanced `)`, `]` or `}`. It ends before a backslash that
+ *   escapes punctuation, so the escape holds.
+ * - A bare domain becomes a link to `https://` and the domain, as
+ *   `bareLinks.ts` reads it: `zeke.so` and `docs.zeke.so/billing` are
+ *   links, `notes.md`, `v1.2.3` and `e.g.` are not, and none is read in
+ *   code, an email address, a path or a link's label.
  * - A backslash before ASCII punctuation makes that character plain, so
  *   `\- not a list`, `\> not a quote` and `1\. not a list` stay lines of
  *   text.
@@ -89,8 +98,13 @@ export type MessageInline =
   | { kind: "bold"; children: MessageInline[] }
   | { kind: "italic"; children: MessageInline[] }
   | { kind: "strike"; children: MessageInline[] }
-  /** `url` is the normalised URL from `safeLinkUrl`. */
-  | { kind: "link"; url: string; children: MessageInline[] }
+  /**
+   * `url` is the normalised URL from `safeLinkUrl`. `bare` is `"domain"`
+   * for a bare domain (`zeke.so`, `bareLinks.ts`), whose `url` is
+   * `https://` and the domain: a writer that would not link it (Slack's)
+   * keeps it as text.
+   */
+  | { kind: "link"; url: string; children: MessageInline[]; bare?: "domain" }
   /** A mention token (`mentionTokens.ts`); the renderer decides what it shows. */
   | { kind: "mention"; mention: MentionToken };
 
@@ -118,28 +132,10 @@ const fenceOpening = /^```[A-Za-z0-9_+#.-]*[ \t]*$/;
 /** A code block's closing line. */
 const fenceClosing = /^```[ \t]*$/;
 
-/** The characters a backslash makes plain: ASCII punctuation, as in CommonMark. */
-const escapable = new Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
-
 /** Characters that may start something other than plain text. */
 const special = new Set(["\\", "`", "*", "_", "~", "[", "h", "H", "<"]);
 
-/** Characters dropped from the end of a bare URL, as GitHub does. */
-const trailingPunctuation = new Set([".", ",", ":", ";", "!", "?", "'", '"', "*", "_", "~"]);
-
 const isWhitespace = (character: string) => /\s/.test(character);
-/**
- * A letter or a digit: what the parser counts as part of a word, where a
- * marker such as `_` or `*` is not read. The text box's formatting row
- * goes by it too, so it never writes a marker inside a word.
- */
-export const isWordCharacter = (character: string | undefined) =>
-  character !== undefined && /[\p{L}\p{N}]/u.test(character);
-/** Where a URL, bare or in `(url)`, cannot continue. */
-const endsUrl = (character: string) => /[\s\p{Cc}\p{Cf}]/u.test(character);
-/** Where a bare URL cannot continue, besides {@link endsUrl}. */
-const endsBareUrl = (character: string) =>
-  endsUrl(character) || character === "<" || character === ">" || character === "`";
 
 /** A mention token that counts, and where it is in the text. */
 export interface CountedMention {
@@ -189,7 +185,7 @@ export function parseMessage(text: string): MessageBlock[] {
 /**
  * Every piece of formatting {@link parseMessage} reads in `text`, with
  * where it is (see {@link FormattingSpan}), in no particular order. Bare
- * URLs have no markers, so they have no span.
+ * URLs and bare domains have no markers, so they have no span.
  */
 export function formattingSpans(text: string): ReadonlyArray<FormattingSpan> {
   return parse(text).spans;
@@ -539,14 +535,16 @@ function parseInlines(
 ): MessageInline[] {
   const { source } = tables;
   const tokens: Token[] = [];
+  /** Whether a bare domain may start at `at` here: never in a link's label. */
+  const domainAt = (at: number) => allowLinks && mayStartBareDomain(source, at, from);
 
   let index = from;
   while (index < to) {
     const character = source[index]!;
 
-    if (!special.has(character)) {
+    if (!special.has(character) && !domainAt(index)) {
       let end = index + 1;
-      while (end < to && !special.has(source[end]!)) {
+      while (end < to && !special.has(source[end]!) && !domainAt(end)) {
         end += 1;
       }
       appendText(tokens, source.slice(index, end));
@@ -646,8 +644,8 @@ function parseInlines(
       continue;
     }
 
-    // "h" or "H": perhaps a bare URL.
-    const bare = allowLinks ? readBareUrl(source, index, from, to) : undefined;
+    // A bare URL ("h" or "H") or a bare domain, perhaps.
+    const bare = allowLinks ? bareLinkAt(source, index, from, to) : undefined;
     if (bare === undefined) {
       appendText(tokens, character);
       index += 1;
@@ -656,9 +654,13 @@ function parseInlines(
       if (bare.url === undefined) {
         appendText(tokens, typed);
       } else {
+        const children: MessageInline[] = [{ kind: "text", text: typed }];
         tokens.push({
           kind: "piece",
-          piece: { kind: "link", url: bare.url, children: [{ kind: "text", text: typed }] },
+          piece:
+            bare.bare === "domain"
+              ? { kind: "link", url: bare.url, children, bare: "domain" }
+              : { kind: "link", url: bare.url, children },
         });
       }
       index = bare.end;
@@ -779,61 +781,6 @@ function readLink(
     return undefined;
   }
   return { labelEnd, end: urlEnd + 1, url: safeLinkUrl(source.slice(urlStart, urlEnd)) };
-}
-
-/**
- * Reads a bare `http://` or `https://` URL starting at `start`. `undefined`
- * when there is none there; it must not follow a letter or digit, so
- * `xhttp://` is plain. Otherwise where the URL ends, after trailing
- * punctuation is dropped, and the url from `safeLinkUrl`, which is
- * `undefined` when it is refused.
- */
-function readBareUrl(
-  source: string,
-  start: number,
-  from: number,
-  to: number,
-): { end: number; url: string | undefined } | undefined {
-  if (start > from && isWordCharacter(source[start - 1])) {
-    return undefined;
-  }
-  const scheme = source.slice(start, start + 8).toLowerCase();
-  if (!scheme.startsWith("http://") && !scheme.startsWith("https://")) {
-    return undefined;
-  }
-
-  let end = start;
-  let open = 0;
-  let close = 0;
-  while (end < to && !endsBareUrl(source[end]!)) {
-    // A backslash before punctuation is an escape, not part of the URL
-    // (`safeLinkUrl` refuses every URL with a backslash anyway), so
-    // `https://a.example/\<!here>` keeps its `<` plain.
-    if (source[end] === "\\" && end + 1 < to && escapable.has(source[end + 1]!)) {
-      break;
-    }
-    if (source[end] === "(") {
-      open += 1;
-    } else if (source[end] === ")") {
-      close += 1;
-    }
-    end += 1;
-  }
-  while (end > start) {
-    const last = source[end - 1]!;
-    if (trailingPunctuation.has(last)) {
-      end -= 1;
-    } else if (last === ")" && close > open) {
-      close -= 1;
-      end -= 1;
-    } else {
-      break;
-    }
-  }
-  if (end <= start) {
-    return undefined;
-  }
-  return { end, url: safeLinkUrl(source.slice(start, end)) };
 }
 
 /**

@@ -46,7 +46,8 @@
   },
   "scripts": {
     "typecheck": "effect-tsgo tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "generate:tlds": "node scripts/generate-top-level-domains.ts"
   },
   "dependencies": {
     "effect": "^4.1.5"

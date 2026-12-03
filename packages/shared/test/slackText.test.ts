@@ -456,6 +456,15 @@ describe("zekeTextToSlack", () => {
     );
   });
 
+  it("writes a bare domain as the text typed, never as a link token", () => {
+    expect(toSlack("see zeke.so and docs.zeke.so/a?b=1&c=2.")).toBe(
+      "see zeke.so and docs.zeke.so/a?b=1&amp;c=2.",
+    );
+    expect(
+      convertZekeText("*zeke.so* <@user-ada>", { person: (userId) => members[userId] }),
+    ).toEqual({ text: "*zeke.so* <@U0000ADA01>", fallback: false });
+  });
+
   it("writes code blocks, quotes and lists", () => {
     expect(toSlack("```\nlet a = b < c;\n```")).toBe("```\nlet a = b &lt; c;\n```");
     expect(toSlack("> quoted *line*\n> second")).toBe("> quoted *line*\n> second");
