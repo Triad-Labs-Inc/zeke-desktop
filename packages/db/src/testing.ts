@@ -74,18 +74,31 @@ export {
 } from "./linkPreviewUserReads.ts";
 
 /**
- * For the bulk inserts below: the position of the `n`th row (from 1) of
- * one insert into a channel. It mirrors `livePositionSql` in
- * `messagePositions.ts` (the next odd position after the channel's
- * largest, clamped to the clock), for many rows at once and by Postgres'
- * clock.
+ * For the bulk inserts below: a `latest` CTE of one row, read once per
+ * statement, with the channel's latest `sequence` and the `first_position`
+ * the insert's first row takes; its `n`th row (from 1) takes
+ * `latest.sequence + n` and `latest.first_position + 2 * (n - 1)`. The
+ * position mirrors `livePositionSql` in `messagePositions.ts` (the next odd
+ * position after the channel's largest, clamped to the clock), for many
+ * rows at once and by Postgres' clock.
+ *
+ * Read once, never per row: a subquery per inserted row ran a scan of
+ * `messages` for each of them, a whole-table scan whenever the shared test
+ * database's statistics said `messages` was small, so seeding 10,000 rows
+ * took 0.2 s alone and up to 40 s beside the other files' tests (issue #41).
+ * `materialized` keeps Postgres from evaluating it again per row.
  */
-const testPositionOf = (channelId: string, n: SQL) =>
-  sql`(select greatest(
-        2 * (extract(epoch from clock_timestamp()) * 1000000)::bigint + 1,
-        latest.m + 2 - mod(latest.m + 1, 2)) + 2 * (${n} - 1)
+const latestForTests = (channelId: string) =>
+  sql`latest as materialized (
+      select
+        (select coalesce(max(sequence), 0) from ${messages}
+          where channel_id = ${channelId}::uuid) as sequence,
+        greatest(
+          2 * (extract(epoch from clock_timestamp()) * 1000000)::bigint + 1,
+          top.m + 2 - mod(top.m + 1, 2)) as first_position
       from (select coalesce(max(position), 0) as m from ${messages}
-          where channel_id = ${channelId}::uuid) as latest)`;
+          where channel_id = ${channelId}::uuid) as top
+    )`;
 
 /**
  * A Slack `ts` in microseconds (`tsMicros`), for tests that check copied
@@ -302,13 +315,12 @@ export const insertMessagesForTests = (input: {
     const copiedFromSlack = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position)
+        sql`with ${latestForTests(input.channelId)}
+          insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
             ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
-            ${copiedFromSlack}::boolean, ${testPositionOf(input.channelId, sql`n`)}
-          from generate_series(1, ${input.count}::int) as n,
-            (select coalesce(max(sequence), 0) as sequence from ${messages}
-              where channel_id = ${input.channelId}::uuid) as latest`,
+            ${copiedFromSlack}::boolean, latest.first_position + 2 * (n - 1)
+          from generate_series(1, ${input.count}::int) as n, latest`,
       )
       .pipe(Effect.mapError(toDatabaseError));
     if (parentMessageId === null) {
@@ -1369,14 +1381,13 @@ export const insertSlackMessagesForTests = (input: {
               sql`, `,
             )}]::text[]`}) with ordinality as given(ts, n)
           ),
+          ${latestForTests(input.channelId)},
           written as (
             insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, position)
             select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
               ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts,
-              ${testPositionOf(input.channelId, sql`given.n`)}
-            from given,
-              (select coalesce(max(sequence), 0) as sequence from ${messages}
-                where channel_id = ${input.channelId}::uuid) as latest
+              latest.first_position + 2 * (given.n - 1)
+            from given, latest
             returning id, text
           )
           insert into ${slackMessages} (workspace_id, slack_channel_id, channel_id, slack_ts, message_id, origin)
