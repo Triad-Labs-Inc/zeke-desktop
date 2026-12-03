@@ -561,14 +561,216 @@ describe("A mention in a message", () => {
       element.textContent,
       element.getAttribute("data-mention"),
     ]);
-    // Ada's own mention and @here are highlighted.
+    // Ada's own mention is the solid chip; the others, and @here, which
+    // did not count as a mention of Ada, the tinted one.
     expect(mentions).toEqual([
-      ["@Ada Lovelace", "highlighted"],
-      ["@Linus T.", "plain"],
-      ["@unknown", "plain"],
-      ["@here", "highlighted"],
+      ["@Ada Lovelace", "you"],
+      ["@Linus T.", "other"],
+      ["@unknown", "other"],
+      ["@here", "other"],
     ]);
     expect(second?.textContent).toContain("<@u-linus>");
+    // Only a message that counts as a mention of Ada has the band.
+    expect(first?.hasAttribute("data-mentions-reader")).toBe(false);
+  });
+
+  it("draws @channel that reached the reader as the solid chip, with the band on its row", async () => {
+    show(general, {
+      messages: messagesView(general, {
+        messages: [
+          {
+            ...message(1, "Release at noon <!channel>", {
+              people: [],
+              channel: true,
+              here: false,
+            }),
+            mentionsReader: true,
+          },
+          message(2, "Nothing for Ada"),
+        ],
+      }),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const [first, second] = within(list).getAllByRole("listitem");
+    expect(first?.querySelector("[data-mention]")?.getAttribute("data-mention")).toBe("you");
+    expect(first?.getAttribute("data-mentions-reader")).toBe("true");
+    expect(second?.hasAttribute("data-mentions-reader")).toBe(false);
+  });
+});
+
+/** The chips the message box draws behind its text, with their looks. */
+const boxChips = () =>
+  [...document.querySelectorAll("[data-composer-chips] [data-chip]")].map((chip) => [
+    chip.textContent,
+    chip.getAttribute("data-chip"),
+  ]);
+
+/** A clipboard as a copy event fills it and a paste event reads it. */
+const fakeClipboard = (start: Record<string, string> = {}) => {
+  const data = new Map(Object.entries(start));
+  return {
+    data,
+    clipboardData: {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? "",
+      get types() {
+        return [...data.keys()];
+      },
+      files: [] as File[],
+      items: [] as DataTransferItem[],
+    },
+  };
+};
+
+/** The box with Grace picked after "Hi ": "Hi @Grace Hopper ". */
+const withGracePicked = async () => {
+  const zeke = show();
+  render(<App />);
+  const box = await textBox("#general");
+  await like.type(box, "Hi @gr");
+  await picker();
+  await like.keys(box, "Enter");
+  await waitFor(() => expect(box.value).toBe("Hi @Grace Hopper "));
+  return { zeke, box };
+};
+
+describe("Mention chips in the text box", () => {
+  it("makes a picked name one chip, which a name typed by hand is not", async () => {
+    const { box } = await withGracePicked();
+    expect(boxChips()).toEqual([["@Grace Hopper", "other"]]);
+    // The text area's own text gives way to the layer's.
+    expect(box.className).toContain("text-transparent");
+    await like.type(box, "and @Mary Shelley");
+    expect(boxChips()).toEqual([["@Grace Hopper", "other"]]);
+  });
+
+  it("selects the chip on the first Backspace after it and deletes it whole on the second", async () => {
+    const { zeke, box } = await withGracePicked();
+    const user = userEvent.setup();
+    box.setSelectionRange(box.value.length, box.value.length);
+    // The space after the chip goes as any character.
+    await user.keyboard("{Backspace}");
+    expect(box.value).toBe("Hi @Grace Hopper");
+    await user.keyboard("{Backspace}");
+    expect(box.value).toBe("Hi @Grace Hopper");
+    expect([box.selectionStart, box.selectionEnd]).toEqual([3, 16]);
+    await waitFor(() => expect(boxChips()).toEqual([["@Grace Hopper", "selected"]]));
+    expect(box.hasAttribute("data-chip-selected")).toBe(true);
+    await user.keyboard("{Backspace}");
+    expect(box.value).toBe("Hi ");
+    expect(boxChips()).toEqual([]);
+    await like.type(box, "there");
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["Hi there"]));
+  });
+
+  it("steps over the chip with the arrows, extends over it whole with Shift, and Delete before it selects it", async () => {
+    const { box } = await withGracePicked();
+    box.setSelectionRange(16, 16);
+    fireEvent.keyDown(box, { key: "ArrowLeft" });
+    expect([box.selectionStart, box.selectionEnd]).toEqual([3, 3]);
+    fireEvent.keyDown(box, { key: "ArrowRight" });
+    expect([box.selectionStart, box.selectionEnd]).toEqual([16, 16]);
+    fireEvent.keyDown(box, { key: "ArrowLeft", shiftKey: true });
+    expect([box.selectionStart, box.selectionEnd, box.selectionDirection]).toEqual([
+      3,
+      16,
+      "backward",
+    ]);
+    box.setSelectionRange(3, 3);
+    fireEvent.keyDown(box, { key: "Delete" });
+    expect([box.selectionStart, box.selectionEnd]).toEqual([3, 16]);
+    // A caret put inside the chip goes to its nearer edge.
+    act(() => {
+      box.setSelectionRange(6, 6);
+      fireEvent.select(box);
+    });
+    await waitFor(() => expect([box.selectionStart, box.selectionEnd]).toEqual([3, 3]));
+    // With a modifier, the text area has the key: a word at a time.
+    box.setSelectionRange(16, 16);
+    expect(fireEvent.keyDown(box, { key: "ArrowLeft", altKey: true })).toBe(true);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([16, 16]);
+  });
+
+  it("copies the chip with its person, and a paste into the box keeps it a mention", async () => {
+    const { zeke, box } = await withGracePicked();
+    box.setSelectionRange(0, 16);
+    const copied = fakeClipboard();
+    expect(fireEvent.copy(box, { clipboardData: copied.clipboardData })).toBe(false);
+    expect(copied.data.get("text/plain")).toBe("Hi @Grace Hopper");
+    expect(copied.data.has("application/x-zeke-mentions")).toBe(true);
+    box.setSelectionRange(box.value.length, box.value.length);
+    fireEvent.paste(box, {
+      clipboardData: fakeClipboard(Object.fromEntries(copied.data)).clipboardData,
+    });
+    await waitFor(() => expect(box.value).toBe("Hi @Grace Hopper Hi @Grace Hopper"));
+    expect(boxChips()).toEqual([
+      ["@Grace Hopper", "other"],
+      ["@Grace Hopper", "other"],
+    ]);
+    await like.keys(box, "Enter");
+    await waitFor(() =>
+      expect(sentTexts(zeke)).toEqual([`Hi <@${grace.userId}> Hi <@${grace.userId}>`]),
+    );
+  });
+
+  it("cuts the chip with its person, and pasting it back keeps it a mention", async () => {
+    const { zeke, box } = await withGracePicked();
+    box.setSelectionRange(3, 16);
+    const cut = fakeClipboard();
+    fireEvent.cut(box, { clipboardData: cut.clipboardData });
+    await waitFor(() => expect(box.value).toBe("Hi  "));
+    expect(boxChips()).toEqual([]);
+    box.setSelectionRange(4, 4);
+    fireEvent.paste(box, {
+      clipboardData: fakeClipboard(Object.fromEntries(cut.data)).clipboardData,
+    });
+    await waitFor(() => expect(box.value).toBe("Hi  @Grace Hopper"));
+    expect(boxChips()).toEqual([["@Grace Hopper", "other"]]);
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual([`Hi  <@${grace.userId}>`]));
+  });
+
+  it("pastes plain words for a copy from elsewhere", async () => {
+    const zeke = show();
+    render(<App />);
+    const box = await textBox("#general");
+    fireEvent.paste(box, {
+      clipboardData: fakeClipboard({
+        "text/plain": "@Grace Hopper",
+        "application/x-zeke-mentions": "not what a box writes",
+      }).clipboardData,
+    });
+    // Left to the text area, which jsdom does not paste into.
+    expect(box.value).toBe("");
+    expect(boxChips()).toEqual([]);
+    expect(sentTexts(zeke)).toEqual([]);
+  });
+
+  it("keeps each chip its person when text is written between and around them", async () => {
+    const zeke = show();
+    render(<App />);
+    const box = await textBox("#general");
+    await like.type(box, "@gr");
+    await picker();
+    await like.keys(box, "Enter");
+    await like.type(box, "and @li");
+    await picker();
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("@Grace Hopper and @Linus Torvalds "));
+    const user = userEvent.setup();
+    box.setSelectionRange(0, 0);
+    await user.keyboard("So ");
+    expect(boxChips()).toEqual([
+      ["@Grace Hopper", "other"],
+      ["@Linus Torvalds", "other"],
+    ]);
+    box.setSelectionRange(box.value.length, box.value.length);
+    await like.keys(box, "Enter");
+    await waitFor(() =>
+      expect(sentTexts(zeke)).toEqual([`So <@${grace.userId}> and <@${linus.userId}> `]),
+    );
   });
 });
 

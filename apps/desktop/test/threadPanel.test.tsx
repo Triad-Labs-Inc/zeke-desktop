@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { button as buttonPrimitive } from "@ui-sdk/core/button";
 import { mount } from "@ui-sdk/core/testing";
@@ -988,6 +988,49 @@ describe("The thread's text box", () => {
       ]),
     );
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("makes a person picked in the reply box one chip, and sends them as a mention", async () => {
+    const zeke = renderThreads({
+      messages: withThread(),
+      channels: channelsView(general, {
+        people: {
+          channelId: general.id,
+          status: "loaded",
+          people: [ada, grace].map((person) => ({
+            ...person,
+            email: `${person.userId}@example.invalid`,
+            image: null,
+            role: "member" as const,
+            isYou: person.userId === adaAccount.id,
+          })),
+        },
+      }),
+    });
+    await findPanel();
+    const typer = mount(buttonPrimitive, {}, "<root></root>");
+    panelBox().focus();
+    await act(() => typer.type("Thanks @gr"));
+    await screen.findByRole("listbox");
+    await act(() => typer.keys("Enter"));
+    await waitFor(() => expect(panelBox().value).toBe("Thanks @Grace Hopper "));
+    expect(
+      [...panel().querySelectorAll("[data-composer-chips] [data-chip]")].map((chip) => [
+        chip.textContent,
+        chip.getAttribute("data-chip"),
+      ]),
+    ).toEqual([["@Grace Hopper", "other"]]);
+    // Backspace twice from just after the chip: selected, then gone whole.
+    panelBox().setSelectionRange(20, 20);
+    fireEvent.keyDown(panelBox(), { key: "Backspace" });
+    expect([panelBox().selectionStart, panelBox().selectionEnd]).toEqual([7, 20]);
+    await act(() => typer.keys("Enter"));
+    typer.unmount();
+    await waitFor(() =>
+      expect(callsNamed(zeke, "sendMessage")).toEqual([
+        [...at, "Thanks <@u-grace> ", { parentMessageId: shipIt.id, alsoInChannel: false }],
+      ]),
+    );
   });
 
   it("starts unchecked for each thread opened", async () => {

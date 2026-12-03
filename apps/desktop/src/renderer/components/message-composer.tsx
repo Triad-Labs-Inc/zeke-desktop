@@ -8,6 +8,7 @@ import { slackLengthOf } from "@zeke/shared/slackText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
 import { AtSignIcon, LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
+  type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -49,12 +50,23 @@ import {
   type MentionCandidate,
   mentionsTooMany,
   type NamedPerson,
+  draftMentionsOf,
   pickedStillIn,
   picksAfterChange,
-  toSentText,
   withPickAt,
   writtenName,
 } from "../lib/mentions.ts";
+import {
+  arrowOverChip,
+  type BoxSelection,
+  caretOutOfChip,
+  chipToSelect,
+  copiedMentions,
+  mentionsClipboardType,
+  pastedMentions,
+  selectedChipOf,
+} from "../lib/mentionChips.ts";
+import { chipTextAreaClass, ComposerChips } from "./composer-chips.tsx";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
@@ -168,7 +180,11 @@ export interface ComposerEdit {
  *   name still written becomes the person's token, and in a channel the
  *   words `@channel` and `@here` become theirs (`toSentText`). While the
  *   picker is open, Enter and Tab pick and Escape closes it, keeping the
- *   text. The box itself still shows names, never tokens. A message that
+ *   text. The box itself still shows names, never tokens: each picked
+ *   name that will be sent as a mention shows as one chip
+ *   (`composer-chips.tsx`), which the caret, Backspace and Delete treat as
+ *   one character and a copy carries to a paste (`lib/mentionChips.ts`).
+ *   A message that
  *   names more than `maxMentionedPeople` people is not sent, and a line
  *   says why.
  * - Formatting (`composer-formatting.tsx`): the row above the text, its
@@ -493,7 +509,28 @@ function ComposerBox({
   // What would be sent, the picked names as tokens: its length is the
   // one the server counts.
   const picked = pickedStillIn(text, drafts.pickedOf(draftKey));
-  const sentText = toSentText(text, picked, mentions.inChannel);
+  const { sentText, chips: draftChips } = draftMentionsOf(text, picked, mentions.inChannel);
+  // The chips the box draws: none while it shows another text than the
+  // draft (a send being handed over).
+  const chips = boxText === text ? draftChips : [];
+  const selectedChip = selectedChipOf(chips, edits.selection);
+  // A caret that lands inside a chip (a click, Up or Down arrow) goes to
+  // its nearer edge: to the caret a chip is one character.
+  const caretInside =
+    selectionStart === selectionEnd ? caretOutOfChip(chips, selectionStart) : undefined;
+  useEffect(() => {
+    const element = textarea.current;
+    if (
+      caretInside === undefined ||
+      element === null ||
+      composing.current ||
+      document.activeElement !== element ||
+      element.selectionStart !== element.selectionEnd
+    ) {
+      return;
+    }
+    element.setSelectionRange(caretInside, caretInside);
+  }, [caretInside]);
   // With files, a message may have no text: one being sent, or one being
   // edited that has files (`edit.savesEmpty`).
   // In a channel synced with Slack the server takes at most Slack's 4,000,
@@ -638,6 +675,10 @@ function ComposerBox({
     // Chromium marks that keydown as composing, and older ones as key code 229.
     const composingNow =
       composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+    if (!composingNow && !picker.isOpen() && chipKey(event)) {
+      event.preventDefault();
+      return;
+    }
     if (
       event.key === "ArrowUp" &&
       onEditLast !== undefined &&
@@ -686,6 +727,108 @@ function ComposerBox({
     } else {
       save();
     }
+  };
+
+  /**
+   * The keys that treat a chip as one character (`lib/mentionChips.ts`):
+   * the arrows step over it, and Backspace just after it (Delete just
+   * before it) selects it, so the next press deletes it whole. Says
+   * whether it took the key; with a modifier (a word or a line at a
+   * time) the text area has it.
+   */
+  const chipKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const element = textarea.current;
+    if (chips.length === 0 || element === null || event.altKey || event.metaKey || event.ctrlKey) {
+      return false;
+    }
+    const selection: BoxSelection = {
+      start: element.selectionStart,
+      end: element.selectionEnd,
+      direction: element.selectionDirection,
+    };
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const next = arrowOverChip(
+        chips,
+        selection,
+        event.key === "ArrowLeft" ? "left" : "right",
+        event.shiftKey,
+      );
+      if (next === undefined) {
+        return false;
+      }
+      element.setSelectionRange(next.start, next.end, next.direction);
+      return true;
+    }
+    if ((event.key === "Backspace" || event.key === "Delete") && !event.shiftKey) {
+      const chip = chipToSelect(chips, selection, event.key);
+      if (chip === undefined) {
+        return false;
+      }
+      element.setSelectionRange(chip.start, chip.end);
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Copy and cut write, beside the plain text, the chips the selection
+   * holds whole (`mentionsClipboardType`), so a paste into a message box
+   * keeps them as mentions. A cut then deletes the selection through
+   * `useTextEdits`, so undo brings it back. With no chip, the text area
+   * copies as always.
+   */
+  const copyChips = (event: ClipboardEvent<HTMLTextAreaElement>, cut: boolean) => {
+    const element = textarea.current;
+    if (element === null) {
+      return;
+    }
+    const { selectionStart: start, selectionEnd: end, value } = element;
+    const data = copiedMentions(value, start, end, chips);
+    if (data === undefined) {
+      return;
+    }
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", value.slice(start, end));
+    event.clipboardData.setData(mentionsClipboardType, data);
+    if (cut && !element.readOnly) {
+      edits.apply({
+        text: value.slice(0, start) + value.slice(end),
+        selectionStart: start,
+        selectionEnd: start,
+      });
+    }
+  };
+
+  /**
+   * A paste of text copied from a message box with its chips: the text goes
+   * in through `useTextEdits` (one step of undo), and each chip's person
+   * is picked where their name now is (`withPickAt`), as the picker would.
+   * Files go to the box's files first; any other paste is the text area's.
+   */
+  const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    files?.pasteFiles(event, sending);
+    if (event.isDefaultPrevented() || sending) {
+      return;
+    }
+    // Most pastes carry no chip: nothing more to read.
+    if (!Array.from(event.clipboardData.types).includes(mentionsClipboardType)) {
+      return;
+    }
+    const plain = event.clipboardData.getData("text/plain");
+    const pasted = pastedMentions(event.clipboardData.getData(mentionsClipboardType), plain);
+    const current = edits.current();
+    if (pasted.length === 0 || current === undefined) {
+      return;
+    }
+    event.preventDefault();
+    const at = current.selectionStart;
+    edits.apply(insertText(current, plain));
+    const written = textarea.current?.value ?? "";
+    let picks = drafts.pickedOf(draftKey);
+    for (const chip of pasted) {
+      picks = withPickAt(written, at + chip.start, picks, chip.person);
+    }
+    drafts.setPicked(draftKey, picks);
   };
 
   /**
@@ -801,41 +944,61 @@ function ComposerBox({
               onLink={openLinkBox}
             />
           ) : null}
-          <TriggerMenuInput
-            render={
-              <Textarea
-                ref={textarea}
-                // The list's own text box, where the focus goes after a
-                // delete takes a row away (`listTextBox`); never an edit box.
-                data-list-text-box={edit === undefined ? "" : undefined}
-                aria-label={label}
-                placeholder={placeholder}
-                autoFocus={autoFocus}
-                rows={1}
-                autoResize
-                value={boxText}
-                onValueChange={changeText}
-                readOnly={sending}
-                aria-invalid={invalid}
-                aria-describedby={invalid || cap !== null ? problemId : undefined}
-                onKeyDown={onKeyDown}
-                onPaste={files === null ? undefined : (event) => files.pasteFiles(event, sending)}
-                onCompositionStart={() => {
-                  composing.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composing.current = false;
-                }}
-                // One line is 36 pixels with the padding (10 + 22 + 4), so the
-                // empty box is 80 high with the bottom row (42) and the border
-                // (2), like the bars that stand in its place (`channel-page.tsx`);
-                // the formatting row, when shown, adds its 38.
-                // Eight lines (190), then it scrolls.
-                // Its text is a message's: 15 on 22 (`--text-message`).
-                className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 text-message focus-visible:ring-0 dark:bg-transparent"
+          <div className="relative">
+            {chips.length === 0 ? null : (
+              <ComposerChips
+                text={boxText}
+                chips={chips}
+                selected={selectedChip}
+                readerId={entry.accountId}
+                textarea={textarea}
               />
-            }
-          />
+            )}
+            <TriggerMenuInput
+              render={
+                <Textarea
+                  ref={textarea}
+                  data-chip-selected={selectedChip === undefined ? undefined : ""}
+                  // The list's own text box, where the focus goes after a
+                  // delete takes a row away (`listTextBox`); never an edit box.
+                  data-list-text-box={edit === undefined ? "" : undefined}
+                  aria-label={label}
+                  placeholder={placeholder}
+                  autoFocus={autoFocus}
+                  rows={1}
+                  autoResize
+                  value={boxText}
+                  onValueChange={changeText}
+                  readOnly={sending}
+                  aria-invalid={invalid}
+                  aria-describedby={invalid || cap !== null ? problemId : undefined}
+                  onKeyDown={onKeyDown}
+                  onPaste={paste}
+                  onCopy={(event) => copyChips(event, false)}
+                  onCut={(event) => copyChips(event, true)}
+                  onCompositionStart={() => {
+                    composing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composing.current = false;
+                  }}
+                  // One line is 36 pixels with the padding (10 + 22 + 4), so the
+                  // empty box is 80 high with the bottom row (42) and the border
+                  // (2), like the bars that stand in its place (`channel-page.tsx`);
+                  // the formatting row, when shown, adds its 38.
+                  // Eight lines (190), then it scrolls.
+                  // Its text is a message's: 15 on 22 (`--text-message`).
+                  // Over the chips' layer (`composer-chips.tsx`), which draws
+                  // the text while the box holds a chip: the same padding,
+                  // font and wrapping, kept in step there.
+                  className={cn(
+                    "relative max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 text-message focus-visible:ring-0 dark:bg-transparent",
+                    chips.length > 0 && chipTextAreaClass,
+                  )}
+                />
+              }
+            />
+          </div>
           {files === null ? null : (
             <AttachmentTray
               draft={files.place}

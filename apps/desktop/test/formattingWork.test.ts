@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  draftMentionsOf,
   pickedStillIn,
   picksAfterChange,
   toSentText,
@@ -51,6 +52,18 @@ describe("reading the draft", () => {
     expect(vi.mocked(formattingSpans).mock.calls.length).toBeLessThanOrEqual(1);
     expect(vi.mocked(countedMentions).mock.calls.length).toBeLessThanOrEqual(1);
     expect(toSentText(draft, people, false)).toContain("<@u-29>");
+  });
+
+  it("finds the box's chips with the send's one reading, not one per chip", () => {
+    const people = Array.from({ length: 30 }, (_, index) => ({
+      userId: `u-${index}`,
+      name: `Person ${index}`,
+    }));
+    const draft = `${people.map((person) => `@${person.name} says hi`).join(" ")} ${"words ".repeat(1_000)}`;
+    const { chips } = draftMentionsOf(draft, people, true);
+    expect(chips).toHaveLength(30);
+    expect(vi.mocked(formattingSpans).mock.calls.length).toBeLessThanOrEqual(1);
+    expect(vi.mocked(countedMentions).mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it("orders 30 people picked under one name with one reading of each text, not one per person", () => {

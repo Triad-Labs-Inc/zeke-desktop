@@ -23,14 +23,17 @@ export interface NamedPerson {
 
 /**
  * What the mentions of one text show by: the people's names by user id,
- * whether `<!channel>` and `<!here>` are mentions there, and who is looking
- * (their mention is highlighted).
+ * whether `<!channel>` and `<!here>` are mentions there, who is looking
+ * (their mention is the solid chip), and whether the message counts as a
+ * mention of them (`readerMentioned`, the message's `mentionsReader`):
+ * then `<!channel>` and `<!here>` reached them and are solid too.
  */
 export interface MentionNames {
   readonly names: ReadonlyMap<string, string>;
   readonly channel: boolean;
   readonly here: boolean;
   readonly readerId: string;
+  readonly readerMentioned: boolean;
 }
 
 /** No mention at all: every token shows as an unknown person or plain words. */
@@ -39,35 +42,42 @@ export const noMentionNames = (readerId: string): MentionNames => ({
   channel: false,
   here: false,
   readerId,
+  readerMentioned: false,
 });
 
-/** What one token shows: its words, whether it is a mention, and whether it is highlighted. */
+/**
+ * How a mention is drawn (`mention-chip` in `styles.css`): `other`, a
+ * tinted clay chip, for someone else; `you`, a solid clay chip, for the
+ * person looking and for `@channel` and `@here` that reached them.
+ */
+export type MentionChip = "other" | "you";
+
+/** What one token shows: its words, and its chip, or `null` for plain words. */
 export interface MentionLook {
   readonly text: string;
-  readonly isMention: boolean;
-  readonly highlighted: boolean;
+  readonly chip: MentionChip | null;
 }
 
 /**
  * How `token` shows by `names`. A person shows `@` and their current name,
- * highlighted when it is the person looking; one `names` does not know (an
- * account deleted since, or an id that was never a member) shows as a
- * neutral `@unknown` mention. `<!channel>` and `<!here>` show as
- * highlighted mentions where they count, and as their plain words where
- * they do not (a conversation).
+ * the solid chip when it is the person looking; one `names` does not know
+ * (an account deleted since, or an id that was never a member) shows as
+ * `@unknown` on the tinted chip. `<!channel>` and `<!here>` show as chips
+ * where they count (solid when the message counts as a mention of the
+ * person looking), and as their plain words where they do not (a
+ * conversation).
  */
 export const mentionLook = (token: MentionToken, names: MentionNames): MentionLook => {
   if (token.kind === "person") {
     const name = names.names.get(token.userId);
     return name === undefined
-      ? { text: "@unknown", isMention: true, highlighted: false }
-      : { text: `@${name}`, isMention: true, highlighted: token.userId === names.readerId };
+      ? { text: "@unknown", chip: "other" }
+      : { text: `@${name}`, chip: token.userId === names.readerId ? "you" : "other" };
   }
   const counts = token.kind === "channel" ? names.channel : names.here;
   return {
     text: token.kind === "channel" ? "@channel" : "@here",
-    isMention: counts,
-    highlighted: counts,
+    chip: counts ? (names.readerMentioned ? "you" : "other") : null,
   };
 };
 
@@ -102,17 +112,24 @@ const partsOf = (key: string): ReadonlyArray<string> => {
     : [];
 };
 
-/** The names a saved message shows its mentions by, from {@link mentionsKeyOf}'s string. */
-export const mentionNamesOf = (key: string | null, readerId: string): MentionNames => {
+/**
+ * The names a saved message shows its mentions by, from {@link mentionsKeyOf}'s
+ * string; `readerMentioned` is the message's `mentionsReader`.
+ */
+export const mentionNamesOf = (
+  key: string | null,
+  readerId: string,
+  readerMentioned = false,
+): MentionNames => {
   if (key === null) {
-    return noMentionNames(readerId);
+    return { ...noMentionNames(readerId), readerMentioned };
   }
   const [channel, here, ...people] = partsOf(key);
   const names = new Map<string, string>();
   for (let index = 0; index + 1 < people.length; index += 2) {
     names.set(people[index] ?? "", people[index + 1] ?? "");
   }
-  return { names, channel: channel === "1", here: here === "1", readerId };
+  return { names, channel: channel === "1", here: here === "1", readerId, readerMentioned };
 };
 
 /**
@@ -130,6 +147,7 @@ export const unsentMentionNames = (
   channel: inChannel,
   here: inChannel,
   readerId,
+  readerMentioned: false,
 });
 
 /**
@@ -250,7 +268,31 @@ export const toSentText = (
   typed: string,
   picked: ReadonlyArray<NamedPerson>,
   inChannel: boolean,
-): string => {
+): string => draftMentionsOf(typed, picked, inChannel).sentText;
+
+/**
+ * A picked name in the text box that will be sent as its person's token
+ * ({@link toSentText}): the box draws it as one chip, and the caret steps
+ * over it whole (`lib/mentionChips.ts`). `start` and `end` are where `@Name`
+ * is written in the box's text.
+ */
+export interface ComposerChip {
+  readonly start: number;
+  readonly end: number;
+  readonly userId: string;
+}
+
+/**
+ * What the box sends for `typed` ({@link toSentText}) and where its chips
+ * are, from one reading of the text: a chip is exactly a written name that
+ * becomes a person's token that counts, so the box never shows a chip for
+ * a name that is sent as words, nor words for a mention.
+ */
+export const draftMentionsOf = (
+  typed: string,
+  picked: ReadonlyArray<NamedPerson>,
+  inChannel: boolean,
+): { readonly sentText: string; readonly chips: ReadonlyArray<ComposerChip> } => {
   const candidates: Array<Candidate> = [
     ...picked.map(candidateOf),
     ...(inChannel
@@ -269,7 +311,15 @@ export const toSentText = (
       result = result.slice(0, token.start) + token.words + result.slice(token.end);
     }
   }
-  return result;
+  const people = new Map(picked.map((person) => [personToken(person.userId), person.userId]));
+  const chips: Array<ComposerChip> = [];
+  for (const place of made) {
+    const userId = people.get(place.token);
+    if (place.counts && userId !== undefined) {
+      chips.push({ start: place.at, end: place.at + place.words.length, userId });
+    }
+  }
+  return { sentText: result, chips };
 };
 
 /**
@@ -333,6 +383,8 @@ interface MadeToken {
   readonly words: string;
   /** Every candidate words that fit there, the longest first. */
   readonly fitting: ReadonlyArray<string>;
+  /** The token written there. */
+  readonly token: string;
   /** Whether the token counts there (`countedMentions`). */
   readonly counts: boolean;
   /**
@@ -450,6 +502,7 @@ function withTokens(
       end: sent.length + chosen.token.length,
       words: place.words,
       fitting: place.fitting,
+      token: chosen.token,
       counts,
       holds,
     });
@@ -469,6 +522,13 @@ export const mentionsTooMany = (sentText: string) =>
 /**
  * The picked names still written in `text`, so a draft remembers only
  * those (see {@link toSentText} for where a name counts as written).
+ *
+ * A name a letter now touches (`S@Ann`, typed letter by letter before a
+ * chip on the way to `So @Ann`) is still written: it sends no token while
+ * it touches the letter, and its pick, kept, makes it a mention (and a
+ * chip) again once a space parts them. Of a name picked more than once,
+ * `picksAfterChange` has already dropped the pick such a letter took, so
+ * the others keep their order.
  */
 export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) => {
   // One reading of the text for everyone picked, as it runs at each key.
@@ -487,13 +547,31 @@ export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) 
     }
   }
   const met = new Map<string, number>();
+  const written = new Map<string, number>();
   return picked.filter((person) => {
     const words = `@${person.name}`;
     const nth = met.get(words) ?? 0;
     met.set(words, nth + 1);
-    return inside.has(words) || nth < (used.get(words) ?? 0);
+    if (inside.has(words) || nth < (used.get(words) ?? 0)) {
+      return true;
+    }
+    let count = written.get(words);
+    if (count === undefined) {
+      count = timesWritten(text, words);
+      written.set(words, count);
+    }
+    return nth < count;
   });
 };
+
+/** How many times `words` is written in `text`, side by side or not. */
+function timesWritten(text: string, words: string): number {
+  let count = 0;
+  for (let at = text.indexOf(words); at !== -1; at = text.indexOf(words, at + words.length)) {
+    count += 1;
+  }
+  return count;
+}
 
 const candidateOf = (person: NamedPerson): Candidate => ({
   words: `@${person.name}`,

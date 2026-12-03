@@ -293,6 +293,7 @@ export function MessageRows({
         messageId={message.id}
         text={message.text}
         mentionsKey={mentionsKeyOf(message.mentions)}
+        mentionsReader={message.mentionsReader}
         filesKey={filesKeyOf(message.files)}
         slackFilesKey={slackFilesKeyOf(message.slackFiles)}
         filesNotCopied={message.filesNotCopied ?? 0}
@@ -615,6 +616,7 @@ const MessageRow = memo(function MessageRow({
   messageId,
   text,
   mentionsKey,
+  mentionsReader,
   filesKey,
   slackFilesKey,
   filesNotCopied,
@@ -678,13 +680,19 @@ const MessageRow = memo(function MessageRow({
   text: string;
   /** What the message mentions, as `mentionsKeyOf` writes it; `null` for none. */
   mentionsKey: string | null;
+  /**
+   * Whether it counts as a mention of the person looking
+   * (`MessageView.mentionsReader`): the faint clay band behind it, and
+   * `@channel` and `@here` in it drawn as solid chips.
+   */
+  mentionsReader: boolean;
   /** Its files as one string (`filesKeyOf`), `null` for none. */
   filesKey: string | null;
   /** Its Slack files not among its files, as one string (`slackFilesKeyOf`), `null` for none. */
   slackFilesKey: string | null;
   /** How many files a copied history left behind: the line under it says so. 0 for none. */
   filesNotCopied: number;
-  /** The person looking: their mention is highlighted. */
+  /** The person looking: their mention is the solid chip. */
   readerId: string;
   /** `null`, as the name, for an account that no longer exists. */
   authorId: string | null;
@@ -786,7 +794,10 @@ const MessageRow = memo(function MessageRow({
   const onBand = threadIsOpen || isEditing;
   const slackAuthor = useMemo(() => slackAuthorOfKey(slackAuthorKey), [slackAuthorKey]);
   const name = authorName ?? slackAuthor?.name ?? deletedAccountName;
-  const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
+  const mentions = useMemo(
+    () => mentionNamesOf(mentionsKey, readerId, mentionsReader),
+    [mentionsKey, readerId, mentionsReader],
+  );
   const editFailedShown = editStatus === "failed" && !isEditing;
   const draftLineShown = !editFailedShown && draftNotSaved && !isEditing;
   const deleteFailedShown = deleteStatus === "failed" && !isEditing;
@@ -829,6 +840,8 @@ const MessageRow = memo(function MessageRow({
       data-can-edit={canEdit ? "true" : undefined}
       data-can-delete={canDelete && !deleting ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
+      // For tests: the mention band is the only sign on screen.
+      data-mentions-reader={mentionsReader ? "true" : undefined}
       aria-busy={deleting ? true : undefined}
       className={cn(
         "isolate px-6",
@@ -1008,6 +1021,19 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </div>
+        {mentionsReader && !onBand ? (
+          // The faint clay band of a message that mentions the person
+          // looking, where the pointer's background would be, behind it
+          // (the pointer's own background covers it while it shows). It
+          // changes no height. Not on the thread's band, which keeps its tint.
+          <div
+            aria-hidden="true"
+            className={cn(
+              "absolute -inset-x-6 bottom-0 -z-10 bg-mention-band",
+              startsGroup ? "top-1.5" : "top-0",
+            )}
+          />
+        ) : null}
         {hasBar && !onBand ? (
           // The pointer's background, from 6 pixels above the message (in a
           // group's 12-pixel gap) to its end, edge to edge, behind the row's

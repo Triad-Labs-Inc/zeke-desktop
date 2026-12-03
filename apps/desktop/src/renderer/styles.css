@@ -102,12 +102,22 @@
   --clay: #c2603f;
   --clay-foreground: #ffffff;
   /*
-   * A mention in a message's text (message-text.tsx): the colour of every
-   * mention, and the highlight behind a mention of the person looking and
-   * behind @channel and @here. #9c4a2e on #fdecc8 is about 5.6:1.
+   * Mention chips, in a message's text and in the message box
+   * (mention-chip.tsx), the design's values: clay ink on a 12% clay tint
+   * for someone else (#9c4a2e on the tint over white is about 5.7:1; white on solid clay about 4.2:1, as the unread marks); solid
+   * clay with white for the person looking, and for @channel and @here that
+   * reached them; the stronger tint and a clay ring of a chip the box's
+   * selection holds; and the faint clay band on the row of a message that
+   * mentions the person looking (message-rows.tsx).
    */
   --mention: #9c4a2e;
-  --mention-highlight: #fdecc8;
+  --mention-chip: #c2603f1f;
+  --mention-chip-selected: #c2603f3d;
+  --mention-chip-selected-foreground: #7e3a22;
+  --mention-chip-ring: #c2603f;
+  --mention-solid: #c2603f;
+  --mention-solid-foreground: #ffffff;
+  --mention-band: #c2603f12;
   /*
    * The shadow of the small menu of the bar over a message (the More menu,
    * `size="sm"` in components/ui/dropdown-menu.tsx): the foreground at
@@ -181,9 +191,15 @@
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
   --clay-foreground: #ffffff;
-  /* #e08b6b on #3d2f1a, a dark amber, is about 5:1. */
+  /* The lighter clay of dark: #e08b6b on its 16% tint over #191816 is about 5.3:1. */
   --mention: #e08b6b;
-  --mention-highlight: #3d2f1a;
+  --mention-chip: #e08b6b29;
+  --mention-chip-selected: #e08b6b4d;
+  --mention-chip-selected-foreground: #f5c2ae;
+  --mention-chip-ring: #e08b6b;
+  --mention-solid: #e08b6b;
+  --mention-solid-foreground: #191816;
+  --mention-band: #e08b6b12;
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-menu-sm: 0px 4px 16px #00000066;
   /* Lighter, so it stands out on the dark page. */
@@ -242,7 +258,13 @@
   --color-clay: var(--clay);
   --color-clay-foreground: var(--clay-foreground);
   --color-mention: var(--mention);
-  --color-mention-highlight: var(--mention-highlight);
+  --color-mention-chip: var(--mention-chip);
+  --color-mention-chip-selected: var(--mention-chip-selected);
+  --color-mention-chip-selected-foreground: var(--mention-chip-selected-foreground);
+  --color-mention-chip-ring: var(--mention-chip-ring);
+  --color-mention-solid: var(--mention-solid);
+  --color-mention-solid-foreground: var(--mention-solid-foreground);
+  --color-mention-band: var(--mention-band);
   --shadow-menu-sm: var(--shadow-menu-sm);
 
   /*

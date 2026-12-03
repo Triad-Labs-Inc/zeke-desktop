@@ -1,7 +1,7 @@
 import { memo, type MouseEvent, type ReactNode } from "react";
 import { type MessageBlock, type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
 import { type MentionNames, mentionLook, noMentionNames } from "../lib/mentions.ts";
-import { cn } from "../lib/utils.ts";
+import { mentionChipClass } from "./mention-chip.tsx";
 
 /**
  * A message's text, with the bold, italics, strikethrough, links, inline
@@ -22,9 +22,10 @@ import { cn } from "../lib/utils.ts";
  *
  * A mention token shows as `mentions` says (`mentionLook` in
  * `lib/mentions.ts`): `@` and the person's current name, `@unknown`,
- * `@channel` or `@here`, as text in the mention colour, on the highlight
- * for a mention of the person looking and for `@channel` and `@here`.
- * Only the name is taken from data, as React text.
+ * `@channel` or `@here`, as a chip (`mention-chip.tsx`): tinted for
+ * someone else, solid for the person looking and for `@channel` and
+ * `@here` that reached them. Only the name is taken from data, as React
+ * text.
  *
  * `after` (the "(edited)" mark) goes at the end of the last line of text,
  * inline after a space, or on a line of its own after a code block; it is
@@ -169,18 +170,11 @@ function renderInlines(
         return <s key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</s>;
       case "mention": {
         const look = mentionLook(piece.mention, mentions);
-        if (!look.isMention) {
+        if (look.chip === null) {
           return <span key={index}>{look.text}</span>;
         }
         return (
-          <span
-            key={index}
-            data-mention={look.highlighted ? "highlighted" : "plain"}
-            className={cn(
-              "font-medium text-mention",
-              look.highlighted && "rounded-[4px] bg-mention-highlight px-[3px]",
-            )}
-          >
+          <span key={index} data-mention={look.chip} className={mentionChipClass(look.chip, false)}>
             {look.text}
           </span>
         );

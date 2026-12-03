@@ -289,6 +289,13 @@ describe("Edit message in More", () => {
     expect(box.value).toBe("Ask @Grace Hopper and <@u-gone> now");
     expect(document.activeElement).toBe(box);
     expect(box.selectionStart).toBe(box.value.length);
+    // Grace's name is one chip, as in the message box; the token of
+    // someone no longer at hand stays words.
+    expect(
+      [...row.querySelectorAll("[data-composer-chips] [data-chip]")].map(
+        (chip) => chip.textContent,
+      ),
+    ).toEqual(["@Grace Hopper"]);
     expect(row.dataset["editing"]).toBe("true");
     // In place of the bar and the name line, with Cancel and Save, and the hint.
     expect(within(row).queryByRole("toolbar", { name: "Message actions" })).toBeNull();
