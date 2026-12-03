@@ -1501,8 +1501,8 @@ and a channel's own choice. The choices and words are
   list of choices is read strictly by installed apps: a choice added later
   needs a key of its own.
 - Every cutoff is `now() - interval` by Postgres' clock, the intervals in
-  one place (`retentionIntervals`); `retentionCutoff` in `@zeke/shared` is
-  for words only. A message goes by its own `created_at` (a copied Slack
+  one place (`retentionIntervals`); nothing computes a cutoff in
+  JavaScript. A message goes by its own `created_at` (a copied Slack
   message's is its Slack time).
 - A choice deletes nothing at once: the hourly sweep, run apart from the
   other sweeps, deletes batches of 200 per channel under the channel's
