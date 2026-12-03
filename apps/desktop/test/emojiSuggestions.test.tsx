@@ -300,29 +300,33 @@ describe("Emoji in the message box after a colon", () => {
     await waitFor(() => expect(box.value).toMatch(/ :pebble: $/));
   });
 
-  it("offers nothing for one letter, after a word character or in code, so Enter sends", async () => {
-    const zeke = renderApp();
-    const box = await textBox();
-    for (const typed of [
-      ":s",
-      "at 10:30",
-      "re:fix",
-      "`:shi",
-      "`a :shi",
-      ":-P",
-      ":-D",
-      ":-O",
-      ":-S",
-      ":-B",
-      ":-X",
-    ]) {
+  // One test per text: each send renders and types through UI SDK's
+  // trusted events, slow on CI's two CPUs, so a loop of them outran one
+  // test's 15 seconds there and its leftover work failed the next tests.
+  it.each([
+    ":s",
+    "at 10:30",
+    "re:fix",
+    "`:shi",
+    "`a :shi",
+    ":-P",
+    ":-D",
+    ":-O",
+    ":-S",
+    ":-B",
+    ":-X",
+  ])(
+    "offers nothing for %j (one letter, after a word character, in code, an emoticon), so Enter sends",
+    async (typed) => {
+      const zeke = renderApp();
+      const box = await textBox();
       await like.type(box, typed);
       expect(screen.queryByRole("listbox")).toBeNull();
       await like.keys(box, "Enter");
       await waitFor(() => expect(sentTexts(zeke).at(-1)).toBe(typed));
       await waitFor(() => expect(box.value).toBe(""));
-    }
-  });
+    },
+  );
 
   it("offers nothing in a code block never closed", async () => {
     renderApp();
