@@ -65,6 +65,7 @@ export {
   testDatabaseUrlFor,
 } from "./localTestDatabase.ts";
 export { prepareTestDatabase } from "./prepareTestDatabase.ts";
+export { readLinkPreviewPagesForTests } from "./linkPreviews.ts";
 
 /**
  * For the bulk inserts below: the position of the `n`th row (from 1) of

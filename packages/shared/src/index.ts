@@ -93,6 +93,7 @@ export {
   sendMessagePath,
   SlackLinkedEvent,
   MessageReaction,
+  MessageLinkPreviewsChanged,
   MessageReactionChanged,
   MessageReactionPerson,
   messageReactionPath,
@@ -493,7 +494,10 @@ export {
   canCreateChannels,
   canConverse,
   canCreateInvite,
+  canChangeLinkPreviews,
   canDeleteMessage,
+  canRemoveLinkPreview,
+  linkPreviewRefusals,
   deleteAsOf,
   canEditMessage,
   canHideConversation,
@@ -663,3 +667,10 @@ export {
   maxPastedSlackCodeLength,
   slackFinishCodeMaxLength,
 } from "./desktopSlackLinks.ts";
+export {
+  LinkPreview,
+  LinkPreviews,
+  RemoveLinkPreviewRequest,
+  SetWorkspaceLinkPreviewsRequest,
+  ShowLinkPreviewsRequest,
+} from "./LinkPreviews.ts";

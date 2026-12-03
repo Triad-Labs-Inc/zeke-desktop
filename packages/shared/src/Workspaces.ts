@@ -71,11 +71,17 @@ export const WorkspaceRole = Schema.Literals(["owner", "admin", "member", "guest
 
 export type WorkspaceRole = typeof WorkspaceRole.Type;
 
-/** A workspace as the signed-in person sees it. `role` is their own role. */
+/**
+ * A workspace as the signed-in person sees it. `role` is their own role.
+ * `linkPreviews` is its "Show link previews" switch (on unless an owner
+ * or admin turned it off): off, no message of it shows a preview.
+ * Missing from a server from before link previews, which shows none.
+ */
 export const Workspace = Schema.TaggedStruct("Workspace", {
   id: WorkspaceId,
   name: Schema.String,
   role: WorkspaceRole,
+  linkPreviews: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Workspace = typeof Workspace.Type;

@@ -78,6 +78,10 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
               ),
           ),
         ),
+    // A room on code from before the limit fails here, and `Rooms` refuses
+    // the read: a preview is a nicety.
+    admitLinkPreview: (workspaceId, userId) =>
+      rooms.getByName(workspaceId).admitLinkPreview(userId).pipe(inWorker),
     admitSlackDownload: (workspaceId, lease) =>
       rooms
         .getByName(workspaceId)

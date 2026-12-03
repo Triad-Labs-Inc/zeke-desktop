@@ -1,6 +1,7 @@
 import { type MentionClaims, mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { messageTextProblem } from "@zeke/shared/messageText";
 import { canEditMessage } from "@zeke/shared/workspacePermissions";
+import { linkPreviewUrlsOf } from "@zeke/shared/linkPreviewRules";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -36,7 +37,8 @@ import {
   toChannelMessage,
 } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
-import { type ChannelKind, isNotDeleted, messages } from "./schema.ts";
+import { type ChannelKind, isNotDeleted, messages, type StoredLinkPreview } from "./schema.ts";
+import { editedLinkPreviews, storedLinkPreviewsOfRow } from "./linkPreviewRows.ts";
 import { followNamedInThread } from "./threads.ts";
 import {
   type NotAWorkspaceMember,
@@ -352,6 +354,15 @@ export const editMessage = (
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
           slackPeople: "kept",
+          // A message from Slack keeps Slack's unfurls: Slack decides them.
+          ...(row.slackAuthorId === null
+            ? {
+                linkPreviews: editedLinkPreviews(
+                  storedLinkPreviewsOfRow(row.linkPreviews),
+                  linkPreviewUrlsOf(input.text),
+                ),
+              }
+            : {}),
         });
         if (sync === undefined || editAs === null || change?.inSlack !== true) {
           return edited;
@@ -394,6 +405,11 @@ export const rewriteMessage = (
      * edit, which keeps only the Slack people the message named already.
      */
     readonly slackPeople: "slack-writer" | "kept";
+    /**
+     * The message's link previews after the edit (`linkPreviews.ts`):
+     * `undefined` keeps them as they are.
+     */
+    readonly linkPreviews?: ReadonlyArray<StoredLinkPreview> | null;
   },
 ) =>
   Effect.gen(function* () {
@@ -414,6 +430,7 @@ export const rewriteMessage = (
         editId: input.editId,
         editedAt: sql`now()`,
         change: sql`${latestChangeOf(scope.workspaceId, scope.channelId)} + 1`,
+        ...(input.linkPreviews === undefined ? {} : { linkPreviews: input.linkPreviews }),
       })
       .where(
         and(

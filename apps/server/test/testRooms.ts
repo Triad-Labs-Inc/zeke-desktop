@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { admitReactionOf, type ReactionWindow } from "../src/live/reactionLimits.ts";
+import { admitLinkPreviewOf, type LinkPreviewWindow } from "../src/live/linkPreviewLimits.ts";
 import {
   admitSlackDownloadOf,
   noSlackDownloads,
@@ -30,6 +31,8 @@ export interface RecordedRooms {
   readonly online: Array<string>;
   /** The workspace and user of every reaction a route asked a room to count. */
   readonly reactionAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
+  /** The workspace and user of every link preview read the server asked a room to count. */
+  readonly linkPreviewAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
   /**
    * The rooms' Slack download limits, by workspace: a test clears it to
    * start a new minute, as the room would after its window.
@@ -51,6 +54,8 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const onlineAsks: Array<string> = [];
   const online: Array<string> = [];
   const reactionAsks: RecordedRooms["reactionAsks"] = [];
+  const linkPreviewAsks: RecordedRooms["linkPreviewAsks"] = [];
+  const linkPreviewWindows = new Map<string, Map<string, LinkPreviewWindow>>();
   // The room's own limit, per workspace, by the wall clock.
   const reactionWindows = new Map<string, Map<string, ReactionWindow>>();
   // The room's Slack download limits, per workspace, by the wall clock.
@@ -80,6 +85,13 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
         reactionWindows.set(workspaceId, windows);
         return admitReactionOf(windows, userId, Date.now());
       }),
+    admitLinkPreview: (workspaceId, userId) =>
+      Effect.sync(() => {
+        linkPreviewAsks.push({ workspaceId, userId });
+        const windows = linkPreviewWindows.get(workspaceId) ?? new Map<string, LinkPreviewWindow>();
+        linkPreviewWindows.set(workspaceId, windows);
+        return admitLinkPreviewOf(windows, userId, Date.now());
+      }),
     admitSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => admitSlackDownloadOf(slackDownloadsOf(workspaceId), lease, Date.now())),
     releaseSlackDownload: (workspaceId, lease) =>
@@ -87,7 +99,17 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     inBackground: (effect) => effect,
     ...transport,
   });
-  return { rooms, told, checks, connects, onlineAsks, online, reactionAsks, slackDownloads };
+  return {
+    rooms,
+    told,
+    checks,
+    connects,
+    onlineAsks,
+    online,
+    reactionAsks,
+    linkPreviewAsks,
+    slackDownloads,
+  };
 };
 
 /** `message` without its position, after checking it is a whole number of 1 or more. */

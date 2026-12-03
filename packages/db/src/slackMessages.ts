@@ -19,6 +19,7 @@ import { type DeletedMessage, tombstoneMessage } from "./messageDeletes.ts";
 import { type EditedMessage, rewriteMessage } from "./messageEdits.ts";
 import {
   type ChannelMessage,
+  type MessageRow,
   readLatestSequence,
   selectMessages,
   toChannelMessage,
@@ -41,8 +42,10 @@ import {
   slackPersonNameMaxLength,
   slackReactions,
   slackWorkspaces,
+  type StoredLinkPreview,
   workspaceMembers,
 } from "./schema.ts";
+import { storedLinkPreviewsOfRow } from "./linkPreviewRows.ts";
 import { lockMatchedMembers } from "./slackAuthors.ts";
 import { dropSlackFilesOf, insertSlackFiles, type SlackFileInput } from "./slackFiles.ts";
 import type { FileObjects } from "./messageFileRows.ts";
@@ -759,6 +762,8 @@ export const sendSlackMessage = (
     readonly openInSlackUrl: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
     readonly files: ReadonlyArray<SlackFileInput>;
+    /** Slack's own unfurls of its links (`linkPreviews.ts`); `null` or missing for none. */
+    readonly linkPreviews?: ReadonlyArray<StoredLinkPreview> | null;
   },
 ): Effect.Effect<SlackSendOutcome, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
   Effect.gen(function* () {
@@ -811,6 +816,7 @@ export const sendSlackMessage = (
           authorUserId: channel.authorUserId,
           slackAuthorId: input.author.slackPersonId,
           onlineUserIds: input.onlineUserIds,
+          linkPreviews: input.linkPreviews ?? null,
         });
         if (own === undefined) {
           yield* tx
@@ -954,6 +960,11 @@ const mappedMessage = (tx: Transaction, linked: LinkedChannel, slackTs: string) 
 /** What {@link editSlackMessage} did. */
 export type SlackEditOutcome =
   | { readonly kind: "edited"; readonly edited: EditedMessage; readonly place: SlackWritePlace }
+  /**
+   * The text is the one Zeke has, but Slack's unfurls changed: the
+   * message took `change`, nothing else (`setSlackLinkPreviews`).
+   */
+  | { readonly kind: "previews"; readonly change: number; readonly place: SlackWritePlace }
   /** The text is the one Zeke has (Slack's language detection sends such changes). */
   | { readonly kind: "unchanged" }
   /** The map holds no such message: the caller decides whether to fetch it. */
@@ -978,6 +989,8 @@ export const editSlackMessage = (
     readonly versionTs: string;
     readonly text: string;
     readonly onlineUserIds: ReadonlyArray<string>;
+    /** Slack's unfurls as the change shows them (`linkPreviews.ts`); `null` for none. */
+    readonly linkPreviews?: ReadonlyArray<StoredLinkPreview> | null;
   },
 ): Effect.Effect<SlackEditOutcome, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
   Effect.gen(function* () {
@@ -1004,8 +1017,17 @@ export const editSlackMessage = (
           .set({ versionTs: input.versionTs })
           .where(slackMessageKey(linked, input.slackTs))
           .pipe(Effect.mapError(toDatabaseError));
-        if (found.row.kind !== "text" || found.row.text === input.text) {
+        if (found.row.kind !== "text") {
           return { kind: "unchanged" } as const;
+        }
+        if (found.row.text === input.text) {
+          const change =
+            input.linkPreviews === undefined
+              ? null
+              : yield* writeSlackPreviews(tx, linked, found.row, input.linkPreviews);
+          return change === null
+            ? ({ kind: "unchanged" } as const)
+            : ({ kind: "previews", change, place: placeOf(linked, channel.visibility) } as const);
         }
         const edited = yield* rewriteMessage(tx, scopeOf(linked), {
           row: found.row,
@@ -1016,6 +1038,7 @@ export const editSlackMessage = (
           authorUserId: found.row.authorUserId,
           onlineUserIds: input.onlineUserIds,
           slackPeople: "slack-writer",
+          ...(input.linkPreviews === undefined ? {} : { linkPreviews: input.linkPreviews }),
         });
         const outcome: SlackEditOutcome = {
           kind: "edited",
@@ -1026,6 +1049,93 @@ export const editSlackMessage = (
       }),
     );
   }).pipe(Effect.withSpan("editSlackMessage"));
+
+/**
+ * Gives a message from Slack Slack's unfurls `previews`, under the
+ * channel lock its caller holds, with the channel's next change and
+ * nothing else, unless they are what it has: `null` then. Only a message
+ * from Slack (a Slack author): a Zeke message posted to Slack keeps the
+ * previews Zeke read, whatever Slack unfurls on its side.
+ */
+const writeSlackPreviews = (
+  tx: Transaction,
+  linked: LinkedChannel,
+  row: MessageRow,
+  previews: ReadonlyArray<StoredLinkPreview> | null,
+) =>
+  Effect.gen(function* () {
+    if (row.slackAuthorId === null) {
+      return null;
+    }
+    const before = storedLinkPreviewsOfRow(row.linkPreviews);
+    if (JSON.stringify(before) === JSON.stringify(previews)) {
+      return null;
+    }
+    const [stamped] = yield* tx
+      .update(messages)
+      .set({
+        linkPreviews: previews,
+        change: sql`${latestChangeOf(linked.workspaceId, linked.channelId)} + 1`,
+      })
+      .where(
+        and(
+          eq(messages.workspaceId, linked.workspaceId),
+          eq(messages.channelId, linked.channelId),
+          eq(messages.id, row.id),
+        ),
+      )
+      .returning({ change: messages.change })
+      .pipe(Effect.mapError(toDatabaseError));
+    return stamped?.change ?? null;
+  });
+
+/** What {@link setSlackLinkPreviews} did. */
+export type SlackPreviewsOutcome =
+  | { readonly kind: "changed"; readonly change: number; readonly place: SlackWritePlace }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "unlinked" };
+
+/**
+ * Slack's `message_changed` that keeps the text and changes the unfurls
+ * (how Slack adds a link's unfurl after the message): gives the mapped
+ * message from Slack `linkPreviews`, in one transaction after the link's
+ * locks, with the channel's next change and nothing else. A message the
+ * map does not hold, or deleted, or with these very previews, is
+ * `unchanged`; the history copy writes an unmapped one with its unfurls.
+ */
+export const setSlackLinkPreviews = (
+  linked: LinkedChannel,
+  input: {
+    readonly slackTs: string;
+    readonly linkPreviews: ReadonlyArray<StoredLinkPreview> | null;
+  },
+): Effect.Effect<
+  SlackPreviewsOutcome,
+  DatabaseError | SlackLinkChanged | SlackPersonGone,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs)) {
+      return { kind: "unchanged" } as const;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const channel = yield* lockLinked(tx, linked, null);
+        if (channel === undefined) {
+          return { kind: "unlinked" } as const;
+        }
+        const found = yield* mappedMessage(tx, linked, input.slackTs);
+        if (found.kind !== "found" || found.row.kind !== "text") {
+          return { kind: "unchanged" } as const;
+        }
+        const change = yield* writeSlackPreviews(tx, linked, found.row, input.linkPreviews);
+        return change === null
+          ? ({ kind: "unchanged" } as const)
+          : ({ kind: "changed", change, place: placeOf(linked, channel.visibility) } as const);
+      }),
+    );
+  }).pipe(Effect.withSpan("setSlackLinkPreviews"));
 
 /** What {@link deleteSlackMessage} did. */
 export type SlackDeleteOutcome =

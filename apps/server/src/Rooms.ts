@@ -73,6 +73,15 @@ export interface RoomTransport {
    */
   readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean, unknown>;
   /**
+   * Counts one page read for `userId`'s link previews; whether it is
+   * within their limit. Missing from a transport that has none: every
+   * read is refused then, which shows no preview.
+   */
+  readonly admitLinkPreview?: (
+    workspaceId: string,
+    userId: string,
+  ) => Effect.Effect<boolean, unknown>;
+  /**
    * Counts one start of a Slack file's download and holds its lease when
    * it may go. A room still on code from before the limit answers yes, as
    * for `admitReaction`.
@@ -183,6 +192,18 @@ export class Rooms extends Context.Service<
     readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
 
     /**
+     * Counts one page the server would read for a link preview of
+     * `userId` (a message's author, read from our rows) in the workspace's
+     * room, and answers whether it is within `linkPreviewFetchLimit`
+     * (`live/linkPreviewLimits.ts`). It never fails: a room that cannot be
+     * asked, takes more than a second, or runs code from before the limit
+     * answers no, and that page is simply not read (no preview shows; the
+     * message is never refused). A preview is a nicety: refusing is the
+     * safe side.
+     */
+    readonly admitLinkPreview: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
+
+    /**
      * Counts one start of a download of a Slack file left in Slack by the
      * lease's person (read from the session) in the workspace's room,
      * before Slack is read, and answers whether it may go: within
@@ -232,6 +253,7 @@ export class Rooms extends Context.Service<
     tell: () => Effect.void,
     onlineUsers: () => Effect.succeed([]),
     admitReaction: () => Effect.succeed(true),
+    admitLinkPreview: () => Effect.succeed(false),
     admitSlackDownload: () => Effect.succeed(true),
     releaseSlackDownload: () => Effect.void,
     inBackground: () => Effect.void,
@@ -313,6 +335,23 @@ export class Rooms extends Context.Service<
           ),
           Effect.catchCause(() =>
             Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(false)),
+          ),
+        ),
+
+      admitLinkPreview: (workspaceId, userId) =>
+        (transport.admitLinkPreview?.(workspaceId, userId) ?? Effect.succeed(false)).pipe(
+          Effect.timeoutOption(admitTimeout),
+          Effect.flatMap((answer) =>
+            Option.isNone(answer)
+              ? Effect.logWarning(
+                  "Asking a room to count a link preview's read failed: it timed out.",
+                ).pipe(Effect.as(false))
+              : Effect.succeed(answer.value),
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Asking a room to count a link preview's read failed.").pipe(
+              Effect.as(false),
+            ),
           ),
         ),
 

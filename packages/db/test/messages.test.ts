@@ -172,6 +172,7 @@ describe("sendMessage", () => {
               reactions: [],
               files: [],
               filesNotCopied: 0,
+              linkPreviews: [],
               slackAuthor: null,
               openInSlackUrl: null,
               fromSlack: false,

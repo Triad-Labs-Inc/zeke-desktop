@@ -1,4 +1,10 @@
-import type { ChannelMessage, ChannelMessagePage, PageBy, ThreadSummaryDetails } from "@zeke/db";
+import type {
+  ChannelAccess,
+  ChannelMessage,
+  ChannelMessagePage,
+  PageBy,
+  ThreadSummaryDetails,
+} from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -12,8 +18,11 @@ import {
   MessageDeleted,
   MessageEdited,
   MessagePage,
+  MessageLinkPreviewsChanged,
   MessageReactionChanged,
   ReactingTooFast,
+  RemoveLinkPreviewRequest,
+  ShowLinkPreviewsRequest,
   formatCharacterCount,
   maxFilesPerMessage,
   messageMaxLength,
@@ -28,12 +37,15 @@ import {
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
-import { ByteSize, DateTime, Effect } from "effect";
+import { fileContentTypes } from "@zeke/shared/messageFileRules";
+import { ByteSize, DateTime, Effect, Option } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
+import { downloadHeaders } from "./files/fileBodies.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
-import { toMessageFile } from "./MessageFiles.ts";
+import { LinkPreviews } from "./LinkPreviews.ts";
+import { fileNotFound, toMessageFile } from "./MessageFiles.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -46,6 +58,7 @@ import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
   tellChannelRead,
+  tellLinkPreviewsChanged,
   tellMessageDeleted,
   tellMessageEdited,
   tellMessageSent,
@@ -211,6 +224,7 @@ const encodeMessageDeleted = HttpServerResponse.schemaJson(MessageDeleted);
 const encodeMessageChanges = HttpServerResponse.schemaJson(MessageChanges);
 const encodeMessageReactionChanged = HttpServerResponse.schemaJson(MessageReactionChanged);
 const encodeSlackSyncRetried = HttpServerResponse.schemaJson(SlackSyncRetried);
+const encodeMessageLinkPreviewsChanged = HttpServerResponse.schemaJson(MessageLinkPreviewsChanged);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -511,6 +525,10 @@ const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
       ? {}
       : { slackNotSentReason: message.slackNotSentReason }),
     ...(message.slackPending ? { slackPending: true } : {}),
+    // Only by position: an answer by sequence stays exactly as it was.
+    ...(byPosition && message.linkPreviews.length > 0
+      ? { linkPreviews: message.linkPreviews }
+      : {}),
   };
 };
 
@@ -571,6 +589,36 @@ const sendToSlack = (jobId: string | undefined) =>
         yield* (yield* Slack).sendToSlack([jobId]);
       });
 
+/**
+ * After a send or an edit: when the message has a preview still loading,
+ * reads its pages in the background (`LinkPreviews.readPages`), so the
+ * answer never waits for them. A server without the service (a stage
+ * without a database, or a test that gives none) reads nothing.
+ */
+const readLinkPreviewsLater = (access: ChannelAccess, message: ChannelMessage) =>
+  Effect.gen(function* () {
+    if (!message.linkPreviews.some((preview) => preview.state === "loading")) {
+      return;
+    }
+    const previews = yield* Effect.serviceOption(LinkPreviews);
+    if (Option.isNone(previews)) {
+      return;
+    }
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(
+      previews.value.readPages(
+        {
+          workspaceId: access.workspaceId,
+          channelId: access.channelId,
+          messageId: message.id,
+          authorUserId: message.author?.userId ?? null,
+          visibility: access.visibility,
+        },
+        rooms,
+      ),
+    );
+  });
+
 /** `POST /api/workspaces/<id>/channels/<channelId>/messages`. */
 const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
@@ -596,6 +644,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     });
     yield* tellMessageSent(access, sent);
     yield* sendToSlack(sent.slackJobId);
+    yield* readLinkPreviewsLater(access, sent.message);
     return yield* encodeMessageSent(
       {
         _tag: "MessageSent",
@@ -629,6 +678,9 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     });
     yield* tellMessageEdited(access, edited);
     yield* sendToSlack(edited.slackJobId);
+    if (edited.changed) {
+      yield* readLinkPreviewsLater(access, edited.message);
+    }
     return yield* encodeMessageEdited(
       { _tag: "MessageEdited", message: toMessage(edited.message, byPosition) },
       privateResponse,
@@ -693,6 +745,83 @@ const setReaction = (
       { _tag: "MessageReactionChanged", message: toMessage(set.message, byPosition) },
       privateResponse,
     );
+  });
+
+const invalidRemovePreviewRequest = new InvalidWorkspaceRequest({
+  message:
+    'Send JSON like { "url": "…" } naming the link whose preview goes, as the preview names it.',
+});
+
+const invalidShowPreviewsRequest = new InvalidWorkspaceRequest({
+  message: "Send an empty JSON object, {}.",
+});
+
+/**
+ * `POST …/messages/<messageId>/link-previews/remove` with `{ "url": "…" }`,
+ * and `POST …/link-previews/show` with `{}` (`url` `null`), optionally
+ * `?positions=1`: the author's "Remove preview" and "Show previews".
+ * Answers `MessageLinkPreviewsChanged`; a change tells the room a quiet
+ * `MessagesChanged`, as a reaction does. Nothing goes to Slack.
+ */
+const setLinkPreviewRemoved = (
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  rawMessageId: string,
+  remove: boolean,
+) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
+    const url = remove
+      ? (yield* decodeJsonBody(RemoveLinkPreviewRequest, invalidRemovePreviewRequest)).url
+      : (yield* decodeJsonBody(ShowLinkPreviewsRequest, invalidShowPreviewsRequest), null);
+    const set = yield* (yield* Messages).setLinkPreviewRemoved(access, {
+      messageId: rawMessageId,
+      url,
+    });
+    if (set.change !== null) {
+      yield* tellLinkPreviewsChanged(access, set.change);
+    }
+    return yield* encodeMessageLinkPreviewsChanged(
+      { _tag: "MessageLinkPreviewsChanged", message: toMessage(set.message, byPosition) },
+      privateResponse,
+    );
+  });
+
+/**
+ * `GET …/messages/<messageId>/link-previews/<position>/image` (or `icon`):
+ * the picture, fetched by the server (`LinkPreviews.picture`), answered
+ * with its kind read from its bytes and the downloads' headers (`nosniff`,
+ * a sandboxing policy, kept by no cache: access can end), or the one 404
+ * `FileNotFound` for anything not shown or that cannot be served.
+ */
+const linkPreviewPicture = (
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  rawMessageId: string,
+  rawPosition: string,
+  picture: "image" | "icon",
+) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const previews = yield* Effect.serviceOption(LinkPreviews);
+    const position = /^[0-9]$/.test(rawPosition) ? Number(rawPosition) : undefined;
+    if (Option.isNone(previews) || position === undefined) {
+      return yield* fileNotFound;
+    }
+    const found = yield* previews.value.picture(access, {
+      messageId: rawMessageId,
+      position,
+      picture,
+    });
+    if (Option.isNone(found)) {
+      return yield* fileNotFound;
+    }
+    return HttpServerResponse.uint8Array(found.value.bytes, {
+      status: 200,
+      contentType: fileContentTypes[found.value.kind],
+      headers: downloadHeaders,
+    });
   });
 
 /**
@@ -942,6 +1071,36 @@ export const routeMessages = (
   }
   if (item === "slack-files") {
     return routeSlackFiles(method, rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId), rest);
+  }
+  if (item === "link-previews") {
+    const [first, second, ...beyond] = rest;
+    if ((first === "remove" || first === "show") && second === undefined && method === "POST") {
+      return answerFailures(
+        setLinkPreviewRemoved(
+          rawWorkspaceId,
+          rawChannelId,
+          decodeSegment(rawMessageId),
+          first === "remove",
+        ),
+      );
+    }
+    if (
+      first !== undefined &&
+      (second === "image" || second === "icon") &&
+      beyond.length === 0 &&
+      method === "GET"
+    ) {
+      return answerFailures(
+        linkPreviewPicture(
+          rawWorkspaceId,
+          rawChannelId,
+          decodeSegment(rawMessageId),
+          first,
+          second,
+        ),
+      );
+    }
+    return undefined;
   }
   if (item === "slack-retry" && rest.length === 0 && method === "POST") {
     return answerFailures(retrySlack(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));

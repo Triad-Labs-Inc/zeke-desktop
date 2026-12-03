@@ -367,6 +367,7 @@ describe("workspace routes without a working database", () => {
             create: (user, name) => failing.create(user, name).pipe(withLogs),
             memberOf: (user, id) => failing.memberOf(user, id).pipe(withLogs),
             rename: (member, name) => failing.rename(member, name).pipe(withLogs),
+            setLinkPreviews: (member, on) => failing.setLinkPreviews(member, on).pipe(withLogs),
           });
           const fetch = makeTestFetch(authFromBetterAuth(betterAuth), { workspaces });
 

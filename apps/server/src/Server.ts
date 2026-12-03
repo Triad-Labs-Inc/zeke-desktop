@@ -33,6 +33,8 @@ import { Slack } from "./Slack.ts";
 import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slackHistoryQueue.ts";
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
 import type { SlackIconCache } from "./slack/slackIcons.ts";
+import { LinkPreviews } from "./LinkPreviews.ts";
+import { dnsOverHttpsResolver } from "./linkPreviews/dnsOverHttps.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -55,8 +57,8 @@ const readSignInSecrets = Effect.gen(function* () {
 /**
  * Cloudflare's cache of the data centre running the request
  * (`caches.default`, https://developers.cloudflare.com/workers/runtime-apis/cache/),
- * in front of Google for the bot posts' icons. Reached only when an icon
- * is asked for, inside the Worker: the Stack's plan runs in Node, which
+ * in front of Google for the bot posts' icons, and of other sites for
+ * link previews' pictures. Reached only when a picture is asked for, inside the Worker: the Stack's plan runs in Node, which
  * has no such cache.
  */
 const cloudflareIconCache: SlackIconCache = {
@@ -120,6 +122,13 @@ const makeDatabaseServices = (
       messageFiles: MessageFiles.fromDatabase(database),
       notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
+      linkPreviews: LinkPreviews.fromDatabase(database, {
+        // Called as a plain function, never as a method of another object.
+        fetch: (input, init) => fetch(input, init),
+        resolve: dnsOverHttpsResolver((input, init) => fetch(input, init)),
+        cache: cloudflareIconCache,
+        publicOrigin,
+      }),
       slack: Slack.fromDatabase(database, {
         publicOrigin,
         setUp: slackSetUp,
@@ -146,6 +155,7 @@ const servicesWithoutDatabase = {
   messageFiles: MessageFiles.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
+  linkPreviews: LinkPreviews.none,
   slack: Slack.unavailable,
 };
 
@@ -228,6 +238,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       messageFiles,
       notificationSettings,
       routingNotes,
+      linkPreviews,
       slack,
     } =
       serverDatabase.kind === "none"
@@ -308,6 +319,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),
         Effect.provideService(Slack, slack),
+        Effect.provideService(LinkPreviews, linkPreviews),
       ),
     };
   }).pipe(

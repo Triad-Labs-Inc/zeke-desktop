@@ -152,12 +152,12 @@ describe("listWorkspacesOf", () => {
           yield* addWorkspaceMemberForTests({ workspaceId: graces.id, userId: ada, role: "guest" });
 
           assert.deepStrictEqual(yield* listWorkspacesOf(ada), [
-            { id: first.id, name: "First", role: "owner" },
-            { id: second.id, name: "Second", role: "owner" },
-            { id: graces.id, name: "Grace's", role: "guest" },
+            { id: first.id, name: "First", role: "owner", linkPreviews: true },
+            { id: second.id, name: "Second", role: "owner", linkPreviews: true },
+            { id: graces.id, name: "Grace's", role: "guest", linkPreviews: true },
           ]);
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
-            { id: graces.id, name: "Grace's", role: "owner" },
+            { id: graces.id, name: "Grace's", role: "owner", linkPreviews: true },
           ]);
         }),
       ),
@@ -244,7 +244,7 @@ describe("a guest's end date", () => {
           const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: linus });
           assert.strictEqual(member.role, "guest");
           assert.deepStrictEqual(yield* listWorkspacesOf(linus), [
-            { id: created.id, name: "Engines", role: "guest" },
+            { id: created.id, name: "Engines", role: "guest", linkPreviews: true },
           ]);
         }),
       ),
@@ -266,7 +266,12 @@ describe("renameWorkspace", () => {
           yield* Effect.sleep("10 millis");
           const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: ada });
           const renamed = yield* renameWorkspace(member, "New");
-          assert.deepStrictEqual(renamed, { id: created.id, name: "New", role: "owner" });
+          assert.deepStrictEqual(renamed, {
+            id: created.id,
+            name: "New",
+            role: "owner",
+            linkPreviews: true,
+          });
           assert.strictEqual(yield* storedName(created.id), "New");
           const after = yield* storedUpdatedAt(created.id);
           assert.isAbove(after?.getTime() ?? 0, before?.getTime() ?? Number.POSITIVE_INFINITY);
@@ -426,7 +431,7 @@ describe("the workspace tables", () => {
             .where(eq(workspaces.id, created.id));
           assert.deepStrictEqual(rows, [{ createdBy: null }]);
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
-            { id: created.id, name: "Team", role: "admin" },
+            { id: created.id, name: "Team", role: "admin", linkPreviews: true },
           ]);
         }),
       ),

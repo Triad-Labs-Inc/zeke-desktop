@@ -344,6 +344,33 @@ export const canDeleteMessage = (input: {
 }) => input.isAuthor || (input.kind === "channel" && runsWorkspace(input.role));
 
 /**
+ * Removing a preview of a message's link, or showing its previews again
+ * (`linkPreviewRules.ts`): only its author, and only while they may still
+ * post where it is, as for an edit ({@link canEditMessage}). Owners and
+ * admins never do it for someone else. A message from a linked Slack
+ * channel never: its previews are Slack's own unfurls, which Zeke shows
+ * and never changes, so it offers nothing to remove.
+ */
+export const canRemoveLinkPreview = (input: {
+  readonly isAuthor: boolean;
+  readonly isInChannel: boolean;
+  readonly fromSlack: boolean;
+}) => !input.fromSlack && canEditMessage(input);
+
+/** Turning the workspace's "Show link previews" on or off: owners and admins. */
+export const canChangeLinkPreviews = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
+ * What the server answers a refused removal of a preview with
+ * ({@link canRemoveLinkPreview}), by why.
+ */
+export const linkPreviewRefusals = {
+  notAuthor: "Only the person who wrote a message can remove its previews.",
+  fromSlack: "This message came from Slack. Its previews are Slack's.",
+  notText: "This message has no previews.",
+} as const;
+
+/**
  * The refusal of an edit or a delete of a message that came from a linked
  * Slack channel (it has a Slack author) by anyone but its own Slack
  * author: Slack lets a person's token change only that person's messages

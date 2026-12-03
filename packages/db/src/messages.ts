@@ -1,6 +1,7 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { messageChangesMaxLimit } from "@zeke/shared";
+import { linkPreviewUrlsOf } from "@zeke/shared/linkPreviewRules";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -23,6 +24,7 @@ import { isListedFor } from "./conversationLists.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
+import { storedLinkPreviewsOf } from "./linkPreviewRows.ts";
 import {
   checkMentionClaims,
   mentionCountOf,
@@ -57,6 +59,7 @@ import {
   isShownInPositionsRow,
   isShownRow,
   messages,
+  type StoredLinkPreview,
   type StoredMentions,
   workspaceMembers,
 } from "./schema.ts";
@@ -385,6 +388,7 @@ export const sendMessage = (
           authorUserId: actor.userId,
           slackAuthorId: null,
           onlineUserIds: input.onlineUserIds ?? [],
+          linkPreviews: storedLinkPreviewsOf(linkPreviewUrlsOf(input.text)),
         });
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
@@ -432,6 +436,11 @@ export interface MessageToInsert {
   readonly slackAuthorId: string | null;
   /** Read only for a text with `<!here>`. */
   readonly onlineUserIds: ReadonlyArray<string>;
+  /**
+   * Its link previews (`linkPreviews.ts`): its text's links for a send,
+   * Slack's unfurls for a message from Slack; `null` for none.
+   */
+  readonly linkPreviews: ReadonlyArray<StoredLinkPreview> | null;
 }
 
 /**
@@ -467,6 +476,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         fileCount: input.fileCount,
         slackAuthorId: input.slackAuthorId,
         position: positionSql,
+        linkPreviews: input.linkPreviews,
       })
       .returning({ id: messages.id, position: messages.position })
       .pipe(Effect.mapError(toDatabaseError));

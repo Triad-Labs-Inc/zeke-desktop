@@ -65,6 +65,9 @@ import {
  *   (`messageFiles.ts`); the sweep finishes a removal that did not. Its
  *   `file_count` becomes 0, and so does a copied message's count of files
  *   not carried over (`files_not_copied`).
+ * - its link previews (`link_previews`, `linkPreviews.ts`); the
+ *   workspace's rows of the pages it linked stay, read by its other
+ *   messages.
  *
  * What stays: its id, sequence, `client_message_id` (so a retry of its
  * send finds it and saves nothing again), its author (read by nobody:
@@ -421,6 +424,7 @@ export const tombstoneMessage = (tx: Transaction, scope: ChannelScope, row: Mess
         // row is what the sweep looks for (`file_count` in `schema.ts`).
         fileCount: 0,
         filesNotCopied: 0,
+        linkPreviews: null,
         deletedAt: sql`now()`,
         change: sql`${latestChangeOf(scope.workspaceId, scope.channelId)} + 1`,
       })

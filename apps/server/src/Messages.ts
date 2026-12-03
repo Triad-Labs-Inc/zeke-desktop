@@ -16,8 +16,10 @@ import {
   listThreadReplies,
   markChannelRead,
   markThreadRead,
+  type LinkPreviewsSet,
   type ReactionSet,
   type ReplyTo,
+  setLinkPreviewRemoved,
   retrySlackJobs,
   setReaction,
   type SlackJobsRetried,
@@ -36,6 +38,7 @@ import {
   type FileNotFound,
   FileNotReady,
   InvalidWorkspaceRequest,
+  linkPreviewRefusals,
   MessageNotFound,
   reactionRefusals,
   ReplyNotAllowed,
@@ -278,6 +281,20 @@ export class Messages extends Context.Service<
     ) => Effect.Effect<DeletedMessage, ChannelWriteFailure | MessageNotFound | SlackAccountNeeded>;
 
     /**
+     * The author's "Remove preview" of the link `url` of message
+     * `messageId`, or with `url: null` "Show previews" (`linkPreviews.ts`
+     * in `@zeke/db`). A message that is not a message of this channel, or
+     * deleted, gets 404 {@link messageNotFound}; a history line, someone
+     * else's message (owners and admins too) or a message from Slack 403
+     * `WorkspaceActionNotAllowed` with one of `linkPreviewRefusals`; an
+     * author who may no longer post there the send's "join first".
+     */
+    readonly setLinkPreviewRemoved: (
+      access: ChannelAccess,
+      input: { readonly messageId: string; readonly url: string | null },
+    ) => Effect.Effect<LinkPreviewsSet, ChannelWriteFailure | MessageNotFound>;
+
+    /**
      * Adds (`on`) or takes back the person's reaction `emoji` (already
      * canonical: the route checks it) on message `messageId`, for whoever
      * may post there. A message that is not a message of this channel, or
@@ -400,6 +417,7 @@ export class Messages extends Context.Service<
     edit: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
     react: () => Effect.fail(workspacesUnavailable),
+    setLinkPreviewRemoved: () => Effect.fail(workspacesUnavailable),
     retrySlack: () => Effect.fail(workspacesUnavailable),
     listChangedAfter: () => Effect.fail(workspacesUnavailable),
     listBefore: () => Effect.fail(workspacesUnavailable),
@@ -496,6 +514,26 @@ export class Messages extends Context.Service<
             MessageNotReactable: () => Effect.fail(notReactable),
             ReactionLimitReached: () => Effect.fail(tooManyReactions),
             SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
+          }),
+        ),
+
+      setLinkPreviewRemoved: (access, input) =>
+        run(setLinkPreviewRemoved(access, input)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
+            LinkPreviewMessageNotFound: () => Effect.fail(messageNotFound),
+            LinkPreviewNotRemovable: (refusal) =>
+              Effect.fail(
+                new WorkspaceActionNotAllowed({
+                  message:
+                    refusal.reason === "not-author"
+                      ? linkPreviewRefusals.notAuthor
+                      : refusal.reason === "from-slack"
+                        ? linkPreviewRefusals.fromSlack
+                        : linkPreviewRefusals.notText,
+                }),
+              ),
           }),
         ),
 

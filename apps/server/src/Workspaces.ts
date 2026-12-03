@@ -5,6 +5,8 @@ import {
   findWorkspaceMember,
   listWorkspacesOf,
   renameWorkspace,
+  setWorkspaceLinkPreviews,
+  type WorkspaceLinkPreviewsSet,
   type WorkspaceMember,
   type WorkspaceOfMember,
 } from "@zeke/db";
@@ -128,6 +130,18 @@ export class Workspaces extends Context.Service<
       WorkspaceOfMember,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
+
+    /**
+     * Turns the workspace's "Show link previews" on or off; owners and
+     * admins only (`canChangeLinkPreviews`). `changed` says whether it moved.
+     */
+    readonly setLinkPreviews: (
+      member: WorkspaceMember,
+      on: boolean,
+    ) => Effect.Effect<
+      WorkspaceLinkPreviewsSet,
+      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
   }
 >()("@zeke/server/Workspaces") {
   /**
@@ -140,6 +154,7 @@ export class Workspaces extends Context.Service<
     create: () => Effect.fail(workspacesUnavailable),
     memberOf: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
+    setLinkPreviews: () => Effect.fail(workspacesUnavailable),
   });
 
   /**
@@ -165,6 +180,9 @@ export class Workspaces extends Context.Service<
 
       rename: (member, name) =>
         run(renameWorkspace(member, name)).pipe(Effect.catchTags(writeFailures)),
+
+      setLinkPreviews: (member, on) =>
+        run(setWorkspaceLinkPreviews(member, on)).pipe(Effect.catchTags(writeFailures)),
     });
   };
 }

@@ -5,6 +5,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
 import { admitReactionOf, type ReactionWindow } from "./reactionLimits.ts";
+import { admitLinkPreviewOf, type LinkPreviewWindow } from "./linkPreviewLimits.ts";
 import {
   admitSlackDownloadOf,
   noSlackDownloads,
@@ -61,13 +62,14 @@ import {
  *   construction (`rebuildRoom`).
  *
  * The rate limits live in memory only, the connections', each person's
- * reaction requests' (`reactionLimits.ts`) and Slack file downloads'
+ * reaction requests' (`reactionLimits.ts`), link preview reads'
+ * (`linkPreviewLimits.ts`) and Slack file downloads'
  * (`slackDownloadLimits.ts`); hibernation just resets them. So
  * does `sweptAt`, the time of the last sweep for silent connections: each
  * wake sweeps first.
  *
  * Only the Worker reaches a room: the upgrade it forwards, and the `tell`,
- * `check`, `onlineUsers`, `admitReaction`, `admitSlackDownload` and
+ * `check`, `onlineUsers`, `admitReaction`, `admitLinkPreview`, `admitSlackDownload` and
  * `releaseSlackDownload` RPC methods. Nothing here logs a message's text, an id or a
  * notice.
  */
@@ -108,6 +110,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       const sockets = new Map<string, Cloudflare.WebSocket>();
       const limiters = new Map<string, MessageLimiter>();
       const reactionWindows = new Map<string, ReactionWindow>();
+      const linkPreviewWindows = new Map<string, LinkPreviewWindow>();
       const slackDownloads = noSlackDownloads();
 
       // `ping` is answered by the runtime itself, without waking the room.
@@ -308,6 +311,17 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
          * the lease when it may. Asked by the Worker before reading Slack,
          * with a user id read from the session.
          */
+        /**
+         * Whether one more page read for `userId`'s link previews is
+         * within their limit (`linkPreviewLimits.ts`); counts it. Asked by
+         * the Worker before a read, with the message's author read from
+         * our rows.
+         */
+        admitLinkPreview: (userId: string) =>
+          Effect.gen(function* () {
+            return admitLinkPreviewOf(linkPreviewWindows, userId, yield* Clock.currentTimeMillis);
+          }),
+
         admitSlackDownload: (lease: SlackDownloadLease) =>
           Effect.gen(function* () {
             return admitSlackDownloadOf(slackDownloads, lease, yield* Clock.currentTimeMillis);

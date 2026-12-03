@@ -33,6 +33,7 @@ import {
   noteSlackLiveReadWaiting,
   clearSlackLiveReadWaiting,
   sendSlackMessage,
+  setSlackLinkPreviews,
   setSlackReaction,
   settleSlackInboxRow,
   type SlackAuthorRef,
@@ -51,10 +52,12 @@ import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
+import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
 import { Rooms } from "../Rooms.ts";
 import {
   tellChannelMessage,
   tellMessageDeleted,
+  tellLinkPreviewsChanged,
   tellMessageEdited,
   tellReactionChanged,
   tellSlackChanged,
@@ -1252,6 +1255,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           openInSlackUrl: openInSlackUrl === null ? null : slackPermalinkOf(openInSlackUrl),
           onlineUserIds: yield* onlineFor(linked, text),
           files,
+          linkPreviews: slackLinkPreviewsOf(message.attachments),
         }),
         attempts,
       );
@@ -1383,7 +1387,27 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       yield* syncFiles(linked, message, previous, attempts);
       if (Option.isSome(previous) && slackTextOf(previous.value) === slackTextOf(message)) {
-        if (!isSlackTs(message.ts) || !isLiveMessage(linked, message)) {
+        if (!isSlackTs(message.ts)) {
+          return;
+        }
+        // How Slack adds a link's unfurl, or takes one away: only a change
+        // that shows attachments, now or before, can say so.
+        if (
+          (message.attachments ?? null) !== null ||
+          (previous.value.attachments ?? null) !== null
+        ) {
+          const unfurled = yield* query(
+            setSlackLinkPreviews(linked, {
+              slackTs: message.ts,
+              linkPreviews: slackLinkPreviewsOf(message.attachments),
+            }),
+            attempts,
+          );
+          if (unfurled.kind === "changed") {
+            yield* tellOf(tellLinkPreviewsChanged(unfurled.place, unfurled.change));
+          }
+        }
+        if (!isLiveMessage(linked, message)) {
           return;
         }
         const mapped = yield* query(findSlackMessages(linked, [message.ts]), attempts);
@@ -1428,11 +1452,14 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           versionTs: versionOf(message),
           text,
           onlineUserIds: yield* onlineFor(linked, text),
+          linkPreviews: slackLinkPreviewsOf(message.attachments),
         }),
         attempts,
       );
       if (outcome.kind === "edited") {
         yield* tellOf(tellMessageEdited(outcome.place, outcome.edited));
+      } else if (outcome.kind === "previews") {
+        yield* tellOf(tellLinkPreviewsChanged(outcome.place, outcome.change));
       } else if (outcome.kind === "unmapped") {
         // A message of the channel at or before the boundary is the copy's
         // to write; a reply goes through `create`, which holds it for its
