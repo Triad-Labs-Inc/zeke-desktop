@@ -22,6 +22,7 @@ import {
   positionedThreadPageOf,
   type PositionSpan,
   runAfter,
+  runUnlessPast,
   sentStretch,
   sentStretchAfter,
   summaryGoesWhole,
@@ -186,6 +187,16 @@ describe("the stretch of each page", () => {
     expect(liesPastRun(run, span(76, 80))).toBe(false);
     expect(liesPastRun(run, span(50, 80))).toBe(false);
     expect(liesPastRun(run, span(77, 77))).toBe(true);
+  });
+
+  it("gives the run only when there is one and the span does not lie past it", () => {
+    const run = span(30, 75);
+    expect(runUnlessPast(undefined, span(5, 5))).toBeUndefined();
+    expect(runUnlessPast(run, span(77, 80))).toBeUndefined();
+    expect(runUnlessPast(run, span(76, 80))).toBe(run);
+    expect(runUnlessPast(run, span(50, 60))).toBe(run);
+    // Before the run, with a gap: not past it (`joinRun` ignores it).
+    expect(runUnlessPast(run, span(1, 10))).toBe(run);
   });
 
   it("keeps only the rows inside the span a stretch claims, each once, in order", () => {

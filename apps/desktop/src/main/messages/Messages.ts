@@ -1640,7 +1640,9 @@ const makeMessages = Effect.gen(function* () {
    * The message `clientMessageId` of `key`, saved as `message`, leaves the
    * queue and is no longer being sent: the cache takes the send's answer
    * as the run there allows (`Cache.saveMessages`), which takes it out of
-   * the queue in the same write.
+   * the queue in the same write. The one place a send the server saved
+   * stops being sent (`finishSavedSend` leaves it marked), so it is never
+   * in the queue unmarked, where `nextToSend` could choose it again.
    */
   const leaveQueue = (key: ChannelKey, clientMessageId: string, message: PlacedMessage) =>
     Effect.andThen(
