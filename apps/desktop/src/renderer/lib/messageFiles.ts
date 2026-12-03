@@ -107,7 +107,16 @@ export const filesOfKey = (key: string | null): ReadonlyArray<MessageFileValues>
           pages: countUpTo(pages, maxPdfPages),
         }
       : null;
-    files.push({ id, name, size, kind, width, height, hasPreview, media });
+    files.push({
+      id,
+      name,
+      size,
+      kind,
+      width,
+      height,
+      hasPreview,
+      ...(media === null ? {} : { media }),
+    });
   }
   return files;
 };

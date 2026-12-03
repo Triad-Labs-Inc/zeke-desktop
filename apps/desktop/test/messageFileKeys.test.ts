@@ -38,7 +38,6 @@ const photo = {
   width: 640,
   height: 480,
   hasPreview: true,
-  media: null,
 };
 const notes = {
   ...photo,
@@ -317,10 +316,10 @@ describe("videos among a message's files", () => {
   it("carries a file's media through its string, and reads an older string without it", () => {
     expect(filesOfKey(filesKeyOf([clip]))).toEqual([clip]);
     const older = JSON.stringify([[photo.id, photo.name, photo.size, "png", 640, 480, true]]);
-    expect(filesOfKey(older)).toEqual([{ ...photo, media: null }]);
+    expect(filesOfKey(older)).toEqual([photo]);
     // A kind this window does not know, or a claim out of bounds, reads as none.
     const odd = JSON.stringify([[clip.id, clip.name, 1, null, null, null, false, "later", -1, 0]]);
-    expect(filesOfKey(odd)[0]?.media).toBeNull();
+    expect(filesOfKey(odd)[0]?.media).toBeUndefined();
   });
 
   it("puts videos with pictures as tiles, and sounds and other files as cards", () => {
