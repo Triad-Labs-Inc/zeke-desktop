@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   messageFileUrl,
   previewSourceOf,
+  messageMediaUrl,
   readMessageFileUrl,
+  readMessageMediaUrl,
   wholeImageAsPreviewMaxPixels,
   wholeImageAsPreviewMaxSize,
 } from "../src/messageFileUrls.ts";
@@ -88,5 +90,34 @@ describe("message file addresses", () => {
     const small = { kind: "png" as const, size: 1000, hasPreview: false };
     expect(previewSourceOf({ ...small, width: 2048, height: 2048 })).toBe("image");
     expect(previewSourceOf({ ...small, width: 2049, height: 2048 })).toBe("none");
+  });
+});
+
+describe("A video's or a sound's address", () => {
+  const place = {
+    accountId: "acct_1",
+    workspaceId: "11111111-1111-4111-8111-111111111111",
+    channelId: "22222222-2222-4222-8222-222222222222",
+    messageId: "33333333-3333-4333-8333-333333333333",
+    fileId: "44444444-4444-4444-8444-444444444444",
+  };
+
+  it("reads back as a place, apart from the renditions", () => {
+    const address = messageMediaUrl(place);
+    expect(address.startsWith("zeke-file://media/")).toBe(true);
+    expect(readMessageMediaUrl(address)).toEqual(place);
+    expect(readMessageMediaUrl(`${address}?attempt=2`)).toEqual(place);
+    expect(readMessageFileUrl(address)).toBeUndefined();
+    expect(readMessageMediaUrl(messageFileUrl(place, "image"))).toBeUndefined();
+    expect(readMessageMediaUrl(`${address}/extra`)).toBeUndefined();
+  });
+
+  it("gives a video's and a PDF's preview, never a sound's", () => {
+    const file = { kind: null, size: 10, width: null, height: null, hasPreview: true };
+    expect(previewSourceOf({ ...file, media: { kind: "mp4" } })).toBe("preview");
+    expect(previewSourceOf({ ...file, media: { kind: "pdf" } })).toBe("preview");
+    expect(previewSourceOf({ ...file, media: { kind: "mp3" } })).toBe("none");
+    expect(previewSourceOf({ ...file, media: { kind: "later" } })).toBe("none");
+    expect(previewSourceOf({ ...file, hasPreview: false, media: { kind: "mp4" } })).toBe("none");
   });
 });

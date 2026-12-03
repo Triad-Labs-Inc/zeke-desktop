@@ -16,8 +16,10 @@ import { markQuarantined } from "./quarantine.ts";
 /**
  * Declares the scheme of message pictures before the app is ready, as
  * Electron requires: standard (its addresses parse like `https:`), secure
- * (a page may show it under its policy, which names it in `img-src`) and
- * streamed (a whole image is answered as it arrives). Not `bypassCSP`, not
+ * (a page may show it under its policy, which names it in `img-src`, and
+ * in `media-src` for a video's or a sound's player) and streamed (a whole
+ * image, a video or a sound is answered as it arrives; a player's range
+ * needs it too). Not `bypassCSP`, not
  * `supportFetchAPI` and not `corsEnabled`: the page may only show one in
  * an `<img>`, never read it with `fetch`.
  */

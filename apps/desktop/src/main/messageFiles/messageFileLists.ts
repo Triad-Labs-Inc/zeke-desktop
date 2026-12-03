@@ -405,3 +405,37 @@ export const numberedName = (name: string, n: number) => {
 
 /** How many numbered names a download tries before it fails. */
 export const maxNumberedNames = 1000;
+
+/** The bytes a player asked for, from `start` to `end` included. */
+export interface MediaSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * The bytes a `<video>` or `<audio>` asks for in its `range` header, of a
+ * file of `size` bytes: `whole` for none, a span for one range of bytes
+ * (`bytes=N-`, `bytes=N-M`, `bytes=-N`, cut to the file), `unsatisfiable`
+ * for one that starts past the file's end (answered 416). Anything else
+ * (several ranges, another unit, a malformed one) counts as none, as
+ * HTTP lets a server do: the whole file.
+ */
+export const mediaSpanOf = (
+  header: string | null,
+  size: number,
+): MediaSpan | "whole" | "unsatisfiable" => {
+  const match = /^bytes=(?:([0-9]{1,16})-([0-9]{0,16})|-([0-9]{1,16}))$/.exec(header?.trim() ?? "");
+  if (match === null || size <= 0) {
+    return "whole";
+  }
+  if (match[3] !== undefined) {
+    const suffix = Number(match[3]);
+    return suffix === 0 ? "unsatisfiable" : { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+  if (start >= size) {
+    return "unsatisfiable";
+  }
+  return end < start ? "whole" : { start, end };
+};

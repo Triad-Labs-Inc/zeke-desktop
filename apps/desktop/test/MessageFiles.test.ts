@@ -3,6 +3,7 @@ import {
   type MessageFilePlace,
   type MessageFilesView,
   messageFileUrl,
+  messageMediaUrl,
   type WorkspacesView,
   slackPictureUrl,
 } from "@zeke/shared";
@@ -345,9 +346,13 @@ const keptPreviews = (setup: AdaWorld): ReadonlyArray<string> => {
 };
 
 /** The bytes a scheme request answers, with its status and headers. */
-const askScheme = (address: string, init: { method?: string } = {}) =>
+const askScheme = (address: string, init: { method?: string; range?: string } = {}) =>
   Effect.gen(function* () {
-    const response = yield* answerFileRequest({ method: init.method ?? "GET", url: address });
+    const response = yield* answerFileRequest({
+      method: init.method ?? "GET",
+      url: address,
+      range: init.range ?? null,
+    });
     const bytes = new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()));
     return { status: response.status, headers: response.headers, bytes };
   });
@@ -1492,7 +1497,13 @@ const silentAfter = (first: Uint8Array) => {
     },
   });
   return {
-    file: { kind: "png" as const, size: undefined, body, cancel: () => (cancelled += 1) },
+    file: {
+      kind: "png" as const,
+      media: null,
+      size: undefined,
+      body,
+      cancel: () => (cancelled += 1),
+    },
     cancelled: () => cancelled,
   };
 };
@@ -2353,6 +2364,174 @@ describe("Downloads of Slack files left in Slack", () => {
       assert.deepStrictEqual(view.slackDownloads, []);
       assert.deepStrictEqual(slackFileRequests(setup), []);
       assert.deepStrictEqual(setup.downloads.shown, []);
+    }),
+  );
+});
+
+/** The first bytes of an MP4 (an ISO `ftyp` box), then `size` bytes in all. */
+const mp4Bytes = (size: number) => {
+  const bytes = patternBytes(size);
+  bytes.set([0, 0, 0, 0x18, ...new TextEncoder().encode("ftypisom"), 0, 0, 2, 0]);
+  bytes.set(new TextEncoder().encode("isommp42"), 16);
+  return bytes;
+};
+
+/** The first bytes of an MP3 (an ID3v2 tag), then `size` bytes in all. */
+const mp3Bytes = (size: number) => {
+  const bytes = patternBytes(size);
+  bytes.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0]);
+  return bytes;
+};
+
+describe("Videos and sounds through the app's scheme", () => {
+  /** Grace's message with a video (and a poster) and one with a sound, besides Ada's world. */
+  const withMedia = () => {
+    const setup = adaWorld();
+    const clipMessage = setup.messageRoutes.post(setup.general, grace, "The engine running");
+    const clipBytes = mp4Bytes(600_000);
+    const posterBytes = pngBytes(500);
+    const clip = setup.files.sendFile(clipMessage, {
+      name: "engine.mp4",
+      bytes: clipBytes,
+      preview: posterBytes,
+      width: 1280,
+      height: 720,
+      durationMillis: 12_000,
+    });
+    const soundMessage = setup.messageRoutes.post(setup.general, grace, "The engine's hum");
+    const soundBytes = mp3Bytes(200_000);
+    const sound = setup.files.sendFile(soundMessage, {
+      name: "hum.mp3",
+      bytes: soundBytes,
+      durationMillis: 61_000,
+    });
+    return {
+      setup,
+      clip,
+      clipBytes,
+      posterBytes,
+      clipPlace: setup.placeOf(clipMessage, clip.id),
+      sound,
+      soundBytes,
+      soundPlace: setup.placeOf(soundMessage, sound.id),
+    };
+  };
+
+  it.effect("passes the player's range through, with the video's own type", () =>
+    Effect.gen(function* () {
+      const media = withMedia();
+      const { setup } = media;
+      const [ranged, whole] = yield* run(setup, () =>
+        Effect.all(
+          [
+            askScheme(messageMediaUrl(media.clipPlace), { range: "bytes=100-4195" }),
+            askScheme(messageMediaUrl(media.clipPlace)),
+          ],
+          { concurrency: 1 },
+        ),
+      );
+      assert.strictEqual(ranged.status, 206);
+      assert.strictEqual(ranged.headers.get("content-type"), "video/mp4");
+      assert.strictEqual(ranged.headers.get("content-range"), "bytes 100-4195/600000");
+      assert.strictEqual(ranged.headers.get("content-length"), "4096");
+      assert.strictEqual(ranged.headers.get("accept-ranges"), "bytes");
+      assert.strictEqual(ranged.headers.get("x-content-type-options"), "nosniff");
+      assert.strictEqual(ranged.headers.get("cache-control"), "no-store");
+      assert.deepStrictEqual(bytesOf(ranged), Array.from(media.clipBytes.slice(100, 4196)));
+      assert.strictEqual(whole.status, 200);
+      assert.strictEqual(whole.headers.get("content-length"), "600000");
+      assert.strictEqual(whole.headers.get("accept-ranges"), "bytes");
+      assert.deepStrictEqual(bytesOf(whole), Array.from(media.clipBytes));
+      const asked = fileRequests(setup, "GET", `/files/${media.clip.id}`);
+      assert.deepStrictEqual(
+        asked.map((request) => request.headers["range"]),
+        ["bytes=100-4195", undefined],
+      );
+      assertQuietLogs(setup);
+    }),
+  );
+
+  it.effect("plays a sound from an open-ended range, and refuses one past its end", () =>
+    Effect.gen(function* () {
+      const media = withMedia();
+      const { setup } = media;
+      const [tail, past] = yield* run(setup, () =>
+        Effect.all(
+          [
+            askScheme(messageMediaUrl(media.soundPlace), { range: "bytes=199000-" }),
+            askScheme(messageMediaUrl(media.soundPlace), { range: "bytes=200000-" }),
+          ],
+          { concurrency: 1 },
+        ),
+      );
+      assert.strictEqual(tail.status, 206);
+      assert.strictEqual(tail.headers.get("content-type"), "audio/mpeg");
+      assert.strictEqual(tail.headers.get("content-range"), "bytes 199000-199999/200000");
+      assert.deepStrictEqual(bytesOf(tail), Array.from(media.soundBytes.slice(199_000)));
+      assert.strictEqual(past.status, 416);
+      assert.strictEqual(past.headers.get("content-range"), "bytes */200000");
+      // The range past the end never reached the server.
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${media.sound.id}`).length, 1);
+    }),
+  );
+
+  it.effect(
+    "fetches nothing before the player asks, and serves a video's poster as its preview",
+    () =>
+      Effect.gen(function* () {
+        const media = withMedia();
+        const { setup } = media;
+        const poster = yield* run(setup, () =>
+          Effect.gen(function* () {
+            yield* settleALot;
+            assert.strictEqual(fileRequests(setup, "GET", `/files/${media.clip.id}`).length, 0);
+            assert.strictEqual(fileRequests(setup, "GET", `/files/${media.sound.id}`).length, 0);
+            return yield* askScheme(messageFileUrl(media.clipPlace, "preview"));
+          }),
+        );
+        assert.strictEqual(poster.status, 200);
+        assert.strictEqual(poster.headers.get("content-type"), "image/png");
+        assert.deepStrictEqual(bytesOf(poster), Array.from(media.posterBytes));
+        // Only the poster: the video itself is never fetched for it.
+        assert.strictEqual(fileRequests(setup, "GET", `/files/${media.clip.id}`).length, 0);
+      }),
+  );
+
+  it.effect("never plays a file that is no video or sound, nor shows a video whole", () =>
+    Effect.gen(function* () {
+      const media = withMedia();
+      const { setup } = media;
+      const answers = yield* run(setup, () =>
+        Effect.all(
+          [
+            askScheme(messageMediaUrl(setup.reportPlace)),
+            askScheme(messageMediaUrl(setup.photoPlace)),
+            askScheme(messageFileUrl(media.clipPlace, "image")),
+            askScheme(messageFileUrl(media.soundPlace, "preview")),
+            askScheme(messageMediaUrl(media.clipPlace), { method: "POST" }),
+          ],
+          { concurrency: 1 },
+        ),
+      );
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        [404, 404, 404, 404, 404],
+      );
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${setup.report.id}`).length, 0);
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${media.clip.id}`).length, 0);
+    }),
+  );
+
+  it.effect("refuses an answer of another kind than the message says", () =>
+    Effect.gen(function* () {
+      const media = withMedia();
+      const { setup } = media;
+      // The server holds something else under the video's id now.
+      const upload = setup.files.uploads.find((candidate) => candidate.id === media.clip.id);
+      if (upload === undefined) throw new Error("No upload");
+      upload.media = "webm";
+      const answer = yield* run(setup, () => askScheme(messageMediaUrl(media.clipPlace)));
+      assert.strictEqual(answer.status, 404);
     }),
   );
 });

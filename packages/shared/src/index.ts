@@ -324,6 +324,8 @@ export {
   messageFileUrl,
   previewSourceOf,
   readMessageFileUrl,
+  readMessageMediaUrl,
+  messageMediaUrl,
   wholeImageAsPreviewMaxSize,
   wholeImageMaxPixels,
 } from "./messageFileUrls.ts";
@@ -414,6 +416,7 @@ export {
   type MessageSendAnswerEncoded,
   MessageEventView,
   SlackLinkedEventView,
+  MessageFileMediaView,
   MessageFileView,
   MessageMentionPersonView,
   MessageMentionsView,

@@ -10,9 +10,12 @@ import type { Plugin } from "vite";
 // (`attachments-provider.tsx`), never a remote address. `zeke-file:` is the
 // main process's own scheme for the pictures of message files
 // (`messageFileUrls.ts`), which fetches them with the account's token: the
-// page never reaches the server.
+// page never reaches the server. Videos and sounds play from the same scheme
+// (`zeke-file://media/…`), the only `media-src` besides `blob:`, which the
+// message box uses to read a video's poster and length from the person's own
+// file before it is sent; nothing else may play.
 const contentSecurityPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: zeke-file:";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: zeke-file:; media-src blob: zeke-file:";
 
 /**
  * Adds the Content Security Policy to the built window only. In development,

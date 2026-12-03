@@ -29,6 +29,7 @@ import {
   EditMessageRequest,
   fileCompletePath,
   fileContentTypes,
+  fileMediaQuery,
   FileNotFound,
   FileNotReady,
   SlackFileTryLater,
@@ -203,7 +204,13 @@ import {
 import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
-import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
+import {
+  fileKinds,
+  type FileKind,
+  type MediaKind,
+  mediaContentTypes,
+  mediaKinds,
+} from "@zeke/shared/messageFileRules";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 import {
   type PositionedPage,
@@ -565,7 +572,15 @@ export type SlackPictureReadFailure = WorkspaceCallFailure | SlackPersonNotFound
  */
 export interface FileBody {
   readonly kind: FileKind | null;
+  /** The media kind its `content-type` says (`mediaContentTypes`); `null` for any other. */
+  readonly media: MediaKind | null;
   readonly size: number | undefined;
+  /**
+   * For a range asked for and answered (206): which bytes the body holds,
+   * and the file's whole size, from the answer's `content-range`; `size`
+   * is then the range's length. `undefined` for a whole file (200).
+   */
+  readonly range?: { readonly start: number; readonly end: number; readonly total: number };
   readonly body: ReadableStream<Uint8Array>;
   readonly cancel: () => void;
 }
@@ -1232,6 +1247,13 @@ export class ServerApi extends Context.Service<
       channelId: string,
       fileId: string,
       part: "file" | "preview",
+      /**
+       * A single range of the file's bytes, as a `range` header's value
+       * (`bytes=<start>-` or `bytes=<start>-<end>`, read strictly first by
+       * the caller): the answer is a 206 of those bytes, or a 200 of the
+       * whole file when the server serves no range.
+       */
+      range?: string,
     ): Effect.Effect<FileBody, FileReadFailure>;
 
     /**
@@ -1620,12 +1642,36 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
  * types, `null` for `application/octet-stream`, `undefined` for anything
  * else, which no answer of our server holds.
  */
-const kindOfContentType = (contentType: string | null): FileKind | null | undefined => {
+const kindOfContentType = (
+  contentType: string | null,
+): { readonly kind: FileKind | null; readonly media: MediaKind | null } | undefined => {
   const type = contentType?.split(";")[0]?.trim().toLowerCase();
   if (type === "application/octet-stream") {
-    return null;
+    return { kind: null, media: null };
   }
-  return fileKinds.find((kind) => fileContentTypes[kind] === type);
+  const kind = fileKinds.find((candidate) => fileContentTypes[candidate] === type);
+  if (kind !== undefined) {
+    return { kind, media: null };
+  }
+  const media = mediaKinds.find((candidate) => mediaContentTypes[candidate] === type);
+  return media === undefined ? undefined : { kind: null, media };
+};
+
+/**
+ * A `content-range` of bytes (`bytes <start>-<end>/<total>`) read
+ * strictly, `undefined` for anything else (a `*` total included).
+ */
+const contentRangeOf = (header: string | null) => {
+  const match = /^bytes (0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})\/([1-9][0-9]{0,15})$/.exec(
+    header?.trim() ?? "",
+  );
+  if (match === null) {
+    return undefined;
+  }
+  const [start, end, total] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return start <= end && end < total && Number.isSafeInteger(total)
+    ? { start, end, total }
+    : undefined;
 };
 
 /** What every file route can refuse with, besides a role and a bad request. */
@@ -1737,6 +1783,8 @@ const makeServerApi = ({
       failure: NotSignedIn | ServerUnreachable | Refusal,
       body: unknown,
     ) => NotSignedIn | ServerUnreachable | Refusal = (failure) => failure,
+    /** A single range of bytes to ask for, as a `range` header's value: a 206 is then taken too. */
+    range?: string,
   ): Effect.Effect<FileBody, NotSignedIn | ServerUnreachable | Refusal> =>
     Effect.gen(function* () {
       if (serverAddress === undefined) {
@@ -1750,14 +1798,23 @@ const makeServerApi = ({
           const response = await fetch(url, {
             method: "GET",
             // The bytes as they are, so the length is the file's.
-            headers: { origin, accept: "*/*", "accept-encoding": "identity", ...bearer(token) },
+            headers: {
+              origin,
+              accept: "*/*",
+              "accept-encoding": "identity",
+              ...(range === undefined ? {} : { range }),
+              ...bearer(token),
+            },
             credentials: "omit",
             // A redirect could carry the bearer token somewhere else.
             redirect: "error",
             signal: controller.signal,
           });
-          if (response.status === 200 && response.body !== null) {
-            return { status: 200, response, body: undefined };
+          if (
+            (response.status === 200 || (range !== undefined && response.status === 206)) &&
+            response.body !== null
+          ) {
+            return { status: response.status, response, body: undefined };
           }
           if (!isRefusalStatus(response.status)) {
             response.body?.cancel().catch(() => {});
@@ -1781,7 +1838,7 @@ const makeServerApi = ({
           readRefusalDetails(failureFor(answer.status, answer.body, refusals), answer.body),
         );
       }
-      const kind = kindOfContentType(response.headers.get("content-type"));
+      const typed = kindOfContentType(response.headers.get("content-type"));
       const length = response.headers.get("content-length");
       const encoding = response.headers.get("content-encoding");
       const exact = length !== null && /^(0|[1-9][0-9]{0,15})$/.test(length) ? Number(length) : NaN;
@@ -1791,11 +1848,25 @@ const makeServerApi = ({
         Number.isSafeInteger(exact)
           ? exact
           : undefined;
-      if (kind === undefined) {
+      // A 206 says which bytes it holds, and they are the body's whole length.
+      const answeredRange =
+        answer.status === 206 ? contentRangeOf(response.headers.get("content-range")) : undefined;
+      if (
+        typed === undefined ||
+        (answer.status === 206 &&
+          (answeredRange === undefined || size !== answeredRange.end - answeredRange.start + 1))
+      ) {
         cancel();
         return yield* unexpectedAnswer;
       }
-      return { kind, size, body: body as ReadableStream<Uint8Array>, cancel } satisfies FileBody;
+      return {
+        kind: typed.kind,
+        media: typed.media,
+        size,
+        ...(answeredRange === undefined ? {} : { range: answeredRange }),
+        body: body as ReadableStream<Uint8Array>,
+        cancel,
+      } satisfies FileBody;
     });
 
   /**
@@ -2393,13 +2464,17 @@ const makeServerApi = ({
           decodeUnsentUploadsRemoved,
         );
       }),
-    readFile: (token, workspaceId, channelId, fileId, part) =>
+    readFile: (token, workspaceId, channelId, fileId, part, range) =>
       openFileBody(
         part === "file"
-          ? channelFilePath(workspaceId, channelId, fileId)
+          ? // This app knows the media kinds: their own types, not a download's.
+            `${channelFilePath(workspaceId, channelId, fileId)}?${fileMediaQuery}`
           : filePreviewPath(workspaceId, channelId, fileId),
         token,
         [...notAllowedOrInvalid, noSuchWorkspace, noSuchChannel, noSuchFile],
+        undefined,
+        undefined,
+        range,
       ),
 
     readSlackFile: (token, workspaceId, channelId, messageId, position) =>

@@ -1,5 +1,5 @@
 import { uuidPattern } from "./uuids.ts";
-import type { FileKind } from "./messageFileRules.ts";
+import { type FileKind, isMediaKind, mediaKindsWithPreview } from "./messageFileRules.ts";
 
 /**
  * How the desktop window shows the images of a saved message, in a file
@@ -23,6 +23,12 @@ import type { FileKind } from "./messageFileRules.ts";
  *
  * Anything after the path (a `?attempt=2` the window adds to load an image
  * again) is ignored.
+ *
+ * A video or a sound plays from its own address, `zeke-file://media/…`
+ * ({@link messageMediaUrl}), which is not a rendition: the main process
+ * streams it from the server with the player's range, keeps nothing, and
+ * the page names the scheme for it in `media-src` alone. A video's poster
+ * and a PDF's first page are its `preview`, as an image's.
  */
 
 /** The scheme the main process answers for message images. */
@@ -100,9 +106,17 @@ export const previewSourceOf = (file: {
   readonly width: number | null;
   readonly height: number | null;
   readonly hasPreview: boolean;
+  /** A video's or a PDF's preview (its poster, its first page) is its `preview`, never the file. */
+  readonly media?: { readonly kind: string } | undefined;
 }): "preview" | "image" | "none" => {
   if (file.kind === null) {
-    return "none";
+    const media = file.media?.kind;
+    return file.hasPreview &&
+      media !== undefined &&
+      isMediaKind(media) &&
+      (mediaKindsWithPreview as ReadonlyArray<string>).includes(media)
+      ? "preview"
+      : "none";
   }
   if (file.hasPreview) {
     return "preview";
@@ -115,7 +129,10 @@ export const previewSourceOf = (file: {
 
 /** The address of `rendition` of the file at `place`. */
 export const messageFileUrl = (place: MessageFilePlace, rendition: FileRendition) =>
-  `${messageFileScheme}://${rendition}/${[
+  addressOf(rendition, place);
+
+const addressOf = (host: string, place: MessageFilePlace) =>
+  `${messageFileScheme}://${host}/${[
     place.accountId,
     place.workspaceId,
     place.channelId,
@@ -124,6 +141,12 @@ export const messageFileUrl = (place: MessageFilePlace, rendition: FileRendition
   ]
     .map(encodeURIComponent)
     .join("/")}`;
+
+/** The host of a video's or a sound's address: {@link messageMediaUrl}. */
+const mediaHost = "media";
+
+/** The address a `<video>` or `<audio>` plays the file at `place` from. */
+export const messageMediaUrl = (place: MessageFilePlace) => addressOf(mediaHost, place);
 
 /** An account id as `AccountId` in `DesktopAccounts.ts` allows it. */
 const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -137,6 +160,18 @@ const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 export const readMessageFileUrl = (
   address: string,
 ): { readonly place: MessageFilePlace; readonly rendition: FileRendition } | undefined => {
+  const read = readAddress(address, fileRenditions);
+  return read === undefined ? undefined : { place: read.place, rendition: read.host };
+};
+
+/** {@link messageMediaUrl}'s address read back, by the same rules; `undefined` for anything else. */
+export const readMessageMediaUrl = (address: string): MessageFilePlace | undefined =>
+  readAddress(address, [mediaHost] as const)?.place;
+
+const readAddress = <Host extends string>(
+  address: string,
+  hosts: ReadonlyArray<Host>,
+): { readonly place: MessageFilePlace; readonly host: Host } | undefined => {
   let url: URL;
   try {
     url = new URL(address);
@@ -146,8 +181,8 @@ export const readMessageFileUrl = (
   if (url.protocol !== `${messageFileScheme}:` || url.username !== "" || url.port !== "") {
     return undefined;
   }
-  const rendition = fileRenditions.find((candidate) => candidate === url.hostname);
-  if (rendition === undefined) {
+  const host = hosts.find((candidate) => candidate === url.hostname);
+  if (host === undefined) {
     return undefined;
   }
   const parts = url.pathname.split("/");
@@ -161,5 +196,5 @@ export const readMessageFileUrl = (
   ) {
     return undefined;
   }
-  return { rendition, place: { accountId, workspaceId, channelId, messageId, fileId } };
+  return { host, place: { accountId, workspaceId, channelId, messageId, fileId } };
 };

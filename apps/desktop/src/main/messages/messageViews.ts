@@ -4,6 +4,7 @@ import {
   type LinkPreview,
   type Message,
   type MessageFile,
+  type MessageFileMediaView,
   type MessageFileView,
   MessageView,
   type MessageViewEncoded,
@@ -13,6 +14,12 @@ import {
   ThreadSummaryView,
   type ThreadSummary,
 } from "@zeke/shared";
+import {
+  isMediaKind,
+  maxMediaDurationMillis,
+  maxPdfPages,
+  mediaFamilies,
+} from "@zeke/shared/messageFileRules";
 import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
 import { Predicate, Schema } from "effect";
@@ -338,15 +345,42 @@ export const slackAuthorViewOf = (author: SlackAuthor): SlackAuthorView => ({
 });
 
 /** A file of a message, saved or queued, as the window gets it: its plain values, never bytes. */
-export const fileViewOf = (file: MessageFile): MessageFileView => ({
-  id: file.id,
-  name: file.name,
-  size: file.size,
-  kind: file.kind,
-  width: file.width,
-  height: file.height,
-  hasPreview: file.hasPreview,
-});
+export const fileViewOf = (file: MessageFile): MessageFileView => {
+  const media = mediaViewOf(file.media);
+  return {
+    id: file.id,
+    name: file.name,
+    size: file.size,
+    kind: file.kind,
+    width: file.width,
+    height: file.height,
+    hasPreview: file.hasPreview,
+    ...(media === undefined ? {} : { media }),
+  };
+};
+
+/** A whole number from 1 to `max`, else `null`: the server's claims are only shown. */
+const boundedOrNull = (value: number | undefined, max: number) =>
+  value !== undefined && Number.isSafeInteger(value) && value >= 1 && value <= max ? value : null;
+
+/**
+ * A file's media as the window shows it: one of the media kinds this app
+ * knows, read loosely from the wire (a kind a later server adds is no
+ * media here, a download), its length only for a video or a sound and its
+ * pages only for a PDF, each bounded.
+ */
+export const mediaViewOf = (media: MessageFile["media"]): MessageFileMediaView | undefined => {
+  if (media === undefined || !isMediaKind(media.kind)) {
+    return undefined;
+  }
+  const family = mediaFamilies[media.kind];
+  return {
+    kind: media.kind,
+    durationMillis:
+      family === "pdf" ? null : boundedOrNull(media.durationMillis, maxMediaDurationMillis),
+    pages: family === "pdf" ? boundedOrNull(media.pages, maxPdfPages) : null,
+  };
+};
 
 /**
  * Whether `copy`, a copy of the message `held`, brings its thread's

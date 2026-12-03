@@ -2,7 +2,9 @@ import {
   canPostInChannel,
   canReadChannel,
   detectFileKind,
+  detectMediaKind,
   fileContentTypes,
+  fileMediaQuery,
   filePieceSize,
   filePreviewMaxSize,
   isPreviewKind,
@@ -13,7 +15,12 @@ import {
   StartFileUploadRequest,
   unsentUploadsRemovePath,
 } from "@zeke/shared";
-import type { FileKind } from "@zeke/shared/messageFileRules";
+import {
+  type FileKind,
+  type MediaKind,
+  mediaContentTypes,
+  mediaFamilyOf,
+} from "@zeke/shared/messageFileRules";
 import { Effect, Layer, Option, Schema } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,6 +100,11 @@ export interface FakeUpload {
   /** Each piece's bytes, by its number from 1. */
   readonly pieces: Map<number, Uint8Array>;
   kind: FileKind | null;
+  /** A video, a sound or a PDF, from its first bytes, when `kind` is none. */
+  media: MediaKind | null;
+  /** The uploader's claims of a video's or a sound's length and a PDF's pages. */
+  readonly durationMillis: number | null;
+  readonly pages: number | null;
   preview: Uint8Array | null;
   /** The message it was sent with, once sent. */
   messageId: string | null;
@@ -160,6 +172,15 @@ export const installFileRoutes = (
     width: upload.kind === null ? null : upload.width,
     height: upload.kind === null ? null : upload.height,
     hasPreview: upload.preview !== null,
+    ...(upload.media === null
+      ? {}
+      : {
+          media: {
+            kind: upload.media,
+            ...(upload.durationMillis === null ? {} : { durationMillis: upload.durationMillis }),
+            ...(upload.pages === null ? {} : { pages: upload.pages }),
+          },
+        }),
   });
 
   messageRoutes.fileHooks.attach = (channelId, userId, fileIds) => {
@@ -309,6 +330,9 @@ export const installFileRoutes = (
         status: "uploading",
         pieces: new Map(),
         kind: null,
+        media: null,
+        durationMillis: request.value.durationMillis ?? null,
+        pages: request.value.pages ?? null,
         preview: null,
         messageId: null,
         ...(request.value.installationId === undefined
@@ -345,14 +369,22 @@ export const installFileRoutes = (
       upload.pieces.set(piece, bytes.slice());
       if (piece === 1) {
         upload.kind = detectFileKind(bytes);
+        upload.media = upload.kind === null ? detectMediaKind(bytes) : null;
       }
-      return json(200, { _tag: "FilePieceStored", piece, kind: upload.kind });
+      return json(200, {
+        _tag: "FilePieceStored",
+        piece,
+        kind: upload.kind,
+        media: upload.media,
+      });
     }
     if (item === "preview" && method === "PUT") {
       if (contentType !== "application/octet-stream") return invalid();
       const upload = own();
       if (upload === undefined) return fileNotFound();
-      if (upload.status !== "uploading" || upload.kind === null) return fileNotReady();
+      const takesPreview =
+        upload.kind !== null || (upload.media !== null && mediaFamilyOf(upload.media) !== "audio");
+      if (upload.status !== "uploading" || !takesPreview) return fileNotReady();
       if (
         bytes === undefined ||
         bytes.length === 0 ||
@@ -396,12 +428,44 @@ export const installFileRoutes = (
             : joinedBytes(upload);
       if (upload === undefined || served === null || served === undefined) return fileNotFound();
       const kind = item === "preview" ? detectFileKind(served) : upload.kind;
+      // A media kind's own type only to an app that asks, as the real server.
+      const media =
+        item === undefined && url.searchParams.get("media") === fileMediaQuery.split("=")[1]
+          ? upload.media
+          : null;
+      // One range of bytes, as the real server serves (`byteRanges.ts`).
+      const range = /^bytes=([0-9]+)-([0-9]*)$/.exec(headers["range"] ?? "");
       const answerHeaders = {
-        "content-type": kind === null ? "application/octet-stream" : fileContentTypes[kind],
+        "content-type":
+          kind !== null
+            ? fileContentTypes[kind]
+            : media !== null
+              ? mediaContentTypes[media]
+              : "application/octet-stream",
         "content-length": String(served.length),
         "x-content-type-options": "nosniff",
         "cache-control": "private, no-store",
+        ...(item === undefined ? { "accept-ranges": "bytes" } : {}),
       };
+      if (item === undefined && range !== null && noLength === undefined && !cut && !holds) {
+        const start = Number(range[1]);
+        const end =
+          range[2] === "" ? served.length - 1 : Math.min(Number(range[2]), served.length - 1);
+        if (start >= served.length || end < start) {
+          return new Response(null, {
+            status: 416,
+            headers: { "content-range": `bytes */${served.length}` },
+          });
+        }
+        return new Response(served.slice(start, end + 1), {
+          status: 206,
+          headers: {
+            ...answerHeaders,
+            "content-length": String(end - start + 1),
+            "content-range": `bytes ${start}-${end}/${served.length}`,
+          },
+        });
+      }
       if (noLength !== undefined) {
         const { "content-length": _, ...withoutLength } = answerHeaders;
         const body =
@@ -571,11 +635,14 @@ export const installFileRoutes = (
       readonly preview?: Uint8Array;
       readonly width?: number;
       readonly height?: number;
+      readonly durationMillis?: number;
+      readonly pages?: number;
     },
   ): FakeMessageFile => {
     const channel = routes.channels.find((candidate) => candidate.id === message.channelId);
     if (channel === undefined) throw new Error("No such channel");
     const kind = detectFileKind(options.bytes);
+    const media = kind === null ? detectMediaKind(options.bytes) : null;
     const upload: FakeUpload = {
       id: crypto.randomUUID(),
       workspaceId: channel.workspaceId,
@@ -589,7 +656,13 @@ export const installFileRoutes = (
       status: "ready",
       pieces: new Map([[1, options.bytes.slice()]]),
       kind,
-      preview: kind === null ? null : (options.preview?.slice() ?? null),
+      media,
+      durationMillis: options.durationMillis ?? null,
+      pages: options.pages ?? null,
+      preview:
+        kind !== null || (media !== null && mediaFamilyOf(media) !== "audio")
+          ? (options.preview?.slice() ?? null)
+          : null,
       messageId: message.id,
     };
     uploads.push(upload);
