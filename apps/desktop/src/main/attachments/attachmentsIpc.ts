@@ -7,6 +7,7 @@ import {
   DraftPlace,
   ImageSide,
   MediaDuration,
+  PdfPageCount,
 } from "@zeke/shared";
 import { filePreviewMaxSize, maxFileSize } from "@zeke/shared/messageFileRules";
 import { Effect, Option, Schema } from "effect";
@@ -83,6 +84,8 @@ const decodePreview = Schema.decodeUnknownOption(
     height: Schema.NullOr(ImageSide),
     // Missing from a window before videos.
     durationMillis: Schema.optionalKey(Schema.NullOr(MediaDuration)),
+    // Missing from a window before PDFs.
+    pages: Schema.optionalKey(Schema.NullOr(PdfPageCount)),
   }),
 );
 const decodeSend = Schema.decodeUnknownOption(AttachmentsSendRequest);
@@ -152,6 +155,7 @@ export const makeAttachmentsIpcHandlers = Effect.gen(function* () {
         request.width,
         request.height,
         request.durationMillis ?? null,
+        request.pages ?? null,
       ),
     ),
     [IpcChannel.removeAttachment]: withRequest(

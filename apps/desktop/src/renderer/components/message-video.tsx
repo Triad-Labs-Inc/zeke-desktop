@@ -1,7 +1,6 @@
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { messageFileUrl, messageMediaUrl } from "@zeke/shared/messageFileUrls";
 import {
-  DownloadIcon,
   FilmIcon,
   MaximizeIcon,
   MinimizeIcon,
@@ -31,6 +30,7 @@ import {
 } from "../lib/messageFiles.ts";
 import { useFileState, useMessageFileActions, usePictureTries } from "../lib/useMessageFiles.ts";
 import { cn } from "../lib/utils.ts";
+import { TileDownload } from "./file-tile.tsx";
 import { PlainButton } from "./ui/button.tsx";
 import { SeekBar } from "./ui/seek-bar.tsx";
 
@@ -111,7 +111,7 @@ export function MessageVideo({
       <div
         style={{ width: box.width, aspectRatio: `${box.width} / ${box.height}` }}
         data-video-tile=""
-        className="group/video relative max-w-full overflow-hidden rounded-[10px] bg-secondary"
+        className="group/tile relative max-w-full overflow-hidden rounded-[10px] bg-secondary"
       >
         {state.unavailable ? (
           <div className="absolute inset-0 flex items-center justify-center rounded-[10px] border px-3 text-center text-xs/4 text-muted-foreground">
@@ -171,19 +171,7 @@ export function MessageVideo({
           </PlainButton>
         )}
         {state.unavailable ? null : (
-          <PlainButton
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Download ${file.name}`}
-            title={`Download ${file.name}`}
-            className={cn(
-              "absolute top-2 right-2 rounded-md bg-video-scrim text-white opacity-0 hover:bg-video-scrim-hover hover:text-white",
-              "group-hover/video:opacity-100 focus-visible:opacity-100",
-            )}
-            onClick={() => void actions.download(filePlace)}
-          >
-            <DownloadIcon />
-          </PlainButton>
+          <TileDownload name={file.name} onDownload={() => void actions.download(filePlace)} />
         )}
       </div>
       <figcaption

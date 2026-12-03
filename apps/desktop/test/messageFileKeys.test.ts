@@ -11,11 +11,17 @@ import {
   isTooLargeToShow,
   largeViewLine,
   largeViewMaxBytes,
+  pdfDetail,
+  pdfPageWords,
+  pdfTileHeight,
+  pdfUnopenableDetail,
   shapeOf,
   shownPictureIndex,
   singleImageBox,
   singleImageHeight,
   splitFiles,
+  tileBoxOf,
+  tilesLabel,
   tilesPerRow,
   videoBox,
 } from "../src/renderer/lib/messageFiles.ts";
@@ -171,6 +177,10 @@ describe("what the window knows of a file", () => {
         { accountId: "a-2", fileId: "f-3", rendition: "image" as const },
       ],
       unplayable: [{ accountId: "a-1", fileId: "f-5" }],
+      unopenable: [
+        { accountId: "a-1", fileId: "f-6", reason: "locked" as const },
+        { accountId: "a-2", fileId: "f-6", reason: "broken" as const },
+      ],
     };
     expect(fileStateOf(view, "a-1", "f-1")).toMatchObject({
       unavailable: true,
@@ -191,6 +201,9 @@ describe("what the window knows of a file", () => {
     });
     expect(fileStateOf(view, "a-1", "f-5").unplayable).toBe(true);
     expect(fileStateOf(view, "a-2", "f-5").unplayable).toBe(false);
+    expect(fileStateOf(view, "a-1", "f-6").unopenable).toBe("locked");
+    expect(fileStateOf(view, "a-2", "f-6").unopenable).toBe("broken");
+    expect(fileStateOf(view, "a-1", "f-5").unopenable).toBeNull();
     expect(fileStateOf(undefined, "a-1", "f-1")).toEqual({
       unavailable: false,
       waiting: false,
@@ -199,6 +212,7 @@ describe("what the window knows of a file", () => {
       tileRefused: false,
       wholeRefused: false,
       unplayable: false,
+      unopenable: null,
     });
   });
 });
@@ -375,5 +389,84 @@ describe("videos among a message's files", () => {
     expect(filesHeightOf([clip, photo], 400)).toBe(6 + 180 + 20 + 6 + 110);
     // Narrower than a shared video: it scales down whole, as the tile does.
     expect(filesHeightOf([clip, photo], 160)).toBe(6 + 90 + 20 + 6 + 110);
+  });
+});
+
+describe("PDFs among a message's files", () => {
+  const report = {
+    id: "44444444-4444-4444-8444-444444444444",
+    name: "q3-report.pdf",
+    size: 412_000,
+    kind: null,
+    width: 816,
+    height: 1056,
+    hasPreview: true,
+    media: { kind: "pdf" as const, durationMillis: null, pages: 3 },
+  };
+  const clip = {
+    ...report,
+    id: "c",
+    name: "clip.mp4",
+    width: 1280,
+    height: 720,
+    media: { kind: "mp4" as const, durationMillis: 12_000, pages: null },
+  };
+  const sound = {
+    ...report,
+    id: "s",
+    name: "hum.mp3",
+    hasPreview: false,
+    media: { kind: "mp3" as const, durationMillis: 1, pages: null },
+  };
+
+  it("shows a PDF as a tile only when a read by position said its media", () => {
+    expect(shapeOf(report)).toBe("pdf");
+    expect(shapeOf({ ...report, media: undefined })).toBe("card");
+    expect(filesOfKey(filesKeyOf([report]))).toEqual([report]);
+  });
+
+  it("puts PDFs among the tiles in the message's order, before sounds and cards", () => {
+    const card = { ...sound, id: "n", name: "notes.txt", media: undefined };
+    const split = splitFiles([sound, report, card, clip, photo]);
+    expect(split.tiles).toEqual([report, clip, photo]);
+    expect(split.images).toEqual([photo]);
+    expect(split.others).toEqual([sound, card]);
+    expect(tilesLabel(split.tiles)).toBe("Pictures, videos and PDFs");
+    expect(tilesLabel([report, report])).toBe("PDFs");
+    expect(tilesLabel([photo, report])).toBe("Pictures and PDFs");
+    expect(tilesLabel([clip, photo])).toBe("Pictures and videos");
+    expect(tilesLabel([photo])).toBe("Pictures");
+  });
+
+  it("gives a PDF's tile 260 alone, 240 sharing a row, and one height whatever its page", () => {
+    expect(pdfTileHeight).toBe(237);
+    expect(tileBoxOf(report, true)).toEqual({ width: 260, height: 237 });
+    expect(tileBoxOf(report, false)).toEqual({ width: 240, height: 237 });
+    expect(tileBoxOf({ ...report, width: 1056, height: 816 }, true)).toEqual({
+      width: 260,
+      height: 237,
+    });
+  });
+
+  it("counts a PDF's tile exactly in the row's estimate, narrowed but never shorter", () => {
+    expect(filesHeightOf([report], 720)).toBe(6 + 237);
+    expect(filesHeightOf([report], 200)).toBe(6 + 237);
+    // Beside a picture, one row as tall as the PDF; beside a video too.
+    expect(filesHeightOf([report, photo], 720)).toBe(6 + 237);
+    expect(filesHeightOf([report, clip], 720)).toBe(6 + 237);
+    // Two PDFs and a picture wrap at 400: 240 + 6 + 240 is too wide.
+    expect(filesHeightOf([report, { ...report, id: "r-2" }, photo], 400)).toBe(6 + 237 + 6 + 237);
+    // Then a sound's row under the tiles.
+    expect(filesHeightOf([report, sound], 720)).toBe(6 + 237 + 6 + 56);
+  });
+
+  it("says a PDF's pages and size, and why one is only a card", () => {
+    expect(pdfDetail(3, 412_000)).toBe("PDF · 3 pages · 412 KB");
+    expect(pdfDetail(1, 412_000)).toBe("PDF · 1 page · 412 KB");
+    expect(pdfDetail(1200, 412_000)).toBe("PDF · 1,200 pages · 412 KB");
+    expect(pdfDetail(null, 412_000)).toBe("PDF · 412 KB");
+    expect(pdfUnopenableDetail("locked", 1_100_000)).toBe("PDF · 1.1 MB · locked with a password");
+    expect(pdfUnopenableDetail("broken", 1_100_000)).toBe("PDF · 1.1 MB · can't open this here");
+    expect(pdfPageWords(1, 3)).toBe("Page 1 of 3");
   });
 });

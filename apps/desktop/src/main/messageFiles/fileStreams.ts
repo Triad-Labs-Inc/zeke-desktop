@@ -278,3 +278,40 @@ export const mediaBody = (
     },
   });
 };
+
+/**
+ * A whole file's body read into memory, for the window's PDF reader:
+ * exactly `size` bytes (the file's, from its message), each chunk within
+ * `stallMillis`, else it fails as the connection and the body is
+ * cancelled, so a body a proxy cut short, compressed or lengthened never
+ * passes for the file. Memory only: nothing is written anywhere.
+ */
+export const readWholeBody = (body: FileBody, size: number, stallMillis = bodyStallMillis) =>
+  Effect.tryPromise({
+    try: async () => {
+      const reader = body.body.getReader();
+      const joined = new Uint8Array(size);
+      let received = 0;
+      try {
+        while (true) {
+          const chunk = await nextChunk(reader, stallMillis);
+          if (chunk.done) {
+            break;
+          }
+          if (received + chunk.value.length > size) {
+            throw new Error("longer than said");
+          }
+          joined.set(chunk.value, received);
+          received += chunk.value.length;
+        }
+      } catch (error) {
+        reader.cancel().catch(() => {});
+        throw error;
+      }
+      if (received !== size) {
+        throw new Error("shorter than said");
+      }
+      return joined;
+    },
+    catch: () => new ServerUnreachable({ reason: "network" }),
+  }).pipe(Effect.onError(() => Effect.sync(body.cancel)));

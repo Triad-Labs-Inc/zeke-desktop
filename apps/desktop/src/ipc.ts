@@ -9,6 +9,7 @@ import type {
   DraftPlace,
   MessageFilePlaceView,
   MessageFilesViewEncoded,
+  PdfUnopenableReason,
   SlackFilePlaceView,
   ComposerChoicesViewEncoded,
   CustomEmojiViewEncoded,
@@ -222,6 +223,8 @@ export const IpcChannel = {
   showDownloadedFile: "message-files:show-downloaded",
   retryMessageFile: "message-files:retry",
   mediaPlayFailed: "message-files:media-play-failed",
+  readMessagePdf: "message-files:read-pdf",
+  pdfOpenFailed: "message-files:pdf-open-failed",
   downloadSlackFile: "message-files:download-slack-file",
   showDownloadedSlackFile: "message-files:show-downloaded-slack-file",
   /** Main to window: a file turned out gone, its picture waits or loads again, a download moved on. */
@@ -513,11 +516,25 @@ export const messageFilesChannels = [
   IpcChannel.showDownloadedFile,
   IpcChannel.retryMessageFile,
   IpcChannel.mediaPlayFailed,
+  IpcChannel.readMessagePdf,
+  IpcChannel.pdfOpenFailed,
   IpcChannel.downloadSlackFile,
   IpcChannel.showDownloadedSlackFile,
 ] as const;
 
 export type MessageFilesChannel = (typeof messageFilesChannels)[number];
+
+/**
+ * What `readMessagePdf` answers: the PDF's bytes, read whole into memory
+ * (never written anywhere); `gone` once the server said it no longer has
+ * the file for the person (the files view says so too); `unavailable`
+ * for anything else that failed (the connection, the sign-in being
+ * checked, an answer that did not add up), which Try again asks again.
+ */
+export type MessagePdfAnswer =
+  | { readonly status: "ok"; readonly bytes: Uint8Array }
+  | { readonly status: "gone" }
+  | { readonly status: "unavailable" };
 
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
@@ -1448,7 +1465,9 @@ export interface ZekeApi {
    * `null` (and `null` sizes) when it cannot make one. Its upload waits for
    * this, a few seconds at most. For a video, the preview is its poster,
    * the sizes its frame's, and `durationMillis` its length, as the
-   * window's player read them (`null` when it could not).
+   * window's player read them (`null` when it could not). For a PDF, the
+   * preview is its first page, the sizes that page's as drawn, and `pages`
+   * its number of pages, as the window's reader counted them.
    */
   setAttachmentPreview(
     draft: DraftPlace,
@@ -1457,12 +1476,13 @@ export interface ZekeApi {
     width: number | null,
     height: number | null,
     durationMillis?: number | null,
+    pages?: number | null,
   ): Promise<AttachmentsViewEncoded>;
   /**
    * The bytes of the image attachment `attachmentId` (at most 32 MB), for
    * the window to make its preview from when it has no `File` of its own
-   * (a file from the chooser); for a video, the whole file (at most
-   * 100 MiB), for its player; `null` otherwise.
+   * (a file from the chooser); for a video, a sound or a PDF, the whole
+   * file (at most 100 MiB), for its player or reader; `null` otherwise.
    */
   readAttachmentImage(draft: DraftPlace, attachmentId: string): Promise<Uint8Array | null>;
   /** Removes an attachment: its upload stops, and the server's copy goes. */
@@ -1522,6 +1542,24 @@ export interface ZekeApi {
    * whole; a play the connection failed marks nothing.
    */
   mediaPlayFailed(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
+  /**
+   * The bytes of the PDF at `place` (a file of a message the window shows
+   * whose `media` is a PDF), for the window's reader: read whole into the
+   * main process's memory with the account's token and handed over, never
+   * written to the disk. The window keeps them only while its reader is
+   * open.
+   */
+  readMessagePdf(place: MessageFilePlaceView): Promise<MessagePdfAnswer>;
+  /**
+   * The window's reader could not open the PDF it was handed (`locked`
+   * with a password, or `broken`): the main process marks it `unopenable`
+   * for the run, only if it handed over the bytes whole.
+   */
+  pdfOpenFailed(
+    accountId: string,
+    fileId: string,
+    reason: PdfUnopenableReason,
+  ): Promise<MessageFilesViewEncoded>;
   /**
    * Saves the Slack file left in Slack at `place` (one the window shows
    * with Download, named by its message and its position) to the

@@ -5,8 +5,17 @@ import type { MessageFilesViewEncoded, MessagesViewEncoded } from "@zeke/shared"
 import { messageFileUrl, messageMediaUrl } from "@zeke/shared/messageFileUrls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { pdfTileHeight } from "../src/renderer/lib/messageFiles.ts";
+import { maxColumnHeight } from "../src/renderer/lib/pdfReader.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { forgetPlaybackForTests } from "../src/renderer/lib/mediaPlayback.ts";
+import {
+  type PdfDocument,
+  PdfNotOpened,
+  PdfOpenFailed,
+  type PdfOpening,
+  pdfWork,
+} from "../src/renderer/lib/pdf.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -115,7 +124,11 @@ const messagesView = (
 
 function renderFiles(
   messages: ReadonlyArray<MessageEncoded>,
-  options: { thread?: OpenThread; messageFiles?: MessageFilesViewEncoded } = {},
+  options: {
+    thread?: OpenThread;
+    messageFiles?: MessageFilesViewEncoded;
+    readMessagePdf?: Window["zeke"]["readMessagePdf"];
+  } = {},
 ) {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
@@ -158,6 +171,7 @@ function renderFiles(
     },
     messages: messagesView(messages, options.thread ?? null),
     ...(options.messageFiles === undefined ? {} : { messageFiles: options.messageFiles }),
+    ...(options.readMessagePdf === undefined ? {} : { readMessagePdf: options.readMessagePdf }),
   });
   render(<App />);
   return zeke;
@@ -1699,5 +1713,499 @@ describe("players under Settings", () => {
     act(() => zeke.pushOpenSettings("general"));
     await screen.findByRole("heading", { name: "General" });
     expect(paused.mock.contexts).toContain(list.querySelector("audio"));
+  });
+});
+
+const paper = (id: string, name: string, extra: Partial<FileEncoded> = {}): FileEncoded => ({
+  id,
+  name,
+  size: 412_000,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: true,
+  media: { kind: "pdf", durationMillis: null, pages: 3 },
+  ...extra,
+});
+
+/** jsdom lays nothing out: every page counts as near the view. */
+class NearObserver {
+  constructor(
+    private readonly callback: (
+      entries: ReadonlyArray<{ isIntersecting: boolean; target: Element }>,
+    ) => void,
+  ) {}
+  observe(target: Element) {
+    this.callback([{ isIntersecting: true, target }]);
+  }
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+class QuietResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+/**
+ * A PDF of `pageCount` letter pages in place of pdf.js (jsdom has no
+ * canvas or workers), drawn at once unless `drawing` says otherwise,
+ * recording what the reader asked of it.
+ */
+function fakePdf(
+  pageCount = 3,
+  drawing: (page: number) => Promise<"drawn" | "cancelled"> = () => Promise.resolve("drawn"),
+) {
+  const closed = vi.fn<() => Promise<void>>(() => Promise.resolve());
+  const drawn: Array<{ page: number; scale: number }> = [];
+  const texts: Array<number> = [];
+  const sizesRead: Array<number> = [];
+  const document: PdfDocument = {
+    pageCount,
+    pageSize: (page) => {
+      sizesRead.push(page);
+      return Promise.resolve({ width: 816, height: 1056 });
+    },
+    draw: (page, _canvas, scale) => {
+      drawn.push({ page, scale });
+      return { done: drawing(page), cancel: () => undefined };
+    },
+    drawText: (page) => {
+      texts.push(page);
+      return { done: Promise.resolve("drawn"), cancel: () => undefined };
+    },
+    release: () => undefined,
+    close: closed,
+  };
+  return { document, closed, drawn, texts, sizesRead };
+}
+
+const opening = (document: Promise<PdfDocument>): PdfOpening => ({
+  document,
+  cancel: () => undefined,
+});
+
+const pdfBytes = () => Promise.resolve({ status: "ok" as const, bytes: new Uint8Array([37, 80]) });
+
+const stubLayout = () => {
+  vi.stubGlobal("IntersectionObserver", NearObserver);
+  vi.stubGlobal("ResizeObserver", QuietResizeObserver);
+};
+
+describe("PDFs in a saved message", () => {
+  it("shows its first page, its name and its pages, and loads nothing of it before a press", async () => {
+    const open = vi.spyOn(pdfWork, "open");
+    const zeke = renderFiles([
+      message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] }),
+    ]);
+    const list = await mainList();
+    const tile = within(list).getByRole("button", { name: "Open notes.pdf" });
+    expect(tile.closest<HTMLElement>("[data-pdf-tile]")!.style.width).toBe("260px");
+    expect(tile.querySelector("img")!.getAttribute("src")).toBe(
+      messageFileUrl(placeOf("m-1", "f-1"), "preview"),
+    );
+    expect(within(tile).getByText("PDF · 3 pages · 412 KB")).toBeTruthy();
+    expect(tile.getAttribute("aria-describedby")).not.toBeNull();
+    expect(within(list).getByRole("button", { name: "Download notes.pdf" })).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    expect(zeke.messageFileCalls).toEqual([]);
+  });
+
+  it("lays a PDF beside pictures as a 240-wide tile, the list named for both", async () => {
+    renderFiles([
+      message("m-1", "Both.", { files: [photo("f-1", "one.jpg"), paper("f-2", "notes.pdf")] }),
+    ]);
+    const list = await mainList();
+    expect(within(list).getByRole("list", { name: "Pictures and PDFs" })).toBeTruthy();
+    expect(
+      within(list)
+        .getByRole("button", { name: "Open notes.pdf" })
+        .closest<HTMLElement>("[data-pdf-tile]")!.style.width,
+    ).toBe("240px");
+  });
+
+  it("opens the reader on a press, reads the bytes as media, and says the page and the zoom", async () => {
+    stubLayout();
+    const pdf = fakePdf();
+    const open = vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(pdf.document)));
+    const user = userEvent.setup();
+    const zeke = renderFiles(
+      [message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] })],
+      { readMessagePdf: pdfBytes },
+    );
+    await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    expect(await within(reader).findByText("Page 1 of 3")).toBeTruthy();
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "readMessagePdf",
+      place: placeOf("m-1", "f-1"),
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    // Only the pages near the view are mounted: jsdom lays nothing out, so
+    // its view counts as 800 high, which reaches page 2.
+    expect(within(reader).getAllByRole("group", { name: /^Page \d$/ })).toHaveLength(2);
+    // Every page's box is reserved from its size: 816 by 1056 at 100%.
+    const first = within(reader).getByRole("group", { name: "Page 1" });
+    expect(first.style.width).toBe("816px");
+    expect(first.style.height).toBe("1056px");
+    expect(pdf.drawn.map((draw) => draw.page).toSorted((a, b) => a - b)).toEqual([1, 2]);
+    // Each page near the view has its text laid over it, and nothing in
+    // the reader is a link.
+    expect(pdf.texts.toSorted((a, b) => a - b)).toEqual([1, 2]);
+    expect(pdf.texts).toHaveLength(reader.querySelectorAll("[data-pdf-page]").length);
+    expect(reader.querySelector("a, .annotationLayer")).toBeNull();
+  });
+
+  it("zooms with −, + and the keys, and Fit width and ⌘0 fit it again", async () => {
+    stubLayout();
+    const pdf = fakePdf();
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(pdf.document)));
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    await within(reader).findByText("Page 1 of 3");
+    const fit = within(reader).getByRole("button", { name: "Fit width" });
+    // jsdom's stage has no width, so fitting it is 100%.
+    expect(within(reader).getByText("100%")).toBeTruthy();
+    expect(fit.getAttribute("aria-pressed")).toBe("true");
+    await user.click(within(reader).getByRole("button", { name: "Zoom in" }));
+    expect(within(reader).getByText("110%")).toBeTruthy();
+    expect(fit.getAttribute("aria-pressed")).toBe("false");
+    expect(within(reader).getByRole("group", { name: "Page 1" }).style.width).toBe("897.6px");
+    await user.keyboard("{Meta>}-{/Meta}");
+    await user.keyboard("{Meta>}-{/Meta}");
+    expect(within(reader).getByText("90%")).toBeTruthy();
+    await user.keyboard("{Meta>}={/Meta}");
+    expect(within(reader).getByText("100%")).toBeTruthy();
+    await user.click(within(reader).getByRole("button", { name: "Zoom out" }));
+    await user.keyboard("{Meta>}0{/Meta}");
+    expect(within(reader).getByText("100%")).toBeTruthy();
+    expect(fit.getAttribute("aria-pressed")).toBe("true");
+    await user.click(within(reader).getByRole("button", { name: "Zoom in" }));
+    await user.click(fit);
+    expect(within(reader).getByText("100%")).toBeTruthy();
+  });
+
+  it("closes on Escape, destroys the document and gives the focus back to the tile", async () => {
+    stubLayout();
+    const pdf = fakePdf();
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(pdf.document)));
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    const tile = within(await mainList()).getByRole("button", { name: "Open notes.pdf" });
+    await user.click(tile);
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    await within(reader).findByText("Page 1 of 3");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(tile);
+    expect(pdf.closed).toHaveBeenCalled();
+  });
+
+  it("downloads from the reader's top bar and from the tile", async () => {
+    stubLayout();
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(fakePdf().document)));
+    const user = userEvent.setup();
+    const zeke = renderFiles(
+      [message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] })],
+      { readMessagePdf: pdfBytes },
+    );
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Download notes.pdf" }));
+    await user.click(within(list).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    await user.click(within(reader).getByRole("button", { name: "Download" }));
+    expect(zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile")).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("says a locked PDF is locked and tells the main process why it did not open", async () => {
+    stubLayout();
+    vi.spyOn(pdfWork, "open").mockImplementation(() =>
+      opening(Promise.reject(new PdfOpenFailed("locked"))),
+    );
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Secret.", { files: [paper("f-1", "secret.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open secret.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "secret.pdf" });
+    expect(
+      await within(reader).findByText("This PDF is locked with a password. Download it instead."),
+    ).toBeTruthy();
+    expect(within(reader).queryByText(/Page \d of/)).toBeNull();
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "pdfOpenFailed",
+      accountId: adaAccount.id,
+      fileId: "f-1",
+      reason: "locked",
+    });
+  });
+
+  it("says a read that failed for the connection could not load, and Try again opens it", async () => {
+    stubLayout();
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(fakePdf().document)));
+    const answers = [
+      { status: "unavailable" as const },
+      { status: "ok" as const, bytes: new Uint8Array(2) },
+    ];
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Far.", { files: [paper("f-1", "far.pdf")] })], {
+      readMessagePdf: () => Promise.resolve(answers.shift()!),
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open far.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "far.pdf" });
+    expect(await within(reader).findByText("This PDF could not be loaded.")).toBeTruthy();
+    await user.click(within(reader).getByRole("button", { name: "Try again" }));
+    expect(await within(reader).findByText("Page 1 of 3")).toBeTruthy();
+    expect(zeke.messageFileCalls.filter((call) => call.name === "pdfOpenFailed")).toEqual([]);
+  });
+
+  it("turns into a card that says why once the main process says it did not open, keeping the focus", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Secret.", { files: [paper("f-1", "secret.pdf")] })]);
+    const list = await mainList();
+    within(list).getByRole("button", { name: "Open secret.pdf" }).focus();
+    act(() => {
+      zeke.pushMessageFiles(
+        filesView({ unopenable: [{ accountId: adaAccount.id, fileId: "f-1", reason: "locked" }] }),
+      );
+    });
+    expect(list.querySelector("[data-pdf-tile]")).toBeNull();
+    expect(within(list).getByText("PDF · 412 KB · locked with a password")).toBeTruthy();
+    const card = within(list).getByRole("button", { name: "Download secret.pdf" });
+    expect(document.activeElement).toBe(card);
+    await user.click(card);
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("says one the server no longer has is gone, as any file", async () => {
+    const zeke = renderFiles([message("m-1", "Gone.", { files: [paper("f-1", "gone.pdf")] })]);
+    const list = await mainList();
+    act(() => {
+      zeke.pushMessageFiles(
+        filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+      );
+    });
+    expect(list.querySelector("[data-pdf-tile]")).toBeNull();
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+  });
+
+  it("offers the PDF's download in the message's More menu", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Notes.", { files: [paper("f-1", "notes.pdf")] })]);
+    const list = await mainList();
+    const row = rowOf(list, "m-1");
+    await user.hover(row);
+    await user.click(
+      within(within(row).getByRole("toolbar", { name: "Message actions" })).getByRole("button", {
+        name: "More",
+      }),
+    );
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitem", { name: "Download notes.pdf" }));
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("zooms on a pinch, past 100%, its zoom no longer fitting the width", async () => {
+    stubLayout();
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(fakePdf().document)));
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    await within(reader).findByText("Page 1 of 3");
+    const stage = reader.querySelector<HTMLElement>("[data-pdf-stage]")!;
+    // A wheel without Control scrolls, and zooms nothing.
+    fireEvent.wheel(stage, { deltaY: -50 });
+    expect(within(reader).getByText("100%")).toBeTruthy();
+    fireEvent.wheel(stage, { deltaY: -50, ctrlKey: true });
+    expect(within(reader).getByText("165%")).toBeTruthy();
+    expect(
+      within(reader).getByRole("button", { name: "Fit width" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("shows page 1's preview until page 1 is drawn", async () => {
+    stubLayout();
+    const firstDrawn = Promise.withResolvers<"drawn" | "cancelled">();
+    const pdf = fakePdf(3, (page) => (page === 1 ? firstDrawn.promise : Promise.resolve("drawn")));
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(pdf.document)));
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "The notes.", { files: [paper("f-1", "notes.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    const first = await within(reader).findByRole("group", { name: "Page 1" });
+    expect(first.querySelector("img")!.getAttribute("src")).toBe(
+      messageFileUrl(placeOf("m-1", "f-1"), "preview"),
+    );
+    expect(within(reader).getByRole("group", { name: "Page 2" }).querySelector("img")).toBeNull();
+    await act(async () => {
+      firstDrawn.resolve("drawn");
+      await firstDrawn.promise;
+    });
+    expect(first.querySelector("img")).toBeNull();
+    expect(first.querySelector("canvas")).not.toBeNull();
+  });
+
+  it("mounts only a handful of a hundred thousand pages, and reads only their sizes", async () => {
+    stubLayout();
+    const pdf = fakePdf(100_000);
+    vi.spyOn(pdfWork, "open").mockReturnValue(opening(Promise.resolve(pdf.document)));
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "Huge.", { files: [paper("f-1", "huge.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open huge.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "huge.pdf" });
+    expect(await within(reader).findByText("Page 1 of 100,000")).toBeTruthy();
+    expect(reader.querySelectorAll("[data-pdf-page]").length).toBeLessThan(6);
+    expect(pdf.sizesRead.length).toBeLessThan(6);
+    // A column of every page would be taller than a browser lays out: its box is held.
+    const column = reader.querySelector<HTMLElement>("[data-pdf-stage] > div")!;
+    expect(Number.parseFloat(column.style.height)).toBe(maxColumnHeight);
+  });
+
+  it("offers Try again, and marks nothing, when pdf.js could not open it now", async () => {
+    stubLayout();
+    const answers: Array<() => Promise<PdfDocument>> = [
+      () => Promise.reject(new PdfNotOpened()),
+      () =>
+        Promise.resolve({
+          ...fakePdf().document,
+          pageSize: () => Promise.reject(new PdfNotOpened()),
+        }),
+      () => Promise.resolve(fakePdf().document),
+    ];
+    vi.spyOn(pdfWork, "open").mockImplementation(() => opening(answers.shift()!()));
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Notes.", { files: [paper("f-1", "notes.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    // The worker broke, then a page's size could not be read: neither says anything of the file.
+    for (let failure = 0; failure < 2; failure++) {
+      expect(await within(reader).findByText("This PDF could not be loaded.")).toBeTruthy();
+      await user.click(within(reader).getByRole("button", { name: "Try again" }));
+    }
+    expect(await within(reader).findByText("Page 1 of 3")).toBeTruthy();
+    expect(zeke.messageFileCalls.filter((call) => call.name === "pdfOpenFailed")).toEqual([]);
+  });
+
+  it("turns to Try again when pdf.js's worker breaks under an open PDF, and opens it again", async () => {
+    stubLayout();
+    const pdfs = [
+      // The worker broke: every drawing fails as the session fails it.
+      fakePdf(3, () => Promise.reject(new PdfNotOpened())),
+      fakePdf(),
+    ];
+    const open = vi
+      .spyOn(pdfWork, "open")
+      .mockImplementation(() => opening(Promise.resolve(pdfs.shift()!.document)));
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Notes.", { files: [paper("f-1", "notes.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+    expect(await within(reader).findByText("This PDF could not be loaded.")).toBeTruthy();
+    expect(reader.querySelector("[data-pdf-page]")).toBeNull();
+    await user.click(within(reader).getByRole("button", { name: "Try again" }));
+    expect(await within(reader).findByText("Page 1 of 3")).toBeTruthy();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(zeke.messageFileCalls.filter((call) => call.name === "pdfOpenFailed")).toEqual([]);
+  });
+
+  it("gives the focus to the card in the tile's place when the PDF turned out locked", async () => {
+    stubLayout();
+    vi.spyOn(pdfWork, "open").mockImplementation(() =>
+      opening(Promise.reject(new PdfOpenFailed("locked"))),
+    );
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Secret.", { files: [paper("f-1", "secret.pdf")] })], {
+      readMessagePdf: pdfBytes,
+    });
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open secret.pdf" }));
+    const reader = await screen.findByRole("dialog", { name: "secret.pdf" });
+    await within(reader).findByText("This PDF is locked with a password. Download it instead.");
+    // The main process takes the report and makes the tile a card meanwhile.
+    act(() => {
+      zeke.pushMessageFiles(
+        filesView({ unopenable: [{ accountId: adaAccount.id, fileId: "f-1", reason: "locked" }] }),
+      );
+    });
+    expect(list.querySelector("[data-pdf-tile]")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(
+      within(list).getByRole("button", { name: "Download secret.pdf" }),
+    );
+  });
+
+  it("closes, destroying the document, when its message is deleted or its channel leaves the screen", async () => {
+    stubLayout();
+    const pdfs: Array<ReturnType<typeof fakePdf>> = [];
+    vi.spyOn(pdfWork, "open").mockImplementation(() => {
+      const pdf = fakePdf();
+      pdfs.push(pdf);
+      return opening(Promise.resolve(pdf.document));
+    });
+    const user = userEvent.setup();
+    const notes = message("m-1", "Notes.", { files: [paper("f-1", "notes.pdf")] });
+    const zeke = renderFiles([notes, message("m-2", "After")], { readMessagePdf: pdfBytes });
+    const openIt = async () => {
+      await user.click(within(await mainList()).getByRole("button", { name: "Open notes.pdf" }));
+      const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
+      await within(reader).findByText("Page 1 of 3");
+    };
+    await openIt();
+    const dropped = messagesView([message("m-2", "After")]);
+    act(() =>
+      zeke.pushMessages({ ...dropped, channel: { ...dropped.channel!, droppedIds: ["m-1"] } }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(pdfs[0]!.closed).toHaveBeenCalled();
+
+    act(() => zeke.pushMessages(messagesView([notes])));
+    await openIt();
+    const elsewhere = messagesView([notes]);
+    act(() =>
+      zeke.pushMessages({ ...elsewhere, channel: { ...elsewhere.channel!, channelId: "c-other" } }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(pdfs[1]!.closed).toHaveBeenCalled();
+  });
+
+  it("makes its tile exactly as tall as the row's estimate counts", async () => {
+    renderFiles([message("m-1", "Notes.", { files: [paper("f-1", "notes.pdf")] })]);
+    const tile = (await mainList()).querySelector<HTMLElement>("[data-pdf-tile]")!;
+    const [top, footer] = Array.from(
+      tile.querySelectorAll<HTMLElement>("button > span[style]"),
+      (part) => Number.parseFloat(part.style.height),
+    );
+    // A border-box of 1 above and 1 below, filled by its top and its footer.
+    expect(Number.parseFloat(tile.style.height)).toBe(2 + top! + footer!);
+    expect(Number.parseFloat(tile.style.height)).toBe(pdfTileHeight);
   });
 });

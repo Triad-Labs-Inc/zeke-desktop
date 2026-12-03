@@ -2,6 +2,7 @@ import { messageFileUrl } from "@zeke/shared/messageFileUrls";
 import {
   ExternalLinkIcon,
   FileAudioIcon,
+  FileTextIcon,
   ImageIcon,
   type LucideIcon,
   VideoIcon,
@@ -31,6 +32,7 @@ import {
   imageTile,
   type MessageFileValues,
   type MessagePlace,
+  pdfUnopenableDetail,
   singleImageBox,
   slackFileDetail,
   slackFilePlaceOf,
@@ -42,9 +44,11 @@ import {
   tileBoxOf,
   tileNotLoadedSentence,
   tileSourceOf,
+  tilesLabel,
 } from "../lib/messageFiles.ts";
 import { MessageAudio } from "./message-audio.tsx";
 import { listScroller, listTextBox } from "./message-delete.tsx";
+import { MessagePdf } from "./message-pdf.tsx";
 import { MessageVideo } from "./message-video.tsx";
 import {
   downloadingTooFastSentence,
@@ -69,7 +73,7 @@ import { Progress } from "./ui/progress.tsx";
 /**
  * The files of a saved message, under its text: its pictures first (one
  * in a box of its own shape up to 360 by 280, several as 150 by 110 tiles
- * in wrapping rows; videos among them), then a sound's row or a card for
+ * in wrapping rows; videos and PDFs among them), then a sound's row or a card for
  * every other file, in order, then, for a
  * message from Slack, a card for each Slack file not among its files
  * ({@link SlackFileCard}). Memoised on plain values, like the row that
@@ -146,11 +150,11 @@ export const MessageFiles = memo(function MessageFiles({
 });
 
 /**
- * A message's own files: its tiles (pictures and videos, in its order),
+ * A message's own files: its tiles (pictures, videos and PDFs, in its order),
  * then its rows (sounds and cards, in its order), as {@link MessageFiles}
  * lays them out. A message of
  * pictures alone lays them out as before: one in its own box, several as
- * tiles; a video takes its own box among them.
+ * tiles; a video or a PDF takes its own box among them.
  */
 function OwnFiles({
   place,
@@ -173,6 +177,15 @@ function OwnFiles({
   const tileOf = (file: MessageFileValues, alone: boolean) =>
     shapeOf(file) === "video" ? (
       <PlayableVideo place={place} messageId={messageId} file={file} box={tileBoxOf(file, alone)} />
+    ) : shapeOf(file) === "pdf" ? (
+      <ReadablePdf
+        place={place}
+        messageId={messageId}
+        file={file}
+        width={tileBoxOf(file, alone).width}
+        authorName={authorName}
+        sentAt={sentAt}
+      />
     ) : (
       <MessageImage
         {...picture}
@@ -181,16 +194,12 @@ function OwnFiles({
         scales={alone}
       />
     );
-  const onlyPictures = tiles.every((file) => shapeOf(file) === "image");
   return (
     <>
       {tiles.length === 1 ? (
         tileOf(tiles[0]!, true)
       ) : tiles.length > 1 ? (
-        <ul
-          aria-label={onlyPictures ? "Pictures" : "Pictures and videos"}
-          className="flex flex-wrap items-start gap-1.5"
-        >
+        <ul aria-label={tilesLabel(tiles)} className="flex flex-wrap items-start gap-1.5">
           {tiles.map((file) => (
             <li key={file.id} className="max-w-full">
               {tileOf(file, false)}
@@ -693,6 +702,58 @@ function useFocusKeptOnSwap(swapped: boolean) {
       }
     },
   };
+}
+
+/**
+ * A PDF as its tile ({@link MessagePdf}), or, once the reader could not
+ * open it this run though it was handed its bytes whole (`unopenable`), as
+ * a card that says why and downloads: "PDF · 1.1 MB · locked with a
+ * password", "PDF · 1.1 MB · can't open this here". A file the server no
+ * longer has (or a download found gone) is the card that says so. The
+ * focus on the tile moves to the card's button.
+ */
+function ReadablePdf({
+  place,
+  messageId,
+  file,
+  width,
+  authorName,
+  sentAt,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  file: MessageFileValues;
+  width: number;
+  authorName: string | null;
+  sentAt: string;
+}) {
+  const { unopenable, unavailable, download } = useFileState(place.accountId, file.id);
+  const card = unopenable !== null || unavailable || download?.status === "gone";
+  const keeper = useFocusKeptOnSwap(card);
+  return (
+    // `data-file-id`: the reader, open when the tile turns into a card,
+    // gives the focus back to the card through it.
+    <div className="contents" data-file-id={file.id} {...keeper}>
+      {card ? (
+        <MessageFileCard
+          place={place}
+          messageId={messageId}
+          file={file}
+          icon={FileTextIcon}
+          detail={pdfUnopenableDetail(unopenable ?? "broken", file.size)}
+        />
+      ) : (
+        <MessagePdf
+          place={place}
+          messageId={messageId}
+          file={file}
+          width={width}
+          authorName={authorName}
+          sentAt={sentAt}
+        />
+      )}
+    </div>
+  );
 }
 
 /**

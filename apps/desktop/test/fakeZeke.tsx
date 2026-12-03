@@ -20,6 +20,7 @@ import type {
   MessageFilePlaceView,
   SlackFilePlaceView,
   MessageFilesViewEncoded,
+  PdfUnopenableReason,
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
@@ -411,6 +412,7 @@ export const noMessageFilesView: MessageFilesViewEncoded = {
   slackDownloads: [],
   refused: [],
   unplayable: [],
+  unopenable: [],
 };
 
 /** One call about the files of saved messages, as the window made it. */
@@ -427,6 +429,13 @@ export type MessageFileCallRecord =
       readonly name: "showDownloadedFile" | "retryMessageFile" | "mediaPlayFailed";
       readonly accountId: string;
       readonly fileId: string;
+    }
+  | { readonly name: "readMessagePdf"; readonly place: MessageFilePlaceView }
+  | {
+      readonly name: "pdfOpenFailed";
+      readonly accountId: string;
+      readonly fileId: string;
+      readonly reason: PdfUnopenableReason;
     };
 
 export function stubZeke(
@@ -517,6 +526,8 @@ export function stubZeke(
     filesWithPaths?: ReadonlyArray<string>;
     /** The files of saved messages, as the main process knows them; nothing known by default. */
     messageFiles?: MessageFilesViewEncoded;
+    /** What `readMessagePdf` answers; `unavailable` by default. */
+    readMessagePdf?: ZekeApi["readMessagePdf"];
     titleBar?: TitleBar;
     /** The sidebar's width when the window opened; 300 by default. */
     sidebarWidth?: number;
@@ -1144,18 +1155,29 @@ export function stubZeke(
         draft,
         files.map((file) => file.name),
       ),
-    setAttachmentPreview: (draft, attachmentId, preview, width, height, durationMillis) =>
-      durationMillis === undefined || durationMillis === null
-        ? respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height)
-        : respondAttachments(
+    setAttachmentPreview: (draft, attachmentId, preview, width, height, durationMillis, pages) =>
+      pages !== undefined && pages !== null
+        ? respondAttachments(
             "setAttachmentPreview",
             draft,
             attachmentId,
             preview,
             width,
             height,
-            durationMillis,
-          ),
+            durationMillis ?? null,
+            pages,
+          )
+        : durationMillis === undefined || durationMillis === null
+          ? respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height)
+          : respondAttachments(
+              "setAttachmentPreview",
+              draft,
+              attachmentId,
+              preview,
+              width,
+              height,
+              durationMillis,
+            ),
     fileHasPath: (file) => options.filesWithPaths?.includes(file.name) === true,
     readAttachmentImage: (draft, attachmentId) => {
       attachmentCalls.push({ name: "readAttachmentImage", draft, args: [attachmentId] });
@@ -1210,6 +1232,14 @@ export function stubZeke(
     },
     mediaPlayFailed: (accountId, fileId) => {
       messageFileCalls.push({ name: "mediaPlayFailed", accountId, fileId });
+      return Promise.resolve(currentMessageFiles);
+    },
+    readMessagePdf: (place) => {
+      messageFileCalls.push({ name: "readMessagePdf", place });
+      return options.readMessagePdf?.(place) ?? Promise.resolve({ status: "unavailable" });
+    },
+    pdfOpenFailed: (accountId, fileId, reason) => {
+      messageFileCalls.push({ name: "pdfOpenFailed", accountId, fileId, reason });
       return Promise.resolve(currentMessageFiles);
     },
     downloadSlackFile: (place) => {

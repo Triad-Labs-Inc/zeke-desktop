@@ -3,10 +3,12 @@ import {
   canDecodeForPreview,
   filePreviewMaxSize,
   maxImageSide,
+  maxPdfPages,
   previewDecodeMaxPixels,
   previewSourceMaxSize,
 } from "@zeke/shared/messageFileRules";
 import { playerDurationMillis } from "./mediaPlayback.ts";
+import { pdfWork } from "./pdf.ts";
 
 /**
  * The preview the window makes of an image it attaches (the main process
@@ -108,7 +110,7 @@ export async function mayDecodeForPreview(image: Blob): Promise<boolean> {
 }
 
 async function encode(
-  bitmap: ImageBitmap | HTMLVideoElement,
+  bitmap: ImageBitmap | HTMLVideoElement | HTMLCanvasElement,
   attempt: PreviewAttempt,
 ): Promise<Blob | null> {
   if (typeof OffscreenCanvas !== "undefined") {
@@ -276,14 +278,98 @@ function readSoundLengthInBrowser(sound: Blob): Promise<number | null> {
 }
 
 /**
+ * A PDF's preview and page count, as the window read them: the preview its
+ * first page drawn and encoded as an image's preview is (`null` when it
+ * could not be drawn under the cap), `pages` how many it has (`null` past
+ * `maxPdfPages`, more than any message says).
+ */
+export interface MadePdfPreview {
+  readonly preview: MadePreview | null;
+  readonly pages: number | null;
+}
+
+/**
+ * Opens `pdf` from the person's own bytes (`pdfWork`, the same safe open
+ * the reader uses) and draws its first page on a canvas at the preview's
+ * size, encoded as an image's preview is. `null`, no preview and no page
+ * count, when it does not open: locked with a password, broken, or pdf.js
+ * could not open it now. Once `signal` aborts (the preview's time limit
+ * passed), the open is cancelled or the drawing stopped, and the document
+ * is destroyed; it is destroyed when it ends anyway, its bytes with it,
+ * and the canvas's bitmap is let go whatever happened.
+ */
+async function makePdfPreviewInBrowser(
+  pdf: Blob,
+  signal?: AbortSignal,
+): Promise<MadePdfPreview | null> {
+  // A function, so each check reads the signal as it is then.
+  const aborted = () => signal?.aborted === true;
+  const bytes = new Uint8Array(await pdf.arrayBuffer());
+  if (aborted()) {
+    return null;
+  }
+  const opening = pdfWork.open(bytes);
+  const stopOpen = () => opening.cancel();
+  signal?.addEventListener("abort", stopOpen, { once: true });
+  const opened = await opening.document.catch(() => null);
+  signal?.removeEventListener("abort", stopOpen);
+  if (opened === null) {
+    opening.cancel();
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  let drawing: { cancel(): void } | null = null;
+  const stopDrawing = () => drawing?.cancel();
+  signal?.addEventListener("abort", stopDrawing, { once: true });
+  try {
+    if (aborted()) {
+      return null;
+    }
+    const pages =
+      Number.isInteger(opened.pageCount) && opened.pageCount >= 1 && opened.pageCount <= maxPdfPages
+        ? opened.pageCount
+        : null;
+    const page = await opened.pageSize(1);
+    const width = Math.max(1, Math.round(page.width));
+    const height = Math.max(1, Math.round(page.height));
+    const [first] = previewAttempts(width, height);
+    if (first === undefined) {
+      return { preview: null, pages };
+    }
+    const task = opened.draw(1, canvas, first.width / page.width, 1);
+    drawing = task;
+    if ((await task.done) !== "drawn" || aborted()) {
+      return { preview: null, pages };
+    }
+    for (const attempt of previewAttempts(width, height)) {
+      const blob = await encode(canvas, attempt);
+      if (aborted()) {
+        return null;
+      }
+      if (blob !== null && blob.size <= filePreviewMaxSize) {
+        return { preview: { bytes: await blob.arrayBuffer(), width, height }, pages };
+      }
+    }
+    return { preview: null, pages };
+  } finally {
+    signal?.removeEventListener("abort", stopDrawing);
+    canvas.width = 0;
+    canvas.height = 0;
+    await opened.close().catch(() => undefined);
+  }
+}
+
+/**
  * The browser's image work, which includes a sound's length (read by a
- * player, as a video's poster is); tests replace each (jsdom decodes no
- * image and plays no media).
+ * player, as a video's poster is) and a PDF's first page (drawn by
+ * `pdf.ts`); tests replace each (jsdom decodes no image, plays no media
+ * and draws no PDF).
  */
 export const imageWork = {
   makePreview: makePreviewInBrowser,
   makeVideoPoster: makeVideoPosterInBrowser,
   readSoundLength: readSoundLengthInBrowser,
+  makePdfPreview: makePdfPreviewInBrowser,
 };
 
 /**
@@ -320,14 +406,19 @@ const previewQueue = oneAtATime(previewQueueHoldMillis);
 /**
  * `work` run in turn with every other preview (one decode at a time),
  * answering `null` when it fails or takes longer than
- * {@link previewTimeLimitMillis} once begun.
+ * {@link previewTimeLimitMillis} once begun, when `work`'s signal aborts.
  */
-const inTurn = <T>(work: () => Promise<T | null>): Promise<T | null> =>
+const inTurn = <T>(work: (signal: AbortSignal) => Promise<T | null>): Promise<T | null> =>
   previewQueue(() => {
-    const busy = work().catch(() => null);
+    // Aborted once the time limit passed: work that can stop (a PDF's) does.
+    const limit = new AbortController();
+    const busy = work(limit.signal).catch(() => null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), previewTimeLimitMillis);
+      timer = setTimeout(() => {
+        limit.abort();
+        resolve(null);
+      }, previewTimeLimitMillis);
     });
     const result = Promise.race([busy, late]).finally(() => clearTimeout(timer));
     return { busy, result };
@@ -344,3 +435,7 @@ export const soundLengthOf = (sound: Blob): Promise<number | null> =>
 /** {@link imageWork}'s preview of `image`, in turn ({@link inTurn}). */
 export const previewOf = (image: Blob): Promise<MadePreview | null> =>
   inTurn(() => imageWork.makePreview(image));
+
+/** {@link imageWork}'s preview and page count of `pdf`, in turn ({@link inTurn}). */
+export const pdfPreviewOf = (pdf: Blob): Promise<MadePdfPreview | null> =>
+  inTurn((signal) => imageWork.makePdfPreview(pdf, signal));

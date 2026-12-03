@@ -7,6 +7,7 @@ import {
   type MessageFilePlace,
   type MessageFilesView,
   NotSignedIn,
+  type PdfUnopenableReason,
   SlackFileTryLater,
   SlackFileUnreachable,
   type SlackFileDownloadStatus,
@@ -19,12 +20,14 @@ import {
 import {
   type FileKind,
   isMediaKind,
+  maxFileSize,
   type MediaKind,
   mediaFamilyOf,
   type PreviewKind,
 } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
 import path from "node:path";
+import type { MessagePdfAnswer } from "../../ipc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -52,12 +55,14 @@ import {
   PreviewRefused,
   readImageHead,
   readPreviewBody,
+  readWholeBody,
   resumedBody,
 } from "./fileStreams.ts";
 import {
   downloadProgressInterval,
   type FilesState,
   filesViewOf,
+  accountOfFileKey,
   fileKeyOf,
   fileRetryPause,
   mediaSpanOf,
@@ -73,6 +78,7 @@ import {
   withRefused,
   withRetried,
   withUnavailable,
+  withUnopenable,
   withUnplayable,
   withWaiting,
   wholeImagesAtOnce,
@@ -118,6 +124,12 @@ import {
  *   per file at a time, then shows in Finder; it is never opened. On
  *   macOS one that cannot be marked quarantined fails, and nothing is
  *   saved: a script saved unmarked would run with no Gatekeeper prompt.
+ * - A PDF's bytes go to the window's reader whole, over IPC
+ *   (`readPdf`): only a file the message says is a PDF, whose answer says
+ *   that same kind, of exactly the file's size (at most `maxFileSize`),
+ *   read into memory and kept nowhere else, one read at a time. A PDF the
+ *   reader could not open after such a read is `unopenable` for the run
+ *   (`pdfOpenFailed`).
  * - A Slack file left in Slack downloads the same way, through the server,
  *   which streams it from Slack (`ServerApi.readSlackFile`): only one the
  *   window shows with Download (`Messages.heldSlackFile`), one at a time
@@ -289,6 +301,11 @@ const makeMessageFiles = Effect.gen(function* () {
   // (`mediaPlayFailed`), which then starts the record afresh. Memory
   // only, one entry per file played this run.
   const mediaOutcomes = new Map<string, "served" | "unreachable">();
+  // The PDFs whose bytes were handed to the window whole this run, by
+  // `fileKeyOf`: only those can turn `unopenable` (`pdfOpenFailed`).
+  const pdfsHanded = new Set<string>();
+  // One PDF read at a time over the whole app: each holds a whole file in memory.
+  const pdfSlots = yield* Semaphore.make(1);
 
   const publish = Effect.flatMap(Ref.get(state), (current) =>
     listener.changed(filesViewOf(current)),
@@ -678,6 +695,91 @@ const makeMessageFiles = Effect.gen(function* () {
     });
 
   /**
+   * The PDF file at `place` and its media kind and size, while `Messages`
+   * holds its message on screen and the message says it is a PDF of a
+   * size that can be read whole; `undefined` otherwise.
+   */
+  const heldPdf = (place: MessageFilePlace) =>
+    Effect.map(messages.heldFile(place, place.messageId, place.fileId), (held) => {
+      const media = held?.file.media?.kind;
+      return held === undefined ||
+        held.file.kind !== null ||
+        !isMediaKind(media) ||
+        mediaFamilyOf(media) !== "pdf" ||
+        held.file.size <= 0 ||
+        held.file.size > maxFileSize
+        ? undefined
+        : { media, size: held.file.size };
+    });
+
+  /**
+   * The whole PDF of a message on screen, for the window's reader: read
+   * into memory, of exactly the file's size, and handed over; never
+   * written anywhere. Only a file the message says is a PDF, whose answer
+   * says that same kind. The person opened it, so a token refused before
+   * is tried again (as a download is).
+   */
+  const readPdf = (place: MessageFilePlace) =>
+    Effect.gen(function* (): Effect.fn.Return<MessagePdfAnswer> {
+      const held = yield* heldPdf(place);
+      if (held === undefined) {
+        return { status: "unavailable" };
+      }
+      const { media, size } = held;
+      const key = fileKeyOf(place.accountId, place.fileId);
+      if ((yield* Ref.get(state)).unavailable.has(key)) {
+        return { status: "gone" };
+      }
+      const session = yield* sessionFor(place.accountId, true);
+      if (session === undefined) {
+        return { status: "unavailable" };
+      }
+      return yield* Semaphore.withPermit(pdfSlots)(
+        Effect.gen(function* (): Effect.fn.Return<MessagePdfAnswer> {
+          // A read before this one may have taken long: the reader may be
+          // closed and the message gone meanwhile.
+          if ((yield* heldPdf(place)) === undefined) {
+            return { status: "unavailable" };
+          }
+          const opened = yield* server
+            .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
+            .pipe(Effect.result);
+          if (Result.isFailure(opened)) {
+            const kind = classifyReadFailure(opened.failure);
+            if (kind === "gone") {
+              yield* update((now) => withUnavailable(now, session.accountId, place.fileId));
+              return { status: "gone" };
+            }
+            yield* Effect.logWarning(`A PDF could not be read: ${describeFailure(opened.failure)}`);
+            if (kind === "refused") {
+              yield* refuse(session, true);
+            }
+            return { status: "unavailable" };
+          }
+          yield* worked(session);
+          const body = opened.success;
+          if (
+            body.kind !== null ||
+            body.media !== media ||
+            body.range !== undefined ||
+            (body.size !== undefined && body.size !== size)
+          ) {
+            body.cancel();
+            yield* Effect.logWarning("A PDF could not be read: the answer was not the file.");
+            return { status: "unavailable" };
+          }
+          const bytes = yield* readWholeBody(body, size).pipe(Effect.result);
+          if (Result.isFailure(bytes)) {
+            yield* Effect.logWarning("A PDF could not be read: it did not arrive whole.");
+            return { status: "unavailable" };
+          }
+          pdfsHanded.add(key);
+          return { status: "ok", bytes: bytes.success };
+        }),
+      );
+    });
+
+  /**
    * Writes where the download of `fileId` stands: the one way a download's
    * status is set, whoever sets it (a press, the download's own steps).
    */
@@ -1053,8 +1155,13 @@ const makeMessageFiles = Effect.gen(function* () {
       }
     }
     for (const key of mediaOutcomes.keys()) {
-      if (!shown.has(key.slice(0, key.indexOf(" ")))) {
+      if (!shown.has(accountOfFileKey(key))) {
         mediaOutcomes.delete(key);
+      }
+    }
+    for (const key of pdfsHanded) {
+      if (!shown.has(accountOfFileKey(key))) {
+        pdfsHanded.delete(key);
       }
     }
     yield* update((files) => withoutAccounts(files, (accountId) => !shown.has(accountId)));
@@ -1083,6 +1190,15 @@ const makeMessageFiles = Effect.gen(function* () {
     view: Effect.map(Ref.get(state), filesViewOf),
     serve,
     serveMedia,
+    readPdf,
+    pdfOpenFailed: (accountId, fileId, reason) =>
+      Effect.suspend(() =>
+        // Only a PDF whose bytes were handed whole: anything else was
+        // never read here, and is no judgment of the file.
+        pdfsHanded.has(fileKeyOf(accountId, fileId))
+          ? update((current) => withUnopenable(current, { accountId, fileId, reason }))
+          : Effect.void,
+      ),
     downloadFile,
     showDownloadedFile: (accountId, fileId) =>
       Effect.gen(function* () {
@@ -1129,6 +1245,17 @@ export class MessageFiles extends Context.Service<
     serve(rendition: FileRendition, place: MessageFilePlace): Effect.Effect<FileAnswer>;
     /** A video or a sound for the window's player, `range` its `range` header (`serveMedia`). */
     serveMedia(place: MessageFilePlace, range: string | null): Effect.Effect<MediaAnswer>;
+    /** A PDF's whole bytes for the window's reader, in memory only (`readPdf`): never fails. */
+    readPdf(place: MessageFilePlace): Effect.Effect<MessagePdfAnswer>;
+    /**
+     * The window's reader could not open the PDF: `unopenable` for the run,
+     * for `reason`, when its bytes were handed whole, else nothing.
+     */
+    pdfOpenFailed(
+      accountId: string,
+      fileId: string,
+      reason: PdfUnopenableReason,
+    ): Effect.Effect<void>;
     /**
      * Saves the file at `place` to the Downloads folder and shows it in
      * Finder; nothing while its download is out already.

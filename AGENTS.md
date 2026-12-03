@@ -289,8 +289,14 @@ A pnpm workspace run by Turborepo.
   `components/ui/seek-bar.tsx` and `lib/mediaPlayback.ts`, the rules every
   player shares: how a time reads, one plays at a time),
   `message-audio.tsx` (a sound's row among the cards, that plays in
-  place), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
-  (the main process's files view and the window's one large view) and
+  place), `message-pdf.tsx` (a PDF's tile) and `pdf-reader.tsx` (the
+  window's one PDF reader, its rules in `lib/pdfReader.ts`), over
+  `lib/pdf.ts`, the one module that uses pdf.js, and its worker
+  (`lib/pdfWorker.ts`, which loads `lib/pdfWorkerNetwork.ts` first, the
+  guard of `lib/pdfWorkerGuard.ts`, and posts `lib/pdfWorkerSignal.ts`'s
+  refusal when it fails), `image-viewer.tsx` (the large
+  view), `message-files-provider.tsx` (the main process's files view
+  and the window's one large view and one PDF reader) and
   `lib/useMessageFiles.ts` (the files view's store, read per file, and
   their contexts), with `lib/filesWidth.ts` (each list's measured column
   for its rows' estimate) and `lib/useReducedMotion.ts`; see "Files in messages in
@@ -808,7 +814,9 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
     version** and updated on purpose: Alchemy 2 (`alchemy` and the
     `@alchemy.run/*` packages), Drizzle 1.0 (`drizzle-orm`, `drizzle-kit`),
     UI SDK. Better Auth (`better-auth`, `@better-auth/*`) is pinned the same
-    way, because the sign-in page and the tables depend on its internals.
+    way, because the sign-in page and the tables depend on its internals,
+    and so is pdf.js (`pdfjs-dist`), because the text layer's CSS in
+    `styles.css` is copied from it.
 
 ### The window's components and tokens
 
@@ -840,7 +848,8 @@ ui-sdk.dev) as the behaviour layer underneath.
   `--destructive`), and a message video's scrims and control bar
   (`--video-scrim`, `--video-scrim-hover`, `--video-bar`, dark in both
   themes), and the part of a sound played (`--media-played`, the seek
-  bar's card tone), and the small grey Slack mark after a linked
+  bar's card tone), and the PDF reader's stage behind its pages
+  (`--reader-stage`), and the small grey Slack mark after a linked
   channel's name (`--slack-mark`), and the blue of links in a message
   (`--link`, also the focus ring of the message box alone, at 65%;
   every other focus ring stays `--ring`), the grey of a
@@ -2617,6 +2626,14 @@ too. The traps:
   `File` or the whole file `readAttachmentImage` hands it, chosen ones
   read one at a time with the videos), handed over with no preview; one
   whose length could not be read in time goes with none.
+- A PDF's upload waits the same way for its first page and its page
+  count (`imageWork.makePdfPreview`, through pdf.js in `lib/pdf.ts`,
+  from its `File` or the whole file `readAttachmentImage` hands it),
+  which go with the start (`setAttachmentPreview`'s `pages`, refused past
+  `maxPdfPages`) and the preview; one locked with a password or one
+  pdf.js cannot read goes with neither, and one past
+  `previewTimeLimitMillis` is cancelled (its open or drawing stopped, the
+  document destroyed) and goes with neither.
 - An image's upload waits for the window's preview, at most
   `previewWaitMillis`: its width and height go with the start, and the
   server takes a preview only between piece 1 and the completion. Every
@@ -2713,6 +2730,27 @@ messages and downloads their files; the rules are at the top of
   plain card, and the focus in the row or tile moves to the card's
   button (`useFocusKeptOnSwap`), or for the gone card, which has none,
   to the list's text box or the list (`listTextBox`), never to the page.
+- A PDF opens in the window's one reader (`pdf-reader.tsx`), which asks
+  the main process for its bytes when it opens (`readMessagePdf`, memory
+  only) and hands them to pdf.js; `lib/pdf.ts`'s header says what keeps
+  a PDF inert. The traps: the worker's entry (`pdfWorker.ts`) imports
+  `pdfWorkerNetwork.ts` first and pdf.js's worker after, both static:
+  pdf.js sends to a port it is handed at once, and modules run in import
+  order, so the network is gone before pdf.js runs. The first wall is
+  the page's Content Security Policy: the worker is built inline
+  (`?worker&inline`) and started from a `blob:` address, so it takes the
+  page's policy (`worker-src blob:` allows it), whose `script-src 'self'`
+  blocks a dynamic `import()` the guard cannot take away. The guard is
+  the second. Never load it from its
+  own file: in the packaged app (`file:`) such a worker takes no policy,
+  and `import()` reached the network. Never
+  the AnnotationLayer, pdf.js's viewer, an iframe, an embed or an object.
+  Only bytes the main process handed whole this run can turn a PDF
+  `unopenable` (`pdfOpenFailed`), and only for pdf.js's own verdict (a
+  password, an invalid PDF); a connection failure, or a worker that broke
+  or hung (terminated and started again, `makePdfSession`), marks
+  nothing. ⌘−, ⌘+ and ⌘0 are taken by the reader (`preventDefault`)
+  before the app menu's zoom roles.
 - A failed play is judged by the main process, never the window: the
   player's `error` reads the same for a codec Chromium lacks and for a
   503 while offline, so the window calls `mediaPlayFailed`, and only a
@@ -5415,7 +5453,10 @@ Ask before breaking one of these.
   `components/ui`. The one widget library allowed besides UI SDK is the
   emoji picker, `frimousse` with its bundled `emojibase-data`: the owner
   asked for a small, maintained MIT picker rather than our own, since UI
-  SDK has none; it too is imported only in `components/ui`.
+  SDK has none; it too is imported only in `components/ui`. pdf.js
+  (`pdfjs-dist`) draws PDFs, imported only in `lib/pdf.ts` and its worker
+  entry (`lib/pdfWorker.ts`), a lint rule keeping it there; never its
+  viewer or AnnotationLayer.
 - A prompt, field or store for Claude Code, Codex, Pi or OpenCode credentials.
 - Email as a sign-in method or for invites: sign-in is Google only, and
   invites are links.
@@ -6033,6 +6074,20 @@ at send time, ranges through Electron's scheme to Chromium's player, a
 poster grabbed from a real MP4, WebM and MOV, the row's look in both
 themes, and R2 answering a range through the binding are for a
 maintainer to confirm.
+
+PDFs in messages (0.1.14: the first page and page count at send time,
+`readMessagePdf`, the tile, the reader and its cards) have run only in
+tests: the main process with the fake server, the worker's guard on a
+plain object, and the window in jsdom with pdf.js replaced (jsdom has no
+canvas and no workers). pdf.js in a real window (its worker under the
+Content Security Policy with the network taken away, drawing, text
+selection, pinch, ⌘−, ⌘+ and ⌘0 winning over the menu's zoom), a
+locked and a broken PDF, a long PDF's memory while scrolling, and the
+reader in both themes are for a maintainer to confirm on a Mac. The
+worker starts from a `blob:` address to take the page's policy: in a
+built app (`electron-vite preview`) on 2026-12-03 a dynamic `import()`
+from inside it was refused by the policy (`script-src-elem`), where a
+worker loaded from its own `file:` script had let it through.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

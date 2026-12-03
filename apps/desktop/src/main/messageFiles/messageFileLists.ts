@@ -2,6 +2,7 @@ import type {
   FileDownloadStatus,
   FileRendition,
   MessageFilesView,
+  PdfUnopenableReason,
   SlackFileDownloadStatus,
 } from "@zeke/shared";
 import type { ImageSize } from "@zeke/shared/imageSizes";
@@ -40,6 +41,13 @@ import { cleanFileName } from "@zeke/shared/messageFileRules";
  *   the window shows it as a card that says so and downloads. A play that
  *   failed for want of the connection (no session, a failed read, a
  *   stream cut short) marks nothing: the tile shows its poster again.
+ * - A PDF the window's reader could not open after the main process
+ *   handed it the file's bytes whole (of the size and kind the message
+ *   says) is `unopenable` for the rest of the run, `locked` with a
+ *   password or `broken`: the same bytes would fail again, so the window
+ *   shows it as a card that says so and downloads. A read that failed for
+ *   want of the connection marks nothing: the reader says so, with Try
+ *   again.
  * - A download is one per file at a time; its progress reaches the window
  *   at most every {@link downloadProgressInterval}.
  * - A Slack file left in Slack is downloaded the same way, named by its
@@ -86,6 +94,9 @@ export const isDrawablePreview = (size: ImageSize | null): boolean =>
 
 /** A file of an account, as the maps below key it. */
 export const fileKeyOf = (accountId: string, fileId: string) => `${accountId} ${fileId}`;
+
+/** The account of a key {@link fileKeyOf} made. */
+export const accountOfFileKey = (key: string) => key.slice(0, key.indexOf(" "));
 
 /** One download of this run. */
 export interface Download {
@@ -156,6 +167,15 @@ export interface FilesState {
   readonly refused: ReadonlyMap<string, Refused>;
   /** By {@link fileKeyOf}. */
   readonly unplayable: ReadonlyMap<string, { readonly accountId: string; readonly fileId: string }>;
+  /** By {@link fileKeyOf}. */
+  readonly unopenable: ReadonlyMap<string, Unopenable>;
+}
+
+/** A PDF the window's reader could not open though its bytes were handed whole, and why. */
+export interface Unopenable {
+  readonly accountId: string;
+  readonly fileId: string;
+  readonly reason: PdfUnopenableReason;
 }
 
 export const noFiles: FilesState = {
@@ -166,6 +186,7 @@ export const noFiles: FilesState = {
   slackDownloads: new Map(),
   refused: new Map(),
   unplayable: new Map(),
+  unopenable: new Map(),
 };
 
 /** A rendition of a file of an account, as `FilesState.refused` and `waiting` key it. */
@@ -185,6 +206,7 @@ export const filesViewOf = (state: FilesState): MessageFilesView => ({
   slackDownloads: [...state.slackDownloads.values()],
   refused: [...state.refused.values()],
   unplayable: [...state.unplayable.values()],
+  unopenable: [...state.unopenable.values()],
 });
 
 /**
@@ -233,6 +255,14 @@ export const withUnplayable = (
   return state.unplayable.has(key)
     ? state
     : { ...state, unplayable: new Map(state.unplayable).set(key, { accountId, fileId }) };
+};
+
+/** The file's PDF could not be opened though its bytes were handed whole: a card for the run. */
+export const withUnopenable = (state: FilesState, unopenable: Unopenable): FilesState => {
+  const key = fileKeyOf(unopenable.accountId, unopenable.fileId);
+  return state.unopenable.get(key)?.reason === unopenable.reason
+    ? state
+    : { ...state, unopenable: new Map(state.unopenable).set(key, unopenable) };
 };
 
 /** The file's `rendition` failed for the connection at `now`. */
@@ -327,6 +357,7 @@ export const withoutAccounts = (
     slackDownloads: keep(state.slackDownloads),
     refused: keep(state.refused),
     unplayable: keep(state.unplayable),
+    unopenable: keep(state.unopenable),
   };
   return next.unavailable.size === state.unavailable.size &&
     next.waiting.size === state.waiting.size &&
@@ -334,7 +365,8 @@ export const withoutAccounts = (
     next.downloads.size === state.downloads.size &&
     next.slackDownloads.size === state.slackDownloads.size &&
     next.refused.size === state.refused.size &&
-    next.unplayable.size === state.unplayable.size
+    next.unplayable.size === state.unplayable.size &&
+    next.unopenable.size === state.unopenable.size
     ? state
     : next;
 };
