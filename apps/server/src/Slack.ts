@@ -162,6 +162,7 @@ import {
 } from "./slack/slackApi.ts";
 import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
 import {
+  grantsEmojiRead,
   grantsReadMarks,
   slackAuthorizeUrl,
   slackBotScopes,
@@ -2490,11 +2491,15 @@ export class Slack extends Context.Service<
               state,
               redirectUri,
               // `emoji:read` only for an owner's or admin's connection made
-              // for importing the emoji: nobody else is asked for it.
+              // for importing the emoji, or one who granted it before (a
+              // connection again without it must not lose it): nobody else
+              // is asked for it.
               scopes: slackUserScopesToAsk(
                 setUp.askReadMarks,
                 setUp.botOn,
-                request.emoji === true && canImportSlackEmoji(member.role),
+                canImportSlackEmoji(member.role) &&
+                  (request.emoji === true ||
+                    (started.grantedScopes !== null && grantsEmojiRead(started.grantedScopes))),
               ),
               ...(askBot ? { botScopes: slackBotScopes } : {}),
               team: request.purpose === "own" || askBot ? started.connectedTeamId : null,

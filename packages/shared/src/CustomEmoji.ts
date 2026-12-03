@@ -90,7 +90,10 @@ export const CustomEmoji = Schema.Struct({
   width: Schema.Int,
   height: Schema.Int,
   source: CustomEmojiSource,
-  /** Who added it in Zeke; `null` for one imported from Slack or an account deleted since. */
+  /**
+   * Who added it in Zeke; `null` for one imported from Slack, an account
+   * deleted since, or a guest asking (`canSeeCustomEmojiAdders`).
+   */
   addedBy: Schema.NullOr(Schema.Struct({ userId: Schema.String, name: Schema.String })),
   addedAt: Schema.DateTimeUtcFromString,
   /** Whether the asker may remove it (`canRemoveCustomEmoji`). */

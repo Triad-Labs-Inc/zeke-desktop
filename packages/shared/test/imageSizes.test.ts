@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { imageSizeOf } from "../src/imageSizes.ts";
+import { imageFactsOf, imageSizeOf } from "../src/imageSizes.ts";
 
 /** An image's size read from its header, without decoding it (`imageSizes.ts`). */
 
@@ -150,5 +150,111 @@ describe("an image's size from its header", () => {
     expect(imageSizeOf(png(10, 10).subarray(0, 20))).toBeNull();
     expect(imageSizeOf(png(0, 10))).toBeNull();
     expect(imageSizeOf(new Uint8Array())).toBeNull();
+  });
+});
+
+/**
+ * Whole small images as their makers write them, for whether one moves: a
+ * PNG's chunks (an APNG's `acTL` must come before its first `IDAT`, and its
+ * frames follow as `fcTL` and `fdAT`), and a WebP's extended header with
+ * its animation flag and the `ANIM` and `ANMF` chunks behind it.
+ */
+const u32le = (value: number) => [
+  value & 255,
+  (value >>> 8) & 255,
+  (value >>> 16) & 255,
+  value >>> 24,
+];
+const pngChunk = (type: string, data: ReadonlyArray<number>) =>
+  // The CRC is never read.
+  Array.from(bytes(u32be(data.length), type, data, [0, 0, 0, 0]));
+const fcTL = (sequence: number) =>
+  pngChunk("fcTL", [
+    ...u32be(sequence),
+    ...u32be(16),
+    ...u32be(16),
+    ...u32be(0),
+    ...u32be(0),
+    ...u16be(1),
+    ...u16be(10),
+    0,
+    0,
+  ]);
+const wholePng = (chunks: ReadonlyArray<ReadonlyArray<number>>) =>
+  bytes(
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    pngChunk("IHDR", [...u32be(16), ...u32be(16), 8, 6, 0, 0, 0]),
+    ...chunks,
+    pngChunk("IEND", []),
+  );
+const idat = pngChunk("IDAT", [0x78, 0x9c, 0, 0]);
+const acTL = pngChunk("acTL", [...u32be(2), ...u32be(0)]);
+const apng = wholePng([
+  pngChunk("tEXt", Array.from(bytes("Software\0maker"))),
+  acTL,
+  fcTL(0),
+  idat,
+  fcTL(1),
+  pngChunk("fdAT", [...u32be(2), 0x78, 0x9c, 0, 0]),
+]);
+
+const webpChunk = (type: string, data: ReadonlyArray<number>) =>
+  Array.from(bytes(type, u32le(data.length), data, data.length % 2 === 1 ? [0] : []));
+const wholeWebp = (flags: number, chunks: ReadonlyArray<ReadonlyArray<number>>) => {
+  const body = [
+    ...webpChunk("VP8X", [flags, 0, 0, 0, ...u24le(31), ...u24le(31)]),
+    ...chunks.flat(),
+  ];
+  return bytes("RIFF", u32le(4 + body.length), "WEBP", body);
+};
+const anmf = webpChunk("ANMF", [
+  ...u24le(0),
+  ...u24le(0),
+  ...u24le(31),
+  ...u24le(31),
+  ...u24le(100),
+  0,
+  ...webpChunk("VP8L", [0x2f, 31, 0xc0, 0x07, 0, 0]),
+]);
+const animatedWebp = wholeWebp(0x02 | 0x10, [webpChunk("ANIM", [0, 0, 0, 0, 0, 0]), anmf, anmf]);
+
+describe("whether an image moves", () => {
+  it("counts an APNG as animated: a PNG with an animation control chunk before its first IDAT", () => {
+    expect(imageFactsOf(apng)).toEqual({ width: 16, height: 16, animated: true });
+    expect(imageFactsOf(wholePng([idat]))).toEqual({ width: 16, height: 16, animated: false });
+    // An acTL after the image data is not an APNG: browsers draw it still.
+    expect(imageFactsOf(wholePng([idat, acTL]))?.animated).toBe(false);
+  });
+
+  it("counts an animated WebP by its extended header's flag", () => {
+    expect(imageFactsOf(animatedWebp)).toEqual({ width: 32, height: 32, animated: true });
+    const still = wholeWebp(0x10, [
+      webpChunk("ALPH", [0, 0]),
+      webpChunk("VP8L", [0x2f, 31, 0xc0, 0x07, 0, 0]),
+    ]);
+    expect(imageFactsOf(still)).toEqual({ width: 32, height: 32, animated: false });
+    const lossy = bytes(
+      "RIFF",
+      u32le(22),
+      "WEBP",
+      webpChunk("VP8 ", [0, 0, 0, 0x9d, 0x01, 0x2a, ...u16le(32), ...u16le(32), 0, 0]),
+    );
+    expect(imageFactsOf(lossy)).toEqual({ width: 32, height: 32, animated: false });
+  });
+
+  it("counts a GIF of more than one frame", () => {
+    const frame = [0x2c, ...u16le(0), ...u16le(0), ...u16le(8), ...u16le(8), 0, 2, 1, 0, 0];
+    const gifOf = (frames: number) =>
+      bytes(
+        "GIF89a",
+        u16le(8),
+        u16le(8),
+        [0, 0, 0],
+        extensions,
+        ...Array.from({ length: frames }, () => frame),
+        [0x3b],
+      );
+    expect(imageFactsOf(gifOf(1))?.animated).toBe(false);
+    expect(imageFactsOf(gifOf(2))?.animated).toBe(true);
   });
 });

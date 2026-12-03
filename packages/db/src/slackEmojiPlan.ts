@@ -19,6 +19,12 @@ import {
  * - One whose name is already an emoji imported from Slack under that
  *   name is already there: neither added nor counted. So pressing Import
  *   again adds only what is new.
+ * - One whose name an earlier import brought in (`slack_emoji_names`,
+ *   `slackNames`) and that is no longer there was removed in Zeke by an
+ *   owner or admin: it stays removed, neither added nor counted, as is an
+ *   alias of such a name. Only emoji new in Slack come in again. (After
+ *   connecting another Slack workspace, its emoji under a name the old
+ *   one had are left out too: someone adds them by hand.)
  * - One whose address is not on Slack's emoji host (`isAllowedAddress`)
  *   is left out as `unsupported`, and never fetched.
  * - Past the cap (`maxCustomEmoji` less those the workspace has), the
@@ -60,6 +66,8 @@ const aliasPrefix = "alias:";
 export const planSlackEmojiImport = (input: {
   readonly entries: ReadonlyArray<SlackEmojiEntry>;
   readonly existing: ReadonlyMap<string, ExistingEmojiName>;
+  /** Every name an import brought in from Slack, removed ones included (`slack_emoji_names`). */
+  readonly slackNames: ReadonlySet<string>;
   /** How many emoji the workspace has, being stored included. */
   readonly count: number;
   readonly isAllowedAddress: (address: string) => boolean;
@@ -84,6 +92,9 @@ export const planSlackEmojiImport = (input: {
       }
       continue;
     }
+    if (input.slackNames.has(entry.name)) {
+      continue;
+    }
     if (!input.isAllowedAddress(entry.value)) {
       skipped.push({ name: entry.name, reason: "unsupported" });
       continue;
@@ -96,7 +107,7 @@ export const planSlackEmojiImport = (input: {
     skipped.push({ name: over.name, reason: "limit" });
   }
   const byName = new Map(items.map((item) => [item.name, item]));
-  const used = new Set([...input.existing.keys(), ...byName.keys()]);
+  const used = new Set([...input.existing.keys(), ...input.slackNames, ...byName.keys()]);
   const aliasesOfExisting: Array<{ emojiId: string; name: string }> = [];
   for (const entry of entries) {
     if (!entry.value.startsWith(aliasPrefix)) {

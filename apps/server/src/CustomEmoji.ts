@@ -27,7 +27,11 @@ import {
 } from "@zeke/shared";
 import { type CustomEmojiImageProblem, customEmojiImageOf } from "@zeke/shared/customEmojiImages";
 import type { FileKind } from "@zeke/shared/messageFileRules";
-import { canAddCustomEmoji, canImportSlackEmoji } from "@zeke/shared/workspacePermissions";
+import {
+  canAddCustomEmoji,
+  canImportSlackEmoji,
+  canSeeCustomEmojiAdders,
+} from "@zeke/shared/workspacePermissions";
 import { Context, DateTime, Effect, Option } from "effect";
 import { customEmojiKey, type FileStore, storeMaxKeysPerRemove } from "./FileStore.ts";
 import { databaseFailures, runOn, workspacesUnavailable, writeFailures } from "./Workspaces.ts";
@@ -136,7 +140,11 @@ export const storeEmojiBytes = <E>(
     return "stored" as const;
   });
 
-/** One emoji as the window gets it, with whether the asker may remove it. */
+/**
+ * One emoji as the window gets it, with whether the asker may remove it;
+ * who added it only for someone who may see it (`canSeeCustomEmojiAdders`:
+ * never a guest).
+ */
 export const toCustomEmojiView = (
   member: WorkspaceMember,
   row: CustomEmojiRow,
@@ -148,7 +156,7 @@ export const toCustomEmojiView = (
   width: row.width,
   height: row.height,
   source: row.source,
-  addedBy: row.addedBy,
+  addedBy: canSeeCustomEmojiAdders(member.role) ? row.addedBy : null,
   addedAt: DateTime.fromDateUnsafe(row.addedAt),
   canRemove: mayRemoveCustomEmoji(member.role, member.userId, row),
 });

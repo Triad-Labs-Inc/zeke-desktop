@@ -1424,6 +1424,9 @@ and `slackEmojiPlan.ts`, the import's steps the header of
   256 KB and 512 pixels a side, never SVG). An upload is one request of
   raw bytes with `content-type: application/octet-stream` (the CSRF rule
   of raw bytes) and the name in the query.
+- Who added an emoji (`addedBy`) is answered to everyone but guests
+  (`canSeeCustomEmojiAdders`): a guest sees and uses the emoji, never the
+  names behind them.
 - The image route serves an emoji to every member, guests included, with
   `nosniff`, the sandbox policy, `same-origin` and `private,
 max-age=31536000, immutable`: an id names one image for ever (a new
@@ -1449,7 +1452,14 @@ max-age=31536000, immutable`: an id names one image for ever (a new
   `emoji.slack-edge.com` (`isSlackEmojiAddress`; redirects by hand
   within it; 256 KB; no token). An emoji whose name is the workspace's
   own is left out (`clash`: Zeke's is kept); one already imported under
-  that name is not counted; an alias becomes another name of its emoji.
+  that name is not counted, nor is one an import brought in and an owner
+  or admin removed since (every name `slack_emoji_names` holds stays
+  removed: only emoji new in Slack come in again); an alias becomes
+  another name of its emoji. `emoji.list` has no pages (Slack documents
+  no `limit` or cursor for it): one call. A connection again by someone
+  who granted `emoji:read` keeps asking for it, with or without
+  `emoji: true` (`grantedScopes` of `startSlackConnectAttempt`), so it is
+  never lost.
   The state is in Postgres, so a step that stops loses nothing: the next
   claim undoes or counts an item a step left with a row, and the hourly
   sweep (`sweepHistory`) sends an import that has not moved for ten

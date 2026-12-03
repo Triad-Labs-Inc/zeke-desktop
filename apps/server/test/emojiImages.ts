@@ -75,6 +75,51 @@ export const gifOf = (width: number, height: number, frames = 1) => {
   ]);
 };
 
+const u32le = (value: number) => [
+  value & 0xff,
+  (value >>> 8) & 0xff,
+  (value >>> 16) & 0xff,
+  (value >>> 24) & 0xff,
+];
+const u24le = (value: number) => [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff];
+
+/** A WebP chunk: its type, its length, its data and a pad byte to an even length. */
+const webpChunk = (type: string, data: ReadonlyArray<number>) => [
+  ...ascii(type),
+  ...u32le(data.length),
+  ...data,
+  ...(data.length % 2 === 1 ? [0] : []),
+];
+
+/**
+ * An extended WebP of `width` by `height`: animated (the header's flag, then
+ * `ANIM` and two `ANMF` frames) when asked, else one lossless image.
+ */
+export const webpOf = (width: number, height: number, animated = false) => {
+  const image = webpChunk("VP8L", [0x2f, 0, 0, 0, 0, 0]);
+  const frame = webpChunk("ANMF", [
+    ...u24le(0),
+    ...u24le(0),
+    ...u24le(width - 1),
+    ...u24le(height - 1),
+    ...u24le(100),
+    0,
+    ...image,
+  ]);
+  const body = [
+    ...webpChunk("VP8X", [
+      animated ? 0x12 : 0x10,
+      0,
+      0,
+      0,
+      ...u24le(width - 1),
+      ...u24le(height - 1),
+    ]),
+    ...(animated ? [...webpChunk("ANIM", [0, 0, 0, 0, 0, 0]), ...frame, ...frame] : image),
+  ];
+  return new Uint8Array([...ascii("RIFF"), ...u32le(4 + body.length), ...ascii("WEBP"), ...body]);
+};
+
 /** An SVG, which no emoji may be. */
 export const svgBytes = new TextEncoder().encode(
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><script>alert(1)</script></svg>',

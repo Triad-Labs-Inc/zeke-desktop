@@ -25,6 +25,7 @@ import {
   customEmojiNames,
   slackEmojiImportItems,
   slackEmojiImports,
+  slackEmojiNames,
 } from "./schema.ts";
 import {
   type ExistingEmojiName,
@@ -205,9 +206,16 @@ export const startSlackEmojiImport = (
         const existing = new Map<string, ExistingEmojiName>(
           names.map((row) => [row.name, { emojiId: row.emojiId, slack: row.source === "slack" }]),
         );
+        // Every name an import brought in, so one removed since stays removed.
+        const slackNames = yield* tx
+          .select({ name: slackEmojiNames.name })
+          .from(slackEmojiNames)
+          .where(eq(slackEmojiNames.workspaceId, member.workspaceId))
+          .pipe(Effect.mapError(toDatabaseError));
         const plan = planSlackEmojiImport({
           entries: input.entries,
           existing,
+          slackNames: new Set(slackNames.map((row) => row.name)),
           count: yield* countCustomEmoji(tx, member.workspaceId),
           isAllowedAddress: input.isAllowedAddress,
         });

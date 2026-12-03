@@ -18,6 +18,7 @@ import {
   WorkspaceActionNotAllowed,
   workspaceEmojiAddPath,
   workspaceEmojiImportPath,
+  workspaceEmojiItemPath,
   workspaceEmojiPath,
   workspaceSlackConnectPath,
 } from "@zeke/shared";
@@ -32,7 +33,7 @@ import {
   type SlackTeam,
   withSlackTeam,
 } from "./slackTestTeam.ts";
-import { bearer, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
+import { bearer, expectJson, jsonHeaders, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
 
 /**
  * The one-time import of a connected Slack workspace's custom emoji,
@@ -124,7 +125,7 @@ describe("importing Slack's custom emoji", () => {
           assert.notInclude(team.slack.calls, "emoji.list");
 
           // Only an owner's or admin's connection made for it asks for emoji:read.
-          const askFor = (session: TestSession) =>
+          const askFor = (session: TestSession, emoji = true) =>
             Effect.gen(function* () {
               const started = yield* expectJson(
                 yield* team.fetchSlack(
@@ -132,7 +133,7 @@ describe("importing Slack's custom emoji", () => {
                   jsonRequest("POST", session.token, {
                     purpose: "own",
                     desktopBuild: "development",
-                    emoji: true,
+                    ...(emoji ? { emoji: true } : {}),
                   }),
                 ),
                 200,
@@ -150,6 +151,10 @@ describe("importing Slack's custom emoji", () => {
           });
           yield* finish(team, team.ada, own.finishCode);
           assert.strictEqual((yield* status(team, team.ada)).readiness, "ready");
+          // Connecting again without asking for it keeps asking for the
+          // emoji:read she granted, so she does not lose it.
+          assert.include((yield* askFor(team.ada, false)).split(","), "emoji:read");
+          assert.notInclude((yield* askFor(team.grace, false)).split(","), "emoji:read");
           team.slack.setEmoji({});
           const done = yield* start(team);
           assert.strictEqual(done.run?.state, "done");
@@ -321,6 +326,27 @@ describe("importing Slack's custom emoji", () => {
           );
           assert.isTrue(relisted.has("newbie"));
           assert.deepStrictEqual(relisted.get("shipit")?.aliases, ["ship-it-again", "ship_it"]);
+
+          // Ada removes shipit; Import again never brings it back, nor its aliases.
+          const removed = yield* team.fetchSlack(
+            workspaceEmojiItemPath(team.workspaceId, relisted.get("shipit")?.id ?? ""),
+            { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+          );
+          assert.strictEqual(removed.status, 200);
+          yield* start(team);
+          yield* team.takeEmojiImport();
+          const third = (yield* status(team, team.ada)).run;
+          assert.strictEqual(third?.state, "done");
+          assert.strictEqual(third?.added, 0);
+          // Only the ones left out before are looked at again.
+          assert.strictEqual(third?.total, 8);
+          const names = new Set(
+            (yield* emojiList(team)).emoji.flatMap((e) => [e.name, ...e.aliases]),
+          );
+          for (const name of ["shipit", "ship_it", "ship-it-again"]) {
+            assert.isFalse(names.has(name), name);
+          }
+          assert.isTrue(names.has("newbie"));
         }),
       ),
     timeout * 2,

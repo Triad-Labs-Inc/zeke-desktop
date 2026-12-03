@@ -823,7 +823,10 @@ export interface SlackApi {
    * `emoji.list`: the Slack workspace's custom emoji, each name with its
    * image's address or `alias:<name>`. Tier 2, `emoji:read`
    * (https://docs.slack.dev/reference/methods/emoji.list). One answer, no
-   * pages.
+   * pages: the method takes no `limit` or `cursor` and its answer has no
+   * `response_metadata.next_cursor` (checked against Slack's page on
+   * 2026-12-03); if Slack ever adds them, the import must page through
+   * them, resumable from its own state.
    */
   readonly listEmoji: (
     token: Redacted.Redacted,

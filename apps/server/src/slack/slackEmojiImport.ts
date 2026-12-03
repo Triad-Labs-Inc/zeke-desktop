@@ -65,7 +65,7 @@ import { notConnected, notSetUp } from "./slackRefusals.ts";
  *   connection made for it (`emoji: true`): without it, a refusal whose
  *   sentence says who connects again ({@link SlackEmojiScopeMissing}),
  *   never an error. Slack answering `missing_scope` gives the same refusal.
- * - `emoji.list` is one call, in the request, with that person's token
+ * - `emoji.list` is one call (Slack documents no pages for it), in the request, with that person's token
  *   (through `withStoredToken`, so a dead token marks the account), paced
  *   by `slack_pauses` like every Slack call: a pause or Slack's 429 is
  *   {@link SlackEmojiTryLater}.

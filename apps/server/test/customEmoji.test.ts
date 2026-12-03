@@ -33,7 +33,7 @@ import { Effect } from "effect";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { customEmojiKey, FileStore } from "../src/FileStore.ts";
-import { gifOf, pngOf, svgBytes } from "./emojiImages.ts";
+import { gifOf, pngOf, svgBytes, webpOf } from "./emojiImages.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import {
@@ -160,8 +160,14 @@ describe("custom emoji", () => {
           assert.isFalse(seenByMary.canImport);
           assert.strictEqual(seenByMary.limit, maxCustomEmoji);
           assert.isTrue(seenByMary.emoji.every((emoji) => !emoji.canRemove));
+          // A guest sees the emoji, never who of the workspace added them.
+          assert.isTrue(seenByMary.emoji.every((emoji) => emoji.addedBy === null));
           const seenByGrace = yield* list(fetch, team, team.grace);
           assert.isTrue(seenByGrace.canImport);
+          assert.deepStrictEqual(
+            seenByGrace.emoji.find((emoji) => emoji.name === "fern")?.addedBy,
+            { userId: team.linus.user.id, name: "Linus" },
+          );
           assert.isTrue(seenByGrace.emoji.every((emoji) => emoji.canRemove));
           const seenByAda = yield* list(fetch, team, team.ada);
           // Ada owns the workspace: she may remove Linus's too.
@@ -243,6 +249,19 @@ describe("custom emoji", () => {
             (yield* list(fetch, team, team.ada)).emoji.map((emoji) => emoji.name),
             ["biggest", "fern"],
           );
+          // An animated WebP and an APNG move too; a still WebP does not.
+          const spin = yield* add(fetch, team, team.grace, "spin", webpOf(40, 40, true));
+          assert.deepInclude(spin.emoji, { animated: true, width: 40, height: 40 });
+          const blink = yield* add(
+            fetch,
+            team,
+            team.grace,
+            "blink",
+            pngOf(24, 24, { animated: true }),
+          );
+          assert.isTrue(blink.emoji.animated);
+          const leaf = yield* add(fetch, team, team.grace, "leaf", webpOf(20, 20));
+          assert.isFalse(leaf.emoji.animated);
         }),
       ),
     timeout,

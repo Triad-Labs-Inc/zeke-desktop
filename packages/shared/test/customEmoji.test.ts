@@ -18,6 +18,7 @@ import {
   canAddCustomEmoji,
   canImportSlackEmoji,
   canRemoveCustomEmoji,
+  canSeeCustomEmojiAdders,
 } from "../src/workspacePermissions.ts";
 
 /** A workspace's custom emoji: names, reactions, images and who may do what. */
@@ -177,5 +178,11 @@ describe("who may do what with custom emoji", () => {
     expect(canRemoveCustomEmoji({ role: "guest", addedByThem: true })).toBe(false);
     expect(canImportSlackEmoji("owner")).toBe(true);
     expect(canImportSlackEmoji("member")).toBe(false);
+  });
+
+  it("shows who added each one to everyone but guests", () => {
+    expect(canSeeCustomEmojiAdders("member")).toBe(true);
+    expect(canSeeCustomEmojiAdders("admin")).toBe(true);
+    expect(canSeeCustomEmojiAdders("guest")).toBe(false);
   });
 });

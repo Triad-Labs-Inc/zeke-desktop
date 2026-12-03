@@ -478,6 +478,13 @@ export const canRemoveCustomEmoji = (input: {
   readonly addedByThem: boolean;
 }) => runsWorkspace(input.role) || (input.addedByThem && canAddCustomEmoji(input.role));
 
+/**
+ * Seeing who added each custom emoji: everyone but guests. A guest, an
+ * outside person, sees the emoji and uses them, but not the names of the
+ * workspace's people behind them.
+ */
+export const canSeeCustomEmojiAdders = (role: WorkspaceRole) => role !== "guest";
+
 /** Importing the connected Slack workspace's custom emoji: the owner and admins. */
 export const canImportSlackEmoji = (role: WorkspaceRole) => runsWorkspace(role);
 

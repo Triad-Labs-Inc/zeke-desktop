@@ -916,7 +916,9 @@ export const findReadySlackBotOfTeam = (
  * finish. Answers the attempt's id and the connected Slack workspace's
  * id (`null` while not connected), for the authorize address's `team`
  * hint: an `own` attempt's, and approving Zeke Sync in the connected Slack
- * workspace (`SLACK_BOT=on`).
+ * workspace (`SLACK_BOT=on`), and the scopes the member's own connected
+ * account granted (`null` with none), so the authorize address keeps
+ * asking for an optional scope they granted before (`emoji:read`).
  */
 export const startSlackConnectAttempt = (
   member: WorkspaceMember,
@@ -926,7 +928,11 @@ export const startSlackConnectAttempt = (
     readonly stateHash: string;
   },
 ): Effect.Effect<
-  { readonly attemptId: string; readonly connectedTeamId: string | null },
+  {
+    readonly attemptId: string;
+    readonly connectedTeamId: string | null;
+    readonly grantedScopes: string | null;
+  },
   | NotAWorkspaceMember
   | WorkspaceRoleNotAllowed
   | SlackNotConnectedHere
@@ -957,6 +963,18 @@ export const startSlackConnectAttempt = (
           return yield* new SlackNotConnectedHere();
         }
         const connectedTeamId = connected?.slackTeamId ?? null;
+        const [account] = yield* tx
+          .select({ scopes: slackAccounts.scopes })
+          .from(slackAccounts)
+          .where(
+            and(
+              eq(slackAccounts.workspaceId, member.workspaceId),
+              eq(slackAccounts.userId, member.userId),
+              eq(slackAccounts.status, "connected"),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        const grantedScopes = account?.scopes ?? null;
         const ofMember = and(
           eq(slackOAuthAttempts.workspaceId, member.workspaceId),
           eq(slackOAuthAttempts.userId, member.userId),
@@ -991,7 +1009,7 @@ export const startSlackConnectAttempt = (
           .returning({ id: slackOAuthAttempts.id })
           .pipe(
             Effect.mapError(toDatabaseError),
-            Effect.map(([row]) => ({ attemptId: row?.id ?? "", connectedTeamId })),
+            Effect.map(([row]) => ({ attemptId: row?.id ?? "", connectedTeamId, grantedScopes })),
           );
       }),
     );

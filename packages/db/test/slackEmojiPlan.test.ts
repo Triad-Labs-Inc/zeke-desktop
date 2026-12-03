@@ -18,6 +18,7 @@ describe("planning an import of Slack's emoji", () => {
         { name: "thumbs", value: "alias:thumbsup" },
       ],
       existing: new Map(),
+      slackNames: new Set(),
       count: 0,
       isAllowedAddress,
     });
@@ -41,6 +42,7 @@ describe("planning an import of Slack's emoji", () => {
         ["fern", { emojiId: "e-fern", slack: false }],
         ["yesyes", { emojiId: "e-yes", slack: true }],
       ]),
+      slackNames: new Set(),
       count: 2,
       isAllowedAddress,
     });
@@ -65,6 +67,7 @@ describe("planning an import of Slack's emoji", () => {
         { name: "second", value: `${host}/g.png` },
       ],
       existing: new Map(),
+      slackNames: new Set(),
       count: maxCustomEmoji - 1,
       isAllowedAddress,
     });
@@ -83,5 +86,28 @@ describe("planning an import of Slack's emoji", () => {
         { name: "second", reason: "limit" },
       ],
     );
+  });
+
+  it("leaves out an emoji an earlier import brought in and Zeke removed since, and its aliases", () => {
+    const plan = planSlackEmojiImport({
+      entries: [
+        { name: "shipit", value: `${host}/shipit/1.png` },
+        { name: "ship_it", value: "alias:shipit" },
+        { name: "yesyes", value: `${host}/yesyes/1.gif` },
+        { name: "newbie", value: `${host}/newbie/1.png` },
+        { name: "new-alias", value: "alias:yesyes" },
+      ],
+      existing: new Map([["yesyes", { emojiId: "e-yes", slack: true }]]),
+      // shipit and ship_it came in before; shipit was removed in Zeke.
+      slackNames: new Set(["shipit", "ship_it", "yesyes"]),
+      count: 1,
+      isAllowedAddress,
+    });
+    assert.deepStrictEqual(
+      plan.items.map((item) => item.name),
+      ["newbie"],
+    );
+    assert.deepStrictEqual(plan.skipped, []);
+    assert.deepStrictEqual(plan.aliasesOfExisting, [{ emojiId: "e-yes", name: "new-alias" }]);
   });
 });
