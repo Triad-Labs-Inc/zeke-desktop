@@ -64,12 +64,21 @@ const unavailable: PictureAnswer = { status: "unavailable" };
 /** Reads the whole body, at most `maxBytes`, or `undefined` past it or short of its length. */
 export const readPictureBody = (body: FileBody, maxBytes: number) =>
   Effect.tryPromise({
-    try: async () => {
+    // Stopped (a read past its time), the request is cancelled too.
+    try: async (signal) => {
       if (body.size !== undefined && (body.size === 0 || body.size > maxBytes)) {
         body.cancel();
         return undefined;
       }
       const reader = body.body.getReader();
+      signal.addEventListener(
+        "abort",
+        () => {
+          reader.cancel().catch(() => {});
+          body.cancel();
+        },
+        { once: true },
+      );
       const chunks: Array<Uint8Array> = [];
       let received = 0;
       while (true) {
@@ -136,6 +145,13 @@ export const pictureOfBody = (
 /** How many requests one picture memory has out at once, by default: as many as a browser opens to one host. */
 export const defaultReadsAtOnce = 6;
 
+/**
+ * How long one picture's read may take, headers and body: 20 seconds. A
+ * body that stalls would otherwise hold one of the {@link defaultReadsAtOnce}
+ * permits until the connection's own timeout, minutes later.
+ */
+export const defaultReadTimeoutMillis = 20_000;
+
 /** What memory holds for a picture: a none with when it stops counting. */
 type Entry = ShownPicture | { readonly none: true; readonly until: number };
 
@@ -159,6 +175,8 @@ export const makePictureMemory = (options: {
   readonly noneLifetimeMillis: number | undefined;
   /** The most requests out at once; {@link defaultReadsAtOnce} when not given. */
   readonly readsAtOnce?: number;
+  /** How long one read may take; {@link defaultReadTimeoutMillis} when not given. */
+  readonly readTimeoutMillis?: number;
 }) =>
   Effect.gen(function* () {
     const accounts = yield* Accounts;
@@ -287,8 +305,16 @@ export const makePictureMemory = (options: {
         reading.set(key, done);
         return yield* Effect.gen(function* () {
           // Waiting here keeps the read merged: later asks of the same
-          // picture await `done` without taking a permit of their own.
-          const read = yield* fetch(session.token).pipe(Semaphore.withPermit(readPermits));
+          // picture await `done` without taking a permit of their own. A
+          // read past its time (a body that stalls) gives its permit back
+          // and answers unavailable, remembered for nothing.
+          const read = yield* fetch(session.token).pipe(
+            Effect.timeoutOrElse({
+              duration: options.readTimeoutMillis ?? defaultReadTimeoutMillis,
+              orElse: () => Effect.succeed<FetchedPicture>(undefined),
+            }),
+            Semaphore.withPermit(readPermits),
+          );
           const answer: PictureAnswer =
             read === undefined
               ? unavailable

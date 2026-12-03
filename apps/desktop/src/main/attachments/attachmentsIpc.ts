@@ -39,15 +39,26 @@ const bytesUpTo = (maxSize: number) =>
     ),
   );
 
+/**
+ * A file the window hands over (`handedFilesOf` in the preload): its path,
+ * or, for one with no file behind it, its name, size and bytes, `null`
+ * past `maxBytes`. Shared with the custom emoji's add (`customEmojiIpc.ts`),
+ * whose limit is an emoji's.
+ */
+export const handedFileOf = (maxBytes: number) =>
+  Schema.Union([
+    Schema.Struct({
+      path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(pathMaxLength)),
+    }),
+    Schema.Struct({
+      name: Schema.String.check(Schema.isMaxLength(pathMaxLength)),
+      size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      bytes: Schema.NullOr(bytesUpTo(maxBytes)),
+    }),
+  ]);
+
 const HandedFileRequest = Schema.Union([
-  Schema.Struct({
-    path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(pathMaxLength)),
-  }),
-  Schema.Struct({
-    name: Schema.String.check(Schema.isMaxLength(pathMaxLength)),
-    size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    bytes: Schema.NullOr(bytesUpTo(maxFileSize)),
-  }),
+  handedFileOf(maxFileSize),
   // A file past the cap the preload did not read: only counted.
   Schema.Struct({ pastCap: Schema.Literal(true) }),
 ]);

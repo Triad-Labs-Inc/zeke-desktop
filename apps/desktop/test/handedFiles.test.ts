@@ -41,3 +41,17 @@ describe("the files a drop or paste hands over", () => {
     expect(reads.count).toBe(maxFilesPerMessage);
   });
 });
+
+describe("a limit of the caller's", () => {
+  it("reads no pasted file past it, handing only its size", async () => {
+    const reads = { count: 0 };
+    const [small, large] = await handedFilesOf(
+      [fileOf("small.png", reads), fileOf("large.png", reads, 300_000)],
+      () => "",
+      256 * 1024,
+    );
+    expect(small).toMatchObject({ name: "small.png", size: 4 });
+    expect(large).toEqual({ name: "large.png", size: 300_000, bytes: null });
+    expect(reads.count).toBe(1);
+  });
+});

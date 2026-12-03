@@ -218,6 +218,7 @@ A pnpm workspace run by Turborepo.
   `src/main/customEmoji` is the selected workspace's custom emoji
   (`CustomEmoji.ts`, the state, the actions and the images through the
   same scheme and picture memory; `customEmojiLists.ts`, the rules;
+  `handedEmojiImage.ts`, reading the image the window hands over;
   `customEmojiIpc.ts`, the window's calls; `electronServices.ts`, the
   window); see "Custom emoji in the desktop app" below.
   `src/main/messageFiles` is the files of saved messages: their pictures
@@ -3581,7 +3582,9 @@ is "Custom emoji on the server". The traps:
   `CustomEmojiNotFound` counts as done. A `WorkspaceNotFound` only marks
   the list unreachable: `Members` and `Channels` take the workspace out.
 - An image to add reaches the main process as an attachment's does
-  (`handedFilesOf` in the preload), read as one (`checkPath`,
+  (`handedFilesOf` in the preload, capped at the emoji's limit; decoded
+  by the attachments' `handedFileOf`), read as one
+  (`handedEmojiImage.ts`: `checkPath`,
   `checkPasted`, `readWhole` of `attachmentSources.ts`, never past
   256 KB) and checked by `customEmojiImageOf` before it is sent. The add
   is claimed before the file is read, so a second press sends nothing. The
@@ -3593,7 +3596,8 @@ is "Custom emoji on the server". The traps:
   `signed-in` token, bounded by size and header before the window
   decodes it, and kept by the picture memory by its id (an id names one
   image for ever). The memory reads at most `defaultReadsAtOnce` (6)
-  pictures at a time, merging repeats, and every emoji `<img>` is
+  pictures at a time, merging repeats, each read within
+  `defaultReadTimeoutMillis` (a stalled body gives its slot back), and every emoji `<img>` is
   `loading="lazy"` (a still loads once near the screen): Settings ›
   Emoji's list can hold 2,000, drawn still.
 - In the window, `:name:` is cut out of text pieces outside code by

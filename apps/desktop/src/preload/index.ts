@@ -23,6 +23,7 @@ import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
+import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -493,8 +494,9 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.showCustomEmojiSettings, { shown }),
   addCustomEmoji: (accountId, workspaceId, name, file) =>
     // The same hand-over as an attachment's: its path, or a pasted image's bytes.
-    handedFilesOf([file], (chosen) => webUtils.getPathForFile(chosen)).then(([image]) =>
-      ipcRenderer.invoke(IpcChannel.addCustomEmoji, { accountId, workspaceId, name, image }),
+    handedFilesOf([file], (chosen) => webUtils.getPathForFile(chosen), customEmojiMaxBytes).then(
+      ([image]) =>
+        ipcRenderer.invoke(IpcChannel.addCustomEmoji, { accountId, workspaceId, name, image }),
     ),
   removeCustomEmoji: (accountId, workspaceId, emojiId) =>
     ipcRenderer.invoke(IpcChannel.removeCustomEmoji, { accountId, workspaceId, emojiId }),

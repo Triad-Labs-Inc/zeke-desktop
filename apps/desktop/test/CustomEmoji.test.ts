@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import type { CustomEmojiView, WorkspacesView } from "@zeke/shared";
 import { customEmojiSentences } from "@zeke/shared";
 import { Effect, Fiber, Logger } from "effect";
+import { TestClock } from "effect/testing";
+import { defaultReadTimeoutMillis } from "../src/main/pictureMemory/pictureMemory.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -414,6 +416,72 @@ describe("Serving many images at once", () => {
       assert.isTrue(answers.every((answer) => answer.status === "ok"));
       assert.strictEqual(routes.imageReads.length, 10);
     }),
+  );
+});
+
+describe("A read that stalls", () => {
+  it.effect(
+    "gives its slot back after its time, answers unavailable, and is asked again later",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = emojiWorld();
+        const ids = Array.from({ length: 7 }, (_, index) =>
+          routes.add(engine, {
+            name: `emoji-${index}`,
+            aliases: [],
+            animated: false,
+            source: "zeke",
+            addedByUserId: ada.id,
+            bytes: pngOf(16, 16),
+          }),
+        );
+        // The first six answer their headers, then send a few bytes and stall.
+        const stalled = new Set(ids.slice(0, 6));
+        let cancelled = 0;
+        const answering = world.server.answer;
+        world.server.answer = async (input, init) => {
+          const address = String(input instanceof Request ? input.url : input);
+          const id = address.split("/").at(-2) ?? "";
+          if (!address.endsWith("/image") || !stalled.has(id)) {
+            return answering(input, init);
+          }
+          routes.imageReads.push(id);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => controller.enqueue(new Uint8Array([0x89, 0x50])),
+              cancel: () => {
+                cancelled += 1;
+              },
+            }),
+            { status: 200, headers: { "content-type": "image/png" } },
+          );
+        };
+        const result = yield* run(world, (customEmoji) => {
+          const ask = (emojiId: string) =>
+            customEmoji.serve({ accountId: ada.id, workspaceId: engine, emojiId });
+          return Effect.gen(function* () {
+            const stalls = yield* Effect.forkChild(
+              Effect.all(ids.slice(0, 6).map(ask), { concurrency: "unbounded" }),
+            );
+            const seventh = yield* Effect.forkChild(ask(ids[6] ?? ""));
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+            // Every slot is held: the seventh has not been read yet.
+            const readBefore = routes.imageReads.includes(ids[6] ?? "");
+            yield* TestClock.adjust(defaultReadTimeoutMillis + 1);
+            const stalledAnswers = yield* Fiber.join(stalls);
+            const seventhAnswer = yield* Fiber.join(seventh);
+            // Not remembered: asked again once the server answers.
+            stalled.clear();
+            const again = yield* ask(ids[0] ?? "");
+            return { readBefore, stalledAnswers, seventhAnswer, again };
+          });
+        });
+        assert.isFalse(result.readBefore);
+        assert.isTrue(result.stalledAnswers.every((answer) => answer.status === "unavailable"));
+        assert.strictEqual(result.seventhAnswer.status, "ok");
+        assert.strictEqual(result.again.status, "ok");
+        assert.strictEqual(cancelled, 6);
+      }),
   );
 });
 

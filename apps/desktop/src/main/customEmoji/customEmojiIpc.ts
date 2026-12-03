@@ -1,6 +1,6 @@
 import { AccountId, CustomEmojiView, type CustomEmojiViewEncoded, WorkspaceId } from "@zeke/shared";
-import { customEmojiNameMaxLength } from "@zeke/shared/customEmojiNames";
-import { maxFileSize } from "@zeke/shared/messageFileRules";
+import { customEmojiMaxBytes, customEmojiNameMaxLength } from "@zeke/shared/customEmojiNames";
+import { handedFileOf } from "../attachments/attachmentsIpc.ts";
 import { Effect, Option, Schema } from "effect";
 import { type CustomEmojiChannel, IpcChannel } from "../../ipc.ts";
 import { CustomEmoji } from "./CustomEmoji.ts";
@@ -17,27 +17,8 @@ export const encodeCustomEmojiView = Schema.encodeSync(CustomEmojiView);
 
 const onWorkspace = { accountId: AccountId, workspaceId: WorkspaceId };
 
-/**
- * The image as the preload hands it (`handedFilesOf`, as an attachment's):
- * a path (checked as untrusted by `checkPath`), or a pasted image's name,
- * size and bytes, `null` past what the preload reads. Bytes past
- * `maxFileSize` are refused here; past `customEmojiMaxBytes`, the main
- * process says the image is too large.
- */
-const HandedImage = Schema.Union([
-  Schema.Struct({ path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)) }),
-  Schema.Struct({
-    name: Schema.String.check(Schema.isMaxLength(1024)),
-    size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    bytes: Schema.NullOr(
-      Schema.Uint8Array.check(
-        Schema.makeFilter((bytes: Uint8Array) =>
-          bytes.byteLength <= maxFileSize ? undefined : "Too many bytes.",
-        ),
-      ),
-    ),
-  }),
-]);
+/** The image as the preload hands it, an attachment's hand-over with an emoji's limit. */
+const HandedImage = handedFileOf(customEmojiMaxBytes);
 
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(onWorkspace));
 const decodeShown = Schema.decodeUnknownOption(Schema.Struct({ shown: Schema.Boolean }));
