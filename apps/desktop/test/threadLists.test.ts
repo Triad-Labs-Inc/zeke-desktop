@@ -410,6 +410,66 @@ describe("a saved reply waiting to be shown", () => {
     expect(savedSendShown(notFound, savedReply(false, 0))).toBe(true);
   });
 
+  it("waits while its thread's load failed, and the thread loads again at the channel's next answer (#118)", () => {
+    const { started, state } = opened();
+    const failed = stateOf(finishThreadLoad(state, started, { kind: "failed" }));
+    expect(failed.thread?.status).toBe("unreachable");
+    // Saved, so never sent again, and shown until the thread holds it.
+    expect(savedSendShown(failed, savedReply())).toBe(false);
+    // Left stale: the channel's next answer asks for the thread again.
+    expect(failed.thread?.stale).toBe(true);
+    const [again, loading] = startStaleThreadLoad(failed);
+    expect(again).toMatchObject({ parentMessageId: uuid(2), before: undefined });
+    const held = stateOf(
+      finishThreadLoad(loading, again ?? started, {
+        kind: "loaded",
+        page: threadPage(message(2, summary(1, 9)), [reply(9, 2, summary(1, 9))], 10),
+      }),
+    );
+    expect(held.thread?.stale).toBe(false);
+    expect(savedSendShown(held, savedReply())).toBe(true);
+  });
+
+  it("waits in a thread not found while that thread loads again (#118)", () => {
+    const [started, state] = startThreadLoad(openThread(loaded(), general, uuid(0)));
+    if (started === undefined) throw new Error("No load");
+    const notFound = stateOf(finishThreadLoad(state, started, { kind: "not-found" }));
+    // Far behind: the newest page replaces the run, and the thread asks again.
+    const [newestLoad, loading] = startNewestLoad(notFound);
+    const [again, replaced] = finishNewestLoad(loading, newestLoad?.load ?? 0, {
+      kind: "loaded",
+      page: page([message(600)], 700),
+    });
+    if (again === undefined) throw new Error("No thread load");
+    expect(replaced.thread?.status).toBe("not-found");
+    // That load may bring the reply, which its send proves has a parent.
+    expect(savedSendShown(replaced, savedReply(false, 0))).toBe(false);
+    // Not found again: it never will.
+    const stillMissing = stateOf(finishThreadLoad(replaced, again, { kind: "not-found" }));
+    expect(savedSendShown(stillMissing, savedReply(false, 0))).toBe(true);
+  });
+
+  it("loads again a thread whose not-found answer was read before its run was replaced (#118)", () => {
+    const [started, state] = startThreadLoad(openThread(loaded(), general, uuid(0)));
+    if (started === undefined) throw new Error("No load");
+    // The newest page replaces the run while the thread's load is out.
+    const [newestLoad, loading] = startNewestLoad(state);
+    const [none, replaced] = finishNewestLoad(loading, newestLoad?.load ?? 0, {
+      kind: "loaded",
+      page: page([message(600)], 700),
+    });
+    expect(none).toBeUndefined();
+    expect(replaced.thread?.stale).toBe(true);
+    // The load read before answers not found: the thread asks again at once.
+    const [again, asking] = finishThreadLoad(replaced, started, { kind: "not-found" });
+    expect(again).toMatchObject({ parentMessageId: uuid(0), before: undefined });
+    expect(savedSendShown(asking, savedReply(false, 0))).toBe(false);
+    // Not found again: nothing more starts, and the reply leaves the wait.
+    const [more, missing] = finishThreadLoad(asking, again ?? started, { kind: "not-found" });
+    expect(more).toBeUndefined();
+    expect(savedSendShown(missing, savedReply(false, 0))).toBe(true);
+  });
+
   it("waits while the run does not reach it, open thread or not", () => {
     const { state } = opened();
     const later = {

@@ -68,8 +68,9 @@ export interface OpenThread {
   /** The number of the older page's load still out, if any. */
   readonly olderLoad: number | undefined;
   /**
-   * The newest page is to be asked again: the run was replaced, or a page
-   * could not join what is known (`knowledgeAfterThreadPage`).
+   * The newest page is to be asked again: the run was replaced, a page
+   * could not join what is known (`knowledgeAfterThreadPage`), or the
+   * newest page's load failed.
    */
   readonly stale: boolean;
 }
