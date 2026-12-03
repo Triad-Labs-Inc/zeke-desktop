@@ -1,8 +1,15 @@
 import type { ChannelNotify, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import {
+  isRetentionChoice,
+  type RetentionChoice,
+  retentionChoices,
+  retentionForever,
+} from "@zeke/shared/messageRetention";
 import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySettings";
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
+  canChangeMessageRetention,
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
@@ -41,6 +48,7 @@ import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
+import { isShorterRetention, retentionChoiceWords } from "../lib/messageRetention.ts";
 import {
   isSlackLocked,
   postsThroughSlackBot,
@@ -92,8 +100,12 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { KeepMessagesDialog, type KeepMessagesRequest } from "./keep-messages-dialog.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
@@ -188,6 +200,15 @@ export function ChannelPage({
       : undefined;
   // Only someone in the channel has a setting there: not someone reading a
   // public channel they have not joined. Nobody else writes in the notes.
+  // "Keep messages" is a channel's own, for owners and admins, once the
+  // server said what it keeps (a conversation follows the workspace).
+  const retainable =
+    channel !== undefined &&
+    conversation === undefined &&
+    channel.messageRetention !== undefined &&
+    canChangeMessageRetention(entry.workspace.role)
+      ? channel
+      : undefined;
   const notifiable =
     channel !== undefined &&
     channel.isInChannel &&
@@ -314,6 +335,7 @@ export function ChannelPage({
           notifiable={notifiable}
           unread={unread}
           renamable={renamable}
+          retainable={retainable}
           leavable={leavable}
           channels={channels}
           messages={messages}
@@ -691,7 +713,8 @@ function CouldNotLoad({ channels }: { channels: ChannelsController }) {
 /**
  * The header's "Channel actions" button and its menu: the person's own
  * notification setting ("Notify me about") for a channel they are in
- * (`notifiable`), then Rename and Leave channel, each only when the page
+ * (`notifiable`), then "Keep messages" for an owner or admin
+ * (`retainable`, `KeepMessagesMenu`), then Rename and Leave channel, each only when the page
  * passes its channel (`renamable`, `leavable`), and no button at all when
  * none applies. For a conversation it is "Conversation actions", with the
  * setting alone and without "Mentions only". Choosing a setting keeps the
@@ -707,6 +730,7 @@ function ChannelActions({
   notifiable,
   unread,
   renamable,
+  retainable,
   leavable,
   channels,
   messages,
@@ -717,6 +741,7 @@ function ChannelActions({
   notifiable: ChannelEntry | undefined;
   unread: UnreadViewEncoded | undefined;
   renamable: ChannelEntry | undefined;
+  retainable: ChannelEntry | undefined;
   leavable: ChannelEntry | undefined;
   channels: ChannelsController;
   messages: MessagesController;
@@ -725,6 +750,7 @@ function ChannelActions({
   const trigger = useRef<HTMLButtonElement>(null);
   const rename = useRef<DialogOpener>(null);
   const leave = useRef<DialogOpener>(null);
+  const [asking, setAsking] = useState<KeepMessagesRequest | null>(null);
   const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
   const label = kind === "conversation" ? "Conversation actions" : "Channel actions";
   const workspace = { accountId: entry.accountId, workspaceId: entry.workspace.id };
@@ -735,7 +761,10 @@ function ChannelActions({
 
   return (
     <>
-      {renamable === undefined && leavable === undefined && notifiable === undefined ? null : (
+      {renamable === undefined &&
+      leavable === undefined &&
+      notifiable === undefined &&
+      retainable === undefined ? null : (
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -764,6 +793,15 @@ function ChannelActions({
               </DropdownMenuRadioGroup>
             )}
             {notifiable === undefined ||
+            (renamable === undefined &&
+              leavable === undefined &&
+              retainable === undefined) ? null : (
+              <DropdownMenuSeparator />
+            )}
+            {retainable === undefined ? null : (
+              <KeepMessagesMenu entry={entry} channel={retainable} onAsk={setAsking} />
+            )}
+            {retainable === undefined ||
             (renamable === undefined && leavable === undefined) ? null : (
               <DropdownMenuSeparator />
             )}
@@ -793,7 +831,83 @@ function ChannelActions({
         messages={messages}
         finalFocus={focusAfterDialog}
       />
+      <KeepMessagesDialog request={asking} onClose={() => setAsking(null)} />
     </>
+  );
+}
+
+/**
+ * The "Keep messages" submenu of a channel's "…" menu (owners and admins:
+ * `canChangeMessageRetention`; the server decides): "Workspace setting"
+ * (the channel follows the workspace, which it names), then the seven
+ * choices, the current one checked. A choice that keeps messages for less
+ * time than the channel does now asks first (`onAsk`, the confirmation
+ * outside the menu); a longer one saves at once. The check moves with the
+ * channels' view the main process sends after the server's answer, and a
+ * refusal shows as the channels' notice.
+ */
+function KeepMessagesMenu({
+  entry,
+  channel,
+  onAsk,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  onAsk: (request: KeepMessagesRequest) => void;
+}) {
+  const own = channel.messageRetention?.own ?? null;
+  const keep = channel.messageRetention?.keep ?? retentionForever;
+  const workspaceKeep = entry.workspace.messageRetention ?? retentionForever;
+  const following = "workspace";
+  const save = (choice: RetentionChoice | null) =>
+    window.zeke.setChannelMessageRetention(entry.accountId, entry.workspace.id, channel.id, choice);
+  const choose = (value: string) => {
+    const choice = value === following ? null : isRetentionChoice(value) ? value : undefined;
+    if (choice === undefined || choice === own) {
+      return;
+    }
+    const next = choice ?? workspaceKeep;
+    if (isShorterRetention(keep, next)) {
+      onAsk({
+        accountId: entry.accountId,
+        workspaceId: entry.workspace.id,
+        channelId: channel.id,
+        place: { workspaceName: entry.workspace.name, channelName: channel.name },
+        keep: next,
+        note: channel.slack?.channelName === undefined ? null : "Slack keeps its own copies.",
+        save: () => save(choice),
+      });
+      return;
+    }
+    void save(choice).catch(() => undefined);
+  };
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        Keep messages
+        <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+          {retentionChoiceWords(keep)}
+        </span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-56">
+        <DropdownMenuRadioGroup value={own ?? following} onValueChange={choose}>
+          <DropdownMenuRadioItem value={following} closeOnSelect>
+            Workspace setting
+            <span className="text-muted-foreground">· {retentionChoiceWords(workspaceKeep)}</span>
+          </DropdownMenuRadioItem>
+          <DropdownMenuSeparator />
+          {retentionChoices.map((choice) => (
+            <DropdownMenuRadioItem key={choice} value={choice} closeOnSelect>
+              {retentionChoiceWords(choice)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <p className="px-2 py-1.5 text-xs/4 text-muted-foreground">
+          Owners and admins only. Shortening asks first.
+        </p>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 
