@@ -1,4 +1,5 @@
 import { channelNameFromSlack, channelNameMaxLength } from "@zeke/shared/channelNames";
+import type { SlackWorkspace } from "./useSlack.ts";
 
 /**
  * The window's rules and words for "Auto-sync new channels" (Settings ›
@@ -46,4 +47,37 @@ export const autoSyncLine = ({
   }
   const connector = connectedByName ?? "the person who connected Slack";
   return `Every new public channel in Slack, and every channel ${connector} creates or joins there, private ones too, gets a channel in Zeke by itself. On by default.`;
+};
+
+type AutoSyncView = NonNullable<SlackWorkspace["autoSync"]>;
+type AutoSyncFailure = AutoSyncView["failures"][number];
+
+/** Undo on one row of the Channels tab, as {@link undoStateOf} answers it. */
+export interface UndoState {
+  /** Whether Undo may still work for the person: the list's word alone (the tab's pages never carry it). */
+  readonly canUndo: boolean;
+  /** A decision on it is out, or waits for the list's reload. */
+  readonly busy: boolean;
+  /** Its Undo that failed, if any. */
+  readonly failure: AutoSyncFailure | undefined;
+}
+
+/**
+ * Undo on the Channels tab's row of Slack channel `rowId`, from auto-sync's
+ * list (`null` while the main process holds none). Only an Undo's failure
+ * counts: a held channel's failed Link, Create or Dismiss belongs to its
+ * row under "Waiting for you".
+ */
+export const undoStateOf = (list: AutoSyncView | null, rowId: string): UndoState => {
+  if (list === null) {
+    return { canUndo: false, busy: false, failure: undefined };
+  }
+  const synced = list.synced.find((row) => row.id === rowId)?.autoSync;
+  return {
+    canUndo: synced?.state === "synced" && synced.canUndo === true,
+    busy: list.deciding.includes(rowId) || list.outdated.includes(rowId),
+    failure: list.failures.find(
+      (failure) => failure.slackChannelId === rowId && failure.action.kind === "undo",
+    ),
+  };
 };

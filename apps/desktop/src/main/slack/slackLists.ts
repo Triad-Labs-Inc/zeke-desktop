@@ -68,10 +68,9 @@ import {
  *   taken from to say why with Try again, until that action runs again.
  * - The People tab is `slackPeopleLists.ts`, the Channels tab
  *   `slackChannelsLists.ts`, auto-sync's list `slackAutoSyncLists.ts`.
- * - Turning "New Slack channels" on or off is kept per workspace while it
- *   is out (`switchingAutoSync`); one that failed says why under its row
- *   (`autoSyncSwitchFailure`, with what it asked for), until it runs
- *   again.
+ * - Turning "New Slack channels" on or off is one of those actions
+ *   (`switchingAutoSync`); its failure keeps what it asked for (`on`) for
+ *   Try again.
  */
 
 /** How many of this run's starts are remembered by their attempt's id. */
@@ -162,33 +161,24 @@ export interface SlackState {
   /** The target's Channels tab (`slackChannelsLists.ts`). */
   readonly channels: PagedTab<SlackChannel, LinkFailure, null, null>;
   /** The target's auto-sync list (`slackAutoSyncLists.ts`). */
-  readonly autoSync: PagedTab<SlackChannel, AutoSyncFailure, null, null>;
+  readonly autoSync: PagedTab<SlackChannel, AutoSyncFailure, ReadonlyArray<SlackChannel>, null>;
   /** The workspaces a turn of "New Slack channels" is out for. */
   readonly switchingAutoSync: ReadonlyArray<string>;
-  /** The last turn of "New Slack channels" that failed, until it runs again. */
-  readonly autoSyncSwitchFailure: AutoSyncSwitchFailure | undefined;
   readonly notice: string | null;
 }
 
-/** A turn of "New Slack channels" that failed, for its row. */
-export interface AutoSyncSwitchFailure {
-  /** The workspace, as a {@link workspaceKey}. */
-  readonly key: string;
-  readonly notice: string;
-  /** What it asked for, which Try again asks again. */
-  readonly on: boolean;
-  /** Only when the server could not be reached. */
-  readonly canRetry: boolean;
-}
-
 /** The actions whose failure their row shows. */
-export type FailingAction = "refreshing" | "disconnectingAccount";
+export type FailingAction = "refreshing" | "disconnectingAccount" | "switchingAutoSync";
 
 export interface ActionFailure {
   /** The workspace, as a {@link workspaceKey}. */
   readonly key: string;
   readonly action: FailingAction;
   readonly notice: string;
+  /** Whether the same action again can work: only when the server could not be reached. */
+  readonly canRetry: boolean;
+  /** For a turn of "New Slack channels": what it asked for, which Try again asks again. */
+  readonly on?: boolean;
 }
 
 export const noSlack: SlackState = {
@@ -211,7 +201,6 @@ export const noSlack: SlackState = {
   channels: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
   autoSync: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
   switchingAutoSync: [],
-  autoSyncSwitchFailure: undefined,
   notice: null,
 };
 
@@ -248,7 +237,6 @@ const keptAcrossTargets = (state: SlackState) => ({
     lastLoad: state.autoSync.lastLoad,
   },
   switchingAutoSync: state.switchingAutoSync,
-  autoSyncSwitchFailure: state.autoSyncSwitchFailure,
 });
 
 /** One key per workspace through one account. */
@@ -497,7 +485,8 @@ export const isQuietNotFound = (
 };
 
 /** The actions kept per workspace while they are out. */
-export type WorkspaceAction = "disconnecting" | "disconnectingAccount" | "refreshing";
+export type WorkspaceAction =
+  "disconnecting" | "disconnectingAccount" | "refreshing" | "switchingAutoSync";
 
 /** Marks an action out, or no longer out, for one workspace. */
 export const withActionOut = (
@@ -519,27 +508,29 @@ export const withActionOut = (
   };
 };
 
-/** A Refresh or own disconnect of one workspace failed: its row says why. */
+/**
+ * A Refresh, own disconnect or turn of "New Slack channels" of one
+ * workspace failed: its row says why.
+ */
 export const withActionFailed = (
   state: SlackState,
   action: FailingAction,
   accountId: string,
   workspaceId: string,
-  notice: string,
+  failed: { readonly notice: string; readonly canRetry: boolean; readonly on?: boolean },
 ): SlackState => {
   const key = workspaceKey(accountId, workspaceId);
   return {
     ...state,
     failures: [
       ...state.failures.filter((failure) => failure.key !== key || failure.action !== action),
-      { key, action, notice },
+      { key, action, ...failed },
     ],
   };
 };
 
 const failureOf = (state: SlackState, key: string, action: FailingAction) =>
-  state.failures.find((failure) => failure.key === key && failure.action === action)?.notice ??
-  null;
+  state.failures.find((failure) => failure.key === key && failure.action === action);
 
 /**
  * How far a connection of the target has got, and what it is for: its
@@ -592,22 +583,21 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     disconnecting: state.disconnecting.includes(key),
     disconnectingAccount: state.disconnectingAccount.includes(key),
     refreshing: state.refreshing.includes(key),
-    refreshFailure: failureOf(state, key, "refreshing"),
-    disconnectAccountFailure: failureOf(state, key, "disconnectingAccount"),
+    refreshFailure: failureOf(state, key, "refreshing")?.notice ?? null,
+    disconnectAccountFailure: failureOf(state, key, "disconnectingAccount")?.notice ?? null,
     people: peopleForView(state.people.list),
     channels: channelsForView(state.channels.list),
     autoSync: autoSyncForView(state.autoSync.list),
     switchingAutoSync: state.switchingAutoSync.includes(key),
-    autoSyncSwitchFailure:
-      state.autoSyncSwitchFailure?.key === key
-        ? {
-            notice: state.autoSyncSwitchFailure.notice,
-            on: state.autoSyncSwitchFailure.on,
-            canRetry: state.autoSyncSwitchFailure.canRetry,
-          }
-        : null,
+    autoSyncSwitchFailure: switchFailureOf(failureOf(state, key, "switchingAutoSync")),
   };
 };
+
+/** A failed turn of "New Slack channels" as the window gets it, or `null`. */
+const switchFailureOf = (failure: ActionFailure | undefined) =>
+  failure === undefined
+    ? null
+    : { notice: failure.notice, on: failure.on ?? false, canRetry: failure.canRetry };
 
 /**
  * Whether the Zeke Sync bot's state changed in the workspace's connection
@@ -624,34 +614,3 @@ export const botStateChanged = (before: SlackState, after: SlackState): boolean 
   before.connection !== null &&
   after.connection !== null &&
   before.connection.workspace?.bot?.state !== after.connection.workspace?.bot?.state;
-
-/**
- * Marks a turn of "New Slack channels" out, or no longer out, for one
- * workspace; one that starts forgets the earlier failure of that workspace.
- */
-export const withAutoSyncSwitching = (
-  state: SlackState,
-  accountId: string,
-  workspaceId: string,
-  out: boolean,
-): SlackState => {
-  const key = workspaceKey(accountId, workspaceId);
-  const others = state.switchingAutoSync.filter((candidate) => candidate !== key);
-  return {
-    ...state,
-    switchingAutoSync: out ? [...others, key] : others,
-    autoSyncSwitchFailure:
-      out && state.autoSyncSwitchFailure?.key === key ? undefined : state.autoSyncSwitchFailure,
-  };
-};
-
-/** A turn of "New Slack channels" failed: its row says why. */
-export const withAutoSyncSwitchFailed = (
-  state: SlackState,
-  accountId: string,
-  workspaceId: string,
-  failure: { readonly notice: string; readonly on: boolean; readonly canRetry: boolean },
-): SlackState => ({
-  ...state,
-  autoSyncSwitchFailure: { key: workspaceKey(accountId, workspaceId), ...failure },
-});

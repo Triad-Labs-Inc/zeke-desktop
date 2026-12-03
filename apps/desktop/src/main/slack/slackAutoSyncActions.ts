@@ -1,19 +1,18 @@
-import type { SlackAutoSyncAction, SlackConnection } from "@zeke/shared";
+import type { SlackAutoSyncAction } from "@zeke/shared";
 import { Effect, Result } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { type ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import { autoSyncTab } from "./slackAutoSyncLists.ts";
-import { withAutoSyncSwitchFailed, withAutoSyncSwitching, withConnection } from "./slackLists.ts";
-import { autoSyncNoticeFor, noticeFor, slackNotices } from "./slackNotices.ts";
+import { autoSyncNoticeFor } from "./slackNotices.ts";
 import { makeTabLoads, type TabDeps } from "./slackPagedActions.ts";
 import { withRowFailed, withRowOutdated, withRowSaving } from "./slackPagedLists.ts";
 
 /**
  * "Auto-sync new channels" calls, for `Slack`: loading its list (the
  * paged tabs' runner, `slackPagedActions.ts`, with one page), the window
- * saying whether it shows Settings › Slack, turning the switch on or off,
- * and an owner's or admin's decision on a held or auto-synced channel.
- * The rules are `slackAutoSyncLists.ts`'s.
+ * saying whether it shows Settings › Slack, and an owner's or admin's decision on a held or auto-synced channel.
+ * The rules are `slackAutoSyncLists.ts`'s. The switch is one of
+ * `Slack`'s workspace actions (`runWorkspaceAction`).
  */
 export const makeAutoSyncActions = (
   deps: TabDeps & {
@@ -51,8 +50,9 @@ export const makeAutoSyncActions = (
       if (session === undefined) {
         return;
       }
+      const list = autoSyncTab.get(yield* getState).list;
       const channelName =
-        autoSyncTab.get(yield* getState).list?.rows.find((row) => row.id === slackChannelId)
+        [...(list?.rows ?? []), ...(list?.extra ?? [])].find((row) => row.id === slackChannelId)
           ?.name ?? "";
       yield* updateState((current) =>
         withRowSaving(autoSyncTab, current, accountId, workspaceId, slackChannelId, true),
@@ -86,48 +86,6 @@ export const makeAutoSyncActions = (
       yield* inBackground(deps.reloadConnection);
     });
 
-  /** Turns "New Slack channels" on or off; its row says why when it fails. */
-  const setAutoSync = (accountId: string, workspaceId: string, on: boolean) =>
-    Effect.gen(function* () {
-      const session = yield* sessionFor(accountId, workspaceId);
-      if (session === undefined) {
-        return;
-      }
-      yield* updateState((current) => withAutoSyncSwitching(current, accountId, workspaceId, true));
-      const answer = yield* server
-        .setSlackAutoSync(session.token, workspaceId, on)
-        .pipe(Effect.result);
-      if (Result.isSuccess(answer)) {
-        const { _tag: _ignored, ...connection }: SlackConnection = answer.success;
-        yield* updateState((current) =>
-          withConnection(
-            withAutoSyncSwitching(current, accountId, workspaceId, false),
-            accountId,
-            workspaceId,
-            connection,
-          ),
-        );
-        yield* inBackground(loads.reload);
-        return;
-      }
-      const failure = answer.failure;
-      yield* Effect.logWarning(`Turning Slack's auto-sync failed: ${describeFailure(failure)}`);
-      yield* updateState((current) =>
-        withAutoSyncSwitchFailed(
-          withAutoSyncSwitching(current, accountId, workspaceId, false),
-          accountId,
-          workspaceId,
-          {
-            notice: noticeFor(failure, slackNotices.notAllowedAutoSync),
-            on,
-            canRetry: failure instanceof ServerUnreachable,
-          },
-        ),
-      );
-      yield* afterRefusal(session, workspaceId, failure);
-      yield* inBackground(deps.reloadConnection);
-    });
-
   return {
     /** Loads the list (the window asks once it shows Settings › Slack). */
     loadAutoSync: (accountId: string, workspaceId: string) =>
@@ -139,6 +97,5 @@ export const makeAutoSyncActions = (
     /** The window shows auto-sync's list of the workspace on screen, or no longer does. */
     setAutoSyncShown: loads.setShown,
     decide,
-    setAutoSync,
   };
 };

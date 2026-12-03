@@ -61,7 +61,7 @@ export type AutoSyncFailure = AutoSyncView["failures"][number];
 type AutoSyncAction = AutoSyncFailure["action"];
 
 /** Sends `action` for Slack channel `slackChannelId` of the workspace on screen, answering the view. */
-const decide = (view: SlackWorkspace, slackChannelId: string, action: AutoSyncAction) =>
+export const decide = (view: SlackWorkspace, slackChannelId: string, action: AutoSyncAction) =>
   window.zeke.decideSlackAutoSync(view.accountId, view.workspaceId, slackChannelId, action);
 
 /** The decision on `slackChannelId` that failed in `answer`, if it is still there. */
@@ -166,15 +166,30 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
   if (list === null) {
     return null;
   }
+  const heldIds = new Set(list.held.map((row) => row.id));
+  // A decision on a held channel whose row the reload took away (decided
+  // elsewhere meanwhile) says why here, with the name it had. Undo's
+  // failures are the Channels tab's.
+  const orphaned = list.failures.filter(
+    (failure) => failure.action.kind !== "undo" && !heldIds.has(failure.slackChannelId),
+  );
+  const orphanLines = orphaned.map((failure) => (
+    <OrphanedFailure key={failure.slackChannelId} failure={failure} />
+  ));
   if (list.held.length === 0) {
     // A list that never loaded may hide channels that wait: say so.
-    return list.status === "unreachable" && !list.refused ? (
-      <FailureLine
-        text="Zeke could not load the new Slack channels waiting for you."
-        announce={announceUnreachable}
-        onTryAgain={searchAgain}
-      />
-    ) : null;
+    return (
+      <>
+        {orphanLines}
+        {list.status === "unreachable" && !list.refused ? (
+          <FailureLine
+            text="Zeke could not load the new Slack channels waiting for you."
+            announce={announceUnreachable}
+            onTryAgain={searchAgain}
+          />
+        ) : null}
+      </>
+    );
   }
   const failures = new Map(list.failures.map((failure) => [failure.slackChannelId, failure]));
   const current =
@@ -190,6 +205,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
           you choose.
         </p>
       </div>
+      {orphanLines}
       <Table>
         <TableHeader className="sr-only">
           <TableRow>
@@ -223,6 +239,17 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
         onClose={() => setCreating(undefined)}
       />
     </section>
+  );
+}
+
+/** A held channel's failed decision whose row is no longer in the list, with the name it had. */
+function OrphanedFailure({ failure }: { failure: AutoSyncFailure }) {
+  const announce = useAnnouncedLine(true);
+  return (
+    <FailureLine
+      text={`${spacedChannelName(failure.channelName)}: ${failure.notice}`}
+      announce={announce}
+    />
   );
 }
 

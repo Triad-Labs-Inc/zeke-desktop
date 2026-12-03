@@ -4549,7 +4549,10 @@ channel, newest first, through the history queue. Running it is
   new channel (a name checked as typed; the server's refusal stays in the
   dialog) and Dismiss, and the Channels tab's rows take Undo (which asks
   first) from the list's `canUndo`, never from their own page, which
-  carries none, and "New from Slack" for a week from `autoSync.at`. A
+  carries none (`undoStateOf`: only an Undo's failure shows there; a held
+  channel's shows on its held row, or above the list once the reload took
+  the row away), and "New from Slack" for a week from `autoSync.at`. The
+  switch is one of `Slack`'s workspace actions (`runWorkspaceAction`). A
   decision leaves its row outdated until the list's reload, then the
   Channels tab and the connection load again. The sidebar has no "New"
   for such a channel: unread already marks it.

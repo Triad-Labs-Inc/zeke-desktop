@@ -5,7 +5,7 @@ import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { ChannelsBody, type SlackChannelRow } from "./slack-channel-rows.tsx";
-import { type AutoSyncFailure, UndoAutoSyncDialog } from "./slack-auto-sync.tsx";
+import { decide, UndoAutoSyncDialog } from "./slack-auto-sync.tsx";
 import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
 
 /**
@@ -125,10 +125,8 @@ export function SlackChannels({
           lastUndo.current = element;
           setUndoing(row);
         }}
-        onSendAutoSyncAgain={(slackChannelId, action: AutoSyncFailure["action"]) =>
-          void act(() =>
-            window.zeke.decideSlackAutoSync(accountId, workspaceId, slackChannelId, action),
-          )
+        onRetryUndo={(slackChannelId) =>
+          void act(() => decide(view, slackChannelId, { kind: "undo" }))
         }
       />
       <UndoAutoSyncDialog

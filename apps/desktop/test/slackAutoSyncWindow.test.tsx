@@ -561,6 +561,73 @@ describe("Settings › Slack › Channels, for channels auto-sync linked", () =>
   });
 });
 
+describe("auto-sync's failures, each where it was taken", () => {
+  const linkFailed = {
+    slackChannelId: roadmap.id,
+    channelName: "roadmap",
+    notice: "A public Slack channel can only be linked to a public channel.",
+    action: { kind: "link" as const },
+    canRetry: true,
+  };
+
+  it("keeps a held channel's failed Link off its Channels tab row", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView,
+      slack: slackView({
+        autoSync: autoSyncList({ failures: [linkFailed] }),
+        // The held channel is on the Channels tab too, unlinked.
+        channels: channelsTab([roadmap, launch]),
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    expect(held.textContent).toContain(linkFailed.notice);
+    const panel = within(page).getByRole("tabpanel");
+    expect(panel.textContent).not.toContain(linkFailed.notice);
+    expect(within(panel).queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(within(held).getByRole("button", { name: "Try again" }));
+    expect(zeke.slackCalls.filter((call) => call.name === "decideSlackAutoSync")).toEqual([
+      {
+        name: "decideSlackAutoSync",
+        arguments: [adaAccount.id, engineId, roadmap.id, { kind: "link" }],
+      },
+    ]);
+  });
+
+  it("says why a decision failed for a held channel the reload took away, with its name", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView,
+      slack: slackView({
+        autoSync: autoSyncList({
+          held: [],
+          failures: [
+            {
+              ...linkFailed,
+              notice: "That channel was decided already, or you can no longer see it.",
+              canRetry: false,
+            },
+          ],
+        }),
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    await waitFor(() =>
+      expect(page.textContent).toContain(
+        "# roadmap: That channel was decided already, or you can no longer see it.",
+      ),
+    );
+    expect(within(page).queryByRole("region", { name: /Waiting for you/ })).toBeNull();
+  });
+});
+
 describe("auto-sync's window rules", () => {
   it("keeps New from Slack for a week, and suggests the taken name with -2", () => {
     const now = new Date("2026-12-10T12:00:00.000Z");

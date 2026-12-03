@@ -588,15 +588,16 @@ const makeSlack = ({ build }: SlackSettings) =>
     /**
      * Runs an action on the workspace on screen that answers its
      * connection (a disconnect of the person's own account, a Refresh from
-     * Slack), kept out for that workspace meanwhile. A failure stays on
-     * the row it was taken from, for Try again (`withActionFailed`).
+     * Slack, a turn of "New Slack channels"), kept out for that workspace
+     * meanwhile. A failure stays on the row it was taken from, for Try
+     * again (`withActionFailed`).
      */
     const runWorkspaceAction = (
-      action: "disconnectingAccount" | "refreshing",
+      action: "disconnectingAccount" | "refreshing" | "switchingAutoSync",
       accountId: string,
       workspaceId: string,
       call: (token: string) => Effect.Effect<SlackConnection, SlackCallFailure>,
-      failed: { readonly log: string; readonly notAllowed?: string },
+      failed: { readonly log: string; readonly notAllowed?: string; readonly on?: boolean },
     ) =>
       Effect.gen(function* () {
         yield* setNotice(null);
@@ -626,7 +627,11 @@ const makeSlack = ({ build }: SlackSettings) =>
             action,
             accountId,
             workspaceId,
-            noticeFor(answer.failure, failed.notAllowed),
+            {
+              notice: noticeFor(answer.failure, failed.notAllowed),
+              canRetry: answer.failure instanceof ServerUnreachable,
+              ...(failed.on === undefined ? {} : { on: failed.on }),
+            },
           ),
         );
         yield* afterRefusal(session, workspaceId, answer.failure);
@@ -684,6 +689,20 @@ const makeSlack = ({ build }: SlackSettings) =>
       inBackground: (effect) => Effect.forkIn(effect, scope).pipe(Effect.asVoid),
     });
 
+    // The list loads again after it: what auto-sync holds may follow the switch.
+    const setAutoSync = (accountId: string, workspaceId: string, on: boolean) =>
+      runWorkspaceAction(
+        "switchingAutoSync",
+        accountId,
+        workspaceId,
+        (token) => server.setSlackAutoSync(token, workspaceId, on),
+        {
+          log: "Turning Slack's auto-sync failed",
+          notAllowed: slackNotices.notAllowedAutoSync,
+          on,
+        },
+      ).pipe(Effect.andThen(Effect.forkIn(autoSync.reloadAutoSync, scope)), Effect.asVoid);
+
     const refresh = Effect.gen(function* () {
       yield* setNotice(null);
       const { target } = yield* Ref.get(state);
@@ -738,7 +757,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       addBot: channels.addBot,
       loadAutoSync: autoSync.loadAutoSync,
       setAutoSyncShown: autoSync.setAutoSyncShown,
-      setAutoSync: autoSync.setAutoSync,
+      setAutoSync,
       decideAutoSync: autoSync.decide,
       followBot: (follower: Effect.Effect<void>) =>
         Effect.sync(() => {
