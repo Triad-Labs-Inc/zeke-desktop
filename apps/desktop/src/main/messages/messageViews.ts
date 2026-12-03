@@ -221,6 +221,8 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
             people: message.mentions.people.map((person) => ({
               userId: person.userId,
               name: person.name,
+              // Someone only in Slack: the chip with the Slack mark.
+              ...(person.slack === true ? { slack: true as const } : {}),
             })),
             channel: message.mentions.channel,
             here: message.mentions.here,

@@ -124,6 +124,7 @@ describe("@zeke/db exports", () => {
       "findSlackJobToken",
       "findSlackLinkToRead",
       "findSlackMentionPeople",
+      "findSlackMentionedSlackPeople",
       "findSlackMessages",
       "findSlackPeopleNamed",
       "findSlackPeopleSummary",

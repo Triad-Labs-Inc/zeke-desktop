@@ -1,11 +1,14 @@
 import type { MentionChip } from "../lib/mentions.ts";
 import { cn } from "../lib/utils.ts";
+import { SlackMark } from "./slack-mark.tsx";
 
 /**
  * The classes of a mention chip, the one look of a mention in a sent
  * message (`message-text.tsx`) and in the message box
  * (`composer-chips.tsx`): clay ink on a clay tint for someone else
- * (`other`), solid clay for the person looking (`you`), and, in the box
+ * (`other`), solid clay for the person looking (`you`), the neutral chip
+ * for someone only in Slack (`slack`, which a sent message ends with the
+ * Slack mark, `MentionSlackMark`), and, in the box
  * only, the stronger tint with a clay ring of a chip the selection holds
  * (`selected`: the first Backspace).
  *
@@ -25,6 +28,16 @@ export const mentionChipClass = (chip: MentionChip | "selected", inBox: boolean)
     inBox ? "-mx-1" : chip === "you" ? "font-semibold" : "font-medium",
     chip === "other" && "bg-mention-chip text-mention",
     chip === "you" && "bg-mention-solid text-mention-solid-foreground",
+    chip === "slack" && "bg-muted text-foreground",
     chip === "selected" &&
       "bg-mention-chip-selected text-mention-chip-selected-foreground ring-[1.5px] ring-mention-chip-ring",
   );
+
+/**
+ * The small grey Slack mark at the end of a chip of someone only in Slack,
+ * inline with the name so it wraps with it. Decorative: the chip's label
+ * says Slack (`message-text.tsx`).
+ */
+export function MentionSlackMark() {
+  return <SlackMark className="ml-1 inline-block size-[0.7em] align-[-0.05em] text-slack-mark" />;
+}

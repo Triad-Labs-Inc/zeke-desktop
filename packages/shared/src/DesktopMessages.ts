@@ -119,6 +119,19 @@ export const ReplyMarkView = Schema.Struct({
 export type ReplyMarkView = typeof ReplyMarkView.Type;
 
 /**
+ * A person a message mentions, from the server's `MessageMentionPerson`:
+ * with `slack`, someone only in Slack, drawn as a chip with the Slack mark,
+ * whose id is their Slack person's.
+ */
+export const MessageMentionPersonView = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+  slack: Schema.optionalKey(Schema.Literal(true)),
+});
+
+export type MessageMentionPersonView = typeof MessageMentionPersonView.Type;
+
+/**
  * What a message mentions, from the server's `MessageMentions`: the people
  * with their current names, and whether `<!channel>` and `<!here>`
  * counted. The window shows each token of the text by it
@@ -126,7 +139,7 @@ export type ReplyMarkView = typeof ReplyMarkView.Type;
  * shows as an unknown person.
  */
 export const MessageMentionsView = Schema.Struct({
-  people: Schema.Array(MessageAuthorView),
+  people: Schema.Array(MessageMentionPersonView),
   channel: Schema.Boolean,
   here: Schema.Boolean,
 });

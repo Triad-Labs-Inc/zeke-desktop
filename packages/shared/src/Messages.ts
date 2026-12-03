@@ -507,10 +507,18 @@ export const MessageReply = Schema.Struct({
 
 export type MessageReply = typeof MessageReply.Type;
 
-/** A person a message mentions, with the name their account has now. */
+/**
+ * A person a message mentions, with the name their account has now. Or,
+ * with `slack`, someone only in Slack whom a message from Slack mentions:
+ * `userId` is then their Slack person's id in Zeke (`slack_people.id`,
+ * the id its token holds), `name` their Slack name now, and the mention
+ * counts for nobody. `slack` is only in an answer by position: an app
+ * from before it shows such a person as any other, by name.
+ */
 export const MessageMentionPerson = Schema.Struct({
   userId: Schema.String,
   name: Schema.String,
+  slack: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type MessageMentionPerson = typeof MessageMentionPerson.Type;

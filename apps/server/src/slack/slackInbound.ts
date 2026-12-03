@@ -453,9 +453,11 @@ const isOurs = (linked: LinkedChannel, message: SlackMessage) =>
 
 /**
  * A Slack text read into Zeke's Markdown (`slackText.ts`), each person it
- * names written as a mention of the member matched to them, else by
- * their name, from `named` (the people it names, read from our rows).
- * Live messages and the history copy read texts the same way.
+ * names written as a mention of the member matched to them, else as a
+ * mention of their Slack person (which counts for nobody: `mentions.ts` in
+ * `@zeke/db`), from `named` (the people it names, read from our rows);
+ * anyone else by the name Slack's token carries. Live messages, the
+ * history copy and the pickup read texts the same way.
  */
 export const zekeTextWithPeople = (
   slackText: string,
@@ -470,7 +472,7 @@ export const zekeTextWithPeople = (
         return undefined;
       }
       return person.matchedUserId === null
-        ? { kind: "name", name: person.name }
+        ? { kind: "slack-person", id: person.id, name: person.name }
         : { kind: "member", userId: person.matchedUserId };
     },
   });

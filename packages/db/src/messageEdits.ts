@@ -349,6 +349,7 @@ export const editMessage = (
           editId: input.editId ?? null,
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
+          fromSlackText: false,
         });
         if (sync === undefined || editAs === null || change?.inSlack !== true) {
           return edited;
@@ -384,12 +385,27 @@ export const rewriteMessage = (
     readonly editId: string | null;
     readonly authorUserId: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
+    /**
+     * `true` for the Slack writer, whose text came through Slack's
+     * converter: its Slack people's tokens name them. Otherwise (a Zeke
+     * edit) the text keeps only the Slack people the message named
+     * already (`SlackPeopleRule` in `mentions.ts`).
+     */
+    readonly fromSlackText: boolean;
   },
 ) =>
   Effect.gen(function* () {
     const { row } = input;
     const before = storedMentionsOf(row);
-    const after = yield* resolveMentions(tx, scope, input.claims, input.kind);
+    const after = yield* resolveMentions(
+      tx,
+      scope,
+      input.claims,
+      input.kind,
+      input.fromSlackText
+        ? { kind: "slack-writer" }
+        : { kind: "kept", ids: before?.slackPeople ?? [] },
+    );
     const updated = yield* tx
       .update(messages)
       .set({

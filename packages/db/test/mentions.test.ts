@@ -22,7 +22,14 @@ import {
   TooManyMentions,
 } from "../src/index.ts";
 import { channelSequencesQuery } from "../src/messages.ts";
-import { messageMentions, users, type WorkspaceRole } from "../src/schema.ts";
+import { resolveMentions } from "../src/mentions.ts";
+import {
+  messageMentions,
+  messages,
+  slackPeople,
+  users,
+  type WorkspaceRole,
+} from "../src/schema.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
@@ -452,5 +459,108 @@ describe("the mention count", () => {
         }),
       ),
     planTestTimeout,
+  );
+});
+
+/** A Slack person of `workspaceId`, matched to nobody: their id in Zeke. */
+const insertSlackPerson = (workspaceId: string, name: string, forgotten = false) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .insert(slackPeople)
+      .values({
+        workspaceId,
+        slackUserId: `U${crypto.randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`,
+        name,
+        sortKey: name.toLowerCase(),
+        kind: "person",
+        isExternal: false,
+        deleted: false,
+        match: "none",
+        adminUnmatched: false,
+        ...(forgotten ? { forgottenAt: new Date() } : {}),
+      })
+      .returning({ id: slackPeople.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.id ?? "";
+  });
+
+describe("mentions of someone only in Slack", () => {
+  it.live(
+    "names them only for the Slack writer, by their Slack name now, and counts them for nobody; a Zeke send naming one names nobody",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const jonah = yield* insertSlackPerson(team.workspaceId, "Jonah Park");
+          const gone = yield* insertSlackPerson(team.workspaceId, "Forgotten", true);
+          const elsewhereOwner = yield* insertUser("Eve");
+          const elsewhere = yield* createWorkspace({ name: "Elsewhere", userId: elsewhereOwner });
+          const stranger = yield* insertSlackPerson(elsewhere.id, "Stranger");
+          const text = `${personToken(jonah)} ${personToken(gone)} ${personToken(stranger)} ${personToken(team.ada)}`;
+
+          // A Zeke send: a Slack person's token is no member, so nobody but Ada.
+          const sent = yield* team.send(team.owner, team.generalId, text);
+          assert.deepStrictEqual(sent.message.mentions, {
+            people: [{ userId: team.ada, name: "Ada" }],
+            channel: false,
+            here: false,
+          });
+          assert.deepStrictEqual(yield* team.rowsOf(sent.message.id), [team.ada]);
+
+          // The Slack writer's rule: only this workspace's, never one forgotten.
+          const access = yield* team.accessOf(team.owner, team.generalId);
+          const claims = {
+            userIds: [jonah, gone, stranger, team.ada],
+            channel: false,
+            here: false,
+          };
+          const drizzle = drizzleOf(yield* Database);
+          const resolved = yield* inTransaction(drizzle, (tx) =>
+            Effect.all([
+              resolveMentions(tx, access, claims, "channel", { kind: "slack-writer" }),
+              resolveMentions(tx, access, claims, "channel", { kind: "kept", ids: [stranger] }),
+              resolveMentions(tx, access, claims, "channel"),
+            ]),
+          );
+          assert.deepStrictEqual(resolved, [
+            { userIds: [team.ada], channel: false, here: false, slackPeople: [jonah] },
+            // An edit keeps only those it had: here, one of another workspace,
+            // whose read names nobody (below).
+            { userIds: [team.ada], channel: false, here: false, slackPeople: [stranger] },
+            { userIds: [team.ada], channel: false, here: false },
+          ]);
+
+          // Read back: their Slack name now, after the members, with `slack`.
+          yield* drizzle
+            .update(messages)
+            .set({
+              mentions: {
+                userIds: [team.ada],
+                channel: false,
+                here: false,
+                slackPeople: [jonah, gone, stranger],
+              },
+            })
+            .where(eq(messages.id, sent.message.id))
+            .pipe(Effect.mapError(toDatabaseError));
+          yield* drizzle
+            .update(slackPeople)
+            .set({ name: "Jonah P." })
+            .where(eq(slackPeople.id, jonah))
+            .pipe(Effect.mapError(toDatabaseError));
+          const page = yield* listMessagesBefore(yield* team.accessOf(team.linus, team.generalId), {
+            before: undefined,
+            limit: 10,
+          });
+          const read = page.messages.find((message) => message.id === sent.message.id);
+          assert.deepStrictEqual(read?.mentions?.people, [
+            { userId: team.ada, name: "Ada" },
+            { userId: jonah, name: "Jonah P.", slack: true },
+          ]);
+          assert.isFalse(read?.mentionsReader);
+        }),
+      ),
+    timeout,
   );
 });

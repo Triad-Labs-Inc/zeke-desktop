@@ -6,7 +6,8 @@
  * A message's text keeps one token per mention, in Slack's shapes:
  *
  * - `<@USER_ID>`: a person, by their user id, so a renamed person shows
- *   their current name;
+ *   their current name (in a message from Slack, also someone only in
+ *   Slack, by their Slack person's id: `slackText.ts`);
  * - `<!channel>`: everyone in the channel;
  * - `<!here>`: everyone in the channel who is online.
  *

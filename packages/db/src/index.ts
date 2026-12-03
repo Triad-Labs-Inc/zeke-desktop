@@ -458,6 +458,7 @@ export {
   findSlackJobLink,
   findSlackJobToken,
   findSlackMentionPeople,
+  findSlackMentionedSlackPeople,
   isSlackEditEcho,
   isSlackReactionEcho,
   listSlackPostsOut,

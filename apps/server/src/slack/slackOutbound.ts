@@ -6,6 +6,7 @@ import {
   type DatabaseError,
   findSlackJobLink,
   findSlackMentionPeople,
+  findSlackMentionedSlackPeople,
   findSlackPeopleNamed,
   type LinkedChannel,
   isSlackTs,
@@ -385,7 +386,16 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       const people = yield* deps.run(
         findSlackMentionPeople(job.workspaceId, message.mentionedUserIds),
       );
-      const byId = new Map(people.map((person) => [person.userId, person]));
+      // A message from Slack edited from Zeke by its Slack author keeps its
+      // people only in Slack: Slack's mention of them again, never the id
+      // Zeke's text holds.
+      const inSlack =
+        message.mentionedSlackPeople.length === 0
+          ? []
+          : yield* deps.run(
+              findSlackMentionedSlackPeople(job.workspaceId, message.mentionedSlackPeople),
+            );
+      const byId = new Map([...inSlack, ...people].map((person) => [person.userId, person]));
       const text = zekeTextToSlack(message.text, {
         // Never from the bot: a member with no Slack account would ping a
         // whole Slack channel through it, past the workspace's own rule of

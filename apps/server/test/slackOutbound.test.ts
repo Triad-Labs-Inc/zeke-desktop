@@ -41,6 +41,7 @@ import {
   messageSlackRetryPath,
   SlackChannelLinked,
   SlackChannelsPage,
+  SlackPeoplePage,
   slackAccountNeededRefusal,
   slackEventsPath,
   slackModeratorRefusal,
@@ -50,6 +51,7 @@ import {
   workspaceSlackChannelsPath,
   workspaceSlackLinkPath,
   workspaceSlackLinksPath,
+  workspaceSlackPeoplePath,
 } from "@zeke/shared";
 import { emojiOfSlackName } from "@zeke/shared/slackText";
 import { Effect } from "effect";
@@ -682,6 +684,103 @@ describe("what members write in a channel synced with Slack", () => {
           );
           assert.strictEqual(moderator.status, 403);
           assert.include(yield* bodyText(moderator), slackModeratorRefusal);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "someone only in Slack named in a message from Slack: a Slack chip that counts for nobody, kept by its author's edit, Slack's mention again in Slack; typed by hand in Zeke it names nobody",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const ts = nowTs(-20);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.ada.id, text: `Ask <@${dana}>`, ts }),
+          );
+          team.slack.addMessage(general, {
+            type: "message",
+            user: team.slack.people.ada.id,
+            text: `Ask <@${dana}>`,
+            ts,
+          });
+          const people = yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackPeoplePath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackPeoplePage,
+          );
+          const danaId = people.people.find((person) => person.name === "Dana Okafor")?.id ?? "";
+          assert.match(danaId, /^[0-9a-f-]{36}$/);
+          const [fromSlack] = written(yield* mainList(team, linked));
+          assert.strictEqual(fromSlack?.text, `Ask <@${danaId}>`);
+          assert.deepStrictEqual(fromSlack?.mentions, {
+            people: [{ userId: danaId, name: "Dana Okafor", slack: true }],
+            channel: false,
+            here: false,
+          });
+          // It counts for nobody: no reader is mentioned, no notice names anyone.
+          for (const session of [team.ada, team.linus, team.grace]) {
+            const [asReader] = written(yield* mainList(team, linked, session));
+            assert.isFalse(asReader?.mentionsReader);
+          }
+          const notices = team.recordedRooms.told
+            .map((entry) => entry.command)
+            .filter((command) => command.kind === "ChannelMessage");
+          assert.deepStrictEqual(
+            notices.map((command) =>
+              command.kind === "ChannelMessage" ? command.sent?.mentions : undefined,
+            ),
+            [null],
+          );
+
+          // On the wire: `slack` only by position; by sequence the shape it always had.
+          const bySequence = yield* expectJson(
+            yield* team.fetchSlack(channelMessagesPath(team.workspaceId, linked.channelId), {
+              headers: bearer(team.linus.token),
+            }),
+            200,
+            MessagePage,
+          );
+          const byPosition = yield* expectJson(
+            yield* team.fetchSlack(
+              `${channelMessagesPath(team.workspaceId, linked.channelId)}?positions=1`,
+              { headers: bearer(team.linus.token) },
+            ),
+            200,
+            MessagePage,
+          );
+          const peopleOf = (page: MessagePage) =>
+            page.messages.find((entry) => entry.id === fromSlack?.id)?.mentions?.people;
+          assert.deepStrictEqual(peopleOf(bySequence), [{ userId: danaId, name: "Dana Okafor" }]);
+          assert.deepStrictEqual(peopleOf(byPosition), [
+            { userId: danaId, name: "Dana Okafor", slack: true },
+          ]);
+
+          // Its Slack author edits it in Zeke: the chip stays, and Slack gets its own mention.
+          const edited = yield* team.fetchSlack(
+            messagePath(team.workspaceId, linked.channelId, fromSlack?.id ?? ""),
+            jsonRequest("PATCH", team.ada.token, { text: `Ask <@${danaId}> today` }),
+          );
+          assert.strictEqual(edited.status, 200);
+          yield* team.takeOutbound();
+          const [update] = writesOf(team, "chat.update");
+          assert.strictEqual(update?.form["text"], `Ask <@${dana}> today`);
+          const [after] = written(yield* mainList(team, linked));
+          assert.deepStrictEqual(after?.mentions?.people, [
+            { userId: danaId, name: "Dana Okafor", slack: true },
+          ]);
+
+          // Typed by hand in a Zeke message, the same token names nobody, and
+          // no Slack person's id reaches Slack.
+          const typed = yield* sent(team, linked, team.linus, `Hi <@${danaId}>`);
+          assert.isNull(typed.mentions);
+          yield* team.takeOutbound();
+          const posts = writesOf(team, "chat.postMessage");
+          assert.strictEqual(posts.at(-1)?.form["text"], "Hi @someone");
         }),
       ),
     timeout,

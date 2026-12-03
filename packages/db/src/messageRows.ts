@@ -138,7 +138,15 @@ export interface MessageReplyDetails {
  * names: an account deleted since is left out.
  */
 export interface ChannelMessageMentions {
-  readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+  /**
+   * The members it mentions, then (`slack`) the people only in Slack a
+   * message from Slack mentions, by their Slack person's id and Slack name.
+   */
+  readonly people: ReadonlyArray<{
+    readonly userId: string;
+    readonly name: string;
+    readonly slack?: true;
+  }>;
   readonly channel: boolean;
   readonly here: boolean;
 }
@@ -477,6 +485,11 @@ export interface MessageRow {
   readonly mentions: unknown;
   /** The mentioned people with their names now, unchecked; `null` with no mention. */
   readonly mentionPeople: unknown;
+  /**
+   * The people only in Slack it mentions (`mentions.slackPeople`) with
+   * their Slack names now, unchecked; `null` for a row naming none.
+   */
+  readonly slackMentionPeople: unknown;
   readonly mentionsReader: boolean;
   readonly mentionChange: number | null;
   readonly editedAt: Date | null;
@@ -525,6 +538,7 @@ const StoredMentionsRow = Schema.Struct({
   userIds: Schema.Array(Schema.String),
   channel: Schema.Boolean,
   here: Schema.Boolean,
+  slackPeople: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 const MentionPeopleRow = Schema.Array(
@@ -586,8 +600,12 @@ const decodeMentions = (row: MessageRow): ChannelMessageMentions | null => {
     return null;
   }
   const stored = decodeStoredMentions(row.mentions);
+  const inSlack = decodeMentionPeople(row.slackMentionPeople ?? []);
   return {
-    people: decodeMentionPeople(row.mentionPeople ?? []),
+    people: [
+      ...decodeMentionPeople(row.mentionPeople ?? []),
+      ...inSlack.map((person) => ({ ...person, slack: true as const })),
+    ],
     channel: stored.channel,
     here: stored.here,
   };
@@ -1039,6 +1057,21 @@ export const selectMessages = (
         from jsonb_array_elements_text(${page.mentions} -> 'userIds')
           with ordinality as named(user_id, position)
         join ${users} as mentioned on mentioned.id = named.user_id
+      ) end`,
+      // Only a row from Slack names people only in Slack: its Slack people
+      // by `slack_people`'s primary key, in the order they were mentioned
+      // (one forgotten since drops out, as a deleted account does), never
+      // run for the rest (the `case`).
+      slackMentionPeople: sql<unknown>`case when ${page.mentions} -> 'slackPeople' is null then null else (
+        select coalesce(
+          json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
+            order by named.position),
+          '[]'::json)
+        from jsonb_array_elements_text(${page.mentions} -> 'slackPeople')
+          with ordinality as named(person_id, position)
+        join ${slackPeople} as mentioned on mentioned.id = named.person_id::uuid
+          and mentioned.workspace_id = ${access.workspaceId}::uuid
+          and mentioned.forgotten_at is null
       ) end`,
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,

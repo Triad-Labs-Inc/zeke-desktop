@@ -1083,7 +1083,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   in the text box), resolved from our rows when the message is
   sent (`packages/db/src/mentions.ts` says the rules): `messages.mentions`
   is what it shows, `message_mentions` who it counts for, one row per
-  message and person. A text with no token adds no statement to the send;
+  message and person; a message from Slack also keeps there the people
+  only in Slack it names (`slackPeople`), who count for nobody (see
+  "Mentions"). A text with no token adds no statement to the send;
   one with tokens adds at most one to resolve the people and one
   insert-select per kind of row. The route asks the room who is online
   (`Rooms.onlineUsers`) only for `<!here>` in a channel, before the send;
@@ -2944,8 +2946,21 @@ still written, and in a channel `@channel` and `@here`, into tokens
   deletes, Delete the same from before it), and a copy carries its people
   in `application/x-zeke-mentions`. A paste trusts none of it: a chip
   comes back only for someone the box may mention, under the name the
-  picker writes (`pastedMentions`), else it is words. Someone only in
-  Slack gets no chip yet.
+  picker writes (`pastedMentions`), else it is words.
+- Someone only in Slack whom a message from Slack mentions is a token of
+  their Slack person's id (`<@slack_people.id>`, a UUID), answered in
+  `mentions.people` with their Slack name now and, only by position,
+  `slack: true` (an app from before shows them by name): the neutral
+  chip with the Slack mark (`MentionSlackMark`). It counts for nobody:
+  the Slack writer stores it apart (`slackPeople` of `messages.mentions`,
+  `SlackPeopleRule` in `packages/db/src/mentions.ts`), never in `userIds`,
+  so no `message_mentions` row, notice, count or thread follow comes of
+  it. Only the Slack writer's text names one; a Zeke edit keeps those
+  the message had and adds none, and the same token typed in a Zeke
+  message names nobody (`@unknown`). Matched later, the person keeps
+  their Slack chip in messages written before: nothing rewrites tokens.
+  In the edit box their chip is the clay one, and a reply's excerpt of
+  such a parent (people at hand only) shows them as `@unknown`.
 - A saved message shows its mentions by what the server answered
   (`MessageView.mentions`): an id it does not name shows as `@unknown`,
   never a name looked up elsewhere. Only an unsent message and a reply's
@@ -3945,7 +3960,12 @@ channel, Zeke channel, ts)` is written in the message's transaction,
 - Text: `packages/shared/src/slackText.ts` reads Slack's `text` (not its
   blocks) into Zeke's Markdown; `<@U…>` becomes a member's token for a
   matched person (so they are notified as for any mention), else the
-  name, escaped; a typed `<` becomes `\<`, a link's address is written
+  token of their Slack person (`<@slack_people.id>`, which counts for
+  nobody: see "Mentions"), else the name Slack's token carries, escaped;
+  live, the history copy and the pickup all read through
+  `zekeTextWithPeople`. `zekeTextToSlack` writes a Slack person's token
+  back as `<@U…>` (`findSlackMentionedSlackPeople`), never Zeke's id;
+  a typed `<` becomes `\<`, a link's address is written
   as `safeLinkUrl` normalised it, and Slack's text is cut, never the
   result. The result is checked last (`convertSlackText`): it may claim
   only the tokens the converter wrote, or it is converted again more
