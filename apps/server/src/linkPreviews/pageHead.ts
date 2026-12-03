@@ -15,9 +15,6 @@
  * `<link rel="icon">` (or `apple-touch-icon`) of a kind the server can
  * serve ({@link mayServeIcon}: not one its `type` or its address's
  * extension says is ICO or SVG). The first of each wins.
- * Also read: the page's own `<meta charset>` or
- * `<meta http-equiv="content-type" content="…; charset=…">`
- * ({@link PageHead.charset}), which {@link readHeadText} uses to decode.
  * The scan stops at `</head>`, at `<body`, or at the end of what was read.
  * Comments, `<script>`, `<style>`, `<noscript>`, `<template>` and
  * `<textarea>` are skipped whole. Values are returned as written (raw);
@@ -33,8 +30,6 @@ export interface PageHead {
   readonly imageWidth?: string;
   readonly imageHeight?: string;
   readonly icon?: string;
-  /** The encoding the page names for itself, as written (a label, not checked). */
-  readonly charset?: string;
 }
 
 /** `text` with only ASCII letters in lower case, so it keeps its length and every index. */
@@ -226,16 +221,6 @@ export const readPageHead = (html: string): PageHead => {
       continue;
     }
     if (name === "meta") {
-      if (head.charset === undefined) {
-        const charset =
-          attributes.get("charset") ??
-          ((attributes.get("http-equiv") ?? "").trim().toLowerCase() === "content-type"
-            ? charsetOfContentType(attributes.get("content"))
-            : undefined);
-        if (charset !== undefined && charset.trim() !== "") {
-          head.charset = charset.trim();
-        }
-      }
       const key = (attributes.get("property") ?? attributes.get("name") ?? "").toLowerCase();
       const part = metaPart.get(key);
       const content = attributes.get("content");
@@ -291,6 +276,37 @@ const byteText = (bytes: Uint8Array) => {
   return text;
 };
 
+/** How far {@link metaCharsetOf} looks: HTML's prescan reads the first 1024 bytes. */
+const prescanBytes = 1024;
+
+/**
+ * The encoding a page names for itself in its first 1024 bytes, as HTML's
+ * prescan looks for it: a `<meta charset="…">`, or a
+ * `<meta http-equiv="content-type" content="…; charset=…">`, comments
+ * skipped; the label as written, or `undefined`. A small scan of its own,
+ * so the head is parsed once, after it is decoded.
+ */
+export const metaCharsetOf = (bytes: Uint8Array): string | undefined => {
+  const text = asciiLower(byteText(bytes.subarray(0, prescanBytes))).replace(
+    /<!--[\s\S]*?(?:-->|$)/g,
+    "",
+  );
+  for (const [tag] of text.matchAll(/<meta[\s/][^>]*>?/g)) {
+    const charset = /[\s/]charset\s*=\s*["']?\s*([^"'\s;>/]+)/.exec(tag)?.[1];
+    if (charset !== undefined) {
+      return charset;
+    }
+    if (/http-equiv\s*=\s*["']?\s*content-type/.test(tag)) {
+      const content = /content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/.exec(tag);
+      const inContent = charsetOfContentType(content?.[1] ?? content?.[2] ?? content?.[3]);
+      if (inContent !== undefined) {
+        return inContent;
+      }
+    }
+  }
+  return undefined;
+};
+
 /**
  * A decoder for `label`, or `undefined` when the runtime knows no such
  * encoding (`TextDecoder` throws a `RangeError`) or it is a UTF-16 label
@@ -313,7 +329,7 @@ const decoderFor = (label: string | undefined, fromPage: boolean) => {
  * Decodes the bytes of a page's head as the page says, never throwing: a
  * byte order mark first, then the answer's `content-type` charset
  * (`headerCharset`), then the head's own `<meta charset>` or
- * `http-equiv` (read from the bytes, {@link PageHead.charset}), else
+ * `http-equiv` in its first 1024 bytes ({@link metaCharsetOf}), else
  * UTF-8. A label the runtime does not know is passed over. Bytes that do
  * not decode become U+FFFD.
  */
@@ -330,7 +346,7 @@ export const decodeHead = (bytes: Uint8Array, headerCharset?: string): string =>
   const decoder =
     decoderFor(bom, false) ??
     decoderFor(headerCharset, false) ??
-    decoderFor(readPageHead(byteText(bytes)).charset, true) ??
+    decoderFor(metaCharsetOf(bytes), true) ??
     new TextDecoder("utf-8");
   try {
     return decoder.decode(bytes);

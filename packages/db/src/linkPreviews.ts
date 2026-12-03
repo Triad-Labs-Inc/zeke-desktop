@@ -544,32 +544,27 @@ export interface LinkPreviewPagesSwept {
 }
 
 /**
- * The hourly sweep of `link_preview_pages`, acting for nobody on our own
- * rows: of at most `limit` rows that expired over a day ago (or whose
- * first read was lost over a day ago) and have no read out, those looked
- * at longest ago first (`link_preview_pages_sweep_idx`), it deletes the
- * ones no message of their workspace links (`messages_link_previews_idx`,
- * whose condition it repeats) and stamps the others' `sweep_checked_at`,
- * so the next run looks at others. A message that links one later reads
- * the page again, as for a page never read. One statement, rows locked
- * with `skip locked`, so a read being claimed is never waited for.
- * `onlyWorkspaceIds` keeps it to those workspaces' rows: tests share one
- * Postgres, and one test's sweep must not take another's.
+ * What {@link sweepLinkPreviewPages} sets in its transaction before its
+ * statement: no sequential scan. Postgres guesses that `@>` matches about
+ * one message in a hundred, so for an `exists` it expects a sequential
+ * scan to find one after a hundred rows and prefers it to the index; but
+ * a page is linked by a handful of messages, and a page no message links
+ * (what the sweep is for) would walk the whole table, once per row looked
+ * at. Exported, with the statement, for the plan test.
  */
-export const sweepLinkPreviewPages = (
+export const sweepLinkPreviewPagesSettings = sql`set local enable_seqscan = off`;
+
+/** The one statement of {@link sweepLinkPreviewPages}: exported for its plan test. */
+export const sweepLinkPreviewPagesStatement = (
   options: { readonly limit?: number; readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
-): Effect.Effect<LinkPreviewPagesSwept, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const ofWorkspaces =
-      options.onlyWorkspaceIds === undefined
-        ? sql``
-        : sql`and page.workspace_id = any(${textArray(
-            options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
-          )}::uuid[])`;
-    const [row] = yield* drizzle
-      .execute<{ readonly removed: number; readonly kept: number }>(
-        sql`with candidates as materialized (
+) => {
+  const ofWorkspaces =
+    options.onlyWorkspaceIds === undefined
+      ? sql``
+      : sql`and page.workspace_id = any(${textArray(
+          options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+        )}::uuid[])`;
+  return sql`with candidates as materialized (
             select page.workspace_id, page.url from ${linkPreviewPages} as page
             where coalesce(page.expires_at, page.fetching_since) < now() - interval '1 day'
               and (page.fetching_since is null or page.fetching_since < now() - interval '1 day')
@@ -601,10 +596,37 @@ export const sweepLinkPreviewPages = (
             returning 1
           )
           select (select count(*)::int from removed) as removed,
-            (select count(*)::int from kept) as kept`,
-        "objects",
-      )
-      .pipe(Effect.mapError(toDatabaseError));
+            (select count(*)::int from kept) as kept`;
+};
+
+/**
+ * The hourly sweep of `link_preview_pages`, acting for nobody on our own
+ * rows: of at most `limit` rows that expired over a day ago (or whose
+ * first read was lost over a day ago) and have no read out, those looked
+ * at longest ago first (`link_preview_pages_sweep_idx`), it deletes the
+ * ones no message of their workspace links (`messages_link_previews_idx`,
+ * whose condition it repeats) and stamps the others' `sweep_checked_at`,
+ * so the next run looks at others. A message that links one later reads
+ * the page again, as for a page never read. One statement, in a
+ * transaction of its own with {@link sweepLinkPreviewPagesSettings}, rows locked
+ * with `skip locked`, so a read being claimed is never waited for.
+ * `onlyWorkspaceIds` keeps it to those workspaces' rows: tests share one
+ * Postgres, and one test's sweep must not take another's.
+ */
+export const sweepLinkPreviewPages = (
+  options: { readonly limit?: number; readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
+): Effect.Effect<LinkPreviewPagesSwept, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(sweepLinkPreviewPagesSettings);
+        return yield* tx.execute<{ readonly removed: number; readonly kept: number }>(
+          sweepLinkPreviewPagesStatement(options),
+          "objects",
+        );
+      }).pipe(Effect.mapError(toDatabaseError)),
+    );
     return { removed: row?.removed ?? 0, kept: row?.kept ?? 0 };
   }).pipe(Effect.withSpan("sweepLinkPreviewPages"));
 

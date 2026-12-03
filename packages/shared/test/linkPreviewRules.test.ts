@@ -95,6 +95,15 @@ describe("looksLikeOneTimeLink", () => {
       "https://a.example.com/invite/abcdef",
       "https://a.example.com/activate-account",
       "https://a.example.com/%72eset",
+      "https://a.example.com/token/abc",
+      "https://a.example.com/auth/otp",
+      "https://a.example.com/sso/start",
+      "https://a.example.com/unsub/42",
+      "https://a.example.com/accept/abc",
+      "https://a.example.com/team/invitation/abc",
+      "https://a.example.com/invitations/abc",
+      "https://a.example.com/onetime/abc",
+      "https://a.example.com/one-time-link",
     ]) {
       assert.isTrue(looksLikeOneTimeLink(url), url);
     }
@@ -113,6 +122,13 @@ describe("looksLikeOneTimeLink", () => {
       "https://a.example.com/x?sv=1&sig=ab",
       "https://a.example.com/x?hash=ab",
       "https://a.example.com/x#access_token=abc&state=1",
+      "https://a.example.com/x?client_secret=abc",
+      "https://a.example.com/x?ticket=ST-1",
+      "https://a.example.com/x?jwt=ey",
+      "https://a.example.com/x?apikey=abc",
+      "https://a.example.com/x?nonce=1",
+      "https://a.example.com/x?passcode=1",
+      "https://a.example.com/x?pwd=1",
     ]) {
       assert.isTrue(looksLikeOneTimeLink(url), url);
     }
@@ -127,6 +143,9 @@ describe("looksLikeOneTimeLink", () => {
       "https://a.example.com/x?zipcode=1&keyboard=us&page=2",
       "https://a.example.com/x#section-2",
       "https://a.example.com/resets-and-more",
+      "https://a.example.com/acceptance-criteria",
+      "https://a.example.com/tokenomics",
+      "https://a.example.com/x?secretary=1&tickets=2&nonces=3",
       "not a url",
     ]) {
       assert.isFalse(looksLikeOneTimeLink(url), url);

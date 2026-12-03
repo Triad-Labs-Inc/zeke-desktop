@@ -1338,8 +1338,9 @@ of `apps/server/src/LinkPreviews.ts`, the limits
 - Which links get a preview is `linkPreviewUrlOf` in
   `@zeke/shared/linkPreviewRules`, for the database and the server alike:
   the address rule, then never a one-time link (`looksLikeOneTimeLink`: a
-  path word such as `reset`, `login` or `invite`, or a query or fragment
-  key such as `token`, `code` or `sig`, as a word of a longer one too),
+  path word such as `reset`, `login`, `invite`, `token` or `sso`, or a
+  query or fragment key such as `token`, `code`, `sig`, `secret` or
+  `ticket`, as a word of a longer one too),
   then normalised so one page is one preview (`https:` for `http:`, read
   over https only; no trailing dot on the host) before the cap of three
   counts it. A link that gets none is left out, as a refused address is.
@@ -1403,15 +1404,19 @@ of `apps/server/src/LinkPreviews.ts`, the limits
   again. Known limit: turned on again, messages sent while it was off
   have no read and show none; nothing reads them afterwards.
 - A page's head is decoded as the answer's `content-type` charset says,
-  else its own `<meta charset>` or `http-equiv`, else UTF-8, a label the
+  else its own `<meta charset>` or `http-equiv` in its first 1024 bytes
+  (`metaCharsetOf`), else UTF-8, a label the
   runtime does not know passed over (`decodeHead` in `pageHead.ts`).
 - The hourly cron's `LinkPreviews.sweep`, run apart from the other
   sweeps, deletes at most `linkPreviewPagesPerSweep` rows of
   `link_preview_pages` a run that expired over a day ago and that no
   message of their workspace links (`messages_link_previews_idx`, a GIN
   index of the messages with previews, whose condition the sweep
-  repeats); a row still linked is stamped (`sweep_checked_at`) so the
-  next run looks at others. Tests keep it to their own workspaces
+  repeats, with sequential scans off in its transaction: Postgres
+  guesses `@>` matches one row in a hundred and would otherwise walk the
+  messages for each page no message links; a plan test holds it); a row
+  still linked is stamped (`sweep_checked_at`) so the next run looks at
+  others. Tests keep it to their own workspaces
   (`sweepOnly`).
 - Known limit: DNS rebinding. The fetch resolves a name again after the
   check, so a name whose answer changes between the two could lead it

@@ -32,9 +32,11 @@ the names under it are refused, not its whole zone.
 Never fetched either, only shown as the links they are: one-time links
 (`looksLikeOneTimeLink` in `packages/shared/src/linkPreviewRules.ts`: a
 path word such as `reset`, `password`, `verify`, `confirm`, `magic`,
-`login`, `signin`, `auth`, `unsubscribe`, `invite` or `activate`, or a
-query or fragment key such as `token`, `access_token`, `code`, `otp`,
-`key`, `apiKey`, `signature`, `X-Amz-Signature`, `sig` or `hash`), and
+`login`, `signin`, `auth`, `sso`, `token`, `otp`, `unsubscribe`, `unsub`,
+`invite`, `invitation`, `accept`, `activate` or `onetime`, or a query or
+fragment key such as `token`, `access_token`, `code`, `otp`, `key`,
+`apiKey`, `signature`, `X-Amz-Signature`, `sig`, `hash`, `secret`,
+`ticket`, `jwt`, `nonce`, `passcode` or `pwd`), and
 every link in someone's notes (their conversation with only
 themselves). The rule errs towards no preview.
 
@@ -98,7 +100,7 @@ the one 404, and the window falls back to the site's initial.
   request can name; a refused fetch is kept five minutes. Under
   `alchemy dev` there is no such cache, and each request fetches again.
 - A page's head is decoded by the answer's `content-type` charset, else
-  the page's own `<meta charset>`, else UTF-8. A charset the runtime's
+  the page's own `<meta charset>` in its first 1024 bytes, else UTF-8. A charset the runtime's
   `TextDecoder` does not know is passed over (whether the deployed
   Workers runtime knows the legacy encodings is not yet confirmed).
 

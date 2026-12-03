@@ -5,6 +5,7 @@ import { dnsOverHttpsResolver, dnsOverHttpsUrl } from "../src/linkPreviews/dnsOv
 import {
   charsetOfContentType,
   mayServeIcon,
+  metaCharsetOf,
   readHeadText,
   readPageHead,
 } from "../src/linkPreviews/pageHead.ts";
@@ -166,6 +167,7 @@ const latin1Head = (head: string) =>
     },
   });
 const titleOf = (text: string) => readPageHead(text).title;
+const bytes = (text: string) => new TextEncoder().encode(text);
 
 describe("readHeadText", () => {
   it("stops at the end of the head, even split across chunks", async () => {
@@ -221,6 +223,23 @@ describe("readHeadText", () => {
     );
     const utf8 = streamOf(["<head><title>Caf\u00e9 \u{1F600}</title></head>"]);
     assert.strictEqual(titleOf(await readHeadText(utf8.stream, 1024)), "Caf\u00e9 \u{1F600}");
+  });
+
+  it("finds the page's own charset in its first 1024 bytes only, past comments", () => {
+    assert.strictEqual(metaCharsetOf(bytes('<head><meta charset="Shift_JIS">')), "shift_jis");
+    assert.strictEqual(metaCharsetOf(bytes("<head><META CHARSET=koi8-r>")), "koi8-r");
+    assert.strictEqual(
+      metaCharsetOf(
+        bytes('<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'),
+      ),
+      "windows-1252",
+    );
+    assert.strictEqual(
+      metaCharsetOf(bytes('<!-- <meta charset="big5"> --><meta charset="euc-kr">')),
+      "euc-kr",
+    );
+    assert.isUndefined(metaCharsetOf(bytes('<meta name="description" content="x">')));
+    assert.isUndefined(metaCharsetOf(bytes(`<head>${" ".repeat(1100)}<meta charset="big5">`)));
   });
 
   it("reads the charset parameter of a content type", () => {

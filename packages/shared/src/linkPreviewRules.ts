@@ -110,11 +110,35 @@ const oneTimePathWords = [
   "auth",
   "unsubscribe",
   "invite",
+  "invitation",
+  "invitations",
+  "accept",
   "activate",
+  "token",
+  "otp",
+  "sso",
+  "unsub",
+  "onetime",
+  "one-time",
 ] as const;
 
 /** The query (or fragment) keys that carry a secret: a token, a code, a key or a signature. */
-const secretKeyWords = new Set(["token", "code", "otp", "key", "signature", "sig", "hash"]);
+const secretKeyWords = new Set([
+  "token",
+  "code",
+  "otp",
+  "key",
+  "apikey",
+  "signature",
+  "sig",
+  "hash",
+  "secret",
+  "ticket",
+  "jwt",
+  "nonce",
+  "passcode",
+  "pwd",
+]);
 
 /**
  * `text` as words joined by `-`: camelCase split, lower case, `_`, `.`,
