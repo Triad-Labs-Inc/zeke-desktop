@@ -130,11 +130,29 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 18, as an app before
+ * link previews left it: no `link_previews` on messages or workspaces.
+ */
+export const toLayout18 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN link_previews;
+      ALTER TABLE workspaces DROP COLUMN link_previews;
+      PRAGMA user_version = 18;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 17, as an app before
  * messages by time left it: no `position` and its indexes, and the main
  * list's index by sequence.
  */
 export const toLayout17 = (filePath: string) => {
+  toLayout18(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

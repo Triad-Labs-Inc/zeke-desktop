@@ -36,6 +36,7 @@ import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { cn } from "../lib/utils.ts";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
+import { useListPreviewing } from "./link-preview.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
@@ -563,6 +564,13 @@ function ThreadReplies({
     failures: messages.view?.channel?.reactionFailures ?? noReactionFailures,
     actions,
   });
+  const listPreviewing = useListPreviewing({
+    off: messages.view?.channel?.linkPreviewsOff === true,
+    canPost,
+    blocked: editBlocked,
+    changes: messages.view?.channel?.linkPreviewChanges,
+    actions,
+  });
   const { listEditing, place } = useListEditing({
     entry,
     channel,
@@ -616,6 +624,7 @@ function ThreadReplies({
                         editing={listEditing}
                         deleting={listDeleting}
                         reacting={listReacting}
+                        previewing={listPreviewing}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
                         onOpenSlackFile={actions.openSlackFile}
@@ -657,6 +666,7 @@ function ThreadReplies({
                         editing={listEditing}
                         deleting={listDeleting}
                         reacting={listReacting}
+                        previewing={listPreviewing}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
                         onOpenSlackFile={actions.openSlackFile}

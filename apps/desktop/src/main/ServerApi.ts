@@ -65,6 +65,10 @@ import {
   MessageDeleted,
   MessageReactionChanged,
   messageReactionPath,
+  MessageLinkPreviewsChanged,
+  linkPreviewPicturePath,
+  removeLinkPreviewPath,
+  showLinkPreviewsPath,
   messageSlackRetryPath,
   SlackAccountNeeded,
   SlackSyncRetried,
@@ -125,6 +129,7 @@ import {
   workspaceMembersPath,
   WorkspaceNotFound,
   workspacePath,
+  workspaceLinkPreviewsPath,
   workspacesPath,
   SlackAlreadyConnected,
   SlackChannelLinked,
@@ -169,6 +174,7 @@ import {
   workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
+import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
@@ -317,6 +323,7 @@ const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
 const decodeMessageDeleted = Schema.decodeUnknownEffect(MessageDeleted);
 const decodeMessageReactionChanged = Schema.decodeUnknownEffect(MessageReactionChanged);
+const decodeMessageLinkPreviewsChanged = Schema.decodeUnknownEffect(MessageLinkPreviewsChanged);
 const decodeSlackSyncRetried = Schema.decodeUnknownEffect(SlackSyncRetried);
 const encodeEditMessage = Schema.encodeEffect(EditMessageRequest);
 const decodeMessageChanges = Schema.decodeUnknownEffect(MessageChanges);
@@ -518,6 +525,21 @@ export type SetReactionFailure =
   | SlackAccountNeeded;
 
 /**
+ * Every way the author's Remove preview or Show previews can fail: a
+ * channel call's failures (a 403 `WorkspaceActionNotAllowed` with one of
+ * `linkPreviewRefusals` for a message not theirs, from Slack, or not
+ * text), and a message that is not a message of the channel (any more).
+ */
+export type LinkPreviewChangeFailure = ChannelsCallFailure | MessageNotFound;
+
+/**
+ * Every way reading a preview's picture can fail: a file read's failures,
+ * `FileNotFound` meaning no picture to give (none, one the server could
+ * not fetch or serve, the workspace's switch off, the reader's limit).
+ */
+export type LinkPreviewPictureFailure = FileReadFailure;
+
+/**
  * Every way reading a thread can fail: a channel call's failures, and a
  * parent that is not a message of the channel with a thread there.
  */
@@ -598,6 +620,17 @@ export class ServerApi extends Context.Service<
       token: string,
       workspaceId: string,
       name: string,
+    ): Effect.Effect<Workspace, WorkspaceCallFailure>;
+
+    /**
+     * Turns the workspace's "Show link previews" on or off, at `PUT
+     * …/link-previews` with `{ "on": … }`, answered with the workspace.
+     * Owners and admins only (403 `WorkspaceActionNotAllowed`).
+     */
+    setWorkspaceLinkPreviews(
+      token: string,
+      workspaceId: string,
+      on: boolean,
     ): Effect.Effect<Workspace, WorkspaceCallFailure>;
 
     /** Everyone in the workspace, from `GET /api/workspaces/<id>/members`. */
@@ -787,6 +820,36 @@ export class ServerApi extends Context.Service<
       emoji: string,
       on: boolean,
     ): Effect.Effect<MessageReactionChanged, SetReactionFailure>;
+
+    /**
+     * The author's Remove preview of link `url` of message `messageId`
+     * (`url` set), or Show previews (`url` `null`), at `POST
+     * …/messages/<id>/link-previews/remove|show?positions=1`, answered with
+     * the message as it is now, with its position
+     * (`MessageLinkPreviewsChanged`). Asking for what is already so answers
+     * the message as it is.
+     */
+    changeLinkPreviews(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      url: string | null,
+    ): Effect.Effect<MessageLinkPreviewsChanged, LinkPreviewChangeFailure>;
+
+    /**
+     * Starts reading a picture of the preview at `position` of message
+     * `messageId` (its page's image or its site's icon), at `GET
+     * …/link-previews/<position>/<picture>`, as {@link readFile} does.
+     */
+    readLinkPreviewPicture(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      position: number,
+      picture: LinkPreviewPicture,
+    ): Effect.Effect<FileBody, LinkPreviewPictureFailure>;
 
     /**
      * Try again for what the token's person wrote about message
@@ -1722,6 +1785,14 @@ const makeServerApi = ({
         decodeWorkspace,
       ),
 
+    setWorkspaceLinkPreviews: (token, workspaceId, on) =>
+      sendReadingRefusals(
+        workspaceLinkPreviewsPath(workspaceId),
+        jsonRequest("PUT", JSON.stringify({ on }), bearer(token)),
+        [noSuchWorkspace],
+        decodeWorkspace,
+      ),
+
     getSlackConnection: (token, workspaceId) =>
       sendReadingRefusals(
         workspaceSlackPath(workspaceId),
@@ -2114,6 +2185,23 @@ const makeServerApi = ({
         slackFileHeadersTimeout,
         (failure, body) =>
           failure instanceof SlackFileTryLater ? withRetryAfter(failure, body) : failure,
+      ),
+
+    changeLinkPreviews: (token, workspaceId, channelId, messageId, url) =>
+      sendReadingRefusals(
+        url === null
+          ? showLinkPreviewsPath(workspaceId, channelId, messageId, { positions: true })
+          : removeLinkPreviewPath(workspaceId, channelId, messageId, { positions: true }),
+        jsonRequest("POST", JSON.stringify(url === null ? {} : { url }), bearer(token)),
+        [noSuchWorkspace, noSuchChannel, noSuchMessage],
+        decodeMessageLinkPreviewsChanged,
+      ),
+
+    readLinkPreviewPicture: (token, workspaceId, channelId, messageId, position, picture) =>
+      openFileBody(
+        linkPreviewPicturePath(workspaceId, channelId, messageId, position, picture),
+        token,
+        [...notAllowedOrInvalid, noSuchWorkspace, noSuchChannel, noSuchFile],
       ),
 
     readSlackPicture: (token, workspaceId, slackPersonId) =>

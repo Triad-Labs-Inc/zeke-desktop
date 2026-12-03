@@ -209,6 +209,14 @@ export interface MessageActions {
   readonly retryReaction: (messageId: string, emoji: string) => Promise<unknown>;
   /** Dismiss on a press of a reaction that did not take: the pill stays as the server has it. */
   readonly dismissReactionFailure: (messageId: string, emoji: string) => Promise<unknown>;
+  /** The author's ×: removes the preview of link `url` of their message `messageId`. */
+  readonly removeLinkPreview: (messageId: string, url: string) => Promise<unknown>;
+  /** More › Show previews: brings back every preview the author removed of `messageId`. */
+  readonly showLinkPreviews: (messageId: string) => Promise<unknown>;
+  /** Try again on a Remove preview or Show previews that did not take. */
+  readonly retryLinkPreviewChange: (messageId: string) => Promise<unknown>;
+  /** Dismiss on a Remove preview or Show previews that did not take. */
+  readonly dismissLinkPreviewFailure: (messageId: string) => Promise<unknown>;
   /** "Open in Slack" on `messageId`: the main process opens the Slack address it holds for it. */
   readonly openInSlack: (messageId: string) => void;
   /**
@@ -268,6 +276,16 @@ export function useMessageActions(
       dismissReactionFailure: (messageId: string, emoji: string) =>
         act(() =>
           window.zeke.dismissReactionFailure(accountId, workspaceId, channelId, messageId, emoji),
+        ),
+      removeLinkPreview: (messageId: string, url: string) =>
+        act(() => window.zeke.removeLinkPreview(accountId, workspaceId, channelId, messageId, url)),
+      showLinkPreviews: (messageId: string) =>
+        act(() => window.zeke.showLinkPreviews(accountId, workspaceId, channelId, messageId)),
+      retryLinkPreviewChange: (messageId: string) =>
+        act(() => window.zeke.retryLinkPreviewChange(accountId, workspaceId, channelId, messageId)),
+      dismissLinkPreviewFailure: (messageId: string) =>
+        act(() =>
+          window.zeke.dismissLinkPreviewFailure(accountId, workspaceId, channelId, messageId),
         ),
       openInSlack: (messageId: string) => {
         void act(() => window.zeke.openInSlack(accountId, workspaceId, channelId, messageId));

@@ -30,6 +30,7 @@ import { latestKnownOf, raiseLatestChange, raiseLatestKnown } from "./latestKnow
 import { deletesForView } from "./messageDeletes.ts";
 import { editsForView } from "./messageEdits.ts";
 import { reactionFailuresForView, withReactionWishesShown } from "./messageReactions.ts";
+import { linkPreviewChangesForView, withRemovalsShown } from "./messageLinkPreviews.ts";
 import {
   confirmToken,
   isOnScreen,
@@ -1003,19 +1004,37 @@ export const messagesForView = (
      * (`ChannelMessagesView.sendingPaused`); missing counts as no.
      */
     readonly sendingPaused?: boolean;
+    /**
+     * Whether the channel's workspace has "Show link previews" off
+     * (`ChannelMessagesView.linkPreviewsOff`); missing counts as no.
+     */
+    readonly linkPreviewsOff?: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
   const { channel, thread } = state;
   if (channel === undefined) {
     return null;
   }
-  const { rows, moderates, slackWritable, slackModerated, sendingPaused, ...queue } = sending;
+  const {
+    rows,
+    moderates,
+    slackWritable,
+    slackModerated,
+    sendingPaused,
+    linkPreviewsOff,
+    ...queue
+  } = sending;
   const marked = withThreadMarksShown(state, channel.messages, thread?.parent);
   // The person's reactions not answered yet show at once (`messageReactions.ts`).
-  const wished = withReactionWishesShown(state.reactionWishes, channel.target, {
-    ...marked,
-    replies: thread?.replies ?? [],
-  });
+  // And the cards the person is removing are gone at once (`messageLinkPreviews.ts`).
+  const wished = withRemovalsShown(
+    state.linkPreviewChanges,
+    channel.target,
+    withReactionWishesShown(state.reactionWishes, channel.target, {
+      ...marked,
+      replies: thread?.replies ?? [],
+    }),
+  );
   const shown = slackWritable
     ? wished
     : {
@@ -1061,5 +1080,7 @@ export const messagesForView = (
     moderates,
     ...(slackModerated === true ? { slackModerated: true as const } : {}),
     reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
+    ...(linkPreviewsOff === true ? { linkPreviewsOff: true as const } : {}),
+    ...linkPreviewChangesForView(state.linkPreviewChanges, channel.target),
   };
 };

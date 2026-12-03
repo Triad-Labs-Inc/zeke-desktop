@@ -10,11 +10,13 @@ import {
   type MessageFile,
   type MessageSendOutcome,
   type MessagesViewEncoded,
+  type MessageViewEncoded,
   NotSignedIn,
   type SendReplyRequest,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import type { LinkPreviewPicturePlace } from "@zeke/shared/linkPreviewPictures";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { savesEmptyText } from "@zeke/shared/messageText";
 import { slackFileLinkOf } from "@zeke/shared/slackFiles";
@@ -54,7 +56,12 @@ import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
-import { type EditMessageFailure, ServerApi, type SetReactionFailure } from "../ServerApi.ts";
+import {
+  type EditMessageFailure,
+  type LinkPreviewChangeFailure,
+  ServerApi,
+  type SetReactionFailure,
+} from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
@@ -108,6 +115,17 @@ import {
   startReaction,
 } from "./messageReactions.ts";
 import {
+  classifyLinkPreviewFailure,
+  dismissLinkPreviewFailure as dismissPreviewFailure,
+  finishLinkPreviewChange,
+  keepLinkPreviewChangesOf,
+  type LinkPreviewChanges,
+  type LinkPreviewOutcome,
+  type LinkPreviewRequest,
+  retryLinkPreviewChange as retryPreviewChange,
+  startLinkPreviewChange,
+} from "./messageLinkPreviews.ts";
+import {
   cancelEdit,
   classifyEditFailure,
   classifyMessageChangeFailure,
@@ -143,6 +161,7 @@ import {
   startOlderLoad,
   withSummariesFrom,
   withoutUnreachableReveal,
+  startNewestLoad,
 } from "./messageLists.ts";
 import {
   confirmToken,
@@ -155,6 +174,7 @@ import {
   heldOpenInSlackIn,
   heldSlackFileLinkIn,
   heldSlackAuthorIn,
+  heldLinkPreviewIn,
   isOnScreen,
   markOffline,
   markSending,
@@ -574,6 +594,7 @@ const makeMessages = Effect.gen(function* () {
         readonly moderates: boolean;
         readonly slackWritable: boolean;
         readonly slackModerated: boolean;
+        readonly linkPreviewsOff: boolean;
       }
     | undefined;
 
@@ -589,6 +610,15 @@ const makeMessages = Effect.gen(function* () {
    */
   const slackWritableIn = (key: ChannelKey) =>
     moderation === undefined || moderation.key !== channelKeyText(key) || moderation.slackWritable;
+
+  /**
+   * Whether the workspace of `key` has "Show link previews" off, as
+   * `Workspaces` holds it (`moderation`): the window then draws no card.
+   */
+  const linkPreviewsOffIn = (key: ChannelKey) =>
+    moderation !== undefined &&
+    moderation.key === channelKeyText(key) &&
+    moderation.linkPreviewsOff;
 
   /** Whether the person would delete others' messages in `key` but for its sync with Slack. */
   const slackModeratedIn = (key: ChannelKey) =>
@@ -607,9 +637,11 @@ const makeMessages = Effect.gen(function* () {
       moderation = undefined;
       return changed;
     }
-    const role = (yield* workspaces.view).accounts
+    const workspace = (yield* workspaces.view).accounts
       .find((account) => account.accountId === target.accountId)
-      ?.workspaces.find((workspace) => workspace.id === target.workspaceId)?.role;
+      ?.workspaces.find((candidate) => candidate.id === target.workspaceId);
+    const role = workspace?.role;
+    const linkPreviewsOff = workspace?.linkPreviews === false;
     const listed = (yield* channels.view).workspace;
     const onList =
       listed !== null &&
@@ -640,8 +672,9 @@ const makeMessages = Effect.gen(function* () {
       moderation?.key !== key ||
       moderation.moderates !== moderates ||
       moderation.slackWritable !== slackWritable ||
-      moderation.slackModerated !== slackModerated;
-    moderation = { key, moderates, slackWritable, slackModerated };
+      moderation.slackModerated !== slackModerated ||
+      moderation.linkPreviewsOff !== linkPreviewsOff;
+    moderation = { key, moderates, slackWritable, slackModerated, linkPreviewsOff };
     return changed;
   });
 
@@ -677,6 +710,7 @@ const makeMessages = Effect.gen(function* () {
         moderates: moderatesIn(target),
         slackWritable: slackWritableIn(target),
         slackModerated: slackModeratedIn(target),
+        linkPreviewsOff: linkPreviewsOffIn(target),
         sendQueueStatus: sendQueueStatusOf({
           offline,
           unconfirmed,
@@ -3115,6 +3149,208 @@ const makeMessages = Effect.gen(function* () {
       }
     });
 
+  /**
+   * Records the answer to the link preview change `sent`
+   * (`finishLinkPreviewChange`), with the message as the server answered
+   * it, if any, in the same change, and returns the next request, if the
+   * person pressed again meanwhile.
+   */
+  const finishPreviewChange = (
+    sent: LinkPreviewRequest,
+    outcome: LinkPreviewOutcome,
+    then: (current: MessagesState) => MessagesState = (current) => current,
+  ) =>
+    modifyState((current) => {
+      const next = then(current);
+      const [request, linkPreviewChanges] = finishLinkPreviewChange(
+        next.linkPreviewChanges,
+        sent,
+        outcome,
+      );
+      return [request, { ...next, linkPreviewChanges }] as const;
+    });
+
+  /**
+   * Records the failure of the change `sent`, made with `token`, and returns
+   * the next request, as `reactionFailed` does for a reaction.
+   */
+  const previewChangeFailed = (
+    sent: LinkPreviewRequest,
+    token: string,
+    failure: LinkPreviewChangeFailure,
+  ) =>
+    Effect.gen(function* () {
+      const { key } = sent;
+      const outcome = classifyLinkPreviewFailure(failure);
+      yield* noteChangeFailure(key, token, outcome);
+      if (outcome.kind === "failed") {
+        return yield* finishPreviewChange(sent, outcome);
+      }
+      if (outcome.kind === "sign-in") {
+        return yield* finishPreviewChange(sent, { kind: "failed", problem: "sign-in" });
+      }
+      if (outcome.kind === "gone") {
+        const next = yield* finishPreviewChange(sent, { kind: "gone" }, (current) =>
+          withMessageGone(current, key, sent.messageId),
+        );
+        yield* serverAnswered(key.accountId);
+        return next;
+      }
+      // `place-gone`: always one of these; the check narrows the type for `repairAfter`.
+      const next = yield* finishPreviewChange(sent, { kind: "gone" });
+      if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
+        yield* repairAfter(key, token, failure);
+      }
+      return next;
+    });
+
+  /**
+   * Sends the link preview change `request`, and each newer press that
+   * waited behind it, one at a time (`sendInTurn`), as `runReaction` does:
+   * its answers apply wherever the window is meanwhile (the cache, and the
+   * state while its channel is on screen), the answer's message replacing
+   * the one held in the same change that ends the request. Then the
+   * changes are caught up: none were while it was out.
+   */
+  const runPreviewChange = (request: LinkPreviewRequest): Effect.Effect<void> =>
+    sendInTurn(request, {
+      send: (token, sent) =>
+        server.changeLinkPreviews(
+          token,
+          sent.key.workspaceId,
+          sent.key.channelId,
+          sent.messageId,
+          sent.action.kind === "remove" ? sent.action.url : null,
+        ),
+      // No session the server would take: as with no connection.
+      offline: (sent) => finishPreviewChange(sent, { kind: "failed", problem: "offline" }),
+      saved: (sent, { message }) =>
+        Effect.gen(function* () {
+          yield* cache.saveChanges(sent.key, [message], editCovers(message));
+          return yield* finishPreviewChange(sent, { kind: "done" }, (current) =>
+            withChangedMessagesIn(current, sent.key, [message], editCovers(message)),
+          );
+        }),
+      failed: (sent, token, failure) =>
+        Effect.gen(function* () {
+          yield* Effect.logWarning(
+            `Changing a message's link previews failed: ${describeFailure(failure)}`,
+          );
+          return yield* previewChangeFailed(sent, token, failure);
+        }),
+    }).pipe(Effect.andThen(catchUpChanges));
+
+  /**
+   * Applies a step of the link preview rules to the person's own message
+   * from Zeke `messageId` of the channel on screen (`ownZekeMessageOnScreen`),
+   * if `allowed` says the step fits it; the request it sends, if any.
+   */
+  const previewStepOnScreen = (
+    messageId: string,
+    allowed: (message: MessageViewEncoded) => boolean,
+    step: (
+      changes: LinkPreviewChanges,
+    ) => readonly [LinkPreviewRequest | undefined, LinkPreviewChanges],
+  ) =>
+    modifyState((current) => {
+      const message = heldMessage(current, messageId);
+      if (
+        message === undefined ||
+        !message.isOwn ||
+        message.deleted ||
+        message.event !== null ||
+        message.fromSlack === true ||
+        !allowed(message)
+      ) {
+        return [undefined, current] as const;
+      }
+      const [request, linkPreviewChanges] = step(current.linkPreviewChanges);
+      return [request, { ...current, linkPreviewChanges }] as const;
+    });
+
+  /** Starts the request a step gave, if any, apart from the window's call. */
+  const startPreviewChange = (request: LinkPreviewRequest | undefined) =>
+    request === undefined
+      ? Effect.void
+      : Effect.asVoid(Effect.forkIn(runPreviewChange(request), scope));
+
+  const removeLinkPreview = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    url: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "remove a link preview"))) {
+        return;
+      }
+      const request = yield* previewStepOnScreen(
+        messageId,
+        (message) => message.linkPreviews?.some((preview) => preview.url === url) === true,
+        (changes) => startLinkPreviewChange(changes, key, messageId, { kind: "remove", url }),
+      );
+      yield* startPreviewChange(request);
+    });
+
+  const showLinkPreviews = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "show link previews again"))) {
+        return;
+      }
+      const request = yield* previewStepOnScreen(
+        messageId,
+        (message) => message.linkPreviewsRemoved === true,
+        (changes) => startLinkPreviewChange(changes, key, messageId, { kind: "show" }),
+      );
+      yield* startPreviewChange(request);
+    });
+
+  const retryLinkPreviewChange = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "change link previews again"))) {
+        return;
+      }
+      const request = yield* previewStepOnScreen(
+        messageId,
+        () => true,
+        (changes) => retryPreviewChange(changes, key, messageId),
+      );
+      yield* startPreviewChange(request);
+    });
+
+  const dismissLinkPreviewFailure = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      const key = { accountId, workspaceId, channelId };
+      if (yield* onScreenOrLog(key, "dismiss a link preview's failure")) {
+        yield* updateState((current) => ({
+          ...current,
+          linkPreviewChanges: dismissPreviewFailure(current.linkPreviewChanges, key, messageId),
+        }));
+      }
+    });
+
   const editMessage = (
     accountId: string,
     workspaceId: string,
@@ -3407,15 +3643,18 @@ const makeMessages = Effect.gen(function* () {
       const edits = keepEditsOf(latest.edits, kept);
       const deletes = keepDeletesOf(latest.deletes, kept);
       const reactions = keepReactionsOf(reactionStateOf(latest), kept);
+      const linkPreviewChanges = keepLinkPreviewChangesOf(latest.linkPreviewChanges, kept);
       return edits === latest.edits &&
         deletes === latest.deletes &&
         reactions.wishes === latest.reactionWishes &&
-        reactions.failures === latest.reactionFailures
+        reactions.failures === latest.reactionFailures &&
+        linkPreviewChanges === latest.linkPreviewChanges
         ? latest
         : {
             ...latest,
             edits,
             deletes,
+            linkPreviewChanges,
             reactionWishes: reactions.wishes,
             reactionFailures: reactions.failures,
           };
@@ -3493,10 +3732,83 @@ const makeMessages = Effect.gen(function* () {
         if (yield* refreshModeration) {
           yield* settleAndPublish;
         }
+        yield* reloadWhereLinkPreviewsTurnedOn;
       }),
       scope,
     ).pipe(Effect.asVoid),
   );
+  /**
+   * The workspaces whose "Show link previews" is off, as `Workspaces` last
+   * said (`"<accountId> <workspaceId>"`). While it is off the server sends
+   * no preview, so a message read or changed meanwhile, in the state or
+   * the cache, holds none; and nothing stamps it again when it comes back
+   * on. So a workspace whose switch turns back on drops every cached run of
+   * its channels (`Cache.emptyRun`: the next open loads each channel from
+   * the server, with its previews) and reads the channel on screen again
+   * with a fresh newest page, which replaces its run. It is rare (an owner
+   * or admin's switch), and the simplest way to be sure no message keeps a
+   * read made while it was off.
+   */
+  const linkPreviewsOff = new Set<string>();
+  let linkPreviewsKnown = false;
+  const reloadWhereLinkPreviewsTurnedOn = Effect.gen(function* () {
+    const { accounts: listed } = yield* workspaces.view;
+    const nowOff = new Set<string>();
+    const turnedOn: Array<{ readonly accountId: string; readonly workspaceId: string }> = [];
+    for (const account of listed) {
+      for (const workspace of account.workspaces) {
+        const id = `${account.accountId} ${workspace.id}`;
+        if (workspace.linkPreviews === false) {
+          nowOff.add(id);
+        } else if (workspace.linkPreviews === true && linkPreviewsOff.has(id)) {
+          turnedOn.push({ accountId: account.accountId, workspaceId: workspace.id });
+        }
+      }
+    }
+    // A workspace not listed now (a list not loaded, the workspace left)
+    // keeps what was known of it.
+    for (const id of linkPreviewsOff) {
+      const [accountId, workspaceId] = id.split(" ");
+      const stillListed = listed.some(
+        (account) =>
+          account.accountId === accountId &&
+          account.workspaces.some((workspace) => workspace.id === workspaceId),
+      );
+      if (!stillListed) {
+        nowOff.add(id);
+      }
+    }
+    linkPreviewsOff.clear();
+    for (const id of nowOff) {
+      linkPreviewsOff.add(id);
+    }
+    const first = !linkPreviewsKnown;
+    linkPreviewsKnown = true;
+    if (first || turnedOn.length === 0) {
+      return;
+    }
+    for (const { accountId, workspaceId } of turnedOn) {
+      for (const channel of yield* cache.channels(accountId, workspaceId)) {
+        yield* cache.emptyRun({ accountId, workspaceId, channelId: channel.id });
+      }
+    }
+    const target = (yield* Ref.get(state)).channel?.target;
+    if (
+      target !== undefined &&
+      turnedOn.some(
+        (workspace) =>
+          workspace.accountId === target.accountId && workspace.workspaceId === target.workspaceId,
+      )
+    ) {
+      const load = yield* modifyState(startNewestLoad);
+      if (load !== undefined) {
+        yield* runCheck({ kind: "newest", ...load, fresh: true });
+      }
+    }
+  });
+
+  // What the switches are now, from the workspaces read so far (the cache's).
+  yield* reloadWhereLinkPreviewsTurnedOn;
   // Follow every change of the channel on screen from now on, starting with the current one.
   yield* channels.follow(channelChanged);
   yield* channelChanged;
@@ -3552,6 +3864,22 @@ const makeMessages = Effect.gen(function* () {
     heldSlackFile: (key, messageId, position) =>
       Ref.get(state).pipe(
         Effect.map((current) => heldSlackFileIn(current, key, messageId, position)),
+      ),
+    heldLinkPreview: (place) =>
+      Ref.get(state).pipe(
+        Effect.map((current) =>
+          heldLinkPreviewIn(
+            current,
+            {
+              accountId: place.accountId,
+              workspaceId: place.workspaceId,
+              channelId: place.channelId,
+            },
+            place.messageId,
+            place.position,
+            place.picture,
+          ),
+        ),
       ),
     heldSlackAuthor: (accountId, workspaceId, slackPersonId) =>
       Ref.get(state).pipe(
@@ -3610,6 +3938,10 @@ const makeMessages = Effect.gen(function* () {
     setReaction,
     retryReaction,
     dismissReactionFailure,
+    removeLinkPreview,
+    showLinkPreviews,
+    retryLinkPreviewChange,
+    dismissLinkPreviewFailure,
     openLink,
     openInSlack,
     openSlackFile,
@@ -3721,6 +4053,13 @@ export class Messages extends Context.Service<
       workspaceId: string,
       slackPersonId: string,
     ): Effect.Effect<boolean>;
+    /**
+     * Whether the window draws the preview card `place` names with that
+     * picture, in the channel on screen (`heldLinkPreviewIn`): its link,
+     * or `undefined`. For the preview pictures, served only for a card on
+     * screen. No request.
+     */
+    heldLinkPreview(place: LinkPreviewPicturePlace): Effect.Effect<string | undefined>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
@@ -3962,6 +4301,41 @@ export class Messages extends Context.Service<
       channelId: string,
       messageId: string,
       emoji: string,
+    ): Effect.Effect<void>;
+    /**
+     * The author's Remove preview of link `url` of their message from Zeke
+     * `messageId` of the channel on screen (`messageLinkPreviews.ts`): the
+     * card goes at once, the request goes apart from this call. Nothing
+     * for a message that is not theirs, has no such preview, or another
+     * channel.
+     */
+    removeLinkPreview(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      url: string,
+    ): Effect.Effect<void>;
+    /** The author's Show previews of `messageId`, as {@link removeLinkPreview}. */
+    showLinkPreviews(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /** Try again: asks again the failed Remove preview or Show previews of `messageId`. */
+    retryLinkPreviewChange(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /** Dismiss: drops the failure of `messageId`'s Remove preview or Show previews. */
+    dismissLinkPreviewFailure(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
     ): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;

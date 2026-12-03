@@ -24,11 +24,17 @@ export const WorkspaceListStatus = Schema.Literals([
 
 export type WorkspaceListStatus = typeof WorkspaceListStatus.Type;
 
-/** One workspace, as the window shows it. `role` is the person's own role. */
+/**
+ * One workspace, as the window shows it. `role` is the person's own role.
+ * `linkPreviews` is its "Show link previews" switch (`Workspace.linkPreviews`):
+ * `false` when an owner or admin turned it off; missing means on (a server
+ * from before link previews, which sends none anyway).
+ */
 export const WorkspaceView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   role: WorkspaceRole,
+  linkPreviews: Schema.optionalKey(Schema.Boolean),
 });
 
 export type WorkspaceView = typeof WorkspaceView.Type;

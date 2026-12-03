@@ -319,7 +319,8 @@ export const installMemberRoutes = (server: FakeServer) => {
     const method = init?.method ?? "GET";
     const workspaceMatch = /^\/api\/workspaces\/([^/]+)(\/.+)$/.exec(url.pathname);
     const isInviteRoute = url.pathname.startsWith("/api/invites/");
-    if (workspaceMatch === null && !isInviteRoute) {
+    // The workspace's own routes (its link previews switch) are the accounts fake's.
+    if ((workspaceMatch === null || workspaceMatch[2] === "/link-previews") && !isInviteRoute) {
       return answering(input, init);
     }
     const headers = Object.fromEntries(new Headers(init?.headers).entries());

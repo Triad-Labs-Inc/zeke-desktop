@@ -19,6 +19,7 @@ import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
 import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
 import { hasReactionOut, withoutFailuresOf } from "./messageReactions.ts";
+import { hasLinkPreviewChangeOut, withoutLinkPreviewChangesOf } from "./messageLinkPreviews.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
 import { heldMessage, type MessagesState, withSlackReads } from "./messagesState.ts";
 import {
@@ -291,7 +292,8 @@ export const startChangeCatchUp = (
     channel.changesKnown === undefined ||
     hasEditOut(state.edits, channel.target) ||
     hasDeleteOut(state.deletes, channel.target) ||
-    hasReactionOut(state.reactionWishes, channel.target)
+    hasReactionOut(state.reactionWishes, channel.target) ||
+    hasLinkPreviewChangeOut(state.linkPreviewChanges, channel.target)
   ) {
     return [undefined, state];
   }
@@ -427,6 +429,7 @@ const withChangedCopies = (
   const lateAdded = channel.lateAdded + late.listed.length;
   const gone = withoutMessagesGone(heard, key, droppedIds);
   const reactionFailures = withoutFailuresOf(heard.reactionFailures, key, droppedIds);
+  const linkPreviewChanges = withoutLinkPreviewChangesOf(heard.linkPreviewChanges, key, droppedIds);
   const slackLines = withSlackReads(channel, messages);
   const slackChanged =
     slackLines.slackNotDeleted !== channel.slackNotDeleted ||
@@ -441,6 +444,7 @@ const withChangedCopies = (
     gone.edits === heard.edits &&
     gone.deletes === heard.deletes &&
     reactionFailures === heard.reactionFailures &&
+    linkPreviewChanges === heard.linkPreviewChanges &&
     hasOlder === channel.hasOlder
   ) {
     return heard;
@@ -450,6 +454,7 @@ const withChangedCopies = (
     edits: gone.edits,
     deletes: gone.deletes,
     reactionFailures,
+    linkPreviewChanges,
     channel: {
       ...channel,
       messages: listed,
@@ -569,6 +574,7 @@ export const withMessageGone = (
     edits: gone.edits,
     deletes: gone.deletes,
     reactionFailures: withoutFailuresOf(heard.reactionFailures, key, ids),
+    linkPreviewChanges: withoutLinkPreviewChangesOf(heard.linkPreviewChanges, key, ids),
     channel: {
       ...channel,
       messages: withoutMessages(channel.messages, ids),

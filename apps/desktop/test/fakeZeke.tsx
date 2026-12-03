@@ -149,7 +149,11 @@ type AccountsCall =
   "startSignIn" | "cancelSignIn" | "pasteSignInCode" | "checkAccounts" | "signOut";
 
 type WorkspacesCall =
-  "refreshWorkspaces" | "createWorkspace" | "renameWorkspace" | "selectWorkspace";
+  | "refreshWorkspaces"
+  | "createWorkspace"
+  | "renameWorkspace"
+  | "setWorkspaceLinkPreviews"
+  | "selectWorkspace";
 
 export const emptyMembers: MembersViewEncoded = {
   _tag: "MembersView",
@@ -248,6 +252,10 @@ type MessagesCall =
   | "setReaction"
   | "retryReaction"
   | "dismissReactionFailure"
+  | "removeLinkPreview"
+  | "showLinkPreviews"
+  | "retryLinkPreviewChange"
+  | "dismissLinkPreviewFailure"
   | "openMessageLink"
   | "openInSlack"
   | "openSlackFile"
@@ -675,6 +683,8 @@ export function stubZeke(
     createWorkspace: (accountId, name) => respondWorkspaces("createWorkspace", accountId, name),
     renameWorkspace: (accountId, workspaceId, name) =>
       respondWorkspaces("renameWorkspace", accountId, workspaceId, name),
+    setWorkspaceLinkPreviews: (accountId, workspaceId, on) =>
+      respondWorkspaces("setWorkspaceLinkPreviews", accountId, workspaceId, String(on)),
     selectWorkspace: (accountId, workspaceId) =>
       respondWorkspaces("selectWorkspace", accountId, workspaceId),
     onWorkspacesChanged: (listener) => {
@@ -927,6 +937,14 @@ export function stubZeke(
         messageId,
         emoji,
       ),
+    removeLinkPreview: (accountId, workspaceId, channelId, messageId, url) =>
+      respondMessages("removeLinkPreview", accountId, workspaceId, channelId, messageId, url),
+    showLinkPreviews: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("showLinkPreviews", accountId, workspaceId, channelId, messageId),
+    retryLinkPreviewChange: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("retryLinkPreviewChange", accountId, workspaceId, channelId, messageId),
+    dismissLinkPreviewFailure: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("dismissLinkPreviewFailure", accountId, workspaceId, channelId, messageId),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     openInSlack: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("openInSlack", accountId, workspaceId, channelId, messageId),

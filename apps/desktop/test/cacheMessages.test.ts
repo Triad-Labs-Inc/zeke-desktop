@@ -6,6 +6,7 @@ import { afterEach } from "vitest";
 import { changesKnownOfRunsSql, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { messageRowStatements } from "../src/main/cache/cacheMessages.ts";
+import { cacheLayoutVersion } from "../src/main/cache/cacheMigrations.ts";
 import {
   asPosition,
   beforePageStretch,
@@ -27,6 +28,7 @@ import {
   toLayout16,
   migrateKeepingRuns,
   toLayout17,
+  toLayout18,
 } from "./cacheFakes.ts";
 
 /**
@@ -778,6 +780,8 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE messages DROP COLUMN link_previews;
+      ALTER TABLE workspaces DROP COLUMN link_previews;
       ALTER TABLE messages DROP COLUMN reactions;
       ALTER TABLE messages DROP COLUMN deleted_at;
       ALTER TABLE messages DROP COLUMN files;
@@ -835,6 +839,138 @@ const writtenAt = (sequence: number, position: number, copied = false): PlacedMe
   ...(copied ? { copiedFromSlack: true as const, slackHistory: true as const } : {}),
 });
 
+/** Each cached message of "general" with its previews and whether some were removed. */
+const previewsOf = (database: ReturnType<typeof openCacheDatabase>) =>
+  cachedMessages(database.newestMessages(engine, generalId, 50)).map((message) => [
+    message.sequence,
+    message.linkPreviews ?? null,
+    message.linkPreviewsRemoved ?? null,
+  ]);
+
+describe("layout 19: link previews", () => {
+  const ledger = {
+    position: 0,
+    url: "https://ledger.example/billing",
+    state: "ready",
+    source: "page",
+    siteName: "The Daily Ledger",
+    title: "Why small teams move to annual billing",
+    hasImage: true,
+    hasIcon: true,
+    imageWidth: 1200,
+    imageHeight: 630,
+  } as const;
+  const loading = {
+    position: 1,
+    url: "https://fernhill.example/",
+    state: "loading",
+    source: "page",
+    hasImage: false,
+    hasIcon: false,
+  } as const;
+  it("keeps a message's previews and whether some were removed, moving with its change; gone with a delete", () => {
+    const { database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      pageAt(
+        [
+          { ...written(1), change: 1, linkPreviews: [ledger, loading] },
+          { ...written(2), change: 1, linkPreviewsRemoved: true },
+          written(3),
+        ],
+        3,
+        1,
+      ),
+    );
+    assert.deepStrictEqual(previewsOf(database), [
+      [1, [ledger, loading], null],
+      [2, null, true],
+      [3, null, null],
+    ]);
+    // A copy of the same change (read while the switch was off) changes nothing.
+    database.saveMessages(engine, generalId, pageAt([{ ...written(1), change: 1 }], 3, 1));
+    // The page read and a preview removed each stamp the message.
+    database.saveChanges(
+      engine,
+      generalId,
+      [
+        { ...written(1), change: 2, linkPreviews: [ledger], linkPreviewsRemoved: true },
+        { ...written(2), change: 2, deletedAt: DateTime.makeUnsafe("2026-12-03T10:00:00Z") },
+      ],
+      { from: 1, reached: 2 },
+    );
+    assert.deepStrictEqual(previewsOf(database), [
+      [1, [ledger], true],
+      [3, null, null],
+    ]);
+    database.close();
+  });
+
+  it("brings a file of layout 18 up keeping its runs and its send queue, and keeps the workspace's switch", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
+    database.close();
+    toLayout18(filePath);
+    const raw = new DatabaseSync(filePath);
+    raw
+      .prepare(
+        `INSERT INTO unsent_messages
+          (client_message_id, workspace_id, channel_id, text, status, workspace_name, channel_name)
+          VALUES (?, ?, ?, 'Queued', 'waiting', 'Analytical Engine', 'general')`,
+      )
+      .run(uuid(9, 1), engine, generalId);
+    raw.close();
+    const reopened = openCacheDatabase(filePath);
+    // The run is kept, its rows with no previews.
+    assert.deepStrictEqual(previewsOf(reopened), [
+      [1, null, null],
+      [2, null, null],
+    ]);
+    // A workspace of layout 18 says nothing of its switch.
+    assert.deepStrictEqual(reopened.workspaces(), [
+      { id: engine, name: "Analytical Engine", role: "member" },
+    ]);
+    reopened.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", linkPreviews: false },
+    ]);
+    assert.deepStrictEqual(reopened.workspaces(), [
+      { id: engine, name: "Analytical Engine", role: "member", linkPreviews: false },
+    ]);
+    reopened.saveChanges(
+      engine,
+      generalId,
+      [{ ...written(1), change: 2, linkPreviews: [ledger] }],
+      { from: 0, reached: 2 },
+    );
+    assert.deepStrictEqual(previewsOf(reopened), [
+      [1, [ledger], null],
+      [2, null, null],
+    ]);
+    reopened.close();
+    const check = new DatabaseSync(filePath);
+    try {
+      assert.strictEqual(check.prepare("PRAGMA user_version").get()?.["user_version"], 19);
+      assert.deepStrictEqual(
+        check
+          .prepare("SELECT text FROM unsent_messages")
+          .all()
+          .map((row) => row["text"]),
+        ["Queued"],
+      );
+      assert.deepStrictEqual(
+        check
+          .prepare("SELECT run_id FROM dropped_runs")
+          .all()
+          .map((row) => row["run_id"]),
+        [],
+      );
+    } finally {
+      check.close();
+    }
+  });
+});
+
 describe("layout 18: messages by time", () => {
   it("drops every run of a file of layout 17 once, keeps the send queue, and builds the indexes by position", () => {
     const { filePath, database } = openFile();
@@ -877,7 +1013,10 @@ describe("layout 18: messages by time", () => {
     again.close();
     const check = new DatabaseSync(filePath);
     try {
-      assert.strictEqual(check.prepare("PRAGMA user_version").get()?.["user_version"], 18);
+      assert.strictEqual(
+        check.prepare("PRAGMA user_version").get()?.["user_version"],
+        cacheLayoutVersion,
+      );
       assert.deepStrictEqual(
         check
           .prepare("SELECT run_id FROM dropped_runs")

@@ -30,6 +30,9 @@ const decodeCreate = Schema.decodeUnknownOption(
 const decodeRename = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId, name: Schema.String }),
 );
+const decodeLinkPreviews = Schema.decodeUnknownOption(
+  Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId, on: Schema.Boolean }),
+);
 const decodeSelect = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId }),
 );
@@ -77,6 +80,17 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
       : workspaces.showNotice(notices.invalidName);
   };
 
+  const setLinkPreviews = (input: unknown) => {
+    const request = decodeLinkPreviews(input);
+    return Option.isSome(request)
+      ? workspaces.setLinkPreviews(
+          request.value.accountId,
+          request.value.workspaceId,
+          request.value.on,
+        )
+      : refused("a link previews request");
+  };
+
   const select = (input: unknown) => {
     const request = decodeSelect(input);
     return Option.isSome(request)
@@ -89,6 +103,7 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
     [IpcChannel.refreshWorkspaces]: () => answer(workspaces.refresh),
     [IpcChannel.createWorkspace]: (input) => answer(create(input)),
     [IpcChannel.renameWorkspace]: (input) => answer(rename(input)),
+    [IpcChannel.setWorkspaceLinkPreviews]: (input) => answer(setLinkPreviews(input)),
     [IpcChannel.selectWorkspace]: (input) => answer(select(input)),
   };
   return handlers;

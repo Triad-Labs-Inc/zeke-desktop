@@ -1,7 +1,8 @@
 import type { ThemeChoice } from "@zeke/shared";
 import { ChevronLeftIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
+  isWorkspaceSectionListed,
   type SettingsSection,
   settingsSectionOf,
   settingsSubpageLabels,
@@ -18,6 +19,7 @@ import type { MembersController } from "../lib/useMembers.ts";
 import { isSlackConnected, type SlackController } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts.tsx";
 import { NotificationSettingsSection } from "./notification-settings.tsx";
@@ -146,6 +148,7 @@ export function SettingsPage({
               channels={channels}
             />
           ) : null}
+          {section === "messages" ? <MessagesSettings workspaces={workspaces} /> : null}
           {section === "updates" && subpage === "release-notes" ? (
             <ReleaseNotesList
               releaseNotes={releaseNotes}
@@ -253,5 +256,57 @@ function MacSettings() {
       </SettingsGroup>
       <Notice text={macOptions.notice} />
     </>
+  );
+}
+
+/**
+ * Settings' Messages section, for the selected workspace: "Show link
+ * previews", which its owners and admins turn on or off for everyone
+ * (`canChangeLinkPreviews`; the server decides). It moves only with the
+ * main process's answer, and waits, off, while the call is out. Someone
+ * who may not change it (a role changed while the section is open) is
+ * told so, with no switch.
+ */
+function MessagesSettings({ workspaces }: { workspaces: WorkspacesController }) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const [pending, setPending] = useState(false);
+  const selected = findSelectedEntry(workspaces.view);
+  if (selected === undefined) {
+    return null;
+  }
+  if (!isWorkspaceSectionListed("messages", selected.workspace.role)) {
+    return (
+      <p className="text-muted-foreground">Only owners and admins can change these settings.</p>
+    );
+  }
+  const { accountId } = selected;
+  const workspaceId = selected.workspace.id;
+  const setOn = (on: boolean) => {
+    setPending(true);
+    void workspaces
+      .act(() => window.zeke.setWorkspaceLinkPreviews(accountId, workspaceId, on))
+      .finally(() => setPending(false));
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      <SettingsGroup>
+        <SettingsRow
+          titleId={titleId}
+          descriptionId={descriptionId}
+          title="Show link previews"
+          description="Cards under messages show the page a link points to. Off: Zeke fetches nothing for this workspace and cards already shown go away; links stay links."
+        >
+          <Switch
+            aria-labelledby={titleId}
+            aria-describedby={descriptionId}
+            checked={selected.workspace.linkPreviews !== false}
+            disabled={pending}
+            onCheckedChange={setOn}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      <Notice text={workspaces.notice} />
+    </div>
   );
 }

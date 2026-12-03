@@ -878,6 +878,13 @@ export const Message = Schema.TaggedStruct("Message", {
    * sequence (the desktop 0.1.6 reads those exactly as they were).
    */
   linkPreviews: Schema.optionalKey(LinkPreviews),
+  /**
+   * Only in an answer by position, sent only as `true`: its author removed
+   * at least one of its link previews, so "Show previews" brings them
+   * back. Missing means none removed, and from every answer by sequence.
+   * Never sent for a deleted message or a message from Slack.
+   */
+  linkPreviewsRemoved: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Message = typeof Message.Type;

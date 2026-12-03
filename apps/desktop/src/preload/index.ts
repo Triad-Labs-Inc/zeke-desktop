@@ -48,6 +48,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.createWorkspace, { accountId, name }),
   renameWorkspace: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.renameWorkspace, { accountId, workspaceId, name }),
+  setWorkspaceLinkPreviews: (accountId, workspaceId, on) =>
+    ipcRenderer.invoke(IpcChannel.setWorkspaceLinkPreviews, { accountId, workspaceId, on }),
   selectWorkspace: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.selectWorkspace, { accountId, workspaceId }),
   onWorkspacesChanged: (listener) => {
@@ -304,6 +306,35 @@ const api: ZekeApi = {
       channelId,
       messageId,
       emoji,
+    }),
+  removeLinkPreview: (accountId, workspaceId, channelId, messageId, url) =>
+    ipcRenderer.invoke(IpcChannel.removeLinkPreview, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      url,
+    }),
+  showLinkPreviews: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.showLinkPreviews, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
+  retryLinkPreviewChange: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.retryLinkPreviewChange, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
+  dismissLinkPreviewFailure: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.dismissLinkPreviewFailure, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
     }),
   dismissReactionFailure: (accountId, workspaceId, channelId, messageId, emoji) =>
     ipcRenderer.invoke(IpcChannel.dismissReactionFailure, {

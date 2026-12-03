@@ -8,6 +8,7 @@ import {
 } from "@zeke/shared/mentionClaims";
 import {
   isDroppedMessage,
+  LinkPreviews,
   Message,
   MessageEvent,
   MessageFile,
@@ -181,6 +182,46 @@ const slackFilesColumnOf = (message: Message) =>
     ? null
     : JSON.stringify(encodeSlackFiles(message.slackFiles));
 
+const encodeLinkPreviews = Schema.encodeSync(LinkPreviews);
+
+/**
+ * A message's link previews as their column holds them (layout 19): the
+ * JSON of `{ previews, removed }` (`Message.linkPreviews` and whether its
+ * author removed some, `Message.linkPreviewsRemoved`), NULL for neither,
+ * and for a deleted message. It moves with `change` like the text: a page
+ * read, a preview removed or shown again each stamp the message.
+ */
+const linkPreviewsColumnOf = (message: Message) => {
+  if (deletedAtOf(message) !== null) {
+    return null;
+  }
+  const previews = message.linkPreviews ?? [];
+  const removed = message.linkPreviewsRemoved === true;
+  return previews.length === 0 && !removed
+    ? null
+    : JSON.stringify({
+        ...(previews.length === 0 ? {} : { previews: encodeLinkPreviews(previews) }),
+        ...(removed ? { removed: true } : {}),
+      });
+};
+
+/** The `link_previews` column read back as the message's fields, none for NULL. */
+const linkPreviewFields = (column: SQLOutputValue | undefined) => {
+  if (column === null || column === undefined) {
+    return {};
+  }
+  const held = jsonColumn(column);
+  if (typeof held !== "object" || held === null) {
+    // Not what the column holds: the message's decoder refuses it, as any other.
+    return { linkPreviews: held };
+  }
+  const { previews, removed } = held as { readonly previews?: unknown; readonly removed?: unknown };
+  return {
+    ...(previews === undefined ? {} : { linkPreviews: previews }),
+    ...(removed === true ? { linkPreviewsRemoved: true } : {}),
+  };
+};
+
 /** A message's reactions as their column holds them: NULL with none. */
 const reactionsColumnOf = (message: Message) =>
   message.reactions === undefined || message.reactions.length === 0
@@ -218,7 +259,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
   m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
-  m.slack_not_sent, m.slack_files, m.position`;
+  m.slack_not_sent, m.slack_files, m.position, m.link_previews`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -270,9 +311,9 @@ export const messageRowStatements = {
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
-       copied_from_slack, slack_not_sent, slack_files, position)
+       copied_from_slack, slack_not_sent, slack_files, position, link_previews)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -284,6 +325,7 @@ export const messageRowStatements = {
       from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
       slack_not_sent = iif(excluded.change > change, excluded.slack_not_sent, slack_not_sent),
       slack_files = iif(excluded.change > change, excluded.slack_files, slack_files),
+      link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
@@ -319,7 +361,7 @@ export const messageRowStatements = {
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
       open_in_slack = ?, from_slack = ?, slack_not_sent = ?,
-      slack_files = ?
+      slack_files = ?, link_previews = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
@@ -379,7 +421,7 @@ export const messageRowStatements = {
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
       reactions, files_not_copied, slack_author, open_in_slack, from_slack, slack_not_sent,
-      slack_files
+      slack_files, link_previews
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -496,6 +538,8 @@ const messageOfRow = (channelId: string, row: Row) => ({
   // Left out when not, as the server leaves it out.
   ...(row["slack_history"] === 1 ? { slackHistory: true } : {}),
   ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
+  // Left out with none, as the server leaves them out.
+  ...linkPreviewFields(row["link_previews"]),
 });
 
 /** Where the run knows the thread of the parent's `row` from, a position; `undefined` for nowhere. */
@@ -661,6 +705,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       slackNotSentOf(message),
       slackFilesColumnOf(message),
       message.position,
+      linkPreviewsColumnOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -694,6 +739,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly fromSlack: number;
       readonly slackNotSent: number;
       readonly slackFiles: string | null;
+      readonly linkPreviews: string | null;
     },
     heldText?: string,
   ) => {
@@ -713,6 +759,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.fromSlack,
       columns.slackNotSent,
       columns.slackFiles,
+      columns.linkPreviews,
       runId,
       sequence,
       messageId,
@@ -822,6 +869,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           fromSlack: fromSlackOf(message),
           slackNotSent: slackNotSentOf(message),
           slackFiles: slackFilesColumnOf(message),
+          linkPreviews: linkPreviewsColumnOf(message),
         },
         textOf(held["text"]),
       );
@@ -1059,6 +1107,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             fromSlack: numberOf(edited["from_slack"]),
             slackNotSent: numberOf(edited["slack_not_sent"]),
             slackFiles: textOrNull(edited["slack_files"]),
+            linkPreviews: textOrNull(edited["link_previews"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(

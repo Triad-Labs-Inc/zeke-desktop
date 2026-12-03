@@ -454,6 +454,24 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
         changes_known = 0;
     `);
   },
+  (database) => {
+    // Link previews (0.1.12). `link_previews`, on a message's row, holds
+    // the JSON of `{ previews, removed }`: the message's previews
+    // (`Message.linkPreviews`, their texts and whether each has a picture,
+    // never a picture's bytes or address) and whether its author removed
+    // some (`Message.linkPreviewsRemoved`), NULL for neither; it moves with
+    // `change` like the text (a page read, a preview removed or shown again
+    // each stamp the message). `link_previews`, on a workspace's row, is
+    // its "Show link previews" switch (1 on, 0 off, NULL not said), so a
+    // start offline hides the cards of a workspace that has it off.
+    //
+    // Runs and the send queue are kept: no released server sent previews
+    // before this layout, so NULL is right for every row of layout 18.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN link_previews TEXT;
+      ALTER TABLE workspaces ADD COLUMN link_previews INTEGER;
+    `);
+  },
 ];
 
 /**

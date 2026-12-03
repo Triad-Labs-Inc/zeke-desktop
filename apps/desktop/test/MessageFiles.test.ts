@@ -6,6 +6,7 @@ import {
   type WorkspacesView,
   slackPictureUrl,
 } from "@zeke/shared";
+import { linkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -35,6 +36,7 @@ import { makeMessageFilesIpcHandlers } from "../src/main/messageFiles/messageFil
 import { Messages } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { noneLifetimeMillis, SlackPictures } from "../src/main/slackPictures/SlackPictures.ts";
+import { LinkPreviewPictures } from "../src/main/linkPreviewPictures/LinkPreviewPictures.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import {
@@ -212,6 +214,7 @@ const filesLayer = (setup: AdaWorld) => {
   return Layer.mergeAll(
     MessageFiles.layer.pipe(Layer.provide([server, setup.views.layer, setup.downloads.layer])),
     SlackPictures.layer.pipe(Layer.provide(server)),
+    LinkPreviewPictures.layer.pipe(Layer.provide(server)),
   ).pipe(
     Layer.provideMerge(
       messagesLayer(
@@ -230,7 +233,11 @@ const run = <A, E>(
   setup: AdaWorld,
   use: (
     files: MessageFiles["Service"],
-  ) => Effect.Effect<A, E, MessageFiles | SlackPictures | Messages | Accounts | Cache | Workspaces>,
+  ) => Effect.Effect<
+    A,
+    E,
+    MessageFiles | SlackPictures | LinkPreviewPictures | Messages | Accounts | Cache | Workspaces
+  >,
 ) =>
   Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
@@ -1713,6 +1720,193 @@ describe("Slack pictures through the app's scheme", () => {
   );
 });
 
+/**
+ * Grace's message in "general" with three link previews: one with an image
+ * and an icon, one with neither, and one still loading; and the pictures
+ * the fake server holds for some (`linkPreviewPictures`).
+ */
+const previewWorld = () => {
+  const setup = adaWorld();
+  const message = setup.messageRoutes.post(
+    setup.general,
+    grace,
+    "Read https://ledger.example/billing and https://fernhill.example/ and https://slow.example/",
+  );
+  message.linkPreviews = [
+    {
+      position: 0,
+      url: "https://ledger.example/billing",
+      state: "ready",
+      source: "page",
+      siteName: "The Daily Ledger",
+      title: "Why small teams move to annual billing",
+      hasImage: true,
+      hasIcon: true,
+      imageWidth: 1200,
+      imageHeight: 630,
+    },
+    {
+      position: 1,
+      url: "https://fernhill.example/",
+      state: "ready",
+      source: "page",
+      title: "Fernhill pricing",
+      hasImage: false,
+      hasIcon: false,
+    },
+    {
+      position: 2,
+      url: "https://slow.example/",
+      state: "loading",
+      source: "page",
+      hasImage: false,
+      hasIcon: false,
+    },
+  ];
+  const pictures = setup.messageRoutes.hooks.linkPreviewPictures;
+  pictures.set(`${message.id}/0/image`, { bytes: pngBytes(4000, 1200, 630), type: "image/png" });
+  pictures.set(`${message.id}/0/icon`, { bytes: pngBytes(300, 32, 32), type: "image/png" });
+  // Held by the server, but the preview says it has none: never asked.
+  pictures.set(`${message.id}/1/image`, { bytes: pngBytes(300, 32, 32), type: "image/png" });
+  const asked = () =>
+    setup.world.server.requests
+      .filter((request) => /\/link-previews\/\d\//.test(request.path))
+      .map((request) => request.path.replace(/^.*\/link-previews\//, ""));
+  const pictureAddressOf = (position: number, picture: "image" | "icon", messageId = message.id) =>
+    linkPreviewPictureUrl({
+      accountId: ada.id,
+      workspaceId: setup.engine,
+      channelId: setup.general.id,
+      messageId,
+      position,
+      picture,
+    });
+  return { setup, message, pictures, asked, pictureAddressOf };
+};
+
+describe("Link preview pictures through the app's scheme", () => {
+  it.effect("serves a shown card's image and icon, each asked once, then from memory", () =>
+    Effect.gen(function* () {
+      const { setup, asked, pictureAddressOf } = previewWorld();
+      const answers = yield* run(setup, () =>
+        Effect.all(
+          [
+            askScheme(pictureAddressOf(0, "image")),
+            askScheme(pictureAddressOf(0, "image")),
+            askScheme(pictureAddressOf(0, "icon")),
+          ],
+          { concurrency: "unbounded" },
+        ),
+      );
+      for (const answer of answers) {
+        assert.strictEqual(answer.status, 200);
+        assert.strictEqual(answer.headers.get("content-type"), "image/png");
+        assert.strictEqual(answer.headers.get("x-content-type-options"), "nosniff");
+        assert.strictEqual(answer.headers.get("cache-control"), "no-store");
+      }
+      assert.deepStrictEqual(bytesOf(answers[0]), Array.from(pngBytes(4000, 1200, 630)));
+      assert.deepStrictEqual(asked().toSorted(), ["0/icon", "0/image"]);
+    }),
+  );
+
+  it.effect(
+    "refuses a picture the card does not have, a card still loading, a message not on screen, a bad address, and anything but a GET, without asking the server",
+    () =>
+      Effect.gen(function* () {
+        const { setup, asked, pictureAddressOf } = previewWorld();
+        const statuses = yield* run(setup, () =>
+          Effect.gen(function* () {
+            const addresses = [
+              pictureAddressOf(1, "image"),
+              pictureAddressOf(1, "icon"),
+              pictureAddressOf(2, "image"),
+              pictureAddressOf(0, "image", "00000000-0000-4000-8000-0000000000ff"),
+              pictureAddressOf(0, "image").replace("/0/image", "/3/image"),
+              pictureAddressOf(0, "image").replace("/0/image", "/0/video"),
+              pictureAddressOf(0, "image").replace("/0/image", "/00/image"),
+              pictureAddressOf(0, "image").replace(ada.id, "not an id"),
+              pictureAddressOf(0, "image").replace(setup.general.id, "general"),
+            ];
+            const found: Array<number> = [];
+            for (const address of addresses) {
+              found.push((yield* askScheme(address)).status);
+            }
+            found.push((yield* askScheme(pictureAddressOf(0, "image"), { method: "POST" })).status);
+            return found;
+          }),
+        );
+        assert.deepStrictEqual(statuses, Array(10).fill(404));
+        assert.deepStrictEqual(asked(), []);
+      }),
+  );
+
+  it.effect(
+    "refuses a picture too large to draw, one not an image, one whose type disagrees, and one too long, never kept, so Try again asks again",
+    () =>
+      Effect.gen(function* () {
+        const { setup, message, pictures, asked, pictureAddressOf } = previewWorld();
+        pictures.set(`${message.id}/0/image`, {
+          bytes: pngBytes(4000, 4096, 4096),
+          type: "image/png",
+        });
+        pictures.set(`${message.id}/0/icon`, {
+          bytes: new TextEncoder().encode("<svg/>"),
+          type: "image/png",
+        });
+        const statuses = yield* run(setup, () =>
+          Effect.gen(function* () {
+            const found: Array<number> = [];
+            found.push((yield* askScheme(pictureAddressOf(0, "image"))).status);
+            found.push((yield* askScheme(`${pictureAddressOf(0, "image")}?attempt=1`)).status);
+            found.push((yield* askScheme(pictureAddressOf(0, "icon"))).status);
+            pictures.set(`${message.id}/0/icon`, {
+              bytes: pngBytes(300, 32, 32),
+              type: "image/jpeg",
+            });
+            found.push((yield* askScheme(pictureAddressOf(0, "icon"))).status);
+            pictures.set(`${message.id}/0/icon`, {
+              bytes: pngBytes(300 * 1024, 32, 32),
+              type: "image/png",
+            });
+            found.push((yield* askScheme(pictureAddressOf(0, "icon"))).status);
+            pictures.delete(`${message.id}/0/icon`);
+            found.push((yield* askScheme(pictureAddressOf(0, "icon"))).status);
+            // Try again once the server has it.
+            pictures.set(`${message.id}/0/icon`, {
+              bytes: pngBytes(300, 32, 32),
+              type: "image/png",
+            });
+            found.push((yield* askScheme(`${pictureAddressOf(0, "icon")}?attempt=2`)).status);
+            return found;
+          }),
+        );
+        assert.deepStrictEqual(statuses, [404, 404, 404, 404, 404, 404, 200]);
+        assert.strictEqual(asked().length, 7);
+        const logs = logged.join("\n");
+        assert.notInclude(logs, "ledger.example");
+        assert.notInclude(logs, "Daily Ledger");
+        assert.notInclude(logs, message.id);
+      }),
+  );
+
+  it.effect("waits for the connection: a picture the server could not answer is not kept", () =>
+    Effect.gen(function* () {
+      const { setup, asked, pictureAddressOf } = previewWorld();
+      const statuses = yield* run(setup, () =>
+        Effect.gen(function* () {
+          setup.world.server.mode = "down";
+          const down = (yield* askScheme(pictureAddressOf(0, "image"))).status;
+          setup.world.server.mode = "up";
+          const up = (yield* askScheme(`${pictureAddressOf(0, "image")}?attempt=1`)).status;
+          return [down, up];
+        }),
+      );
+      assert.deepStrictEqual(statuses, [503, 200]);
+      assert.strictEqual(asked().length, 2);
+    }),
+  );
+});
+
 /** A message from Slack of Grace's in "general", with one Slack file left in Slack at position 0. */
 const addSlackMessage = (
   setup: AdaWorld,
@@ -1791,7 +1985,11 @@ const runWithSlack = <A, E>(
   setup: AdaWorld,
   use: (
     files: MessageFiles["Service"],
-  ) => Effect.Effect<A, E, MessageFiles | SlackPictures | Messages | Accounts | Cache | Workspaces>,
+  ) => Effect.Effect<
+    A,
+    E,
+    MessageFiles | SlackPictures | LinkPreviewPictures | Messages | Accounts | Cache | Workspaces
+  >,
 ) =>
   run(setup, (files) =>
     Effect.gen(function* () {

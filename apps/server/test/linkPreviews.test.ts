@@ -542,6 +542,18 @@ describe("link previews", () => {
           );
           assert.strictEqual(removed.message.text, "a.example.com b.example.com");
           assert.isNull(removed.message.editedAt ?? null);
+          // By position it says one was removed, for "Show previews"; by sequence nothing.
+          assert.strictEqual(removed.message.linkPreviewsRemoved, true);
+          assert.strictEqual(
+            (yield* shown(fetch, team, team.ada, general, id)).linkPreviewsRemoved,
+            true,
+          );
+          const removedBySequence = yield* bodyText(
+            yield* fetch(messagesBeforePath(team.workspaceId, general), {
+              headers: bearer(team.ada.token),
+            }),
+          );
+          assert.notInclude(removedBySequence, "linkPreviewsRemoved");
           const told = takeTold(team);
           assert.strictEqual(told.length, 1);
           assert.deepInclude(told[0], { kind: "MessagesChanged", reactionOnly: true });
@@ -597,6 +609,11 @@ describe("link previews", () => {
           assert.deepStrictEqual(
             previewsOf(back.message).map((preview) => preview.title),
             ["a", "b"],
+          );
+          assert.notProperty(back.message, "linkPreviewsRemoved");
+          assert.notProperty(
+            yield* shown(fetch, team, team.ada, general, id),
+            "linkPreviewsRemoved",
           );
 
           // An edit keeps a kept link's removal and drops a link's preview with the link.

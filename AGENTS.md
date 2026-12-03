@@ -135,6 +135,7 @@ A pnpm workspace run by Turborepo.
   parents not held;
   `messageEdits.ts` editing the person's messages; `messageDeletes.ts`
   deleting messages; `messageReactions.ts` the person's reactions;
+  `messageLinkPreviews.ts` the author's Remove preview and Show previews;
   `changeCatchUp.ts` catching up changes to messages;
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
@@ -205,7 +206,10 @@ A pnpm workspace run by Turborepo.
   installation's id; `electronServices.ts`, the file chooser and the
   window); see "Attaching files in the desktop app" below.
   `src/main/slackPictures` is the Slack pictures of people only in
-  Slack, served through the same scheme (`SlackPictures.ts`).
+  Slack, served through the same scheme (`SlackPictures.ts`), and
+  `src/main/linkPreviewPictures` the pictures of link previews, likewise
+  (`LinkPreviewPictures.ts`); see "Link previews in the desktop app"
+  below.
   `src/main/messageFiles` is the files of saved messages: their pictures
   through the app's own scheme and their downloads
   (`messageFileLists.ts`, the rules and the download's name;
@@ -290,13 +294,19 @@ A pnpm workspace run by Turborepo.
   middle-cut name), `lib/imagePreviews.ts` (an image's preview),
   `lib/pastedFiles.ts` (what a paste adds) and `lib/fileDrags.ts`
   (whether a drag brings files from outside); see
-  "Attaching files in the desktop app" below. Settings is a page of the
+  "Attaching files in the desktop app" below. A message's link previews
+  are `link-preview.tsx` (the cards, the skeleton, the author's ×, and
+  the lists' `useListPreviewing`) with `lib/linkPreviews.ts` (the row's
+  one string, the layout rule, the height estimate and the words); see
+  "Link previews in the desktop app" below. Settings is a page of the
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
   draw it; `updates-settings.tsx` is its Updates section,
   `notification-settings.tsx` its Notifications section (one part per
-  account not signed out, since those settings are the account's), and
+  account not signed out, since those settings are the account's), the
+  workspace's Messages section ("Show link previews", listed only for
+  owners and admins: `isWorkspaceSectionListed`) is in `settings-page.tsx`, and
   `restart-to-update.tsx` the one Restart to update (the Updates card,
   the sidebar's `update-ready.tsx` and the account menu use it). The
   workspace's sidebar and main column stay mounted, `hidden`,
@@ -426,7 +436,8 @@ A pnpm workspace run by Turborepo.
   (`<scheme>://slack#code=…`), `slackPeopleLimits.ts` the People
   tab's limits and `slackChannelLimits.ts` the Channels tab's (with the
   words of "Needs attention"), and `slackPictures.ts` a Slack author's
-  picture address in the app's scheme and its limits, with no Effect
+  picture address in the app's scheme and its limits, and
+  `linkPreviewPictures.ts` a link preview picture's, with no Effect
   import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
@@ -2791,7 +2802,11 @@ Each file's header has the details; the traps:
   layouts 6, 7 and 9 did: a row of layout 17 has no position, and a span
   of sequences cannot be read as one of positions. From it, `run_first`, `run_last` and `thread_known_from`
   hold positions; the primary key stays `(run_id, sequence)`, and the
-  send queue stays as it was.
+  send queue stays as it was. Layout 19 (0.1.12) adds a message's
+  `link_previews` (the JSON of its previews and whether its author
+  removed some, moving with `change`) and a workspace's `link_previews`
+  (its switch, NULL for not said), keeping every run and the queue: no
+  released server sent previews.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -3267,6 +3282,56 @@ traps:
   `[data-message-edit]` to the box, and one pressed inside any open
   dialog, menu or list box to that popup, wherever it renders
   (`isInsidePopup`).
+
+### Link previews in the desktop app
+
+The server reads the pages ("Link previews on the server"); the app only
+shows what a read by position answers (`Message.linkPreviews`,
+`linkPreviewsRemoved`). The traps:
+
+- Previews come into the view through `toMessageView`, into the cache
+  (layout 19) and through the catch-up of changes like any field that
+  moves with `change`: a page read, a Remove preview and a Show previews
+  each stamp the message and tell a quiet `MessagesChanged`
+  (`reactionOnly`), so nothing new reads them.
+- The workspace's switch is `WorkspaceView.linkPreviews` (kept in the
+  cache, so a start offline hides the cards too); off, the view says
+  `linkPreviewsOff` and the window draws no card and no preview item,
+  cached ones included, with nothing deleted. While it is off the
+  server sends none, so messages read or changed meanwhile hold none:
+  when it turns back on, `Messages` (`reloadWhereLinkPreviewsTurnedOn`)
+  drops every cached run of that workspace's channels and reads the
+  channel on screen with a fresh newest page. Rare by design; do not
+  try to patch rows in place.
+- Remove preview and Show previews (`messageLinkPreviews.ts` says the
+  rules) are a reaction's kin: never queued, one request out per
+  message with the next press waiting, a removed card gone at once
+  (`withRemovalsShown`, applied when the view is built, never stored),
+  a failure with Try again and Dismiss (`FailedChangeLine`). The main
+  process acts only on the person's own message from Zeke holding that
+  link; the server decides.
+- Pictures go through the app's scheme
+  (`zeke-file://link-preview/<account>/<workspace>/<channel>/<message>/<position>/<image|icon>`,
+  `@zeke/shared/linkPreviewPictures`), read back strictly, served only
+  for a `ready` card on screen that says it has that picture
+  (`Messages.heldLinkPreview`), bounded by the server's sizes and by
+  their own header before the window decodes them (4 megapixels for an
+  image, 512 pixels a side for an icon), kept in memory only and never
+  a refusal, so Try again (`?attempt=`) asks again. The window never
+  holds a page's or a picture's address.
+- Rows stay memoised plain values: a row takes its previews as one
+  string (`linkPreviewsKeyOf`) and its change as another, and only a
+  card keeps state (its picture failed, its attempt). The card's height
+  is reserved from the claimed image size, never from the loaded image,
+  and counts in the row's estimate in the list's measured column
+  (`useLinkPreviewsHeight`).
+- A card is opened by an invisible button over it, named by the site
+  and the title; the × and Try again sit beside it, never inside it.
+  The link opens through `openMessageLink` (`safeLinkUrl`, asked again
+  in the main process).
+- Never log a link, a title or a description;
+  `test/MessageLinkPreviews.test.ts` and `test/MessageFiles.test.ts`
+  check the captured logs.
 
 ### Reactions in the window
 
@@ -5243,6 +5308,16 @@ on a tile's whole image, the referrer check removed, and a dropped
 `<img>` aborting the server's read (proven only by cancelling the
 answer's body in a test: that Electron cancels the scheme's stream when
 the page drops an `<img>` or the view closes is for a real window).
+
+Link previews in the desktop app (the cards, Remove preview and Show
+previews, the switch in Settings › Messages, the pictures through the
+scheme and cache layout 19) have run only in tests: the main process
+with the fake server, the fake room and real SQLite files, and the
+window in jsdom, where no `<img>` loads. The cards' look in both themes,
+the lift on hover, the reserved boxes keeping the list on the bottom,
+real pages' pictures through a running server, the switch reloading a
+channel on screen, and VoiceOver on a card are for a maintainer to
+confirm on a Mac.
 
 The Slack bridge (all eight layers: connecting, people, channels and
 links, messages from Slack, the history copy, writing to Slack, files and

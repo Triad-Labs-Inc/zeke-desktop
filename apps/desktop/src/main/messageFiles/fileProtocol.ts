@@ -1,6 +1,8 @@
 import { readMessageFileUrl, readSlackPictureUrl } from "@zeke/shared";
+import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { fileContentTypes, type FileKind } from "@zeke/shared/messageFileRules";
 import { Effect } from "effect";
+import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
 import { type FileAnswer, MessageFiles } from "./MessageFiles.ts";
 
@@ -47,8 +49,9 @@ const statusOf = (answer: Exclude<FileAnswer, { readonly status: "ok" }>) =>
 
 /**
  * The response to one request of the scheme from the window: a message's
- * picture, or a Slack author's (`slack-picture`, served by
- * `SlackPictures` under the same rules).
+ * picture, a Slack author's (`slack-picture`, served by `SlackPictures`
+ * under the same rules), or a link preview's (`link-preview`, served by
+ * `LinkPreviewPictures`, likewise).
  */
 export const answerFileRequest = (request: { readonly method: string; readonly url: string }) =>
   Effect.gen(function* () {
@@ -58,6 +61,20 @@ export const answerFileRequest = (request: { readonly method: string; readonly u
         return new Response(null, { status: 404 });
       }
       const answer = yield* (yield* SlackPictures).serve(slackPicture);
+      if (answer.status !== "ok") {
+        return new Response(null, { status: answer.status === "not-found" ? 404 : 503 });
+      }
+      return new Response(answer.bytes as ConstructorParameters<typeof Response>[0], {
+        status: 200,
+        headers: pictureHeaders(answer.kind, answer.bytes.length),
+      });
+    }
+    const previewPicture = readLinkPreviewPictureUrl(request.url);
+    if (previewPicture !== undefined) {
+      if (request.method !== "GET") {
+        return new Response(null, { status: 404 });
+      }
+      const answer = yield* (yield* LinkPreviewPictures).serve(previewPicture);
       if (answer.status !== "ok") {
         return new Response(null, { status: answer.status === "not-found" ? 404 : 503 });
       }
