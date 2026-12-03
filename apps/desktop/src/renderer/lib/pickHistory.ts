@@ -1,3 +1,4 @@
+import { messageMaxLength } from "@zeke/shared/messageText";
 import type { NamedPerson } from "./mentions.ts";
 
 /**
@@ -12,9 +13,11 @@ import type { NamedPerson } from "./mentions.ts";
  * remembered takes those picks again. Only an undo or a redo does: a
  * name typed again by hand stays words, as it always was.
  *
- * Bounded: the last `pickHistoryLimit` texts of one draft, forgotten when
- * the box shows another draft (setting the text area's value from code
- * empties its undo too).
+ * Only texts that carry picks are kept (a text with none forgets its
+ * entry), at most `pickHistoryLimit` of them and `pickHistoryMaxCharacters`
+ * in all, none longer than `pickHistoryMaxTextLength`, the oldest going
+ * first; all forgotten when the box shows another draft (setting the text
+ * area's value from code empties its undo too).
  */
 export interface PickHistory {
   readonly draftKey: string;
@@ -29,9 +32,18 @@ interface PickHistoryEntry {
 /** How many texts one draft remembers. */
 export const pickHistoryLimit = 100;
 
+/** The longest text remembered: a few messages' worth, past which undo rarely matters. */
+export const pickHistoryMaxTextLength = 4 * messageMaxLength;
+
+/** How many characters one draft's remembered texts hold in all. */
+export const pickHistoryMaxCharacters = 8 * messageMaxLength;
+
 export const emptyPickHistory = (draftKey: string): PickHistory => ({ draftKey, entries: [] });
 
-/** `history` with `text` remembered with `picked`, the newest last. */
+/**
+ * `history` with `text` remembered with `picked`, the newest last; a text
+ * with no picks, or too long, only forgets what was remembered of it.
+ */
 export const rememberPicks = (
   history: PickHistory,
   draftKey: string,
@@ -40,10 +52,19 @@ export const rememberPicks = (
 ): PickHistory => {
   const kept =
     history.draftKey === draftKey ? history.entries.filter((entry) => entry.text !== text) : [];
-  return {
-    draftKey,
-    entries: [...kept, { text, picked }].slice(-pickHistoryLimit),
-  };
+  if (picked.length === 0 || text.length > pickHistoryMaxTextLength) {
+    return kept.length === history.entries.length && history.draftKey === draftKey
+      ? history
+      : { draftKey, entries: kept };
+  }
+  const entries = [...kept, { text, picked }].slice(-pickHistoryLimit);
+  let characters = entries.reduce((total, entry) => total + entry.text.length, 0);
+  let first = 0;
+  while (characters > pickHistoryMaxCharacters) {
+    characters -= entries[first]!.text.length;
+    first += 1;
+  }
+  return { draftKey, entries: entries.slice(first) };
 };
 
 /** The picks `text` had when the draft last held it, if remembered. */

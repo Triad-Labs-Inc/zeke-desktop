@@ -52,13 +52,7 @@ import {
   writtenName,
 } from "../lib/mentions.ts";
 import { useComposerChips } from "../lib/useComposerChips.ts";
-import {
-  emptyPickHistory,
-  isHistoryStep,
-  type PickHistory,
-  recalledPicks,
-  rememberPicks,
-} from "../lib/pickHistory.ts";
+import { usePickHistory } from "../lib/usePickHistory.ts";
 import { chipTextAreaClass, ComposerChips, composerTextClass } from "./composer-chips.tsx";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
@@ -395,64 +389,23 @@ function ComposerBox({
       .catch((error: unknown) => console.error("Could not report typing", error));
   };
 
-  // The draft's recent texts with their picks, so the text area's undo and
-  // redo bring a chip back with its person (`lib/pickHistory.ts`).
-  const pickHistory = useRef<PickHistory>(emptyPickHistory(draftKey));
-  // The `inputType` of the text area's last `input` event, with the text it
-  // made: a capturing listener on the element runs before every other
-  // listener of the event, React's `onChange` and UI SDK's included.
-  const lastInput = useRef<{ readonly type: string; readonly text: string } | undefined>(undefined);
-  useEffect(() => {
-    const element = textarea.current;
-    if (element === null) {
-      return undefined;
-    }
-    const onInput = (event: Event) => {
-      lastInput.current =
-        event instanceof InputEvent ? { type: event.inputType, text: element.value } : undefined;
-    };
-    element.addEventListener("input", onInput, { capture: true });
-    return () => element.removeEventListener("input", onInput, { capture: true });
-  }, []);
-  const setPicks = (pickedIn: string, picks: ReadonlyArray<NamedPerson>) => {
-    drafts.setPicked(draftKey, picks);
-    pickHistory.current = rememberPicks(pickHistory.current, draftKey, pickedIn, picks);
-  };
+  // Undo and redo bring a deleted or cut chip back with its person.
+  const { picksFor, setPicks } = usePickHistory(textarea, drafts, draftKey);
 
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
     const before = drafts.draftOf(draftKey);
-    // A text the box opened with (a draft kept, an edit's start) is
-    // remembered at its first change, so an undo back to it finds it.
-    if (recalledPicks(pickHistory.current, draftKey, before) === undefined) {
-      pickHistory.current = rememberPicks(
-        pickHistory.current,
-        draftKey,
+    const picks = picksFor(before, next, () =>
+      picksAfterChange(
         before,
-        drafts.pickedOf(draftKey),
-      );
-    }
-    const input = lastInput.current;
-    lastInput.current = undefined;
-    const recalled =
-      input !== undefined && input.text === next && isHistoryStep(input.type)
-        ? recalledPicks(pickHistory.current, draftKey, next)
-        : undefined;
-    drafts.setDraft(draftKey, next);
-    setPicks(
-      next,
-      pickedStillIn(
         next,
-        recalled ??
-          picksAfterChange(
-            before,
-            next,
-            drafts.pickedOf(draftKey),
-            textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
-          ),
+        drafts.pickedOf(draftKey),
+        textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
       ),
     );
+    drafts.setDraft(draftKey, next);
+    setPicks(next, pickedStillIn(next, picks));
   };
 
   const edits = useTextEdits(textarea, changeText, () => composing.current);

@@ -260,7 +260,8 @@ A pnpm workspace run by Turborepo.
   picker offers), `lib/mentionPeople.ts` the people at hand for
   them, `lib/mentionChips.ts` the box's chips to the caret and the
   clipboard, `lib/useComposerChips.ts` their handlers in the box,
-  `lib/pickHistory.ts` the picks undo and redo bring back,
+  `lib/pickHistory.ts` the picks undo and redo bring back (in the box
+  through `lib/usePickHistory.ts`),
   `components/mention-chip.tsx` a chip's one look and
   `components/composer-chips.tsx` the layer that draws them in the box;
   see "Mentions" below. `composer-lines.tsx` holds the lines under the
@@ -2963,10 +2964,12 @@ still written, and in a channel `@channel` and `@here`, into tokens
   swaps them (`withTokens` in `lib/mentions.ts`).
 - Deleting or cutting a chip drops its pick, so the text area's own undo
   would bring the name back as words that notify nobody. The box
-  remembers each recent text of the draft with its picks
-  (`lib/pickHistory.ts`), and only an `input` whose `inputType` is
-  `historyUndo` or `historyRedo` takes back the picks of the text it
-  brings: a name typed again by hand stays words.
+  remembers the draft's recent texts that carry picks, bounded in count
+  and characters (`lib/pickHistory.ts`, through `lib/usePickHistory.ts`),
+  and only an `input` whose `inputType` is `historyUndo` or `historyRedo`
+  takes back the picks of the text it brings. A name typed by hand stays
+  words, except that an undo can bring back a pick made moments earlier
+  in the same draft for that very text.
 - An edited message's mentions are resolved again by the server. Its
   `MessagesChanged` says what the edit newly claims, but its `channel` or
   `here` also covers people told before, so a notification of an edit
