@@ -13,10 +13,14 @@ import {
   previewQueueHoldMillis,
   previewTimeLimitMillis,
   posterFrameSeconds,
+  soundLengthOf,
   videoPosterOf,
 } from "../src/renderer/lib/imagePreviews.ts";
 import {
+  claimPlayback,
+  forgetPlaybackForTests,
   formatPlaybackTime,
+  pausePlayback,
   playbackLine,
   playbackWords,
   playerDurationMillis,
@@ -158,6 +162,28 @@ describe("decoding an image for its preview", () => {
   });
 });
 
+describe("A sound's length", () => {
+  it("is what its player read, and none when it fails or takes too long", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(imageWork, "readSoundLength").mockResolvedValueOnce(221_000);
+      expect(await soundLengthOf(new Blob(["hum"]))).toBe(221_000);
+      vi.spyOn(imageWork, "readSoundLength").mockRejectedValueOnce(new Error("no"));
+      expect(await soundLengthOf(new Blob(["x"]))).toBeNull();
+      const read = Promise.withResolvers<number>();
+      vi.spyOn(imageWork, "readSoundLength").mockReturnValueOnce(read.promise);
+      const late = soundLengthOf(new Blob(["y"]));
+      await vi.advanceTimersByTimeAsync(previewTimeLimitMillis + 1);
+      expect(await late).toBeNull();
+      // Its read ends after all: the queue goes on.
+      read.resolve(5_000);
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("A video's poster and length", () => {
   it("takes the frame a second in, or a tenth of a shorter video", () => {
     expect(posterFrameSeconds(null)).toBe(0);
@@ -196,5 +222,23 @@ describe("A video's poster and length", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Playback across the window", () => {
+  it("pauses the one player holding playback, and none once it let go", () => {
+    forgetPlaybackForTests();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const paused = vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    const player = document.createElement("audio");
+    pausePlayback();
+    expect(pause).not.toHaveBeenCalled();
+    claimPlayback(player);
+    pausePlayback();
+    expect(pause.mock.contexts).toEqual([player]);
+    paused.mockReturnValue(true);
+    pausePlayback();
+    expect(pause).toHaveBeenCalledTimes(1);
+    forgetPlaybackForTests();
   });
 });

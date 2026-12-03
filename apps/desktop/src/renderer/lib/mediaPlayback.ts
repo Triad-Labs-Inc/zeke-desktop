@@ -1,4 +1,5 @@
 import { maxMediaDurationMillis } from "@zeke/shared/messageFileRules";
+import type { SyntheticEvent } from "react";
 
 /**
  * The rules every player in the window shares: how a time reads, and that
@@ -8,12 +9,18 @@ import { maxMediaDurationMillis } from "@zeke/shared/messageFileRules";
  *   ({@link claimPlayback}), which pauses the one playing before it,
  *   wherever it is (the main list, the thread panel). Scrolling keeps it
  *   playing: rows are never unmounted for being out of view. Another
- *   channel unmounts its rows, and a player that unmounts stops.
+ *   channel unmounts its rows, and a player that unmounts stops. Settings
+ *   covers the main column without unmounting it, so opening Settings
+ *   pauses whatever plays ({@link pausePlayback}).
  * - A play that fails is judged by the main process, which alone knows
  *   whether it served the bytes (`mediaPlayFailed`, and `unplayable` in
  *   the files view): a file Chromium could not decode turns into a card
- *   for the run; a play the connection failed shows the poster again.
+ *   for the run; a play the connection failed shows the poster, or the
+ *   sound's row, again, saying {@link mediaNotPlayedWords}.
  */
+
+/** What a video's caption or a sound's row adds after a play that failed for the connection. */
+export const mediaNotPlayedWords = "couldn't play, try again";
 
 /** "0:42", "12:04", "1:02:04": a time in whole seconds, as a player shows it. */
 export const formatPlaybackTime = (millis: number): string => {
@@ -71,6 +78,43 @@ export const releasePlayback = (player: HTMLMediaElement) => {
     playing = null;
   }
 };
+
+/** Pauses the player that holds playback, wherever it is (Settings opened over it). */
+export const pausePlayback = () => {
+  if (playing !== null && !playing.paused) {
+    playing.pause();
+  }
+};
+
+/**
+ * The four event props every player shares: it claims playback when it
+ * plays and releases it when it pauses or ends, telling `onPlaying`; and
+ * its length, once its `duration` says one ({@link playerDurationMillis}),
+ * goes to `onLength`.
+ */
+export const playerEvents = (
+  onPlaying: (playing: boolean) => void,
+  onLength: (millis: number) => void,
+) => ({
+  onPlay: (event: SyntheticEvent<HTMLMediaElement>) => {
+    claimPlayback(event.currentTarget);
+    onPlaying(true);
+  },
+  onPause: (event: SyntheticEvent<HTMLMediaElement>) => {
+    releasePlayback(event.currentTarget);
+    onPlaying(false);
+  },
+  onEnded: (event: SyntheticEvent<HTMLMediaElement>) => {
+    releasePlayback(event.currentTarget);
+    onPlaying(false);
+  },
+  onDurationChange: (event: SyntheticEvent<HTMLMediaElement>) => {
+    const said = playerDurationMillis(event.currentTarget.duration);
+    if (said !== null) {
+      onLength(said);
+    }
+  },
+});
 
 /** For tests: no player holds playback, as in a new run. */
 export const forgetPlaybackForTests = () => {

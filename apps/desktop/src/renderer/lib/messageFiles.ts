@@ -137,24 +137,38 @@ export const mediaFamilyOfFile = (file: MessageFileValues): MediaFamily | null =
   file.kind === null ? mediaFamilyOf(file.media?.kind ?? null) : null;
 
 /**
- * How one file of a message shows: a picture's tile, a video's tile, or a
- * card (every other file: a download, a sound's row).
+ * How one file of a message shows: a picture's tile, a video's tile, a
+ * sound's row (a card's size, that plays), or a card (every other file: a
+ * download). A file shows as media only when a read by position said its
+ * `media`.
  */
-export type FileShape = "image" | "video" | "card";
+export type FileShape = "image" | "video" | "audio" | "card";
 
-export const shapeOf = (file: MessageFileValues): FileShape =>
-  isShownAsImage(file) ? "image" : mediaFamilyOfFile(file) === "video" ? "video" : "card";
+export const shapeOf = (file: MessageFileValues): FileShape => {
+  if (isShownAsImage(file)) {
+    return "image";
+  }
+  const family = mediaFamilyOfFile(file);
+  return family === "video" ? "video" : family === "audio" ? "audio" : "card";
+};
+
+/** Whether `file` shows as a tile: a picture or a video. */
+const isTile = (file: MessageFileValues) => {
+  const shape = shapeOf(file);
+  return shape === "image" || shape === "video";
+};
 
 /**
  * A message's files split as they show: its tiles first (pictures and
- * videos, in the message's order, in one wrapping row), then its cards,
- * each in order; `images` is its pictures alone, in order, for the large
- * view, which shows only pictures.
+ * videos, in the message's order, in one wrapping row), then its rows
+ * (sounds and cards, stacked in the message's order, each
+ * {@link fileCardHeight} high); `images` is its pictures alone, in order,
+ * for the large view, which shows only pictures.
  */
 export const splitFiles = (files: ReadonlyArray<MessageFileValues>) => ({
-  tiles: files.filter((file) => shapeOf(file) !== "card"),
+  tiles: files.filter(isTile),
   images: files.filter(isShownAsImage),
-  others: files.filter((file) => shapeOf(file) === "card"),
+  others: files.filter((file) => !isTile(file)),
 });
 
 /**
@@ -291,7 +305,7 @@ export const tileBoxOf = (
 /** The gap between a message's tiles and cards, and above its files. */
 export const filesGap = 6;
 
-/** A file card's height. */
+/** A file card's height, and a sound's row's (`message-audio.tsx`). */
 export const fileCardHeight = 56;
 
 /** The widest a message's column is (`max-w-[720px]` in `message-rows.tsx`). */
@@ -637,6 +651,18 @@ export const pictureTooLargeSentence = "This picture is too large to show. Downl
 
 /** What a list's polite region says once a download its card started is saved. */
 export const downloadDoneWords = (name: string) => `${name} downloaded.`;
+
+/** A file card's line while its download is on its way: "Downloading… 40%". */
+export const downloadingLine = (percent: number) => `Downloading… ${percent}%`;
+
+/** A file card's line once its download failed, its press trying again. */
+export const downloadFailedLine = "Download failed. Try again";
+
+/** The name of a card's press once its download failed. */
+export const downloadAgainLabel = (name: string) => `Try again: download ${name}`;
+
+/** The name of the button that shows a saved copy in Finder. */
+export const showInFinderLabel = (savedName: string) => `Show in Finder: ${savedName}`;
 
 /** What it says once such a download failed, or found the file gone. */
 export const downloadFailedWords = (name: string, gone: boolean) =>

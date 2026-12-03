@@ -15,9 +15,10 @@ import {
   claimPlayback,
   controlsHideMillis,
   formatPlaybackTime,
+  mediaNotPlayedWords,
   playbackLine,
   playbackWords,
-  playerDurationMillis,
+  playerEvents,
   releasePlayback,
   seekStepMillis,
 } from "../lib/mediaPlayback.ts";
@@ -32,9 +33,6 @@ import { useFileState, useMessageFileActions, usePictureTries } from "../lib/use
 import { cn } from "../lib/utils.ts";
 import { PlainButton } from "./ui/button.tsx";
 import { SeekBar } from "./ui/seek-bar.tsx";
-
-/** What a tile's caption adds after a play that failed for the connection. */
-export const videoNotPlayedWords = "couldn't play, try again";
 
 /**
  * A message's video, as a tile in `box` (its own shape: 440 wide alone,
@@ -58,7 +56,7 @@ export const videoNotPlayedWords = "couldn't play, try again";
  * process to judge it (`playFailed`): a file it served whole that Chromium
  * could not play turns `unplayable`, and the message shows it as a card
  * that says so ({@link PlayableVideo}); one the connection failed says
- * {@link videoNotPlayedWords} in its caption, and plays again on a press.
+ * `mediaNotPlayedWords` in its caption, and plays again on a press.
  * Download is also on the tile, at its top right, on hover or focus.
  */
 export function MessageVideo({
@@ -80,6 +78,9 @@ export function MessageVideo({
   // A play that failed unmounts the player, maybe with the focus in it:
   // the play button that comes back takes it, so it never falls to the page.
   const refocusPlay = useRef(false);
+  // Each press of play is an attempt: a judgement of an earlier one that
+  // comes back after it says nothing.
+  const attempt = useRef(0);
   useEffect(() => {
     if (!started && refocusPlay.current) {
       refocusPlay.current = false;
@@ -97,7 +98,12 @@ export function MessageVideo({
   const failed = () => {
     refocusPlay.current = document.activeElement?.closest("[data-video-player]") != null;
     setStarted(false);
-    void actions.playFailed(place.accountId, file.id).then(() => setNotPlayed(true));
+    const failedAttempt = attempt.current;
+    void actions.playFailed(place.accountId, file.id).then(() => {
+      if (attempt.current === failedAttempt) {
+        setNotPlayed(true);
+      }
+    });
   };
 
   return (
@@ -127,6 +133,7 @@ export function MessageVideo({
             title={file.name}
             className="absolute inset-0 size-full rounded-[10px] p-0 hover:bg-transparent focus-visible:-outline-offset-2"
             onClick={() => {
+              attempt.current += 1;
               setNotPlayed(false);
               setStarted(true);
             }}
@@ -185,7 +192,7 @@ export function MessageVideo({
         title={file.name}
       >
         {file.name} · {formatFileSize(file.size)}
-        {notPlayed ? ` · ${videoNotPlayedWords}` : null}
+        {notPlayed ? ` · ${mediaNotPlayedWords}` : null}
       </figcaption>
     </figure>
   );
@@ -283,6 +290,7 @@ function VideoPlayer({
     }
   };
 
+  const events = playerEvents(setPlaying, setLength);
   const shown = controlsShown || !playing;
   return (
     <div
@@ -309,26 +317,12 @@ function VideoPlayer({
         aria-label={name}
         className={cn("size-full", fullScreen ? "object-contain" : "object-cover")}
         onClick={toggle}
+        {...events}
         onPlay={(event) => {
-          claimPlayback(event.currentTarget);
-          setPlaying(true);
+          events.onPlay(event);
           showControls();
         }}
-        onPause={(event) => {
-          releasePlayback(event.currentTarget);
-          setPlaying(false);
-        }}
-        onEnded={(event) => {
-          releasePlayback(event.currentTarget);
-          setPlaying(false);
-        }}
         onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime * 1000)}
-        onDurationChange={(event) => {
-          const said = playerDurationMillis(event.currentTarget.duration);
-          if (said !== null) {
-            setLength(said);
-          }
-        }}
         onError={onFailed}
       />
       <div

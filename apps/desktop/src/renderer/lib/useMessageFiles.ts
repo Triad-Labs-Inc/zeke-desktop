@@ -7,12 +7,16 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { placeName } from "./conversations.ts";
 import {
+  downloadDoneWords,
+  downloadFailedWords,
   type FileState,
   fileStateOf,
   type MessageFileValues,
@@ -313,3 +317,33 @@ export function createDownloadAnnouncer(): DownloadAnnouncer {
  * once, that it was saved or failed, never its progress.
  */
 export const DownloadAnnouncerContext = createContext<DownloadAnnouncer | null>(null);
+
+/**
+ * Says once, in its list's polite region (`DownloadAnnouncements` in `message-files.tsx`),
+ * how a download a card started ended: saved, or failed (gone, Slack
+ * unreachable or asking to wait included). Answers `markAsked`, which the
+ * card calls on its press: only a download its own press started is
+ * announced (the same file can show in both lists, and the large view has
+ * its own line).
+ */
+export function useDownloadAnnouncement(status: string | undefined, name: string): () => void {
+  const announcer = useContext(DownloadAnnouncerContext);
+  const asked = useRef(false);
+  const shownStatus = useRef(status);
+  useEffect(() => {
+    const before = shownStatus.current;
+    shownStatus.current = status;
+    if (!asked.current || before === status || status === "downloading") {
+      return;
+    }
+    asked.current = false;
+    if (status === "done") {
+      announcer?.announce(downloadDoneWords(name));
+    } else if (status !== undefined) {
+      announcer?.announce(downloadFailedWords(name, status === "gone"));
+    }
+  }, [status, announcer, name]);
+  return () => {
+    asked.current = true;
+  };
+}

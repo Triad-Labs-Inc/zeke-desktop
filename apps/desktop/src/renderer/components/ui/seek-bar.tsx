@@ -2,13 +2,20 @@ import { type KeyboardEvent, type PointerEvent, useRef } from "react";
 import { cn } from "../../lib/utils.ts";
 
 /**
- * A player's seek bar, on a video's dark bar in both themes: a 4-pixel
- * track (white at 28%), the part played filled white, a 12-pixel white
- * thumb at the play head, and a slider to assistive technology
+ * A player's seek bar, and a slider to assistive technology
  * (`role="slider"`, its value the time in words). A press or a drag
  * anywhere on it seeks; the left and right arrows move `stepMillis`, Home
  * and End to either end. With no length known (`durationMillis` null) it
  * shows the track alone and seeks nothing.
+ *
+ * Two tones (`tone`):
+ * - `video`, on a video's dark bar in both themes: a 4-pixel track (white
+ *   at 28%), the part played filled white, a 12-pixel white thumb at the
+ *   play head.
+ * - `card`, in a sound's row on a card: a 4-pixel track in `--input` (the
+ *   design's "selected" grey, #E9E9E7 and #34312F in dark), the part
+ *   played in `--media-played`, and a 10-pixel thumb of that colour, shown
+ *   only while it plays (`playing`), is pointed at or has the focus.
  *
  * Not shadcn's `Slider`: UI SDK has no slider part, and a list of messages
  * can mount many players, so it is plain elements, named for what it does.
@@ -20,6 +27,8 @@ export function SeekBar({
   valueText,
   stepMillis,
   onSeek,
+  tone = "video",
+  playing = false,
   className,
 }: {
   currentMillis: number;
@@ -30,8 +39,12 @@ export function SeekBar({
   valueText: string;
   stepMillis: number;
   onSeek: (millis: number) => void;
+  tone?: "video" | "card";
+  /** In the `card` tone, whether its player plays: the thumb shows then. */
+  playing?: boolean;
   className?: string;
 }) {
+  const card = tone === "card";
   const track = useRef<HTMLDivElement>(null);
   const known = durationMillis !== null && durationMillis > 0;
   const fraction = known ? Math.min(1, Math.max(0, currentMillis / durationMillis)) : 0;
@@ -95,20 +108,38 @@ export function SeekBar({
       onKeyDown={onKeyDown}
       className={cn(
         // A taller box than the track, so the bar is easy to hit.
-        "flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full outline-none",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white",
+        "group/seek flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full outline-none",
+        "focus-visible:outline-2 focus-visible:outline-offset-2",
+        card ? "focus-visible:outline-ring" : "focus-visible:outline-white",
         !known && "cursor-default",
         className,
       )}
     >
-      <div ref={track} className="relative h-1 w-full rounded-full bg-white/28">
+      <div
+        ref={track}
+        className={cn("relative h-1 w-full rounded-full", card ? "bg-input" : "bg-white/28")}
+      >
         <div
-          className="absolute inset-y-0 left-0 rounded-full bg-white"
+          className={cn(
+            "absolute inset-y-0 left-0 rounded-full",
+            card ? "bg-media-played" : "bg-white",
+          )}
           style={{ width: `${fraction * 100}%` }}
         />
         {known ? (
           <div
-            className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+            data-seek-thumb=""
+            data-shown={!card || playing ? "" : undefined}
+            className={cn(
+              "pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full",
+              card
+                ? cn(
+                    "size-2.5 bg-media-played",
+                    !playing &&
+                      "opacity-0 group-hover/seek:opacity-100 group-focus-visible/seek:opacity-100",
+                  )
+                : "size-3 bg-white",
+            )}
             style={{ left: `${fraction * 100}%` }}
           />
         ) : null}

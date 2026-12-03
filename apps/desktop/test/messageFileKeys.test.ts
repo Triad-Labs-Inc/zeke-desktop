@@ -11,6 +11,7 @@ import {
   isTooLargeToShow,
   largeViewLine,
   largeViewMaxBytes,
+  shapeOf,
   shownPictureIndex,
   singleImageBox,
   singleImageHeight,
@@ -326,16 +327,34 @@ describe("videos among a message's files", () => {
     expect(filesOfKey(odd)[0]?.media).toBeUndefined();
   });
 
-  it("puts videos with pictures as tiles, and sounds and other files as cards", () => {
-    const sound = {
-      ...clip,
-      id: "s",
-      media: { kind: "mp3" as const, durationMillis: 1, pages: null },
-    };
-    const split = splitFiles([sound, clip, photo]);
+  const sound = {
+    ...clip,
+    id: "s",
+    name: "hum.mp3",
+    width: null,
+    height: null,
+    hasPreview: false,
+    media: { kind: "mp3" as const, durationMillis: 1, pages: null },
+  };
+
+  it("puts videos with pictures as tiles, and sounds among the other files' cards, in order", () => {
+    const pdf = { ...sound, id: "d", name: "notes.pdf", media: undefined };
+    const split = splitFiles([sound, clip, pdf, photo, { ...sound, id: "s-2" }]);
     expect(split.tiles).toEqual([clip, photo]);
     expect(split.images).toEqual([photo]);
-    expect(split.others).toEqual([sound]);
+    expect(split.others).toEqual([sound, pdf, { ...sound, id: "s-2" }]);
+    expect(shapeOf(sound)).toBe("audio");
+    expect(shapeOf(clip)).toBe("video");
+    expect(shapeOf(pdf)).toBe("card");
+    // With no media said (a read by sequence, an older app's cache), a sound is a card.
+    expect(shapeOf({ ...sound, media: undefined })).toBe("card");
+  });
+
+  it("counts a sound's row as a card's height in the row's estimate", () => {
+    expect(filesHeightOf([sound], 720)).toBe(6 + 56);
+    const pdf = { ...sound, id: "d", name: "notes.pdf", media: undefined };
+    // Under a video's tile, a sound and a card: two rows of 56.
+    expect(filesHeightOf([sound, clip, pdf], 720)).toBe(6 + 248 + 20 + 6 + (56 * 2 + 6));
   });
 
   it("gives a video its own shape, 440 alone or 320 sharing a row, at most 280 high", () => {

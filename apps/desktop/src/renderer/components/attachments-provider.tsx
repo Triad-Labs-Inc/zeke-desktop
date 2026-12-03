@@ -12,7 +12,7 @@ import {
 } from "@zeke/shared/messageFileRules";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { followInsideDrags, isOutsideFileDrag } from "../lib/fileDrags.ts";
-import { previewOf, videoPosterOf } from "../lib/imagePreviews.ts";
+import { type MadePreview, previewOf, soundLengthOf, videoPosterOf } from "../lib/imagePreviews.ts";
 import {
   type AttachmentActions,
   AttachmentActionsContext,
@@ -42,7 +42,10 @@ const getAttachments = () => window.zeke.getAttachments();
  *   original, which the browser would decode at full size: until there is
  *   one, or when there is none, the tile is an icon. For one that
  *   `wantsPreview`, it hands the preview over (`setAttachmentPreview`), or
- *   none when it cannot in time.
+ *   none when it cannot in time. A video's bytes give its poster and
+ *   length the same way, and a sound's its length alone (no preview),
+ *   read whole from the main process one at a time when there is no
+ *   `File`.
  * - It follows file drags over the window: one listener on the window
  *   counts `dragenter` and `dragleave`, so the drop areas do not flicker
  *   as the pointer crosses their children, and a drop anywhere outside a
@@ -55,18 +58,45 @@ const getAttachments = () => window.zeke.getAttachments();
  */
 /**
  * The type the window reads an attachment's bytes as, to draw its preview:
- * an image's, or a video's for its poster; `undefined` for any other file,
- * which has none.
+ * an image's, a video's for its poster and length, or a sound's for its
+ * length alone; `undefined` for any other file, which has none.
  */
 const contentTypeToPreview = (attachment: {
   readonly kind: keyof typeof fileContentTypes | null;
   readonly media: keyof typeof mediaContentTypes | null;
-}) =>
-  attachment.kind !== null
-    ? fileContentTypes[attachment.kind]
-    : attachment.media !== null && mediaFamilyOf(attachment.media) === "video"
-      ? mediaContentTypes[attachment.media]
-      : undefined;
+}) => {
+  if (attachment.kind !== null) {
+    return fileContentTypes[attachment.kind];
+  }
+  const family = mediaFamilyOf(attachment.media);
+  return attachment.media !== null && (family === "video" || family === "audio")
+    ? mediaContentTypes[attachment.media]
+    : undefined;
+};
+
+/**
+ * What the window makes of an attachment's bytes for the main process: an
+ * image's preview, a video's poster and length (`videoPosterOf`), or a
+ * sound's length alone (`soundLengthOf`, no picture).
+ */
+const madeOf = (
+  image: Blob,
+  attachment: {
+    readonly kind: keyof typeof fileContentTypes | null;
+    readonly media: keyof typeof mediaContentTypes | null;
+  },
+): Promise<{ readonly preview: MadePreview | null; readonly durationMillis: number | null }> => {
+  if (attachment.kind !== null) {
+    return previewOf(image).then((preview) => ({ preview, durationMillis: null }));
+  }
+  if (mediaFamilyOf(attachment.media) === "audio") {
+    return soundLengthOf(image).then((durationMillis) => ({ preview: null, durationMillis }));
+  }
+  return videoPosterOf(image).then((video) => ({
+    preview: video?.poster ?? null,
+    durationMillis: video?.durationMillis ?? null,
+  }));
+};
 
 export function AttachmentsProvider({ children }: { children: ReactNode }) {
   // The preview drawn for each image attachment the window made one of:
@@ -91,13 +121,13 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     /** Ids whose preview was handed over or is being made (once). */
     previewed: new Set<string>(),
     /**
-     * The one video whose whole bytes the window asked of the main process
-     * and has not yet made a poster of: one read through IPC can be
-     * 100 MiB, held several times over on its way, so the next is asked
-     * only once this one is done (its bytes let go: `release`) or gone
-     * from the drafts.
+     * The one video or sound whose whole bytes the window asked of the
+     * main process and has not yet read (a poster and length, or a length):
+     * one read through IPC can be 100 MiB, held several times over on its
+     * way, so the next is asked only once this one is done (its bytes let
+     * go: `release`) or gone from the drafts.
      */
-    videoRead: null as string | null,
+    wholeRead: null as string | null,
     /** What each box typed for a send waiting for its files, by the send's id. */
     waiting: new Map<string, WaitingText>(),
     /** What each box typed for a send whose call is still out, by `draftKeyOf`. */
@@ -121,8 +151,8 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       /** Lets an attachment's bytes go once its preview is made, or none could be. */
       release: (id: string) => {
         current.images.delete(id);
-        if (current.videoRead === id) {
-          current.videoRead = null;
+        if (current.wholeRead === id) {
+          current.wholeRead = null;
         }
         setHeldIds(new Set(current.images.keys()));
       },
@@ -162,8 +192,8 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
             current.images.delete(id);
           }
         }
-        if (current.videoRead !== null && !shown.has(current.videoRead)) {
-          current.videoRead = null;
+        if (current.wholeRead !== null && !shown.has(current.wholeRead)) {
+          current.wholeRead = null;
         }
         for (const asks of [current.asked, current.previewed]) {
           for (const id of asks) {
@@ -318,9 +348,11 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     };
   }, [act, keeper]);
 
-  // The bytes of each image attachment, asked of the main process when the
-  // window has no `File` for it, and its preview: drawn on the tile, and
-  // handed over when the main process waits for it.
+  // The bytes of each image, video or sound attachment, asked of the main
+  // process when the window has no `File` for it (a video's or a sound's
+  // whole, one at a time), and what is made of them: an image's preview or
+  // a video's poster, drawn on the tile, and with a length, handed over
+  // when the main process waits for it.
   useEffect(() => {
     const { current } = work;
     keeper.follow(view);
@@ -343,6 +375,15 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         if (current.previewed.has(id)) {
           continue;
         }
+        // A sound has no picture in the tray: its bytes are read only for
+        // the length its upload waits for. A video's poster is drawn
+        // whether or not its upload waits.
+        if (!wantsPreview && mediaFamilyOf(attachment.media) === "audio") {
+          current.previewed.add(id);
+          // Its whole read may be out: the slot goes, and its answer is let go.
+          keeper.release(id);
+          continue;
+        }
         const image = heldIds.has(id) ? current.images.get(id) : undefined;
         if (image === undefined) {
           // Wait for an add still out for this draft: its answer brings the
@@ -351,10 +392,10 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
             continue;
           }
           if (kind === null) {
-            if (current.videoRead !== null) {
+            if (current.wholeRead !== null) {
               continue;
             }
-            current.videoRead = id;
+            current.wholeRead = id;
           }
           current.asked.add(id);
           window.zeke.readAttachmentImage(place, id).then(
@@ -362,6 +403,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
               if (bytes === null) {
                 // No bytes (too large, or too many pixels): an icon, and no preview.
                 handOverNoPreview(place, id, wantsPreview);
+              } else if (current.previewed.has(id)) {
+                // Nothing waits for them any more (a sound whose upload stopped waiting).
+                keeper.release(id);
               } else {
                 keeper.hold(id, new Blob([new Uint8Array(bytes)], { type: contentType }));
               }
@@ -374,15 +418,8 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           continue;
         }
         current.previewed.add(id);
-        // A video's poster and length come from a player of its own.
-        const made =
-          kind === null
-            ? videoPosterOf(image).then((video) => ({
-                preview: video?.poster ?? null,
-                durationMillis: video?.durationMillis ?? null,
-              }))
-            : previewOf(image).then((preview) => ({ preview, durationMillis: null }));
-        void made.then(async ({ preview, durationMillis }) => {
+        // A video's poster and length, and a sound's length, come from a player of its own.
+        void madeOf(image, attachment).then(async ({ preview, durationMillis }) => {
           keeper.release(id);
           if (preview !== null) {
             keeper.draw(id, preview.bytes);

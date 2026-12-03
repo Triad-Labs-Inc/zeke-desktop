@@ -1205,9 +1205,11 @@ const makeAttachments = Effect.gen(function* () {
         return null;
       }
       if (held.kind === null) {
-        // A video's poster and length are read from the whole file, as the
-        // window's player reads it; never a sound's or another file's.
-        return held.media !== null && mediaFamilyOf(held.media) === "video"
+        // A video's poster and length, and a sound's length, are read from
+        // the whole file, as the window's player reads it; never another
+        // file's.
+        const family = mediaFamilyOf(held.media);
+        return family === "video" || family === "audio"
           ? ((yield* readWhole(held.source, maxFileSize)) ?? null)
           : null;
       }
@@ -1272,7 +1274,8 @@ export class Attachments extends Context.Service<
     /**
      * The window's preview of the image attachment `id`, with the image's
      * width and height, or none (`null`): its upload waits for this, at most
-     * `previewWaitMillis`.
+     * `previewWaitMillis`. A video's poster comes the same way, with its
+     * length; a sound's length with no preview.
      */
     setPreview(
       place: DraftPlace,
@@ -1280,7 +1283,7 @@ export class Attachments extends Context.Service<
       preview: Uint8Array | null,
       width: number | null,
       height: number | null,
-      /** A video's length, as the window's player read it; ignored for an image. */
+      /** A video's or a sound's length, as the window's player read it; ignored for an image. */
       durationMillis?: number | null,
     ): Effect.Effect<void>;
     /** Removes an attachment: its upload stops, and the server's copy is removed. */
@@ -1305,9 +1308,10 @@ export class Attachments extends Context.Service<
      * The bytes of the image attachment `id`, for the window to make its
      * preview from: at most `previewSourceMaxSize`, and only when its
      * header says a size it may decode (`canDecodeForPreview`); `null`
-     * otherwise. For a video, the whole file (at most `maxFileSize`), for
-     * the window's player to read its poster and length from, when the
-     * window has no `File` of it (one added with the chooser).
+     * otherwise. For a video or a sound, the whole file (at most
+     * `maxFileSize`), for the window's player to read its poster and length
+     * (a sound: its length) from, when the window has no `File` of it (one
+     * added with the chooser).
      */
     readImage(place: DraftPlace, id: string): Effect.Effect<Uint8Array | null>;
     /**

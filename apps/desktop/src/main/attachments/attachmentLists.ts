@@ -221,7 +221,7 @@ export interface Attachment {
   /** The image's or the video's size as the window decoded it, for the start; `null` when not known. */
   readonly width: number | null;
   readonly height: number | null;
-  /** A video's length as the window's player read it, for the start; `null` when not known. */
+  /** A video's or a sound's length as the window's player read it, for the start; `null` when not known. */
   readonly durationMillis: number | null;
 }
 
@@ -345,13 +345,20 @@ export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
 
 /**
  * Whether the upload of a new attachment waits for the window's preview:
- * an image's (its preview and size), and a video's (its poster, size and
- * length, read by the window's player).
+ * an image's (its preview and size), a video's (its poster, size and
+ * length, read by the window's player), and a sound's (its length alone,
+ * read by the window's player: no picture).
  */
 const wantsWindowPreview = (added: {
   readonly kind: FileKind | null;
   readonly media: MediaKind | null;
-}) => added.kind !== null || (added.media !== null && mediaFamilyOf(added.media) === "video");
+}) => {
+  if (added.kind !== null) {
+    return true;
+  }
+  const family = mediaFamilyOf(added.media);
+  return family === "video" || family === "audio";
+};
 
 /**
  * Whether the server takes a preview of `attachment`'s upload, as it read
