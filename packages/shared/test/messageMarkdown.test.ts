@@ -925,6 +925,10 @@ describe("bare domains", () => {
     ]) {
       expect(allInlines(parseMessage(typed)).some((piece) => piece.kind === "link")).toBe(false);
     }
+    expect(inlines("docs/_x.so_")).toEqual([
+      text("docs/"),
+      italic(domain("https://x.so/", "x.so")),
+    ]);
     expect(inlines("**zeke.so**, (_example.com_)")).toEqual([
       bold(domain("https://zeke.so/", "zeke.so")),
       text(", ("),

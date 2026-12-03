@@ -241,6 +241,13 @@ function bareUrlEnd(source: string, start: number, keep: number, to: number): nu
  * address; `my_lib.so` a name; an italics marker such as `_zeke.so_` is
  * fine). The parser stops its plain text there to ask {@link bareLinkAt}.
  *
+ * Past a marker run only a letter, digit, mark or `@` blocks, never the
+ * other {@link beforeNoDomain} characters: they block a domain they touch
+ * because it would continue a path or a name, and a marker between ends
+ * that (`docs/_x.so_` reads as `docs/` and an italic `x.so`, which links),
+ * while an address or a word goes on through markers, which the parser
+ * reads only at a word's edge.
+ *
  * The look back over markers reads only the run of markers right before
  * `at`, which only `at` follows, so each run is read once.
  */
