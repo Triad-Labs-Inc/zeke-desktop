@@ -234,6 +234,9 @@ A pnpm workspace run by Turborepo.
   `release-markers.ts` for withdrawal markers, `release-served.ts`
   for what the server must serve and `release-notes-rules.ts` for the
   release notes, which `release-notes.ts` checks and builds),
+  and `generate-top-level-domains.ts`, which writes
+  `packages/shared/src/topLevelDomains.ts` from IANA's list (run it by
+  hand, then `pnpm format`),
   which `.github/workflows/release.yml` and `withdraw-release.yml` run.
   `electron-builder.ts` packages the macOS app, with `build/` (the
   icon's SVG source and the entitlements; `scripts/make-icon.ts`
@@ -376,7 +379,8 @@ A pnpm workspace run by Turborepo.
   "99+"), `mentionTokens.ts` (the mention tokens of a message's text),
   `messageMarkdown.ts` (how the window reads a message's text, and so the
   one rule of where a token counts, `countedMentions`, and where each
-  piece of formatting is, `formattingSpans`),
+  piece of formatting is, `formattingSpans`; it links bare domains by
+  `topLevelDomains.ts`, IANA's list, generated),
   `mentionClaims.ts` (what a text claims to mention, through that rule,
   for the server and the window, and `plainMessageText`, a message as
   plain text for a notification), `notifySettings.ts` (the notification
@@ -1880,7 +1884,13 @@ explained in the file named:
   sent again with its id; every send of text is a new message
   (`sendQueue.ts`). See "Sending offline in the desktop app".
 - A link opens only if `safeLinkUrl` allows it, asked in the window and
-  again in the main process (`messageLinks.ts`).
+  again in the main process (`messageLinks.ts`). A bare domain
+  (`zeke.so`, `readBareDomain` in `messageMarkdown.ts`) is a link to
+  `https://` and the domain under that same rule; its top-level domain
+  must be on IANA's list and not one that reads as a file name
+  (`fileLikeTopLevelDomains`), and it is never one in code, an email
+  address or a path. It goes to Slack as the text typed
+  (`zekeTextToSlack`), so a post reads back as it was written.
 - Never log a message's text, a parent's excerpt or a link;
   `test/Messages.test.ts` and `test/Threads.test.ts` check the captured
   logs.
@@ -3015,6 +3025,11 @@ still written, and in a channel `@channel` and `@here`, into tokens
   counts, and `` https://a.example/\`<!here>` `` now counts: the
   backtick that was the URL's last character paired with the one after
   the token as code, and now it is escaped and opens nothing.
+- A bare domain's path ends as a bare URL does, so it can swallow a
+  `[label](url)` after it (`zeke.so/[<!here>](javascript:x)` counts the
+  mention, which a refused link alone would not), exactly as a bare URL
+  always has. An app from before bare domains reads such a text the old
+  way.
 
 ### Formatting and emoji in the message box
 

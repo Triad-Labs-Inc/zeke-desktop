@@ -241,6 +241,20 @@ describe("MessageText", () => {
     expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://zeke.example/a");
   });
 
+  it("draws a bare domain as the usual link, opening it as https", () => {
+    const onOpenLink = vi.fn<(url: string) => void>();
+    const { container } = render(
+      <MessageText text="see zeke.so/a. and notes.md" onOpenLink={onOpenLink} />,
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    const link = screen.getByRole("link", { name: "zeke.so/a" });
+    expect(link.getAttribute("href")).toBe("https://zeke.so/a");
+    expect(link.title).toBe("https://zeke.so/a");
+    fireEvent.click(link);
+    expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://zeke.so/a");
+    expect(container.textContent).toBe("see zeke.so/a. and notes.md");
+  });
+
   it("hands a middle-clicked link to onOpenLink, and only prevents a right click", () => {
     const onOpenLink = vi.fn<(url: string) => void>();
     render(<MessageText text="[Zeke](https://zeke.example)" onOpenLink={onOpenLink} />);

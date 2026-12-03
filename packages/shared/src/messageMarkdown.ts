@@ -1,5 +1,6 @@
 import { type MentionToken, tokenAt } from "./mentionTokens.ts";
 import { safeLinkUrl } from "./messageLinks.ts";
+import { topLevelDomains } from "./topLevelDomains.ts";
 
 /**
  * Reads a message's text, which is Markdown stored exactly as typed, into a
@@ -68,6 +69,16 @@ import { safeLinkUrl } from "./messageLinks.ts";
  * - A bare `http://` or `https://` URL becomes a link, without trailing
  *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`. It ends
  *   before a backslash that escapes punctuation, so the escape holds.
+ * - A bare domain becomes a link to `https://` and the domain, read by
+ *   {@link readBareDomain}: ASCII labels of letters, digits and hyphens
+ *   joined by dots, at least two, the last one a top-level domain on
+ *   IANA's list (`topLevelDomains.ts`) but those that read as file names
+ *   ({@link fileLikeTopLevelDomains}), so `zeke.so` and
+ *   `docs.zeke.so/billing` are links and `notes.md`, `v1.2.3` and `e.g.`
+ *   are not. Never one that is part of a word, an email address or a path
+ *   (after `@`, `/`, `\`, `.`, `:` or `-`, or before `@`), one with a
+ *   port, nor in code or a link's label. A `/`, `?` or `#` right after
+ *   it starts a path, which ends as a bare URL ends.
  * - A backslash before ASCII punctuation makes that character plain, so
  *   `\- not a list`, `\> not a quote` and `1\. not a list` stay lines of
  *   text.
@@ -89,8 +100,12 @@ export type MessageInline =
   | { kind: "bold"; children: MessageInline[] }
   | { kind: "italic"; children: MessageInline[] }
   | { kind: "strike"; children: MessageInline[] }
-  /** `url` is the normalised URL from `safeLinkUrl`. */
-  | { kind: "link"; url: string; children: MessageInline[] }
+  /**
+   * `url` is the normalised URL from `safeLinkUrl`. `bareDomain` marks a
+   * bare domain (`zeke.so`), whose `url` is `https://` and the domain:
+   * a writer that would not link it (Slack's) keeps it as text.
+   */
+  | { kind: "link"; url: string; children: MessageInline[]; bareDomain?: true }
   /** A mention token (`mentionTokens.ts`); the renderer decides what it shows. */
   | { kind: "mention"; mention: MentionToken };
 
@@ -135,6 +150,52 @@ const isWhitespace = (character: string) => /\s/.test(character);
  */
 export const isWordCharacter = (character: string | undefined) =>
   character !== undefined && /[\p{L}\p{N}]/u.test(character);
+/**
+ * Top-level domains on IANA's list that read as file names, which a bare
+ * domain never ends in, so `notes.md` and `build.zip` stay text.
+ */
+export const fileLikeTopLevelDomains: ReadonlySet<string> = new Set([
+  "zip",
+  "mov",
+  "md",
+  "py",
+  "sh",
+  "rs",
+  "pl",
+]);
+
+let linkedTopLevelDomains: ReadonlySet<string> | undefined;
+
+/**
+ * Whether a bare domain may end in `label`: on IANA's list and not
+ * {@link fileLikeTopLevelDomains}, in any case. The set is built on first
+ * use.
+ */
+export function isLinkedTopLevelDomain(label: string): boolean {
+  linkedTopLevelDomains ??= new Set(
+    topLevelDomains.filter((domain) => !fileLikeTopLevelDomains.has(domain)),
+  );
+  return linkedTopLevelDomains.has(label.toLowerCase());
+}
+
+/** An ASCII letter or digit: what a domain's label starts with. */
+const isAsciiAlphanumeric = (character: string | undefined) => {
+  const code = character?.charCodeAt(0) ?? 0;
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+};
+/** A character of a domain: an ASCII letter, a digit, a hyphen or a dot. */
+const isDomainCharacter = (character: string | undefined) =>
+  character === "." || character === "-" || isAsciiAlphanumeric(character);
+/**
+ * Characters after which no bare domain starts: it would be part of an
+ * email address (`@`), a path (`/`, `\`), a longer name (`.`, `-`) or
+ * another URL (`:`).
+ */
+const beforeNoDomain = new Set(["@", "/", "\\", ".", ":", "-"]);
+/** The longest domain, and the longest label of one, as DNS allows. */
+const domainMaxLength = 253;
+const labelMaxLength = 63;
+
 /** Where a URL, bare or in `(url)`, cannot continue. */
 const endsUrl = (character: string) => /[\s\p{Cc}\p{Cf}]/u.test(character);
 /** Where a bare URL cannot continue, besides {@link endsUrl}. */
@@ -189,7 +250,7 @@ export function parseMessage(text: string): MessageBlock[] {
 /**
  * Every piece of formatting {@link parseMessage} reads in `text`, with
  * where it is (see {@link FormattingSpan}), in no particular order. Bare
- * URLs have no markers, so they have no span.
+ * URLs and bare domains have no markers, so they have no span.
  */
 export function formattingSpans(text: string): ReadonlyArray<FormattingSpan> {
   return parse(text).spans;
@@ -539,14 +600,16 @@ function parseInlines(
 ): MessageInline[] {
   const { source } = tables;
   const tokens: Token[] = [];
+  /** Whether a bare domain may start at `at` here: never in a link's label. */
+  const domainAt = (at: number) => allowLinks && startsDomain(source, at, from);
 
   let index = from;
   while (index < to) {
     const character = source[index]!;
 
-    if (!special.has(character)) {
+    if (!special.has(character) && !domainAt(index)) {
       let end = index + 1;
-      while (end < to && !special.has(source[end]!)) {
+      while (end < to && !special.has(source[end]!) && !domainAt(end)) {
         end += 1;
       }
       appendText(tokens, source.slice(index, end));
@@ -646,8 +709,14 @@ function parseInlines(
       continue;
     }
 
-    // "h" or "H": perhaps a bare URL.
-    const bare = allowLinks ? readBareUrl(source, index, from, to) : undefined;
+    // "h" or "H": perhaps a bare URL; or the start of a bare domain.
+    const url =
+      allowLinks && (character === "h" || character === "H")
+        ? readBareUrl(source, index, from, to)
+        : undefined;
+    const domain =
+      url === undefined && domainAt(index) ? readBareDomain(source, index, to) : undefined;
+    const bare = url ?? domain;
     if (bare === undefined) {
       appendText(tokens, character);
       index += 1;
@@ -656,9 +725,13 @@ function parseInlines(
       if (bare.url === undefined) {
         appendText(tokens, typed);
       } else {
+        const children: MessageInline[] = [{ kind: "text", text: typed }];
         tokens.push({
           kind: "piece",
-          piece: { kind: "link", url: bare.url, children: [{ kind: "text", text: typed }] },
+          piece:
+            domain === undefined
+              ? { kind: "link", url: bare.url, children }
+              : { kind: "link", url: bare.url, children, bareDomain: true },
         });
       }
       index = bare.end;
@@ -802,6 +875,19 @@ function readBareUrl(
     return undefined;
   }
 
+  const end = bareUrlEnd(source, start, start, to);
+  if (end <= start) {
+    return undefined;
+  }
+  return { end, url: safeLinkUrl(source.slice(start, end)) };
+}
+
+/**
+ * Where a bare URL that starts at `start` ends: before whitespace, `<`,
+ * `>`, a backtick or a backslash that escapes punctuation, then without
+ * trailing punctuation and unbalanced `)`, but never before `keep`.
+ */
+function bareUrlEnd(source: string, start: number, keep: number, to: number): number {
   let end = start;
   let open = 0;
   let close = 0;
@@ -819,7 +905,7 @@ function readBareUrl(
     }
     end += 1;
   }
-  while (end > start) {
+  while (end > keep) {
     const last = source[end - 1]!;
     if (trailingPunctuation.has(last)) {
       end -= 1;
@@ -830,10 +916,83 @@ function readBareUrl(
       break;
     }
   }
-  if (end <= start) {
+  return end;
+}
+
+/**
+ * Whether a bare domain may start at `at`: an ASCII letter or digit that
+ * follows no letter, digit or {@link beforeNoDomain} character, nor a `_`
+ * inside a word (`my_lib.so`; an italics marker such as `_zeke.so_` is
+ * fine). Only the first character of a run of domain characters can
+ * start one, so each run is read once.
+ */
+function startsDomain(source: string, at: number, from: number): boolean {
+  if (!isAsciiAlphanumeric(source[at])) {
+    return false;
+  }
+  if (at === from) {
+    return true;
+  }
+  const before = source[at - 1]!;
+  if (isWordCharacter(before) || beforeNoDomain.has(before)) {
+    return false;
+  }
+  return !(before === "_" && at - 2 >= from && isWordCharacter(source[at - 2]));
+}
+
+/**
+ * Reads a bare domain starting at `start`, where {@link startsDomain}
+ * says one may start. `undefined` when there is none (see the top of this
+ * file); otherwise where it ends, with its path if one follows, and the
+ * url from `safeLinkUrl` of `https://` and the text.
+ */
+function readBareDomain(
+  source: string,
+  start: number,
+  to: number,
+): { end: number; url: string | undefined } | undefined {
+  let scanned = start;
+  while (scanned < to && isDomainCharacter(source[scanned])) {
+    scanned += 1;
+  }
+  // A sentence's full stop is not the domain's: `see zeke.so.`
+  let hostEnd = scanned;
+  while (hostEnd > start && source[hostEnd - 1] === ".") {
+    hostEnd -= 1;
+  }
+  if (hostEnd - start > domainMaxLength) {
     return undefined;
   }
-  return { end, url: safeLinkUrl(source.slice(start, end)) };
+  const labels = source.slice(start, hostEnd).split(".");
+  if (
+    labels.length < 2 ||
+    !labels.every(
+      (label) =>
+        label.length > 0 &&
+        label.length <= labelMaxLength &&
+        !label.startsWith("-") &&
+        !label.endsWith("-"),
+    ) ||
+    !isLinkedTopLevelDomain(labels.at(-1)!)
+  ) {
+    return undefined;
+  }
+  // Not part of a longer word or name, an email address (`zeke.so@x`) or
+  // a host with a port (`zeke.so:8080`).
+  const after = scanned < to ? source[scanned] : undefined;
+  if (
+    isWordCharacter(after) ||
+    after === "@" ||
+    (after === "_" && scanned + 1 < to && isWordCharacter(source[scanned + 1])) ||
+    (after === ":" && scanned + 1 < to && /[0-9]/.test(source[scanned + 1]!))
+  ) {
+    return undefined;
+  }
+  let end = hostEnd;
+  if (hostEnd === scanned && (after === "/" || after === "?" || after === "#")) {
+    end = bareUrlEnd(source, start, hostEnd, to);
+  }
+  return { end, url: safeLinkUrl(`https://${source.slice(start, end)}`) };
 }
 
 /**

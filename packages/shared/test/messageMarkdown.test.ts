@@ -700,3 +700,216 @@ describe("blocksWithSpacing", () => {
     ).toEqual([false, false, true, true, false]);
   });
 });
+
+const domain = (url: string, typed: string): MessageInline => ({
+  kind: "link",
+  url,
+  children: [text(typed)],
+  bareDomain: true,
+});
+
+/** Spans or mentions in the order of where they start. */
+const byPlace = <T extends { readonly start?: number; readonly openStart?: number }>(
+  list: ReadonlyArray<T>,
+) => list.toSorted((a, b) => (a.start ?? a.openStart ?? 0) - (b.start ?? b.openStart ?? 0));
+
+describe("bare domains", () => {
+  it("become links to https://, without a sentence's punctuation", () => {
+    expect(inlines("see zeke.so.")).toEqual([
+      text("see "),
+      domain("https://zeke.so/", "zeke.so"),
+      text("."),
+    ]);
+    expect(inlines("(see example.com)")).toEqual([
+      text("(see "),
+      domain("https://example.com/", "example.com"),
+      text(")"),
+    ]);
+    expect(inlines("www.zeke.so, example.com.au!")).toEqual([
+      domain("https://www.zeke.so/", "www.zeke.so"),
+      text(", "),
+      domain("https://example.com.au/", "example.com.au"),
+      text("!"),
+    ]);
+    expect(inlines("ZEKE.SO")).toEqual([domain("https://zeke.so/", "ZEKE.SO")]);
+    expect(inlines("xn--p1ai.xn--p1ai")).toEqual([
+      domain("https://xn--p1ai.xn--p1ai/", "xn--p1ai.xn--p1ai"),
+    ]);
+  });
+
+  it("take a path, a query and a fragment, ending as a bare URL ends", () => {
+    expect(inlines("docs.zeke.so/billing?x=1#y.")).toEqual([
+      domain("https://docs.zeke.so/billing?x=1#y", "docs.zeke.so/billing?x=1#y"),
+      text("."),
+    ]);
+    expect(inlines("(zeke.so/a)")).toEqual([
+      text("("),
+      domain("https://zeke.so/a", "zeke.so/a"),
+      text(")"),
+    ]);
+    expect(inlines("zeke.so/wiki/Foo_(bar)")).toEqual([
+      domain("https://zeke.so/wiki/Foo_(bar)", "zeke.so/wiki/Foo_(bar)"),
+    ]);
+    expect(inlines("zeke.so/\\<@u-ada>")).toEqual([
+      domain("https://zeke.so/", "zeke.so/"),
+      text("<@u-ada>"),
+    ]);
+  });
+
+  it("open what the link rule accepts, as https", () => {
+    for (const typed of ["zeke.so", "docs.zeke.so/billing", "example.com/a?b=c#d"]) {
+      const [piece] = inlines(typed);
+      const url = piece?.kind === "link" ? piece.url : "";
+      expect(url.startsWith("https://")).toBe(true);
+      expect(safeLinkUrl(url)).toBe(url);
+      expect(safeLinkUrl(`https://${typed}`)).toBe(url);
+    }
+  });
+
+  it("stay text when they read as a file name, a version or an abbreviation", () => {
+    for (const typed of [
+      "notes.md",
+      "README.md",
+      "build.zip",
+      "clip.mov",
+      "main.py",
+      "run.sh",
+      "lib.rs",
+      "tool.pl",
+      "archive.tar.gz",
+      "Node.js",
+      "Mr.Smith",
+      "v1.2.3",
+      "1.2.3.4",
+      "e.g. this",
+      "i.e.",
+      "zeke.example",
+      "zeke",
+      "zeke.",
+      ".so",
+      "zeke..so",
+      "-zeke.so-",
+      "zeke.so-",
+    ]) {
+      expect(inlines(typed)).toEqual([text(typed)]);
+    }
+  });
+
+  it("are never read in code, in an email address, in a path or in another URL", () => {
+    expect(inlines("`zeke.so`")).toEqual([code("zeke.so")]);
+    expect(parseMessage("```\nzeke.so\n```")).toEqual([{ kind: "code-block", code: "zeke.so" }]);
+    for (const typed of [
+      "ann@zeke.so",
+      "ann.lee@zeke.so",
+      "zeke.so@ann",
+      "/var/zeke.so",
+      "src/zeke.so",
+      "C:\\dir\\zeke.so",
+      "~/zeke.so",
+      "my_lib.so",
+      "zeke.so_old",
+      "zeke.so:8080",
+      "zeke.so:8080/a",
+      "café.zeke.so",
+      "zeke.soé",
+      "zeke\\.so",
+    ]) {
+      expect(visibleText(allInlines(parseMessage(typed)))).toBe(typed.replace("\\.", "."));
+      expect(allInlines(parseMessage(typed)).some((piece) => piece.kind === "link")).toBe(false);
+    }
+    expect(inlines("https://a.com/zeke.so")).toEqual([
+      link("https://a.com/zeke.so", text("https://a.com/zeke.so")),
+    ]);
+    expect(inlines("[zeke.so](https://a.com)")).toEqual([link("https://a.com/", text("zeke.so"))]);
+  });
+
+  it("sit in emphasis and beside mentions", () => {
+    expect(inlines("_zeke.so_ *example.com* ~zeke.so~")).toEqual([
+      italic(domain("https://zeke.so/", "zeke.so")),
+      text(" "),
+      bold(domain("https://example.com/", "example.com")),
+      text(" "),
+      strike(domain("https://zeke.so/", "zeke.so")),
+    ]);
+    expect(inlines("zeke.so<@u-ada> zeke.so: <!here>")).toEqual([
+      domain("https://zeke.so/", "zeke.so"),
+      mention({ kind: "person", userId: "u-ada" }),
+      text(" "),
+      domain("https://zeke.so/", "zeke.so"),
+      text(": "),
+      mention({ kind: "here" }),
+    ]);
+  });
+
+  it("change no mention and no formatting span", () => {
+    // The same text with every `.` a `,` holds no bare domain, and every
+    // other character in the same place.
+    const alphabet = [
+      "zeke.so",
+      "example.com",
+      "notes.md",
+      "a",
+      ".",
+      " ",
+      "*",
+      "_",
+      "~",
+      "`",
+      "\\",
+      "<@u-ada>",
+      "<!here>",
+      "[x](https://zeke.example)",
+      "https://zeke.example",
+      "@",
+      "-",
+      "\n",
+      "> ",
+      "(",
+      ")",
+    ];
+    let seed = 4_242;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const problems: string[] = [];
+    for (let round = 0; round < 2_000; round += 1) {
+      let value = "";
+      const length = Math.floor(random() * 30);
+      for (let index = 0; index < length; index += 1) {
+        value += alphabet[Math.floor(random() * alphabet.length)];
+      }
+      const withoutDomains = value.replaceAll(".", ",");
+      if (
+        JSON.stringify(countedMentions(value)) !== JSON.stringify(countedMentions(withoutDomains))
+      ) {
+        problems.push(`mentions differ in ${JSON.stringify(value)}`);
+      }
+      if (
+        JSON.stringify(byPlace(formattingSpans(value))) !==
+        JSON.stringify(byPlace(formattingSpans(withoutDomains)))
+      ) {
+        problems.push(`spans differ in ${JSON.stringify(value)}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("parse hostile text full of dots and labels quickly", () => {
+    for (const value of [
+      "a.".repeat(5_000),
+      "a.so ".repeat(2_000),
+      "-a".repeat(5_000),
+      "a.b".repeat(3_333),
+      "zeke.so/(".repeat(1_111),
+      "zeke.so@".repeat(1_250),
+      "_a.so".repeat(2_000),
+      `${"a".repeat(9_990)}.so`,
+    ]) {
+      expect(value.length).toBeLessThanOrEqual(10_000);
+      const started = performance.now();
+      parseMessage(value);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
+  });
+});
