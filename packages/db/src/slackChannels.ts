@@ -15,12 +15,14 @@ import {
 import {
   channelMembers,
   channels,
+  type ChannelVisibility,
   slackAccounts,
   slackChannelDepartures,
   slackChannelMembers,
   slackChannelPersonReads,
   slackChannelNameMaxLength,
   slackChannelReads,
+  slackAutoSyncs,
   slackChannels,
   slackHistoryHolds,
   slackLinks,
@@ -36,6 +38,12 @@ import {
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
+import {
+  autoSyncOfRow,
+  autoSyncStateOf,
+  type SlackAutoSyncRowState,
+  withAutoSyncFacts,
+} from "./slackAutoSyncRows.ts";
 
 /**
  * The channels of a connected Slack workspace (`slack_channels`), which
@@ -90,6 +98,13 @@ export interface SlackChannelInput {
   readonly isArchived: boolean;
   /** Slack's `num_members`, or `null` when the answer did not say. */
   readonly memberCount: number | null;
+  /**
+   * Slack's `created` (whole seconds, Slack's clock) and `creator` (a
+   * Slack user id), when the answer said: auto-sync's "new"
+   * (`slackAutoSync.ts`). Left out, the row keeps what it had.
+   */
+  readonly createdSeconds?: number | null;
+  readonly creatorSlackUserId?: string | null;
 }
 
 /**
@@ -142,6 +157,12 @@ export interface SlackChannelRow {
    * `null` when nobody did.
    */
   readonly unlinkedReason: SlackUnlinkReason | null;
+  /**
+   * What auto-sync did with it, while the tab has something to say: held
+   * because its name is taken, or linked by auto-sync, while that link is
+   * on (`slackAutoSyncRows.ts`). Left out otherwise.
+   */
+  readonly autoSync?: SlackAutoSyncRowState;
 }
 
 /** Where the Channels tab's next page starts: after this channel in its order. */
@@ -188,8 +209,28 @@ const toChannelRow = (
         : Math.max(0, Math.min(channel.memberCount, 2_000_000_000)),
     readId,
     gone: false,
+    slackCreatedAt: createdAtOf(channel.createdSeconds),
+    creatorSlackUserId:
+      channel.creatorSlackUserId !== undefined &&
+      channel.creatorSlackUserId !== null &&
+      isSlackIdShape(channel.creatorSlackUserId)
+        ? channel.creatorSlackUserId
+        : null,
   };
 };
+
+/**
+ * Slack's `created` as a time Postgres keeps, or `null` for none or
+ * nonsense (not a whole number of seconds, or past the year 3000).
+ */
+const createdAtOf = (seconds: number | null | undefined) =>
+  seconds === null ||
+  seconds === undefined ||
+  !Number.isSafeInteger(seconds) ||
+  seconds <= 0 ||
+  seconds > maxEventSeconds
+    ? null
+    : new Date(seconds * 1000);
 
 /** What {@link upsertChannels} wrote, and what it means for the links. */
 export interface UpsertedChannels {
@@ -302,6 +343,8 @@ const writeChannelRows = (
           then ${slackChannels.isArchived} else excluded.is_archived end`,
         isDeleted: sql`${slackChannels.isDeleted} and ${pageKeepsEvent(slackChannels.deletedMarkedAt, readStartedAt)}`,
         memberCount: sql`coalesce(excluded.member_count, ${slackChannels.memberCount})`,
+        slackCreatedAt: sql`coalesce(excluded.slack_created_at, ${slackChannels.slackCreatedAt})`,
+        creatorSlackUserId: sql`coalesce(excluded.creator_slack_user_id, ${slackChannels.creatorSlackUserId})`,
         readId: sql`excluded.read_id`,
         gone: false,
         updatedAt: sql`now()`,
@@ -568,6 +611,8 @@ interface EventPlan {
   readonly memberWrites: Array<Effect.Effect<boolean, DatabaseError>>;
   /** The Slack channels found private: their public links go last. */
   readonly privateIds: Array<string>;
+  /** Auto-sync's rows (`slack_auto_syncs`), the last step of the lock order. */
+  readonly autoSyncWrites: Array<Effect.Effect<void, DatabaseError>>;
   changed: boolean;
   linksChanged: boolean;
 }
@@ -712,6 +757,7 @@ export const applySlackChannelEvent = (input: {
           channelWrites: [],
           memberWrites: [],
           privateIds: [],
+          autoSyncWrites: [],
           changed: false,
           linksChanged: false,
         };
@@ -983,11 +1029,18 @@ export const applySlackChannelEvent = (input: {
                 }),
               ),
             );
+            plan.autoSyncWrites.push(moveAutoSyncRow(tx, workspaceId, event));
             break;
           }
           case "memberJoined":
           case "memberLeft": {
             const { slackUserId } = event;
+            if (event.kind === "memberJoined" && seconds !== null) {
+              // Auto-sync's rule for the connecting person's own joins.
+              plan.autoSyncWrites.push(
+                noteConnectorJoin(tx, workspaceId, event.slackChannelId, slackUserId, seconds),
+              );
+            }
             if (
               input.withBot === true &&
               readyBotUserId !== null &&
@@ -1144,6 +1197,9 @@ export const applySlackChannelEvent = (input: {
           changed = (yield* write) || changed;
         }
         const unlinked = yield* unlinkNowPrivateLinks(tx, workspaceId, plan.privateIds);
+        for (const write of plan.autoSyncWrites) {
+          yield* write;
+        }
         return {
           workspaceId,
           changed: changed || unlinked.length > 0,
@@ -1153,6 +1209,79 @@ export const applySlackChannelEvent = (input: {
       }),
     );
   }).pipe(Effect.withSpan("applySlackChannelEvent"));
+
+/**
+ * Inside a channel event, last (`slack_auto_syncs` is the last step of the
+ * lock order): Slack said `slackUserId` joined the channel at `seconds`
+ * (`event_time`). When they are the person who connected the workspace,
+ * through their own connected account, auto-sync is on, and the join came
+ * strictly after the second auto-sync started from (the later of
+ * `connected_at` and `auto_sync_since`, so a join in that same second, of
+ * unknown order, does not count), a `joined` row notes it, for a channel
+ * Zeke does not know yet too (`slackAutoSync.ts` links it once the channel
+ * is read and they are in it). A row already there stays as it is. One
+ * statement through the workspace's and the accounts' primary keys.
+ */
+const noteConnectorJoin = (
+  tx: Transaction,
+  workspaceId: string,
+  slackChannelId: string,
+  slackUserId: string,
+  seconds: number,
+) =>
+  tx
+    .execute(
+      sql`insert into ${slackAutoSyncs}
+          (workspace_id, slack_channel_id, state, reason, joined_event_time)
+        select ${slackWorkspaces.workspaceId}, ${slackChannelId}, 'joined', 'connector', to_timestamp(${seconds})
+        from ${slackWorkspaces}
+        join ${slackAccounts}
+          on ${slackAccounts.workspaceId} = ${slackWorkspaces.workspaceId}
+          and ${slackAccounts.userId} = ${slackWorkspaces.connectedBy}
+          and ${slackAccounts.status} = 'connected'
+          and ${slackAccounts.slackTeamId} = ${slackWorkspaces.slackTeamId}
+        where ${slackWorkspaces.workspaceId} = ${workspaceId}
+          and ${slackWorkspaces.status} = 'connected'
+          and ${slackWorkspaces.autoSync}
+          and ${slackAccounts.slackUserId} = ${slackUserId}
+          and to_timestamp(${seconds}) > date_trunc('second',
+            greatest(${slackWorkspaces.connectedAt}, ${slackWorkspaces.autoSyncSince}))
+        on conflict do nothing`,
+    )
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * Inside a channel id change, last: auto-sync's row of the old id becomes
+ * the new id's, unless the new id has one, in which case the old one goes
+ * (one Slack channel, one row). Two statements by the rows' unique key.
+ */
+const moveAutoSyncRow = (
+  tx: Transaction,
+  workspaceId: string,
+  event: { readonly oldChannelId: string; readonly newChannelId: string },
+) =>
+  Effect.gen(function* () {
+    yield* tx
+      .update(slackAutoSyncs)
+      .set({ slackChannelId: event.newChannelId, updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(slackAutoSyncs.workspaceId, workspaceId),
+          eq(slackAutoSyncs.slackChannelId, event.oldChannelId),
+          sql`not exists (select 1 from ${slackAutoSyncs} as "taken"
+            where "taken"."workspace_id" = ${workspaceId}::uuid
+              and "taken"."slack_channel_id" = ${event.newChannelId})`,
+        ),
+      );
+    yield* tx
+      .delete(slackAutoSyncs)
+      .where(
+        and(
+          eq(slackAutoSyncs.workspaceId, workspaceId),
+          eq(slackAutoSyncs.slackChannelId, event.oldChannelId),
+        ),
+      );
+  }).pipe(Effect.mapError(toDatabaseError));
 
 /**
  * Inside {@link mergeChannelIds}: the row that stays keeps the Zeke Sync
@@ -1800,6 +1929,7 @@ const selectChannelRows = (
           botJoinFailure: botFailureNow,
           // Only asked for a linked private row when the person could add the bot.
           ownIn: sql<boolean>`(${ownScopes !== null} and ${slackLinks.id} is not null and ${slackChannels.isPrivate} and ${ownAccountIn(member)})`,
+          autoSync: autoSyncOfRow,
         })
         .from(slackChannels)
         .$dynamic(),
@@ -1809,39 +1939,76 @@ const selectChannelRows = (
       .orderBy(asc(slackChannels.name), asc(slackChannels.id))
       .limit(limit)
       .pipe(Effect.mapError(toDatabaseError));
-    return rows.map((row): SlackChannelRow => ({
-      id: row.id,
-      name: row.name,
-      isPrivate: row.isPrivate,
-      isShared: row.isShared,
-      isArchived: row.isArchived,
-      memberCount: row.memberCount,
-      link:
-        row.linkId === null
-          ? null
-          : {
-              id: row.linkId,
-              channel:
-                row.channelId !== null &&
-                row.channelName !== null &&
-                row.channelVisibility !== null &&
-                (row.channelVisibility === "public" || row.inChannel)
-                  ? {
-                      id: row.channelId,
-                      name: row.channelName,
-                      visibility: row.channelVisibility,
-                    }
-                  : null,
-              attention: attentionOf({
-                ...row,
-                botReads: withBot && row.botReady && row.botMember,
-              }),
-              history: historyStatusOf(row.history),
-              ...(withBot && row.botReady ? botOfRow(row, ownScopes) : {}),
-            },
-      unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
-    }));
+    const shown = rows.map((row): SlackChannelRow => {
+      const autoSync = autoSyncStateOf(row.autoSync, { name: row.name, activeLinkId: row.linkId });
+      return {
+        ...shownRowOf(row, withBot, ownScopes),
+        ...(autoSync === undefined ? {} : { autoSync }),
+      };
+    });
+    return yield* withAutoSyncFacts(member, shown);
   });
+
+/** One listed row as the tab shows it, without auto-sync. */
+const shownRowOf = (
+  row: {
+    readonly id: string;
+    readonly name: string;
+    readonly isPrivate: boolean;
+    readonly isShared: boolean;
+    readonly isArchived: boolean;
+    readonly isDeleted: boolean;
+    readonly gone: boolean;
+    readonly memberCount: number | null;
+    readonly linkId: string | null;
+    readonly channelId: string | null;
+    readonly channelName: string | null;
+    readonly channelVisibility: ChannelVisibility | null;
+    readonly inChannel: boolean;
+    readonly boundaryFailed: boolean;
+    readonly hasMember: boolean;
+    readonly unlinkedNowPrivate: boolean;
+    readonly history: unknown;
+    readonly botReady: boolean;
+    readonly botMember: boolean;
+    readonly botRemoved: boolean;
+    readonly botJoinFailure: string | null;
+    readonly ownIn: boolean;
+  },
+  withBot: boolean,
+  ownScopes: string | null,
+): SlackChannelRow => ({
+  id: row.id,
+  name: row.name,
+  isPrivate: row.isPrivate,
+  isShared: row.isShared,
+  isArchived: row.isArchived,
+  memberCount: row.memberCount,
+  link:
+    row.linkId === null
+      ? null
+      : {
+          id: row.linkId,
+          channel:
+            row.channelId !== null &&
+            row.channelName !== null &&
+            row.channelVisibility !== null &&
+            (row.channelVisibility === "public" || row.inChannel)
+              ? {
+                  id: row.channelId,
+                  name: row.channelName,
+                  visibility: row.channelVisibility,
+                }
+              : null,
+          attention: attentionOf({
+            ...row,
+            botReads: withBot && row.botReady && row.botMember,
+          }),
+          history: historyStatusOf(row.history),
+          ...(withBot && row.botReady ? botOfRow(row, ownScopes) : {}),
+        },
+  unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
+});
 
 /**
  * A linked row's `bot` and `canAddBot`: an owner or admin (`ownScopes`
@@ -1937,6 +2104,35 @@ export const findSlackChannelRow = (
     );
     return row;
   }).pipe(Effect.withSpan("findSlackChannelRow"));
+
+/**
+ * The Channels tab's rows `slackChannelRowIds` as `member` sees them now,
+ * in the order given, leaving out those the tab does not list for them
+ * (auto-sync's lists, `slackAutoSync.ts`). One statement by the rows'
+ * primary keys, then the facts of their auto-sync.
+ */
+export const findSlackChannelRows = (
+  member: WorkspaceMember,
+  slackChannelRowIds: ReadonlyArray<string>,
+  options: { readonly withBot?: boolean } = {},
+): Effect.Effect<ReadonlyArray<SlackChannelRow>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const ids = slackChannelRowIds.filter((id) => uuidShape.test(id));
+    if (!canSeeSlackPeople(member.role) || ids.length === 0) {
+      return [];
+    }
+    const rows = yield* selectChannelRows(
+      member,
+      inArray(slackChannels.id, ids),
+      ids.length,
+      options.withBot === true,
+    );
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return ids.flatMap((id) => {
+      const row = byId.get(id);
+      return row === undefined ? [] : [row];
+    });
+  }).pipe(Effect.withSpan("findSlackChannelRows"));
 
 /**
  * How many channels the Channels tab lists for `member` (the rows

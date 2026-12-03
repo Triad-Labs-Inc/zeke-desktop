@@ -392,15 +392,19 @@ const lockedSlackChannel = (
  * that never started hands the new copy where it would have started).
  * Answers the link and the copies to queue.
  */
-const activateLink = (
+export const activateLink = (
   tx: Transaction,
   input: {
     readonly workspaceId: string;
     readonly channelId: string;
     readonly slackChannelId: string;
-    readonly linkedBy: string;
-    /** For a link to an existing channel: the Slack channel's name, for the link's line. */
-    readonly line: { readonly slackChannelName: string } | null;
+    /** Who linked it, or `null` for auto-sync (`slackAutoSync.ts`). */
+    readonly linkedBy: string | null;
+    /**
+     * For a link to an existing channel, or one auto-sync made: the Slack
+     * channel's name, for the link's line, and whether auto-sync made it.
+     */
+    readonly line: { readonly slackChannelName: string; readonly automatic?: boolean } | null;
   },
 ) =>
   Effect.gen(function* () {
@@ -462,7 +466,7 @@ const activateLinkRow = (
     readonly workspaceId: string;
     readonly channelId: string;
     readonly slackChannelId: string;
-    readonly linkedBy: string;
+    readonly linkedBy: string | null;
   },
 ) =>
   Effect.gen(function* () {
@@ -634,7 +638,34 @@ export const linkSlackChannel = (
     return yield* linkNew(member, input.slackChannelRowId);
   }).pipe(Effect.withSpan("linkSlackChannel"));
 
-const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChannelRowId: string) =>
+/**
+ * What a caller other than {@link linkSlackChannel} adds to a link's
+ * transaction (auto-sync's held channels, `slackAutoSync.ts`): a check
+ * under the Slack lock once the Slack channel is read, which may refuse;
+ * the name a new channel takes instead of the Slack channel's (the only
+ * one tried); and a write after the link, last in the lock order.
+ */
+export interface LinkHooks<E> {
+  readonly guard?: (
+    tx: Transaction,
+    slackChannel: { readonly slackChannelId: string; readonly isPrivate: boolean },
+    /** The existing Zeke channel's visibility, or `null` for a new channel. */
+    channelVisibility: ChannelVisibility | null,
+  ) => Effect.Effect<void, E | DatabaseError>;
+  readonly name?: string;
+  readonly afterLink?: (
+    tx: Transaction,
+    made: SlackLinkMade,
+    slackChannelId: string,
+  ) => Effect.Effect<void, DatabaseError>;
+}
+
+export const linkExisting = <E = never>(
+  member: WorkspaceMember,
+  access: ChannelAccess,
+  slackChannelRowId: string,
+  hooks: LinkHooks<E> = {},
+) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
@@ -656,6 +687,9 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
         if (slackChannel.isPrivate && channel.visibility !== "private") {
           return yield* new SlackLinkNotPrivate();
         }
+        if (hooks.guard !== undefined) {
+          yield* hooks.guard(tx, slackChannel, channel.visibility);
+        }
         // The channel has messages of its own: the link's line shows
         // where, by time, the copied history ends and the link begins.
         const { linkId, historyCopyIds, line } = yield* activateLink(tx, {
@@ -665,7 +699,7 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
           linkedBy: actor.userId,
           line: { slackChannelName: slackChannel.name },
         });
-        return {
+        const made = {
           linkId,
           channelId: access.channelId,
           visibility: channel.visibility,
@@ -674,11 +708,19 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
           historyCopyIds,
           line,
         } satisfies SlackLinkMade;
+        if (hooks.afterLink !== undefined) {
+          yield* hooks.afterLink(tx, made, slackChannel.slackChannelId);
+        }
+        return made;
       }),
     );
   });
 
-const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
+export const linkNew = <E = never>(
+  member: WorkspaceMember,
+  slackChannelRowId: string,
+  hooks: LinkHooks<E> = {},
+) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
@@ -702,12 +744,19 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           slackChannelRowId,
           actor.userId,
         );
+        if (hooks.guard !== undefined) {
+          yield* hooks.guard(tx, slackChannel, null);
+        }
         // Read again under the Slack lock: only who is still in it now.
         const stillIn = new Set(
           yield* connectedMembersIn(tx, member.workspaceId, slackChannelRowId),
         );
         const visibility: ChannelVisibility = slackChannel.isPrivate ? "private" : "public";
-        const candidates = candidateNames(channelNameFromSlack(slackChannel.name));
+        // A name given is the only one tried.
+        const candidates =
+          hooks.name === undefined
+            ? candidateNames(channelNameFromSlack(slackChannel.name))
+            : [hooks.name];
         const taken = yield* tx
           .select({ name: channels.name })
           .from(channels)
@@ -760,7 +809,7 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           // A channel made with the link: its history needs no line.
           line: null,
         });
-        return {
+        const made = {
           linkId,
           channelId: created.id,
           visibility,
@@ -769,6 +818,10 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           historyCopyIds,
           line: null,
         } satisfies SlackLinkMade;
+        if (hooks.afterLink !== undefined) {
+          yield* hooks.afterLink(tx, made, slackChannel.slackChannelId);
+        }
+        return made;
       }),
     );
   });

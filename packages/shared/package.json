@@ -29,6 +29,7 @@
     "./reactionEmoji": "./src/reactionEmoji.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
+    "./slackAutoSync": "./src/slackAutoSync.ts",
     "./slackBot": "./src/slackBot.ts",
     "./slackChannelLimits": "./src/slackChannelLimits.ts",
     "./slackNotSent": "./src/slackNotSent.ts",

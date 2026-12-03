@@ -5,6 +5,10 @@ import {
   InvalidWorkspaceRequest,
   LinkSlackChannelRequest,
   MatchSlackPersonRequest,
+  SetSlackAutoSyncRequest,
+  SlackAutoSyncAction,
+  SlackAutoSyncDone,
+  SlackAutoSyncList,
   SlackChannelLinked,
   SlackChannelsPage,
   SlackLinkBotAdded,
@@ -44,7 +48,7 @@ import {
 } from "../jsonRoutes.ts";
 import { Rooms } from "../Rooms.ts";
 import { signedInMember } from "../signedInRequests.ts";
-import { Slack } from "../Slack.ts";
+import { type SlackChange, type SlackChannelCreated, Slack } from "../Slack.ts";
 import {
   tellNotesChanged,
   tellSlackChanged,
@@ -80,7 +84,11 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   owner's or admin's; `POST slack/links/<linkId>/bot` ("Add Zeke
  *   Sync"), an owner's or admin's; on a server with `SLACK_BOT=off` (or no
  *   ready bot) it answers 404 for any signed-in member of the workspace,
- *   before the body or the role is looked at. Sign-in, then
+ *   before the body or the role is looked at. `PUT slack/auto-sync` with
+ *   `SetSlackAutoSyncRequest` (an owner's or admin's, answering the
+ *   connection), `GET slack/auto-sync` (everyone but guests) and
+ *   `POST slack/auto-sync/<slackChannelId>` with `SlackAutoSyncAction`
+ *   (an owner's or admin's): auto-sync of new channels. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
  *   workspace route.
  * - `POST /api/slack/connect/finish` with `FinishSlackConnectRequest` and
@@ -92,7 +100,8 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   before anything parses it, then `url_verification` is answered, and of
  *   the `event_callback`s only `tokens_revoked`, `app_uninstalled`,
  *   `user_change`, `team_join`, `file_deleted`, `file_unshared` and the
- *   channel events ({@link channelEventOf}) do anything, in the background
+ *   channel events ({@link channelEventOf}, `channel_created` among them)
+ *   do anything, in the background
  *   after the answer. Every other event is
  *   answered 200 and not stored. It never asks `Auth`.
  * - `GET /api/slack/icons/<token>`: the picture of a Zeke Sync bot
@@ -113,6 +122,17 @@ const encodeLinkChoices = HttpServerResponse.schemaJson(SlackLinkChoices);
 const encodeChannelLinked = HttpServerResponse.schemaJson(SlackChannelLinked);
 const encodeChannelUnlinked = HttpServerResponse.schemaJson(SlackChannelUnlinked);
 const encodeLinkBotAdded = HttpServerResponse.schemaJson(SlackLinkBotAdded);
+const encodeAutoSyncList = HttpServerResponse.schemaJson(SlackAutoSyncList);
+const encodeAutoSyncDone = HttpServerResponse.schemaJson(SlackAutoSyncDone);
+
+const invalidAutoSyncRequest = new InvalidWorkspaceRequest({
+  message: "Say whether auto-sync is on.",
+});
+
+const invalidAutoSyncAction = new InvalidWorkspaceRequest({
+  message:
+    "Say what to do with the channel: link, skip, undo, or create with a valid channel name.",
+});
 
 const invalidChannelsQuery = new InvalidWorkspaceRequest({
   message: `Search with at most ${slackChannelsQueryMaxLength} characters.`,
@@ -244,12 +264,21 @@ const disconnectOwn = (rawWorkspaceId: string) =>
  */
 const readInBackground = (
   workspaceId: string,
-  read: Effect.Effect<{ readonly ended: boolean; readonly linksChanged?: boolean }>,
+  read: Effect.Effect<{
+    readonly ended: boolean;
+    readonly linksChanged?: boolean;
+    /** Auto-sync held or linked something after the read. */
+    readonly changed?: boolean;
+    readonly notes?: SlackChange["notes"];
+  }>,
 ) =>
   tellSlackChangedAfter(
     read.pipe(
-      Effect.map(({ ended, linksChanged = false }) =>
-        ended || linksChanged ? [{ workspaceId, linksChanged }] : [],
+      Effect.map(
+        ({ ended, linksChanged = false, changed = false, notes }): ReadonlyArray<SlackChange> =>
+          ended || linksChanged || changed
+            ? [{ workspaceId, linksChanged, ...(notes === undefined ? {} : { notes }) }]
+            : [],
       ),
     ),
   );
@@ -466,6 +495,66 @@ const linkChoices = (rawWorkspaceId: string) =>
   });
 
 /**
+ * `PUT /api/workspaces/<id>/slack/auto-sync`: "Auto-sync new channels" on
+ * or off, an owner's or admin's. Everyone hears `SlackChanged` (the
+ * switch); the channel list is untouched. Answers the connection.
+ */
+const setAutoSync = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(SetSlackAutoSyncRequest, invalidAutoSyncRequest);
+    const slack = yield* Slack;
+    const { changed } = yield* slack.setAutoSync(member, body.on);
+    if (changed) {
+      yield* tellSlackChanged(member.workspaceId, false);
+    }
+    return yield* encodeConnection(yield* slack.connection(member), privateResponse);
+  });
+
+/** `GET /api/workspaces/<id>/slack/auto-sync`: the held and auto-synced channels. */
+const listAutoSync = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    return yield* encodeAutoSyncList(yield* (yield* Slack).autoSyncList(member), privateResponse);
+  });
+
+/**
+ * `POST /api/workspaces/<id>/slack/auto-sync/<slackChannelId>`: an owner's
+ * or admin's decision for one held or auto-synced channel. A link tells
+ * as `POST slack/links` does; an Undo takes everyone who was in the
+ * channel out (their notes and channel lists), and everyone hears
+ * `SlackChanged` with `linksChanged`.
+ */
+const actAutoSync = (rawWorkspaceId: string, slackChannelId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const action = yield* decodeJsonBody(SlackAutoSyncAction, invalidAutoSyncAction);
+    const acted = yield* (yield* Slack).autoSyncAct(member, slackChannelId, action);
+    const { made, undone } = acted;
+    if (made !== null && made.created) {
+      yield* tellNotesChanged(member, made.addedUserIds, { membersChanged: false });
+    }
+    if (made !== null && made.line !== null) {
+      yield* tellSlackLinked(
+        { workspaceId: member.workspaceId, channelId: made.channelId, visibility: made.visibility },
+        made.line,
+      );
+    }
+    if (undone !== null && undone.removedUserIds.length > 0) {
+      yield* tellNotesChanged(member, undone.removedUserIds, { membersChanged: false });
+    }
+    yield* tellSlackChanged(member.workspaceId, made !== null || undone !== null);
+    return yield* encodeAutoSyncDone(
+      {
+        _tag: "SlackAutoSyncDone",
+        channelId: made?.channelId ?? null,
+        channel: acted.channel ?? null,
+      },
+      privateResponse,
+    );
+  });
+
+/**
  * The route for a path under `/api/workspaces/<id>/slack`, `segments`
  * being the segments after `slack`.
  */
@@ -489,6 +578,21 @@ export const routeWorkspaceSlack = (
   if (item === "link-choices") {
     return second === undefined && third === undefined && method === "GET"
       ? answerFailures(linkChoices(rawWorkspaceId))
+      : undefined;
+  }
+  if (item === "auto-sync") {
+    if (third !== undefined) {
+      return undefined;
+    }
+    if (second === undefined) {
+      return method === "PUT"
+        ? answerFailures(setAutoSync(rawWorkspaceId))
+        : method === "GET"
+          ? answerFailures(listAutoSync(rawWorkspaceId))
+          : undefined;
+    }
+    return method === "POST"
+      ? answerFailures(actAutoSync(rawWorkspaceId, decodeSegment(second)))
       : undefined;
   }
   if (item === "links") {
@@ -561,7 +665,18 @@ const finishConnect = Effect.gen(function* () {
       const read = yield* finished.readChannels;
       const linksChanged = read.linksChanged;
       const added = yield* finished.addBot;
-      return [...(read.ended || linksChanged ? [{ workspaceId, linksChanged }] : []), ...added];
+      return [
+        ...(read.ended || linksChanged || read.changed === true
+          ? [
+              {
+                workspaceId,
+                linksChanged,
+                ...(read.notes === undefined ? {} : { notes: read.notes }),
+              },
+            ]
+          : []),
+        ...added,
+      ];
     }),
   );
   return yield* encodeFinished(
@@ -635,6 +750,7 @@ export const slackUserEvents = [
   "file_unshared",
   "user_change",
   "team_join",
+  "channel_created",
   "tokens_revoked",
   "app_uninstalled",
 ] as const;
@@ -818,6 +934,17 @@ const MemberEvent = Schema.Struct({
   user: Schema.String,
 });
 
+/**
+ * `channel_created`: a public channel was created, with its id inside
+ * `channel` (https://docs.slack.dev/reference/events/channel_created).
+ * Its id, and who created it (whose token asks Slack first); only
+ * `conversations.info`'s answer says what the channel is.
+ */
+const CreatedEvent = Schema.Struct({
+  type: Schema.Literal("channel_created"),
+  channel: Schema.Struct({ id: Schema.String, creator: Schema.optional(Schema.String) }),
+});
+
 const IdChangedEvent = Schema.Struct({
   type: Schema.Literal("channel_id_changed"),
   old_channel_id: Schema.String,
@@ -847,6 +974,7 @@ const decodeChannelEvent = Schema.decodeUnknownOption(
       ChannelIdEvent,
       RenameEvent,
       MemberEvent,
+      CreatedEvent,
       IdChangedEvent,
       ArchiveMessage,
       ConvertMessage,
@@ -863,80 +991,93 @@ const decodeChannelEvent = Schema.decodeUnknownOption(
  * authorization the event came through: Slack sends those to that person
  * alone.
  */
-export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> =>
+export const channelEventOf = (
+  json: unknown,
+): Option.Option<SlackChannelEvent | SlackChannelCreated> =>
   decodeChannelEvent(json).pipe(
-    Option.flatMap(({ event, authorizations }): Option.Option<SlackChannelEvent> => {
-      if (event.type === "message") {
-        if (event.subtype === "channel_convert_to_private") {
-          return Option.some({ kind: "madePrivate", slackChannelId: event.channel });
-        }
-        if (event.subtype === "channel_convert_to_public") {
-          // Only a read makes the row public: Slack confirms it there.
-          return Option.some({ kind: "madePublic", slackChannelId: event.channel });
-        }
-        return Option.some({
-          kind: "archived",
-          slackChannelId: event.channel,
-          archived: event.subtype.endsWith("_archive"),
-          inPrivate: event.subtype.startsWith("group_"),
-        });
-      }
-      const inPrivate = event.type.startsWith("group_");
-      switch (event.type) {
-        case "channel_rename":
-        case "group_rename":
-          return Option.some({
-            kind: "renamed",
-            slackChannelId: event.channel.id,
-            name: event.channel.name,
-            inPrivate,
-          });
-        case "member_joined_channel":
-        case "member_left_channel":
-          return Option.some({
-            kind: event.type === "member_joined_channel" ? "memberJoined" : "memberLeft",
-            slackChannelId: event.channel,
-            slackUserId: event.user,
-          });
-        case "channel_id_changed":
-          return Option.some({
-            kind: "idChanged",
-            oldChannelId: event.old_channel_id,
-            newChannelId: event.new_channel_id,
-          });
-        case "channel_archive":
-        case "group_archive":
-        case "channel_unarchive":
-        case "group_unarchive":
+    Option.flatMap(
+      ({ event, authorizations }): Option.Option<SlackChannelEvent | SlackChannelCreated> => {
+        if (event.type === "message") {
+          if (event.subtype === "channel_convert_to_private") {
+            return Option.some({ kind: "madePrivate", slackChannelId: event.channel });
+          }
+          if (event.subtype === "channel_convert_to_public") {
+            // Only a read makes the row public: Slack confirms it there.
+            return Option.some({ kind: "madePublic", slackChannelId: event.channel });
+          }
           return Option.some({
             kind: "archived",
             slackChannelId: event.channel,
-            archived: event.type.endsWith("_archive"),
-            inPrivate,
+            archived: event.subtype.endsWith("_archive"),
+            inPrivate: event.subtype.startsWith("group_"),
           });
-        case "channel_deleted":
-        case "group_deleted":
-          return Option.some({ kind: "deleted", slackChannelId: event.channel, inPrivate });
-        case "channel_shared":
-        case "channel_unshared":
-          return Option.some({
-            kind: "shared",
-            slackChannelId: event.channel,
-            shared: event.type === "channel_shared" || event.is_ext_shared === true,
-          });
-        default: {
-          const userId = authorizations?.[0]?.user_id;
-          return userId === undefined
-            ? Option.none()
-            : Option.some({
-                kind: "memberLeft",
-                slackChannelId: event.channel,
-                slackUserId: userId,
-                inPrivate,
-              });
         }
-      }
-    }),
+        if (event.type === "channel_created") {
+          return Option.some({
+            kind: "created",
+            slackChannelId: event.channel.id,
+            ...(event.channel.creator === undefined
+              ? {}
+              : { creatorSlackUserId: event.channel.creator }),
+          });
+        }
+        const inPrivate = event.type.startsWith("group_");
+        switch (event.type) {
+          case "channel_rename":
+          case "group_rename":
+            return Option.some({
+              kind: "renamed",
+              slackChannelId: event.channel.id,
+              name: event.channel.name,
+              inPrivate,
+            });
+          case "member_joined_channel":
+          case "member_left_channel":
+            return Option.some({
+              kind: event.type === "member_joined_channel" ? "memberJoined" : "memberLeft",
+              slackChannelId: event.channel,
+              slackUserId: event.user,
+            });
+          case "channel_id_changed":
+            return Option.some({
+              kind: "idChanged",
+              oldChannelId: event.old_channel_id,
+              newChannelId: event.new_channel_id,
+            });
+          case "channel_archive":
+          case "group_archive":
+          case "channel_unarchive":
+          case "group_unarchive":
+            return Option.some({
+              kind: "archived",
+              slackChannelId: event.channel,
+              archived: event.type.endsWith("_archive"),
+              inPrivate,
+            });
+          case "channel_deleted":
+          case "group_deleted":
+            return Option.some({ kind: "deleted", slackChannelId: event.channel, inPrivate });
+          case "channel_shared":
+          case "channel_unshared":
+            return Option.some({
+              kind: "shared",
+              slackChannelId: event.channel,
+              shared: event.type === "channel_shared" || event.is_ext_shared === true,
+            });
+          default: {
+            const userId = authorizations?.[0]?.user_id;
+            return userId === undefined
+              ? Option.none()
+              : Option.some({
+                  kind: "memberLeft",
+                  slackChannelId: event.channel,
+                  slackUserId: userId,
+                  inPrivate,
+                });
+          }
+        }
+      },
+    ),
   );
 
 const decodeEnvelope = Schema.decodeUnknownOption(Schema.Union([UrlVerification, EventCallback]));

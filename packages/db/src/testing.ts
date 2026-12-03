@@ -1464,3 +1464,76 @@ export const setUserNameForTests = (
       .where(eq(users.id, userId))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * The workspace's auto-sync rows (`slack_auto_syncs`), by Slack channel
+ * id, and the second auto-sync counts from (epoch seconds), with whether
+ * each row's channel still exists. For tests only.
+ */
+export const slackAutoSyncStateForTests = (
+  workspaceId: string,
+): Effect.Effect<
+  {
+    readonly sinceSeconds: number | null;
+    readonly rows: ReadonlyArray<{
+      readonly slackChannelId: string;
+      readonly state: string;
+      readonly reason: string;
+      readonly channelId: string | null;
+    }>;
+  },
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const since = yield* drizzle
+      .execute<{ since: number | null }>(
+        sql`select extract(epoch from date_trunc('second', greatest(connected_at, auto_sync_since)))::float8 as since
+          from slack_workspaces where workspace_id = ${workspaceId}`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const rows = yield* drizzle
+      .execute<{
+        slack_channel_id: string;
+        state: string;
+        reason: string;
+        channel_id: string | null;
+      }>(
+        sql`select slack_channel_id, state, reason, channel_id from slack_auto_syncs
+          where workspace_id = ${workspaceId} order by slack_channel_id`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const value = since.rows[0]?.since;
+    return {
+      sinceSeconds: value ?? null,
+      rows: rows.rows.map((row) => ({
+        slackChannelId: row.slack_channel_id,
+        state: row.state,
+        reason: row.reason,
+        channelId: row.channel_id,
+      })),
+    };
+  });
+
+/** Whether the channel `channelId` has a row, and how many messages it holds. For tests only. */
+export const channelRowForTests = (
+  channelId: string,
+): Effect.Effect<
+  { readonly exists: boolean; readonly messages: number },
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const result = yield* drizzle
+      .execute<{ exists: boolean; messages: number }>(
+        sql`select exists (select 1 from channels where id = ${channelId}::uuid) as exists,
+          (select count(*)::int from messages where channel_id = ${channelId}::uuid) as messages`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return {
+      exists: result.rows[0]?.exists === true,
+      messages: result.rows[0]?.messages ?? 0,
+    };
+  });

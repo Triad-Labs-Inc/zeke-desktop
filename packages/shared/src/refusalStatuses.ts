@@ -40,6 +40,9 @@ export const refusalStatuses = {
   SlackLinkTaken: 409,
   SlackLinkNotPrivate: 409,
   SlackLinkNotFound: 404,
+  SlackLinkNotPublic: 409,
+  SlackAutoSyncNotFound: 404,
+  SlackAutoSyncKept: 409,
   SlackAccountNeeded: 403,
   SlackTextTooLong: 400,
 } as const;

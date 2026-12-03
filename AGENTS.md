@@ -437,7 +437,8 @@ A pnpm workspace run by Turborepo.
   and `desktopSlackLinks.ts` the app link that finishes a connection
   (`<scheme>://slack#code=…`), `slackPeopleLimits.ts` the People
   tab's limits and `slackChannelLimits.ts` the Channels tab's (with the
-  words of "Needs attention"), and `slackPictures.ts` a Slack author's
+  words of "Needs attention"), `slackAutoSync.ts` auto-sync's states,
+  limits and the held line, and `slackPictures.ts` a Slack author's
   picture address in the app's scheme and its limits, and
   `linkPreviewPictures.ts` a link preview picture's, with no Effect
   import.
@@ -461,7 +462,9 @@ A pnpm workspace run by Turborepo.
   (`slackReadMarks.ts`), and the Slack files of messages from Slack
   (`slackFiles.ts`), and the Zeke Sync bot's membership of linked
   channels (`slackBotMembership.ts`), and the tokens of its posts'
-  pictures (`slackIcons.ts`), and messages' positions by time
+  pictures (`slackIcons.ts`), and auto-sync of new Slack channels
+  (`slackAutoSync.ts`; `slackAutoSyncRows.ts`, what the Channels tab
+  says of it), and messages' positions by time
   (`messagePositions.ts`), and link previews (`linkPreviews.ts`, the
   operations and the pages' sweep; `linkPreviewRows.ts`, the stored
   column and its read; `linkPreviewUserReads.ts`, a person's count of
@@ -689,6 +692,19 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    `packages/db/src/linkPreviewUserReads.ts`) is keyed by the user alone,
    as the notification settings are: only a message's author read from
    our rows or the session's user reaches it, and it answers yes or no.
+   Auto-sync of new Slack channels
+   (`slack_auto_syncs`, `packages/db/src/slackAutoSync.ts` lists the
+   steps) links for nobody, on a workspace id read from our rows (a
+   channel event's, a read's, the sweep's), only for a workspace
+   connected now with its switch on, under the Slack lock, through the
+   same link writes as a link by hand; a signed `member_joined_channel`
+   notes the connecting person's join (`joined`) for the event's team,
+   and a signed `channel_created` saves the channel as
+   `conversations.info` answered it (`saveSlackChannelSeen`; the event's
+   ids are lookup keys only). An Undo's removal goes on for nobody, by
+   the id of our own row (`continueSlackAutoSyncRemoval`), on a channel
+   no one is in. The switch, the list and every decision on a held or
+   auto-synced channel take the owner's or admin's `WorkspaceMember`.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -4017,6 +4033,8 @@ the steps are the header of
   as are `channel_convert_to_private` and `channel_convert_to_public`
   (Slack's pages of those three subtypes say RTM only too; the
   `user_events` list and its doubts are `docs/operations/slack-app.md`).
+  `channel_created` only starts auto-sync's question to Slack about that
+  channel (see "Auto-sync of new Slack channels").
 
 ### Slack's messages on the server
 
@@ -4833,6 +4851,74 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   before its `slack_read_marks` row, the order leaving the channel takes
   through the foreign key's cascade.
 
+### Auto-sync of new Slack channels
+
+"Auto-sync new channels" (Settings › Slack, issue #97): Zeke links new
+Slack channels to new Zeke channels by itself. The rules are the header
+of `packages/db/src/slackAutoSync.ts`; the owner's steps are
+`docs/operations/slack-app.md`. The traps:
+
+- The switch is `slack_workspaces.auto_sync`, on by default (the
+  migration gave every connected row `auto_sync_since` = its own time, so
+  nothing older counts as new after the deploy). New is after the later
+  of `connected_at` and `auto_sync_since`, truncated to the second, and
+  strictly after: Slack's `created` and a join's `event_time` are whole
+  seconds, so the same second is a doubt and does not count. This one
+  place compares Slack's clock with Postgres'; keep it the only one.
+- Two rules: a public channel Slack says was created after then
+  (`slack_channels.slack_created_at`, from a read's page or from
+  `conversations.info` after `channel_created`); or a channel the
+  connecting person (`connected_by`, through their own connected
+  account) created or joined after then, private ones included, while
+  they are in it now. A join comes only from `member_joined_channel`,
+  noted as a `joined` row by the channel event, even for a channel Zeke
+  has not read yet (`slack_auto_syncs` has no foreign key to
+  `slack_channels`, so `mergeChannelIds` moves its row by hand,
+  `moveAutoSyncRow`); a membership a read finds is never taken for a
+  join, since a read cannot say when it began.
+- A Slack channel ever in a link (any `slack_links` row) or with any
+  row here but `joined` is never taken again: an Undo, a skip and an
+  admin's unlink stand. Nothing older is swept up when it is turned on.
+- `channel_created` is optional in the settings file: without it the
+  next read of the channels finds the channel (daily, Refresh, or a read
+  an event makes due), so nothing breaks while a Slack app lacks it. The
+  event alone never makes a row public: the server asks
+  `conversations.info` and saves Slack's answer as a page would, stamped
+  with the read under way so its end does not mark it gone.
+- A private channel goes only to the active members but guests whose
+  own connected account, or matched Slack person, is in it in Slack, and
+  waits while there is nobody, or nobody (nor, with `SLACK_BOT=on`, the
+  ready bot) who can read it for Zeke; never wider for owners and admins.
+  Who else joins it later is not followed, as for a link by hand.
+- A taken name holds the channel (`held`); nothing is merged or renamed
+  by itself. "Link to it" is a link by hand to an existing channel with
+  the same visibility both ways (`SlackLinkNotPublic` is the public side;
+  a link by hand still allows public to private). A private held channel
+  is listed, and decided, only by someone who sees it on the Channels
+  tab.
+- An auto-synced channel's line is the band's top row as `slack-linked`
+  with `automatic` (a channel made with its link by hand has the plain
+  hidden row); the key is optional on the wire and in the row, so an app
+  or a Worker from before it reads the line without it.
+- Undo: Zeke had no way to delete a channel, so it is two steps. The
+  request (one transaction) turns the link off, marks the channel's
+  files `removing`, takes everyone out, makes it private and renames it
+  `removed-<id>` (freeing the name), and the row is `removing`; then
+  `continueSlackAutoSyncRemoval`, after the files' bytes are gone (a
+  `message_files` row must never cascade away), deletes the messages in
+  batches (plain replies first) and the channel, after the answer and in
+  the hourly sweep. "Written from Zeke", which ends Undo, is any message
+  above the link's band with no Slack author that the copy did not
+  write, looked for among at most `slackAutoSyncUndoWalk` messages; past
+  that Undo is refused. A Zeke reaction is not a write.
+- The candidates' query runs after every channel event and every read
+  (one indexed statement when nothing is new): keep it so. At most
+  `autoSyncPerRun` channels link per go, since each reads its boundary
+  from Slack; the sweep takes the rest.
+- With `SLACK_BOT=on` the bot joins a public auto-synced channel and is
+  invited to a private one with the connecting person's token, through
+  the link's own steps (`afterLinked` in `Slack.ts`).
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -5445,6 +5531,14 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   Slack's admin approval, and the app link back while the workspace is
   already connected), Add Zeke Sync against a real server, and an
   installed 0.1.7 updating to it.
+- Auto-sync of new channels has run only in tests, against the stand-in
+  for Slack: whether Slack accepts `channel_created` as a user event in
+  the settings file and delivers it without anyone connecting again,
+  whether `conversations.info` answers `created` and `creator` for a user
+  token, whether the creator gets `member_joined_channel` for a private
+  channel they created, Slack's and Postgres' clocks near the second
+  auto-sync starts from, and an Undo of a channel with a long copied
+  history (its batches of deletes) on a real database.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

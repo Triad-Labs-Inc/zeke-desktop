@@ -18,7 +18,8 @@ export {
 } from "./slackChannelLimits.ts";
 import { slackBotChannelStates } from "./slackBot.ts";
 import { slackLinkAttentions, slackUnlinkReasons } from "./slackChannelLimits.ts";
-import { ChannelId, ChannelVisibility, SlackHistory } from "./Channels.ts";
+import { slackAutoSyncHeldReasons } from "./slackAutoSync.ts";
+import { ChannelId, ChannelName, ChannelVisibility, SlackHistory } from "./Channels.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -65,6 +66,19 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * unlinks it, all for owners and admins; a link and an unlink answer the
  * row as it is then. Refresh reads the channels from Slack again too. No answer
  * carries a Slack id: a channel's `id` is Zeke's own.
+ *
+ * "Auto-sync new channels" (`slackAutoSync.ts` in `@zeke/db` says the
+ * rules): the connection's `workspace.autoSync` says whether it is on and
+ * whether this member may change it, which `PUT workspaceSlackAutoSyncPath`
+ * does ({@link SetSlackAutoSyncRequest}, owners and admins, answering the
+ * connection). `GET workspaceSlackAutoSyncPath` answers the held channels
+ * and those auto-sync linked ({@link SlackAutoSyncList}, everyone but
+ * guests), each a {@link SlackChannel} whose `autoSync` says which, and
+ * `POST workspaceSlackAutoSyncChannelPath` decides for one
+ * ({@link SlackAutoSyncAction}, owners and admins): link a held one to the
+ * Zeke channel of its name or create it under another name, dismiss it, or
+ * Undo an auto-synced one. A server before auto-sync leaves the keys out
+ * and has neither path.
  *
  * The Zeke Sync bot in the linked channels (only on a server with
  * `SLACK_BOT=on`, once approved): each linked row says where the bot
@@ -155,6 +169,22 @@ export const workspaceSlackLinkPath = (workspaceId: string, linkId: string) =>
  */
 export const workspaceSlackLinkBotPath = (workspaceId: string, linkId: string) =>
   `${workspaceSlackLinkPath(workspaceId, linkId)}/bot`;
+
+/**
+ * "Auto-sync new channels": `PUT` turns it on or off
+ * ({@link SetSlackAutoSyncRequest}, owners and admins), `GET` answers the
+ * held and auto-synced channels ({@link SlackAutoSyncList}, everyone but
+ * guests).
+ */
+export const workspaceSlackAutoSyncPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/auto-sync`;
+
+/**
+ * `POST` decides for one held or auto-synced Slack channel, by the
+ * Channels tab's `id` ({@link SlackAutoSyncAction}, owners and admins).
+ */
+export const workspaceSlackAutoSyncChannelPath = (workspaceId: string, slackChannelId: string) =>
+  `${workspaceSlackAutoSyncPath(workspaceId)}/${encodeURIComponent(slackChannelId)}`;
 
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
@@ -293,6 +323,17 @@ export const slackConnectionFields = {
        * otherwise.
        */
       canApproveBot: Schema.optionalKey(Schema.Literal(true)),
+      /**
+       * "Auto-sync new channels", while connected: whether it is on, and
+       * whether this member may turn it off or on (an owner or admin).
+       * Left out by a server before it, and while disconnected.
+       */
+      autoSync: Schema.optionalKey(
+        Schema.Struct({
+          on: Schema.Boolean,
+          canChange: Schema.optionalKey(Schema.Literal(true)),
+        }),
+      ),
     }),
   ),
   /**
@@ -561,6 +602,33 @@ export const SlackChannel = Schema.Struct({
    * (never linked, or unlinked by an admin or a disconnect).
    */
   unlinkedReason: Schema.NullOr(SlackUnlinkReason),
+  /**
+   * What auto-sync did with it, while there is something to say: `held`,
+   * waiting for an owner or admin because a Zeke channel has its name
+   * (`name`, "#name already exists in Zeke"; `canLink` when "Link to it"
+   * may work for the person asking: that channel is theirs to see, of the
+   * same visibility, in no other link), or `synced`, linked by auto-sync
+   * while that link is on ("New from Slack", linked automatically at `at`;
+   * `canUndo` while an owner or admin may still remove it: nothing was
+   * written in it from Zeke). `at` is ISO 8601. Left out otherwise, and
+   * by a server before auto-sync.
+   */
+  autoSync: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        state: Schema.Literal("held"),
+        reason: Schema.Literals(slackAutoSyncHeldReasons),
+        name: Schema.String,
+        at: Schema.String,
+        canLink: Schema.optionalKey(Schema.Literal(true)),
+      }),
+      Schema.Struct({
+        state: Schema.Literal("synced"),
+        at: Schema.String,
+        canUndo: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ]),
+  ),
 });
 
 export type SlackChannel = typeof SlackChannel.Type;
@@ -656,6 +724,66 @@ export const SlackLinkChoices = Schema.TaggedStruct("SlackLinkChoices", {
 });
 
 export type SlackLinkChoices = typeof SlackLinkChoices.Type;
+
+/** The JSON body of `PUT workspaceSlackAutoSyncPath`. */
+export const SetSlackAutoSyncRequest = Schema.Struct({ on: Schema.Boolean });
+
+export type SetSlackAutoSyncRequest = typeof SetSlackAutoSyncRequest.Type;
+
+/** `GET workspaceSlackAutoSyncPath`: the held channels, and those auto-sync linked, newest first. */
+export const SlackAutoSyncList = Schema.TaggedStruct("SlackAutoSyncList", {
+  held: Schema.Array(SlackChannel),
+  synced: Schema.Array(SlackChannel),
+});
+
+export type SlackAutoSyncList = typeof SlackAutoSyncList.Type;
+
+/**
+ * The JSON body of `POST workspaceSlackAutoSyncChannelPath`: for a held
+ * channel, `link` ("Link to it": the Zeke channel of its name, merged by
+ * time), `create` (a new channel under `name`, which must be free) or
+ * `skip` (dismissed, never synced by itself); for an auto-synced one,
+ * `undo` (the channel and what it copied leave Zeke, and that Slack
+ * channel never syncs by itself again).
+ */
+export const SlackAutoSyncAction = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("link") }),
+  Schema.Struct({ kind: Schema.Literal("create"), name: ChannelName }),
+  Schema.Struct({ kind: Schema.Literal("skip") }),
+  Schema.Struct({ kind: Schema.Literal("undo") }),
+]);
+
+export type SlackAutoSyncAction = typeof SlackAutoSyncAction.Type;
+
+/**
+ * `POST workspaceSlackAutoSyncChannelPath`: the Zeke channel a `link` or
+ * `create` linked (`null` for `skip` and `undo`), and the Channels tab's
+ * row after it, `null` when the tab no longer lists it for the person.
+ */
+export const SlackAutoSyncDone = Schema.TaggedStruct("SlackAutoSyncDone", {
+  channelId: Schema.NullOr(ChannelId),
+  channel: Schema.NullOr(SlackChannel),
+});
+
+export type SlackAutoSyncDone = typeof SlackAutoSyncDone.Type;
+
+/** No such held or auto-synced channel to decide for: decided already, or not theirs to see. */
+export class SlackAutoSyncNotFound extends Schema.TaggedError<
+  SlackAutoSyncNotFound,
+  { readonly brand: unique symbol }
+>()("SlackAutoSyncNotFound", { message: Schema.String }) {}
+
+/** Undo refused: someone wrote in the channel from Zeke, or its link changed: it stays. */
+export class SlackAutoSyncKept extends Schema.TaggedError<
+  SlackAutoSyncKept,
+  { readonly brand: unique symbol }
+>()("SlackAutoSyncKept", { message: Schema.String }) {}
+
+/** "Link to it": a public Slack channel links only to a public channel there. */
+export class SlackLinkNotPublic extends Schema.TaggedError<
+  SlackLinkNotPublic,
+  { readonly brand: unique symbol }
+>()("SlackLinkNotPublic", { message: Schema.String }) {}
 
 /**
  * This server has no Slack app set up: its four Slack secrets are not

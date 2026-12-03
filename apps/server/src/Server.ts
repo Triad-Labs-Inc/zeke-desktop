@@ -23,6 +23,7 @@ import { NotificationSettings } from "./NotificationSettings.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
+import { tellSlackChange } from "./tellRooms.ts";
 import {
   type ConnectedServerDatabase,
   connectServerDatabase,
@@ -284,12 +285,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
           sweepFiles(store, messageFiles),
           slack.sweep.pipe(
             Effect.flatMap((changes) =>
-              Effect.forEach(
-                changes,
-                ({ workspaceId, linksChanged }) =>
-                  rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
-                { discard: true },
-              ),
+              Effect.forEach(changes, (change) => tellSlackChange(rooms, routingNotes, change), {
+                discard: true,
+              }),
             ),
           ),
           slack.sweepInbox,

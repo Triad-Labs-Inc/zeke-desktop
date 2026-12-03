@@ -108,6 +108,9 @@ const SlackConversation = Schema.Struct({
   is_im: optionalFlag,
   is_mpim: optionalFlag,
   num_members: Schema.optional(Schema.NullOr(Schema.Number)),
+  // When and by whom it was created: auto-sync's "new" (`slackAutoSync.ts`).
+  created: Schema.optional(Schema.NullOr(Schema.Number)),
+  creator: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const decodeConversation = Schema.decodeUnknownOption(SlackConversation);
@@ -126,6 +129,8 @@ export const toChannelInput = (raw: unknown): Option.Option<SlackChannelInput> =
         typeof channel.num_members === "number" && Number.isSafeInteger(channel.num_members)
           ? channel.num_members
           : null,
+      createdSeconds: channel.created ?? null,
+      creatorSlackUserId: channel.creator ?? null,
     })),
   );
 

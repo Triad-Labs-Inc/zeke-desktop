@@ -46,7 +46,10 @@
 // and the links
 // (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
 // `LinkedChannel`, built for a signed Slack event from an active link of a
-// workspace connected to its team. The Zeke Sync bot's membership of
+// workspace connected to its team. Auto-sync (`slackAutoSync.ts`) links,
+// lists its workspaces and finishes its removals for nobody, by workspace
+// and row ids read from our rows; its switch, its list and an admin's
+// decisions take the `WorkspaceMember`. The Zeke Sync bot's membership of
 // linked channels (`slackBotMembership.ts`) acts for nobody by ids from
 // our rows, except `canInviteSlackBot`, which takes the inviter's
 // `WorkspaceMember`. A member's icon token for the bot's posts
@@ -349,7 +352,29 @@ export {
   type SlackChannelsPageSaved,
   type SlackChannelsPersonPageSaved,
   type SlackChannelsPersonRead,
+  saveSlackChannelSeen,
+  startSlackChannelSeen,
 } from "./slackChannelReads.ts";
+export {
+  continueSlackAutoSyncRemoval,
+  findSlackAutoSync,
+  type HeldSlackChannelAction,
+  listSlackAutoSyncChannels,
+  listSlackAutoSyncRemovals,
+  listSlackAutoSyncWorkspaces,
+  pruneSlackAutoSyncNotes,
+  resolveHeldSlackChannel,
+  setSlackAutoSync,
+  settleSlackAutoSync,
+  SlackAutoSyncKept,
+  type SlackAutoSyncMade,
+  SlackAutoSyncMissing,
+  type SlackAutoSyncUndone,
+  SlackChannelNameNotValid,
+  SlackLinkNotPublic,
+  undoSlackAutoSync,
+} from "./slackAutoSync.ts";
+export type { SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
 export {
   emptyChannelBoundary,
   findLinkedChannel,

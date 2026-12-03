@@ -606,6 +606,14 @@ const ChannelInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   channel: Schema.Struct({
     id: Schema.String,
+    // Read loosely, as `conversations.list`'s objects are: what auto-sync
+    // keeps of a channel Slack's `channel_created` named.
+    name: Schema.optional(Schema.Unknown),
+    created: Schema.optional(Schema.Unknown),
+    creator: Schema.optional(Schema.Unknown),
+    is_group: Schema.optional(Schema.Unknown),
+    is_ext_shared: Schema.optional(Schema.Unknown),
+    is_pending_ext_shared: Schema.optional(Schema.Unknown),
     is_private: Schema.optional(Schema.Boolean),
     is_archived: Schema.optional(Schema.Boolean),
     // Read loosely: anything but a string (a boolean) reads as not said.
@@ -893,6 +901,13 @@ export interface SlackApi {
       readonly lastRead: string | null;
       /** Whether the token's person is in the channel, or `null` when not said. */
       readonly isMember: boolean | null;
+      /** Its name, `null` when not said. */
+      readonly name: string | null;
+      /** Shared with another company (`is_ext_shared`, `is_pending_ext_shared`). */
+      readonly isShared: boolean;
+      /** Slack's `created` (whole seconds) and `creator`, `null` when not said. */
+      readonly createdSeconds: number | null;
+      readonly creatorSlackUserId: string | null;
     },
     SlackCallFailure
   >;
@@ -1332,10 +1347,14 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       ChannelInfoAnswer,
     ).pipe(
       Effect.map(({ channel }) => ({
-        isPrivate: channel.is_private ?? false,
+        isPrivate: channel.is_private === true || channel.is_group === true,
         isArchived: channel.is_archived ?? false,
         lastRead: typeof channel.last_read === "string" ? channel.last_read : null,
         isMember: typeof channel.is_member === "boolean" ? channel.is_member : null,
+        name: typeof channel.name === "string" ? channel.name : null,
+        isShared: channel.is_ext_shared === true || channel.is_pending_ext_shared === true,
+        createdSeconds: typeof channel.created === "number" ? channel.created : null,
+        creatorSlackUserId: typeof channel.creator === "string" ? channel.creator : null,
       })),
     ),
   markRead: (token, input) =>

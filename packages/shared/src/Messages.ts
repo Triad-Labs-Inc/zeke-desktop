@@ -470,13 +470,20 @@ export type MessageEvent = typeof MessageEvent.Type;
  * below it, among the channel's own messages, and what was said after the
  * link above it. `slackChannelName` is the Slack channel's name when it
  * was linked. Each link writes one, a channel linked again too; a channel
- * made with its link has none. Only the pages by position
+ * made with its link has none, but for one auto-sync made (`automatic`). Only the pages by position
  * ({@link messagesByPositionPath}) carry it, since an app from before it
  * refuses an event it does not know; it has no author and an empty text,
  * and nobody edits, deletes, reacts to or replies to it.
  */
 export const SlackLinkedEvent = Schema.TaggedStruct("SlackLinked", {
   slackChannelName: Schema.String,
+  /**
+   * Auto-sync made the channel and linked it ("Linked to Slack #name
+   * automatically on <day>"): such a channel has a line though it was made
+   * with its link. Left out otherwise, and by a server before auto-sync;
+   * an app from before it ignores the key.
+   */
+  automatic: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type SlackLinkedEvent = typeof SlackLinkedEvent.Type;

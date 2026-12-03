@@ -27,8 +27,10 @@ display_information:
     Slack accounts read and write as themselves, with their own permissions.
     Its bot joins only the channels an admin links and never posts as
     itself: it posts for people who have not connected Slack, under their
-    Zeke name and picture, with Slack's App label. Nothing is copied until
-    an admin links a channel.
+    Zeke name and picture, with Slack's App label. New public channels, and
+    channels the person who connected Slack creates or joins, sync by
+    themselves unless an admin turns auto-sync off; otherwise nothing is
+    copied until an admin links a channel.
 features:
   bot_user:
     display_name: Zeke Sync
@@ -84,7 +86,10 @@ settings:
     request_url: <your public address>/api/slack/events
     # tokens_revoked and app_uninstalled are in both lists: a workspace with
     # no bot (not approved yet, or SLACK_BOT=off) hears them only as user
-    # events.
+    # events. channel_created is for auto-sync: a new public channel syncs
+    # at once; without it the next read of the channels finds it (daily, on
+    # Refresh, or when someone connected joins it). It needs channels:read,
+    # already granted, so nobody connects again.
     user_events:
       - message.channels
       - message.groups
@@ -106,6 +111,7 @@ settings:
       - file_unshared
       - user_change
       - team_join
+      - channel_created
       - tokens_revoked
       - app_uninstalled
     bot_events:

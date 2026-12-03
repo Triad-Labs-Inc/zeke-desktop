@@ -797,17 +797,49 @@ export const tellSlackChanged = (workspaceId: string, linksChanged: boolean) =>
 export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<SlackChange>, unknown>) =>
   Effect.gen(function* () {
     const rooms = yield* Rooms;
+    const routingNotes = yield* RoutingNotes;
     yield* rooms.inBackground(
       work.pipe(
         Effect.flatMap((changes) =>
-          Effect.forEach(
-            changes,
-            ({ workspaceId, linksChanged }) =>
-              rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
-            { discard: true },
-          ),
+          Effect.forEach(changes, (change) => tellSlackChange(rooms, routingNotes, change), {
+            discard: true,
+          }),
         ),
         Effect.ignore,
       ),
     );
   });
+
+/**
+ * One {@link SlackChange}: `SlackChanged` to the workspace's room, and,
+ * when it put people in new channels (auto-sync), their notes read again
+ * and handed to the room with a reload of their channel lists, as after
+ * any write that changes someone's channels. A failed read of the notes
+ * still tells them to reload; the room keeps their older notes until the
+ * next check. Never fails. The sweep's changes go through it too.
+ */
+export const tellSlackChange = (
+  rooms: Rooms["Service"],
+  routingNotes: RoutingNotes["Service"],
+  change: SlackChange,
+) =>
+  Effect.gen(function* () {
+    yield* rooms.tell(change.workspaceId, {
+      kind: "SlackChanged",
+      linksChanged: change.linksChanged,
+    });
+    const notes = change.notes;
+    if (notes === undefined || notes.userIds.length === 0) {
+      return;
+    }
+    const read = yield* routingNotes.forUsers(notes.scope, notes.userIds).pipe(Effect.option);
+    yield* rooms.tell(change.workspaceId, {
+      kind: "NotesRefreshed",
+      read: Option.getOrNull(read),
+      channelsChangedFor: notes.userIds,
+      inChannel: null,
+      isPublic: false,
+      membersChanged: false,
+      thenMessage: null,
+    });
+  }).pipe(Effect.ignore);

@@ -115,8 +115,8 @@ import {
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
  * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts`,
- * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts` and
- * `slackReadMarks.ts`):
+ * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts`,
+ * `slackReadMarks.ts` and `slackAutoSync.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -158,6 +158,13 @@ import {
  *     person's `channel_members` row (key share) first, then its row, the
  *     order in which leaving the channel deletes it; no other Slack step
  *     is taken in the same transaction.
+ * 19. `slack_auto_syncs` rows (`slackAutoSync.ts`), last: every writer
+ *     holds the Slack lock (a channel event's `joined` note, a link
+ *     auto-sync makes, an admin's decision, an Undo), so their order among
+ *     themselves is the lock's. An Undo takes the member rows, the
+ *     channel row, the Slack lock, the link, its copies, the channel's
+ *     files and people, then its row here; a removal's later steps take
+ *     the channel row alone, then delete its messages and the channel.
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that

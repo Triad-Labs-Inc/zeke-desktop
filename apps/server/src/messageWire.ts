@@ -145,7 +145,13 @@ const toEvent = (message: ChannelMessage, byPosition: boolean): Message["event"]
   }
   if (event.kind === "slack-linked") {
     // An app from before it refuses an event it does not know.
-    return byPosition ? { _tag: "SlackLinked", slackChannelName: event.slackChannelName } : null;
+    return byPosition
+      ? {
+          _tag: "SlackLinked",
+          slackChannelName: event.slackChannelName,
+          ...(event.automatic ? { automatic: true as const } : {}),
+        }
+      : null;
   }
   return { _tag: "PeopleAdded", people: event.people, sharedHistory: event.sharedHistory };
 };

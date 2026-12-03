@@ -16,6 +16,11 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import {
+  slackAutoSyncHeldReasons,
+  slackAutoSyncReasons,
+  slackAutoSyncStates,
+} from "@zeke/shared/slackAutoSync";
 import { slackFileReasons, slackFilesPerMessage } from "@zeke/shared/slackFiles";
 import { slackPosters } from "@zeke/shared/slackBot";
 import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
@@ -745,10 +750,13 @@ export type MessageKind = (typeof messageKinds)[number];
 
 /**
  * What the line of a Slack link to an existing channel holds in
- * `messages.event`: the Slack channel's name when it was linked.
+ * `messages.event`: the Slack channel's name when it was linked, and
+ * `automatic` for a channel auto-sync made (`slackAutoSync.ts`), left out
+ * otherwise (a Worker from before it reads the line without it).
  */
 export interface SlackLinkedEvent {
   readonly slackChannelName: string;
+  readonly automatic?: true;
 }
 
 /**
@@ -1634,6 +1642,18 @@ export const slackWorkspaces = pgTable(
     botApprovedBy: text("bot_approved_by").references(() => users.id, { onDelete: "set null" }),
     botApprovedAt: timestamp("bot_approved_at", { withTimezone: true }),
     botRevokedAt: timestamp("bot_revoked_at", { withTimezone: true }),
+    /**
+     * "Auto-sync new channels" (`slackAutoSync.ts` says the rules): on
+     * unless an owner or admin turned it off.
+     */
+    autoSync: boolean("auto_sync").default(true).notNull(),
+    /**
+     * When it was last turned on; a new row and every row the column was
+     * added to take the time of their insert or of the migration, so
+     * nothing older counts as new. What counts as new is after the later
+     * of this and `connected_at`.
+     */
+    autoSyncSince: timestamp("auto_sync_since", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     // One Zeke workspace per Slack workspace while connected; it also finds
@@ -2189,6 +2209,14 @@ export const slackChannels = pgTable(
     botMemberEventTime: timestamp("bot_member_event_time", { withTimezone: true }),
     botMemberMarkedAt: timestamp("bot_member_marked_at", { withTimezone: true }),
     botRemovedAt: timestamp("bot_removed_at", { withTimezone: true }),
+    /**
+     * Slack's `created` (Slack's clock, whole seconds) and `creator` (a
+     * Slack user id), as a read or `conversations.info` last said, or
+     * `null` when nothing said: what auto-sync calls new
+     * (`slackAutoSync.ts`). Never changed back to `null`.
+     */
+    slackCreatedAt: timestamp("slack_created_at", { withTimezone: true }),
+    creatorSlackUserId: text("creator_slack_user_id"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -2211,6 +2239,10 @@ export const slackChannels = pgTable(
       .where(
         sql`not ${table.isPrivate} and not ${table.gone} and not ${table.isDeleted} and not ${table.isArchived}`,
       ),
+    // Auto-sync's candidates: the workspace's channels created since a time.
+    index("slack_channels_created_idx")
+      .on(table.workspaceId, table.slackCreatedAt)
+      .where(sql`${table.slackCreatedAt} is not null`),
     check(
       "slack_channels_lengths_check",
       sql`char_length(${table.name}) between 1 and ${sql.raw(String(slackChannelNameMaxLength))} and char_length(${table.slackChannelId}) <= 64`,
@@ -2465,6 +2497,79 @@ export const slackLinks = pgTable(
       "slack_links_bot_join_check",
       sql`${table.botJoinFailure} is null or (${table.botJoinFailure} in ${valueList(slackBotJoinFailures)} and ${table.botJoinTriedAt} is not null)`,
     ),
+  ],
+);
+
+/**
+ * What auto-sync did with one Slack channel (`slackAutoSync.ts` says the
+ * rules), one row per workspace and Slack channel at most:
+ *
+ * - `joined`: the person who connected the workspace joined it after
+ *   auto-sync was on (Slack's `member_joined_channel`), noted when the
+ *   event came, even for a channel Zeke does not know yet; still to do.
+ * - `synced`: linked to a new Zeke channel automatically (`link_id`,
+ *   `channel_id`).
+ * - `held`: not linked, because its name is taken in Zeke
+ *   (`held_reason`): waiting for an owner or admin.
+ * - `linked`: an owner or admin linked a held one, to the channel of its
+ *   name or to a new channel under another name.
+ * - `skipped`: an owner or admin dismissed a held one.
+ * - `removing`, then `removed`: an owner or admin removed the channel it
+ *   made (Undo), which is being deleted; never synced again.
+ *
+ * `reason` is why it counted (`new-public`, or `connector` for the
+ * connecting person's own channels); `joined_event_time` the join's
+ * `event_time` (Slack's clock). No foreign key to `slack_channels`: a
+ * `joined` note can name a channel Zeke has not read yet, and a channel
+ * id that changes moves its row (`mergeChannelIds`). `channel_id` is
+ * kept while the channel exists, and goes with it. Every writer holds the
+ * workspace's Slack lock.
+ */
+export const slackAutoSyncs = pgTable(
+  "slack_auto_syncs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackChannelId: text("slack_channel_id").notNull(),
+    state: text("state", { enum: slackAutoSyncStates }).notNull(),
+    reason: text("reason", { enum: slackAutoSyncReasons }).notNull(),
+    heldReason: text("held_reason", { enum: slackAutoSyncHeldReasons }),
+    joinedEventTime: timestamp("joined_event_time", { withTimezone: true }),
+    linkId: uuid("link_id").references(() => slackLinks.id, { onDelete: "set null" }),
+    channelId: uuid("channel_id").references(() => channels.id, { onDelete: "set null" }),
+    decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("slack_auto_syncs_slack_channel_key").on(table.workspaceId, table.slackChannelId),
+    // The held and synced rows of a workspace, newest first, for the tab.
+    index("slack_auto_syncs_state_idx").on(table.workspaceId, table.state, table.updatedAt),
+    // The foreign keys' lookups when a channel, a link or a user is deleted.
+    index("slack_auto_syncs_channel_idx")
+      .on(table.channelId)
+      .where(sql`${table.channelId} is not null`),
+    index("slack_auto_syncs_link_idx")
+      .on(table.linkId)
+      .where(sql`${table.linkId} is not null`),
+    index("slack_auto_syncs_decided_by_idx")
+      .on(table.decidedBy)
+      .where(sql`${table.decidedBy} is not null`),
+    // The removals still to finish, for the sweep.
+    index("slack_auto_syncs_removing_idx")
+      .on(table.updatedAt)
+      .where(sql`${table.state} = 'removing'`),
+    check(
+      "slack_auto_syncs_state_check",
+      sql`${table.state} in ${valueList(slackAutoSyncStates)} and ${table.reason} in ${valueList(slackAutoSyncReasons)}`,
+    ),
+    check(
+      "slack_auto_syncs_held_check",
+      sql`(${table.state} = 'held') = (${table.heldReason} is not null) and (${table.heldReason} is null or ${table.heldReason} in ${valueList(slackAutoSyncHeldReasons)})`,
+    ),
+    check("slack_auto_syncs_lengths_check", sql`char_length(${table.slackChannelId}) <= 64`),
   ],
 );
 
