@@ -343,11 +343,21 @@ function ComposerBox({
           key: draftKey,
           unchanged: [edit.start.text, edit.savedTypedText],
           takesFocus: edit.takesFocus,
+          // The draft the box opened with, and its picks (set just above).
+          text: drafts.draftOf(draftKey),
+          picked: drafts.pickedOf(draftKey),
         },
   );
   useEffect(() => {
     if (opened === undefined) {
       return undefined;
+    }
+    // A clean-up that is not a close (StrictMode runs one in development)
+    // dropped the draft as unchanged while the box still shows it: put it
+    // back with its picks, or its mentions would show as words.
+    if (opened.drafts.draftOf(opened.key) === "" && opened.text !== "") {
+      opened.drafts.setDraft(opened.key, opened.text);
+      opened.drafts.setPicked(opened.key, opened.picked);
     }
     const element = textarea.current;
     if (element !== null && opened.takesFocus) {
