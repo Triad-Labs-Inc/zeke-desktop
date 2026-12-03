@@ -28,6 +28,9 @@ import { SlackSettings } from "./slack-settings.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Switch } from "./ui/switch.tsx";
 import { MessagesSettings } from "./messages-settings.tsx";
+import { EmojiSettings } from "./emoji-settings.tsx";
+import type { CustomEmojiController } from "../lib/useCustomEmoji.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import { UpdatesSettings } from "./updates-settings.tsx";
 
 /**
@@ -54,6 +57,7 @@ export function SettingsPage({
   workspaces,
   members,
   channels,
+  customEmoji,
 }: {
   section: SettingsSection;
   settings: SettingsController;
@@ -67,6 +71,7 @@ export function SettingsPage({
   workspaces: WorkspacesController;
   members: MembersController;
   channels: ChannelsController;
+  customEmoji: CustomEmojiController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -148,6 +153,13 @@ export function SettingsPage({
             />
           ) : null}
           {section === "messages" ? <MessagesSettings workspaces={workspaces} /> : null}
+          {section === "emoji" ? (
+            <EmojiSettings
+              customEmoji={customEmoji}
+              settings={settings}
+              workspaceName={findSelectedEntry(workspaces.view)?.workspace.name ?? "this workspace"}
+            />
+          ) : null}
           {section === "updates" && subpage === "release-notes" ? (
             <ReleaseNotesList
               releaseNotes={releaseNotes}

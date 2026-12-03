@@ -173,3 +173,42 @@ export function makeEmojiDataLoader(
 
 /** The picker's data (see {@link makeEmojiDataLoader}). */
 export const loadEmojiData = makeEmojiDataLoader(importEmojibase);
+
+/** The index of the workspace's custom emoji's category: none of Emojibase's groups. */
+export const customEmojiCategory = 1000;
+
+/**
+ * `data` with the workspace's custom emoji (`custom`) as the first
+ * category, named `custom.label` (the workspace's name): each as `:name:`,
+ * its label the name, its tags its names and aliases, so the picker's
+ * search (label and tags) finds it by any of them. Without any, `data`
+ * as it is.
+ */
+export function withCustomEmoji(
+  data: PickerEmojiData,
+  custom: {
+    readonly label: string;
+    readonly emoji: ReadonlyArray<{
+      readonly name: string;
+      readonly aliases: ReadonlyArray<string>;
+    }>;
+  },
+): PickerEmojiData {
+  if (custom.emoji.length === 0) {
+    return data;
+  }
+  return {
+    ...data,
+    emojis: [
+      ...custom.emoji.map((emoji) => ({
+        emoji: `:${emoji.name}:`,
+        category: customEmojiCategory,
+        label: `:${emoji.name}:`,
+        version: 0,
+        tags: [emoji.name, ...emoji.aliases],
+      })),
+      ...data.emojis,
+    ],
+    categories: [{ index: customEmojiCategory, label: custom.label }, ...data.categories],
+  };
+}

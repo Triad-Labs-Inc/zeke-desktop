@@ -5,7 +5,7 @@ import {
   EmojiPicker as EmojiPickerPrimitive,
 } from "frimousse";
 import { SearchIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import { type ComponentProps, createContext, type ReactNode, useContext } from "react";
 import { cn } from "../../lib/utils.ts";
 
 // An emoji picker in shadcn's shape (its `emoji-picker` is built on the
@@ -16,6 +16,16 @@ import { cn } from "../../lib/utils.ts";
 // bundled), never from the network. frimousse sets a few inline styles
 // and CSS variables for its layout (`--frimousse-*`), which the Content
 // Security Policy allows for styles.
+
+/**
+ * How an emoji's face is drawn in the picker's cells, its recent row and
+ * its footer: as the character by default. A workspace's custom emoji
+ * (`:name:`) are drawn by the provider's function (`active`: hovered or
+ * reached by the arrow keys, where an animated one may move).
+ */
+const EmojiFaceContext = createContext<(emoji: string, active: boolean) => ReactNode>(
+  (emoji) => emoji,
+);
 
 type EmojiPickerProps = Omit<ComponentProps<typeof EmojiPickerPrimitive.Root>, "className"> & {
   className?: string;
@@ -65,6 +75,7 @@ function EmojiPickerRow({ children, ...props }: EmojiPickerListRowProps) {
 
 /** One emoji: 32 pixels square, on the hover colour while active. */
 function EmojiPickerEmoji({ emoji, className, ...props }: EmojiPickerListEmojiProps) {
+  const face = useContext(EmojiFaceContext);
   return (
     <button
       {...props}
@@ -73,7 +84,7 @@ function EmojiPickerEmoji({ emoji, className, ...props }: EmojiPickerListEmojiPr
         className,
       )}
     >
-      {emoji.emoji}
+      {face(emoji.emoji, emoji.isActive)}
     </button>
   );
 }
@@ -136,6 +147,7 @@ function EmojiPickerRecent({
   emojis: ReadonlyArray<{ readonly emoji: string; readonly name: string }>;
   onPick: (emoji: string) => void;
 }) {
+  const face = useContext(EmojiFaceContext);
   return (
     <div data-slot="emoji-picker-recent" className="border-b px-1 pb-1">
       <p
@@ -154,7 +166,7 @@ function EmojiPickerRecent({
             className="flex size-8 items-center justify-center rounded-sm text-lg hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
             onClick={() => onPick(emoji)}
           >
-            {emoji}
+            {face(emoji, false)}
           </button>
         ))}
       </div>
@@ -167,6 +179,7 @@ function EmojiPickerFooter({
   className,
   ...props
 }: Omit<ComponentProps<"div">, "className"> & { className?: string }) {
+  const face = useContext(EmojiFaceContext);
   return (
     <div
       data-slot="emoji-picker-footer"
@@ -180,7 +193,7 @@ function EmojiPickerFooter({
         {({ emoji }) =>
           emoji ? (
             <>
-              <span className="text-lg">{emoji.emoji}</span>
+              <span className="flex text-lg">{face(emoji.emoji, true)}</span>
               <span className="truncate text-muted-foreground">{emoji.label}</span>
             </>
           ) : (
@@ -192,4 +205,11 @@ function EmojiPickerFooter({
   );
 }
 
-export { EmojiPicker, EmojiPickerContent, EmojiPickerFooter, EmojiPickerRecent, EmojiPickerSearch };
+export {
+  EmojiFaceContext,
+  EmojiPicker,
+  EmojiPickerContent,
+  EmojiPickerFooter,
+  EmojiPickerRecent,
+  EmojiPickerSearch,
+};

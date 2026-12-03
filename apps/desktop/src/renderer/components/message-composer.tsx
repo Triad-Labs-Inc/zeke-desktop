@@ -76,6 +76,7 @@ import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
+import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 
 /** A box naming nobody only in Slack: every box but an edit box of a message from Slack. */
 const noSlackChipIds: ReadonlySet<string> = new Set();
@@ -328,6 +329,12 @@ function ComposerBox({
   const composing = useRef(false);
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
+  // The `@` and `:` triggers, and the emoji `:` and two letters offer.
+  const composerTriggers = useComposerTriggers({
+    textarea,
+    picker,
+    onMentionPickerOpen: mentions.onPickerOpen,
+  });
   // The bordered box, which the picker opens above; state, as the picker
   // reads it while rendering.
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -758,12 +765,8 @@ function ComposerBox({
     >
       <TriggerMenu
         controller={picker}
-        triggers={[{ char: "@", spaces: 3, maxLength: 64 }]}
-        onOpenChange={(open) => {
-          if (open) {
-            mentions.onPickerOpen?.();
-          }
-        }}
+        triggers={composerTriggers.triggers}
+        onOpenChange={composerTriggers.onOpenChange}
       >
         <div
           ref={setBox}
@@ -824,6 +827,7 @@ function ComposerBox({
                   }}
                   onCopy={chipControls.onCopy}
                   onCut={chipControls.onCut}
+                  onFocus={composerTriggers.onFocus}
                   onCompositionStart={() => {
                     composing.current = true;
                   }}
@@ -933,7 +937,13 @@ function ComposerBox({
             )}
           </div>
         </div>
-        <MentionPickerContent mentions={mentions} anchor={box} onPick={pick} />
+        <MentionPickerContent
+          mentions={mentions}
+          emoji={composerTriggers.emojiChoices}
+          anchor={box}
+          label={composerTriggers.label}
+          onPick={pick}
+        />
       </TriggerMenu>
       <FormattingShortcuts textarea={textarea} onFormat={format} onLink={openLinkBox} />
       <LinkPopover

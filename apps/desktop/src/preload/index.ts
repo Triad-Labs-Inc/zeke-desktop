@@ -4,6 +4,7 @@ import type {
   AttachmentsViewEncoded,
   ChannelsViewEncoded,
   ComposerChoicesViewEncoded,
+  CustomEmojiViewEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
@@ -22,6 +23,7 @@ import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
+import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -104,8 +106,11 @@ const api: ZekeApi = {
   cancelSlackConnect: () => ipcRenderer.invoke(IpcChannel.cancelSlackConnect),
   disconnectSlack: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.disconnectSlack, { accountId, workspaceId }),
-  connectOwnSlack: (accountId, workspaceId) =>
-    ipcRenderer.invoke(IpcChannel.connectOwnSlack, { accountId, workspaceId }),
+  connectOwnSlack: (accountId, workspaceId, emoji) =>
+    ipcRenderer.invoke(
+      IpcChannel.connectOwnSlack,
+      emoji === true ? { accountId, workspaceId, emoji } : { accountId, workspaceId },
+    ),
   disconnectOwnSlack: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.disconnectOwnSlack, { accountId, workspaceId }),
   refreshSlackPeople: (accountId, workspaceId) =>
@@ -481,6 +486,29 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.macOptionsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.macOptionsChanged, handler);
+    };
+  },
+  getCustomEmoji: () => ipcRenderer.invoke(IpcChannel.getCustomEmoji),
+  refreshCustomEmoji: () => ipcRenderer.invoke(IpcChannel.refreshCustomEmoji),
+  showCustomEmojiSettings: (shown) =>
+    ipcRenderer.invoke(IpcChannel.showCustomEmojiSettings, { shown }),
+  addCustomEmoji: (accountId, workspaceId, name, file) =>
+    // The same hand-over as an attachment's: its path, or a pasted image's bytes.
+    handedFilesOf([file], (chosen) => webUtils.getPathForFile(chosen), customEmojiMaxBytes).then(
+      ([image]) =>
+        ipcRenderer.invoke(IpcChannel.addCustomEmoji, { accountId, workspaceId, name, image }),
+    ),
+  removeCustomEmoji: (accountId, workspaceId, emojiId) =>
+    ipcRenderer.invoke(IpcChannel.removeCustomEmoji, { accountId, workspaceId, emojiId }),
+  importSlackEmoji: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.importSlackEmoji, { accountId, workspaceId }),
+  dismissCustomEmojiFailure: (which) =>
+    ipcRenderer.invoke(IpcChannel.dismissCustomEmojiFailure, { which }),
+  onCustomEmojiChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: CustomEmojiViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.customEmojiChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.customEmojiChanged, handler);
     };
   },
   getComposerChoices: () => ipcRenderer.invoke(IpcChannel.getComposerChoices),

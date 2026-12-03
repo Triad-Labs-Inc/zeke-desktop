@@ -182,6 +182,21 @@ import {
   workspaceSlackPersonMatchPath,
   workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
+  CustomEmojiAdded,
+  type CustomEmojiImageRefused,
+  type CustomEmojiLimitReached,
+  CustomEmojiList,
+  type CustomEmojiNameTaken,
+  type CustomEmojiNotFound,
+  CustomEmojiRemoved,
+  customEmojiImagePath,
+  SlackEmojiImport,
+  type SlackEmojiScopeMissing,
+  type SlackEmojiTryLater,
+  workspaceEmojiAddPath,
+  workspaceEmojiImportPath,
+  workspaceEmojiItemPath,
+  workspaceEmojiPath,
 } from "@zeke/shared";
 import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
@@ -238,6 +253,13 @@ import {
   withRetryAfter,
   downloadingTooFast,
   withSentence,
+  customEmojiImageRefused,
+  customEmojiLimitReached,
+  customEmojiNameTaken,
+  customEmojiNotFound,
+  slackEmojiScopeMissing,
+  slackEmojiTryLater,
+  withEmojiDetails,
 } from "./serverRefusals.ts";
 
 /**
@@ -357,6 +379,10 @@ const decodeFileUploadRemoved = Schema.decodeUnknownEffect(FileUploadRemoved);
 const encodeRemoveUnsentUploads = Schema.encodeEffect(RemoveUnsentUploadsRequest);
 const decodeUnsentUploadsRemoved = Schema.decodeUnknownEffect(UnsentUploadsRemoved);
 const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
+const decodeCustomEmojiList = Schema.decodeUnknownEffect(CustomEmojiList);
+const decodeCustomEmojiAdded = Schema.decodeUnknownEffect(CustomEmojiAdded);
+const decodeCustomEmojiRemoved = Schema.decodeUnknownEffect(CustomEmojiRemoved);
+const decodeSlackEmojiImport = Schema.decodeUnknownEffect(SlackEmojiImport);
 const decodeSlackConnectStarted = Schema.decodeUnknownEffect(SlackConnectStarted);
 const decodeSlackConnectFinished = Schema.decodeUnknownEffect(SlackConnectFinished);
 const encodeStartSlackConnect = Schema.encodeEffect(StartSlackConnectRequest);
@@ -484,6 +510,27 @@ export type FileReadFailure = WorkspaceCallFailure | ChannelNotFound | FileNotFo
  */
 export type SlackFileReadFailure =
   FileReadFailure | SlackFileUnreachable | SlackFileTryLater | DownloadingTooFast;
+
+/**
+ * Every way a call on a workspace's custom emoji can fail: a workspace
+ * call's failures, the emoji not being there, a name taken, the limit
+ * reached, an image refused, and for the import from Slack the person's
+ * own account unable to read Slack's emoji, Slack asking to wait, or Slack
+ * not set up or connected.
+ */
+export type CustomEmojiCallFailure =
+  | WorkspaceCallFailure
+  | CustomEmojiNotFound
+  | CustomEmojiNameTaken
+  | CustomEmojiLimitReached
+  | CustomEmojiImageRefused
+  | SlackEmojiScopeMissing
+  | SlackEmojiTryLater
+  | SlackNotSetUp
+  | SlackNotConnected;
+
+/** Every way reading a custom emoji's image can fail. */
+export type CustomEmojiImageReadFailure = WorkspaceCallFailure | CustomEmojiNotFound;
 
 /** Every way reading a Slack person's picture can fail. */
 export type SlackPictureReadFailure = WorkspaceCallFailure | SlackPersonNotFound;
@@ -1201,6 +1248,52 @@ export class ServerApi extends Context.Service<
       slackPersonId: string,
     ): Effect.Effect<FileBody, SlackPictureReadFailure>;
 
+    /** The workspace's custom emoji, from `GET …/emoji`. */
+    listCustomEmoji(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<CustomEmojiList, CustomEmojiCallFailure>;
+
+    /**
+     * Adds a custom emoji named `name` with the image `bytes`, at
+     * `POST …/emoji?name=`, its body the raw bytes.
+     */
+    addCustomEmoji(
+      token: string,
+      workspaceId: string,
+      name: string,
+      bytes: Uint8Array,
+    ): Effect.Effect<CustomEmojiAdded, CustomEmojiCallFailure>;
+
+    /** Removes a custom emoji, at `DELETE …/emoji/<id>`. */
+    removeCustomEmoji(
+      token: string,
+      workspaceId: string,
+      emojiId: string,
+    ): Effect.Effect<CustomEmojiRemoved, CustomEmojiCallFailure>;
+
+    /**
+     * Starts reading a custom emoji's image, at `GET …/emoji/<id>/image`,
+     * as {@link readFile} does: the answer's headers, the body still to read.
+     */
+    readCustomEmojiImage(
+      token: string,
+      workspaceId: string,
+      emojiId: string,
+    ): Effect.Effect<FileBody, CustomEmojiImageReadFailure>;
+
+    /** Where the person stands for the import of Slack's emoji, and the last import. */
+    getSlackEmojiImport(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackEmojiImport, CustomEmojiCallFailure>;
+
+    /** Starts an import of Slack's emoji (owners and admins), at `POST …/emoji/import`. */
+    startSlackEmojiImport(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackEmojiImport, CustomEmojiCallFailure>;
+
     /** The workspace's Slack connection, from `GET /api/workspaces/<id>/slack`. */
     getSlackConnection(
       token: string,
@@ -1217,6 +1310,8 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
       desktopBuild: "installed" | "development",
       purpose?: SlackConnectPurpose,
+      /** Also ask Slack for leave to read the workspace's emoji (an owner's or admin's own account, for the import). */
+      emoji?: boolean,
     ): Effect.Effect<SlackConnectStarted, SlackCallFailure>;
 
     /**
@@ -1583,12 +1678,17 @@ const makeServerApi = ({
     init: RequestOptions,
     refusals: ReadonlyArray<Refusal>,
     decode: (body: unknown) => Effect.Effect<A, unknown>,
+    /** What more a refusal's body says, read into the refusal (an emoji refusal's `reason`). */
+    readDetails: <Failure>(failure: Failure, body: unknown) => Failure = (failure) => failure,
   ): Effect.Effect<A, WorkspaceCallFailure | Refusal> =>
     Effect.gen(function* () {
       const { status, body } = yield* send(path, { ...init, readRefusalBody: true });
       if (status !== 200) {
         return yield* Effect.fail(
-          withSentence(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]), body),
+          readDetails(
+            withSentence(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]), body),
+            body,
+          ),
         );
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
@@ -1848,9 +1948,13 @@ const makeServerApi = ({
         decodeSlackConnection,
       ),
 
-    startSlackConnect: (token, workspaceId, desktopBuild, purpose = "workspace") =>
+    startSlackConnect: (token, workspaceId, desktopBuild, purpose = "workspace", emoji = false) =>
       Effect.gen(function* () {
-        const body = yield* encodeBody(encodeStartSlackConnect({ purpose, desktopBuild }));
+        // `emoji` only when asked: a request without it is exactly the one
+        // from before custom emoji.
+        const body = yield* encodeBody(
+          encodeStartSlackConnect({ purpose, desktopBuild, ...(emoji ? { emoji: true } : {}) }),
+        );
         return yield* sendReadingRefusals(
           workspaceSlackConnectPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
@@ -2288,6 +2392,66 @@ const makeServerApi = ({
         linkPreviewPicturePath(workspaceId, channelId, messageId, position, picture),
         token,
         [...notAllowedOrInvalid, noSuchWorkspace, noSuchChannel, noSuchFile],
+      ),
+
+    listCustomEmoji: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceEmojiPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeCustomEmojiList,
+      ),
+
+    addCustomEmoji: (token, workspaceId, name, bytes) =>
+      sendReadingRefusals(
+        workspaceEmojiAddPath(workspaceId, name),
+        {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream", ...bearer(token) },
+          body: bytes,
+          timeout: "30 seconds",
+        },
+        [noSuchWorkspace, customEmojiNameTaken, customEmojiLimitReached, customEmojiImageRefused],
+        decodeCustomEmojiAdded,
+        withEmojiDetails,
+      ),
+
+    removeCustomEmoji: (token, workspaceId, emojiId) =>
+      sendReadingRefusals(
+        workspaceEmojiItemPath(workspaceId, emojiId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        [noSuchWorkspace, customEmojiNotFound],
+        decodeCustomEmojiRemoved,
+      ),
+
+    readCustomEmojiImage: (token, workspaceId, emojiId) =>
+      openFileBody(customEmojiImagePath(workspaceId, emojiId), token, [
+        ...notAllowedOrInvalid,
+        noSuchWorkspace,
+        customEmojiNotFound,
+      ]),
+
+    getSlackEmojiImport: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceEmojiImportPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeSlackEmojiImport,
+      ),
+
+    startSlackEmojiImport: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceEmojiImportPath(workspaceId),
+        jsonRequest("POST", "{}", bearer(token)),
+        [
+          noSuchWorkspace,
+          slackEmojiScopeMissing,
+          slackEmojiTryLater,
+          slackNotSetUp,
+          slackNotConnected,
+        ],
+        decodeSlackEmojiImport,
+        withEmojiDetails,
       ),
 
     readSlackPicture: (token, workspaceId, slackPersonId) =>

@@ -300,6 +300,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       accountId: string,
       workspaceId: string,
       purpose: SlackConnectPurpose = "workspace",
+      emoji = false,
     ) =>
       Effect.gen(function* () {
         /** Whether the connection in progress is still this start's. */
@@ -323,7 +324,7 @@ const makeSlack = ({ build }: SlackSettings) =>
           started: { accountId, workspaceId, attemptId: undefined, stage: "opening", purpose },
         }));
         const answer = yield* server
-          .startSlackConnect(session.token, workspaceId, build, purpose)
+          .startSlackConnect(session.token, workspaceId, build, purpose, emoji)
           .pipe(Effect.result);
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(
@@ -776,12 +777,15 @@ export class Slack extends Context.Service<
     readonly refreshQuietly: Effect.Effect<void>;
     /**
      * Starts connecting the workspace on screen, or the person's own
-     * account there (`own`): opens Slack in the system browser.
+     * account there (`own`): opens Slack in the system browser. `emoji`
+     * also asks Slack for leave to read the workspace's custom emoji (an
+     * owner's or admin's own account, for Settings › Emoji's import).
      */
     connect(
       accountId: string,
       workspaceId: string,
       purpose?: SlackConnectPurpose,
+      emoji?: boolean,
     ): Effect.Effect<void>;
     /** A finish code, with its attempt, from a `<scheme>://slack` link (`appLinks.ts`). */
     receiveCode(code: SlackFinishCode): Effect.Effect<void>;

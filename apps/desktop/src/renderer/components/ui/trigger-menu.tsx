@@ -8,6 +8,7 @@ import {
   TriggerMenuList as TriggerMenuListPrimitive,
   TriggerMenuSeparator as TriggerMenuSeparatorPrimitive,
   TriggerMenuStatus as TriggerMenuStatusPrimitive,
+  type TriggerDefinition,
 } from "@ui-sdk/react/trigger-menu";
 import type { ComponentProps } from "react";
 import { cn } from "../../lib/utils.ts";
@@ -129,6 +130,7 @@ function TriggerMenuStatus(props: ComponentProps<typeof TriggerMenuStatusPrimiti
 
 export {
   createTriggerMenuController,
+  type TriggerDefinition,
   TriggerMenu,
   TriggerMenuContent,
   type TriggerMenuController,

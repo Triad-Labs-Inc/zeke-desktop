@@ -57,3 +57,13 @@ export function useEmojiNames(): ReadonlyMap<string, string> | null {
   }, []);
   return shown;
 }
+
+/**
+ * The emoji's names once loaded, else `null`, without starting the load:
+ * for the message box, which starts it only when the person starts
+ * writing (`loadEmojiNames` on focus), so a window that only reads never
+ * loads them.
+ */
+export function useLoadedEmojiNames(): ReadonlyMap<string, string> | null {
+  return useSyncExternalStore(subscribe, current);
+}

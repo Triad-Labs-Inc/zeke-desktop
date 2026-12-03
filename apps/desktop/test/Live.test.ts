@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { ChannelsView, LiveView } from "@zeke/shared";
 import { Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
+import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import { Live } from "../src/main/live/Live.ts";
@@ -36,7 +37,7 @@ import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import { installMessageRoutes, makeMessagesWorld, waitForMessages } from "./messagesFakes.ts";
 import { type AccountsOptions, makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 
-type Services = Live | Messages | Channels | Members | Slack | Workspaces | Accounts;
+type Services = Live | Messages | Channels | Members | Slack | CustomEmoji | Workspaces | Accounts;
 
 /** Signs `users` in on this computer, each with a session the fake server knows. */
 const signedIn = (world: TestWorld, users: ReadonlyArray<TestUser>) => {
@@ -1110,6 +1111,57 @@ describe("What the room says", () => {
         }),
       );
       assert.strictEqual(view.workspace?.connection?.workspace?.connectedByName, "Grace");
+    }),
+  );
+
+  it.effect("loads the custom emoji again when the room says they changed", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const emojiPath = `/api/workspaces/${engine}/emoji`;
+      const count = () =>
+        world.server.requests.filter(
+          (request) => request.method === "GET" && request.path === emojiPath,
+        ).length;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          const before = count();
+          room.openSockets(engine)[0]?.notify({ _tag: "CustomEmojiChanged" });
+          yield* waitUntil("emoji reloaded", () => count() > before);
+        }),
+      );
+    }),
+  );
+
+  it.effect("reads only the emoji import again on a Slack change, and only while it is shown", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const count = (path: string) =>
+        world.server.requests.filter((request) => request.method === "GET" && request.path === path)
+          .length;
+      const listPath = `/api/workspaces/${engine}/emoji`;
+      const importPath = `/api/workspaces/${engine}/emoji/import`;
+      const slackPath = `/api/workspaces/${engine}/slack`;
+      const counts = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          const notify = Effect.gen(function* () {
+            const slackBefore = count(slackPath);
+            room.openSockets(engine)[0]?.notify({ _tag: "SlackChanged", linksChanged: false });
+            yield* waitUntil("Slack reloaded", () => count(slackPath) > slackBefore);
+            yield* settleALot;
+          });
+          const listBefore = count(listPath);
+          yield* notify;
+          const hidden = { list: count(listPath) - listBefore, import: count(importPath) };
+          yield* (yield* CustomEmoji).showSettings(true);
+          const importShown = count(importPath);
+          yield* notify;
+          return { hidden, shownImport: count(importPath) - importShown };
+        }),
+      );
+      assert.deepStrictEqual(counts.hidden, { list: 0, import: 0 });
+      assert.strictEqual(counts.shownImport, 1);
     }),
   );
 

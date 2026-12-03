@@ -30,6 +30,10 @@ export const encodeSlackView = Schema.encodeSync(SlackView);
 
 const onWorkspace = Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId });
 const decodeWorkspace = Schema.decodeUnknownOption(onWorkspace);
+/** The person's own account to connect, and whether to ask for Slack's emoji too (the import). */
+const decodeOwnConnect = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, emoji: Schema.optionalKey(Schema.Boolean) }),
+);
 const decodePasted = Schema.decodeUnknownOption(
   Schema.Struct({
     text: Schema.String.check(Schema.isMaxLength(maxPastedSlackCodeLength)),
@@ -129,10 +133,19 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
     [IpcChannel.connectSlack]: withWorkspace("a Slack connect request", (accountId, workspaceId) =>
       slack.connect(accountId, workspaceId, "workspace"),
     ),
-    [IpcChannel.connectOwnSlack]: withWorkspace(
-      "a Slack account connect request",
-      (accountId, workspaceId) => slack.connect(accountId, workspaceId, "own"),
-    ),
+    [IpcChannel.connectOwnSlack]: (input) => {
+      const request = decodeOwnConnect(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.connect(
+              request.value.accountId,
+              request.value.workspaceId,
+              "own",
+              request.value.emoji === true,
+            )
+          : refused("a Slack account connect request"),
+      );
+    },
     [IpcChannel.disconnectOwnSlack]: withWorkspace(
       "a Slack account disconnect request",
       (accountId, workspaceId) => slack.disconnectOwn(accountId, workspaceId),

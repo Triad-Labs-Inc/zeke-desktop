@@ -317,6 +317,8 @@ describe("The Settings sidebar", () => {
       "Accounts",
       "Updates",
       "Slack",
+      // Everyone's but a guest's: the workspace's custom emoji.
+      "Emoji",
       // An owner's: the workspace's link previews.
       "Messages",
     ]);
@@ -327,9 +329,10 @@ describe("The Settings sidebar", () => {
       null,
       null,
       null,
+      null,
     ]);
     expect(within(sectionList()).getByRole("list", { name: engine.name }).textContent).toBe(
-      "SlackMessages",
+      "SlackEmojiMessages",
     );
 
     await user.click(row("Accounts"));
@@ -360,16 +363,18 @@ describe("The Settings sidebar", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Slack"));
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Emoji"));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Messages"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Messages"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(row("Messages"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
 

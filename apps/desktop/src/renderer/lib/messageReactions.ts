@@ -1,6 +1,6 @@
 import { slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
 import type { MessageReactionView, ReactionFailureView, ReactionProblem } from "@zeke/shared";
-import { maxReactionsPerMessage, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
+import { maxReactionsPerMessage, reactionOf } from "@zeke/shared/reactionEmoji";
 
 /**
  * Reactions in the window, as pure functions: how a row carries its
@@ -218,8 +218,9 @@ export const reactBlockedReason = (
 
 /**
  * What a pick of `picked` in the emoji picker does on a message with
- * `reactions`: the press of its canonical form (`reactionEmojiOf`, so the
- * same heart from two pickers is one reaction), adding it, or taking it
+ * `reactions`: the press of its canonical form (`reactionOf`: a Unicode
+ * emoji by `reactionEmojiOf`, so the same heart from two pickers is one
+ * reaction, or a workspace's custom emoji as `:name:`), adding it, or taking it
  * back when the reader already reacted with it; `full` for a new emoji on
  * a message that carries the most already (the picker says so:
  * {@link reactionsFullReason}); `null` when it is no reaction's emoji.
@@ -228,7 +229,7 @@ export const pickedReaction = (
   reactions: ReadonlyArray<ShownReaction>,
   picked: string,
 ): { readonly emoji: string; readonly on: boolean } | "full" | null => {
-  const emoji = reactionEmojiOf(picked);
+  const emoji = reactionOf(picked);
   if (emoji === null) {
     return null;
   }

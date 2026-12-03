@@ -33,6 +33,7 @@ import { useRowsBlocked } from "../lib/rowsBlocked.ts";
 import { useAnnouncedLines } from "../lib/useAnnouncedLine.ts";
 import { cn } from "../lib/utils.ts";
 import { EmojiPickerPanel, emojiPopoverClass } from "./composer-emoji.tsx";
+import { CustomReactionName, ReactionFace } from "./custom-emoji.tsx";
 import { barButtonClass } from "./message-actions.tsx";
 import { FailedChangeLine } from "./message-edit.tsx";
 import { Button, buttonVariants } from "./ui/button.tsx";
@@ -438,12 +439,13 @@ export function ListReactionTooltip({
           return reaction === undefined ? null : (
             <>
               <span aria-hidden="true" className="text-sm/[18px]">
-                {reaction.emoji}
+                <ReactionFace emoji={reaction.emoji} size="tip" />
               </span>
               <span id={describedId}>
                 {reactorsPieces(reaction).map((piece, index) =>
                   piece.name ? <bdi key={index}>{piece.text}</bdi> : piece.text,
                 )}
+                <CustomReactionName emoji={reaction.emoji} />
                 {off !== null ? (
                   <span className="block text-background/70">{off}</span>
                 ) : note === null ? null : (
@@ -665,7 +667,7 @@ export function ReactionPills({
             className={cn(!canReact && "data-disabled:opacity-100")}
           >
             <span aria-hidden="true" className="text-sm/[18px] font-normal">
-              {reaction.emoji}
+              <ReactionFace emoji={reaction.emoji} />
             </span>
             <span aria-hidden="true">{reaction.count}</span>
           </PlainToggle>
@@ -960,7 +962,10 @@ export function ReactionFailureLines({
       messageId={messageId}
       line={
         <>
-          <span className="text-sm/[18px]">{failure.emoji}</span> {reactionProblemLine(failure)}
+          <span className="text-sm/[18px]">
+            <ReactionFace emoji={failure.emoji} />
+          </span>{" "}
+          {reactionProblemLine(failure)}
         </>
       }
       announce={announced.has(failure.emoji)}

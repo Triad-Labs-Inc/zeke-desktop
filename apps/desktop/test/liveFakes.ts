@@ -28,6 +28,12 @@ import {
 } from "../src/main/notificationSettings/NotificationSettings.ts";
 import type { NotificationContent } from "../src/main/notifications/notificationRules.ts";
 import { Notifications, Notifier } from "../src/main/notifications/Notifications.ts";
+import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
+import {
+  type CustomEmojiRoutes,
+  installCustomEmojiRoutes,
+  makeCustomEmojiListener,
+} from "./customEmojiFakes.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Slack } from "../src/main/slack/Slack.ts";
 import { UnreadListener } from "../src/main/unread/Unread.ts";
@@ -325,6 +331,8 @@ export interface LiveWorld {
   readonly notifier: FakeNotifier;
   readonly slackRoutes: SlackRoutes;
   readonly slackViews: ReturnType<typeof makeSlackListener>;
+  readonly emojiRoutes: CustomEmojiRoutes;
+  readonly emojiViews: ReturnType<typeof makeCustomEmojiListener>;
 }
 
 /** The live world over `world`'s server; installs the check, notification settings and Slack routes on it. */
@@ -332,7 +340,10 @@ export const makeLiveWorld = (world: TestWorld): LiveWorld => {
   installLiveCheckRoute(world.server);
   const { settings } = installNotificationSettingsRoutes(world.server);
   const slackRoutes = installSlackRoutes(world.server);
+  const emojiRoutes = installCustomEmojiRoutes(world.server);
   return {
+    emojiRoutes,
+    emojiViews: makeCustomEmojiListener(),
     room: makeFakeRoom(world.server),
     liveViews: makeLiveListener(),
     unreadViews: makeUnreadListener(),
@@ -383,9 +394,13 @@ export const liveLayer = (
     Layer.provide([server, world.browser.layer, liveWorld.slackViews.layer]),
     Layer.provideMerge(notifications),
   );
+  const customEmoji = CustomEmoji.layer.pipe(
+    Layer.provide([server, liveWorld.emojiViews.layer]),
+    Layer.provideMerge(slack),
+  );
   return Live.layer({ serverAddress: address }).pipe(
     Layer.provide([server, liveWorld.room.layer, liveWorld.liveViews.layer]),
-    Layer.provideMerge(slack),
+    Layer.provideMerge(customEmoji),
   );
 };
 

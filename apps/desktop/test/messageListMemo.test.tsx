@@ -449,6 +449,38 @@ const withPreviews = () =>
       : message,
   );
 
+/** A custom emoji view of the workspace with `emoji`. */
+const emojiOf = (emoji: ReadonlyArray<{ id: string; name: string }>) => ({
+  _tag: "CustomEmojiView" as const,
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded" as const,
+    emoji: emoji.map((one) => ({
+      ...one,
+      aliases: [],
+      animated: false,
+      width: 64,
+      height: 64,
+      source: "zeke" as const,
+      addedBy: null,
+      addedAt: "2026-10-01T00:00:00.000Z",
+      canRemove: false,
+    })),
+    limit: 2000,
+    canAdd: true,
+    canImport: false,
+    slackImport: null,
+    adding: false,
+    addFailure: null,
+    removing: [],
+    removeFailure: null,
+    startingImport: false,
+    importFailure: null,
+  },
+  notice: null,
+});
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -671,6 +703,28 @@ describe("Adding a message to the list", () => {
         quickReactions: ["🚀", "👍", "✅"],
       }),
     );
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row when the custom emoji change: only the `:name:` they draw", async () => {
+    const messages = manyMessages(loaded).map((one, index) =>
+      index === 3 ? { ...one, text: "Shipped :stone: today" } : one,
+    );
+    const zeke = renderList(messages);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushCustomEmoji(emojiOf([{ id: "e-1", name: "stone" }])));
+    expect(within(list).getByRole("img", { name: ":stone:" })).toBeTruthy();
+    // An add's progress changes nothing the leaves draw: nothing renders.
+    act(() =>
+      zeke.pushCustomEmoji({
+        ...emojiOf([{ id: "e-1", name: "stone" }]),
+        workspace: { ...emojiOf([{ id: "e-1", name: "stone" }]).workspace, adding: true },
+      }),
+    );
+    act(() => zeke.pushCustomEmoji(emojiOf([{ id: "e-2", name: "other" }])));
+    expect(within(list).queryByRole("img", { name: ":stone:" })).toBeNull();
     expect(renders).not.toHaveBeenCalled();
   });
 
