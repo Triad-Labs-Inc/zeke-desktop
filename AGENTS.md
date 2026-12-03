@@ -287,7 +287,9 @@ A pnpm workspace run by Turborepo.
   message's files are `message-files.tsx` (its pictures and file
   cards), `message-video.tsx` (a video's tile and its player, with
   `components/ui/seek-bar.tsx` and `lib/mediaPlayback.ts`, the rules every
-  player shares: how a time reads, one plays at a time), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
+  player shares: how a time reads, one plays at a time),
+  `message-audio.tsx` (a sound's row among the cards, that plays in
+  place), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
   (the main process's files view and the window's one large view) and
   `lib/useMessageFiles.ts` (the files view's store, read per file, and
   their contexts), with `lib/filesWidth.ts` (each list's measured column
@@ -837,7 +839,8 @@ ui-sdk.dev) as the behaviour layer underneath.
   dots, `connected`, `working` in clay and `attention` in
   `--destructive`), and a message video's scrims and control bar
   (`--video-scrim`, `--video-scrim-hover`, `--video-bar`, dark in both
-  themes), and the small grey Slack mark after a linked
+  themes), and the part of a sound played (`--media-played`, the seek
+  bar's card tone), and the small grey Slack mark after a linked
   channel's name (`--slack-mark`), and the blue of links in a message
   (`--link`, also the focus ring of the message box alone, at 65%;
   every other focus ring stays `--ring`), the grey of a
@@ -2609,6 +2612,11 @@ too. The traps:
   (`setAttachmentPreview`'s `durationMillis`), which go with the start and
   the preview; with none it goes with neither, and the tile is a plain
   card with a film icon.
+- A sound's upload waits the same way for its length alone, read by an
+  `<audio>` of the window's own (`imageWork.readSoundLength`, from its
+  `File` or the whole file `readAttachmentImage` hands it, chosen ones
+  read one at a time with the videos), handed over with no preview; one
+  whose length could not be read in time goes with none.
 - An image's upload waits for the window's preview, at most
   `previewWaitMillis`: its width and height go with the start, and the
   server takes a preview only between piece 1 and the completion. Every
@@ -2693,7 +2701,18 @@ messages and downloads their files; the rules are at the top of
   and no stall timer: a paused player leaves its request idle, and
   unmounting the player cancels it. The tile mounts the `<video>` only on
   a press, with `preload="none"`, so nothing of a video is fetched before
-  play; its poster is the file's preview (a `preview` address).
+  play; its poster is the file's preview (a `preview` address). A
+  sound is a row a card's size among the message's cards
+  (`message-audio.tsx`, the shape `audio`), which mounts its `<audio>`
+  the same way, on the first press with `preload="none"`; a video and a
+  sound share the one player at a time (`claimPlayback`). Settings covers
+  the main column without unmounting it, so opening it pauses whatever
+  plays (`pausePlayback` in `useSettings.ts`). The row shows its
+  download where its time shows, in a card's words, announced as a
+  card's is; a sound the server no longer has, or `unplayable`, is the
+  plain card, and the focus in the row or tile moves to the card's
+  button (`useFocusKeptOnSwap`), or for the gone card, which has none,
+  to the list's text box or the list (`listTextBox`), never to the page.
 - A failed play is judged by the main process, never the window: the
   player's `error` reads the same for a codec Chromium lacks and for a
   503 while offline, so the window calls `mediaPlayFailed`, and only a
@@ -6003,14 +6022,17 @@ chooser and drop, the import against real Slack (the reconnect with
 `emoji: true` and its progress) and the section in both themes are for
 a maintainer to confirm on a Mac.
 
-Video in messages (0.1.14: the media kinds, `?media=1`, the scheme's
-`media` address and its ranges, the poster and length at send time, the
-tile and its player) has run in tests: the server against the local
-Postgres with an in-memory store, the main process with the fake server's
-ranges, and the window in jsdom, where no video plays. Playing, seeking
-and full screen in a real window, ranges through Electron's scheme to
-Chromium's player, a poster grabbed from a real MP4, WebM and MOV, and R2
-answering a range through the binding are for a maintainer to confirm.
+Video and sound in messages (0.1.14: the media kinds, `?media=1`, the
+scheme's `media` address and its ranges, the poster and length at send
+time, the video's tile and its player, the sound's row) have run in
+tests: the server against the local Postgres with an in-memory store, the
+main process with the fake server's ranges, and the window in jsdom,
+where nothing plays. Playing, seeking and full screen in a real window,
+an MP3 and an M4A playing and seeking in their row, a sound's length read
+at send time, ranges through Electron's scheme to Chromium's player, a
+poster grabbed from a real MP4, WebM and MOV, the row's look in both
+themes, and R2 answering a range through the binding are for a
+maintainer to confirm.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

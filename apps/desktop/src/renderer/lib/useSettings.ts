@@ -8,6 +8,7 @@ import {
   type SettingsSubpage,
 } from "./settingsSections.ts";
 import { findSelectedEntry } from "./workspaces.ts";
+import { pausePlayback } from "./mediaPlayback.ts";
 
 export interface SettingsController {
   /** The section on screen, or `undefined` while Settings is closed. */
@@ -156,6 +157,9 @@ export function useSettings(
   useLayoutEffect(() => {
     if (isOpen) {
       returnFocusTo.current = document.activeElement;
+      // The main column stays mounted, hidden, under Settings: a video or a
+      // sound playing there would go on with no control in sight.
+      pausePlayback();
       return;
     }
     const stored = returnFocusTo.current;

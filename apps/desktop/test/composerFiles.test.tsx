@@ -187,6 +187,9 @@ const attachment = (
 const chosenVideo = (id: string, name: string) =>
   attachment(id, name, { media: "mp4", status: "waiting", uploadedBytes: 0, wantsPreview: true });
 
+const waitingSound = (wantsPreview: boolean) =>
+  attachment("a-1", "hum.mp3", { media: "mp3", status: "waiting", uploadedBytes: 0, wantsPreview });
+
 const draftWith = (
   attachments: ReadonlyArray<AttachmentEncoded>,
   extra: Partial<DraftEncoded> = {},
@@ -925,6 +928,162 @@ describe("Image previews", () => {
     // The previews' queue is the whole window's: free it for the tests after.
     act(() => posters[1]!({ poster: null, durationMillis: 1000 }));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(2));
+  });
+
+  it("give a dropped sound its length, read by a player of its own, with no picture", async () => {
+    const readSoundLength = vi.spyOn(imageWork, "readSoundLength").mockResolvedValue(221_000);
+    const makeVideoPoster = vi.spyOn(imageWork, "makeVideoPoster");
+    const makePreview = vi.spyOn(imageWork, "makePreview");
+    const hum = new File(["hum"], "hum.mp3", { type: "audio/mpeg" });
+    const zeke = show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "hum.mp3", {
+            media: "mp3",
+            size: hum.size,
+            status: "waiting",
+            uploadedBytes: 0,
+            wantsPreview: true,
+          }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([hum]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([hum]));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(readSoundLength).toHaveBeenCalledWith(hum);
+    expect(makeVideoPoster).not.toHaveBeenCalled();
+    expect(makePreview).not.toHaveBeenCalled();
+    expect(callsOf(zeke, "setAttachmentPreview")[0]?.args).toEqual([
+      "a-1",
+      null,
+      null,
+      null,
+      221_000,
+    ]);
+    expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
+  });
+
+  it("read nothing of a sound whose upload does not wait for its length", async () => {
+    const readSoundLength = vi.spyOn(imageWork, "readSoundLength");
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "hum.mp3", { media: "mp3", status: "uploading", wantsPreview: false }),
+        chosenVideo("a-2", "two.mp4"),
+      ]),
+      attachmentImage: new Uint8Array([7, 7, 7]),
+    });
+    vi.spyOn(imageWork, "makeVideoPoster").mockResolvedValue({ poster: null, durationMillis: 1 });
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([["a-2"]]);
+    expect(readSoundLength).not.toHaveBeenCalled();
+  });
+
+  it("let a sound's whole read go once its upload stops waiting, and read the next video", async () => {
+    const readSoundLength = vi.spyOn(imageWork, "readSoundLength").mockResolvedValue(5_000);
+    const posters: Array<(made: { poster: null; durationMillis: number }) => void> = [];
+    vi.spyOn(imageWork, "makeVideoPoster").mockImplementation(
+      () => new Promise((resolve) => posters.push(resolve)),
+    );
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: channelsWith(),
+      messages: messagesView(),
+      attachments: draftWith([waitingSound(true)]),
+      attachmentImage: new Uint8Array([7, 7, 7]),
+    });
+    const soundRead = Promise.withResolvers<Uint8Array | null>();
+    const reads = vi
+      .spyOn(window.zeke, "readAttachmentImage")
+      .mockImplementationOnce(() => soundRead.promise);
+    render(<App />);
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    act(() =>
+      zeke.pushAttachments(draftWith([waitingSound(false), chosenVideo("a-2", "two.mp4")])),
+    );
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    expect(reads.mock.calls[1]?.[1]).toBe("a-2");
+    await act(async () => {
+      soundRead.resolve(new Uint8Array([1, 2, 3]));
+      await soundRead.promise;
+    });
+    await waitFor(() => expect(posters).toHaveLength(1));
+    act(() =>
+      zeke.pushAttachments(
+        draftWith([
+          waitingSound(false),
+          chosenVideo("a-2", "two.mp4"),
+          chosenVideo("a-3", "three.mp4"),
+        ]),
+      ),
+    );
+    act(() => posters[0]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(posters).toHaveLength(2));
+    expect(reads.mock.calls.map((call) => call[1])).toEqual(["a-1", "a-2", "a-3"]);
+    act(() => posters[1]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(2));
+    expect(callsOf(zeke, "setAttachmentPreview").map((call) => call.args[0])).toEqual([
+      "a-2",
+      "a-3",
+    ]);
+    expect(readSoundLength).not.toHaveBeenCalled();
+  });
+
+  it("hand over a sound with no length when its player could not read one", async () => {
+    vi.spyOn(imageWork, "readSoundLength").mockRejectedValue(new Error("Not a sound"));
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "odd.wav", {
+          media: "wav",
+          status: "waiting",
+          uploadedBytes: 0,
+          wantsPreview: true,
+        }),
+      ]),
+      attachmentImage: new Uint8Array([1, 2, 3]),
+    });
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([["a-1"]]);
+    const [id, preview, width, height, length] = callsOf(zeke, "setAttachmentPreview")[0]!.args;
+    expect([id, preview, width, height, length ?? null]).toEqual(["a-1", null, null, null, null]);
+  });
+
+  it("read the whole bytes of a chosen video and a chosen sound one at a time", async () => {
+    const posters: Array<(made: { poster: null; durationMillis: number }) => void> = [];
+    vi.spyOn(imageWork, "makeVideoPoster").mockImplementation(
+      () => new Promise((resolve) => posters.push(resolve)),
+    );
+    const readSoundLength = vi.spyOn(imageWork, "readSoundLength").mockResolvedValue(9_000);
+    const zeke = show({
+      attachments: draftWith([
+        chosenVideo("a-1", "one.mp4"),
+        attachment("a-2", "two.m4a", {
+          media: "m4a",
+          status: "waiting",
+          uploadedBytes: 0,
+          wantsPreview: true,
+        }),
+      ]),
+      attachmentImage: new Uint8Array([7, 7, 7]),
+    });
+    await waitFor(() => expect(posters).toHaveLength(1));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([["a-1"]]);
+    act(() => posters[0]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(2));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([
+      ["a-1"],
+      ["a-2"],
+    ]);
+    expect(readSoundLength).toHaveBeenCalledTimes(1);
+    expect(callsOf(zeke, "setAttachmentPreview")[1]?.args).toEqual([
+      "a-2",
+      null,
+      null,
+      null,
+      9_000,
+    ]);
   });
 
   it("hand over a video's length alone when no frame could be drawn", async () => {

@@ -1207,15 +1207,19 @@ function RowBar({
   /** A change of its previews is on its way: "Show previews" waits for it. */
   previewChangeOut: boolean;
   previewActions: PreviewActions;
-  /** Its files (`filesKeyOf`): a video offers its download here too. */
+  /** Its files (`filesKeyOf`): a video and a sound offer their download here too. */
   filesKey: string | null;
 }) {
   const { people, inChannel } = useMentionPeople();
   const filePlace = useContext(MessagePlaceContext);
   const fileActions = useMessageFileActions();
-  // A video's tile has no card to press, so its download is here too.
+  // A video's tile and a sound's row have no card to press, so their download is here too.
   const downloadable = useMemo(
-    () => filesOfKey(filesKey).filter((file) => shapeOf(file) === "video"),
+    () =>
+      filesOfKey(filesKey).filter((file) => {
+        const shape = shapeOf(file);
+        return shape === "video" || shape === "audio";
+      }),
     [filesKey],
   );
   const blocked = useRowsBlocked();

@@ -56,6 +56,48 @@ describe("A seek bar", () => {
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     fireEvent.pointerDown(slider, { button: 0, clientX: 10, pointerId: 1 });
     expect(onSeek).not.toHaveBeenCalled();
-    expect(slider.firstElementChild!.children).toHaveLength(1);
+    expect(slider.querySelector("[data-seek-thumb]")).toBeNull();
+  });
+
+  it("in the card tone, fills the played part in the played colour and shows its thumb only while it plays", () => {
+    const onSeek = vi.fn<(millis: number) => void>();
+    const { rerender } = render(
+      <SeekBar
+        tone="card"
+        currentMillis={30_000}
+        durationMillis={120_000}
+        label="Seek hum.mp3"
+        valueText="0:30 of 2:00"
+        stepMillis={5000}
+        onSeek={onSeek}
+      />,
+    );
+    const slider = screen.getByRole("slider", { name: "Seek hum.mp3" });
+    const track = slider.firstElementChild!;
+    expect(track.className).toContain("bg-input");
+    const played = track.firstElementChild;
+    const thumb = slider.querySelector("[data-seek-thumb]");
+    if (!(played instanceof HTMLElement) || !(thumb instanceof HTMLElement)) {
+      throw new Error("No fill or thumb");
+    }
+    expect(played.className).toContain("bg-media-played");
+    expect(played.style.width).toBe("25%");
+    // Shown on hover or focus while paused, always while it plays.
+    expect(thumb.hasAttribute("data-shown")).toBe(false);
+    rerender(
+      <SeekBar
+        tone="card"
+        playing
+        currentMillis={30_000}
+        durationMillis={120_000}
+        label="Seek hum.mp3"
+        valueText="0:30 of 2:00"
+        stepMillis={5000}
+        onSeek={onSeek}
+      />,
+    );
+    expect(thumb.hasAttribute("data-shown")).toBe(true);
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(onSeek).toHaveBeenCalledWith(35_000);
   });
 });

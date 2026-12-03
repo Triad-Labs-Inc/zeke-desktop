@@ -173,19 +173,27 @@ export interface MadeVideoPoster {
 export const posterFrameSeconds = (durationSeconds: number | null) =>
   durationSeconds === null ? 0 : Math.min(1, durationSeconds / 10);
 
-/** Resolves once `video` fires `event`, rejects on `error`. */
+/**
+ * Resolves once `video` fires `event`, rejects on `error` or when it has
+ * not come within `previewTimeLimitMillis`, so a stalled player lets its
+ * bytes go.
+ */
 const videoEvent = (video: HTMLVideoElement, event: "loadeddata" | "seeked") =>
   new Promise<void>((resolve, reject) => {
-    const done = () => {
+    const stop = () => {
+      clearTimeout(timer);
       video.removeEventListener(event, done);
       video.removeEventListener("error", failed);
+    };
+    const done = () => {
+      stop();
       resolve();
     };
     const failed = () => {
-      video.removeEventListener(event, done);
-      video.removeEventListener("error", failed);
+      stop();
       reject(new Error("The video could not be read."));
     };
+    const timer = setTimeout(failed, previewTimeLimitMillis);
     video.addEventListener(event, done);
     video.addEventListener("error", failed);
   });
@@ -194,7 +202,9 @@ const videoEvent = (video: HTMLVideoElement, event: "loadeddata" | "seeked") =>
  * Reads `video` in a player of its own, muted and never shown, from an
  * object URL of the person's own bytes (the page's policy allows `blob:`
  * in `media-src` for this), and draws one frame as its poster, encoded as
- * an image's preview is. The URL and the player go when it ends.
+ * an image's preview is. The URL and the player go when it ends, also
+ * when a step stalls past its time limit (`videoEvent`), as a sound's
+ * length does.
  */
 async function makeVideoPosterInBrowser(video: Blob): Promise<MadeVideoPoster | null> {
   const url = URL.createObjectURL(video);
@@ -229,10 +239,51 @@ async function makeVideoPosterInBrowser(video: Blob): Promise<MadeVideoPoster | 
   }
 }
 
-/** The browser's image work; tests replace both (jsdom decodes no image and plays no video). */
+/** How long a sound's player may take to read its length before it gives none. */
+export const soundLengthReadMillis = previewTimeLimitMillis;
+
+/**
+ * Reads `sound`'s length in a player of its own, never heard, from an
+ * object URL of the person's own bytes (`blob:` in `media-src`, as for a
+ * video's poster): `null` when its player gives none, or none within
+ * {@link soundLengthReadMillis}. It settles on its own time limit, and
+ * the URL and the player go then, so a stalled read never holds the
+ * bytes.
+ */
+function readSoundLengthInBrowser(sound: Blob): Promise<number | null> {
+  const url = URL.createObjectURL(sound);
+  const player = document.createElement("audio");
+  player.muted = true;
+  player.preload = "metadata";
+  return new Promise<number | null>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (length: number | null) => {
+      clearTimeout(timer);
+      player.removeEventListener("loadedmetadata", loaded);
+      player.removeEventListener("error", failed);
+      player.removeAttribute("src");
+      player.load();
+      URL.revokeObjectURL(url);
+      resolve(length);
+    };
+    const loaded = () => settle(playerDurationMillis(player.duration));
+    const failed = () => settle(null);
+    player.addEventListener("loadedmetadata", loaded);
+    player.addEventListener("error", failed);
+    timer = setTimeout(failed, soundLengthReadMillis);
+    player.src = url;
+  });
+}
+
+/**
+ * The browser's image work, which includes a sound's length (read by a
+ * player, as a video's poster is); tests replace each (jsdom decodes no
+ * image and plays no media).
+ */
 export const imageWork = {
   makePreview: makePreviewInBrowser,
   makeVideoPoster: makeVideoPosterInBrowser,
+  readSoundLength: readSoundLengthInBrowser,
 };
 
 /**
@@ -267,30 +318,13 @@ export function oneAtATime(holdMillis: number) {
 const previewQueue = oneAtATime(previewQueueHoldMillis);
 
 /**
- * {@link imageWork}'s poster and length of `video`, read in turn with
- * every preview (one decode at a time), or `null` when it fails or takes
- * longer than {@link previewTimeLimitMillis} once begun.
- */
-export function videoPosterOf(video: Blob): Promise<MadeVideoPoster | null> {
-  return previewQueue(() => {
-    const busy = imageWork.makeVideoPoster(video).catch(() => null);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), previewTimeLimitMillis);
-    });
-    const result = Promise.race([busy, late]).finally(() => clearTimeout(timer));
-    return { busy, result };
-  });
-}
-
-/**
- * {@link imageWork}'s preview of `image`, made in turn with every other
- * (one decode at a time), or `null` when it fails or takes longer than
+ * `work` run in turn with every other preview (one decode at a time),
+ * answering `null` when it fails or takes longer than
  * {@link previewTimeLimitMillis} once begun.
  */
-export function previewOf(image: Blob): Promise<MadePreview | null> {
-  return previewQueue(() => {
-    const busy = imageWork.makePreview(image).catch(() => null);
+const inTurn = <T>(work: () => Promise<T | null>): Promise<T | null> =>
+  previewQueue(() => {
+    const busy = work().catch(() => null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), previewTimeLimitMillis);
@@ -298,4 +332,15 @@ export function previewOf(image: Blob): Promise<MadePreview | null> {
     const result = Promise.race([busy, late]).finally(() => clearTimeout(timer));
     return { busy, result };
   });
-}
+
+/** {@link imageWork}'s poster and length of `video`, in turn ({@link inTurn}). */
+export const videoPosterOf = (video: Blob): Promise<MadeVideoPoster | null> =>
+  inTurn(() => imageWork.makeVideoPoster(video));
+
+/** {@link imageWork}'s length of `sound`, in turn ({@link inTurn}). */
+export const soundLengthOf = (sound: Blob): Promise<number | null> =>
+  inTurn(() => imageWork.readSoundLength(sound));
+
+/** {@link imageWork}'s preview of `image`, in turn ({@link inTurn}). */
+export const previewOf = (image: Blob): Promise<MadePreview | null> =>
+  inTurn(() => imageWork.makePreview(image));

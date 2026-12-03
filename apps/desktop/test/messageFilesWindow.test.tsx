@@ -1186,6 +1186,41 @@ describe("videos in a saved message", () => {
     ]);
   });
 
+  it("hands the focus in its tile to the card's button when it turns out unplayable", async () => {
+    const zeke = renderFiles([message("m-1", "Fake.", { files: [clip("f-1", "fake.mp4")] })]);
+    const list = await mainList();
+    within(list).getByRole("button", { name: "Play fake.mp4" }).focus();
+    act(() => {
+      zeke.pushMessageFiles({
+        ...noMessageFilesView,
+        unplayable: [{ accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" }],
+      });
+    });
+    expect(document.activeElement).toBe(
+      within(list).getByRole("button", { name: "Download fake.mp4" }),
+    );
+  });
+
+  it("never says a play failed once the person pressed play again before the judgement", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "Offline.", { files: [clip("f-1", "far.mp4")] })]);
+    const judged = Promise.withResolvers<MessageFilesViewEncoded>();
+    vi.spyOn(window.zeke, "mediaPlayFailed").mockReturnValue(judged.promise);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play far.mp4" }));
+    act(() => {
+      fireEvent.error(list.querySelector("video")!);
+    });
+    await user.click(within(list).getByRole("button", { name: "Play far.mp4" }));
+    await act(async () => {
+      judged.resolve(noMessageFilesView);
+      await judged.promise;
+    });
+    expect(list.querySelector("video")).not.toBeNull();
+    expect(list.textContent).not.toContain("couldn't play");
+  });
+
   it("hands the focus to its pause button once pressed, and keeps the bar while the keyboard is in it", async () => {
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
     renderFiles([message("m-1", "Run.", { files: [clip("f-1", "engine.mp4")] })]);
@@ -1249,5 +1284,420 @@ describe("videos in a saved message", () => {
     expect(shared.style.width).toBe("320px");
     expect(within(tiles).getByRole("button", { name: "Open sign.jpg" }).style.width).toBe("150px");
     expect(within(list).getByRole("list", { name: "Files" })).toBeTruthy();
+  });
+});
+
+const sound = (id: string, name: string, extra: Partial<FileEncoded> = {}): FileEncoded => ({
+  id,
+  name,
+  size: 4_200_000,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+  media: { kind: "mp3", durationMillis: 843_000, pages: null },
+  ...extra,
+});
+
+describe("sounds in a saved message", () => {
+  afterEach(() => {
+    forgetPlaybackForTests();
+  });
+
+  it("shows a row with its name, its length and Download, and loads nothing of it before play", async () => {
+    renderFiles([message("m-1", "Listen.", { files: [sound("f-1", "hum.mp3")] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "hum.mp3" });
+    expect(row.hasAttribute("data-audio-row")).toBe(true);
+    expect(within(row).getByRole("button", { name: "Play hum.mp3" })).toBeTruthy();
+    expect(within(row).getByText("14:03")).toBeTruthy();
+    const seek = within(row).getByRole("slider", { name: "Seek hum.mp3" });
+    expect(seek.getAttribute("aria-valuetext")).toBe("0:00 of 14:03");
+    expect(within(row).getByRole("button", { name: "Download hum.mp3" })).toBeTruthy();
+    // No player, so no request for the sound, until the person presses play.
+    expect(list.querySelector("audio")).toBeNull();
+  });
+
+  it("shows no length before play when none is known", async () => {
+    renderFiles([
+      message("m-1", "Unknown.", {
+        files: [
+          sound("f-1", "raw.wav", { media: { kind: "wav", durationMillis: null, pages: null } }),
+        ],
+      }),
+    ]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "raw.wav" });
+    expect(row.textContent).toBe("raw.wav");
+    expect(
+      within(row).getByRole("slider", { name: "Seek raw.wav" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("plays from the app's media address once pressed, with its time line and pause", async () => {
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve());
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "Listen.", { files: [sound("f-1", "hum.mp3")] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "hum.mp3" });
+    await user.click(within(row).getByRole("button", { name: "Play hum.mp3" }));
+    const audio = row.querySelector("audio")!;
+    expect(audio.getAttribute("src")).toBe(messageMediaUrl(placeOf("m-1", "f-1")));
+    expect(audio.getAttribute("preload")).toBe("none");
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(within(row).getByText("0:00 / 14:03")).toBeTruthy();
+    act(() => {
+      fireEvent.play(audio);
+    });
+    const pause = within(row).getByRole("button", { name: "Pause hum.mp3" });
+    act(() => {
+      audio.currentTime = 221;
+      fireEvent.timeUpdate(audio);
+    });
+    expect(within(row).getByText("3:41 / 14:03")).toBeTruthy();
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    await user.click(pause);
+    expect(pauseSpy).toHaveBeenCalled();
+  });
+
+  it("skips five seconds on the arrow keys while the focus is in the row", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "Listen.", { files: [sound("f-1", "hum.mp3")] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "hum.mp3" });
+    const play = within(row).getByRole("button", { name: "Play hum.mp3" });
+    await user.click(play);
+    const audio = row.querySelector("audio")!;
+    fireEvent.keyDown(play, { key: "ArrowRight" });
+    fireEvent.keyDown(play, { key: "ArrowRight" });
+    expect(audio.currentTime).toBe(10);
+    fireEvent.keyDown(within(row).getByRole("button", { name: "Download hum.mp3" }), {
+      key: "ArrowLeft",
+    });
+    expect(audio.currentTime).toBe(5);
+    // The seek bar moves by its own keys, once.
+    fireEvent.keyDown(within(row).getByRole("slider", { name: "Seek hum.mp3" }), {
+      key: "ArrowRight",
+    });
+    expect(audio.currentTime).toBe(10);
+  });
+
+  it("plays one at a time: a sound pauses a playing video, and a video a playing sound", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const paused = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "Watch.", { files: [clip("f-1", "one.mp4")] }),
+      message("m-2", "Listen.", { files: [sound("f-2", "two.mp3")] }),
+    ]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play one.mp4" }));
+    await user.click(within(list).getByRole("button", { name: "Play two.mp3" }));
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(paused.mock.contexts[0]).toBe(list.querySelector("video"));
+    // The video started again (its own play button, or the system's media keys).
+    act(() => {
+      fireEvent.play(list.querySelector("video")!);
+    });
+    expect(paused).toHaveBeenCalledTimes(2);
+    expect(paused.mock.contexts[1]).toBe(list.querySelector("audio"));
+  });
+
+  it("stops when it goes away with its channel", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const paused = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Listen.", { files: [sound("f-1", "hum.mp3")] })]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play hum.mp3" }));
+    const audio = list.querySelector("audio")!;
+    act(() => {
+      zeke.pushMessages(messagesView([]));
+    });
+    expect(document.querySelector("audio")).toBeNull();
+    expect(paused.mock.contexts).toContain(audio);
+  });
+
+  it("asks the main process to judge a failed play, says so after its length, and keeps the focus", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Offline.", { files: [sound("f-1", "far.mp3")] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "far.mp3" });
+    await user.click(within(row).getByRole("button", { name: "Play far.mp3" }));
+    const seek = within(row).getByRole("slider", { name: "Seek far.mp3" });
+    seek.focus();
+    act(() => {
+      fireEvent.error(row.querySelector("audio")!);
+    });
+    expect(row.querySelector("audio")).toBeNull();
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "mediaPlayFailed", accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" },
+    ]);
+    // Nothing that held the focus went: it stays where it was.
+    expect(document.activeElement).toBe(seek);
+    expect(await within(row).findByText("14:03 · couldn't play, try again")).toBeTruthy();
+    await user.click(within(row).getByRole("button", { name: "Play far.mp3" }));
+    expect(row.querySelector("audio")).not.toBeNull();
+    expect(within(row).getByText("0:00 / 14:03")).toBeTruthy();
+  });
+
+  it("turns into a card that downloads once the main process says it cannot play here", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Odd.", { files: [sound("f-1", "odd.mp3")] })]);
+    const list = await mainList();
+    act(() => {
+      zeke.pushMessageFiles({
+        ...noMessageFilesView,
+        unplayable: [{ accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" }],
+      });
+    });
+    expect(list.querySelector("[data-audio-row]")).toBeNull();
+    expect(within(list).getByText("Sound · 4.2 MB · can't play this here")).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Download odd.mp3" }));
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("downloads from its own Download button and from the message's More menu", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Listen.", { files: [sound("f-1", "hum.mp3")] })]);
+    const list = await mainList();
+    const row = rowOf(list, "m-1");
+    await user.click(within(row).getByRole("button", { name: "Download hum.mp3" }));
+    await user.hover(row);
+    await user.click(
+      within(within(row).getByRole("toolbar", { name: "Message actions" })).getByRole("button", {
+        name: "More",
+      }),
+    );
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitem", { name: "Download hum.mp3" }));
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+      { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
+    ]);
+  });
+
+  it("stacks sound rows among the cards, in the files' order, under the tiles", async () => {
+    renderFiles([
+      message("m-1", "All.", {
+        files: [sound("f-1", "one.mp3"), report, photo("f-2", "sign.jpg"), sound("f-3", "two.m4a")],
+      }),
+    ]);
+    const list = await mainList();
+    const row = rowOf(list, "m-1");
+    const cards = within(row).getByRole("list", { name: "Files" });
+    const items = within(cards).getAllByRole("listitem");
+    expect(items.map((item) => item.querySelector("[data-audio-row]") !== null)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    expect(within(items[1]!).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
+    // The picture comes first, above them.
+    const picture = within(row).getByRole("button", { name: "Open sign.jpg" });
+    expect(picture.compareDocumentPosition(cards) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("never says a play failed once the person pressed play again before the judgement", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "Offline.", { files: [sound("f-1", "far.mp3")] })]);
+    const judged = Promise.withResolvers<MessageFilesViewEncoded>();
+    vi.spyOn(window.zeke, "mediaPlayFailed").mockReturnValue(judged.promise);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "far.mp3" });
+    await user.click(within(row).getByRole("button", { name: "Play far.mp3" }));
+    act(() => {
+      fireEvent.error(row.querySelector("audio")!);
+    });
+    await user.click(within(row).getByRole("button", { name: "Play far.mp3" }));
+    await act(async () => {
+      judged.resolve(noMessageFilesView);
+      await judged.promise;
+    });
+    expect(row.querySelector("audio")).not.toBeNull();
+    expect(row.textContent).not.toContain("couldn't play");
+  });
+
+  it("starts where a seek before play put it, and fills in a length it did not know", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "Listen.", {
+        files: [
+          sound("f-1", "hum.mp3"),
+          sound("f-2", "raw.wav", { media: { kind: "wav", durationMillis: null, pages: null } }),
+        ],
+      }),
+    ]);
+    const list = await mainList();
+    const hum = within(list).getByRole("group", { name: "hum.mp3" });
+    fireEvent.keyDown(within(hum).getByRole("slider", { name: "Seek hum.mp3" }), {
+      key: "ArrowRight",
+    });
+    await user.click(within(hum).getByRole("button", { name: "Play hum.mp3" }));
+    expect(hum.querySelector("audio")!.currentTime).toBe(5);
+
+    const raw = within(list).getByRole("group", { name: "raw.wav" });
+    await user.click(within(raw).getByRole("button", { name: "Play raw.wav" }));
+    const audio = raw.querySelector("audio")!;
+    vi.spyOn(audio, "duration", "get").mockReturnValue(62);
+    act(() => {
+      fireEvent.durationChange(audio);
+    });
+    expect(within(raw).getByText("0:00 / 1:02")).toBeTruthy();
+    expect(
+      within(raw).getByRole("slider", { name: "Seek raw.wav" }).getAttribute("aria-disabled"),
+    ).toBeNull();
+  });
+
+  it("keeps the arrow keys' skips between the start and its length", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "Short.", {
+        files: [
+          sound("f-1", "beep.mp3", { media: { kind: "mp3", durationMillis: 7_000, pages: null } }),
+        ],
+      }),
+    ]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "beep.mp3" });
+    const play = within(row).getByRole("button", { name: "Play beep.mp3" });
+    await user.click(play);
+    const audio = row.querySelector("audio")!;
+    fireEvent.keyDown(play, { key: "ArrowLeft" });
+    expect(audio.currentTime).toBe(0);
+    fireEvent.keyDown(play, { key: "ArrowRight" });
+    fireEvent.keyDown(play, { key: "ArrowRight" });
+    expect(audio.currentTime).toBe(7);
+  });
+
+  it("shows its download where its time shows, and says once how it ended", async () => {
+    const user = userEvent.setup();
+    const hum = sound("f-1", "hum.mp3");
+    const downloadOf = (status: "downloading" | "done" | "failed", received = 0) =>
+      filesView({
+        downloads: [{ accountId: adaAccount.id, fileId: hum.id, status, received, size: 1000 }],
+      });
+    const zeke = renderFiles([message("m-1", "Listen.", { files: [hum] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "hum.mp3" });
+    const region = list.querySelector("[data-download-announcements]")!;
+    await user.click(within(row).getByRole("button", { name: "Download hum.mp3" }));
+    act(() => zeke.pushMessageFiles(downloadOf("downloading", 400)));
+    expect(within(row).getByText("Downloading… 40%")).toBeTruthy();
+    expect(
+      within(row).getByRole("button", { name: "Download hum.mp3" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(region.textContent).toBe("");
+    act(() => zeke.pushMessageFiles(downloadOf("failed")));
+    expect(within(row).getByText("Download failed. Try again")).toBeTruthy();
+    expect(region.textContent).toBe("hum.mp3 could not be downloaded.");
+    await user.click(within(row).getByRole("button", { name: "Try again: download hum.mp3" }));
+    act(() => zeke.pushMessageFiles(downloadOf("downloading", 100)));
+    act(() => zeke.pushMessageFiles(downloadOf("done", 1000)));
+    expect(region.textContent).toBe("hum.mp3 downloaded.");
+    expect(region.querySelectorAll("p")).toHaveLength(1);
+    expect(within(row).getByText("14:03")).toBeTruthy();
+    await user.click(within(row).getByRole("button", { name: "Show in Finder: hum.mp3" }));
+    expect(zeke.messageFileCalls.map((call) => call.name)).toEqual([
+      "downloadMessageFile",
+      "downloadMessageFile",
+      "showDownloadedFile",
+    ]);
+  });
+
+  it("is the card that says a file is gone once the server no longer has it", async () => {
+    renderFiles([message("m-1", "Gone.", { files: [sound("f-1", "gone.mp3")] })], {
+      messageFiles: filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+    });
+    const list = await mainList();
+    expect(list.querySelector("[data-audio-row]")).toBeNull();
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+  });
+
+  it("hands the focus in its row to the card's button when it turns out unplayable", async () => {
+    const zeke = renderFiles([message("m-1", "Odd.", { files: [sound("f-1", "odd.mp3")] })]);
+    const list = await mainList();
+    within(list).getByRole("button", { name: "Play odd.mp3" }).focus();
+    act(() => {
+      zeke.pushMessageFiles({
+        ...noMessageFilesView,
+        unplayable: [{ accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" }],
+      });
+    });
+    expect(document.activeElement).toBe(
+      within(list).getByRole("button", { name: "Download odd.mp3" }),
+    );
+  });
+
+  it("leaves the focus alone when it left the row before the swap", async () => {
+    const zeke = renderFiles([message("m-1", "Odd.", { files: [sound("f-1", "odd.mp3")] })]);
+    const list = await mainList();
+    const play = within(list).getByRole("button", { name: "Play odd.mp3" });
+    play.focus();
+    // A press on blank space: the focus goes to nowhere, the button still on the page.
+    act(() => play.blur());
+    expect(document.activeElement).toBe(document.body);
+    act(() => {
+      zeke.pushMessageFiles({
+        ...noMessageFilesView,
+        unplayable: [{ accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" }],
+      });
+    });
+    expect(within(list).getByRole("button", { name: "Download odd.mp3" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("hands the focus in its row to the list's text box when its file turns out gone", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Gone.", { files: [sound("f-1", "gone.mp3")] })]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play gone.mp3" }));
+    act(() => {
+      fireEvent.play(list.querySelector("audio")!);
+    });
+    expect(document.activeElement).toBe(
+      within(list).getByRole("button", { name: "Pause gone.mp3" }),
+    );
+    act(() => {
+      zeke.pushMessageFiles(
+        filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+      );
+    });
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    const textBox = list.closest("[data-message-column]")!.querySelector("[data-list-text-box]");
+    expect(textBox).not.toBeNull();
+    expect(document.activeElement).toBe(textBox);
+  });
+});
+
+describe("players under Settings", () => {
+  afterEach(() => {
+    forgetPlaybackForTests();
+  });
+
+  it("pauses what plays when Settings opens over it", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const paused = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Listen.", { files: [sound("f-1", "hum.mp3")] })]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Play hum.mp3" }));
+    expect(paused).not.toHaveBeenCalled();
+    act(() => zeke.pushOpenSettings("general"));
+    await screen.findByRole("heading", { name: "General" });
+    expect(paused.mock.contexts).toContain(list.querySelector("audio"));
   });
 });

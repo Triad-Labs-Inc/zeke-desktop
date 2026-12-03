@@ -956,7 +956,7 @@ describe("an attachment's upload", () => {
   );
 
   it.effect(
-    "waits for a video's poster and length, starts with them, and never waits for a sound",
+    "waits for a video's poster and length and a sound's length, and starts with them",
     () => {
       const world = adaWorld();
       const videoBytes = patternBytes(filePieceSize + 70);
@@ -966,25 +966,36 @@ describe("an attachment's upload", () => {
       const soundBytes = patternBytes(4000);
       soundBytes.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0]);
       const sound = writeTestFile(world.folder, "hum.mp3", soundBytes);
+      const quiet = writeTestFile(world.folder, "quiet.mp3", soundBytes);
       const poster = pngBytes(300);
       return run(world, (attachments) =>
         Effect.gen(function* () {
           yield* attachments.addFiles(world.draft, [
             { kind: "path", path: video },
             { kind: "path", path: sound },
+            { kind: "path", path: quiet },
           ]);
           yield* settleALot;
-          const [clip, hum] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          const [clip, hum, still] =
+            draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
           assert.deepInclude(clip, { kind: null, media: "mp4", wantsPreview: true });
-          assert.deepInclude(hum, { kind: null, media: "mp3", wantsPreview: false });
-          // The window's player reads the whole video; a sound is never handed over.
+          assert.deepInclude(hum, { kind: null, media: "mp3", wantsPreview: true });
+          // Nothing starts before the window's player has read them.
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 0);
+          // The window's player reads the whole video, and the whole sound.
           assert.strictEqual(
             (yield* attachments.readImage(world.draft, clip?.id ?? ""))?.length,
             filePieceSize + 70,
           );
-          assert.isNull(yield* attachments.readImage(world.draft, hum?.id ?? ""));
+          assert.strictEqual(
+            (yield* attachments.readImage(world.draft, hum?.id ?? ""))?.length,
+            4000,
+          );
           yield* attachments.setPreview(world.draft, clip?.id ?? "", poster, 1280, 720, 12_345);
-          yield* waitForAll(world.draft, "ready", 2);
+          // A sound's length comes with no picture; one it could not read, with none.
+          yield* attachments.setPreview(world.draft, hum?.id ?? "", null, null, null, 221_000);
+          yield* attachments.setPreview(world.draft, still?.id ?? "", null, null, null, null);
+          yield* waitForAll(world.draft, "ready", 3);
           const clipUpload = world.files.uploads.find((upload) => upload.name === "clip.mp4");
           assert.deepInclude(clipUpload, {
             media: "mp4",
@@ -994,7 +1005,9 @@ describe("an attachment's upload", () => {
           });
           assert.deepStrictEqual(clipUpload?.preview, poster);
           const humUpload = world.files.uploads.find((upload) => upload.name === "hum.mp3");
-          assert.deepInclude(humUpload, { media: "mp3", preview: null });
+          assert.deepInclude(humUpload, { media: "mp3", preview: null, durationMillis: 221_000 });
+          const quietUpload = world.files.uploads.find((upload) => upload.name === "quiet.mp3");
+          assert.deepInclude(quietUpload, { media: "mp3", preview: null, durationMillis: null });
         }),
       );
     },

@@ -1,12 +1,19 @@
 import { messageFileUrl } from "@zeke/shared/messageFileUrls";
-import { ExternalLinkIcon, ImageIcon, type LucideIcon, VideoIcon } from "lucide-react";
+import {
+  ExternalLinkIcon,
+  FileAudioIcon,
+  ImageIcon,
+  type LucideIcon,
+  VideoIcon,
+} from "lucide-react";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import {
   memo,
   type CSSProperties,
+  type FocusEvent,
   type ReactNode,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,8 +21,9 @@ import {
 } from "react";
 import { fileDetail, percentOf } from "../lib/fileWords.ts";
 import {
-  downloadDoneWords,
-  downloadFailedWords,
+  downloadAgainLabel,
+  downloadFailedLine,
+  downloadingLine,
   fileGoneSentence,
   filePlaceOf,
   filesNotCarriedOverWords,
@@ -29,11 +37,14 @@ import {
   type SlackFileValues,
   slackFilesOfKey,
   shapeOf,
+  showInFinderLabel,
   splitFiles,
   tileBoxOf,
   tileNotLoadedSentence,
   tileSourceOf,
 } from "../lib/messageFiles.ts";
+import { MessageAudio } from "./message-audio.tsx";
+import { listScroller, listTextBox } from "./message-delete.tsx";
 import { MessageVideo } from "./message-video.tsx";
 import {
   downloadingTooFastSentence,
@@ -47,6 +58,7 @@ import {
   MessagePlaceContext,
   useFileState,
   useMessageFileActions,
+  useDownloadAnnouncement,
   usePictureTries,
   useSlackFileDownload,
 } from "../lib/useMessageFiles.ts";
@@ -57,7 +69,8 @@ import { Progress } from "./ui/progress.tsx";
 /**
  * The files of a saved message, under its text: its pictures first (one
  * in a box of its own shape up to 360 by 280, several as 150 by 110 tiles
- * in wrapping rows), then a card for every other file, then, for a
+ * in wrapping rows; videos among them), then a sound's row or a card for
+ * every other file, in order, then, for a
  * message from Slack, a card for each Slack file not among its files
  * ({@link SlackFileCard}). Memoised on plain values, like the row that
  * draws it: the row passes its files as one string (`filesKeyOf`), and
@@ -134,7 +147,8 @@ export const MessageFiles = memo(function MessageFiles({
 
 /**
  * A message's own files: its tiles (pictures and videos, in its order),
- * then its cards, as {@link MessageFiles} lays them out. A message of
+ * then its rows (sounds and cards, in its order), as {@link MessageFiles}
+ * lays them out. A message of
  * pictures alone lays them out as before: one in its own box, several as
  * tiles; a video takes its own box among them.
  */
@@ -188,7 +202,11 @@ function OwnFiles({
         <ul aria-label="Files" className="flex flex-col gap-1.5">
           {others.map((file) => (
             <li key={file.id}>
-              <MessageFileCard place={place} messageId={messageId} file={file} />
+              {shapeOf(file) === "audio" ? (
+                <PlayableAudio place={place} messageId={messageId} file={file} />
+              ) : (
+                <MessageFileCard place={place} messageId={messageId} file={file} />
+              )}
             </li>
           ))}
         </ul>
@@ -348,36 +366,6 @@ function DownloadableSlackFileCard({
 }
 
 /**
- * Says once, in its list's polite region ({@link DownloadAnnouncements}),
- * how a download a card started ended: saved, or failed (gone, Slack
- * unreachable or asking to wait included). Answers `markAsked`, which the
- * card calls on its press: only a download its own press started is
- * announced (the same file can show in both lists, and the large view has
- * its own line).
- */
-function useDownloadAnnouncement(status: string | undefined, name: string): () => void {
-  const announcer = useContext(DownloadAnnouncerContext);
-  const asked = useRef(false);
-  const shownStatus = useRef(status);
-  useEffect(() => {
-    const before = shownStatus.current;
-    shownStatus.current = status;
-    if (!asked.current || before === status || status === "downloading") {
-      return;
-    }
-    asked.current = false;
-    if (status === "done") {
-      announcer?.announce(downloadDoneWords(name));
-    } else if (status !== undefined) {
-      announcer?.announce(downloadFailedWords(name, status === "gone"));
-    }
-  }, [status, announcer, name]);
-  return () => {
-    asked.current = true;
-  };
-}
-
-/**
  * A file card while its download is on its way: how far in words and a
  * thin bar along its bottom; its press is there but does nothing.
  * `trailing` sits at its right (a Slack file's "Open in Slack").
@@ -399,7 +387,7 @@ function DownloadingFileCard({
   return (
     <FileCard
       name={name}
-      detail={`Downloading… ${percent}%`}
+      detail={downloadingLine(percent)}
       pressLabel={`Downloading ${name}`}
       onPress={onPress}
       pressDisabled
@@ -426,7 +414,7 @@ function DownloadingFileCard({
  */
 function FailedDownloadCard({
   name,
-  detail = "Download failed. Try again",
+  detail = downloadFailedLine,
   problem = true,
   onPress,
   trailing = null,
@@ -443,7 +431,7 @@ function FailedDownloadCard({
       name={name}
       problem={problem}
       detail={detail}
-      pressLabel={`Try again: download ${name}`}
+      pressLabel={downloadAgainLabel(name)}
       onPress={onPress}
       trailing={
         <>
@@ -495,7 +483,7 @@ function DownloadableFileCard({
               className="relative shrink-0"
               // Names the copy it shows: the latest saved, "report (1).pdf"
               // once "report.pdf" was taken.
-              aria-label={`Show in Finder: ${savedName}`}
+              aria-label={showInFinderLabel(savedName)}
               onClick={onShowInFinder}
             >
               Show in Finder
@@ -650,16 +638,96 @@ function PlayableVideo({
   box: { readonly width: number; readonly height: number };
 }) {
   const { unplayable } = useFileState(place.accountId, file.id);
-  return unplayable ? (
-    <MessageFileCard
-      place={place}
-      messageId={messageId}
-      file={file}
-      icon={VideoIcon}
-      detail={`Video · ${formatFileSize(file.size)} · can't play this here`}
-    />
-  ) : (
-    <MessageVideo place={place} messageId={messageId} file={file} box={box} />
+  const keeper = useFocusKeptOnSwap(unplayable);
+  return (
+    <div className="contents" {...keeper}>
+      {unplayable ? (
+        <MessageFileCard
+          place={place}
+          messageId={messageId}
+          file={file}
+          icon={VideoIcon}
+          detail={`Video · ${formatFileSize(file.size)} · can't play this here`}
+        />
+      ) : (
+        <MessageVideo place={place} messageId={messageId} file={file} box={box} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Keeps the focus when a player swaps for its card (`swapped`): the
+ * player's controls that held it go, and the focus would fall to the page,
+ * where Backspace asks to delete the message. Spread on a wrapper of the
+ * two (`display: contents`): it notes the focus inside, and once swapped,
+ * with the focus lost, hands it to the card's button, or, for a card with
+ * none, to the list's text box or the list (`listTextBox`, `listScroller`).
+ */
+function useFocusKeptOnSwap(swapped: boolean) {
+  const box = useRef<HTMLDivElement>(null);
+  const focusInside = useRef(false);
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    const here = box.current;
+    if (swapped && focusInside.current && (focused === null || focused === document.body)) {
+      // A card with no button (the file gone) hands it on as a delete does:
+      // to the list's text box, else the list.
+      const target =
+        here?.querySelector<HTMLElement>("button") ?? listTextBox(here) ?? listScroller(here);
+      target?.focus({ preventScroll: true });
+    }
+  }, [swapped]);
+  return {
+    ref: box,
+    onFocus: () => {
+      focusInside.current = true;
+    },
+    onBlur: (event: FocusEvent<HTMLDivElement>) => {
+      // Only a removal (the swap) keeps it as inside: the focus left an
+      // element still on the page for somewhere outside, or for nowhere (a
+      // press on blank space).
+      const left = event.target instanceof Node && event.target.isConnected;
+      if (left && !event.currentTarget.contains(event.relatedTarget)) {
+        focusInside.current = false;
+      }
+    },
+  };
+}
+
+/**
+ * A sound as its row ({@link MessageAudio}), or, once the main process
+ * judged this run that it cannot be played here (`unplayable`), as a card
+ * that says so and downloads: "Sound · 4.2 MB · can't play this here". A
+ * file the server no longer has (or a download found gone) is the card
+ * that says so. The focus in the row moves to the card's button.
+ */
+function PlayableAudio({
+  place,
+  messageId,
+  file,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  file: MessageFileValues;
+}) {
+  const { unplayable, unavailable, download } = useFileState(place.accountId, file.id);
+  const card = unplayable || unavailable || download?.status === "gone";
+  const keeper = useFocusKeptOnSwap(card);
+  return (
+    <div className="contents" {...keeper}>
+      {card ? (
+        <MessageFileCard
+          place={place}
+          messageId={messageId}
+          file={file}
+          icon={FileAudioIcon}
+          detail={`Sound · ${formatFileSize(file.size)} · can't play this here`}
+        />
+      ) : (
+        <MessageAudio place={place} messageId={messageId} file={file} />
+      )}
+    </div>
   );
 }
 
