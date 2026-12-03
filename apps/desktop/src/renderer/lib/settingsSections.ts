@@ -1,10 +1,11 @@
 import type { WorkspaceRole } from "@zeke/shared";
-import { canChangeLinkPreviews } from "@zeke/shared/workspacePermissions";
+import { canAddCustomEmoji, canChangeLinkPreviews } from "@zeke/shared/workspacePermissions";
 import {
   BellIcon,
   CircleArrowUpIcon,
   MessageSquareIcon,
   SettingsIcon,
+  SmileIcon,
   UsersIcon,
 } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
@@ -54,6 +55,14 @@ const settingsSections = {
     description: "Choose which Slack channels appear in Zeke. Messages go both ways.",
     group: "workspace",
     width: "wide",
+  },
+  emoji: {
+    label: "Emoji",
+    icon: SmileIcon,
+    description: "Your own emoji, for everyone in this workspace.",
+    group: "workspace",
+    // Guests use the emoji, in messages and reactions, but add none.
+    listedFor: canAddCustomEmoji,
   },
   messages: {
     label: "Messages",

@@ -215,6 +215,12 @@ A pnpm workspace run by Turborepo.
   (`LinkPreviewPictures.ts`), both kept by the one picture memory of
   `src/main/pictureMemory/pictureMemory.ts` (the bounds, the memory, one
   request per picture); see "Link previews in the desktop app" below.
+  `src/main/customEmoji` is the selected workspace's custom emoji
+  (`CustomEmoji.ts`, the state, the actions and the images through the
+  same scheme and picture memory; `customEmojiLists.ts`, the rules;
+  `emojiImageFile.ts`, reading the image the window hands over;
+  `customEmojiIpc.ts`, the window's calls; `electronServices.ts`, the
+  window); see "Custom emoji in the desktop app" below.
   `src/main/messageFiles` is the files of saved messages: their pictures
   through the app's own scheme and their downloads
   (`messageFileLists.ts`, the rules and the download's name;
@@ -283,7 +289,13 @@ A pnpm workspace run by Turborepo.
   `lib/useMessageFiles.ts` (the files view's store, read per file, and
   their contexts), with `lib/filesWidth.ts` (each list's measured column
   for its rows' estimate) and `lib/useReducedMotion.ts`; see "Files in messages in
-  the desktop app" below. `lib/titleBar.ts` marks `<html>` with the
+  the desktop app" below. Custom emoji are `custom-emoji.tsx` (the
+  leaves that draw a `:name:` in text, a reaction's face and the
+  picker's cells), `emoji-settings.tsx` (Settings › Emoji),
+  `lib/customEmoji.ts` (where text writes one, and the context the
+  leaves read), `lib/emojiSettings.ts` (the section's words) and
+  `lib/useCustomEmoji.ts`; see "Custom emoji in the desktop app" below.
+  `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
   row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
@@ -452,7 +464,10 @@ A pnpm workspace run by Turborepo.
   `customEmojiNames.ts` (a custom emoji's name rule, its limits and a
   custom reaction's form, `:name:`) and `customEmojiImages.ts` (what an
   emoji's image may be, read from its bytes), with no Effect import.
-  `CustomEmoji.ts` holds the custom emoji routes' Schemas.
+  `CustomEmoji.ts` holds the custom emoji routes' Schemas,
+  `DesktopCustomEmoji.ts` the window's view of them, and
+  `customEmojiPictures.ts` an emoji's address in the app's scheme, with
+  no Effect import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -1930,7 +1945,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
-  `notificationSettings`, `composer`, `slack` and `invites` reach it through `appWindows.ts`;
+  `notificationSettings`, `composer`, `slack`, `customEmoji` and `invites` reach it through `appWindows.ts`;
   `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -3546,6 +3561,61 @@ state, and calls `setReaction` with the canonical emoji. The traps:
 - A failed press's line is the edit's (`FailedChangeLine`), one per
   emoji, announced only when it appears on a row already drawn
   (`useAnnouncedLines`, `useAnnouncedLine` per key).
+
+### Custom emoji in the desktop app
+
+`CustomEmoji` (`src/main/customEmoji`) follows the selected workspace
+like `Members` (`customEmojiLists.ts` holds its rules); the server's side
+is "Custom emoji on the server". The traps:
+
+- The list is loaded for every selected workspace (the window draws
+  `:name:` in messages with it); the import from Slack only while
+  Settings › Emoji is shown (`showCustomEmojiSettings`), and a running
+  import is read again every `importPollMillis` there, since one that
+  only leaves emoji out tells the room nothing. `Live` reloads on
+  `CustomEmojiChanged`, on `SlackChanged` (readiness follows the
+  person's own Slack account) and after every live open and passed
+  check. `Live` and the scheme take `CustomEmoji` as an optional service
+  (`Effect.serviceOption`), so their tests run without it.
+- Every action needs the server and is never queued; a failure shows
+  where it was taken (`addFailure` in the dialog, `removeFailure` in the
+  confirmation, `importFailure` on the import's row). A removal answered
+  `CustomEmojiNotFound` counts as done. A `WorkspaceNotFound` only marks
+  the list unreachable: `Members` and `Channels` take the workspace out.
+- An image to add reaches the main process as the preload's path of the
+  `File` or a pasted image's bytes (`handedEmojiImageOf`), read as
+  untrusted (`emojiImageFile.ts`: absolute, a regular file, never past
+  256 KB) and checked by `customEmojiImageOf` before it is sent. The
+  window checks the bytes too before it previews one (a small file can
+  say a huge picture).
+- An emoji's image is `zeke-file://custom-emoji/<account>/<workspace>/<emoji>`
+  (`@zeke/shared/customEmojiPictures`), read back strictly, served only
+  for an emoji of the list on screen, fetched with the account's
+  `signed-in` token, bounded by size and header before the window
+  decodes it, and kept by the picture memory by its id (an id names one
+  image for ever).
+- In the window, `:name:` is cut out of text pieces outside code by
+  `emojiTextPieces` (never touching a letter or digit, never a standard
+  emoji's name), and drawn by a leaf (`CustomEmojiInText`, `ReactionFace`)
+  that reads `CustomEmojiContext`: rows stay memoised plain values, and a
+  list change renders those leaves alone (`test/messageListMemo.test.tsx`).
+  `useCustomEmoji` rebuilds the context only when what it draws changes,
+  so an add's progress renders nothing. Before the first answer a name
+  shows as typed; after it, one the workspace lacks is a quiet chip.
+- An animated emoji is drawn still (its first frame onto a canvas,
+  `StillImage`) in the picker until pointed at, and everywhere while
+  the system reduces motion: an `<img>` of a GIF cannot be paused.
+- The picker adds the workspace's emoji as frimousse data of their own
+  (`withCustomEmoji`: the first category, named after the workspace, each
+  `:name:` with its names as tags, so search finds aliases), drawn
+  through `EmojiFaceContext`. A pick inserts `:name:`; a reaction picks
+  it through `reactionOf`. Recent emoji may hold `:name:` and show only
+  while the workspace has it. Quick reactions stay Unicode: they are per
+  computer, and only `isReactionEmoji` presses count toward them.
+- Settings › Emoji is listed for everyone but guests (`canAddCustomEmoji`).
+  "Connect your Slack account again" starts the person's own connect
+  with `emoji: true` (`connectOwnSlack(…, true)`), so only they connect
+  again.
 
 ### Slack bridge on the server
 
@@ -5785,6 +5855,18 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   Slack" and Undo on the Channels tab, the automatic line) has run only
   with the fake server and in jsdom: in a real window, in both themes,
   against a real server.
+
+Custom emoji in the desktop app (`src/main/customEmoji`, the scheme's
+`custom-emoji` address, `:name:` in messages and reactions, the
+picker's section and Settings › Emoji) have run only with the fake
+server's emoji routes, fakes for Electron and real files under Node, and
+the window only in jsdom, where no image loads and no canvas draws: the
+images through the scheme in a real window, animated GIF and WebP
+moving and their first frame drawn still with Reduce motion, the
+picker's section scrolling with its images, the Add emoji dialog's
+chooser and drop, the import against real Slack (the reconnect with
+`emoji: true` and its progress) and the section in both themes are for
+a maintainer to confirm on a Mac.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

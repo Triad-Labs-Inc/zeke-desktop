@@ -1,6 +1,6 @@
 import { maxFileSize, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { describe, expect, it, vi } from "vitest";
-import { handedFilesOf } from "../src/preload/handedFiles.ts";
+import { handedEmojiImageOf, handedFilesOf } from "../src/preload/handedFiles.ts";
 
 /** A `File` whose bytes are counted when read, and whose size can be faked past the limit. */
 const fileOf = (name: string, reads: { count: number }, size?: number) => {
@@ -39,5 +39,23 @@ describe("the files a drop or paste hands over", () => {
     expect(afterHuge.filter((one) => "bytes" in one)).toHaveLength(maxFilesPerMessage);
     expect(afterHuge.slice(maxFilesPerMessage)).toEqual([{ pastCap: true }, { pastCap: true }]);
     expect(reads.count).toBe(maxFilesPerMessage);
+  });
+});
+
+describe("a custom emoji's image the window hands over", () => {
+  it("is its path when it has one, else its bytes, never read past the emoji's limit", async () => {
+    const reads = { count: 0 };
+    expect(await handedEmojiImageOf(fileOf("a.png", reads), () => "/tmp/a.png")).toEqual({
+      path: "/tmp/a.png",
+    });
+    expect(reads.count).toBe(0);
+    const pasted = await handedEmojiImageOf(fileOf("b.png", reads), () => "");
+    expect(pasted).toMatchObject({ size: 4 });
+    expect(reads.count).toBe(1);
+    expect(await handedEmojiImageOf(fileOf("c.png", reads, 300_000), () => "")).toEqual({
+      size: 300_000,
+      bytes: null,
+    });
+    expect(reads.count).toBe(1);
   });
 });

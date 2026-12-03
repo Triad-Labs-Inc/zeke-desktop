@@ -26,6 +26,7 @@ import {
 import { Accounts } from "../accounts/Accounts.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
+import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { Members } from "../members/Members.ts";
 import { Slack } from "../slack/Slack.ts";
 import { Messages } from "../messages/Messages.ts";
@@ -131,6 +132,10 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   when selected. `Channels.refresh` also follows the Zeke Sync bot
  *   (`Slack.followBot`): a change of its state in the connection, or an
  *   "Add Zeke Sync" that worked, reads the list's `botPosts` again.
+ * - `CustomEmojiChanged` → `CustomEmoji.refreshQuietly`, for the selected
+ *   workspace only, and so does `SlackChanged` (whether Slack's emoji can
+ *   be imported follows the person's own Slack account). `CustomEmoji` is
+ *   optional here, so a `Live` built without it (tests) runs.
  * - `Hello`, `Presence`, `Typing` and `ThreadTyping` are kept here, for
  *   the window: typing in a thread apart from typing in the channel.
  *
@@ -335,6 +340,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
     const reloadSlack = coalesced("slack", slack.refreshQuietly);
+    const customEmoji = yield* Effect.serviceOption(CustomEmoji);
+    const reloadCustomEmoji = Option.isSome(customEmoji)
+      ? coalesced("custom emoji", customEmoji.value.refreshQuietly)
+      : Effect.void;
     // The channel list says where Zeke Sync may post (`botPosts`): read it
     // again when the bot changes, whatever a notice said of the links.
     yield* slack.followBot(reloadChannels);
@@ -383,9 +392,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         yield* notificationSettings.reload(running.accountId);
         yield* catchUpMessages(running);
         if (yield* isSelected(running)) {
-          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers, reloadSlack], {
-            discard: true,
-          });
+          yield* Effect.all(
+            [reloadChannels, reloadChannelPeople, reloadMembers, reloadSlack, reloadCustomEmoji],
+            { discard: true },
+          );
         }
       });
 
@@ -651,9 +661,16 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           }
           return;
         }
+        if (Predicate.isTagged(notice, "CustomEmojiChanged")) {
+          if (yield* isSelected(running)) {
+            yield* reloadCustomEmoji;
+          }
+          return;
+        }
         if (Predicate.isTagged(notice, "SlackChanged")) {
           if (yield* isSelected(running)) {
             yield* reloadSlack;
+            yield* reloadCustomEmoji;
             // A channel linked, unlinked or renamed in Slack: its Slack mark.
             if (notice.linksChanged !== false) {
               yield* reloadChannels;

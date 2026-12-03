@@ -1113,6 +1113,25 @@ describe("What the room says", () => {
     }),
   );
 
+  it.effect("loads the custom emoji again when the room says they changed", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const emojiPath = `/api/workspaces/${engine}/emoji`;
+      const count = () =>
+        world.server.requests.filter(
+          (request) => request.method === "GET" && request.path === emojiPath,
+        ).length;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          const before = count();
+          room.openSockets(engine)[0]?.notify({ _tag: "CustomEmojiChanged" });
+          yield* waitUntil("emoji reloaded", () => count() > before);
+        }),
+      );
+    }),
+  );
+
   it.effect(
     "loads the channels again on a Slack change only when it says a link changed, or does not say",
     () =>

@@ -1,6 +1,8 @@
-import { memo, type MouseEvent, type ReactNode } from "react";
+import { Fragment, memo, type MouseEvent, type ReactNode } from "react";
 import { type MessageBlock, type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
 import { type MentionNames, mentionLook, noMentionNames } from "../lib/mentions.ts";
+import { emojiTextPieces } from "../lib/customEmoji.ts";
+import { CustomEmojiInText } from "./custom-emoji.tsx";
 import { MentionSlackMark, mentionChipClass } from "./mention-chip.tsx";
 
 /**
@@ -26,6 +28,12 @@ import { MentionSlackMark, mentionChipClass } from "./mention-chip.tsx";
  * someone else, solid for the person looking and for `@channel` and
  * `@here` that reached them, and neutral with the Slack mark for someone
  * only in Slack. Only the name is taken from data, as React text.
+ *
+ * A `:name:` written outside code (`emojiTextPieces`) is a leaf of its
+ * own (`CustomEmojiInText`), which reads the workspace's custom emoji
+ * itself: their image at the text's height, or a quiet chip for a name
+ * the workspace does not have. This component reads no context, so a
+ * change of the emoji list renders those leaves and no message.
  *
  * `after` (the "(edited)" mark) goes at the end of the last line of text,
  * inline after a space, or on a line of its own after a code block; it is
@@ -155,7 +163,7 @@ function renderInlines(
   return pieces.map((piece, index) => {
     switch (piece.kind) {
       case "text":
-        return piece.text;
+        return renderText(piece.text, index);
       case "code":
         return (
           <code key={index} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.9em]">
@@ -192,6 +200,24 @@ function renderInlines(
     // A new kind of piece fails to compile here until it has a case above.
     return piece satisfies never;
   });
+}
+
+/**
+ * A text piece: as it is, or with each `:name:` it writes as a custom
+ * emoji's leaf. A plain string when it writes none, as before.
+ */
+function renderText(text: string, key: number): ReactNode {
+  const pieces = emojiTextPieces(text);
+  if (pieces.length === 1 && typeof pieces[0] === "string") {
+    return pieces[0];
+  }
+  return (
+    <Fragment key={key}>
+      {pieces.map((piece, index) =>
+        typeof piece === "string" ? piece : <CustomEmojiInText key={index} name={piece.name} />,
+      )}
+    </Fragment>
+  );
 }
 
 /**

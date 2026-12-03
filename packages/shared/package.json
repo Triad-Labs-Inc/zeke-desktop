@@ -9,6 +9,7 @@
     "./conversationTitles": "./src/conversationTitles.ts",
     "./customEmojiImages": "./src/customEmojiImages.ts",
     "./customEmojiNames": "./src/customEmojiNames.ts",
+    "./customEmojiPictures": "./src/customEmojiPictures.ts",
     "./desktopDownloads": "./src/desktopDownloads.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",

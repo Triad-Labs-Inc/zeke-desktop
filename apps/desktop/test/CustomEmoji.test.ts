@@ -1,0 +1,364 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { CustomEmojiView, WorkspacesView } from "@zeke/shared";
+import { customEmojiSentences } from "@zeke/shared";
+import { Effect, Logger } from "effect";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { CustomEmoji, customEmojiNotices } from "../src/main/customEmoji/CustomEmoji.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  makeWorld,
+  sealForTest,
+  type TestUser,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import {
+  type CustomEmojiRoutes,
+  customEmojiLayer,
+  installCustomEmojiRoutes,
+  makeCustomEmojiListener,
+  waitForCustomEmoji,
+} from "./customEmojiFakes.ts";
+import { gifOf, pngOf, svgBytes } from "./emojiImages.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+type Services = CustomEmoji | Workspaces | Accounts;
+
+/** Every line logged, to check none names an emoji, an id or a token. */
+const logged: Array<string> = [];
+const captureLogs = Logger.layer([
+  Logger.make((options) => {
+    logged.push(JSON.stringify(Logger.formatStructured.log(options)));
+  }),
+]);
+
+const signedIn = (world: TestWorld, users: ReadonlyArray<TestUser>) => {
+  const tokens = users.map((user) => world.server.addSession(user));
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: users.map((user, index) => ({
+      ...user,
+      encryptedToken: sealForTest(tokens[index] ?? ""),
+    })),
+  });
+  return tokens;
+};
+
+/** Ada, signed in here, with `role` in the Analytical Engine, Grace its owner (or a member). */
+const emojiWorld = (role: "owner" | "member" | "guest" = "owner") => {
+  const world = makeWorld();
+  const routes = installCustomEmojiRoutes(world.server);
+  const [adaToken = ""] = signedIn(world, [ada]);
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, role],
+    [grace, role === "owner" ? "member" : "owner"],
+  ]);
+  return { world, routes, adaToken, engine };
+};
+
+const noneLoading = (view: WorkspacesView) =>
+  view.accounts.every((account) => account.status !== "loading");
+
+const loaded = (view: CustomEmojiView) => view.workspace?.status === "loaded";
+
+const run = <A, E>(
+  world: TestWorld,
+  use: (customEmoji: CustomEmoji["Service"]) => Effect.Effect<A, E, Services>,
+  views = makeCustomEmojiListener(),
+) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
+    yield* waitForWorkspaces(noneLoading);
+    yield* waitForCustomEmoji(loaded);
+    return yield* use(yield* CustomEmoji);
+  }).pipe(Effect.provide([customEmojiLayer(world, makeWorkspacesWorld(), views), captureLogs]));
+
+const requestsTo = (world: TestWorld, method: string, pathname: string) =>
+  world.server.requests.filter((request) => request.method === method && request.path === pathname);
+
+const addStone = (routes: CustomEmojiRoutes, engine: string, addedByUserId: string | null) =>
+  routes.add(engine, {
+    name: "stone",
+    aliases: ["pebble"],
+    animated: false,
+    source: addedByUserId === null ? "slack" : "zeke",
+    addedByUserId,
+    bytes: pngOf(32, 32),
+  });
+
+describe("Loading the custom emoji", () => {
+  it.effect("loads the selected workspace's list with the account's token, and no import", () =>
+    Effect.gen(function* () {
+      const { world, routes, adaToken, engine } = emojiWorld();
+      addStone(routes, engine, null);
+      const views = makeCustomEmojiListener();
+      const view = yield* run(world, (customEmoji) => customEmoji.view, views);
+      assert.strictEqual(view.workspace?.workspaceId, engine);
+      assert.deepStrictEqual(
+        view.workspace?.emoji.map((emoji) => [emoji.name, emoji.aliases]),
+        [["stone", ["pebble"]]],
+      );
+      assert.isTrue(view.workspace?.canAdd);
+      assert.isTrue(view.workspace?.canImport);
+      const loads = requestsTo(world, "GET", `/api/workspaces/${engine}/emoji`);
+      assert.strictEqual(loads.length, 1);
+      assert.strictEqual(loads[0]?.headers["authorization"], `Bearer ${adaToken}`);
+      // The import is read only while Settings › Emoji is shown.
+      assert.strictEqual(
+        requestsTo(world, "GET", `/api/workspaces/${engine}/emoji/import`).length,
+        0,
+      );
+      assert.isNull(view.workspace?.slackImport);
+      assert.notInclude(JSON.stringify(views), adaToken);
+    }),
+  );
+
+  it.effect("reads the import once Settings › Emoji is shown", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = emojiWorld();
+      routes.readiness.set(engine, "scope-needed");
+      const view = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          yield* customEmoji.showSettings(true);
+          return yield* customEmoji.view;
+        }),
+      );
+      assert.strictEqual(view.workspace?.slackImport?.readiness, "scope-needed");
+    }),
+  );
+});
+
+describe("Adding an emoji", () => {
+  it.effect("checks the name and the image before sending anything", () =>
+    Effect.gen(function* () {
+      const { world, engine } = emojiWorld();
+      const failures = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          const seen: Array<string | null | undefined> = [];
+          yield* customEmoji.add(ada.id, engine, "Not OK", { size: 10, bytes: pngOf(16, 16) });
+          seen.push((yield* customEmoji.view).workspace?.addFailure);
+          yield* customEmoji.add(ada.id, engine, "smile", { size: 10, bytes: pngOf(16, 16) });
+          seen.push((yield* customEmoji.view).workspace?.addFailure);
+          yield* customEmoji.add(ada.id, engine, "drawing", {
+            size: svgBytes.length,
+            bytes: svgBytes,
+          });
+          seen.push((yield* customEmoji.view).workspace?.addFailure);
+          yield* customEmoji.add(ada.id, engine, "huge", { size: 300_000, bytes: null });
+          seen.push((yield* customEmoji.view).workspace?.addFailure);
+          const big = pngOf(600, 600);
+          yield* customEmoji.add(ada.id, engine, "wide", { size: big.length, bytes: big });
+          seen.push((yield* customEmoji.view).workspace?.addFailure);
+          return seen;
+        }),
+      );
+      assert.deepStrictEqual(failures, [
+        customEmojiNotices.nameShape,
+        customEmojiNotices.nameStandard,
+        customEmojiSentences.notAnImage,
+        customEmojiSentences.tooLarge,
+        customEmojiSentences.tooManyPixels,
+      ]);
+      assert.strictEqual(requestsTo(world, "POST", `/api/workspaces/${engine}/emoji`).length, 0);
+    }),
+  );
+
+  it.effect("adds a pasted image and a file from the disk, and shows a name taken", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = emojiWorld();
+      addStone(routes, engine, null);
+      const folder = mkdtempSync(path.join(tmpdir(), "zeke-emoji-"));
+      const file = path.join(folder, "party.gif");
+      writeFileSync(file, gifOf(32, 32, 2));
+      logged.length = 0;
+      const views = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          const png = pngOf(32, 32);
+          yield* customEmoji.add(ada.id, engine, "engine", { size: png.length, bytes: png });
+          const pasted = yield* customEmoji.view;
+          yield* customEmoji.add(ada.id, engine, "party", { path: file });
+          const fromDisk = yield* customEmoji.view;
+          yield* customEmoji.add(ada.id, engine, "pebble", { size: png.length, bytes: png });
+          const taken = yield* customEmoji.view;
+          return { pasted, fromDisk, taken };
+        }),
+      );
+      assert.deepStrictEqual(
+        views.pasted.workspace?.emoji.map((emoji) => emoji.name),
+        ["engine", "stone"],
+      );
+      assert.strictEqual(views.pasted.workspace?.addFailure, null);
+      const party = views.fromDisk.workspace?.emoji[0];
+      assert.strictEqual(party?.name, "party");
+      assert.isTrue(party?.animated);
+      assert.strictEqual(views.taken.workspace?.addFailure, customEmojiSentences.nameTaken);
+      const adds = requestsTo(world, "POST", `/api/workspaces/${engine}/emoji`);
+      assert.strictEqual(adds.length, 3);
+      assert.strictEqual(adds[0]?.headers["content-type"], "application/octet-stream");
+      // Never a name or an id in a log line.
+      for (const line of logged) {
+        assert.notInclude(line, "pebble");
+        assert.notInclude(line, engine);
+      }
+    }),
+  );
+
+  it.effect("refuses a file over the limit on the disk without sending it", () =>
+    Effect.gen(function* () {
+      const { world, engine } = emojiWorld();
+      const folder = mkdtempSync(path.join(tmpdir(), "zeke-emoji-"));
+      const file = path.join(folder, "big.png");
+      writeFileSync(file, pngOf(32, 32, { size: 300_000 }));
+      const failure = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          yield* customEmoji.add(ada.id, engine, "big", { path: file });
+          yield* customEmoji.add(ada.id, engine, "relative", { path: "big.png" });
+          return (yield* customEmoji.view).workspace?.addFailure;
+        }),
+      );
+      assert.strictEqual(failure, customEmojiNotices.unreadable);
+      assert.strictEqual(requestsTo(world, "POST", `/api/workspaces/${engine}/emoji`).length, 0);
+    }),
+  );
+});
+
+describe("Removing an emoji", () => {
+  it.effect("removes one's own, refuses another's for a member, and takes one gone as done", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = emojiWorld("member");
+      const own = addStone(routes, engine, ada.id);
+      const others = routes.add(engine, {
+        name: "graces",
+        aliases: [],
+        animated: false,
+        source: "zeke",
+        addedByUserId: grace.id,
+        bytes: pngOf(16, 16),
+      });
+      const result = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          const before = yield* customEmoji.view;
+          yield* customEmoji.remove(ada.id, engine, own);
+          const afterOwn = yield* customEmoji.view;
+          yield* customEmoji.remove(ada.id, engine, others);
+          const afterOthers = yield* customEmoji.view;
+          return { before, afterOwn, afterOthers };
+        }),
+      );
+      assert.deepStrictEqual(
+        result.before.workspace?.emoji.map((emoji) => [emoji.name, emoji.canRemove]),
+        [
+          ["graces", false],
+          ["stone", true],
+        ],
+      );
+      assert.deepStrictEqual(
+        result.afterOwn.workspace?.emoji.map((emoji) => emoji.name),
+        ["graces"],
+      );
+      assert.deepStrictEqual(result.afterOthers.workspace?.removeFailure, {
+        emojiId: others,
+        sentence: customEmojiNotices.notAllowed,
+      });
+    }),
+  );
+});
+
+describe("Importing Slack's emoji", () => {
+  it.effect("starts an import, reads it running, and loads the list again", () =>
+    Effect.gen(function* () {
+      const { world, engine } = emojiWorld();
+      const view = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          yield* customEmoji.showSettings(true);
+          yield* customEmoji.startImport(ada.id, engine);
+          return yield* customEmoji.view;
+        }),
+      );
+      assert.strictEqual(view.workspace?.slackImport?.run?.state, "running");
+      assert.strictEqual(view.workspace?.importFailure, null);
+      assert.strictEqual(
+        requestsTo(world, "POST", `/api/workspaces/${engine}/emoji/import`).length,
+        1,
+      );
+    }),
+  );
+
+  it.effect("says to connect one's own Slack account again when Slack has not allowed it", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = emojiWorld();
+      routes.importRefusal = {
+        status: 409,
+        tag: "SlackEmojiScopeMissing",
+        fields: { reason: "scope" },
+      };
+      const scope = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          yield* customEmoji.startImport(ada.id, engine);
+          return (yield* customEmoji.view).workspace?.importFailure;
+        }),
+      );
+      assert.deepStrictEqual(scope, { sentence: customEmojiSentences.scope, kind: "scope" });
+      routes.importRefusal = {
+        status: 409,
+        tag: "SlackEmojiScopeMissing",
+        fields: { reason: "no-account" },
+      };
+      const account = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          yield* customEmoji.startImport(ada.id, engine);
+          return (yield* customEmoji.view).workspace?.importFailure;
+        }),
+      );
+      assert.deepStrictEqual(account, {
+        sentence: customEmojiSentences.noAccount,
+        kind: "account",
+      });
+    }),
+  );
+});
+
+describe("Serving an emoji's image", () => {
+  it.effect("serves only an emoji of the workspace on screen, checked by its bytes", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = emojiWorld();
+      const stone = addStone(routes, engine, null);
+      const answers = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          const shown = yield* customEmoji.serve({
+            accountId: ada.id,
+            workspaceId: engine,
+            emojiId: stone,
+          });
+          const again = yield* customEmoji.serve({
+            accountId: ada.id,
+            workspaceId: engine,
+            emojiId: stone,
+          });
+          const unknown = yield* customEmoji.serve({
+            accountId: ada.id,
+            workspaceId: engine,
+            emojiId: "00000000-0000-4000-9000-999999999999",
+          });
+          const otherAccount = yield* customEmoji.serve({
+            accountId: grace.id,
+            workspaceId: engine,
+            emojiId: stone,
+          });
+          return { shown, again, unknown, otherAccount };
+        }),
+      );
+      assert.strictEqual(answers.shown.status, "ok");
+      assert.strictEqual(answers.again.status, "ok");
+      assert.strictEqual(answers.unknown.status, "not-found");
+      assert.strictEqual(answers.otherAccount.status, "not-found");
+      // Read once, then kept in memory; nothing asked for one not on screen.
+      assert.deepStrictEqual(routes.imageReads, [stone]);
+    }),
+  );
+});

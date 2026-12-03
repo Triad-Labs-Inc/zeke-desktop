@@ -11,6 +11,7 @@ import type {
   MessageFilesViewEncoded,
   SlackFilePlaceView,
   ComposerChoicesViewEncoded,
+  CustomEmojiViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -68,6 +69,15 @@ export const IpcChannel = {
   dismissInviteLink: "members:dismiss-invite-link",
   /** Main to window: the members, the invite links or the notice changed. */
   membersChanged: "members:changed",
+  getCustomEmoji: "custom-emoji:get",
+  refreshCustomEmoji: "custom-emoji:refresh",
+  showCustomEmojiSettings: "custom-emoji:show-settings",
+  addCustomEmoji: "custom-emoji:add",
+  removeCustomEmoji: "custom-emoji:remove",
+  importSlackEmoji: "custom-emoji:import-slack",
+  dismissCustomEmojiFailure: "custom-emoji:dismiss-failure",
+  /** Main to window: the custom emoji, an action's state or the notice changed. */
+  customEmojiChanged: "custom-emoji:changed",
   getSlack: "slack:get",
   refreshSlack: "slack:refresh",
   reloadSlack: "slack:reload",
@@ -436,6 +446,19 @@ export const macOptionsChannels = [
 
 export type MacOptionsChannel = (typeof macOptionsChannels)[number];
 
+/** The channels the window invokes for custom emoji; each answers with the whole `CustomEmojiView`. */
+export const customEmojiChannels = [
+  IpcChannel.getCustomEmoji,
+  IpcChannel.refreshCustomEmoji,
+  IpcChannel.showCustomEmojiSettings,
+  IpcChannel.addCustomEmoji,
+  IpcChannel.removeCustomEmoji,
+  IpcChannel.importSlackEmoji,
+  IpcChannel.dismissCustomEmojiFailure,
+] as const;
+
+export type CustomEmojiChannel = (typeof customEmojiChannels)[number];
+
 /** The channels the window invokes for the message box's choices on this computer. */
 export const composerChoicesChannels = [
   IpcChannel.getComposerChoices,
@@ -628,8 +651,16 @@ export interface ZekeApi {
   cancelSlackConnect(): Promise<SlackViewEncoded>;
   /** Disconnects the workspace on screen from Slack. Owners and admins. */
   disconnectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
-  /** Starts connecting the person's own Slack account: Slack opens in the system browser. */
-  connectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /**
+   * Starts connecting the person's own Slack account: Slack opens in the
+   * system browser. `emoji` also asks Slack for leave to read the
+   * workspace's custom emoji, for an owner's or admin's import.
+   */
+  connectOwnSlack(
+    accountId: string,
+    workspaceId: string,
+    emoji?: boolean,
+  ): Promise<SlackViewEncoded>;
   /** Disconnects the person's own Slack account in the workspace on screen. */
   disconnectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
   /** Reads the people from Slack again. Owners and admins. */
@@ -1331,6 +1362,44 @@ export interface ZekeApi {
   setKeepRunning(on: boolean): Promise<MacOptionsViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMacOptionsChanged(listener: (view: MacOptionsViewEncoded) => void): () => void;
+
+  /**
+   * The selected workspace's custom emoji (Settings › Emoji, and `:name:`
+   * in messages and reactions). Every action names the workspace on
+   * screen, does nothing once another is, and needs the server: nothing
+   * is queued. Images load through `customEmojiPictureUrl`, not IPC.
+   */
+  getCustomEmoji(): Promise<CustomEmojiViewEncoded>;
+  /** Loads the selected workspace's emoji again. */
+  refreshCustomEmoji(): Promise<CustomEmojiViewEncoded>;
+  /**
+   * Whether Settings › Emoji is on screen: while it is, the main process
+   * reads the import from Slack too, and follows one that runs.
+   */
+  showCustomEmojiSettings(shown: boolean): Promise<CustomEmojiViewEncoded>;
+  /**
+   * Adds an emoji named `name` with the image in `file` (a file chosen,
+   * dropped or pasted): the preload hands its path, or its bytes when no
+   * file is behind it, and the main process reads and checks it.
+   */
+  addCustomEmoji(
+    accountId: string,
+    workspaceId: string,
+    name: string,
+    file: File,
+  ): Promise<CustomEmojiViewEncoded>;
+  /** Removes an emoji (the owner and admins any, a member their own). */
+  removeCustomEmoji(
+    accountId: string,
+    workspaceId: string,
+    emojiId: string,
+  ): Promise<CustomEmojiViewEncoded>;
+  /** Starts importing Slack's emoji (owners and admins), or answers the one running. */
+  importSlackEmoji(accountId: string, workspaceId: string): Promise<CustomEmojiViewEncoded>;
+  /** Forgets the failure an action left (`add`, `remove` or `import`), as the window closes it. */
+  dismissCustomEmojiFailure(which: "add" | "remove" | "import"): Promise<CustomEmojiViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onCustomEmojiChanged(listener: (view: CustomEmojiViewEncoded) => void): () => void;
 
   /** The message box's choices on this computer: the formatting row, and the emoji used last. */
   getComposerChoices(): Promise<ComposerChoicesViewEncoded>;

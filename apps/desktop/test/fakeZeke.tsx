@@ -13,6 +13,7 @@ import type {
   MacOptionsViewEncoded,
   ComposerChoicesViewEncoded,
   MembersViewEncoded,
+  CustomEmojiViewEncoded,
   SlackLinkChoicesView,
   SlackViewEncoded,
   MessageSendOutcome,
@@ -154,6 +155,32 @@ type WorkspacesCall =
   | "renameWorkspace"
   | "setWorkspaceLinkPreviews"
   | "selectWorkspace";
+
+export const emptyCustomEmoji: CustomEmojiViewEncoded = {
+  _tag: "CustomEmojiView",
+  workspace: null,
+  notice: null,
+};
+
+/** One custom emoji call, as the window made it. */
+export type CustomEmojiCallRecord =
+  | { readonly name: "refreshCustomEmoji" }
+  | { readonly name: "showCustomEmojiSettings"; readonly shown: boolean }
+  | {
+      readonly name: "addCustomEmoji";
+      readonly accountId: string;
+      readonly workspaceId: string;
+      readonly emojiName: string;
+      readonly file: File;
+    }
+  | {
+      readonly name: "removeCustomEmoji";
+      readonly accountId: string;
+      readonly workspaceId: string;
+      readonly emojiId: string;
+    }
+  | { readonly name: "importSlackEmoji"; readonly accountId: string; readonly workspaceId: string }
+  | { readonly name: "dismissCustomEmojiFailure"; readonly which: string };
 
 export const emptyMembers: MembersViewEncoded = {
   _tag: "MembersView",
@@ -423,6 +450,9 @@ export function stubZeke(
     ) => Promise<SlackLinkChoicesView>;
     /** The Slack view each call answers with; defaults to the current one. */
     answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
+    customEmoji?: CustomEmojiViewEncoded;
+    /** The custom emoji view each call answers with; defaults to the current one. */
+    answerCustomEmoji?: Partial<Record<CustomEmojiCallRecord["name"], CustomEmojiViewEncoded>>;
     members?: MembersViewEncoded;
     /** Answers the first ask for the members; defaults to the current view. */
     getMembers?: ZekeApi["getMembers"];
@@ -504,6 +534,15 @@ export function stubZeke(
     workspaceCalls.push({ name, arguments: args });
     currentWorkspaces = options.answerWorkspaces?.[name] ?? currentWorkspaces;
     return Promise.resolve(currentWorkspaces);
+  };
+
+  let currentCustomEmoji = options.customEmoji ?? emptyCustomEmoji;
+  const customEmojiListeners = new Set<(view: CustomEmojiViewEncoded) => void>();
+  const customEmojiCalls: Array<CustomEmojiCallRecord> = [];
+  const respondCustomEmoji = (call: CustomEmojiCallRecord) => {
+    customEmojiCalls.push(call);
+    currentCustomEmoji = options.answerCustomEmoji?.[call.name] ?? currentCustomEmoji;
+    return Promise.resolve(currentCustomEmoji);
   };
 
   let currentMembers = options.members ?? emptyMembers;
@@ -697,6 +736,22 @@ export function stubZeke(
       workspaceListeners.add(listener);
       return () => workspaceListeners.delete(listener);
     },
+    getCustomEmoji: () => Promise.resolve(currentCustomEmoji),
+    refreshCustomEmoji: () => respondCustomEmoji({ name: "refreshCustomEmoji" }),
+    showCustomEmojiSettings: (shown) =>
+      respondCustomEmoji({ name: "showCustomEmojiSettings", shown }),
+    addCustomEmoji: (accountId, workspaceId, emojiName, file) =>
+      respondCustomEmoji({ name: "addCustomEmoji", accountId, workspaceId, emojiName, file }),
+    removeCustomEmoji: (accountId, workspaceId, emojiId) =>
+      respondCustomEmoji({ name: "removeCustomEmoji", accountId, workspaceId, emojiId }),
+    importSlackEmoji: (accountId, workspaceId) =>
+      respondCustomEmoji({ name: "importSlackEmoji", accountId, workspaceId }),
+    dismissCustomEmojiFailure: (which) =>
+      respondCustomEmoji({ name: "dismissCustomEmojiFailure", which }),
+    onCustomEmojiChanged: (listener) => {
+      customEmojiListeners.add(listener);
+      return () => customEmojiListeners.delete(listener);
+    },
     getMembers: options.getMembers ?? (() => Promise.resolve(currentMembers)),
     refreshMembers: () => respondMembers("refreshMembers"),
     changeMemberRole: (accountId, workspaceId, userId, role) =>
@@ -738,8 +793,10 @@ export function stubZeke(
     cancelSlackConnect: () => respondSlack("cancelSlackConnect"),
     disconnectSlack: (accountId, workspaceId) =>
       respondSlack("disconnectSlack", accountId, workspaceId),
-    connectOwnSlack: (accountId, workspaceId) =>
-      respondSlack("connectOwnSlack", accountId, workspaceId),
+    connectOwnSlack: (accountId, workspaceId, emoji) =>
+      emoji === true
+        ? respondSlack("connectOwnSlack", accountId, workspaceId, true)
+        : respondSlack("connectOwnSlack", accountId, workspaceId),
     disconnectOwnSlack: (accountId, workspaceId) =>
       respondSlack("disconnectOwnSlack", accountId, workspaceId),
     refreshSlackPeople: (accountId, workspaceId) =>
@@ -1185,6 +1242,11 @@ export function stubZeke(
     pushSlack(view: SlackViewEncoded) {
       currentSlack = view;
       for (const listener of slackListeners) listener(view);
+    },
+    customEmojiCalls,
+    pushCustomEmoji(view: CustomEmojiViewEncoded) {
+      currentCustomEmoji = view;
+      for (const listener of customEmojiListeners) listener(view);
     },
     memberCalls,
     pushMembers(view: MembersViewEncoded) {

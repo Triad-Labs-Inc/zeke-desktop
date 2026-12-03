@@ -731,3 +731,16 @@ export {
   maxCustomEmojiAliases,
 } from "./customEmojiNames.ts";
 export { customEmojiImageOf } from "./customEmojiImages.ts";
+export {
+  CustomEmojiImportFailure,
+  CustomEmojiStatus,
+  CustomEmojiView,
+  type CustomEmojiViewEncoded,
+  WorkspaceCustomEmojiView,
+} from "./DesktopCustomEmoji.ts";
+export {
+  customEmojiPictureHost,
+  type CustomEmojiPicturePlace,
+  customEmojiPictureUrl,
+  readCustomEmojiPictureUrl,
+} from "./customEmojiPictures.ts";

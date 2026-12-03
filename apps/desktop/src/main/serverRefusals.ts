@@ -1,5 +1,11 @@
 import {
   ChannelNameTaken,
+  CustomEmojiImageRefused,
+  CustomEmojiLimitReached,
+  CustomEmojiNameTaken,
+  CustomEmojiNotFound,
+  SlackEmojiScopeMissing,
+  SlackEmojiTryLater,
   DownloadingTooFast,
   ChannelNotFound,
   ConversationPersonGone,
@@ -299,6 +305,77 @@ export const slackAutoSyncKept = new SlackAutoSyncKept({ message: "The channel s
 
 /** Only unlinking answers it: no such link. */
 export const slackLinkNotFound = new SlackLinkNotFound({ message: "No such link." });
+
+/** Only the custom emoji routes answer it: no such emoji of the workspace (gone, never there). */
+export const customEmojiNotFound = new CustomEmojiNotFound({ message: "No such emoji." });
+
+/** Only adding an emoji answers it: another emoji has the name (an alias counts). */
+export const customEmojiNameTaken = new CustomEmojiNameTaken({ message: "The name is taken." });
+
+/** Only adding an emoji answers it: the workspace has the most emoji it may have. */
+export const customEmojiLimitReached = new CustomEmojiLimitReached({
+  message: "The workspace has the most emoji.",
+});
+
+/**
+ * Only adding an emoji answers it: the bytes are not an image an emoji may
+ * be. Its `reason` is read from the body ({@link withEmojiDetails}).
+ */
+export const customEmojiImageRefused = new CustomEmojiImageRefused({
+  message: "Not an emoji's image.",
+  reason: "not-an-image",
+});
+
+/**
+ * Only starting an import of Slack's emoji answers it: the person's own
+ * Slack account cannot read them. Its `reason` is read from the body
+ * ({@link withEmojiDetails}).
+ */
+export const slackEmojiScopeMissing = new SlackEmojiScopeMissing({
+  message: "Slack's emoji cannot be read.",
+  reason: "scope",
+});
+
+/** Only starting an import of Slack's emoji answers it: Slack asked to wait (429). */
+export const slackEmojiTryLater = new SlackEmojiTryLater({
+  message: "Slack asked to wait.",
+  retryAfterSeconds: 60,
+});
+
+const ImageRefusedBody = Schema.Struct({
+  reason: CustomEmojiImageRefused.fields.reason,
+});
+
+const ScopeMissingBody = Schema.Struct({
+  reason: SlackEmojiScopeMissing.fields.reason,
+});
+
+/**
+ * `refusal`, with the `reason` its body says when it is a
+ * `CustomEmojiImageRefused` or a `SlackEmojiScopeMissing`; any other
+ * refusal as it is.
+ */
+export const withEmojiDetails = <Failure>(refusal: Failure, body: unknown): Failure => {
+  if (refusal instanceof CustomEmojiImageRefused) {
+    const read = Schema.decodeUnknownOption(ImageRefusedBody)(body);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with its body's reason
+    return (
+      Option.isSome(read)
+        ? new CustomEmojiImageRefused({ message: refusal.message, reason: read.value.reason })
+        : refusal
+    ) as Failure;
+  }
+  if (refusal instanceof SlackEmojiScopeMissing) {
+    const read = Schema.decodeUnknownOption(ScopeMissingBody)(body);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with its body's reason
+    return (
+      Option.isSome(read)
+        ? new SlackEmojiScopeMissing({ message: refusal.message, reason: read.value.reason })
+        : refusal
+    ) as Failure;
+  }
+  return refusal;
+};
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;

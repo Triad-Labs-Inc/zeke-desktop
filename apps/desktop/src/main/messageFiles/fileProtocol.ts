@@ -1,7 +1,9 @@
 import { readMessageFileUrl, readSlackPictureUrl } from "@zeke/shared";
+import { readCustomEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
 import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { fileContentTypes, type FileKind } from "@zeke/shared/messageFileRules";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
 import type { PictureAnswer } from "../pictureMemory/pictureMemory.ts";
@@ -61,7 +63,8 @@ const pictureResponse = (answer: PictureAnswer) =>
  * The response to one request of the scheme from the window: a message's
  * picture, a Slack author's (`slack-picture`, served by `SlackPictures`
  * under the same rules), or a link preview's (`link-preview`, served by
- * `LinkPreviewPictures`, likewise).
+ * `LinkPreviewPictures`, likewise), or a custom emoji's (`custom-emoji`,
+ * served by `CustomEmoji`, likewise).
  */
 export const answerFileRequest = (request: { readonly method: string; readonly url: string }) =>
   Effect.gen(function* () {
@@ -69,6 +72,14 @@ export const answerFileRequest = (request: { readonly method: string; readonly u
     if (slackPicture !== undefined) {
       return request.method === "GET"
         ? pictureResponse(yield* (yield* SlackPictures).serve(slackPicture))
+        : new Response(null, { status: 404 });
+    }
+    const emojiPicture = readCustomEmojiPictureUrl(request.url);
+    if (emojiPicture !== undefined) {
+      // Optional, so a scheme built without it (tests of message files) answers not found.
+      const customEmoji = yield* Effect.serviceOption(CustomEmoji);
+      return request.method === "GET" && Option.isSome(customEmoji)
+        ? pictureResponse(yield* customEmoji.value.serve(emojiPicture))
         : new Response(null, { status: 404 });
     }
     const previewPicture = readLinkPreviewPictureUrl(request.url);
