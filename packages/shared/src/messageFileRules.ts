@@ -6,9 +6,10 @@
  *
  * A file reaches the server in pieces (see `MessageFiles.ts`): every piece
  * but the last is {@link filePieceSize} bytes, the last holds the rest. A
- * file is shown in a message only when its first bytes say it is one of
- * {@link fileKinds}; any other file, whatever its name says, is offered as
- * a download.
+ * file is shown in a message as a picture only when its first bytes say
+ * it is one of {@link fileKinds}, and played or read in place only when
+ * they say it is one of {@link mediaKinds}; any other file, whatever its
+ * name says, is offered as a download.
  */
 
 /** The largest file, in bytes: 100 MiB. */
@@ -144,8 +145,11 @@ export const fileContentTypes: Readonly<Record<FileKind, string>> = {
   webp: "image/webp",
 };
 
-/** How many first bytes {@link detectFileKind} needs. */
-export const fileKindSniffLength = 12;
+/**
+ * How many first bytes {@link detectFileKind} and {@link detectMediaKind}
+ * read: enough for a WebM's DocType and an Ogg stream's first packet.
+ */
+export const fileKindSniffLength = 64;
 
 const startsWith = (bytes: Uint8Array, signature: ReadonlyArray<number>, at = 0) =>
   bytes.length >= at + signature.length &&
@@ -341,4 +345,254 @@ export const fileNameProblem = (name: string): FileNameProblem | undefined => {
     return "spacing";
   }
   return undefined;
+};
+
+/**
+ * The kinds of file a message plays or reads in place, besides the image
+ * kinds: decided from the bytes, never the name, by
+ * {@link detectMediaKind}. A file is of at most one of `fileKinds` and
+ * `mediaKinds`.
+ *
+ * They travel apart from an image's `kind` on the wire (`MessageFile.media`
+ * in `MessageFiles.ts`), because a desktop app before them (0.1.13 and
+ * earlier) reads `kind` as one of the four image kinds and refuses a page
+ * that says anything else: for such an app these files stay what they
+ * always were, a card that downloads.
+ */
+export const mediaKinds = [
+  "mp4",
+  "mov",
+  "webm",
+  "mp3",
+  "m4a",
+  "wav",
+  "ogg",
+  "flac",
+  "pdf",
+] as const;
+
+export type MediaKind = (typeof mediaKinds)[number];
+
+/** What a media kind is: a video to play, a sound to play, or a PDF to read. */
+export type MediaFamily = "video" | "audio" | "pdf";
+
+/** The family of each media kind. */
+export const mediaFamilies: Readonly<Record<MediaKind, MediaFamily>> = {
+  mp4: "video",
+  mov: "video",
+  webm: "video",
+  mp3: "audio",
+  m4a: "audio",
+  wav: "audio",
+  ogg: "audio",
+  flac: "audio",
+  pdf: "pdf",
+};
+
+/**
+ * The `content-type` the server answers for each media kind. A video and
+ * a sound are served inline, to be played; a PDF is served as
+ * `application/pdf` but always as an attachment, never to be opened as a
+ * page: only the desktop app's own renderer reads its bytes.
+ */
+export const mediaContentTypes: Readonly<Record<MediaKind, string>> = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  pdf: "application/pdf",
+};
+
+/** Whether `value` names one of {@link mediaKinds}: a loose read, for what an app gets on the wire. */
+export const isMediaKind = (value: unknown): value is MediaKind =>
+  typeof value === "string" && (mediaKinds as ReadonlyArray<string>).includes(value);
+
+/** The family of `kind`, or `null` for none. */
+export const mediaFamilyOf = (kind: MediaKind | null): MediaFamily | null =>
+  kind === null ? null : mediaFamilies[kind];
+
+/** The media kinds whose preview the uploader's app may send: a video's poster, a PDF's first page. */
+export const mediaKindsWithPreview = mediaKinds.filter(
+  (kind) => mediaFamilies[kind] !== "audio",
+) as ReadonlyArray<MediaKind>;
+
+/** The media kinds that carry a duration: a video's and a sound's. */
+export const mediaKindsWithDuration = mediaKinds.filter(
+  (kind) => mediaFamilies[kind] !== "pdf",
+) as ReadonlyArray<MediaKind>;
+
+/** The media kinds that carry a width and height (a video's frame): only videos. */
+export const mediaKindsWithSize = mediaKinds.filter(
+  (kind) => mediaFamilies[kind] === "video",
+) as ReadonlyArray<MediaKind>;
+
+/**
+ * The longest duration an app may give for a video or a sound, in
+ * milliseconds: a week. Only for showing, and only a sanity bound (a
+ * 100 MiB sound at the lowest bit rates lasts about a day).
+ */
+export const maxMediaDurationMillis = 7 * 24 * 60 * 60 * 1000;
+
+/** The most pages an app may give for a PDF: only for showing, and only a sanity bound. */
+export const maxPdfPages = 100_000;
+
+/**
+ * The ISO base media file brands (the `ftyp` box's major brand) read as
+ * each kind. Others (HEIF and AVIF pictures, 3GPP, CMAF fragments' own
+ * brands, Apple's protected `M4P `) are not media kinds: a download.
+ */
+const isoBrands: ReadonlyArray<readonly [string, MediaKind]> = [
+  ["isom", "mp4"],
+  ["iso2", "mp4"],
+  ["iso4", "mp4"],
+  ["iso5", "mp4"],
+  ["iso6", "mp4"],
+  ["mp41", "mp4"],
+  ["mp42", "mp4"],
+  ["avc1", "mp4"],
+  ["mmp4", "mp4"],
+  ["dash", "mp4"],
+  ["MSNV", "mp4"],
+  ["M4V ", "mp4"],
+  ["M4VH", "mp4"],
+  ["M4VP", "mp4"],
+  ["qt  ", "mov"],
+  ["M4A ", "m4a"],
+];
+
+const readAscii = (bytes: Uint8Array, at: number, length: number) =>
+  bytes.length < at + length
+    ? undefined
+    : String.fromCharCode(...Array.from(bytes.subarray(at, at + length)));
+
+/** An ISO base media file (MP4, M4V, MOV, M4A): its `ftyp` box first, of a sane size, and a brand we play. */
+const isoMediaKind = (bytes: Uint8Array): MediaKind | null => {
+  if (readAscii(bytes, 4, 4) !== "ftyp" || bytes.length < 12) {
+    return null;
+  }
+  const boxSize = ((bytes[0] ?? 0) << 24) | ((bytes[1] ?? 0) << 16) | ((bytes[2] ?? 0) << 8);
+  const size = boxSize + (bytes[3] ?? 0);
+  if (size < 12 || size > 4096) {
+    return null;
+  }
+  const brand = readAscii(bytes, 8, 4);
+  return isoBrands.find(([name]) => name === brand)?.[1] ?? null;
+};
+
+/**
+ * A WebM: an EBML header (`1A 45 DF A3`) whose DocType element (`42 82`,
+ * a one-byte size, then the text) says `webm`. Matroska (`matroska`) is
+ * not one: Chromium does not promise to play it.
+ */
+const isWebm = (bytes: Uint8Array): boolean => {
+  if (!startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) {
+    return false;
+  }
+  for (let at = 4; at + 2 < bytes.length; at += 1) {
+    if (bytes[at] === 0x42 && bytes[at + 1] === 0x82) {
+      const sizeByte = bytes[at + 2] ?? 0;
+      // A one-byte EBML size: its top bit set, the rest the length.
+      if ((sizeByte & 0x80) === 0) {
+        return false;
+      }
+      return readAscii(bytes, at + 3, sizeByte & 0x7f) === "webm";
+    }
+  }
+  return false;
+};
+
+/**
+ * An Ogg stream whose first packet is Opus's (`OpusHead`) or Vorbis's
+ * identification header (`01 vorbis`): a sound. Ogg holding anything else
+ * (Theora video, FLAC, Speex) is not a media kind.
+ */
+const isOggAudio = (bytes: Uint8Array): boolean => {
+  if (!startsWith(bytes, ascii("OggS")) || bytes.length < 27) {
+    return false;
+  }
+  // The first page's header is 27 bytes and its segment table, whose
+  // length is the 27th byte; the first packet starts after them.
+  const packet = 27 + (bytes[26] ?? 0);
+  return (
+    startsWith(bytes, ascii("OpusHead"), packet) || startsWith(bytes, ascii("\x01vorbis"), packet)
+  );
+};
+
+/**
+ * An MP3: an ID3v2 tag (`ID3`, a major version of 2 to 4, a revision that
+ * is not `FF`), or an MPEG audio frame of layer III: eleven sync bits, a
+ * version that is not the reserved one, a bit rate that is neither free
+ * nor the bad one, and a sample rate that is not reserved. (AAC's ADTS
+ * frames have the sync bits and layer 0: not one.)
+ */
+const isMp3 = (bytes: Uint8Array): boolean => {
+  if (startsWith(bytes, ascii("ID3")) && bytes.length >= 5) {
+    const major = bytes[3] ?? 0;
+    return major >= 2 && major <= 4 && bytes[4] !== 0xff;
+  }
+  if (bytes.length < 3 || bytes[0] !== 0xff) {
+    return false;
+  }
+  const second = bytes[1] ?? 0;
+  const third = bytes[2] ?? 0;
+  const version = (second >> 3) & 0b11;
+  const layer = (second >> 1) & 0b11;
+  const bitRate = (third >> 4) & 0b1111;
+  const sampleRate = (third >> 2) & 0b11;
+  return (
+    (second & 0xe0) === 0xe0 &&
+    version !== 0b01 &&
+    layer === 0b01 &&
+    bitRate !== 0 &&
+    bitRate !== 0b1111 &&
+    sampleRate !== 0b11
+  );
+};
+
+/**
+ * The media kind of a file from its first bytes (up to
+ * {@link fileKindSniffLength} of them), or `null` when they are none of
+ * {@link mediaKinds}, whatever the file's name says. An image is never one
+ * ({@link detectFileKind} comes first):
+ *
+ * - MP4, M4V, MOV and M4A: an ISO base media `ftyp` box whose major brand
+ *   is one of {@link isoBrands};
+ * - WebM: an EBML header with the DocType `webm`;
+ * - MP3: an ID3v2 tag, or a layer III frame;
+ * - WAV: `RIFF`, four bytes of size, `WAVE`;
+ * - OGG: an Ogg page carrying Opus or Vorbis;
+ * - FLAC: `fLaC`;
+ * - PDF: `%PDF-` and a digit.
+ */
+export const detectMediaKind = (bytes: Uint8Array): MediaKind | null => {
+  if (detectFileKind(bytes) !== null) {
+    return null;
+  }
+  const iso = isoMediaKind(bytes);
+  if (iso !== null) {
+    return iso;
+  }
+  if (isWebm(bytes)) {
+    return "webm";
+  }
+  if (startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WAVE"), 8)) {
+    return "wav";
+  }
+  if (isOggAudio(bytes)) {
+    return "ogg";
+  }
+  if (startsWith(bytes, ascii("fLaC"))) {
+    return "flac";
+  }
+  if (startsWith(bytes, ascii("%PDF-")) && /[0-9]/.test(readAscii(bytes, 5, 1) ?? "")) {
+    return "pdf";
+  }
+  if (isMp3(bytes)) {
+    return "mp3";
+  }
+  return null;
 };
