@@ -1,3 +1,4 @@
+import { type LinkPreviewChanges, noLinkPreviewChanges } from "./messageLinkPreviews.ts";
 import type {
   Message,
   MessageFileView,
@@ -165,6 +166,11 @@ export interface MessagesState {
   /** The person's presses of reactions that did not take, in any channel. */
   readonly reactionFailures: ReactionFailures;
   /**
+   * The person's Remove preview and Show previews not answered yet or not
+   * done, in any channel (`messageLinkPreviews.ts`).
+   */
+  readonly linkPreviewChanges: LinkPreviewChanges;
+  /**
    * The tokens the server answered 401 for, which `followChannel` does not
    * load with and `Messages` does not send with by itself, each until the
    * server answers it again or `Accounts` confirms it (`confirmToken`).
@@ -198,6 +204,7 @@ export const noMessages: MessagesState = {
   deletes: noDeletes,
   reactionWishes: noReactionWishes,
   reactionFailures: noReactionFailures,
+  linkPreviewChanges: noLinkPreviewChanges,
   refusedTokens: new Set(),
   threadMarks: new Map(),
   blockedThreadMarks: new Map(),
@@ -367,6 +374,38 @@ export const heldSlackFileIn = (
     return undefined;
   }
   return { name: file.name, size: file.size, message: { id: message.id } };
+};
+
+/**
+ * Whether the window shows the preview at `position` of message
+ * `messageId` with a `picture` the server may serve (`hasImage`,
+ * `hasIcon`), in the main list or the open thread of `key`, the channel on
+ * screen: the main process fetches a preview's picture only for a card the
+ * window draws. Answers the preview's link and the message's change,
+ * which together name the picture (an edit can give the position another
+ * link, and a page read again stamps the message), or `undefined`. No
+ * request.
+ */
+export const heldLinkPreviewIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+  position: number,
+  picture: "image" | "icon",
+): { readonly url: string; readonly change: number } | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
+    return undefined;
+  }
+  const message = heldMessage(state, messageId);
+  if (message === undefined || message.deleted) {
+    return undefined;
+  }
+  const preview = message.linkPreviews?.find((candidate) => candidate.position === position);
+  return preview !== undefined &&
+    preview.state === "ready" &&
+    (picture === "image" ? preview.hasImage : preview.hasIcon)
+    ? { url: preview.url, change: message.change }
+    : undefined;
 };
 
 /**

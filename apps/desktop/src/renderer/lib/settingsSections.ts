@@ -1,4 +1,12 @@
-import { BellIcon, CircleArrowUpIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import type { WorkspaceRole } from "@zeke/shared";
+import { canChangeLinkPreviews } from "@zeke/shared/workspacePermissions";
+import {
+  BellIcon,
+  CircleArrowUpIcon,
+  MessageSquareIcon,
+  SettingsIcon,
+  UsersIcon,
+} from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
 import { SlackMark } from "../components/slack-mark.tsx";
 
@@ -18,6 +26,12 @@ export interface SettingsSectionEntry {
   readonly group?: "workspace";
   /** `wide` for a section whose content needs 760 pixels, not 600. */
   readonly width?: "wide";
+  /**
+   * For a workspace section only some may change: whether someone of
+   * that role in the selected workspace sees it listed (the rule of
+   * `workspacePermissions.ts`). Missing lists it for everyone.
+   */
+  readonly listedFor?: (role: WorkspaceRole) => boolean;
 }
 
 /**
@@ -41,6 +55,14 @@ const settingsSections = {
     group: "workspace",
     width: "wide",
   },
+  messages: {
+    label: "Messages",
+    icon: MessageSquareIcon,
+    description: "For everyone in this workspace.",
+    group: "workspace",
+    // Its one setting, "Show link previews", is owners' and admins'.
+    listedFor: canChangeLinkPreviews,
+  },
 } satisfies Record<string, SettingsSectionEntry>;
 
 export type SettingsSection = keyof typeof settingsSections;
@@ -56,6 +78,13 @@ export const settingsSectionIds: ReadonlyArray<SettingsSection> =
 /** The entry of the section `id`. */
 export const settingsSectionOf = (id: SettingsSection): SettingsSectionEntry =>
   settingsSections[id];
+
+/**
+ * Whether the selected workspace's section `id` is listed for someone of
+ * `role` there, as its entry's `listedFor` says (everyone without one).
+ */
+export const isWorkspaceSectionListed = (id: SettingsSection, role: WorkspaceRole): boolean =>
+  (settingsSectionOf(id).listedFor ?? (() => true))(role);
 
 /**
  * A page inside a section, shown in its place with a back row to the

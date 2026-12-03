@@ -203,6 +203,8 @@ export interface FakeWorkspace {
   readonly people: Map<string, TestUser>;
   /** When a guest's access ends, as an ISO string, for guests that have one. */
   readonly accessEndsAt: Map<string, string>;
+  /** Its "Show link previews" switch, answered only once set (a server from before says none). */
+  linkPreviews?: boolean;
 }
 
 /** Whether `userId` can reach the workspace now: a member, and not a guest whose access ended. */
@@ -316,6 +318,7 @@ export const makeFakeServer = () => {
     id: workspace.id,
     name: workspace.name,
     role: workspace.roles.get(user.id),
+    ...(workspace.linkPreviews === undefined ? {} : { linkPreviews: workspace.linkPreviews }),
   });
 
   const answerWorkspaces = (
@@ -343,6 +346,26 @@ export const makeFakeServer = () => {
       const id = server.addWorkspace(request.value.name, [[user, "owner"]]);
       const created = workspaces.find((workspace) => workspace.id === id);
       return json(200, created === undefined ? {} : workspaceOf(created, user));
+    }
+    const switched = workspaces.find(
+      (candidate) =>
+        pathname === `/api/workspaces/${candidate.id}/link-previews` &&
+        isActiveMember(candidate, user.id),
+    );
+    if (init?.method === "PUT" && pathname.endsWith("/link-previews")) {
+      if (switched === undefined) return json(404, { _tag: "WorkspaceNotFound" });
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const on =
+        typeof parsed === "object" && parsed !== null && "on" in parsed ? parsed.on : undefined;
+      if (headers["content-type"] !== "application/json" || typeof on !== "boolean") {
+        return json(400, { _tag: "InvalidWorkspaceRequest" });
+      }
+      const role = switched.roles.get(user.id);
+      if (role !== "owner" && role !== "admin") {
+        return json(403, { _tag: "WorkspaceActionNotAllowed" });
+      }
+      switched.linkPreviews = on;
+      return json(200, workspaceOf(switched, user));
     }
     const workspace = workspaces.find(
       (candidate) =>

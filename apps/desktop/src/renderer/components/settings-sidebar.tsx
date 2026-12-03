@@ -1,6 +1,7 @@
 import { ChevronLeftIcon } from "lucide-react";
 import { type KeyboardEvent, useId } from "react";
 import {
+  isWorkspaceSectionListed,
   type SettingsSection,
   settingsSectionIds,
   settingsSectionOf,
@@ -18,8 +19,9 @@ import { UpdateDot } from "./update-dot.tsx";
  * The sidebar column while Settings is open, in place of the workspace's:
  * Back (to the workspace on screen), the "Settings" heading, and the list
  * of sections, which look like the sidebar's pages: the app's, then,
- * under the selected workspace's name, that workspace's (Slack), shown
- * only while a workspace is selected. Updates carries the clay dot while
+ * under the selected workspace's name, that workspace's (Slack, and
+ * Messages for its owners and admins), shown only while a workspace is
+ * selected. Updates carries the clay dot while
  * an update is ready or available. Tab reaches each row; the arrow keys,
  * Home and End move between them, across both groups. It fills the
  * sidebar column, which keeps the workspace's sidebar mounted, hidden,
@@ -85,7 +87,11 @@ export function SettingsSidebar({
             </h3>
             <ul aria-labelledby={workspaceGroupId} className="flex flex-col gap-0.5">
               {settingsSectionIds
-                .filter((id) => settingsSectionOf(id).group === "workspace")
+                .filter(
+                  (id) =>
+                    settingsSectionOf(id).group === "workspace" &&
+                    isWorkspaceSectionListed(id, selected.workspace.role),
+                )
                 .map((id) => (
                   <SectionRow
                     key={id}

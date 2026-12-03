@@ -8,6 +8,7 @@ import {
 } from "@zeke/shared/mentionClaims";
 import {
   isDroppedMessage,
+  LinkPreviews,
   Message,
   MessageEvent,
   MessageFile,
@@ -181,6 +182,57 @@ const slackFilesColumnOf = (message: Message) =>
     ? null
     : JSON.stringify(encodeSlackFiles(message.slackFiles));
 
+const encodeLinkPreviews = Schema.encodeSync(LinkPreviews);
+
+/**
+ * A message's link previews as their column holds them (layout 19): the
+ * JSON of `{ previews, removed }` (`Message.linkPreviews` and whether its
+ * author removed some, `Message.linkPreviewsRemoved`), NULL for neither,
+ * and for a deleted message. It moves with `change` like the text: a page
+ * read, a preview removed or shown again each stamp the message.
+ */
+const linkPreviewsColumnOf = (message: Message) => {
+  if (deletedAtOf(message) !== null) {
+    return null;
+  }
+  const previews = message.linkPreviews ?? [];
+  const removed = message.linkPreviewsRemoved === true;
+  return previews.length === 0 && !removed
+    ? null
+    : JSON.stringify({
+        ...(previews.length === 0 ? {} : { previews: encodeLinkPreviews(previews) }),
+        ...(removed ? { removed: true } : {}),
+      });
+};
+
+/**
+ * Whether writing `next` over a row's `held` link previews leaves older
+ * page texts in the files (a preview removed, or read again with other
+ * words), which the write-ahead log's truncation must then clear, as for
+ * an overwritten text. Previews added to a row that had none overwrite
+ * nothing.
+ */
+const previewsOverwritten = (held: string | null, next: string | null) =>
+  held !== null && held !== next;
+
+/** The `link_previews` column read back as the message's fields, none for NULL. */
+const linkPreviewFields = (column: SQLOutputValue | undefined) => {
+  if (column === null || column === undefined) {
+    return {};
+  }
+  const held = jsonColumn(column);
+  if (typeof held !== "object" || held === null) {
+    // Not what the column holds: the message's decoder refuses it, as any other.
+    return { linkPreviews: held };
+  }
+  const previews = "previews" in held ? held.previews : undefined;
+  const removed = "removed" in held ? held.removed : undefined;
+  return {
+    ...(previews === undefined ? {} : { linkPreviews: previews }),
+    ...(removed === true ? { linkPreviewsRemoved: true } : {}),
+  };
+};
+
 /** A message's reactions as their column holds them: NULL with none. */
 const reactionsColumnOf = (message: Message) =>
   message.reactions === undefined || message.reactions.length === 0
@@ -218,7 +270,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
   m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
-  m.slack_not_sent, m.slack_files, m.position`;
+  m.slack_not_sent, m.slack_files, m.position, m.link_previews`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -270,9 +322,9 @@ export const messageRowStatements = {
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
-       copied_from_slack, slack_not_sent, slack_files, position)
+       copied_from_slack, slack_not_sent, slack_files, position, link_previews)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -284,6 +336,7 @@ export const messageRowStatements = {
       from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
       slack_not_sent = iif(excluded.change > change, excluded.slack_not_sent, slack_not_sent),
       slack_files = iif(excluded.change > change, excluded.slack_files, slack_files),
+      link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
@@ -306,7 +359,7 @@ export const messageRowStatements = {
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)
     ON CONFLICT DO NOTHING`,
   // What a row of the run holds now, for a copy about to be written over it.
-  rowState: `SELECT parent_message_id, change, last_reply_sequence, text FROM messages
+  rowState: `SELECT parent_message_id, change, last_reply_sequence, text, link_previews FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // Whether the row at a sequence is a tombstone: a summary that names it
   // as its last reply is out of date.
@@ -319,7 +372,7 @@ export const messageRowStatements = {
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
       open_in_slack = ?, from_slack = ?, slack_not_sent = ?,
-      slack_files = ?
+      slack_files = ?, link_previews = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
@@ -373,13 +426,14 @@ export const messageRowStatements = {
   // What a row holds that a newer copy may write over (`insert`), so the
   // write-ahead log is truncated after it (see `makeMessageRows`), and
   // what decides whether the copy's summary comes whole.
-  heldText: `SELECT text, mentions, parent_excerpt, change, last_reply_sequence FROM messages
+  heldText: `SELECT text, mentions, parent_excerpt, change, last_reply_sequence, link_previews
+    FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // A row edited or deleted in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
       reactions, files_not_copied, slack_author, open_in_slack, from_slack, slack_not_sent,
-      slack_files
+      slack_files, link_previews
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -496,6 +550,8 @@ const messageOfRow = (channelId: string, row: Row) => ({
   // Left out when not, as the server leaves it out.
   ...(row["slack_history"] === 1 ? { slackHistory: true } : {}),
   ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
+  // Left out with none, as the server leaves them out.
+  ...linkPreviewFields(row["link_previews"]),
 });
 
 /** Where the run knows the thread of the parent's `row` from, a position; `undefined` for nowhere. */
@@ -613,7 +669,12 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       const held = statements.heldText.get(runId, message.sequence, message.id);
       if (
         held !== undefined &&
-        ((change > numberOf(held["change"]) && held["text"] !== message.text) ||
+        ((change > numberOf(held["change"]) &&
+          (held["text"] !== message.text ||
+            previewsOverwritten(
+              textOrNull(held["link_previews"]),
+              linkPreviewsColumnOf(message),
+            ))) ||
           (held["parent_excerpt"] !== null &&
             held["parent_excerpt"] !== "" &&
             held["parent_excerpt"] !== excerpt))
@@ -661,6 +722,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       slackNotSentOf(message),
       slackFilesColumnOf(message),
       message.position,
+      linkPreviewsColumnOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -670,9 +732,10 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   /**
    * Writes a newer copy's columns over the row of message `messageId` at
    * `sequence` in the run `runId`, if `change` is larger than the row's
-   * own. Returns whether it did. `heldText` is the row's text before, when
-   * known: a write that leaves the text as it was (a reaction) does not
-   * call `noteTextOverwritten`; with no `heldText`, any write does.
+   * own. Returns whether it did. `held` is the row's text and link
+   * previews before, when known: a write that leaves both as they were (a
+   * reaction) does not call `noteTextOverwritten`; with no `held`, any
+   * write does. A preview's page texts leave the files as the text does.
    */
   const writeChange = (
     runId: string,
@@ -694,8 +757,9 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly fromSlack: number;
       readonly slackNotSent: number;
       readonly slackFiles: string | null;
+      readonly linkPreviews: string | null;
     },
-    heldText?: string,
+    held?: { readonly text: string; readonly linkPreviews: string | null },
   ) => {
     const { changes } = statements.applyChange.run(
       columns.text,
@@ -713,13 +777,19 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.fromSlack,
       columns.slackNotSent,
       columns.slackFiles,
+      columns.linkPreviews,
       runId,
       sequence,
       messageId,
       columns.change,
     );
     const wrote = Number(changes) > 0;
-    if (wrote && heldText !== columns.text) {
+    if (
+      wrote &&
+      (held === undefined ||
+        held.text !== columns.text ||
+        previewsOverwritten(held.linkPreviews, columns.linkPreviews))
+    ) {
       noteTextOverwritten();
     }
     return wrote;
@@ -822,8 +892,9 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           fromSlack: fromSlackOf(message),
           slackNotSent: slackNotSentOf(message),
           slackFiles: slackFilesColumnOf(message),
+          linkPreviews: linkPreviewsColumnOf(message),
         },
-        textOf(held["text"]),
+        { text: textOf(held["text"]), linkPreviews: textOrNull(held["link_previews"]) },
       );
       if (summaryWhole) {
         statements.summaryOutright.run(
@@ -1059,6 +1130,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             fromSlack: numberOf(edited["from_slack"]),
             slackNotSent: numberOf(edited["slack_not_sent"]),
             slackFiles: textOrNull(edited["slack_files"]),
+            linkPreviews: textOrNull(edited["link_previews"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(

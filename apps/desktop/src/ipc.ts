@@ -52,6 +52,7 @@ export const IpcChannel = {
   refreshWorkspaces: "workspaces:refresh",
   createWorkspace: "workspaces:create",
   renameWorkspace: "workspaces:rename",
+  setWorkspaceLinkPreviews: "workspaces:set-link-previews",
   selectWorkspace: "workspaces:select",
   /** Main to window: the workspaces, the selection or the notice changed. */
   workspacesChanged: "workspaces:changed",
@@ -138,6 +139,10 @@ export const IpcChannel = {
   setReaction: "messages:set-reaction",
   retryReaction: "messages:retry-reaction",
   dismissReactionFailure: "messages:dismiss-reaction-failure",
+  removeLinkPreviews: "messages:remove-link-previews",
+  showLinkPreviews: "messages:show-link-previews",
+  retryLinkPreviewChange: "messages:retry-link-preview-change",
+  dismissLinkPreviewFailure: "messages:dismiss-link-preview-failure",
   openMessageLink: "messages:open-link",
   openInSlack: "messages:open-in-slack",
   openSlackFile: "messages:open-slack-file",
@@ -239,6 +244,7 @@ export const workspacesChannels = [
   IpcChannel.refreshWorkspaces,
   IpcChannel.createWorkspace,
   IpcChannel.renameWorkspace,
+  IpcChannel.setWorkspaceLinkPreviews,
   IpcChannel.selectWorkspace,
 ] as const;
 
@@ -348,6 +354,10 @@ export const messagesChannels = [
   IpcChannel.setReaction,
   IpcChannel.retryReaction,
   IpcChannel.dismissReactionFailure,
+  IpcChannel.removeLinkPreviews,
+  IpcChannel.showLinkPreviews,
+  IpcChannel.retryLinkPreviewChange,
+  IpcChannel.dismissLinkPreviewFailure,
   IpcChannel.openMessageLink,
   IpcChannel.openInSlack,
   IpcChannel.openSlackFile,
@@ -522,6 +532,16 @@ export interface ZekeApi {
     accountId: string,
     workspaceId: string,
     name: string,
+  ): Promise<WorkspacesViewEncoded>;
+  /**
+   * Turns the workspace's "Show link previews" on or off (owners and
+   * admins: `canChangeLinkPreviews`; the server decides). A refusal or a
+   * failure shows as the view's notice.
+   */
+  setWorkspaceLinkPreviews(
+    accountId: string,
+    workspaceId: string,
+    on: boolean,
   ): Promise<WorkspacesViewEncoded>;
   /** Shows the workspace, reached through the account, and remembers it. */
   selectWorkspace(accountId: string, workspaceId: string): Promise<WorkspacesViewEncoded>;
@@ -1058,6 +1078,45 @@ export interface ZekeApi {
     channelId: string,
     messageId: string,
     emoji: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * The author's Remove preview (one link, the card's ×) or Remove
+   * previews (every card, More): hides the previews of the links `urls`
+   * (as the previews name them, at most three) of their message
+   * `messageId` for everyone. It shows at once (the cards leave the
+   * message's `linkPreviews`), goes to the server apart from this call,
+   * one link after another, and a failure shows in
+   * `channel.linkPreviewChanges`. It needs the server: never queued.
+   * Nothing for a channel no longer on screen or a message whose previews
+   * the person may not change (`mayChangeLinkPreviews`).
+   */
+  removeLinkPreviews(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    urls: ReadonlyArray<string>,
+  ): Promise<MessagesViewEncoded>;
+  /** The author's Show previews: brings back every preview they removed of `messageId`. As {@link removeLinkPreviews}. */
+  showLinkPreviews(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Try again: asks again the failed Remove preview or Show previews of `messageId`. */
+  retryLinkPreviewChange(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Dismiss: drops the failure of `messageId`'s Remove preview or Show previews. */
+  dismissLinkPreviewFailure(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
   ): Promise<MessagesViewEncoded>;
   /**
    * Opens a link from a message in the system browser, after the main

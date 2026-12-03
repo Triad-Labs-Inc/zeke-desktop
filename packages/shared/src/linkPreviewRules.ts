@@ -71,6 +71,22 @@ const isImageSide = (value: unknown): value is number =>
   value >= 1 &&
   value <= linkPreviewImageMaxSide;
 
+/**
+ * Whether the person looking may remove and show again the previews of
+ * `message`, as the desktop app holds it: their own written message from
+ * Zeke, not deleted. The one rule of the main process (which acts on
+ * nothing else) and the window (which offers the × and the More items
+ * only then, and only while the person may post). The server still
+ * decides (`canRemoveLinkPreview` in `workspacePermissions.ts`).
+ */
+export const mayChangeLinkPreviews = (message: {
+  readonly isOwn: boolean;
+  readonly fromSlack?: boolean | undefined;
+  readonly deleted: boolean;
+  readonly event: unknown;
+}): boolean =>
+  message.isOwn && message.fromSlack !== true && !message.deleted && message.event === null;
+
 /** The rendition of a preview's picture: its page's image, or its site's icon. */
 export type LinkPreviewPicture = "image" | "icon";
 

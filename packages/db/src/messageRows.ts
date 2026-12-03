@@ -22,7 +22,12 @@ import { type Transaction, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, type ChannelScope, NoChannelAccess } from "./channels.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition } from "./messagePositions.ts";
-import { decodeLinkPreviews, type LinkPreviewDetails, linkPreviewsOf } from "./linkPreviewRows.ts";
+import {
+  decodeLinkPreviews,
+  type LinkPreviewDetails,
+  linkPreviewsOf,
+  storedLinkPreviewsOfRow,
+} from "./linkPreviewRows.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
 import {
   type MessageKind,
@@ -260,6 +265,12 @@ export interface ChannelMessage {
    * switch is off.
    */
   readonly linkPreviews: ReadonlyArray<LinkPreviewDetails>;
+  /**
+   * Whether its author removed at least one of its link previews (a stored
+   * preview of a page marked `removed`), whatever the workspace's switch:
+   * false for a deleted message and a message from Slack.
+   */
+  readonly linkPreviewsRemoved: boolean;
 }
 
 /** A Slack file of a message from Slack that is not one of its own files. */
@@ -871,6 +882,12 @@ export const toChannelMessages = (
         slackPending: row.slackPending,
         slackFiles: deleted || row.slackFiles === null ? [] : decodeSlackFiles(row.slackFiles),
         linkPreviews: deleted ? [] : decodeLinkPreviews(row.linkPreviewsRead),
+        linkPreviewsRemoved:
+          !deleted &&
+          row.slackAuthorId === null &&
+          (storedLinkPreviewsOfRow(row.linkPreviews) ?? []).some(
+            (preview) => preview.source === "page" && preview.removed === true,
+          ),
       };
     });
   });

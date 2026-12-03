@@ -16,6 +16,7 @@ import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
+import { useListPreviewing } from "./link-preview.tsx";
 import { SlackHistoryContext } from "./slack-history.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
 import {
@@ -249,6 +250,12 @@ function MessageList({
     failures: view.reactionFailures,
     actions,
   });
+  const listPreviewing = useListPreviewing({
+    canPost,
+    blocked: editBlocked,
+    changes: view.linkPreviewChanges,
+    actions,
+  });
   const { listEditing, place } = useListEditing({
     entry,
     channel,
@@ -343,6 +350,7 @@ function MessageList({
                           editing={listEditing}
                           deleting={listDeleting}
                           reacting={listReacting}
+                          previewing={listPreviewing}
                           onOpenLink={messages.openLink}
                           onOpenInSlack={actions.openInSlack}
                           onOpenSlackFile={actions.openSlackFile}

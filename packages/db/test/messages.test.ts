@@ -173,6 +173,7 @@ describe("sendMessage", () => {
               files: [],
               filesNotCopied: 0,
               linkPreviews: [],
+              linkPreviewsRemoved: false,
               slackAuthor: null,
               openInSlackUrl: null,
               fromSlack: false,

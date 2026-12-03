@@ -15,6 +15,7 @@
     "./fileSizes": "./src/fileSizes.ts",
     "./imageSizes": "./src/imageSizes.ts",
     "./linkPreviewAddresses": "./src/linkPreviewAddresses.ts",
+    "./linkPreviewPictures": "./src/linkPreviewPictures.ts",
     "./linkPreviewRules": "./src/linkPreviewRules.ts",
     "./mentionClaims": "./src/mentionClaims.ts",
     "./mentionTokens": "./src/mentionTokens.ts",

@@ -317,6 +317,8 @@ describe("The Settings sidebar", () => {
       "Accounts",
       "Updates",
       "Slack",
+      // An owner's: the workspace's link previews.
+      "Messages",
     ]);
     expect(rows.map((each) => each.getAttribute("aria-current"))).toEqual([
       "page",
@@ -324,9 +326,10 @@ describe("The Settings sidebar", () => {
       null,
       null,
       null,
+      null,
     ]);
     expect(within(sectionList()).getByRole("list", { name: engine.name }).textContent).toBe(
-      "Slack",
+      "SlackMessages",
     );
 
     await user.click(row("Accounts"));
@@ -357,14 +360,16 @@ describe("The Settings sidebar", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Slack"));
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(row("Slack"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(document.activeElement).toBe(row("Messages"));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Messages"));
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
-    expect(document.activeElement).toBe(row("Slack"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{Enter}");
+    expect(document.activeElement).toBe(row("Messages"));
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
 

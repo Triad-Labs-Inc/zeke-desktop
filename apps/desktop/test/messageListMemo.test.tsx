@@ -426,6 +426,29 @@ const mentioning = (bandless = -1) =>
       : message,
   );
 
+/** The messages, every ninth the reader's own with a link preview. */
+const withPreviews = () =>
+  manyMessages(loaded).map((message, index) =>
+    index % 9 === 0
+      ? {
+          ...message,
+          isOwn: true,
+          linkPreviews: [
+            {
+              position: 0,
+              url: `https://fernhill.example/${index}`,
+              state: "ready" as const,
+              source: "page" as const,
+              siteName: "Fernhill",
+              title: "Plans and pricing",
+              hasImage: false,
+              hasIcon: false,
+            },
+          ],
+        }
+      : message,
+  );
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -611,6 +634,27 @@ describe("Adding a message to the list", () => {
     expect(
       within(row).getByRole("button", { name: "party popper, 1 reaction, including yours" }),
     ).toBeTruthy();
+    expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no row for an equal view of messages with link previews, and only the row whose preview change failed", async () => {
+    const zeke = renderList(withPreviews());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushMessages(messagesView(withPreviews())));
+    expect(renders).not.toHaveBeenCalled();
+    act(() =>
+      zeke.pushMessages(
+        messagesView(withPreviews(), {
+          linkPreviewChanges: [
+            { messageId: "m-10", action: "remove", status: "failed", problem: "offline" },
+          ],
+        }),
+      ),
+    );
+    const row = within(list).getAllByRole("listitem")[9]!;
+    expect(row.textContent).toContain("Preview not removed. You are offline.");
     expect(renders).toHaveBeenCalledTimes(1);
   });
 

@@ -10,6 +10,7 @@ import {
   linkPreviewUrlOf,
   linkPreviewUrlsOf,
   looksLikeOneTimeLink,
+  mayChangeLinkPreviews,
   previewImageSize,
 } from "../src/linkPreviewRules.ts";
 
@@ -192,5 +193,16 @@ describe("the paths", () => {
       "/api/workspaces/w/channels/c/messages/m/link-previews/2/icon",
     );
     assert.strictEqual(workspaceLinkPreviewsPath("w"), "/api/workspaces/w/link-previews");
+  });
+});
+
+describe("mayChangeLinkPreviews", () => {
+  const own = { isOwn: true, deleted: false, event: null };
+  it("is the author's own written message from Zeke only", () => {
+    assert.isTrue(mayChangeLinkPreviews(own));
+    assert.isFalse(mayChangeLinkPreviews({ ...own, isOwn: false }));
+    assert.isFalse(mayChangeLinkPreviews({ ...own, fromSlack: true }));
+    assert.isFalse(mayChangeLinkPreviews({ ...own, deleted: true }));
+    assert.isFalse(mayChangeLinkPreviews({ ...own, event: { people: [] } }));
   });
 });

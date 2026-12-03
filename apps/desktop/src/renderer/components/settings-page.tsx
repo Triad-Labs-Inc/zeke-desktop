@@ -27,6 +27,7 @@ import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { SlackSettings } from "./slack-settings.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Switch } from "./ui/switch.tsx";
+import { MessagesSettings } from "./messages-settings.tsx";
 import { UpdatesSettings } from "./updates-settings.tsx";
 
 /**
@@ -146,6 +147,7 @@ export function SettingsPage({
               channels={channels}
             />
           ) : null}
+          {section === "messages" ? <MessagesSettings workspaces={workspaces} /> : null}
           {section === "updates" && subpage === "release-notes" ? (
             <ReleaseNotesList
               releaseNotes={releaseNotes}

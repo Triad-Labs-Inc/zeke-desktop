@@ -116,6 +116,7 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
     ...(byPosition && message.linkPreviews.length > 0
       ? { linkPreviews: message.linkPreviews }
       : {}),
+    ...(byPosition && message.linkPreviewsRemoved ? { linkPreviewsRemoved: true } : {}),
   };
 };
 

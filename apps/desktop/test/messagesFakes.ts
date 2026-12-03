@@ -191,6 +191,28 @@ export interface FakeMessage {
     readonly link: string | null;
     readonly downloadable?: boolean;
   }>;
+  /**
+   * Its link previews as the server keeps them (`LinkPreview`, with
+   * `removed` for one its author removed, which reads leave out), read
+   * only by position; missing for none.
+   */
+  linkPreviews?: Array<FakeLinkPreview>;
+}
+
+/** A link preview of a fake message: `LinkPreview`'s fields, and whether its author removed it. */
+export interface FakeLinkPreview {
+  readonly position: number;
+  readonly url: string;
+  readonly state: "loading" | "ready";
+  readonly source: "page" | "slack";
+  readonly siteName?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly hasImage: boolean;
+  readonly hasIcon: boolean;
+  readonly imageWidth?: number;
+  readonly imageHeight?: number;
+  removed?: boolean;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -477,11 +499,23 @@ export const installMessageRoutes = (
     reactionLimited: "ours" | "proxy" | undefined;
     /** Answers reads by position as a server from before positions: none of their keys. */
     byPositionDown: boolean;
+    /**
+     * The pictures of link previews, by `<messageId>/<position>/<image|icon>`:
+     * their bytes and `content-type`. A picture not here is the one 404.
+     */
+    linkPreviewPictures: Map<string, { readonly bytes: Uint8Array; readonly type: string }>;
+    /** When set, Remove preview and Show previews answer with it (a status and a tag). */
+    linkPreviewRefusal: { readonly status: number; readonly tag: string } | undefined;
+    /** When set, Remove preview and Show previews wait for it before answering. */
+    linkPreviewGate: Promise<void> | undefined;
   } = {
     reactionGate: undefined,
     newerEmoji: new Set(),
     reactionLimited: undefined,
     byPositionDown: false,
+    linkPreviewPictures: new Map(),
+    linkPreviewRefusal: undefined,
+    linkPreviewGate: undefined,
   };
 
   /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
@@ -634,6 +668,8 @@ export const installMessageRoutes = (
       ? { slackPending: true }
       : {}),
     ...(message.slackFiles === undefined ? {} : { slackFiles: message.slackFiles }),
+    // Only by position, without the removed ones, as the server answers them.
+    ...linkPreviewsJson(message, byPosition),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,
@@ -672,6 +708,21 @@ export const installMessageRoutes = (
       ? { filesNotCopied: message.filesNotCopied }
       : {}),
   });
+
+  /** A message's link previews on the wire (`linkPreviews`, `linkPreviewsRemoved`), by position only. */
+  const linkPreviewsJson = (message: FakeMessage, byPosition: boolean) => {
+    if (!byPosition || message.deletedAt !== null || message.linkPreviews === undefined) {
+      return {};
+    }
+    const shown = message.linkPreviews
+      .filter((preview) => preview.removed !== true)
+      .map(({ removed: _removed, ...preview }) => preview);
+    const removed = message.linkPreviews.some((preview) => preview.removed === true);
+    return {
+      ...(shown.length === 0 ? {} : { linkPreviews: shown }),
+      ...(removed ? { linkPreviewsRemoved: true } : {}),
+    };
+  };
 
   /** Saves a message, as a send does; returns it. With `parent`, a reply in its thread. */
   const post = (
@@ -1094,6 +1145,116 @@ export const installMessageRoutes = (
   };
 
   /**
+   * `POST …/messages/<messageId>/link-previews/remove|show` and `GET
+   * …/link-previews/<position>/<image|icon>`, as the real server answers
+   * them (`linkPreviewRoutes.ts`): only the author changes their message's
+   * previews (never one from Slack), and a change takes the channel's next
+   * change.
+   */
+  const answerLinkPreviews = async (
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    rest: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Promise<Response> => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: `${url.pathname}${url.search}`, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    const found = messagesOf(channel.id).find(
+      (candidate) => candidate.id === messageId && candidate.deletedAt === null,
+    );
+    const picture = /^(\d)\/(image|icon)$/.exec(rest);
+    if (picture !== null) {
+      const held =
+        method === "GET" && found !== undefined
+          ? hooks.linkPreviewPictures.get(`${messageId}/${picture[1] ?? ""}/${picture[2] ?? ""}`)
+          : undefined;
+      return held === undefined
+        ? json(404, { _tag: "FileNotFound", message: "No such file." })
+        : new Response(held.bytes.slice(), {
+            status: 200,
+            headers: { "content-type": held.type, "content-length": String(held.bytes.length) },
+          });
+    }
+    if (method !== "POST" || headers["content-type"] !== "application/json") {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    if (found === undefined) {
+      return json(404, { _tag: "MessageNotFound", message: "No such message." });
+    }
+    if (hooks.linkPreviewGate !== undefined) {
+      await hooks.linkPreviewGate;
+    }
+    if (hooks.linkPreviewRefusal !== undefined) {
+      return json(hooks.linkPreviewRefusal.status, {
+        _tag: hooks.linkPreviewRefusal.tag,
+        message: "Refused.",
+      });
+    }
+    if (found.author?.id !== user.id || found.slackAuthor !== undefined) {
+      return json(403, {
+        _tag: "WorkspaceActionNotAllowed",
+        message: "Only the person who wrote a message can remove its previews.",
+      });
+    }
+    let changed = false;
+    if (rest === "remove") {
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const asked =
+        typeof parsed === "object" && parsed !== null && "url" in parsed ? parsed.url : undefined;
+      for (const preview of found.linkPreviews ?? []) {
+        if (preview.url === asked && preview.removed !== true) {
+          preview.removed = true;
+          changed = true;
+        }
+      }
+    } else if (rest === "show") {
+      for (const preview of found.linkPreviews ?? []) {
+        if (preview.removed === true) {
+          preview.removed = false;
+          changed = true;
+        }
+      }
+    } else {
+      return notFound("WorkspaceNotFound");
+    }
+    if (changed) {
+      found.change = latestChangeOf(found.channelId) + 1;
+    }
+    return json(200, {
+      _tag: "MessageLinkPreviewsChanged",
+      message: messageJson(found, user.id, askedByPosition(url)),
+    });
+  };
+
+  /**
    * `PUT` and `DELETE …/messages/<messageId>/reactions/<emoji>`, as the real
    * server answers them (`messageRoutes.ts`).
    */
@@ -1337,6 +1498,20 @@ export const installMessageRoutes = (
     const read = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/read$/.exec(url.pathname);
     if (read !== null) {
       return answerMarkRead(read[1] ?? "", decodeURIComponent(read[2] ?? ""), url, init);
+    }
+    const previews =
+      /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)\/link-previews\/(.+)$/.exec(
+        url.pathname,
+      );
+    if (previews !== null) {
+      return answerLinkPreviews(
+        previews[1] ?? "",
+        decodeURIComponent(previews[2] ?? ""),
+        decodeURIComponent(previews[3] ?? ""),
+        previews[4] ?? "",
+        url,
+        init,
+      );
     }
     const reaction =
       /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)\/reactions\/([^/]+)$/.exec(

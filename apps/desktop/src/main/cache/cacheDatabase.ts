@@ -377,14 +377,16 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
   const statements = {
     workspaces: database.prepare(
-      "SELECT workspace_id AS id, name, role FROM workspaces ORDER BY position",
+      "SELECT workspace_id AS id, name, role, link_previews FROM workspaces ORDER BY position",
     ),
     workspaceIds: database.prepare("SELECT workspace_id AS id FROM workspaces"),
     hasWorkspace: database.prepare("SELECT 1 AS found FROM workspaces WHERE workspace_id = ?"),
     saveWorkspace: database.prepare(
-      `INSERT INTO workspaces (workspace_id, position, name, role) VALUES (?, ?, ?, ?)
+      `INSERT INTO workspaces (workspace_id, position, name, role, link_previews)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (workspace_id) DO UPDATE SET
-         position = excluded.position, name = excluded.name, role = excluded.role`,
+         position = excluded.position, name = excluded.name, role = excluded.role,
+         link_previews = excluded.link_previews`,
     ),
     deleteWorkspace: database.prepare("DELETE FROM workspaces WHERE workspace_id = ?"),
 
@@ -643,7 +645,16 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /** The account's workspaces, in the server's order; empty when none are cached. */
-    workspaces: (): ReadonlyArray<WorkspaceView> => decodeWorkspaces(statements.workspaces.all()),
+    workspaces: (): ReadonlyArray<WorkspaceView> =>
+      decodeWorkspaces(
+        statements.workspaces.all().map(({ link_previews: linkPreviews, ...workspace }) =>
+          // NULL is "not said" (layout 18's rows, a server from before link
+          // previews), which the view leaves out.
+          linkPreviews === null || linkPreviews === undefined
+            ? workspace
+            : { ...workspace, linkPreviews: linkPreviews === 1 },
+        ),
+      ),
 
     /**
      * Makes the account's workspaces `workspaces`, a list the server just
@@ -655,7 +666,13 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       inTransaction(database, () => {
         const removed = deleteWorkspacesNotIn(new Set(workspaces.map((workspace) => workspace.id)));
         for (const [position, workspace] of workspaces.entries()) {
-          statements.saveWorkspace.run(workspace.id, position, workspace.name, workspace.role);
+          statements.saveWorkspace.run(
+            workspace.id,
+            position,
+            workspace.name,
+            workspace.role,
+            workspace.linkPreviews === undefined ? null : workspace.linkPreviews ? 1 : 0,
+          );
         }
         return removed;
       }),

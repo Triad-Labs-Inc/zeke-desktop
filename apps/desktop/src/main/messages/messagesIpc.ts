@@ -1,3 +1,4 @@
+import { maxLinkPreviewsPerMessage } from "@zeke/shared/linkPreviewRules";
 import {
   AccountId,
   ChannelId,
@@ -92,6 +93,18 @@ const decodeReaction = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ShownEmoji }),
 );
 /** A one-shot target of the channel on screen the window acted on, by its number. */
+// A preview names its link as the message's text links it; the main
+// process acts only on a preview of the person's own message with that link.
+const decodeRemovePreviews = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onChannel,
+    messageId: MessageId,
+    urls: Schema.Array(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(linkUrlMaxLength)),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(maxLinkPreviewsPerMessage)),
+  }),
+);
+
 const decodeRevealHandled = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, id: Schema.Int }),
 );
@@ -337,6 +350,51 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.channelId,
           request.messageId,
           request.emoji,
+        ),
+    ),
+    [IpcChannel.removeLinkPreviews]: withRequest(
+      decodeRemovePreviews,
+      "link previews to remove",
+      (request) =>
+        messages.removeLinkPreviews(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+          request.urls,
+        ),
+    ),
+    [IpcChannel.showLinkPreviews]: withRequest(
+      decodeMessageRef,
+      "a message to show link previews of",
+      (request) =>
+        messages.showLinkPreviews(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+        ),
+    ),
+    [IpcChannel.retryLinkPreviewChange]: withRequest(
+      decodeMessageRef,
+      "a link preview change to try again",
+      (request) =>
+        messages.retryLinkPreviewChange(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+        ),
+    ),
+    [IpcChannel.dismissLinkPreviewFailure]: withRequest(
+      decodeMessageRef,
+      "a link preview failure to dismiss",
+      (request) =>
+        messages.dismissLinkPreviewFailure(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
         ),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>

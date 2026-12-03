@@ -31,6 +31,11 @@ import { deletesForView } from "./messageDeletes.ts";
 import { editsForView } from "./messageEdits.ts";
 import { reactionFailuresForView, withReactionWishesShown } from "./messageReactions.ts";
 import {
+  linkPreviewChangesForView,
+  withoutLinkPreviews,
+  withRemovalsShown,
+} from "./messageLinkPreviews.ts";
+import {
   confirmToken,
   isOnScreen,
   isTarget,
@@ -1003,25 +1008,45 @@ export const messagesForView = (
      * (`ChannelMessagesView.sendingPaused`); missing counts as no.
      */
     readonly sendingPaused?: boolean;
+    /**
+     * Whether the channel's workspace has "Show link previews" off: every
+     * message is shown without its previews (`withoutLinkPreviews`), the
+     * cached ones included, and nothing is deleted. Missing counts as no.
+     */
+    readonly linkPreviewsOff?: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
   const { channel, thread } = state;
   if (channel === undefined) {
     return null;
   }
-  const { rows, moderates, slackWritable, slackModerated, sendingPaused, ...queue } = sending;
+  const {
+    rows,
+    moderates,
+    slackWritable,
+    slackModerated,
+    sendingPaused,
+    linkPreviewsOff,
+    ...queue
+  } = sending;
   const marked = withThreadMarksShown(state, channel.messages, thread?.parent);
   // The person's reactions not answered yet show at once (`messageReactions.ts`).
-  const wished = withReactionWishesShown(state.reactionWishes, channel.target, {
-    ...marked,
-    replies: thread?.replies ?? [],
-  });
+  // And the cards the person is removing are gone at once (`messageLinkPreviews.ts`).
+  const wished = withRemovalsShown(
+    state.linkPreviewChanges,
+    channel.target,
+    withReactionWishesShown(state.reactionWishes, channel.target, {
+      ...marked,
+      replies: thread?.replies ?? [],
+    }),
+  );
+  const visible = linkPreviewsOff === true ? withoutLinkPreviews(wished) : wished;
   const shown = slackWritable
-    ? wished
+    ? visible
     : {
-        messages: withSlackEditsOff(wished.messages),
-        parent: wished.parent === undefined ? undefined : withSlackEditsOff([wished.parent])[0],
-        replies: withSlackEditsOff(wished.replies),
+        messages: withSlackEditsOff(visible.messages),
+        parent: visible.parent === undefined ? undefined : withSlackEditsOff([visible.parent])[0],
+        replies: withSlackEditsOff(visible.replies),
       };
   return {
     accountId: channel.target.accountId,
@@ -1061,5 +1086,6 @@ export const messagesForView = (
     moderates,
     ...(slackModerated === true ? { slackModerated: true as const } : {}),
     reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
+    ...linkPreviewChangesForView(state.linkPreviewChanges, channel.target),
   };
 };

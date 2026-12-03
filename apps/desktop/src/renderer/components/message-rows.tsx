@@ -84,9 +84,17 @@ import {
   slackFilesOfKey,
 } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
-import { useFilesHeight } from "../lib/filesWidth.ts";
+import { useFilesHeight, useLinkPreviewsHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { LinkPreviews, type ListPreviewing, type PreviewActions } from "./link-preview.tsx";
+import {
+  previewChangeLine,
+  previewChangeOfKey,
+  rowPreviewsKeyOf,
+  type RowPreviews,
+  rowPreviewsOfKey,
+} from "../lib/linkPreviews.ts";
 import {
   OpenInSlack,
   ReplierAvatar,
@@ -190,6 +198,7 @@ export function MessageRows({
   editing,
   deleting,
   reacting,
+  previewing,
   onOpenLink,
   onOpenInSlack,
   onOpenSlackFile,
@@ -212,6 +221,8 @@ export function MessageRows({
   editing: ListEditing;
   deleting: ListDeleting;
   reacting: ListReacting;
+  /** Link previews: whether they show, the author's changes and their calls. */
+  previewing: ListPreviewing;
   onOpenLink: (url: string) => void;
   /** "Open in Slack" on a message: the main process opens the address it holds for it. */
   onOpenInSlack: (messageId: string) => void;
@@ -336,6 +347,9 @@ export function MessageRows({
         onReact={reacting.onReact}
         onRetryReaction={reacting.onRetry}
         onDismissReaction={reacting.onDismiss}
+        previewsKey={rowPreviewsKeyOf(message, previewing.canPost)}
+        previewChangeKey={previewing.changes.get(message.id) ?? null}
+        previewActions={previewing.actions}
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
@@ -674,6 +688,9 @@ const MessageRow = memo(function MessageRow({
   onReact,
   onRetryReaction,
   onDismissReaction,
+  previewsKey,
+  previewChangeKey,
+  previewActions,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -777,6 +794,15 @@ const MessageRow = memo(function MessageRow({
   onReact: (messageId: string, emoji: string, on: boolean) => void;
   onRetryReaction: (messageId: string, emoji: string) => Promise<unknown>;
   onDismissReaction: (messageId: string, emoji: string) => Promise<unknown>;
+  /**
+   * Its link previews and whether the person may remove and show them, as
+   * `rowPreviewsKeyOf` writes them; `null` when it draws nothing of them.
+   */
+  previewsKey: string | null;
+  /** The person's change of its previews not answered or not done, as `previewChangesByMessage` writes it. */
+  previewChangeKey: string | null;
+  /** The list's calls for previews, the same object for the list's life. */
+  previewActions: PreviewActions;
 }) {
   const time = formatTime(sentAt);
   const deleting = deleteStatus === "deleting";
@@ -804,6 +830,12 @@ const MessageRow = memo(function MessageRow({
   const announceEditFailed = useAnnouncedLine(editFailedShown);
   const announceDraftLine = useAnnouncedLine(draftLineShown);
   const announceDeleteFailed = useAnnouncedLine(deleteFailedShown);
+  const previewChange = useMemo(() => previewChangeOfKey(previewChangeKey), [previewChangeKey]);
+  const previewFailedShown = previewChange?.status === "failed" && !deleting;
+  const announcePreviewFailed = useAnnouncedLine(previewFailedShown);
+  const rowPreviews = useMemo(() => rowPreviewsOfKey(previewsKey), [previewsKey]);
+  // In the list's column: renders the row only when the cards' height changes.
+  const linkPreviewsHeight = useLinkPreviewsHeight(rowPreviews.previews);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   // Nothing about reactions while it is being deleted: it is on its way out.
@@ -826,6 +858,8 @@ const MessageRow = memo(function MessageRow({
     filesHeight +
     slackFilesHeightOf(slackFileCount) +
     (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
+    linkPreviewsHeight +
+    (previewFailedShown ? failedChangeLineHeight : 0) +
     (opensInSlack ? openInSlackHeight : 0) +
     (slackLineKey !== null && !deleting ? slackNotSentHeight : 0) +
     (hasThreadLine ? threadLineHeight : 0) +
@@ -959,6 +993,25 @@ const MessageRow = memo(function MessageRow({
             onOpenSlackFile={onOpenSlackFile}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
+          <LinkPreviews
+            messageId={messageId}
+            previews={rowPreviews.previews}
+            canRemove={rowPreviews.mayChange && !deleting}
+            onRemove={previewActions.onRemove}
+            onOpenLink={onOpenLink}
+          />
+          {previewFailedShown ? (
+            <FailedChangeLine
+              messageId={messageId}
+              line={previewChangeLine(previewChange.action, previewChange.problem)}
+              announce={announcePreviewFailed}
+              retrying={previewChange.action === "remove" ? "Removing" : "Showing"}
+              onRetry={previewActions.onRetry}
+              onCancel={previewActions.onDismiss}
+              cancelLabel="Dismiss"
+              cancelling="Dismissing"
+            />
+          ) : null}
           {opensInSlack ? (
             <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} />
           ) : null}
@@ -1076,6 +1129,9 @@ const MessageRow = memo(function MessageRow({
             canReact={canReact}
             onAddReaction={onAddReaction}
             onReact={onReact}
+            previews={rowPreviews}
+            previewChangeOut={previewChange?.status === "out"}
+            previewActions={previewActions}
           />
         ) : (
           <MessageBarStandIn />
@@ -1125,6 +1181,9 @@ function RowBar({
   canReact,
   onAddReaction,
   onReact,
+  previews,
+  previewChangeOut,
+  previewActions,
 }: {
   messageId: string;
   /** Mounted but out of sight: it holds the focus while another row shows its bar. */
@@ -1146,6 +1205,11 @@ function RowBar({
   canReact: boolean;
   onAddReaction: (messageId: string, fromBar: boolean, opener: HTMLElement) => void;
   onReact: (messageId: string, emoji: string, on: boolean) => void;
+  /** Its previews and whether the person may remove and show them (`rowPreviewsOfKey`). */
+  previews: RowPreviews;
+  /** A change of its previews is on its way: "Show previews" waits for it. */
+  previewChangeOut: boolean;
+  previewActions: PreviewActions;
 }) {
   const { people, inChannel } = useMentionPeople();
   const blocked = useRowsBlocked();
@@ -1198,6 +1262,29 @@ function RowBar({
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+        {previews.mayChange && previews.previews.length > 0 ? (
+          <DropdownMenuItem
+            disabled={blocked.edit !== null}
+            description={blocked.edit}
+            onSelect={() =>
+              void previewActions.onRemove(
+                messageId,
+                previews.previews.map((preview) => preview.url),
+              )
+            }
+          >
+            Remove previews
+          </DropdownMenuItem>
+        ) : null}
+        {previews.mayChange && previews.removed ? (
+          <DropdownMenuItem
+            disabled={blocked.edit !== null || previewChangeOut}
+            description={blocked.edit}
+            onSelect={() => previewActions.onShow(messageId)}
+          >
+            Show previews
+          </DropdownMenuItem>
+        ) : null}
         {canDelete ? (
           <>
             {/* Edge to edge inside the menu's padding, with no space of its own, as the design has it. */}
@@ -1245,6 +1332,9 @@ const copyText = (text: string) => {
       console.error("Could not copy a message's text");
     });
 };
+
+/** The height of a failed change's line with its buttons, for the row's estimate. */
+const failedChangeLineHeight = 28;
 
 /** The height of "Open in Slack" under an app's message, for the row's estimate. */
 const openInSlackHeight = 20;

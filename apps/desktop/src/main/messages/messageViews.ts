@@ -1,6 +1,7 @@
 import { excerptOfParent, type ParentText, parentTextOf } from "@zeke/shared/mentionClaims";
 import {
   isDroppedMessage,
+  type LinkPreview,
   type Message,
   type MessageFile,
   type MessageFileView,
@@ -275,8 +276,30 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       : { slackFiles: message.slackFiles.map(slackFileViewOf) }),
     ...(message.slackHistory === true ? { slackHistory: true } : {}),
     ...(message.copiedFromSlack === true ? { copiedFromSlack: true } : {}),
+    // Missing for none, as the view says; a deleted message has none.
+    ...(deleted || message.linkPreviews === undefined || message.linkPreviews.length === 0
+      ? {}
+      : { linkPreviews: message.linkPreviews.map(linkPreviewViewOf) }),
+    ...(!deleted && !fromSlack && message.linkPreviewsRemoved === true
+      ? { linkPreviewsRemoved: true as const }
+      : {}),
   });
 };
+
+/** A link preview as the window gets it: the server's own values, never a picture's address. */
+const linkPreviewViewOf = (preview: LinkPreview) => ({
+  position: preview.position,
+  url: preview.url,
+  state: preview.state,
+  source: preview.source,
+  ...(preview.siteName === undefined ? {} : { siteName: preview.siteName }),
+  ...(preview.title === undefined ? {} : { title: preview.title }),
+  ...(preview.description === undefined ? {} : { description: preview.description }),
+  hasImage: preview.hasImage,
+  hasIcon: preview.hasIcon,
+  ...(preview.imageWidth === undefined ? {} : { imageWidth: preview.imageWidth }),
+  ...(preview.imageHeight === undefined ? {} : { imageHeight: preview.imageHeight }),
+});
 
 /**
  * A Slack file as the window gets it: its Slack address only when it opens

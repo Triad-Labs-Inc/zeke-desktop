@@ -65,6 +65,7 @@ export class WorkspacesListener extends Context.Service<
 export const notices = {
   ...sessionNotices,
   notAllowed: "Only the owner of this workspace can rename it.",
+  linkPreviewsNotAllowed: "Only owners and admins can change link previews for this workspace.",
   gone: "That workspace no longer exists, or you are no longer in it.",
   invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with at least one letter, number or symbol, and no tabs, line breaks or invisible control characters.`,
 } as const;
@@ -86,7 +87,18 @@ const noticeFor = (failure: WorkspaceCallFailure) => {
   return notices.unreachable;
 };
 
-const toView = ({ id, name, role }: Workspace): WorkspaceView => ({ id, name, role });
+const toView = ({ id, name, role, linkPreviews }: Workspace): WorkspaceView => ({
+  id,
+  name,
+  role,
+  ...(linkPreviews === undefined ? {} : { linkPreviews }),
+});
+
+/** The notice for a failed change of "Show link previews". */
+const linkPreviewsNoticeFor = (failure: WorkspaceCallFailure) =>
+  failure instanceof WorkspaceActionNotAllowed
+    ? notices.linkPreviewsNotAllowed
+    : noticeFor(failure);
 
 /** Whether `Accounts` still says the account is signed in with this token. */
 const stillSignedIn = (sessions: ReadonlyArray<SignedInSession>, session: SignedInSession) =>
@@ -300,10 +312,11 @@ const makeWorkspaces = Effect.gen(function* () {
     session: SignedInSession,
     failure: WorkspaceCallFailure,
     workspaceId?: string,
+    noticeOf: (failure: WorkspaceCallFailure) => string = noticeFor,
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`A workspace action failed: ${describeFailure(failure)}`);
-      yield* setNotice(noticeFor(failure));
+      yield* setNotice(noticeOf(failure));
       if (failure instanceof NotSignedIn) {
         yield* updateLists((state) => refuseSession(state, session.accountId, session.token));
         yield* checkAccountsLater;
@@ -389,6 +402,29 @@ const makeWorkspaces = Effect.gen(function* () {
       yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
     });
 
+  /**
+   * Turns the workspace's "Show link previews" on or off. The server
+   * decides who may (owners and admins); its answer, the workspace, goes
+   * into the list as a rename's does, and every app hears
+   * `MembersChanged`, which loads the lists again.
+   */
+  const setLinkPreviews = (accountId: string, workspaceId: string, on: boolean) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId);
+      if (session === undefined) {
+        return;
+      }
+      const answer = yield* server
+        .setWorkspaceLinkPreviews(session.token, workspaceId, on)
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* actionFailed(session, answer.failure, workspaceId, linkPreviewsNoticeFor);
+        return;
+      }
+      yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
+    });
+
   const select = (accountId: string, workspaceId: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -446,6 +482,7 @@ const makeWorkspaces = Effect.gen(function* () {
     reload,
     create,
     rename,
+    setLinkPreviews,
     select,
     showNotice: setNotice,
     joined,
@@ -475,6 +512,8 @@ export class Workspaces extends Context.Service<
     /** Creates a workspace for the account, and selects it. */
     create(accountId: string, name: string): Effect.Effect<void>;
     rename(accountId: string, workspaceId: string, name: string): Effect.Effect<void>;
+    /** Turns the workspace's "Show link previews" on or off (owners and admins; the server decides). */
+    setLinkPreviews(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
     /** Shows the workspace and remembers it. A pair not in the lists changes nothing. */
     select(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a name that is not valid. */

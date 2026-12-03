@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { linkPreviewsHeightOf, type ShownLinkPreview } from "./linkPreviews.ts";
 import {
   filesColumnMaxWidth,
   filesColumnWidth,
@@ -96,5 +97,17 @@ export const useFilesHeight = (files: ReadonlyArray<MessageFileValues>): number 
   const store = useContext(FilesWidthContext);
   return useSyncExternalStore(store?.subscribe ?? noSubscription, () =>
     filesHeightOf(files, store?.get() ?? filesColumnMaxWidth),
+  );
+};
+
+/**
+ * The height a message's link previews take under its text in its list's
+ * column (`linkPreviewsHeightOf`), rendering the row only when that
+ * height changes, as {@link useFilesHeight} does.
+ */
+export const useLinkPreviewsHeight = (previews: ReadonlyArray<ShownLinkPreview>): number => {
+  const store = useContext(FilesWidthContext);
+  return useSyncExternalStore(store?.subscribe ?? noSubscription, () =>
+    linkPreviewsHeightOf(previews, store?.get() ?? filesColumnMaxWidth),
   );
 };

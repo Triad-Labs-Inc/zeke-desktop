@@ -230,6 +230,33 @@ export const SlackFileView = Schema.Struct({
 
 export type SlackFileView = typeof SlackFileView.Type;
 
+/**
+ * One link preview of a message, as the window draws it under the text
+ * (`Message.linkPreviews`, the server's `LinkPreview` with the same
+ * meaning): a still placeholder while `loading`, a card once `ready`. Its
+ * texts are plain text: draw them as text nodes, never as HTML. Its
+ * pictures are never addresses: the window names them by the message and
+ * `position` (`linkPreviewPictureUrl` in `@zeke/shared/linkPreviewPictures`),
+ * and the main process fetches them with the account's token. The card
+ * opens `url` through the same path as any link (`openMessageLink`,
+ * checked again with `safeLinkUrl`).
+ */
+export const LinkPreviewView = Schema.Struct({
+  position: Schema.Int,
+  url: Schema.String,
+  state: Schema.Literals(["loading", "ready"]),
+  source: Schema.Literals(["page", "slack"]),
+  siteName: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  hasImage: Schema.Boolean,
+  hasIcon: Schema.Boolean,
+  imageWidth: Schema.optionalKey(Schema.Int),
+  imageHeight: Schema.optionalKey(Schema.Int),
+});
+
+export type LinkPreviewView = typeof LinkPreviewView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -372,6 +399,21 @@ export const MessageView = Schema.Struct({
   slackHistory: Schema.optionalKey(Schema.Literal(true)),
   /** Any message the Slack history copy wrote (never "NEW"); missing otherwise. */
   copiedFromSlack: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Its link previews, in the order of its links, at most three
+   * ({@link LinkPreviewView}); missing for none (a deleted message has
+   * none). A row takes them as one string (`linkPreviewsKeyOf` in the
+   * window's `lib/linkPreviews.ts`). Left out of every message while the
+   * channel's workspace has "Show link previews" off
+   * (`WorkspaceView.linkPreviews`), cached ones included.
+   */
+  linkPreviews: Schema.optionalKey(Schema.Array(LinkPreviewView)),
+  /**
+   * `true` when its author removed some of its previews
+   * (`Message.linkPreviewsRemoved`): the author's More menu offers "Show
+   * previews". Missing otherwise.
+   */
+  linkPreviewsRemoved: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -830,6 +872,41 @@ export const ReactionFailureView = Schema.Struct({
 export type ReactionFailureView = typeof ReactionFailureView.Type;
 
 /**
+ * Why the person's Remove preview or Show previews did not take, for the
+ * window to say in its own words: `offline` (no connection; it needs the
+ * server and is never queued), `sign-in` (the account is being checked
+ * again), `not-allowed` (the server refused: not their message any more,
+ * or they may no longer post there), `not-done` (an answer the app did
+ * not expect).
+ */
+export const LinkPreviewProblem = Schema.Literals([
+  "offline",
+  "sign-in",
+  "not-allowed",
+  "not-done",
+]);
+
+export type LinkPreviewProblem = typeof LinkPreviewProblem.Type;
+
+/**
+ * The person's Remove preview or Show previews on one of their messages
+ * of the main list or the open thread, not answered yet or not done
+ * (`messageId` names it): `out` while on its way (a removed card is
+ * already gone from the message's `linkPreviews`), `failed` with
+ * `problem`, which the window shows under the message with Try again
+ * (`retryLinkPreviewChange`) and Dismiss (`dismissLinkPreviewFailure`).
+ * `action` is the last one asked.
+ */
+export const LinkPreviewChangeView = Schema.Struct({
+  messageId: Schema.String,
+  action: Schema.Literals(["remove", "show"]),
+  status: Schema.Literals(["out", "failed"]),
+  problem: Schema.optionalKey(LinkPreviewProblem),
+});
+
+export type LinkPreviewChangeView = typeof LinkPreviewChangeView.Type;
+
+/**
  * Whether editing, and deleting, can work now through the account of the
  * channel on screen, for the window's Edit and Delete items (disabled,
  * with the reason, when they cannot):
@@ -980,6 +1057,11 @@ export const ChannelMessagesView = Schema.Struct({
    * while `editAvailability` is `available`.
    */
   reactionFailures: Schema.Array(ReactionFailureView),
+  /**
+   * The person's Remove preview and Show previews not answered yet or not
+   * done, one per message ({@link LinkPreviewChangeView}); missing for none.
+   */
+  linkPreviewChanges: Schema.optionalKey(Schema.Array(LinkPreviewChangeView)),
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;
