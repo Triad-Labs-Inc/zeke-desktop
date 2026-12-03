@@ -13,6 +13,7 @@ import {
 import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import {
+  hostCut,
   hostOf,
   type PreviewLayout,
   previewCardName,
@@ -402,11 +403,16 @@ function SiteRow({
           className="size-4 shrink-0 rounded-[4px] object-cover"
         />
       )}
-      {/* The host is always shown: a page can call itself anything. */}
+      {/* The host is always shown, and its end always: a page can call
+          itself anything, and only the end of its host says whose it is.
+          The site name truncates first; the host never shrinks, and a
+          long one is cut at its start (`hostCut`). */}
       <span data-site-label="" className="flex min-w-0 items-baseline gap-1 text-[13px]/[18px]">
         {name === undefined ? null : (
           <>
-            <span className="truncate font-medium text-muted-foreground">{name}</span>
+            <span data-site-name="" className="min-w-0 truncate font-medium text-muted-foreground">
+              {name}
+            </span>
             <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
               ·
             </span>
@@ -415,13 +421,11 @@ function SiteRow({
         <span
           data-site-host=""
           className={cn(
-            "truncate",
-            name === undefined
-              ? "font-medium text-muted-foreground"
-              : "max-w-[60%] shrink-0 text-muted-foreground/80",
+            "shrink-0 whitespace-nowrap",
+            name === undefined ? "font-medium text-muted-foreground" : "text-muted-foreground/80",
           )}
         >
-          {host}
+          {hostCut(host)}
         </span>
       </span>
     </div>

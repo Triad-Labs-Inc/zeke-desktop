@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  hostCut,
   hostOf,
   linkPreviewsHeightOf,
   linkPreviewsKeyOf,
@@ -148,5 +149,16 @@ describe("A change's words", () => {
     expect(siteNameOf(preview(0, { siteName: "fernhill.example" }))).toBeUndefined();
     expect(siteNameOf(preview(0))).toBe("Fernhill");
     expect(hostOf("https://www.a.example./x")).toBe("a.example");
+  });
+
+  it("cuts a long host at its start, never its registered domain", () => {
+    expect(hostCut("fernhill.example")).toBe("fernhill.example");
+    const spoof = "paypal.com-account-security.verify-login.evil.example";
+    expect(hostCut(spoof)).toBe("…urity.verify-login.evil.example");
+    expect(Array.from(hostCut(spoof)).length).toBe(32);
+    expect(hostCut(spoof, 10)).toBe("…evil.example");
+    expect(hostCut("a.b.c.example-with-a-very-long-registered-name.com", 12)).toBe(
+      "…example-with-a-very-long-registered-name.com",
+    );
   });
 });

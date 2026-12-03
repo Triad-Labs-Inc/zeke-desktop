@@ -295,6 +295,28 @@ export const hostOf = (url: string): string => {
   }
 };
 
+/** How many characters of a host the card's site row shows before it cuts the host's start. */
+export const shownHostLength = 32;
+
+/**
+ * `host` as the card's site row shows it: whole when it fits in `max`
+ * characters, else cut at its start with "…", always keeping its last two
+ * labels (the domain someone registered, `evil.example`) and as much
+ * before them as fits: "paypal.com-account-security.verify-login.evil.example"
+ * reads "…urity.verify-login.evil.example". The end is what says whose
+ * page it is, so it is never cut, even when the last two labels alone are
+ * longer than `max`.
+ */
+export const hostCut = (host: string, max = shownHostLength): string => {
+  const characters = Array.from(host);
+  if (characters.length <= max) {
+    return host;
+  }
+  const domain = Array.from(host.split(".").slice(-2).join("."));
+  const keep = Math.max(domain.length, max - 1);
+  return `…${characters.slice(characters.length - keep).join("")}`;
+};
+
 /**
  * The page's own site name when it says something its host does not, else
  * `undefined`: "PayPal" on `evil.example` is shown, "example.com" on
@@ -323,9 +345,10 @@ export const siteLabelOf = (preview: ShownLinkPreview): string => {
 };
 
 /** The card's accessible name: "The Daily Ledger: Why more small teams…", else its address. */
-export const previewCardName = (preview: ShownLinkPreview): string =>
-  preview.title === undefined || preview.title.trim() === ""
-    ? siteNameOf(preview) === undefined
-      ? preview.url
-      : `${siteNameOf(preview) ?? ""}: ${preview.url}`
-    : `${siteLabelOf(preview)}: ${preview.title}`;
+export const previewCardName = (preview: ShownLinkPreview): string => {
+  if (preview.title !== undefined && preview.title.trim() !== "") {
+    return `${siteLabelOf(preview)}: ${preview.title}`;
+  }
+  const name = siteNameOf(preview);
+  return name === undefined ? preview.url : `${name}: ${preview.url}`;
+};

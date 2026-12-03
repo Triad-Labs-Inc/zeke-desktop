@@ -234,6 +234,30 @@ const menuItems = (menu: HTMLElement) =>
     .map((item) => item.textContent);
 
 describe("The cards under a message", () => {
+  it("keeps the end of a long host in the site row, the site name giving way first", async () => {
+    const spoof = "paypal.com-account-security.verify-login.evil.example";
+    renderPreviews([
+      own({ linkPreviews: [{ ...ledger, url: `https://${spoof}/x`, siteName: "PayPal" }] }),
+    ]);
+    const row = rowOf(await mainList(), "Good read");
+    const [card] = cardsOf(row);
+    // A narrow card: only the classes can say what gives way.
+    card!.style.width = "200px";
+    const host = card!.querySelector<HTMLElement>("[data-site-host]")!;
+    const name = card!.querySelector<HTMLElement>("[data-site-name]")!;
+    expect(host.textContent).toBe("…urity.verify-login.evil.example");
+    expect(host.textContent?.endsWith("evil.example")).toBe(true);
+    expect(host.className).toContain("shrink-0");
+    expect(host.className).not.toContain("truncate");
+    expect(name.textContent).toBe("PayPal");
+    expect(name.className).toContain("truncate");
+    expect(name.className).toContain("min-w-0");
+    // Its accessible name carries the whole host.
+    expect(
+      within(card!).getByRole("button", { name: `PayPal · ${spoof}: ${ledger.title ?? ""}` }),
+    ).toBeTruthy();
+  });
+
   it("draws one card with an image large, its image at the card's width, its box reserved", async () => {
     renderPreviews([own()]);
     const row = rowOf(await mainList(), "Good read");

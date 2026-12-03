@@ -3335,6 +3335,9 @@ shows what a read by position answers (`Message.linkPreviews`,
   `siteLabelOf`), the host alone when the name is the host
   (`siteNameOf`): a page names itself as it likes, so never draw its
   site name without the host, in the row or the card's accessible name.
+  The host's end is what says whose page it is: the site name truncates
+  first, the host never shrinks, and a long one is cut at its start,
+  keeping its last two labels (`hostCut`), never from its end.
 - Rows stay memoised plain values: a row takes its previews and the
   person's rights over them as one string (`rowPreviewsKeyOf`), its
   change as another, and the list's calls as one object that never
