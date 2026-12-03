@@ -3,6 +3,7 @@ import {
   canDecodeForPreview,
   filePreviewMaxSize,
   maxImageSide,
+  maxMediaDurationMillis,
   previewDecodeMaxPixels,
   previewSourceMaxSize,
 } from "@zeke/shared/messageFileRules";
@@ -106,7 +107,10 @@ export async function mayDecodeForPreview(image: Blob): Promise<boolean> {
   return canDecodeForPreview(imageSizeOf(header));
 }
 
-async function encode(bitmap: ImageBitmap, attempt: PreviewAttempt): Promise<Blob | null> {
+async function encode(
+  bitmap: ImageBitmap | HTMLVideoElement,
+  attempt: PreviewAttempt,
+): Promise<Blob | null> {
   if (typeof OffscreenCanvas !== "undefined") {
     const canvas = new OffscreenCanvas(attempt.width, attempt.height);
     const context = canvas.getContext("2d");
@@ -155,9 +159,89 @@ async function makePreviewInBrowser(image: Blob): Promise<MadePreview | null> {
   }
 }
 
-/** The browser's image work; tests replace `makePreview` (jsdom decodes no image). */
+/**
+ * A video's poster and length, as the window's player read them: the
+ * poster `null` when no frame could be drawn under the cap, the length
+ * `null` when the player gave none (a live stream's `Infinity`, `NaN`).
+ */
+export interface MadeVideoPoster {
+  readonly poster: MadePreview | null;
+  readonly durationMillis: number | null;
+}
+
+/** Where a poster's frame is taken: a second in, or a tenth of a shorter video. */
+export const posterFrameSeconds = (durationSeconds: number | null) =>
+  durationSeconds === null ? 0 : Math.min(1, durationSeconds / 10);
+
+/** A player's `duration` in whole milliseconds, or `null` for none it can say. */
+export const durationMillisOf = (seconds: number): number | null => {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return null;
+  }
+  const millis = Math.max(1, Math.round(seconds * 1000));
+  return millis <= maxMediaDurationMillis ? millis : null;
+};
+
+/** Resolves once `video` fires `event`, rejects on `error`. */
+const videoEvent = (video: HTMLVideoElement, event: "loadeddata" | "seeked") =>
+  new Promise<void>((resolve, reject) => {
+    const done = () => {
+      video.removeEventListener(event, done);
+      video.removeEventListener("error", failed);
+      resolve();
+    };
+    const failed = () => {
+      video.removeEventListener(event, done);
+      video.removeEventListener("error", failed);
+      reject(new Error("The video could not be read."));
+    };
+    video.addEventListener(event, done);
+    video.addEventListener("error", failed);
+  });
+
+/**
+ * Reads `video` in a player of its own, muted and never shown, from an
+ * object URL of the person's own bytes (the page's policy allows `blob:`
+ * in `media-src` for this), and draws one frame as its poster, encoded as
+ * an image's preview is. The URL and the player go when it ends.
+ */
+async function makeVideoPosterInBrowser(video: Blob): Promise<MadeVideoPoster | null> {
+  const url = URL.createObjectURL(video);
+  const player = document.createElement("video");
+  player.muted = true;
+  player.playsInline = true;
+  player.preload = "auto";
+  try {
+    const loaded = videoEvent(player, "loadeddata");
+    player.src = url;
+    await loaded;
+    const durationMillis = durationMillisOf(player.duration);
+    const at = posterFrameSeconds(durationMillis === null ? null : durationMillis / 1000);
+    if (at > 0) {
+      const seeked = videoEvent(player, "seeked");
+      player.currentTime = at;
+      await seeked;
+    }
+    const width = player.videoWidth;
+    const height = player.videoHeight;
+    for (const attempt of previewAttempts(width, height)) {
+      const blob = await encode(player, attempt);
+      if (blob !== null && blob.size <= filePreviewMaxSize) {
+        return { poster: { bytes: await blob.arrayBuffer(), width, height }, durationMillis };
+      }
+    }
+    return { poster: null, durationMillis };
+  } finally {
+    player.removeAttribute("src");
+    player.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** The browser's image work; tests replace both (jsdom decodes no image and plays no video). */
 export const imageWork = {
   makePreview: makePreviewInBrowser,
+  makeVideoPoster: makeVideoPosterInBrowser,
 };
 
 /**
@@ -190,6 +274,23 @@ export function oneAtATime(holdMillis: number) {
 
 /** The window's one queue of previews. */
 const previewQueue = oneAtATime(previewQueueHoldMillis);
+
+/**
+ * {@link imageWork}'s poster and length of `video`, read in turn with
+ * every preview (one decode at a time), or `null` when it fails or takes
+ * longer than {@link previewTimeLimitMillis} once begun.
+ */
+export function videoPosterOf(video: Blob): Promise<MadeVideoPoster | null> {
+  return previewQueue(() => {
+    const busy = imageWork.makeVideoPoster(video).catch(() => null);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), previewTimeLimitMillis);
+    });
+    const result = Promise.race([busy, late]).finally(() => clearTimeout(timer));
+    return { busy, result };
+  });
+}
 
 /**
  * {@link imageWork}'s preview of `image`, made in turn with every other

@@ -1,9 +1,11 @@
 import {
   cleanFileName,
   detectFileKind,
+  detectMediaKind,
   fileKindSniffLength,
   fileNameProblem,
   type FileKind,
+  type MediaKind,
   maxFileSize,
   pieceLengthOf,
 } from "@zeke/shared/messageFileRules";
@@ -33,6 +35,8 @@ export type CheckedPath =
       readonly name: string;
       readonly size: number;
       readonly fileKind: FileKind | null;
+      /** A video, a sound or a PDF its first bytes say (`detectMediaKind`); `null` for an image or any other. */
+      readonly mediaKind: MediaKind | null;
       /** `null` for a file over `maxFileSize`, which is never read past its first bytes. */
       readonly source: AttachmentSource | null;
     }
@@ -103,12 +107,14 @@ export const checkPath = (rawPath: string): Effect.Effect<CheckedPath> =>
       if (found.size === 0) {
         return { kind: "empty" };
       }
-      const fileKind = detectFileKind(await firstBytesOf(realPath));
+      const first = await firstBytesOf(realPath);
+      const fileKind = detectFileKind(first);
       return {
         kind: "file",
         name: usableFileName(path.basename(rawPath), fileKind),
         size: found.size,
         fileKind,
+        mediaKind: fileKind === null ? detectMediaKind(first) : null,
         source:
           found.size > maxFileSize
             ? null
@@ -151,13 +157,14 @@ export const checkPasted = (name: string, size: number, bytes: Uint8Array | null
   if (!tooLarge && (bytes === null || bytes.length !== size)) {
     return { kind: "unreadable" };
   }
-  const fileKind =
-    bytes === null || tooLarge ? null : detectFileKind(bytes.subarray(0, fileKindSniffLength));
+  const first = bytes === null || tooLarge ? null : bytes.subarray(0, fileKindSniffLength);
+  const fileKind = first === null ? null : detectFileKind(first);
   return {
     kind: "file",
     name: usableFileName(name, fileKind),
     size,
     fileKind,
+    mediaKind: first === null || fileKind !== null ? null : detectMediaKind(first),
     source: tooLarge || bytes === null ? null : { kind: "bytes", bytes },
   };
 };

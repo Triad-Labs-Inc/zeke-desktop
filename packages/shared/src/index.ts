@@ -304,6 +304,7 @@ export {
   DraftAttachmentsView,
   DraftPlace,
   ImageSide,
+  MediaDuration,
 } from "./DesktopAttachments.ts";
 export {
   FileDownloadStatus,

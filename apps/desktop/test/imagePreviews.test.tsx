@@ -3,6 +3,7 @@ import { previewSourceMaxSize } from "@zeke/shared/messageFileRules";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canDecodeForPreview,
+  durationMillisOf,
   imageWork,
   mayDecodeForPreview,
   oneAtATime,
@@ -12,6 +13,8 @@ import {
   previewOf,
   previewQueueHoldMillis,
   previewTimeLimitMillis,
+  posterFrameSeconds,
+  videoPosterOf,
 } from "../src/renderer/lib/imagePreviews.ts";
 
 /** The preview the window makes of an attached image (`lib/imagePreviews.ts`). */
@@ -147,5 +150,36 @@ describe("decoding an image for its preview", () => {
     const image = new Blob([pngHeader(640, 480)]);
     await expect(imageWork.makePreview(image)).rejects.toThrow("No decoder");
     expect(decode).toHaveBeenCalledWith(image, { imageOrientation: "from-image" });
+  });
+});
+
+describe("A video's poster and length", () => {
+  it("takes the frame a second in, or a tenth of a shorter video", () => {
+    expect(posterFrameSeconds(null)).toBe(0);
+    expect(posterFrameSeconds(120)).toBe(1);
+    expect(posterFrameSeconds(4)).toBeCloseTo(0.4);
+  });
+
+  it("reads a player's length in whole milliseconds, and none it cannot say", () => {
+    expect(durationMillisOf(12.3456)).toBe(12_346);
+    expect(durationMillisOf(0.0001)).toBe(1);
+    expect(durationMillisOf(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(durationMillisOf(Number.NaN)).toBeNull();
+    expect(durationMillisOf(0)).toBeNull();
+    expect(durationMillisOf(8 * 24 * 60 * 60)).toBeNull();
+  });
+
+  it("gives none when the player fails or takes too long", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(imageWork, "makeVideoPoster").mockReturnValueOnce(Promise.reject(new Error("no")));
+      expect(await videoPosterOf(new Blob(["x"]))).toBeNull();
+      vi.spyOn(imageWork, "makeVideoPoster").mockReturnValueOnce(new Promise(() => {}));
+      const late = videoPosterOf(new Blob(["y"]));
+      await vi.advanceTimersByTimeAsync(previewTimeLimitMillis + 1);
+      expect(await late).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

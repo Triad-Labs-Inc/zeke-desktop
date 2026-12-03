@@ -1143,8 +1143,18 @@ export function stubZeke(
         draft,
         files.map((file) => file.name),
       ),
-    setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
-      respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height),
+    setAttachmentPreview: (draft, attachmentId, preview, width, height, durationMillis) =>
+      durationMillis === undefined || durationMillis === null
+        ? respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height)
+        : respondAttachments(
+            "setAttachmentPreview",
+            draft,
+            attachmentId,
+            preview,
+            width,
+            height,
+            durationMillis,
+          ),
     fileHasPath: (file) => options.filesWithPaths?.includes(file.name) === true,
     readAttachmentImage: (draft, attachmentId) => {
       attachmentCalls.push({ name: "readAttachmentImage", draft, args: [attachmentId] });

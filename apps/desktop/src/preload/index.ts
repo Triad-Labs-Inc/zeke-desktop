@@ -528,13 +528,14 @@ const api: ZekeApi = {
       webUtils.getPathForFile(file),
     ).then((handed) => ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed })),
   fileHasPath: (file) => webUtils.getPathForFile(file) !== "",
-  setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
+  setAttachmentPreview: (draft, attachmentId, preview, width, height, durationMillis) =>
     ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
       draft,
       attachmentId,
       preview: preview === null ? null : new Uint8Array(preview),
       width,
       height,
+      durationMillis: durationMillis ?? null,
     }),
   readAttachmentImage: (draft, attachmentId) =>
     ipcRenderer.invoke(IpcChannel.readAttachmentImage, { draft, attachmentId }),
