@@ -367,17 +367,15 @@ function MembersBody({
 /** Where a member in Slack stands in Zeke: In Zeke, Invited, or Not in Zeke. */
 function MemberState({ person }: { person: SlackPersonRow }) {
   if (person.match !== null) {
+    const matched = `${person.match.name} · ${matchWords[person.match.how]}`;
     return (
       <span className="flex min-w-0 flex-col">
         <span className="flex items-center gap-1.5 text-[13px]/[18px]">
           <StatusDot variant="connected" />
           In Zeke
         </span>
-        <span
-          className="truncate text-xs/4 text-muted-foreground"
-          title={`${person.match.name} · ${matchWords[person.match.how]}`}
-        >
-          {person.match.name} · {matchWords[person.match.how]}
+        <span className="truncate text-xs/4 text-muted-foreground" title={matched}>
+          {matched}
         </span>
       </span>
     );
@@ -439,7 +437,9 @@ function PersonRows({
               size="row"
               shape={app ? "square" : "circle"}
             />
-            <span className="min-w-0 truncate text-sm/5 font-medium">{person.name}</span>
+            <span className="min-w-0 truncate text-sm/5 font-medium" title={person.name}>
+              {person.name}
+            </span>
             {person.company === null ? null : (
               <span className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">
                 {person.company}
