@@ -407,6 +407,52 @@ describe("importing Slack's custom emoji", () => {
   );
 
   it.live(
+    "tries again on Import again an emoji whose bytes failed to store, never one an admin removed",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* connectWithEmoji(team);
+          team.slack.setEmoji({
+            flaky: `${host}/flaky/1.png`,
+            keeper: `${host}/keeper/1.png`,
+          });
+          serve(team, `${host}/flaky/1.png`, pngOf(16, 16));
+          serve(team, `${host}/keeper/1.png`, pngOf(16, 16));
+          // The store refuses the first write: flaky's row was added (and its
+          // name noted as Slack's) before its bytes failed.
+          team.files.failNext("put");
+          yield* start(team);
+          yield* team.takeEmojiImport();
+          const first = (yield* status(team, team.ada)).run;
+          assert.strictEqual(first?.added, 1);
+          assert.strictEqual(first?.skipped.failed, 1);
+          const namesOf = () =>
+            Effect.map(emojiList(team), (list) => list.emoji.map((emoji) => emoji.name).toSorted());
+          assert.deepStrictEqual(yield* namesOf(), ["keeper"]);
+
+          // Import again: the failed one comes in.
+          yield* start(team);
+          yield* team.takeEmojiImport();
+          assert.strictEqual((yield* status(team, team.ada)).run?.added, 1);
+          assert.deepStrictEqual(yield* namesOf(), ["flaky", "keeper"]);
+
+          // Grace (an admin) removes keeper: Import again leaves it out.
+          const keeper = (yield* emojiList(team)).emoji.find((emoji) => emoji.name === "keeper");
+          const removed = yield* team.fetchSlack(
+            workspaceEmojiItemPath(team.workspaceId, keeper?.id ?? ""),
+            { method: "DELETE", headers: jsonHeaders(team.grace.token) },
+          );
+          assert.strictEqual(removed.status, 200);
+          const again = yield* start(team);
+          assert.strictEqual(again.run?.state, "done");
+          assert.strictEqual(again.run?.total, 0);
+          assert.deepStrictEqual(yield* namesOf(), ["flaky"]);
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
     "stops at the workspace's limit",
     () =>
       withSlackTeam((team) =>

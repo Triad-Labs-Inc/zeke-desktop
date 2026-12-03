@@ -1452,9 +1452,10 @@ max-age=31536000, immutable`: an id names one image for ever (a new
   `emoji.slack-edge.com` (`isSlackEmojiAddress`; redirects by hand
   within it; 256 KB; no token). An emoji whose name is the workspace's
   own is left out (`clash`: Zeke's is kept); one already imported under
-  that name is not counted, nor is one an import brought in and an owner
-  or admin removed since (every name `slack_emoji_names` holds stays
-  removed: only emoji new in Slack come in again); an alias becomes
+  that name is not counted, nor is one an owner or admin removed
+  after an import (`slack_emoji_names.removed_at`, set by the removal:
+  it stays removed), while one whose bytes failed to store or whose step
+  stopped is tried again; an alias becomes
   another name of its emoji. `emoji.list` has no pages (Slack documents
   no `limit` or cursor for it): one call. A connection again by someone
   who granted `emoji:read` keeps asking for it, with or without

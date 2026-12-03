@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "ce5e6a78-a2dd-48c5-9d22-dd3ffbc75537",
+  "id": "65d7aa67-2b47-4c81-afdf-027149333c62",
   "prevIds": [
     "dd030978-3486-4eb6-889b-94fe5b8919c2"
   ],
@@ -1102,6 +1102,22 @@
         "type": "text",
         "typeSchema": null,
         "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_emoji_names",
+        "name": "removed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
         "dimensions": 0,
         "default": null,
         "generated": null,

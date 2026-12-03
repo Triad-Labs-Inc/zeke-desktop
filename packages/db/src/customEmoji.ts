@@ -2,7 +2,7 @@ import { maxCustomEmoji } from "@zeke/shared/customEmojiNames";
 import type { FileKind } from "@zeke/shared/messageFileRules";
 import type { WorkspaceRole } from "@zeke/shared";
 import { canAddCustomEmoji, canRemoveCustomEmoji } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -436,7 +436,9 @@ export const failCustomEmojiStore = (
  * Starts removing an emoji of the member's workspace: whoever may
  * (`canRemoveCustomEmoji`, by the role read under the member's lock) turns
  * a ready emoji `removing` and frees its names, so the name may be used
- * again at once. Answers its id; the caller deletes its bytes, then
+ * again at once. An emoji imported from Slack has its Slack names marked
+ * removed (`slack_emoji_names.removed_at`), so Import again leaves it out.
+ * Answers its id; the caller deletes its bytes, then
  * {@link forgetCustomEmoji}.
  */
 export const startRemovingCustomEmoji = (
@@ -457,7 +459,11 @@ export const startRemovingCustomEmoji = (
         }
         yield* lockEmojiOf(tx, member.workspaceId);
         const [row] = yield* tx
-          .select({ id: customEmoji.id, addedByUserId: customEmoji.addedByUserId })
+          .select({
+            id: customEmoji.id,
+            addedByUserId: customEmoji.addedByUserId,
+            source: customEmoji.source,
+          })
           .from(customEmoji)
           .where(
             and(
@@ -478,6 +484,26 @@ export const startRemovingCustomEmoji = (
           })
         ) {
           return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (row.source === "slack") {
+          // Removed by someone: Import again leaves its names out for good.
+          yield* tx
+            .update(slackEmojiNames)
+            .set({ removedAt: sql`now()` })
+            .where(
+              and(
+                eq(slackEmojiNames.workspaceId, member.workspaceId),
+                isNull(slackEmojiNames.removedAt),
+                inArray(
+                  slackEmojiNames.name,
+                  tx
+                    .select({ name: customEmojiNames.name })
+                    .from(customEmojiNames)
+                    .where(eq(customEmojiNames.emojiId, row.id)),
+                ),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
         }
         yield* markEmojiRemoving(tx, [row.id]);
         return row.id;

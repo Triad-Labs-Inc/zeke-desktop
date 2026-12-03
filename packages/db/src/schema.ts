@@ -3438,7 +3438,8 @@ export const customEmojiNames = pgTable(
  * found them (`slackEmojiImports.ts`): a reaction of one of these names
  * goes to Slack by it, any other custom reaction stays in Zeke. Kept when
  * the emoji is removed in Zeke (Slack still has it), so taking back a
- * reaction that went to Slack takes it back there too. Never deleted but
+ * reaction that went to Slack takes it back there too, and its removal
+ * noted (`removed_at`) so Import again leaves it out. Never deleted but
  * with the workspace: after connecting another Slack workspace a name may
  * be unknown there, and Slack's refusal shows as "Not sent to Slack".
  */
@@ -3449,6 +3450,13 @@ export const slackEmojiNames = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    /**
+     * When an owner or admin removed the emoji imported under this name
+     * (`startRemovingCustomEmoji`): Import again never brings it back.
+     * `null` while it was never removed by someone, so an emoji whose
+     * bytes failed to store, or whose step stopped, is tried again.
+     */
+    removedAt: timestamp("removed_at", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.name] }),

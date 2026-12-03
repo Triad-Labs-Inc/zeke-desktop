@@ -1,6 +1,6 @@
 import { slackEmojiLeftOutNamed, type SlackEmojiSkipReason } from "@zeke/shared/customEmojiNames";
 import { canImportSlackEmoji } from "@zeke/shared/workspacePermissions";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   countCustomEmoji,
@@ -206,16 +206,21 @@ export const startSlackEmojiImport = (
         const existing = new Map<string, ExistingEmojiName>(
           names.map((row) => [row.name, { emojiId: row.emojiId, slack: row.source === "slack" }]),
         );
-        // Every name an import brought in, so one removed since stays removed.
-        const slackNames = yield* tx
+        // The names an owner or admin removed: those stay removed.
+        const removed = yield* tx
           .select({ name: slackEmojiNames.name })
           .from(slackEmojiNames)
-          .where(eq(slackEmojiNames.workspaceId, member.workspaceId))
+          .where(
+            and(
+              eq(slackEmojiNames.workspaceId, member.workspaceId),
+              isNotNull(slackEmojiNames.removedAt),
+            ),
+          )
           .pipe(Effect.mapError(toDatabaseError));
         const plan = planSlackEmojiImport({
           entries: input.entries,
           existing,
-          slackNames: new Set(slackNames.map((row) => row.name)),
+          removedSlackNames: new Set(removed.map((row) => row.name)),
           count: yield* countCustomEmoji(tx, member.workspaceId),
           isAllowedAddress: input.isAllowedAddress,
         });

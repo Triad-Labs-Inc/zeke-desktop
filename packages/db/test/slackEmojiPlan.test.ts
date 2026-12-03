@@ -18,7 +18,7 @@ describe("planning an import of Slack's emoji", () => {
         { name: "thumbs", value: "alias:thumbsup" },
       ],
       existing: new Map(),
-      slackNames: new Set(),
+      removedSlackNames: new Set(),
       count: 0,
       isAllowedAddress,
     });
@@ -42,7 +42,7 @@ describe("planning an import of Slack's emoji", () => {
         ["fern", { emojiId: "e-fern", slack: false }],
         ["yesyes", { emojiId: "e-yes", slack: true }],
       ]),
-      slackNames: new Set(),
+      removedSlackNames: new Set(),
       count: 2,
       isAllowedAddress,
     });
@@ -67,7 +67,7 @@ describe("planning an import of Slack's emoji", () => {
         { name: "second", value: `${host}/g.png` },
       ],
       existing: new Map(),
-      slackNames: new Set(),
+      removedSlackNames: new Set(),
       count: maxCustomEmoji - 1,
       isAllowedAddress,
     });
@@ -88,7 +88,7 @@ describe("planning an import of Slack's emoji", () => {
     );
   });
 
-  it("leaves out an emoji an earlier import brought in and Zeke removed since, and its aliases", () => {
+  it("leaves out an emoji an owner or admin removed after an import, and its aliases", () => {
     const plan = planSlackEmojiImport({
       entries: [
         { name: "shipit", value: `${host}/shipit/1.png` },
@@ -98,8 +98,8 @@ describe("planning an import of Slack's emoji", () => {
         { name: "new-alias", value: "alias:yesyes" },
       ],
       existing: new Map([["yesyes", { emojiId: "e-yes", slack: true }]]),
-      // shipit and ship_it came in before; shipit was removed in Zeke.
-      slackNames: new Set(["shipit", "ship_it", "yesyes"]),
+      // shipit and ship_it came in before; an admin removed shipit.
+      removedSlackNames: new Set(["shipit", "ship_it"]),
       count: 1,
       isAllowedAddress,
     });

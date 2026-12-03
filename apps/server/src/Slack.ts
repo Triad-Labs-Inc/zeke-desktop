@@ -2484,23 +2484,21 @@ export class Slack extends Context.Service<
           // already connected (approving Zeke Sync re-runs the connection
           // there); with it off, the address is as it was before the bot.
           const askBot = setUp.botOn && request.purpose === "workspace";
+          // `emoji:read` only for an owner or admin, and only for a
+          // connection made for importing the emoji or by someone who
+          // granted it before (connecting again without it must not lose
+          // it): nobody else is asked for it.
+          const grantedEmojiRead =
+            started.grantedScopes !== null && grantsEmojiRead(started.grantedScopes);
+          const askEmoji =
+            canImportSlackEmoji(member.role) && (request.emoji === true || grantedEmojiRead);
           return {
             _tag: "SlackConnectStarted" as const,
             authorizeUrl: slackAuthorizeUrl({
               clientId: Redacted.value(setUp.clientId),
               state,
               redirectUri,
-              // `emoji:read` only for an owner's or admin's connection made
-              // for importing the emoji, or one who granted it before (a
-              // connection again without it must not lose it): nobody else
-              // is asked for it.
-              scopes: slackUserScopesToAsk(
-                setUp.askReadMarks,
-                setUp.botOn,
-                canImportSlackEmoji(member.role) &&
-                  (request.emoji === true ||
-                    (started.grantedScopes !== null && grantsEmojiRead(started.grantedScopes))),
-              ),
+              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn, askEmoji),
               ...(askBot ? { botScopes: slackBotScopes } : {}),
               team: request.purpose === "own" || askBot ? started.connectedTeamId : null,
             }),

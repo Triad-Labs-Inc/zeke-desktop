@@ -63,6 +63,7 @@ CREATE TABLE "slack_emoji_imports" (
 CREATE TABLE "slack_emoji_names" (
 	"workspace_id" uuid,
 	"name" text,
+	"removed_at" timestamp with time zone,
 	CONSTRAINT "slack_emoji_names_pkey" PRIMARY KEY("workspace_id","name"),
 	CONSTRAINT "slack_emoji_names_name_check" CHECK ("name" ~ '^[a-z0-9_-]{1,30}$')
 );
