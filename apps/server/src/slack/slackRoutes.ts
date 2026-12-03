@@ -31,6 +31,7 @@ import {
   slackPeopleQueryMaxLength,
   slackPeopleReloadMaxSize,
   SlackPersonMatched,
+  SlackReadsChecked,
   StartSlackConnectRequest,
 } from "@zeke/shared";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
@@ -50,6 +51,7 @@ import { Rooms } from "../Rooms.ts";
 import { signedInMember } from "../signedInRequests.ts";
 import { type SlackChange, type SlackChannelCreated, Slack } from "../Slack.ts";
 import {
+  tellChannelRead,
   tellNotesChanged,
   tellSlackChanged,
   tellSlackChangedAfter,
@@ -72,7 +74,8 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   Slack's authorize address (`workspace`: an owner's or admin's; `own`:
  *   anyone's once connected); `POST slack/disconnect`, an owner's or
  *   admin's, and `POST slack/account/disconnect`, anyone's own account,
- *   both answering the connection after it; `GET slack/people?query&cursor`,
+ *   both answering the connection after it; `POST slack/account/reads`,
+ *   anyone's, which reads their own cursors in Slack (`SlackReadsChecked`); `GET slack/people?query&cursor`,
  *   a `SlackPeoplePage` for everyone but guests (`limit`, up to
  *   `slackPeopleReloadMaxSize`, for a reload of the rows shown); `PUT
  *   slack/people/<personId>/match` with `MatchSlackPersonRequest` and
@@ -122,6 +125,7 @@ const encodeLinkChoices = HttpServerResponse.schemaJson(SlackLinkChoices);
 const encodeChannelLinked = HttpServerResponse.schemaJson(SlackChannelLinked);
 const encodeChannelUnlinked = HttpServerResponse.schemaJson(SlackChannelUnlinked);
 const encodeLinkBotAdded = HttpServerResponse.schemaJson(SlackLinkBotAdded);
+const encodeReadsChecked = HttpServerResponse.schemaJson(SlackReadsChecked);
 const encodeAutoSyncList = HttpServerResponse.schemaJson(SlackAutoSyncList);
 const encodeAutoSyncDone = HttpServerResponse.schemaJson(SlackAutoSyncDone);
 
@@ -255,6 +259,26 @@ const disconnectOwn = (rawWorkspaceId: string) =>
     yield* slack.disconnectOwn(member);
     yield* tellSlackChanged(member.workspaceId, false);
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
+  });
+
+/**
+ * `POST /api/workspaces/<id>/slack/account/reads`: reads from Slack for
+ * the member (`Slack.readFromSlack`), then tells their apps `ChannelRead`
+ * for each channel whose read position moved, as a read in Zeke does. It
+ * queues no read mark for Slack: the position came from there.
+ */
+const readsFromSlack = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    yield* requireJsonContentType;
+    const read = yield* (yield* Slack).readFromSlack(member);
+    for (const { access, lastReadSequence } of read.moved) {
+      yield* tellChannelRead(access, lastReadSequence);
+    }
+    return yield* encodeReadsChecked(
+      { _tag: "SlackReadsChecked", checked: read.checked, moved: read.moved.length },
+      privateResponse,
+    );
   });
 
 /**
@@ -624,9 +648,13 @@ export const routeWorkspaceSlack = (
     return undefined;
   }
   if (item === "account") {
-    return second === "disconnect" && method === "POST"
-      ? answerFailures(disconnectOwn(rawWorkspaceId))
-      : undefined;
+    if (method !== "POST") {
+      return undefined;
+    }
+    if (second === "disconnect") {
+      return answerFailures(disconnectOwn(rawWorkspaceId));
+    }
+    return second === "reads" ? answerFailures(readsFromSlack(rawWorkspaceId)) : undefined;
   }
   if (second !== undefined) {
     return undefined;

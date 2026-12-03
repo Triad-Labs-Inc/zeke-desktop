@@ -569,6 +569,11 @@ export {
   type SlackReadMarkKey,
   slackReadMarkWindow,
 } from "./slackReadMarks.ts";
+export {
+  listSlackReadCandidates,
+  markChannelReadFromSlack,
+  type SlackReadCandidate,
+} from "./slackReadsFromSlack.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

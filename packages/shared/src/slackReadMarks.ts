@@ -4,10 +4,14 @@
  * database's check and the window. This file imports nothing, so the window
  * can use it without pulling in Effect.
  *
- * Only Zeke marks Slack: Slack sends no event when someone reads a channel
- * there (`channel_marked` and `group_marked` are RTM events only,
- * https://docs.slack.dev/reference/events/channel_marked), so reading in
- * Slack does not clear Zeke's unread.
+ * Slack sends no event when someone reads a channel there
+ * (`channel_marked` and `group_marked` are RTM events only,
+ * https://docs.slack.dev/reference/events/channel_marked), so for the
+ * other direction the desktop app asks: every {@link slackReadsIntervalMinutes},
+ * and when the person opens or comes back to Zeke, it asks the server to
+ * read the person's own cursor in Slack (`POST …/slack/account/reads`) for
+ * at most {@link slackReadsPerRun} linked channels that show unread for
+ * them, and the server moves their read position forward to match.
  */
 
 /**
@@ -57,3 +61,23 @@ export const slackReadMarkSpacingSeconds = 60;
 export const slackReadMarkStates = ["on", "server-off", "not-granted", "refused"] as const;
 
 export type SlackReadMarkState = (typeof slackReadMarkStates)[number];
+
+/**
+ * How often the desktop app asks the server to read the person's cursors
+ * in Slack while it runs (reads from Slack, `slackReadsFromSlack.ts` in
+ * `@zeke/db`): unread in Zeke is at most this far behind a read in Slack.
+ */
+export const slackReadsIntervalMinutes = 5;
+
+/**
+ * The fewest seconds between two asks for one workspace that a window's
+ * focus starts: coming back to Zeke often asks at most once a minute.
+ */
+export const slackReadsFocusSpacingSeconds = 60;
+
+/**
+ * The most channels one ask reads from Slack for one person: one
+ * `conversations.info` each, Tier 3 (50+ a minute) for the whole app in a
+ * Slack workspace, which live events and read marks share.
+ */
+export const slackReadsPerRun = 20;

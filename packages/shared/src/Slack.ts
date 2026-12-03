@@ -104,6 +104,18 @@ export const workspaceSlackDisconnectPath = (workspaceId: string) =>
 export const workspaceSlackAccountDisconnectPath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/account/disconnect`;
 
+/**
+ * `POST` reads the person's own cursor in Slack for the linked channels
+ * that show unread for them, and moves their read positions forward to
+ * match (any member with their own Slack connected; anyone else gets
+ * {@link SlackReadsChecked} with nothing checked). The server picks the
+ * channels (`slackReadsFromSlack.ts` in `@zeke/db`); the body is empty.
+ * Answers {@link SlackReadsChecked}. A server before it answers 404 with
+ * no tag.
+ */
+export const workspaceSlackAccountReadsPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/account/reads`;
+
 /** `POST` reads the workspace's people from Slack again (owners and admins). */
 export const workspaceSlackRefreshPath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/refresh`;
@@ -416,6 +428,18 @@ export const SlackConnectFinished = Schema.TaggedStruct("SlackConnectFinished", 
 });
 
 export type SlackConnectFinished = typeof SlackConnectFinished.Type;
+
+/**
+ * `POST workspaceSlackAccountReadsPath`: how many channels the server read
+ * from Slack, and in how many the read position moved (each move also
+ * tells the person's apps `ChannelRead`).
+ */
+export const SlackReadsChecked = Schema.TaggedStruct("SlackReadsChecked", {
+  checked: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  moved: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type SlackReadsChecked = typeof SlackReadsChecked.Type;
 
 /**
  * How a Slack person is matched to a member: by the same email, because
