@@ -96,11 +96,35 @@ person is uploading or has attached on another. It is stored on the row
 read. An upload started without one is never removed by that call, only by
 the sweep a day after its start.
 
-There is no storage cap, for a workspace or a person, and that has a plain
-consequence: the open limit bounds only what waits unsent (20 × 1 GiB,
-each gone a day after its start), not what is kept. A person can send files
-to their own notes, which nobody else reads, at the start rate (30 × 1 GiB
-a minute), and those are kept for ever, like any sent file.
+## The workspace's storage
+
+Each workspace has a fair-use pool of file storage
+(`packages/shared/src/storagePool.ts`): 50 GB for each active owner,
+admin and member (guests add nothing), at least 50 GB, counted in
+decimal gigabytes. It is not advertised; owners and admins see it in
+Settings › Messages (`GET /api/workspaces/<id>/storage`). There is no
+cap per person.
+
+What counts is every `message_files` row of the workspace that is
+`uploading` or `ready`, at the size it claims: unsent uploads, files in
+conversations and notes spaces, and Slack copies alike.
+`workspace_storage.used_bytes` holds the sum, kept by statement-level
+triggers on `message_files` (migration `workspace_storage_trigger`), so
+no write path can forget it: a row turning `removing`, or deleted, frees
+its size at once, before its bytes are gone. The migration's backfill is
+safe to run twice.
+
+A full pool refuses the next upload start (409 `StoragePoolFull`, a
+sentence that asks an admin to contact Zeke) and leaves a new Slack file
+in Slack (`pool-full`, still downloadable through the server). What is
+already uploading finishes: the check is made at the start, against the
+claimed size, under the person's upload lock and then the workspace's
+storage row (`checkStorageTakes` in `packages/db/src/workspaceStorage.ts`,
+whose header gives the lock order). Two starts can never both take the
+last room.
+
+Raising a workspace's pool is a change to `storagePoolLimit` for now;
+there is no per-workspace override.
 
 ## Files from Slack
 

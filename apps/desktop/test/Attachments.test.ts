@@ -648,6 +648,35 @@ describe("an attachment's upload", () => {
   });
 
   it.effect(
+    "fails when the workspace's storage is full, says so for the box, and Try again goes once there is room",
+    () => {
+      const world = adaWorld();
+      world.files.settings.storageFull = true;
+      const filePath = writeTestFile(world.folder, "big.txt", patternBytes(10));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const failed = yield* waitForAll(world.draft, "failed", 1);
+          const draft = draftIn(failed, world.draft);
+          const [attachment] = draft?.attachments ?? [];
+          assert.strictEqual(attachment?.problem, "Storage is full.");
+          assert.isTrue(attachment?.canRetry);
+          assert.isTrue(draft?.storageFull);
+          assert.isFalse(draft?.canSend);
+          // It does not try again by itself: waiting does not clear it.
+          yield* TestClock.adjust(tooManyUploadsPause);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          world.files.settings.storageFull = false;
+          yield* attachments.retry(world.draft, attachment?.id ?? "");
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          assert.isFalse(draftIn(ready, world.draft)?.storageFull);
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "fails with its own sentence when too many uploads are open, and Try again goes once one is gone",
     () => {
       const world = adaWorld();

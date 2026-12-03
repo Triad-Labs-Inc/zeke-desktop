@@ -452,11 +452,19 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
       if (judged.kind !== "copy") {
         return yield* stopped(judged);
       }
-      const fileId = yield* query(startSlackFileCopy(copy, { size: judged.size, name: info.name }));
-      if (fileId === undefined) {
+      const started = yield* query(
+        startSlackFileCopy(copy, { size: judged.size, name: info.name }),
+      );
+      if (started.kind === "lost") {
         // The lease ended: another step has the file.
         return "lost" as const;
       }
+      if (started.kind === "pool-full") {
+        // The workspace's file storage is full: the file stays in Slack,
+        // still downloadable through the server.
+        return yield* stopped({ kind: "in-slack", reason: "pool-full" });
+      }
+      const fileId = started.fileId;
       const keys = fileKeys(copy.workspaceId, fileId);
       const discard = Effect.gen(function* () {
         const removed = yield* query(removeSlackFileCopy(copy, fileId)).pipe(

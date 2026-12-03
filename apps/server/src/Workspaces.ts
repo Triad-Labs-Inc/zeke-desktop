@@ -4,11 +4,13 @@ import {
   type DatabaseError,
   findWorkspaceMember,
   listWorkspacesOf,
+  readWorkspaceStorage,
   renameWorkspace,
   setWorkspaceLinkPreviews,
   type WorkspaceLinkPreviewsSet,
   type WorkspaceMember,
   type WorkspaceOfMember,
+  type WorkspaceStorageUse,
 } from "@zeke/db";
 import {
   InvalidWorkspaceRequest,
@@ -142,6 +144,14 @@ export class Workspaces extends Context.Service<
       WorkspaceLinkPreviewsSet,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
+
+    /**
+     * How much of the workspace's file storage its files hold, and its
+     * pool; owners and admins only (`canSeeStorage`).
+     */
+    readonly storage: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<WorkspaceStorageUse, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
   }
 >()("@zeke/server/Workspaces") {
   /**
@@ -155,6 +165,7 @@ export class Workspaces extends Context.Service<
     memberOf: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
     setLinkPreviews: () => Effect.fail(workspacesUnavailable),
+    storage: () => Effect.fail(workspacesUnavailable),
   });
 
   /**
@@ -183,6 +194,14 @@ export class Workspaces extends Context.Service<
 
       setLinkPreviews: (member, on) =>
         run(setWorkspaceLinkPreviews(member, on)).pipe(Effect.catchTags(writeFailures)),
+
+      storage: (member) =>
+        run(readWorkspaceStorage(member)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+          }),
+        ),
     });
   };
 }

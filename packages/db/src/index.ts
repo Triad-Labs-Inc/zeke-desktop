@@ -470,6 +470,7 @@ export {
   removeSlackFileCopy,
   settleSlackFile,
   type SlackFileCopy,
+  type SlackFileCopyStart,
   type SlackFileFinished,
   type SlackFileHolder,
   type SlackFileInput,
@@ -654,3 +655,8 @@ export {
   type SlackEmojiEntry,
   type SlackEmojiPlan,
 } from "./slackEmojiPlan.ts";
+export {
+  readWorkspaceStorage,
+  StoragePoolFull,
+  type WorkspaceStorageUse,
+} from "./workspaceStorage.ts";

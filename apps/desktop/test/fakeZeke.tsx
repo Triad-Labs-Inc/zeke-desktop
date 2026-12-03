@@ -14,6 +14,7 @@ import type {
   ComposerChoicesViewEncoded,
   MembersViewEncoded,
   CustomEmojiViewEncoded,
+  WorkspaceStorageViewEncoded,
   SlackLinkChoicesView,
   SlackViewEncoded,
   MessageSendOutcome,
@@ -182,6 +183,17 @@ export type CustomEmojiCallRecord =
     }
   | { readonly name: "importSlackEmoji"; readonly accountId: string; readonly workspaceId: string }
   | { readonly name: "dismissCustomEmojiFailure"; readonly which: string };
+
+export const emptyWorkspaceStorage: WorkspaceStorageViewEncoded = {
+  _tag: "WorkspaceStorageView",
+  workspace: null,
+};
+
+/** One storage call, as the window made it. */
+export type WorkspaceStorageCallRecord =
+  | { readonly name: "refreshWorkspaceStorage" }
+  | { readonly name: "showWorkspaceStorage"; readonly shown: boolean }
+  | { readonly name: "contactZekeAboutStorage" };
 
 export const emptyMembers: MembersViewEncoded = {
   _tag: "MembersView",
@@ -461,6 +473,7 @@ export function stubZeke(
     /** The Slack view each call answers with; defaults to the current one. */
     answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
     customEmoji?: CustomEmojiViewEncoded;
+    workspaceStorage?: WorkspaceStorageViewEncoded;
     /** The custom emoji view each call answers with; defaults to the current one. */
     answerCustomEmoji?: Partial<Record<CustomEmojiCallRecord["name"], CustomEmojiViewEncoded>>;
     members?: MembersViewEncoded;
@@ -548,6 +561,13 @@ export function stubZeke(
     return Promise.resolve(currentWorkspaces);
   };
 
+  let currentWorkspaceStorage = options.workspaceStorage ?? emptyWorkspaceStorage;
+  const workspaceStorageListeners = new Set<(view: WorkspaceStorageViewEncoded) => void>();
+  const workspaceStorageCalls: Array<WorkspaceStorageCallRecord> = [];
+  const respondWorkspaceStorage = (call: WorkspaceStorageCallRecord) => {
+    workspaceStorageCalls.push(call);
+    return Promise.resolve(currentWorkspaceStorage);
+  };
   let currentCustomEmoji = options.customEmoji ?? emptyCustomEmoji;
   const customEmojiListeners = new Set<(view: CustomEmojiViewEncoded) => void>();
   const customEmojiCalls: Array<CustomEmojiCallRecord> = [];
@@ -763,6 +783,15 @@ export function stubZeke(
     onCustomEmojiChanged: (listener) => {
       customEmojiListeners.add(listener);
       return () => customEmojiListeners.delete(listener);
+    },
+    getWorkspaceStorage: () => Promise.resolve(currentWorkspaceStorage),
+    refreshWorkspaceStorage: () => respondWorkspaceStorage({ name: "refreshWorkspaceStorage" }),
+    showWorkspaceStorage: (shown) =>
+      respondWorkspaceStorage({ name: "showWorkspaceStorage", shown }),
+    contactZekeAboutStorage: () => respondWorkspaceStorage({ name: "contactZekeAboutStorage" }),
+    onWorkspaceStorageChanged: (listener) => {
+      workspaceStorageListeners.add(listener);
+      return () => workspaceStorageListeners.delete(listener);
     },
     getMembers: options.getMembers ?? (() => Promise.resolve(currentMembers)),
     refreshMembers: () => respondMembers("refreshMembers"),
@@ -1287,6 +1316,11 @@ export function stubZeke(
     pushSlack(view: SlackViewEncoded) {
       currentSlack = view;
       for (const listener of slackListeners) listener(view);
+    },
+    workspaceStorageCalls,
+    pushWorkspaceStorage(view: WorkspaceStorageViewEncoded) {
+      currentWorkspaceStorage = view;
+      for (const listener of workspaceStorageListeners) listener(view);
     },
     customEmojiCalls,
     pushCustomEmoji(view: CustomEmojiViewEncoded) {

@@ -28,6 +28,7 @@ export const refusalStatuses = {
   TooManyOpenUploads: 409,
   TooManyFileWrites: 409,
   FileTypeBlocked: 400,
+  StoragePoolFull: 409,
   SlackNotSetUp: 409,
   SlackConnectNotFound: 404,
   SlackTeamTaken: 409,

@@ -9,6 +9,7 @@ import {
   type DraftAttachmentsView,
   type MessageFile,
   NotSignedIn,
+  StoragePoolFull,
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
@@ -62,7 +63,10 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   attachment `waiting` for the connection, and it goes on by itself, from
  *   the first piece the server does not hold yet; `TooManyUploads` waits
  *   {@link tooManyUploadsPause} and starts again (`TooManyOpenUploads`,
- *   which waiting does not clear, is `failed` with its own sentence); a 401 waits for the
+ *   which waiting does not clear, is `failed` with its own sentence, and
+ *   so is `StoragePoolFull`, the workspace's file storage full: its draft
+ *   says so under the box, `storageFull`, and Try again starts it again
+ *   once files were deleted); a 401 waits for the
  *   account's sign-in, which `Accounts` checks; the server no longer
  *   holding the upload (`FileNotFound`, `FileNotReady`: removed or swept)
  *   starts it again from nothing, once, and so does a piece refused for
@@ -167,6 +171,7 @@ export type AttachmentProblem =
   | "upload-failed"
   | "not-allowed"
   | "too-many-open"
+  | "pool-full"
   | "needs-adding-again";
 
 /**
@@ -534,11 +539,18 @@ export const problemSentence = (attachment: Attachment): string | null => {
   if (attachment.problem === "too-many-open") {
     return `You have ${maxOpenUploads} files waiting to be sent. Send or remove some, then try again.`;
   }
+  if (attachment.problem === "pool-full") {
+    // The line under the box says the rest, with the workspace's name.
+    return storageFullSentence;
+  }
   if (attachment.problem === "needs-adding-again") {
     return needsAddingAgainSentence;
   }
   return null;
 };
+
+/** The tile's problem for a file the workspace's full storage refused. */
+export const storageFullSentence = "Storage is full.";
 
 /** The problem of a file whose upload grew old and that cannot be read again as it was. */
 export const needsAddingAgainSentence = "This file needs adding again.";
@@ -816,6 +828,10 @@ export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOu
     // Waiting does not clear it: only sending or removing files does.
     return { kind: "failed", problem: "too-many-open" };
   }
+  if (failure instanceof StoragePoolFull) {
+    // Waiting does not clear it either: only deleting files, or more members.
+    return { kind: "failed", problem: "pool-full" };
+  }
   if (
     failure instanceof FileNotFound ||
     failure instanceof FileNotReady ||
@@ -979,6 +995,7 @@ const draftView = <Prepared>(
   notice: draft.notice,
   offline: offline.has(draft.place.accountId),
   canSend: canSendDraft(draft),
+  storageFull: draft.attachments.some((attachment) => attachment.problem === "pool-full"),
   sending: draft.sending === null ? null : { clientMessageId: draft.sending.clientMessageId },
   sendEnded: draft.sendEnded,
 });

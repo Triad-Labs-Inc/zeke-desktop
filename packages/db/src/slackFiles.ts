@@ -35,6 +35,7 @@ import {
   slackWorkspaces,
 } from "./schema.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
+import { checkStorageTakes } from "./workspaceStorage.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -333,11 +334,23 @@ export const findSlackFileHolders = (input: {
     }));
   }).pipe(Effect.withSpan("findSlackFileHolders"));
 
+/** What {@link startSlackFileCopy} did. */
+export type SlackFileCopyStart =
+  /** The row is in: its id. */
+  | { readonly kind: "started"; readonly fileId: string }
+  /** The lease does not hold any more (or the size is not one Zeke takes): nothing written. */
+  | { readonly kind: "lost" }
+  /** The workspace's file storage cannot take it (`workspaceStorage.ts`): nothing written. */
+  | { readonly kind: "pool-full" };
+
 /**
  * Step 2 of the copy (see the top): the `message_files` row of the
  * leased file, `uploading`, of `size` bytes (the size `files.info` said,
- * at most Zeke's limit), with no uploader and no message. Answers
- * its id, or `undefined` while the lease does not hold any more.
+ * at most Zeke's limit), with no uploader and no message. It counts
+ * toward the workspace's storage from then on, so the storage row is
+ * locked and checked first, in the same transaction
+ * (`checkStorageTakes`): a file the pool cannot take answers `pool-full`
+ * and the caller leaves it in Slack.
  */
 export const startSlackFileCopy = (
   copy: SlackFileCopy,
@@ -349,29 +362,42 @@ export const startSlackFileCopy = (
      */
     readonly name: string | null;
   },
-): Effect.Effect<string | undefined, DatabaseError, Database> =>
+): Effect.Effect<SlackFileCopyStart, DatabaseError, Database> =>
   Effect.gen(function* () {
     const { size } = input;
     if (!Number.isSafeInteger(size) || size < 1 || size > maxFileSize) {
-      return undefined;
+      return { kind: "lost" } as const;
     }
     const name = input.name === null ? copy.name : fileNameOf(input.name);
     const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
-      .execute<{ readonly id: string }>(
-        sql`insert into ${messageFiles} (workspace_id, channel_id, uploader_user_id, name, size)
-          select ${copy.workspaceId}::uuid, ${copy.channelId}::uuid, null, ${name}, ${size}
-          where exists (
-            select 1 from ${slackFiles} as file
-            where file.message_id = ${copy.messageId}::uuid and file.position = ${copy.position}
-              and file.state = 'queued' and file.lease_until > now()
-              and file.claim_seq = ${copy.claimSeq}
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const takes = yield* checkStorageTakes(tx, copy.workspaceId, size).pipe(
+          Effect.as(true),
+          Effect.catchTag("StoragePoolFull", () => Effect.succeed(false)),
+        );
+        if (!takes) {
+          return { kind: "pool-full" } as const;
+        }
+        const [row] = yield* tx
+          .execute<{ readonly id: string }>(
+            sql`insert into ${messageFiles} (workspace_id, channel_id, uploader_user_id, name, size)
+              select ${copy.workspaceId}::uuid, ${copy.channelId}::uuid, null, ${name}, ${size}
+              where exists (
+                select 1 from ${slackFiles} as file
+                where file.message_id = ${copy.messageId}::uuid and file.position = ${copy.position}
+                  and file.state = 'queued' and file.lease_until > now()
+                  and file.claim_seq = ${copy.claimSeq}
+              )
+              returning id`,
+            "objects",
           )
-          returning id`,
-        "objects",
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    return row?.id;
+          .pipe(Effect.mapError(toDatabaseError));
+        return row === undefined
+          ? ({ kind: "lost" } as const)
+          : ({ kind: "started", fileId: row.id } as const);
+      }),
+    );
   }).pipe(Effect.withSpan("startSlackFileCopy"));
 
 /** A copied file's row: no uploader, in the copy's channel. */

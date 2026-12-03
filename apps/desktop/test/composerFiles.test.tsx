@@ -202,6 +202,7 @@ const draftWith = (
       notice: null,
       offline: false,
       canSend: true,
+      storageFull: false,
       sending: null,
       sendEnded: null,
       ...extra,
@@ -665,6 +666,24 @@ describe("The lines under the box", () => {
     expect(callsOf(zeke, "dismissAttachmentNotice")).toEqual([
       { name: "dismissAttachmentNotice", draft: channelBox, args: [] },
     ]);
+  });
+
+  it("say the workspace's storage is full, with a link that asks to contact Zeke", async () => {
+    const zeke = show({
+      attachments: draftWith(
+        [attachment("a-1", "report.pdf", { status: "failed", problem: "Storage is full." })],
+        { storageFull: true, canSend: false },
+      ),
+    });
+    const line = await screen.findByText(
+      (_, element) =>
+        element?.tagName === "P" &&
+        element.textContent ===
+          "Analytical Engine has used its file storage. Delete old files or ask an admin to contact Zeke.",
+    );
+    expect(line.getAttribute("role")).toBe("alert");
+    await userEvent.setup().click(within(line).getByRole("button", { name: "contact Zeke" }));
+    expect(zeke.workspaceStorageCalls).toEqual([{ name: "contactZekeAboutStorage" }]);
   });
 
   it("say uploads wait while offline", async () => {

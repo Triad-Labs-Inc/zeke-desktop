@@ -85,7 +85,9 @@ import {
  * minute: wait and start again) and {@link TooManyOpenUploads} (409, too
  * many uploads not sent: send or remove one first), {@link TooManyFileWrites}
  * (409, an upload's pieces or preview stored too many times),
- * {@link FileTypeBlocked} (400, a program or an installer), and the usual
+ * {@link FileTypeBlocked} (400, a program or an installer),
+ * {@link StoragePoolFull} (409, the workspace's file storage cannot take
+ * the file: free space, then start again), and the usual
  * `InvalidWorkspaceRequest` (400) for a body or piece that breaks a rule.
  */
 
@@ -476,3 +478,17 @@ export class FileTypeBlocked extends Schema.TaggedError<
   FileTypeBlocked,
   { readonly brand: unique symbol }
 >()("FileTypeBlocked", { message: Schema.String }) {}
+
+/**
+ * The workspace's file storage cannot take this file (`storagePool.ts`):
+ * what its files hold, uploads not sent yet included, and this file's
+ * declared size would pass its pool. Only starting an upload answers it,
+ * 409, before anything is stored, with `storagePoolFullSentence` and the
+ * workspace's name as its `message`. Deleting messages or files frees
+ * space, so an app never starts the file again by itself, only at the
+ * person's Try again.
+ */
+export class StoragePoolFull extends Schema.TaggedError<
+  StoragePoolFull,
+  { readonly brand: unique symbol }
+>()("StoragePoolFull", { message: Schema.String }) {}

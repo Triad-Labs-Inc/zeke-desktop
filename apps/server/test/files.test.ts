@@ -4,6 +4,7 @@ import {
   deleteMessageAsBeforeFilesForTests,
   insertRemovingFilesForTests,
   messageFileStatusesForTests,
+  setWorkspaceStorageForTests,
 } from "@zeke/db/testing";
 import {
   Channel,
@@ -33,6 +34,9 @@ import {
   messagesByPositionPath,
   MessageSent,
   OpenedConversation,
+  StoragePoolFull,
+  WorkspaceStorage,
+  workspaceStoragePath,
   fileUploadsPerMinute,
   fileWritesPerPiece,
   maxFileSize,
@@ -52,6 +56,7 @@ import {
   workspacesPath,
   type MessageFile,
 } from "@zeke/shared";
+import { storagePoolBytesPerMember } from "@zeke/shared/storagePool";
 import { Deferred, Effect, Logger, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
@@ -1057,6 +1062,64 @@ describe("who may", () => {
             });
           }
           yield* expectJson(yield* startOne(team.grace), 429, TooManyUploads);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the workspace's file storage", () => {
+  it.live(
+    "refuses a start the pool cannot take (409), and shows owners and admins its use",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          // Ada, Grace and Linus count; Mary, a guest, does not.
+          const limit = 3 * storagePoolBytesPerMember;
+          yield* onDatabase(
+            team.database,
+            setWorkspaceStorageForTests(team.workspaceId, limit - 5),
+          );
+          yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a", size: 5 }),
+            200,
+            FileUploadStarted,
+          );
+          const full = yield* expectJson(
+            yield* start(team, team.grace, generalId, { name: "b", size: 1 }),
+            409,
+            StoragePoolFull,
+          );
+          assert.strictEqual(
+            full.message,
+            "Team has used its file storage. Delete old files or ask an admin to contact Zeke.",
+          );
+
+          // The use: owners and admins only; anyone else in the workspace
+          // 403, anyone outside it the one 404.
+          const read = (session: TestSession) =>
+            team.fetch(workspaceStoragePath(team.workspaceId), { headers: bearer(session.token) });
+          for (const session of [team.ada, team.grace]) {
+            const storage = yield* expectJson(yield* read(session), 200, WorkspaceStorage);
+            assert.deepStrictEqual(storage, {
+              _tag: "WorkspaceStorage",
+              usedBytes: limit,
+              limitBytes: limit,
+              members: 3,
+            });
+          }
+          for (const session of [team.linus, team.mary]) {
+            yield* expectJson(yield* read(session), 403, WorkspaceActionNotAllowed);
+          }
+          yield* expectJson(yield* read(team.eve), 404, WorkspaceNotFound);
+          yield* expectJson(
+            yield* team.fetch(workspaceStoragePath(crypto.randomUUID()), {
+              headers: bearer(team.ada.token),
+            }),
+            404,
+            WorkspaceNotFound,
+          );
         }),
       ),
     timeout,

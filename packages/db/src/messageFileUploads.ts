@@ -25,6 +25,7 @@ import {
 import type { ChannelAccess } from "./channels.ts";
 import { messageFiles } from "./schema.ts";
 import { uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
+import { checkStorageTakes, type StoragePoolFull } from "./workspaceStorage.ts";
 import {
   MessageFileNotFound,
   MessageFileNotReady,
@@ -109,6 +110,12 @@ const uploadCounts = (db: EffectPgDatabase | Transaction, userId: string) =>
  * person's own ({@link lockUploadsOf}), so starts at the same moment take
  * turns and none passes a limit another just reached.
  *
+ * Then the workspace's file storage must take its declared size
+ * (`workspaceStorage.ts`): under its storage row's lock, taken after the
+ * person's, the total plus the size must fit the pool, else
+ * {@link StoragePoolFull}. The insert's trigger adds the size to that row
+ * in the same transaction, so the upload counts from its start.
+ *
  * The name, size, dimensions and installation id are saved as given: the
  * server checks them first (`StartFileUploadRequest` in `@zeke/shared`).
  * The installation id is read only by
@@ -129,7 +136,7 @@ export const startFileUpload = (
   },
 ): Effect.Effect<
   { readonly fileId: string },
-  WorkspaceRoleNotAllowed | UploadLimitReached | DatabaseError,
+  WorkspaceRoleNotAllowed | UploadLimitReached | StoragePoolFull | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -147,6 +154,7 @@ export const startFileUpload = (
         if (Number(counts?.open ?? 0) >= maxOpenUploads) {
           return yield* new UploadLimitReached({ reason: "open" });
         }
+        yield* checkStorageTakes(tx, access.workspaceId, input.size);
         const [row] = yield* tx
           .insert(messageFiles)
           .values({

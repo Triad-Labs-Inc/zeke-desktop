@@ -1624,6 +1624,28 @@ export const messageFiles = pgTable(
 );
 
 /**
+ * How many bytes of the file store each workspace's message files hold
+ * (`workspaceStorage.ts` says the rules), for its fair-use pool
+ * (`storagePool.ts` in `@zeke/shared`). A running total, never written by
+ * the code: a trigger on `message_files` (the custom migration
+ * `workspace_storage_trigger`) adds a row's `size` from its insert and
+ * takes it away once the row turns `removing` or is deleted, so a Worker
+ * from before the pool, during a deploy or after a rollback, is counted
+ * too. A workspace has a row from its first file on (or from the first
+ * upload start that locks it).
+ */
+export const workspaceStorage = pgTable(
+  "workspace_storage",
+  {
+    workspaceId: uuid("workspace_id")
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    usedBytes: bigint("used_bytes", { mode: "number" }).default(0).notNull(),
+  },
+  (table) => [check("workspace_storage_used_bytes_check", sql`${table.usedBytes} >= 0`)],
+);
+
+/**
  * A Zeke workspace's link to one Slack workspace (a Slack "team"), made
  * through the Slack app "Zeke Sync" (`slackConnections.ts` says the
  * rules). One row per Zeke workspace at most, kept after a disconnect so

@@ -69,7 +69,7 @@ const settingsSections = {
     icon: MessageSquareIcon,
     description: "For everyone in this workspace.",
     group: "workspace",
-    // Its one setting, "Show link previews", is owners' and admins'.
+    // Its settings, "Show link previews" and the storage, are owners' and admins'.
     listedFor: canChangeLinkPreviews,
   },
 } satisfies Record<string, SettingsSectionEntry>;

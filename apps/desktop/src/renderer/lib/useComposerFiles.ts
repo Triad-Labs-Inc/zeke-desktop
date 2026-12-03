@@ -36,6 +36,8 @@ export interface ComposerFiles {
   /** What the last add left out, until dismissed. */
   readonly notice: string | null;
   readonly offline: boolean;
+  /** Whether an upload was refused because the workspace's file storage is full. */
+  readonly storageFull: boolean;
   /** Whether the files allow Send: none too large or failed, no send waiting. True with none. */
   readonly canSend: boolean;
   /**
@@ -130,6 +132,7 @@ export function useComposerFiles({
     imageUrls,
     notice: files?.notice ?? null,
     offline: files?.offline ?? false,
+    storageFull: files?.storageFull ?? false,
     canSend: attachments.length === 0 || files?.canSend === true,
     waitingText,
     notSent,

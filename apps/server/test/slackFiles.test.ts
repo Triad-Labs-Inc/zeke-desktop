@@ -23,10 +23,12 @@ import {
   makeSlackJobsDueForTests,
   ageSlackJobsForTests,
   messageFilesOfWorkspaceForTests,
+  setWorkspaceStorageForTests,
   skipAsBeforeFilesForTests,
   slackFilesForTests,
   slackJobsForTests,
   slackTsOfMessageForTests,
+  workspaceStorageForTests,
 } from "@zeke/db/testing";
 import {
   ChannelList,
@@ -49,6 +51,7 @@ import {
   workspaceSlackLinksPath,
 } from "@zeke/shared";
 import { filePieceSize, maxFileSize } from "@zeke/shared/messageFileRules";
+import { storagePoolLimit } from "@zeke/shared/storagePool";
 import { Duration, Effect, Schema } from "effect";
 import { sweepFiles } from "../src/files/fileRemoval.ts";
 import { fileKeys } from "../src/FileStore.ts";
@@ -351,6 +354,60 @@ describe("files from Slack", () => {
             assert.notInclude(line, "diagram");
             assert.notInclude(line, "F0000PNG01");
           }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a copy counts toward the workspace's storage, and a file the full storage cannot take stays in Slack, still downloadable",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const png = pngOf(1000);
+          const first = fileIn(team, live(1), { id: "F0000POOL1", name: "a.png", bytes: png });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              subtype: "file_share",
+              user: dana,
+              text: "",
+              ts: live(1),
+              files: [slackFileObject(first)],
+            }),
+          );
+          yield* team.takeFiles();
+          const used = yield* onDatabase(team.database, workspaceStorageForTests(team.workspaceId));
+          assert.strictEqual(used, png.length);
+
+          // Full: the next file is not copied, and nothing of it is stored.
+          const limit = storagePoolLimit(10_000);
+          yield* onDatabase(team.database, setWorkspaceStorageForTests(team.workspaceId, limit));
+          const second = fileIn(team, live(2), { id: "F0000POOL2", name: "b.png", bytes: png });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              subtype: "file_share",
+              user: dana,
+              text: "",
+              ts: live(2),
+              files: [slackFileObject(second)],
+            }),
+          );
+          const objectsBefore = team.files.objects.size;
+          yield* team.takeFiles();
+          const shown = yield* messageAt(team, yield* mainList(team, linked), live(2));
+          assert.deepStrictEqual(shown?.files, []);
+          assert.deepStrictEqual(
+            shown?.slackFiles.map((entry) => [entry.state, entry.reason, entry.downloadable]),
+            [["in-slack", "pool-full", true]],
+          );
+          assert.strictEqual(team.files.objects.size, objectsBefore);
+          assert.strictEqual(
+            yield* onDatabase(team.database, workspaceStorageForTests(team.workspaceId)),
+            limit,
+          );
         }),
       ),
     timeout,
@@ -1241,9 +1298,9 @@ describe("files from Slack", () => {
             Effect.gen(function* () {
               const [copy] = yield* claimSlackFiles(first, 1);
               assert.isDefined(copy);
-              const fileId = yield* startSlackFileCopy(copy, { size: 30, name: null });
-              assert.isDefined(fileId);
-              return { copy, fileId };
+              const started = yield* startSlackFileCopy(copy, { size: 30, name: null });
+              assert.strictEqual(started.kind, "started");
+              return { copy, fileId: started.kind === "started" ? started.fileId : "" };
             }),
           );
           // Its lease ends and another step claims the file.
@@ -1263,11 +1320,12 @@ describe("files from Slack", () => {
             }),
           );
           assert.notStrictEqual(finished.kind, "copied");
-          assert.isUndefined(
+          assert.deepStrictEqual(
             yield* onDatabase(
               team.database,
               startSlackFileCopy(late.copy, { size: 30, name: null }),
             ),
+            { kind: "lost" },
           );
           assert.deepStrictEqual(
             (yield* slackFiles(team)).map((entry) => entry.state),

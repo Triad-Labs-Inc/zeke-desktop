@@ -33,6 +33,7 @@ import {
   FileNotFound,
   FileNotReady,
   FileTypeBlocked,
+  type StoragePoolFull,
   SlackFileTryLater,
   type DownloadingTooFast,
   type SlackFileUnreachable,
@@ -198,6 +199,8 @@ import {
   type SlackEmojiScopeMissing,
   type SlackEmojiTryLater,
   workspaceEmojiAddPath,
+  WorkspaceStorage,
+  workspaceStoragePath,
   workspaceEmojiImportPath,
   workspaceEmojiItemPath,
   workspaceEmojiPath,
@@ -259,6 +262,7 @@ import {
   tooManyFileWrites,
   tooManyOpenUploads,
   fileTypeBlocked,
+  storagePoolFull,
   tooManyReactions,
   tooManyUploads,
   withRetryAfter,
@@ -403,6 +407,7 @@ const decodeUnsentUploadsRemoved = Schema.decodeUnknownEffect(UnsentUploadsRemov
 const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
 const decodeSlackReadsChecked = Schema.decodeUnknownEffect(SlackReadsChecked);
 const decodeCustomEmojiList = Schema.decodeUnknownEffect(CustomEmojiList);
+const decodeWorkspaceStorage = Schema.decodeUnknownEffect(WorkspaceStorage);
 const decodeCustomEmojiAdded = Schema.decodeUnknownEffect(CustomEmojiAdded);
 const decodeCustomEmojiRemoved = Schema.decodeUnknownEffect(CustomEmojiRemoved);
 const decodeSlackEmojiImport = Schema.decodeUnknownEffect(SlackEmojiImport);
@@ -508,7 +513,9 @@ export type SendMessageFailure =
  * minute (`TooManyUploads`, 429), too many open (`TooManyOpenUploads`,
  * 409), and an upload's pieces or preview stored too many times
  * (`TooManyFileWrites`, 409), and a program or an installer refused by
- * its name at the start or its bytes at piece 1 (`FileTypeBlocked`, 400).
+ * its name at the start or its bytes at piece 1 (`FileTypeBlocked`, 400),
+ * and a start the workspace's file storage cannot take
+ * (`StoragePoolFull`, 409).
  */
 export type FileCallFailure =
   | ChannelsCallFailure
@@ -517,7 +524,8 @@ export type FileCallFailure =
   | TooManyUploads
   | TooManyOpenUploads
   | TooManyFileWrites
-  | FileTypeBlocked;
+  | FileTypeBlocked
+  | StoragePoolFull;
 
 /**
  * Every way reading a file of a message can fail: a workspace call's
@@ -1288,6 +1296,16 @@ export class ServerApi extends Context.Service<
       slackPersonId: string,
     ): Effect.Effect<FileBody, SlackPictureReadFailure>;
 
+    /**
+     * How much of the workspace's file storage its files hold, from
+     * `GET …/storage`: owners and admins only (`WorkspaceActionNotAllowed`
+     * for anyone else).
+     */
+    getWorkspaceStorage(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<WorkspaceStorage, WorkspaceCallFailure>;
+
     /** The workspace's custom emoji, from `GET …/emoji`. */
     listCustomEmoji(
       token: string,
@@ -1688,6 +1706,7 @@ const fileRefusals = [
   tooManyOpenUploads,
   tooManyFileWrites,
   fileTypeBlocked,
+  storagePoolFull,
 ];
 
 const makeServerApi = ({
@@ -2515,6 +2534,14 @@ const makeServerApi = ({
         linkPreviewPicturePath(workspaceId, channelId, messageId, position, picture),
         token,
         [...notAllowedOrInvalid, noSuchWorkspace, noSuchChannel, noSuchFile],
+      ),
+
+    getWorkspaceStorage: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceStoragePath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeWorkspaceStorage,
       ),
 
     listCustomEmoji: (token, workspaceId) =>

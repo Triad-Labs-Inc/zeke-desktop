@@ -5,6 +5,7 @@ import {
   SetWorkspaceLinkPreviewsRequest,
   Workspace,
   WorkspaceList,
+  WorkspaceStorage,
   workspaceNameMaxLength,
   workspacesPath,
 } from "@zeke/shared";
@@ -43,6 +44,10 @@ import { Workspaces } from "./Workspaces.ts";
  *   `Workspace` with its switch. A change tells everyone in the workspace
  *   `MembersChanged`, so their apps load the workspaces again, and reads
  *   answer previews, or none, from then on.
+ * - `GET /api/workspaces/<id>/storage`: how much of its file storage its
+ *   files hold, against its pool (`storagePool.ts` in `@zeke/shared`);
+ *   owners and admins only (403 `WorkspaceActionNotAllowed` for anyone
+ *   else). Answers `WorkspaceStorage`.
  * - The member routes (`memberRoutes.ts`): `GET <id>/members`,
  *   `PATCH` and `DELETE <id>/members/<userId>`, `POST <id>/leave`.
  * - The invite link routes (`inviteRoutes.ts`): `GET` and `POST
@@ -74,6 +79,7 @@ import { Workspaces } from "./Workspaces.ts";
 
 const encodeWorkspace = HttpServerResponse.schemaJson(Workspace);
 const encodeWorkspaceList = HttpServerResponse.schemaJson(WorkspaceList);
+const encodeWorkspaceStorage = HttpServerResponse.schemaJson(WorkspaceStorage);
 
 const invalidNameRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "name": "…" } with a name of 1 to ${workspaceNameMaxLength} characters: at least one visible, and no control characters, line separators or text direction controls.`,
@@ -132,6 +138,24 @@ const setLinkPreviews = (rawWorkspaceId: string) =>
     return yield* encodeWorkspace(toWorkspace(set.workspace), privateResponse);
   });
 
+/** `GET /api/workspaces/<id>/storage`. */
+const readStorage = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const workspaces = yield* Workspaces;
+    const member = yield* workspaces.memberOf(user, rawWorkspaceId);
+    const storage = yield* workspaces.storage(member);
+    return yield* encodeWorkspaceStorage(
+      {
+        _tag: "WorkspaceStorage",
+        usedBytes: storage.usedBytes,
+        limitBytes: storage.limitBytes,
+        members: storage.members,
+      },
+      privateResponse,
+    );
+  });
+
 /**
  * The route for a path under `/api/workspaces/`, split into its segments,
  * with its failures answered, or `undefined` when there is none. Every
@@ -170,6 +194,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "link-previews" && item === undefined) {
     return method === "PUT" ? answerFailures(setLinkPreviews(workspaceId)) : undefined;
+  }
+  if (collection === "storage" && item === undefined) {
+    return method === "GET" ? answerFailures(readStorage(workspaceId)) : undefined;
   }
   if (collection === "live") {
     return routeLive(method, workspaceId, item);

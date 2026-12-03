@@ -44,6 +44,7 @@
     "./slackPictures": "./src/slackPictures.ts",
     "./slackReadMarks": "./src/slackReadMarks.ts",
     "./slackText": "./src/slackText.ts",
+    "./storagePool": "./src/storagePool.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",
     "./unsentMessages": "./src/unsentMessages.ts",

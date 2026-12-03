@@ -51,6 +51,7 @@ import {
   workspaceInvites,
   workspaceMembers,
   workspaces,
+  workspaceStorage,
   messageReactions,
   customEmoji,
   slackEmojiImports,
@@ -370,6 +371,41 @@ export const ageMessageFilesForTests = (input: {
       })
       .where(inArray(messageFiles.id, [...input.fileIds]))
       .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+  });
+
+/**
+ * Workspace `workspaceId`'s storage total as the triggers keep it, `null`
+ * when it has no row. For tests only.
+ */
+export const workspaceStorageForTests = (
+  workspaceId: string,
+): Effect.Effect<number | null, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ usedBytes: workspaceStorage.usedBytes })
+      .from(workspaceStorage)
+      .where(eq(workspaceStorage.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.usedBytes ?? null;
+  });
+
+/**
+ * Sets workspace `workspaceId`'s storage total to `usedBytes`, as if its
+ * files held that much, so a test can fill the pool without storing
+ * 50 GB of rows. The triggers go on counting from there. For tests only.
+ */
+export const setWorkspaceStorageForTests = (
+  workspaceId: string,
+  usedBytes: number,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .insert(workspaceStorage)
+      .values({ workspaceId, usedBytes })
+      .onConflictDoUpdate({ target: workspaceStorage.workspaceId, set: { usedBytes } })
+      .pipe(Effect.mapError(toDatabaseError));
   });
 
 /**
