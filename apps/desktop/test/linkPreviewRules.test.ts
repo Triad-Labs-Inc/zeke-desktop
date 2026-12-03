@@ -76,14 +76,13 @@ describe("The cards' layout and height", () => {
     expect(previewLayoutOf([preview(0), preview(1), preview(2)])).toBe("thumbnail");
   });
 
-  it("reserves a large image at the card's width, its page's shape or 16:9, at most 224 high", () => {
-    // A wide column: the card's 440 less its border and padding, 410 wide.
-    expect(previewImageHeight(preview(0, { imageWidth: 1200, imageHeight: 600 }), 720)).toBe(205);
-    expect(previewImageHeight(preview(0), 720)).toBe(224);
-    expect(previewImageHeight(preview(0), 400)).toBe(Math.round((370 * 9) / 16));
-    expect(previewImageHeight(preview(0, { imageWidth: 600, imageHeight: 1200 }), 720)).toBe(224);
-    // A narrow column scales it down.
-    expect(previewImageHeight(preview(0, { imageWidth: 1000, imageHeight: 1000 }), 200)).toBe(170);
+  it("reserves a large image at the card's width, 16:9, at most 224 high", () => {
+    // A wide column: the card's 440 less its border and padding, 410 wide,
+    // whose 16:9 (231) is held to 224.
+    expect(previewImageHeight(720)).toBe(224);
+    // A narrower column scales it down, still 16:9.
+    expect(previewImageHeight(400)).toBe(Math.round((370 * 9) / 16));
+    expect(previewImageHeight(200)).toBe(Math.round((170 * 9) / 16));
   });
 
   it("counts each card and the space between them", () => {
@@ -92,7 +91,9 @@ describe("The cards' layout and height", () => {
     const compact = 8 + 2 + 26 + 18 + 22 + 40 + 12;
     expect(linkPreviewsHeightOf([preview(0)], 720)).toBe(compact);
     const large = preview(0, { hasImage: true, imageWidth: 1200, imageHeight: 600 });
-    expect(linkPreviewsHeightOf([large], 720)).toBe(compact + 10 + 205);
+    // Its page's own shape (2:1) does not count: the box is 16:9, held to 224.
+    expect(linkPreviewsHeightOf([large], 720)).toBe(compact + 10 + 224);
+    expect(linkPreviewsHeightOf([large], 400)).toBe(compact + 10 + previewImageHeight(400));
     const thumbnail = 8 + 2 + 24 + 18 + 22 + 40 + 12;
     expect(linkPreviewsHeightOf([preview(0), large], 720)).toBe(compact + thumbnail);
     const loading = preview(0, { state: "loading" });

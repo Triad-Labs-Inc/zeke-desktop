@@ -18,7 +18,6 @@ import {
   type PreviewLayout,
   previewCardName,
   previewChangesByMessage,
-  previewImageMaxHeight,
   previewLayoutOf,
   type ShownLinkPreview,
   showsImage,
@@ -438,9 +437,10 @@ function SiteRow({
 }
 
 /**
- * The page's image: at the card's width (its page's shape, 16:9 when it
- * says none, at most 224 high) or an 80-pixel thumbnail. The box is
- * reserved before the picture loads. A picture that fails keeps its box,
+ * The page's image: at the card's width, 16:9 and at most 224 high
+ * (`previewImageHeight`, which the row's estimate counts), or an 80-pixel
+ * square thumbnail; the picture covers its box whatever its own shape.
+ * The box is reserved before the picture loads. A picture that fails keeps its box,
  * with a quiet mark and Try again, which asks under a new address.
  */
 function PreviewImage({
@@ -457,16 +457,6 @@ function PreviewImage({
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const base = pictureOf(place, messageId, preview, "image");
-  const { imageWidth, imageHeight } = preview;
-  const style = thumbnail
-    ? undefined
-    : {
-        aspectRatio:
-          imageWidth !== undefined && imageHeight !== undefined
-            ? `${imageWidth} / ${imageHeight}`
-            : "16 / 9",
-        maxHeight: previewImageMaxHeight,
-      };
   const tryAgain = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     setFailed(false);
@@ -475,10 +465,10 @@ function PreviewImage({
   return (
     <div
       data-preview-image=""
-      style={style}
       className={cn(
         "relative shrink-0 overflow-hidden rounded-lg bg-muted",
-        thumbnail ? "size-20" : "mt-1 w-full",
+        // max-h-56 is `previewImageMaxHeight`, 224.
+        thumbnail ? "size-20" : "mt-1 aspect-video max-h-56 w-full",
       )}
     >
       {failed || base === null ? (

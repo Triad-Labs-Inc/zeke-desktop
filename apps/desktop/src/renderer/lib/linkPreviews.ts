@@ -136,7 +136,7 @@ export const rowPreviewsOfKey = (key: string | null): RowPreviews => {
 
 /**
  * How the cards of a message are drawn: one card with an image is
- * `large` (the image at the card's width under its text); with two or
+ * `large` (the image at the card's width under its text, 16:9); with two or
  * three, each image is a `thumbnail` of 80 pixels at the card's side. A
  * card with no image is compact in either, and never draws an image box.
  */
@@ -160,18 +160,14 @@ const cardSides = 2 + 28;
 
 /**
  * The height of a large card's image in a column `columnWidth` wide: the
- * card's inner width at the shape its page says (16:9 when it says none),
- * never above {@link previewImageMaxHeight}. The box is reserved from
- * this before the picture loads, never from the loaded picture.
+ * card's inner width at 16:9, never above {@link previewImageMaxHeight},
+ * whatever shape the page's image has (the picture covers the box). It is
+ * the box `PreviewImage` draws (`aspect-video max-h-56`), reserved before
+ * the picture loads, never from the loaded picture.
  */
-export const previewImageHeight = (preview: ShownLinkPreview, columnWidth: number): number => {
+export const previewImageHeight = (columnWidth: number): number => {
   const inner = Math.max(0, Math.min(previewCardMaxWidth, columnWidth) - cardSides);
-  const { imageWidth, imageHeight } = preview;
-  const ratio =
-    imageWidth !== undefined && imageHeight !== undefined && imageWidth > 0
-      ? imageHeight / imageWidth
-      : 9 / 16;
-  return Math.min(previewImageMaxHeight, Math.round(inner * ratio));
+  return Math.min(previewImageMaxHeight, Math.round((inner * 9) / 16));
 };
 
 /** The skeleton's height: its border, 14 + 16 of padding, and its four bars with their gaps. */
@@ -202,7 +198,7 @@ const cardHeight = (preview: ShownLinkPreview, layout: PreviewLayout, columnWidt
     return 2 + 24 + Math.max(80, text);
   }
   // The image: 6 of gap and 4 of its own margin above it.
-  return 2 + 26 + text + 10 + previewImageHeight(preview, columnWidth);
+  return 2 + 26 + text + 10 + previewImageHeight(columnWidth);
 };
 
 /**

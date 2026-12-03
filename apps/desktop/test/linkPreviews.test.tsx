@@ -267,8 +267,13 @@ describe("The cards under a message", () => {
     const [card] = cardsOf(row);
     expect(card?.dataset["layout"]).toBe("large");
     const box = card!.querySelector<HTMLElement>("[data-preview-image]")!;
-    expect(box.style.aspectRatio).toBe("1200 / 630");
-    expect(box.style.maxHeight).toBe("224px");
+    // 16:9 at the card's width, at most 224 high (`previewImageHeight`),
+    // whatever the page's image's own shape (1200 by 630 here).
+    expect(box.className).toContain("aspect-video");
+    expect(box.className).toContain("max-h-56");
+    expect(box.className).toContain("w-full");
+    expect(box.style.aspectRatio).toBe("");
+    expect(box.querySelector("img")!.className).toContain("object-cover");
     const image = box.querySelector("img")!;
     expect(image.getAttribute("src")).toBe(
       `zeke-file://link-preview/${adaAccount.id}/${engineId}/${generalId}/${ownId}/0/image`,
