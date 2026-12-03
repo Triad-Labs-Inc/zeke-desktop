@@ -65,14 +65,25 @@ const whenNearScreen = (element: Element, load: () => void) => {
 };
 
 /**
- * The first frame of an animated emoji, drawn once onto a canvas. Its
- * bitmap is the image's own size, made square (the boxes an emoji is
- * drawn in are square) with the picture fitted in it, and the box's CSS
- * scales it: so nothing is measured from the layout, which is 0 while
- * the page is hidden (Settings over the workspace, `isLaidOut`), and a
- * change of the screen's pixel ratio needs no redraw, the bitmap being
- * the most detail the image has (at most 512 pixels a side). It loads
- * once near the screen; an image that does not load shows the name.
+ * The side of a still's bitmap: the box's side on screen in device pixels
+ * (`cssSide` times the screen's pixel ratio), never more than the image's
+ * own (`imageSide`, at most 512) and at least 1. So a still in a line of
+ * text holds about 44 by 44 pixels on a Retina screen, not 512 by 512.
+ */
+export const stillCanvasSide = (cssSide: number, pixelRatio: number, imageSide: number) =>
+  Math.max(1, Math.min(Math.max(1, imageSide), Math.ceil(cssSide * Math.max(1, pixelRatio))));
+
+/**
+ * The first frame of an animated emoji, drawn onto a canvas. Its bitmap
+ * is the box's size on screen times the pixel ratio (`stillCanvasSide`),
+ * made square (the boxes an emoji is drawn in are square) with the
+ * picture fitted in it. The box is measured once the image has loaded;
+ * while it is not laid out (0, as while the page is hidden under
+ * Settings, `isLaidOut`), it waits for its first size from a
+ * `ResizeObserver` before drawing. It loads once near the screen; an
+ * image that does not load shows the name. On unmount the bitmap is
+ * released (its size set to 0) and the image's load stopped, so a list of
+ * hundreds that closes holds nothing.
  */
 function StillImage({
   emoji,
@@ -91,26 +102,42 @@ function StillImage({
     }
     const image = new Image();
     let active = true;
+    let waitingForSize: ResizeObserver | undefined;
     const draw = () => {
-      const side = Math.max(1, image.naturalWidth, image.naturalHeight);
+      const cssSide = Math.max(target.clientWidth, target.clientHeight);
+      if (cssSide === 0) {
+        return false;
+      }
+      const imageSide = Math.max(1, image.naturalWidth, image.naturalHeight);
+      const side = stillCanvasSide(cssSide, window.devicePixelRatio, imageSide);
       target.width = side;
       target.height = side;
       const context = target.getContext("2d");
-      if (!active || context === null) {
+      if (context === null) {
+        return true;
+      }
+      const scale = side / imageSide;
+      const width = image.naturalWidth * scale;
+      const height = image.naturalHeight * scale;
+      context.drawImage(image, (side - width) / 2, (side - height) / 2, width, height);
+      return true;
+    };
+    const loaded = () => {
+      if (!active || draw() || typeof ResizeObserver !== "function") {
         return;
       }
-      context.drawImage(
-        image,
-        (side - image.naturalWidth) / 2,
-        (side - image.naturalHeight) / 2,
-        image.naturalWidth,
-        image.naturalHeight,
-      );
+      waitingForSize = new ResizeObserver(() => {
+        if (active && draw()) {
+          waitingForSize?.disconnect();
+          waitingForSize = undefined;
+        }
+      });
+      waitingForSize.observe(target);
     };
     const failed = () => {
       if (active) onFailed();
     };
-    image.addEventListener("load", draw);
+    image.addEventListener("load", loaded);
     image.addEventListener("error", failed);
     const stopWatching = whenNearScreen(target, () => {
       image.src = emoji.url;
@@ -118,8 +145,12 @@ function StillImage({
     return () => {
       active = false;
       stopWatching();
-      image.removeEventListener("load", draw);
+      waitingForSize?.disconnect();
+      image.removeEventListener("load", loaded);
       image.removeEventListener("error", failed);
+      image.src = "";
+      target.width = 0;
+      target.height = 0;
     };
   }, [emoji.url, onFailed]);
   return (

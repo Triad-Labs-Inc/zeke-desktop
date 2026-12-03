@@ -132,7 +132,7 @@ export const useCustomEmojiSet = (): CustomEmojiSet => useContext(CustomEmojiCon
 /** A piece of text: plain, or a `:name:` that may be a custom emoji. */
 export type EmojiTextPiece = string | { readonly name: string };
 
-const candidate = /:([a-z0-9_-]{1,30}):/g;
+const candidate = /:([a-z0-9_-]{1,30}):/;
 
 const isWordCharacter = (character: string | undefined) =>
   character !== undefined && /[\p{L}\p{N}]/u.test(character);
@@ -151,11 +151,15 @@ export const emojiTextPieces = (text: string): ReadonlyArray<EmojiTextPiece> => 
   }
   const pieces: EmojiTextPiece[] = [];
   let from = 0;
-  for (const match of text.matchAll(candidate)) {
+  // Its own regular expression, so `lastIndex` is this call's alone.
+  const finder = new RegExp(candidate.source, "g");
+  for (let match = finder.exec(text); match !== null; match = finder.exec(text)) {
     const at = match.index;
     const end = at + match[0].length;
     const name = match[1] ?? "";
     if (!isCustomEmojiName(name) || isWordCharacter(text[at - 1]) || isWordCharacter(text[end])) {
+      // Its closing colon may open the next one: in `:a:b:`, `:b:`.
+      finder.lastIndex = end - 1;
       continue;
     }
     if (at > from) {

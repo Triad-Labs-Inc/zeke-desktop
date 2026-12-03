@@ -3611,9 +3611,11 @@ is "Custom emoji on the server". The traps:
 - An animated emoji is drawn still (its first frame onto a canvas,
   `StillImage`) in the picker until pointed at, in Settings' list, and
   everywhere while the system reduces motion: an `<img>` of a GIF cannot
-  be paused. The canvas's bitmap is the image's own size, never measured
-  from the layout (0 while the page is hidden); a failed load shows the
-  name.
+  be paused. The canvas's bitmap is the box's size times the pixel ratio
+  (`stillCanvasSide`, never past the image's own), measured once the
+  image loads; a box not laid out (0 while the page is hidden) waits for
+  its first size from a `ResizeObserver`. Unmounting releases the bitmap.
+  A failed load shows the name.
 - The picker adds the workspace's emoji as frimousse data of their own
   (`withCustomEmoji`: the first category, named after the workspace, each
   `:name:` with its names as tags, so search finds aliases), drawn

@@ -10,6 +10,7 @@ import type {
 import { customEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { stillCanvasSide } from "../src/renderer/components/custom-emoji.tsx";
 import { emojiTextPieces, unknownCustomEmojiTip } from "../src/renderer/lib/customEmoji.ts";
 import { loadEmojiData, withCustomEmoji } from "../src/renderer/lib/emojiData.ts";
 import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
@@ -251,6 +252,13 @@ describe("Where a message's text writes a custom emoji", () => {
     expect(emojiTextPieces("re:fix: it")).toEqual(["re:fix: it"]);
     expect(emojiTextPieces("so :smile: and :Upper:")).toEqual(["so :smile: and :Upper:"]);
     expect(emojiTextPieces("no colons")).toEqual(["no colons"]);
+    // A `:a:` refused (it touches the next name) gives its closing colon to the next one.
+    expect(emojiTextPieces(":ship-:fern:")).toEqual([":ship-", { name: "fern" }]);
+    expect(emojiTextPieces("go :smile_:stone: now")).toEqual([
+      "go :smile_",
+      { name: "stone" },
+      " now",
+    ]);
   });
 });
 
@@ -324,6 +332,48 @@ describe("Custom emoji in a message", () => {
     const still = row.querySelector("[data-custom-emoji='party-time']");
     expect(still?.tagName).toBe("CANVAS");
     expect(still?.hasAttribute("data-still")).toBe(true);
+  });
+
+  it("draws a still at its box's size in device pixels, and releases it on unmount", async () => {
+    expect(stillCanvasSide(22, 2, 512)).toBe(44);
+    expect(stillCanvasSide(22, 1.5, 512)).toBe(33);
+    // Never past the image's own detail.
+    expect(stillCanvasSide(200, 2, 64)).toBe(64);
+    expect(stillCanvasSide(22, 0, 512)).toBe(22);
+
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("reduce"),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal(
+      "Image",
+      class extends EventTarget {
+        naturalWidth = 512;
+        naturalHeight = 256;
+        set src(address: string) {
+          if (address !== "") queueMicrotask(() => this.dispatchEvent(new Event("load")));
+        }
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(22);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(22);
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    renderApp({ messages: messagesView([message(1, "Yay :party-time:")]) });
+    const row = rowOf(await mainList(), "Yay");
+    const still = row.querySelector<HTMLCanvasElement>("canvas[data-custom-emoji='party-time']");
+    await waitFor(() => expect(drawImage).toHaveBeenCalled());
+    expect(still?.width).toBe(44);
+    expect(still?.height).toBe(44);
+    // The picture fitted in the square: 44 by 22, centred.
+    expect(drawImage.mock.calls[0]?.slice(1)).toEqual([0, 11, 44, 22]);
+    cleanup();
+    expect(still?.width).toBe(0);
+    expect(still?.height).toBe(0);
   });
 
   it("lets an animated one move otherwise", async () => {
