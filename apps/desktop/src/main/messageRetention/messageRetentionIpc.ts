@@ -11,6 +11,7 @@ import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessageRetentionChannel } from "../../ipc.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
+import { retentionNotSaved } from "./retentionSaves.ts";
 
 /**
  * The main process's answers to the window's "Keep messages" requests
@@ -59,11 +60,7 @@ const decodeEstimate = Schema.decodeUnknownOption(
 const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
-const notSaved = encodeSaveAnswer({
-  _tag: "MessageRetentionSaveAnswer",
-  saved: false,
-  problem: null,
-});
+const notSaved = encodeSaveAnswer(retentionNotSaved(null));
 
 const unknownEstimate: MessageRetentionEstimateAnswerEncoded = { _tag: "EstimateUnknown" };
 
@@ -71,16 +68,6 @@ export type MessageRetentionIpcHandlers = Record<
   MessageRetentionChannel,
   (input: unknown) => Effect.Effect<unknown>
 >;
-
-/** The answer to a change: whether it was saved, else the notice it left. */
-const saveAnswer = (saved: boolean, notice: Effect.Effect<string | null>) =>
-  Effect.gen(function* () {
-    return encodeSaveAnswer({
-      _tag: "MessageRetentionSaveAnswer",
-      saved,
-      problem: saved ? null : yield* notice,
-    });
-  });
 
 export const makeMessageRetentionIpcHandlers = Effect.gen(function* () {
   const channels = yield* Channels;
@@ -94,8 +81,7 @@ export const makeMessageRetentionIpcHandlers = Effect.gen(function* () {
         return notSaved;
       }
       const { accountId, workspaceId, keep } = request.value;
-      const saved = yield* workspaces.setMessageRetention(accountId, workspaceId, keep);
-      return yield* saveAnswer(saved, workspaces.view.pipe(Effect.map((view) => view.notice)));
+      return encodeSaveAnswer(yield* workspaces.setMessageRetention(accountId, workspaceId, keep));
     });
 
   const setForChannel = (input: unknown) =>
@@ -106,8 +92,9 @@ export const makeMessageRetentionIpcHandlers = Effect.gen(function* () {
         return notSaved;
       }
       const { accountId, workspaceId, channelId, keep } = request.value;
-      const saved = yield* channels.setMessageRetention(accountId, workspaceId, channelId, keep);
-      return yield* saveAnswer(saved, channels.view.pipe(Effect.map((view) => view.notice)));
+      return encodeSaveAnswer(
+        yield* channels.setMessageRetention(accountId, workspaceId, channelId, keep),
+      );
     });
 
   const estimate = (input: unknown) =>

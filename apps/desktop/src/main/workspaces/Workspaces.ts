@@ -2,6 +2,7 @@ import {
   type AccountsView,
   InvalidWorkspaceRequest,
   type MessageRetentionEstimate,
+  type MessageRetentionSaveAnswer,
   NotSignedIn,
   type Workspace,
   WorkspaceActionNotAllowed,
@@ -12,6 +13,7 @@ import {
   type WorkspaceView,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
+import { retentionNotSaved, retentionSaved } from "../messageRetention/retentionSaves.ts";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import {
@@ -438,24 +440,27 @@ const makeWorkspaces = Effect.gen(function* () {
    * server decides who may (owners and admins); its answer goes into the
    * list as a rename's does, and every app hears `MembersChanged`. Never
    * queued: offline, it fails with the notice. Answers whether the server
-   * saved it, for the confirmation that asked (`messageRetentionIpc.ts`).
+   * saved it, and when it did not the notice this call left, for the
+   * confirmation that asked (`messageRetentionIpc.ts`).
    */
   const setMessageRetention = (accountId: string, workspaceId: string, keep: RetentionChoice) =>
     Effect.gen(function* () {
       yield* setNotice(null);
+      // The notice this call left, the one cleared just above.
+      const problem = Ref.get(notice);
       const session = yield* sessionFor(accountId);
       if (session === undefined) {
-        return false;
+        return retentionNotSaved(yield* problem);
       }
       const answer = yield* server
         .setWorkspaceMessageRetention(session.token, workspaceId, keep)
         .pipe(Effect.result);
       if (Result.isFailure(answer)) {
         yield* actionFailed(session, answer.failure, workspaceId, retentionNoticeFor);
-        return false;
+        return retentionNotSaved(yield* problem);
       }
       yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
-      return true;
+      return retentionSaved;
     });
 
   /**
@@ -584,14 +589,15 @@ export class Workspaces extends Context.Service<
     setLinkPreviews(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
     /**
      * Sets how long the workspace keeps its messages (owners and admins;
-     * the server decides). Answers whether the server saved it; a refusal
-     * or a failure shows as the view's notice.
+     * the server decides). Answers whether the server saved it, and when
+     * it did not the notice's sentence, which the view shows too (`null`
+     * when it left none).
      */
     setMessageRetention(
       accountId: string,
       workspaceId: string,
       keep: RetentionChoice,
-    ): Effect.Effect<boolean>;
+    ): Effect.Effect<MessageRetentionSaveAnswer>;
     /**
      * What `keep` would delete now in the workspace, or in its channel
      * `channelId`, or `undefined` when it could not be read.
