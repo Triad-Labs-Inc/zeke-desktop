@@ -1023,7 +1023,12 @@ describe("Slack's messages in a linked channel", () => {
             ),
           );
           const [edited] = yield* mainList(team, linked);
-          assert.strictEqual(edited?.text, "@Ada Lovelace can you look? Please");
+          // Matched to nobody now: Ada's Slack person, a chip that counts for nobody.
+          assert.strictEqual(edited?.text, `<@${adaId}> can you look? Please`);
+          assert.deepStrictEqual(edited?.mentions?.people, [
+            { userId: adaId, name: "Ada Lovelace", slack: true },
+          ]);
+          assert.isFalse((yield* mainList(team, linked, team.ada))[0]?.mentionsReader);
           assert.isNotNull(edited?.editedAt ?? null);
         }),
       ),

@@ -1,3 +1,4 @@
+import { uuidPattern } from "./uuids.ts";
 import type { FileKind } from "./messageFileRules.ts";
 
 /**
@@ -123,8 +124,6 @@ export const messageFileUrl = (place: MessageFilePlace, rendition: FileRendition
   ]
     .map(encodeURIComponent)
     .join("/")}`;
-
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** An account id as `AccountId` in `DesktopAccounts.ts` allows it. */
 const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;

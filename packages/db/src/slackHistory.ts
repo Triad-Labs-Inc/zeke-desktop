@@ -32,7 +32,7 @@ import {
 import { latestChangeOf } from "./latestSequence.ts";
 import { copiedPositionWanted, evenPositions, nextLivePositions } from "./messagePositions.ts";
 import { readLatestSequence } from "./messageRows.ts";
-import { resolveMentionsOfMany } from "./mentions.ts";
+import { resolveMentionsOfMany, slackWriterPeople } from "./mentions.ts";
 import {
   channels,
   messages,
@@ -1659,13 +1659,15 @@ const writeCopied = (
         copiedFromSlack: true,
       };
     };
-    // Every message's mentions from one statement for the whole step.
+    // Every message's mentions from one statement for the whole step (one
+    // more for the people only in Slack its texts name).
     const noClaims = mentionClaimsOf("");
     const resolved = yield* resolveMentionsOfMany(
       tx,
       scope,
       fresh.map(({ message }) => (message.deleted ? noClaims : mentionClaimsOf(message.text))),
       kind,
+      slackWriterPeople,
     );
     const mentionsByTs = new Map(fresh.map(({ message }, index) => [message.ts, resolved[index]]));
     const mentionsOf = (message: SlackHistoryMessage) =>

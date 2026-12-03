@@ -1,3 +1,4 @@
+import { noParentText, type ParentText, parentTextOf } from "@zeke/shared/mentionClaims";
 import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { filePreviewMaxSize, type PreviewKind } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Effect, Layer } from "effect";
@@ -58,16 +59,22 @@ import {
   withWorkspaceList,
 } from "./unsentMessages.ts";
 
-/** `texts` (by id) as the parents' list `updateQueuedExcerpts` takes. */
-const asParents = (texts: ReadonlyMap<string, string>) =>
-  [...texts].map(([id, text]) => ({ id, text }));
+/** A parent of queued replies, by id, with what their excerpt is built from. */
+type QueuedParent = { readonly id: string } & ParentText;
 
-/** The texts of `messages` of channel `key`, by id, as read. */
-const textsAsRead = (key: ChannelKey, messages: ReadonlyArray<Message>) =>
+/** `texts` (by id) as the parents' list `updateQueuedExcerpts` takes. */
+const asParents = (texts: ReadonlyMap<string, ParentText>): ReadonlyArray<QueuedParent> =>
+  [...texts].map(([id, parent]) => ({ id, ...parent }));
+
+/** The texts of `messages` of channel `key` with their Slack names, by id, as read. */
+const textsAsRead = (
+  key: ChannelKey,
+  messages: ReadonlyArray<Message>,
+): ReadonlyMap<string, ParentText> =>
   new Map(
     messages
       .filter((message) => message.channelId === key.channelId)
-      .map((message) => [message.id, message.text] as const),
+      .map((message) => [message.id, parentTextOf(message)] as const),
   );
 
 /**
@@ -1134,16 +1141,13 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
      * `maxUnsentPerChannel` that count toward the caps, plus any marked
      * gone.
      */
-    const updateQueuedExcerpts = (
-      key: ChannelKey,
-      parents: ReadonlyArray<{ readonly id: string; readonly text: string }>,
-    ) =>
+    const updateQueuedExcerpts = (key: ChannelKey, parents: ReadonlyArray<QueuedParent>) =>
       Effect.gen(function* () {
         if (parents.length === 0 || forgotten.has(key.accountId)) {
           return;
         }
-        const texts: ReadonlyMap<string, string> = new Map(
-          parents.map((parent) => [parent.id, parent.text] as const),
+        const texts: ReadonlyMap<string, ParentText> = new Map(
+          parents.map((parent) => [parent.id, parent] as const),
         );
         if (
           keeper.isWhole(key.accountId) &&
@@ -1156,11 +1160,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           { create: false },
           (queue) => withParentTexts(queue, key, texts),
           (database) => {
-            database.setUnsentExcerpts(
-              key.workspaceId,
-              key.channelId,
-              parents.map((parent) => ({ id: parent.id, text: parent.text })),
-            );
+            database.setUnsentExcerpts(key.workspaceId, key.channelId, parents);
             return false;
           },
         );
@@ -1202,7 +1202,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
      * {@link updateQueuedExcerpts}. Nothing is written when no queued reply
      * changes, unless the file's queue is not read yet.
      */
-    const resetQueuedExcerpts = (key: ChannelKey, knownTexts: ReadonlyMap<string, string>) =>
+    const resetQueuedExcerpts = (key: ChannelKey, knownTexts: ReadonlyMap<string, ParentText>) =>
       Effect.gen(function* () {
         if (forgotten.has(key.accountId)) {
           return;
@@ -1216,11 +1216,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           return;
         }
         yield* changeQueue(key.accountId, { create: false }, update, (database) => {
-          database.resetUnsentExcerpts(
-            key.workspaceId,
-            key.channelId,
-            [...knownTexts].map(([id, text]) => ({ id, text })),
-          );
+          database.resetUnsentExcerpts(key.workspaceId, key.channelId, asParents(knownTexts));
           return false;
         });
       });
@@ -1312,7 +1308,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           let replaced = false;
           // The texts the run now holds of the queued replies' parents the
           // stretch carries: the newer copy by `change`, never a stale read's.
-          let held: ReadonlyMap<string, string> | undefined;
+          let held: ReadonlyMap<string, ParentText> | undefined;
           yield* writeSaved(key, stretch.messages, (database) => {
             replaced =
               database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced";
@@ -1341,7 +1337,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         }),
       saveThreadPage: (key, page) =>
         Effect.gen(function* () {
-          let held: ReadonlyMap<string, string> | undefined;
+          let held: ReadonlyMap<string, ParentText> | undefined;
           yield* writeSaved(key, [page.parent, ...page.replies], (database) => {
             database.saveThreadPage(key.workspaceId, key.channelId, page);
             held = database.heldTexts(
@@ -1459,7 +1455,10 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             return false;
           });
           yield* dropDeletedPreviews(key.accountId, messages);
-          yield* updateQueuedExcerpts(key, current);
+          yield* updateQueuedExcerpts(
+            key,
+            current.map((message) => ({ id: message.id, ...parentTextOf(message) })),
+          );
         }),
       changesKnownOfRuns: (accountId, workspaceId) =>
         withFile(
@@ -1494,7 +1493,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           yield* resetQueuedExcerpts(key, new Map());
         }),
       parentGone: (key, parentMessageId) =>
-        updateQueuedExcerpts(key, [{ id: parentMessageId, text: "" }]),
+        updateQueuedExcerpts(key, [{ id: parentMessageId, ...noParentText }]),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -2146,7 +2145,7 @@ export class Cache extends Context.Service<
         emptyRun: () => Effect.void,
         parentGone: (key, parentMessageId) =>
           change(key.accountId, (queue) =>
-            withParentTexts(queue, key, new Map([[parentMessageId, ""]])),
+            withParentTexts(queue, key, new Map([[parentMessageId, noParentText]])),
           ),
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),

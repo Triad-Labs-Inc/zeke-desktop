@@ -1,7 +1,17 @@
 import { type MentionClaims, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
-import { and, type AnyColumn, eq, inArray, ne, notInArray, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  type AnyColumn,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { type DatabaseError, type Transaction, toDatabaseError } from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
@@ -9,10 +19,11 @@ import {
   channelMembers,
   type ChannelKind,
   messageMentions,
+  slackPeople,
   type StoredMentions,
   workspaceMembers,
 } from "./schema.ts";
-import { activeMember } from "./workspaces.ts";
+import { activeMember, uuidShape } from "./workspaces.ts";
 
 /**
  * Mentions: what a message mentions, resolved from our rows when it is
@@ -31,6 +42,16 @@ import { activeMember } from "./workspaces.ts";
  *   author; `<!here>` for those of them online, a list the server asked the
  *   workspace's room for before the send. In a plain thread reply (not also
  *   sent to the channel) neither counts for anyone, though both still show.
+ *
+ * - `<@id>` of a Slack person's own id (`slack_people.id`, a UUID) names
+ *   someone only in Slack. Only the Slack writer's text holds one it
+ *   honours (the converter writes them, and its last check lets the text
+ *   claim nothing else: `slackText.ts`), and only for a Slack person of
+ *   the message's workspace ({@link SlackPeopleRule}); a Zeke edit of such
+ *   a message keeps the ones it had and no other. It is stored apart
+ *   (`slackPeople`) and counts for nobody: no `message_mentions` row, no
+ *   notice, no thread follow. In a Zeke send the same token is a person
+ *   who is no member: plain, `@unknown` in the window.
  *
  * At most `maxMentionedPeople` people a message: more is refused before
  * anything is read ({@link TooManyMentions}).
@@ -70,10 +91,126 @@ export interface MentionRowsWritten {
 }
 
 /**
+ * Which claimed ids that name no member may name someone only in Slack:
+ *
+ * - `none`, a Zeke send: no id does;
+ * - `slack-writer`, a message written from Slack's text (live, the history
+ *   copy, the pickup): an id that is a Slack person of the message's
+ *   workspace, read from `slack_people` by its primary key (none forgotten);
+ * - `kept`, a Zeke edit: only the ones the message already named
+ *   (`ids`, its `slackPeople` before the edit), so an edit can keep a
+ *   Slack person's chip but never add one.
+ */
+export type SlackPeopleRule =
+  | { readonly kind: "none" }
+  | { readonly kind: "slack-writer" }
+  | { readonly kind: "kept"; readonly ids: ReadonlyArray<string> };
+
+/** A Zeke send's rule: no claimed id names someone only in Slack. */
+export const noSlackPeople: SlackPeopleRule = { kind: "none" };
+
+/** The Slack writer's rule: a claimed id that is a Slack person of the workspace names them. */
+export const slackWriterPeople: SlackPeopleRule = { kind: "slack-writer" };
+
+/** A Zeke edit's rule: only the Slack people the message named before (`slackPeople`). */
+export const keptSlackPeople = (before: StoredMentions | null): SlackPeopleRule => ({
+  kind: "kept",
+  ids: before?.slackPeople ?? [],
+});
+
+/** Whether `mentions` shows nothing at all: no member, no broadcast and nobody only in Slack. */
+const storesNothing = (mentions: StoredMentions) =>
+  mentionsNothing(mentions) && (mentions.slackPeople ?? []).length === 0;
+
+/** The active members of the workspace among `userIds`, in one statement; none asked for none. */
+const activeMembersAmong = (
+  tx: Transaction,
+  access: ChannelScope,
+  userIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlySet<string>, DatabaseError> =>
+  userIds.length === 0
+    ? Effect.succeed(new Set<string>())
+    : tx
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, access.workspaceId),
+            inArray(workspaceMembers.userId, [...userIds]),
+            activeMember,
+          ),
+        )
+        .pipe(
+          Effect.mapError(toDatabaseError),
+          Effect.map((rows) => new Set(rows.map((row) => row.userId))),
+        );
+
+/**
+ * The ids among `candidates` (claimed, and no active member) that name
+ * someone only in Slack by `rule`: for `slack-writer` one statement through
+ * `slack_people`'s primary key, only for ids of a UUID's shape, and none
+ * when no candidate has it.
+ */
+const slackPeopleAmong = (
+  tx: Transaction,
+  access: ChannelScope,
+  candidates: ReadonlyArray<string>,
+  rule: SlackPeopleRule,
+): Effect.Effect<ReadonlySet<string>, DatabaseError> => {
+  if (rule.kind === "none") {
+    return Effect.succeed(new Set<string>());
+  }
+  if (rule.kind === "kept") {
+    const kept = new Set(rule.ids);
+    return Effect.succeed(new Set(candidates.filter((id) => kept.has(id))));
+  }
+  const ids = [...new Set(candidates.filter((id) => uuidShape.test(id)))];
+  if (ids.length === 0) {
+    return Effect.succeed(new Set<string>());
+  }
+  // This workspace's Slack people by id, none forgotten, as the read
+  // (`slackMentionPeople` in `messageRows.ts`) and the way back to Slack
+  // (`findSlackMentionedSlackPeople` in `slackOutbound.ts`) take them.
+  return tx
+    .select({ id: slackPeople.id })
+    .from(slackPeople)
+    .where(
+      and(
+        eq(slackPeople.workspaceId, access.workspaceId),
+        inArray(slackPeople.id, ids),
+        isNull(slackPeople.forgottenAt),
+      ),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => new Set(rows.map((row) => row.id))),
+    );
+};
+
+/** One message's mentions from the members and Slack people found: `null` when nothing shows. */
+const mentionsFrom = (
+  claims: MentionClaims,
+  isChannel: boolean,
+  active: ReadonlySet<string>,
+  inSlack: ReadonlySet<string>,
+): StoredMentions | null => {
+  const slack = claims.userIds.filter((userId) => !active.has(userId) && inSlack.has(userId));
+  const mentions: StoredMentions = {
+    userIds: claims.userIds.filter((userId) => active.has(userId)),
+    channel: isChannel && claims.channel,
+    here: isChannel && claims.here,
+    ...(slack.length === 0 ? {} : { slackPeople: slack }),
+  };
+  return storesNothing(mentions) ? null : mentions;
+};
+
+/**
  * What `claims` mention in the channel `access` names, of kind `kind`, from
  * our rows: `null` when nothing counts. The people are the claimed ids that
  * are active members of the workspace now, read in one statement (none when
- * no person is claimed), in the order they were claimed. Inside the send's
+ * no person is claimed), in the order they were claimed; then, by
+ * `slackPeople` ({@link SlackPeopleRule}), the claimed ids left that name
+ * someone only in Slack, at most one statement more. Inside the send's
  * transaction, after its locks.
  */
 export const resolveMentions = (
@@ -81,79 +218,48 @@ export const resolveMentions = (
   access: ChannelScope,
   claims: MentionClaims,
   kind: ChannelKind,
+  slackPeopleRule: SlackPeopleRule,
 ): Effect.Effect<StoredMentions | null, DatabaseError> =>
   Effect.gen(function* () {
     if (mentionsNothing(claims)) {
       return null;
     }
-    const isChannel = kind === "channel";
-    let userIds: ReadonlyArray<string> = [];
-    if (claims.userIds.length > 0) {
-      const rows = yield* tx
-        .select({ userId: workspaceMembers.userId })
-        .from(workspaceMembers)
-        .where(
-          and(
-            eq(workspaceMembers.workspaceId, access.workspaceId),
-            inArray(workspaceMembers.userId, [...claims.userIds]),
-            activeMember,
-          ),
-        )
-        .pipe(Effect.mapError(toDatabaseError));
-      const active = new Set(rows.map((row) => row.userId));
-      userIds = claims.userIds.filter((userId) => active.has(userId));
-    }
-    const mentions: StoredMentions = {
-      userIds,
-      channel: isChannel && claims.channel,
-      here: isChannel && claims.here,
-    };
-    return mentionsNothing(mentions) ? null : mentions;
+    const active = yield* activeMembersAmong(tx, access, claims.userIds);
+    const inSlack = yield* slackPeopleAmong(
+      tx,
+      access,
+      claims.userIds.filter((userId) => !active.has(userId)),
+      slackPeopleRule,
+    );
+    return mentionsFrom(claims, kind === "channel", active, inSlack);
   });
 
 /**
  * {@link resolveMentions} for many messages at once (a history copy's
- * step): one statement for every person any of them claims, then each
- * message's mentions built from it, in the order of `claimsOf`. None when
- * no person is claimed.
+ * step): one statement for every person any of them claims, one more for
+ * the Slack people by `slackPeople`, then each message's mentions built
+ * from them, in the order of `claimsOf`. None when no person is claimed.
  */
 export const resolveMentionsOfMany = (
   tx: Transaction,
   access: ChannelScope,
   claimsOf: ReadonlyArray<MentionClaims>,
   kind: ChannelKind,
+  slackPeopleRule: SlackPeopleRule,
 ): Effect.Effect<ReadonlyArray<StoredMentions | null>, DatabaseError> =>
   Effect.gen(function* () {
     const claimed = [...new Set(claimsOf.flatMap((claims) => claims.userIds))];
-    const active = new Set<string>();
-    if (claimed.length > 0) {
-      const rows = yield* tx
-        .select({ userId: workspaceMembers.userId })
-        .from(workspaceMembers)
-        .where(
-          and(
-            eq(workspaceMembers.workspaceId, access.workspaceId),
-            inArray(workspaceMembers.userId, claimed),
-            activeMember,
-          ),
-        )
-        .pipe(Effect.mapError(toDatabaseError));
-      for (const row of rows) {
-        active.add(row.userId);
-      }
-    }
+    const active = yield* activeMembersAmong(tx, access, claimed);
+    const inSlack = yield* slackPeopleAmong(
+      tx,
+      access,
+      claimed.filter((userId) => !active.has(userId)),
+      slackPeopleRule,
+    );
     const isChannel = kind === "channel";
-    return claimsOf.map((claims) => {
-      if (mentionsNothing(claims)) {
-        return null;
-      }
-      const mentions: StoredMentions = {
-        userIds: claims.userIds.filter((userId) => active.has(userId)),
-        channel: isChannel && claims.channel,
-        here: isChannel && claims.here,
-      };
-      return mentionsNothing(mentions) ? null : mentions;
-    });
+    return claimsOf.map((claims) =>
+      mentionsNothing(claims) ? null : mentionsFrom(claims, isChannel, active, inSlack),
+    );
   });
 
 /** The message whose `message_mentions` rows are written. */

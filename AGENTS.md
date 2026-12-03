@@ -390,7 +390,8 @@ A pnpm workspace run by Turborepo.
   `imageSizes.ts` (an image's size from its header, without decoding
   it), `draftKeys.ts` (the one key of a message box's draft, for the
   main process and the window), `fileSizes.ts` (a file's size in words),
-  `unsentMessages.ts` and `releaseNotes.ts` (the
+  `uuids.ts` (the one UUID pattern), `unsentMessages.ts` and
+  `releaseNotes.ts` (the
   release notes' format and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
@@ -1083,7 +1084,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   in the text box), resolved from our rows when the message is
   sent (`packages/db/src/mentions.ts` says the rules): `messages.mentions`
   is what it shows, `message_mentions` who it counts for, one row per
-  message and person. A text with no token adds no statement to the send;
+  message and person; a message from Slack also keeps there the people
+  only in Slack it names (`slackPeople`), who count for nobody (see
+  "Mentions"). A text with no token adds no statement to the send;
   one with tokens adds at most one to resolve the people and one
   insert-select per kind of row. The route asks the room who is online
   (`Rooms.onlineUsers`) only for `<!here>` in a channel, before the send;
@@ -2944,8 +2947,35 @@ still written, and in a channel `@channel` and `@here`, into tokens
   deletes, Delete the same from before it), and a copy carries its people
   in `application/x-zeke-mentions`. A paste trusts none of it: a chip
   comes back only for someone the box may mention, under the name the
-  picker writes (`pastedMentions`), else it is words. Someone only in
-  Slack gets no chip yet.
+  picker writes (`pastedMentions`), else it is words.
+- Someone only in Slack whom a message from Slack mentions is a token of
+  their Slack person's id (`<@slack_people.id>`, a UUID), answered in
+  `mentions.people` with their Slack name now and, only by position,
+  `slack: true` (an app from before shows them by name): the neutral
+  chip with the Slack mark (`MentionSlackMark`). It counts for nobody:
+  the Slack writer stores it apart (`slackPeople` of `messages.mentions`,
+  `SlackPeopleRule` in `packages/db/src/mentions.ts`), never in `userIds`,
+  so no `message_mentions` row, notice, count or thread follow comes of
+  it. Only the Slack writer's text names one; a Zeke edit keeps those
+  the message had and adds none, and the same token typed in a Zeke
+  message names nobody (`@unknown`). Matched later, the person keeps
+  their Slack chip in messages written before: nothing rewrites tokens.
+  Once the workspace is connected to another Slack workspace, its old
+  Slack people are forgotten and such mentions show `@unknown`. In the
+  edit box their chip is the neutral one with the mark drawn over its
+  `@`, which stays, transparent, keeping its width (`BoxSlackMark` in
+  `composer-chips.tsx`): a mark after the name would take width the text
+  area's words do not have. A reply's excerpt, read with
+  the people at hand only, gets them written by name: every place that
+  builds an excerpt (the server's read, the desktop app's run, open
+  thread and send queue) goes through the one `writtenExcerptOf` in
+  `@zeke/shared/mentionClaims`, which cuts first as the server cuts
+  (`excerptOf`), then writes the names (`plainWords`, the one escape of
+  a name written into Markdown), and drops a token the cut left half
+  written; a parent's text travels with its Slack names (`ParentText`).
+  After a rollback, an older Worker that rewrites such a message (an
+  edit) drops its `slackPeople`, so the chip shows `@unknown`, and that
+  Worker's consumer would send the edit to Slack with `@someone`.
 - A saved message shows its mentions by what the server answered
   (`MessageView.mentions`): an id it does not name shows as `@unknown`,
   never a name looked up elsewhere. Only an unsent message and a reply's
@@ -3945,7 +3975,12 @@ channel, Zeke channel, ts)` is written in the message's transaction,
 - Text: `packages/shared/src/slackText.ts` reads Slack's `text` (not its
   blocks) into Zeke's Markdown; `<@U…>` becomes a member's token for a
   matched person (so they are notified as for any mention), else the
-  name, escaped; a typed `<` becomes `\<`, a link's address is written
+  token of their Slack person (`<@slack_people.id>`, which counts for
+  nobody: see "Mentions"), else the name Slack's token carries, escaped;
+  live, the history copy and the pickup all read through
+  `zekeTextWithPeople`. `zekeTextToSlack` writes a Slack person's token
+  back as `<@U…>` (`findSlackMentionedSlackPeople`), never Zeke's id;
+  a typed `<` becomes `\<`, a link's address is written
   as `safeLinkUrl` normalised it, and Slack's text is cut, never the
   result. The result is checked last (`convertSlackText`): it may claim
   only the tokens the converter wrote, or it is converted again more
@@ -4813,7 +4848,8 @@ The mention chips (0.1.12) have run only in jsdom, which lays nothing
 out: that the box's chip layer lies exactly under the text area's text
 (wrapping, a scroll bar, scrolling past eight lines), the selection and
 caret over it, an input method beside a chip, undo and redo after a
-chip's delete, a cut or a paste (Chromium's `inputType` on them), and copying between two boxes through the system clipboard
+chip's delete, a cut or a paste (Chromium's `inputType` on them), the
+Slack mark over a Slack person's `@` in an edit box, and copying between two boxes through the system clipboard
 are for a maintainer to confirm on a Mac, in both themes.
 
 Offline sending (the send queue, its retries, the "Waiting to send" and

@@ -1,4 +1,5 @@
-import { excerptOf, type MessageViewEncoded } from "@zeke/shared";
+import { type MessageViewEncoded } from "@zeke/shared";
+import { excerptOfParent, noParentText, parentTextOf } from "@zeke/shared/mentionClaims";
 import { type ChannelKey } from "../channelKey.ts";
 import { statusWithoutToken } from "../channels/channelLists.ts";
 import {
@@ -414,11 +415,14 @@ const withThreadParentGone = (
 
 /**
  * The start of the open thread's parent's text, for a reply written in
- * it to keep (`UnsentReply.parentExcerpt`), cut as the server cuts it
- * (`excerptOf`); empty, and not cut, when the parent is not on this
+ * it to keep (`UnsentReply.parentExcerpt`), built as the server builds it
+ * (`writtenExcerptOf`); empty, and not cut, when the parent is not on this
  * computer.
  */
 export const parentExcerptOf = (state: MessagesState) => {
-  const { excerpt, cut } = excerptOf(state.thread?.parent?.text ?? "");
+  const parent = state.thread?.parent;
+  const { excerpt, cut } = excerptOfParent(
+    parent === undefined || parent === null ? noParentText : parentTextOf(parent),
+  );
   return { parentExcerpt: excerpt, parentExcerptCut: cut };
 };

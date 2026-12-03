@@ -601,6 +601,25 @@ describe("mentions on message rows", () => {
     assert.throws(() => database.newestMessages(engine, generalId, 10));
     database.close();
   });
+
+  it("keep someone only in Slack as such, with no new layout", () => {
+    const { database } = openFile();
+    const fromSlack: PlacedMessage = {
+      ...written(1),
+      text: "<@0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d> look",
+      mentions: {
+        people: [
+          { userId: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", name: "Jonah Park", slack: true },
+        ],
+        channel: false,
+        here: false,
+      },
+    };
+    database.saveMessages(engine, generalId, feed([fromSlack], 0));
+    const [read] = cachedMessages(database.newestMessages(engine, generalId, 10));
+    assert.deepStrictEqual(read?.mentions, fromSlack.mentions);
+    database.close();
+  });
 });
 
 /** The newest page of `messages`, read at `latestChange`. */

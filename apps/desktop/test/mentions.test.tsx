@@ -574,6 +574,43 @@ describe("A mention in a message", () => {
     expect(first?.hasAttribute("data-mentions-reader")).toBe(false);
   });
 
+  it("draws someone only in Slack as the neutral chip with the Slack mark, and a person with no `slack` as any other", async () => {
+    const jonah = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    show(general, {
+      messages: messagesView(general, {
+        messages: [
+          message(1, `Looping in <@${jonah}> and <@${linus.userId}>`, {
+            people: [linus, { userId: jonah, name: "Jonah Park", slack: true }],
+            channel: false,
+            here: false,
+          }),
+          // As a server from before `slack` answers: a person like any other.
+          message(2, `And <@${jonah}>`, {
+            people: [{ userId: jonah, name: "Jonah Park" }],
+            channel: false,
+            here: false,
+          }),
+        ],
+      }),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const [first, second] = within(list).getAllByRole("listitem");
+    // A screen reader hears that Jonah is in Slack; the mark says it to the eye.
+    expect(first?.textContent).toContain("Looping in @Jonah Park (in Slack) and @Linus Torvalds");
+    const chips = [...(first?.querySelectorAll("[data-mention]") ?? [])];
+    expect(
+      chips.map((element) => [element.textContent, element.getAttribute("data-mention")]),
+    ).toEqual([
+      ["@Jonah Park (in Slack)", "slack"],
+      [`@${linus.name}`, "other"],
+    ]);
+    expect(chips[0]?.querySelector("svg")).not.toBeNull();
+    expect(chips[1]?.querySelector("svg")).toBeNull();
+    expect(second?.querySelector("[data-mention]")?.getAttribute("data-mention")).toBe("other");
+    expect(first?.hasAttribute("data-mentions-reader")).toBe(false);
+  });
+
   it("draws @channel that reached the reader as the solid chip, with the band on its row", async () => {
     show(general, {
       messages: messagesView(general, {

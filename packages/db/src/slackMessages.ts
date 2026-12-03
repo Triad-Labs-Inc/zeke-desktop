@@ -14,7 +14,7 @@ import {
 } from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
-import { resolveMentions } from "./mentions.ts";
+import { resolveMentions, slackWriterPeople } from "./mentions.ts";
 import { type DeletedMessage, tombstoneMessage } from "./messageDeletes.ts";
 import { type EditedMessage, rewriteMessage } from "./messageEdits.ts";
 import {
@@ -798,7 +798,7 @@ export const sendSlackMessage = (
           }
           parentMessageId = yield* findReplyParent(tx, scope, parent.messageId);
         }
-        const mentions = yield* resolveMentions(tx, scope, claims, channel.kind);
+        const mentions = yield* resolveMentions(tx, scope, claims, channel.kind, slackWriterPeople);
         const sequence = (yield* readLatestSequence(tx, scope)) + 1;
         const inserted = yield* insertMessage(tx, scope, {
           sequence,
@@ -1015,6 +1015,7 @@ export const editSlackMessage = (
           editId: null,
           authorUserId: found.row.authorUserId,
           onlineUserIds: input.onlineUserIds,
+          slackPeople: "slack-writer",
         });
         const outcome: SlackEditOutcome = {
           kind: "edited",
@@ -1529,6 +1530,8 @@ export const slackPictureStatement = (member: WorkspaceMember, personId: string)
 
 /** A Slack user a message names, as {@link findSlackPeopleNamed} found them. */
 export interface SlackPersonNamed {
+  /** Their Slack person's id in Zeke (`slack_people.id`). */
+  readonly id: string;
   readonly slackUserId: string;
   readonly name: string;
   /** The active member matched to them, if any. */
@@ -1555,6 +1558,7 @@ export const findSlackPeopleNamed = (
     const drizzle = drizzleOf(yield* Database);
     const rows = yield* drizzle
       .select({
+        id: slackPeople.id,
         slackUserId: slackPeople.slackUserId,
         name: slackPeople.name,
         matchedUserId: workspaceMembers.userId,
@@ -1575,6 +1579,13 @@ export const findSlackPeopleNamed = (
     return rows.flatMap((row) =>
       row.slackUserId === null
         ? []
-        : [{ slackUserId: row.slackUserId, name: row.name, matchedUserId: row.matchedUserId }],
+        : [
+            {
+              id: row.id,
+              slackUserId: row.slackUserId,
+              name: row.name,
+              matchedUserId: row.matchedUserId,
+            },
+          ],
     );
   }).pipe(Effect.withSpan("findSlackPeopleNamed"));

@@ -20,9 +20,17 @@ import {
 // on CI's two CPUs while the other packages' tests run beside them.
 const fuzzTimeout = 30_000;
 
-/** Ada is matched to a member; Dana is only in Slack; anyone else is unknown. */
+/** Jonah's Slack person in Zeke: the id a token of someone only in Slack holds. */
+const jonahId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+/**
+ * Ada is matched to a member; Jonah is only in Slack, known to Zeke; Dana
+ * and Odd are only names; anyone else is unknown.
+ */
 const people: Record<string, SlackMentioned> = {
   U0000ADA01: { kind: "member", userId: "user-ada" },
+  U0000JON01: { kind: "slack-person", id: jonahId, name: "Jonah <!here> Park" },
+  U0000BAD01: { kind: "slack-person", id: "not-a-uuid", name: "Bad *Id*" },
   U0000DAN01: { kind: "name", name: "Dana Okafor" },
   U0000ODD01: { kind: "name", name: "<!here> *Odd*" },
 };
@@ -74,6 +82,43 @@ describe("slackTextToZeke", () => {
     expect(countedMentions(convert("Hi <@U0000ODD01>"))).toEqual([]);
     expect(convert("Hi <@U0000XXX01|someone.else>")).toBe("Hi @someone.else");
     expect(convert("Hi <@U0000XXX01>")).toBe("Hi @someone");
+  });
+
+  it("writes someone only in Slack as their Slack person's token, never their name", () => {
+    expect(convert("Looping in <@U0000JON01>")).toBe(`Looping in <@${jonahId}>`);
+    expect(mentionClaimsOf(convert("Looping in <@U0000JON01>"))).toEqual({
+      userIds: [jonahId],
+      channel: false,
+      here: false,
+    });
+    // A Slack person's id that is not a UUID is never written as a token.
+    expect(convert("Hi <@U0000BAD01>")).toBe("Hi @Bad \\*Id\\*");
+    expect(countedMentions(convert("Hi <@U0000BAD01>"))).toEqual([]);
+    // Typed, it stays plain.
+    expect(countedMentions(convert(`a &lt;@${jonahId}&gt;`))).toEqual([]);
+    // Inside code, the name Slack's token carries.
+    expect(convert("`<@U0000JON01|jonah>`")).toBe("`@jonah`");
+  });
+
+  it("mentions at most the people a message may name, members and Slack people together", () => {
+    const mixed: Record<string, SlackMentioned> = {};
+    const ids = Array.from({ length: maxMentionedPeople + 2 }, (_, index) => {
+      const id = `U${String(index).padStart(8, "0")}`;
+      mixed[id] =
+        index % 2 === 0
+          ? { kind: "member", userId: `user-${index}` }
+          : {
+              kind: "slack-person",
+              id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+              name: `Person ${index}`,
+            };
+      return id;
+    });
+    const converted = slackTextToZeke(ids.map((id) => `<@${id}>`).join(" "), {
+      person: (id) => mixed[id],
+    });
+    expect(mentionClaimsOf(converted).userIds).toHaveLength(maxMentionedPeople);
+    expect(converted.endsWith("@Person 51")).toBe(true);
   });
 
   it("mentions at most the people a message may name, and names the rest", () => {
@@ -196,6 +241,10 @@ describe("slackTextToZeke against crafted text", () => {
     "<!everyone>",
     "<!foo|label>",
     "<@U0000ADA01>",
+    "<@U0000JON01>",
+    "<@U0000BAD01>",
+    `&lt;@${jonahId}&gt;`,
+    `<@${jonahId}>`,
     "<@U0000DAN01>",
     "<@U0000ODD01>",
     "<#C0000GEN01|general>",
@@ -239,7 +288,11 @@ describe("slackTextToZeke against crafted text", () => {
         const context = JSON.stringify(text);
         assert.strictEqual(result.reading, "code", context);
         assert.isTrue(
-          claims.userIds.every((userId) => userId === "user-ada" && text.includes("<@U0000ADA01>")),
+          claims.userIds.every(
+            (userId) =>
+              (userId === "user-ada" && text.includes("<@U0000ADA01>")) ||
+              (userId === jonahId && text.includes("<@U0000JON01>")),
+          ),
           context,
         );
         assert.isTrue(
@@ -333,10 +386,15 @@ const slackMentionsIn = (slackText: string) => ({
   here: /<!here(\|[^>]*)?>/.test(slackText),
 });
 
-/** Ada is matched to a Slack person; Linus has none; anyone else is unknown. */
+/**
+ * Ada is matched to a Slack person; Linus has none; Jonah is only in Slack
+ * (a message from Slack names him by his Slack person's id); anyone else
+ * is unknown.
+ */
 const members: Record<string, ZekeMentioned> = {
   "user-ada": { kind: "slack", slackUserId: "U0000ADA01", name: "Ada Lovelace" },
   "user-linus": { kind: "name", name: "Linus <!here> & *Example*" },
+  [jonahId]: { kind: "slack", slackUserId: "U0000JON01", name: "Jonah Park" },
 };
 
 const toSlack = (text: string) => zekeTextToSlack(text, { person: (userId) => members[userId] });
@@ -378,6 +436,12 @@ describe("zekeTextToSlack", () => {
     );
     expect(toSlack("<@user-linus>")).toBe("@Linus &lt;!here&gt; &amp; *Example*");
     expect(toSlack("<@user-nobody>")).toBe("@someone");
+  });
+
+  it("writes someone only in Slack back as Slack's mention of them, never Zeke's id", () => {
+    expect(toSlack(`Looping in <@${jonahId}>`)).toBe("Looping in <@U0000JON01>");
+    // A Slack person Zeke no longer knows: no id at all reaches Slack.
+    expect(toSlack("Hi <@0f0f0f0f-0000-4000-8000-000000000000>")).toBe("Hi @someone");
   });
 
   it("writes links Zeke takes, and leaves refused ones as typed", () => {
@@ -429,6 +493,7 @@ describe("zekeTextToSlack against crafted text", () => {
     "<@user-ada>",
     "<@user-linus>",
     "<@user-evil>",
+    `<@${jonahId}>`,
     "<!channel>",
     "<!here>",
     "<!everyone>",
@@ -488,7 +553,7 @@ describe("zekeTextToSlack against crafted text", () => {
         for (const token of slack.matchAll(/<([^<>]*)>/g)) {
           const inside = token[1] ?? "";
           assert(
-            /^@U0000ADA01$/.test(inside) ||
+            /^@U0000(ADA|JON)01$/.test(inside) ||
               inside === "!channel" ||
               inside === "!here" ||
               /^(https?|mailto):/.test(inside),

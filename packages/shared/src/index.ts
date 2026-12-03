@@ -392,6 +392,7 @@ export {
   MessageEventView,
   SlackLinkedEventView,
   MessageFileView,
+  MessageMentionPersonView,
   MessageMentionsView,
   MessageReactionView,
   ReactionFailureView,

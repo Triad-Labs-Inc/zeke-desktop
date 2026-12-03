@@ -6,6 +6,7 @@ import {
   mentionNamesOf,
   mentionsKeyOf,
   mentionsTooMany,
+  pendingEditMentionNames,
   pickedStillIn,
   picksAfterChange,
   plainExcerpt,
@@ -325,6 +326,33 @@ describe("mentionLook", () => {
       text: "@unknown",
       chip: "other",
     });
+  });
+
+  it("shows someone only in Slack by their Slack name on the neutral chip, also in an edit's names", () => {
+    const jonah = { userId: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", name: "Jonah Park" };
+    const key = mentionsKeyOf({
+      people: [grace, { ...jonah, slack: true }],
+      channel: false,
+      here: false,
+    });
+    const slack = mentionNamesOf(key, ada.userId, false);
+    assert.deepStrictEqual(mentionLook({ kind: "person", userId: jonah.userId }, slack), {
+      text: "@Jonah Park",
+      chip: "slack",
+    });
+    assert.strictEqual(mentionLook({ kind: "person", userId: grace.userId }, slack).chip, "other");
+    const editing = pendingEditMentionNames([ada], true, key, ada.userId);
+    assert.strictEqual(
+      mentionLook({ kind: "person", userId: jonah.userId }, editing).chip,
+      "slack",
+    );
+    // Without `slack` (a server from before it), a person like any other.
+    const plain = mentionNamesOf(
+      mentionsKeyOf({ people: [jonah], channel: false, here: false }),
+      ada.userId,
+      false,
+    );
+    assert.strictEqual(mentionLook({ kind: "person", userId: jonah.userId }, plain).chip, "other");
   });
 
   it("shows the broadcasts as chips where they counted, solid when they reached the reader", () => {

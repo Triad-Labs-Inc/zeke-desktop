@@ -1,3 +1,5 @@
+import { uuidPattern } from "./uuids.ts";
+
 /**
  * How the desktop window shows the Slack picture of someone only in Slack,
  * or of a Slack app, in a file that imports nothing, so the window builds
@@ -44,8 +46,6 @@ export const slackPictureUrl = (place: SlackPicturePlace) =>
   `zeke-file://${slackPictureHost}/${[place.accountId, place.workspaceId, place.slackPersonId]
     .map(encodeURIComponent)
     .join("/")}`;
-
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** An account id as `AccountId` in `DesktopAccounts.ts` allows it. */
 const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;

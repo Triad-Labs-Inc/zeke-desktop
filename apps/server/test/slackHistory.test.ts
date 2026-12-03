@@ -261,7 +261,7 @@ describe("copying a linked Slack channel's history", () => {
                 reactions: [{ name: "thumbsup", users: [dana, linus.id], count: 2 }],
               }),
               text(3, "reply one", { thread_ts: at(2) }),
-              text(4, `asks <@${linus.id}>`),
+              text(4, `asks <@${linus.id}> and <@${dana}>`),
               text(5, "reply two", { user: linus.id, thread_ts: at(2) }),
               text(6, "broadcast", { subtype: "thread_broadcast", thread_ts: at(2) }),
               text(7, "newest"),
@@ -314,12 +314,13 @@ describe("copying a linked Slack channel's history", () => {
                 row.deletedAt === null && (row.parentMessageId === null || row.alsoInChannel),
             );
             assert.deepStrictEqual(
-              mainList.map((row) => row.text),
+              // Dana, only in Slack, is named by her Slack person's id.
+              mainList.map((row) => row.text.replace(/<@[0-9a-f-]{36}>/, "<@dana>")),
               [
                 "before the link",
                 "first",
                 "has a thread",
-                `asks <@${team.linus.user.id}>`,
+                `asks <@${team.linus.user.id}> and <@dana>`,
                 "broadcast",
                 "newest",
                 "live one",
@@ -363,8 +364,15 @@ describe("copying a linked Slack channel's history", () => {
             assert.isTrue(read?.slackHistory);
             const asks = page.messages.find((message) => message.text.startsWith("asks"));
             assert.deepStrictEqual(
-              asks?.mentions?.people.map((person) => person.userId),
-              [team.linus.user.id],
+              asks?.mentions?.people.map((person) => [person.userId, person.name, person.slack]),
+              [
+                [team.linus.user.id, team.linus.user.name, undefined],
+                [asks?.mentions?.people[1]?.userId, "Dana Okafor", true],
+              ],
+            );
+            assert.strictEqual(
+              asks?.text,
+              `asks <@${team.linus.user.id}> and <@${asks?.mentions?.people[1]?.userId}>`,
             );
             assert.isFalse(asks?.mentionsReader);
 

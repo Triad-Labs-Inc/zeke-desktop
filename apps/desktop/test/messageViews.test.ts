@@ -372,6 +372,58 @@ const fromSlack = (name: string, kind: "person" | "app" = "person", change = 0):
   change,
 });
 
+describe("mentions of someone only in Slack", () => {
+  it("say so to the window, and a person with no `slack` stays a person like any other", () => {
+    const jonah = { userId: uuid(900), name: "Jonah Park" };
+    const view = toMessageView(
+      {
+        ...message(1),
+        mentions: {
+          people: [
+            { userId: "ada", name: "Ada" },
+            { ...jonah, slack: true },
+          ],
+          channel: false,
+          here: false,
+        },
+      },
+      "ada",
+    );
+    expect(view.mentions?.people).toEqual([
+      { userId: "ada", name: "Ada" },
+      { ...jonah, slack: true },
+    ]);
+    const before = toMessageView(
+      { ...message(2), mentions: { people: [jonah], channel: false, here: false } },
+      "ada",
+    );
+    expect(before.mentions?.people).toEqual([jonah]);
+  });
+
+  it("are written by name in the excerpt of a reply to a parent edited since", () => {
+    const jonah = { userId: uuid(900), name: "Jonah Park" };
+    const alsoSent = reply(2, 1, summary(1, 2));
+    const list = views([
+      message(1),
+      alsoSent.reply === null
+        ? alsoSent
+        : { ...alsoSent, reply: { ...alsoSent.reply, alsoInChannel: true } },
+    ]);
+    const parent: PlacedMessage = {
+      ...edited(1, 1, `Ask <@${jonah.userId}>`),
+      mentions: { people: [{ ...jonah, slack: true }], channel: false, here: false },
+    };
+    const next = withChangedMessages(
+      list,
+      new Map([[uuid(1), toMessageView(parent, "ada")]]),
+      "ada",
+      none,
+    );
+    expect(next[0]?.text).toBe(`Ask <@${jonah.userId}>`);
+    expect(next[1]?.reply?.parentExcerpt).toBe("Ask @Jonah Park");
+  });
+});
+
 describe("a Slack author's name", () => {
   it("is their Slack name, or a label when Slack gave none, so the row and its initial never read empty", () => {
     expect(toMessageView(fromSlack("Dana Okafor"), "ada").slackAuthor?.name).toBe("Dana Okafor");

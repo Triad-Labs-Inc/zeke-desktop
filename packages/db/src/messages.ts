@@ -27,6 +27,7 @@ import {
   checkMentionClaims,
   mentionCountOf,
   type MentionRowsWritten,
+  noSlackPeople,
   resolveMentions,
   type TooManyMentions,
   writeMentionRows,
@@ -371,7 +372,7 @@ export const sendMessage = (
           input.reply === null
             ? null
             : yield* findReplyParent(tx, access, input.reply.parentMessageId);
-        const mentions = yield* resolveMentions(tx, access, claims, channel.kind);
+        const mentions = yield* resolveMentions(tx, access, claims, channel.kind, noSlackPeople);
         const sequence = latestSequence + 1;
         const inserted = yield* insertMessage(tx, access, {
           sequence,

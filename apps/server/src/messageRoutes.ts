@@ -489,7 +489,7 @@ const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
             alsoInChannel: message.reply.alsoInChannel,
             thread: toThreadSummary(message.reply.thread),
           },
-    mentions: message.mentions,
+    mentions: toMentions(message.mentions, byPosition),
     mentionsReader: message.mentionsReader,
     mentionChange: message.mentionChange,
     editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
@@ -513,6 +513,23 @@ const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
     ...(message.slackPending ? { slackPending: true } : {}),
   };
 };
+
+/**
+ * A message's mentions on the wire. Someone only in Slack it names is a
+ * person like any other by sequence, exactly the shape it always had (an
+ * app from before shows them by name); only by position do they say
+ * `slack`, which the window draws as a chip with the Slack mark.
+ */
+const toMentions = (
+  mentions: ChannelMessage["mentions"],
+  byPosition: boolean,
+): Message["mentions"] =>
+  mentions === null || byPosition
+    ? mentions
+    : {
+        ...mentions,
+        people: mentions.people.map((person) => ({ userId: person.userId, name: person.name })),
+      };
 
 /** A message's event on the wire; see {@link toMessage} for the link's line. */
 const toEvent = (message: ChannelMessage, byPosition: boolean): Message["event"] => {

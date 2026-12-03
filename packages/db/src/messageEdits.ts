@@ -22,7 +22,9 @@ import {
   checkMentionClaims,
   mentionRowsOfChange,
   type MentionRowsWritten,
+  keptSlackPeople,
   resolveMentions,
+  slackWriterPeople,
   rewriteMentionRows,
   type TooManyMentions,
 } from "./mentions.ts";
@@ -349,6 +351,7 @@ export const editMessage = (
           editId: input.editId ?? null,
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
+          slackPeople: "kept",
         });
         if (sync === undefined || editAs === null || change?.inSlack !== true) {
           return edited;
@@ -384,12 +387,25 @@ export const rewriteMessage = (
     readonly editId: string | null;
     readonly authorUserId: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
+    /**
+     * Who the text's tokens of someone only in Slack may name
+     * (`SlackPeopleRule` in `mentions.ts`): `slack-writer` for the Slack
+     * writer, whose text came through Slack's converter; `kept` for a Zeke
+     * edit, which keeps only the Slack people the message named already.
+     */
+    readonly slackPeople: "slack-writer" | "kept";
   },
 ) =>
   Effect.gen(function* () {
     const { row } = input;
     const before = storedMentionsOf(row);
-    const after = yield* resolveMentions(tx, scope, input.claims, input.kind);
+    const after = yield* resolveMentions(
+      tx,
+      scope,
+      input.claims,
+      input.kind,
+      input.slackPeople === "slack-writer" ? slackWriterPeople : keptSlackPeople(before),
+    );
     const updated = yield* tx
       .update(messages)
       .set({

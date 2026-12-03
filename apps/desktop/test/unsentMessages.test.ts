@@ -802,6 +802,52 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
+    "writes someone only in Slack by name in a queued reply's excerpt, from a parent edited or read again",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const jonah = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parent: Message = { ...savedCopy(unsent(1), 1, grace), text: "Ask someone" };
+        const reply: UnsentMessage = {
+          ...unsent(2),
+          reply: {
+            parentMessageId: parent.id,
+            parentExcerpt: parent.text,
+            parentExcerptCut: false,
+            alsoInChannel: false,
+          },
+        };
+        const naming: Message = {
+          ...parent,
+          text: `Ask <@${jonah}>`,
+          change: 2,
+          mentions: {
+            people: [{ userId: jonah, name: "Jonah Park", slack: true }],
+            channel: false,
+            here: false,
+          },
+        };
+        const excerpts = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([parent]));
+            yield* cache.queueUnsent(reply);
+            yield* cache.saveChanges(key, [naming], { from: 0, reached: 2 });
+            const afterEdit = excerptsOf(yield* cache.unsentMessages(ada));
+            // Read again in a page that replaces the run: the run's copy names him too.
+            yield* cache.saveMessages(key, { ...stretchOf([naming]), fresh: true });
+            return { afterEdit, afterRead: excerptsOf(yield* cache.unsentMessages(ada)) };
+          }),
+        );
+        assert.deepStrictEqual(excerpts, {
+          afterEdit: ["Ask @Jonah Park"],
+          afterRead: ["Ask @Jonah Park"],
+        });
+      }),
+  );
+
+  it.effect(
     "gives queued replies their parent's new excerpt after an edit and none after a delete, in memory and on every file",
     () =>
       Effect.gen(function* () {

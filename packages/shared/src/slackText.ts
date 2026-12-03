@@ -1,10 +1,16 @@
-import { type MentionClaims, mentionClaimsOf, plainMessageText } from "./mentionClaims.ts";
+import {
+  type MentionClaims,
+  mentionClaimsOf,
+  plainMessageText,
+  plainWords,
+} from "./mentionClaims.ts";
 import { blocksWithSpacing, type MessageBlock, type MessageInline } from "./messageMarkdown.ts";
 import { safeLinkUrl } from "./messageLinks.ts";
 import { channelToken, hereToken, maxMentionedPeople, personToken } from "./mentionTokens.ts";
 import { messageMaxLength } from "./messageText.ts";
 import { reactionEmojiOf } from "./reactionEmoji.ts";
 import { slackEmojiNames } from "./slackEmojiNames.ts";
+import { uuidPattern } from "./uuids.ts";
 
 /**
  * Slack's message text (its `mrkdwn`) read into Zeke's Markdown subset
@@ -34,9 +40,14 @@ import { slackEmojiNames } from "./slackEmojiNames.ts";
  *   takes the URL (`safeLinkUrl`), written as `safeLinkUrl` normalised it
  *   (`<` and `>` percent-encoded, so a crafted address holds no token);
  *   otherwise only the label is left.
- * - `<@U…>` becomes `<@userId>` for a Slack person matched to a member
- *   (at most `maxMentionedPeople` people; the rest are names), else
- *   `@` and the person's name, escaped so it can never make a token.
+ * - `<@U…>` becomes `<@userId>` for a Slack person matched to a member,
+ *   `<@slackPersonId>` (their `slack_people` id, a UUID) for a Slack
+ *   person Zeke knows but matched to nobody (at most `maxMentionedPeople`
+ *   people of both kinds; the rest are names), else `@` and the person's
+ *   name, escaped so it can never make a token. A Slack person's token
+ *   counts for nobody: the Slack writer stores it apart from the members
+ *   (`slackPeople` of `messages.mentions`), and the window draws it as a
+ *   chip with the Slack mark.
  * - `<#C…|name>` becomes `#name`; `<!channel>` and `<!everyone>` become
  *   `<!channel>`, `<!here>` stays; `<!subteam^…|@name>` becomes `@name`;
  *   a date (`<!date^…|fallback>`) its fallback text.
@@ -62,6 +73,11 @@ import { slackEmojiNames } from "./slackEmojiNames.ts";
 /** Who a Slack user named in a message is, for {@link slackTextToZeke}. */
 export type SlackMentioned =
   | { readonly kind: "member"; readonly userId: string }
+  /**
+   * Someone Zeke knows only in Slack: `id` is their `slack_people` id,
+   * written as a token when it is a UUID, else (as for `name`) by name.
+   */
+  | { readonly kind: "slack-person"; readonly id: string; readonly name: string }
   | { readonly kind: "name"; readonly name: string };
 
 export interface SlackTextContext {
@@ -86,12 +102,6 @@ export const slackUserIdsIn = (text: string): ReadonlyArray<string> => {
 
 const decodeEntities = (text: string) =>
   text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-
-/** The characters that can start Zeke formatting or a token inside a line. */
-const markdownCharacters = /[\\`*_~[\]<>]/g;
-
-/** `text` with every character that could format it made plain: for names and labels. */
-const plain = (text: string) => text.replace(markdownCharacters, (character) => `\\${character}`);
 
 const skinTones: Readonly<Record<string, string>> = {
   "skin-tone-2": "\u{1F3FB}",
@@ -178,7 +188,10 @@ class Converter {
 
   constructor(private readonly context: SlackTextContext) {}
 
-  /** What the tokens this converter wrote claim: the most its result may claim. */
+  /**
+   * What the tokens this converter wrote claim: the most its result may
+   * claim. Its people are members and Slack people alike.
+   */
   written(): MentionClaims {
     return { userIds: [...this.mentioned], channel: this.wroteChannel, here: this.wroteHere };
   }
@@ -192,7 +205,7 @@ class Converter {
     }
     if (target.startsWith("#")) {
       const name = label ?? "channel";
-      return `#${plain(name.startsWith("#") ? name.slice(1) : name)}`;
+      return `#${plainWords(name.startsWith("#") ? name.slice(1) : name)}`;
     }
     if (target.startsWith("!")) {
       return this.special(target.slice(1), label);
@@ -200,24 +213,30 @@ class Converter {
     const url = decodeEntities(target);
     const safe = safeLinkUrl(url);
     if (safe === undefined) {
-      return plain(label ?? url);
+      return plainWords(label ?? url);
     }
     if (label === undefined || label === "" || label === url) {
       return linkTarget(safe);
     }
-    return `[${plain(label)}](${linkTarget(safe)})`;
+    return `[${plainWords(label)}](${linkTarget(safe)})`;
   }
 
   private person(slackUserId: string, label: string | undefined) {
     const found = slackIdPattern.test(slackUserId) ? this.context.person(slackUserId) : undefined;
-    if (found?.kind === "member") {
-      if (this.mentioned.has(found.userId) || this.mentioned.size < maxMentionedPeople) {
-        this.mentioned.add(found.userId);
-        return personToken(found.userId);
+    const tokenId =
+      found?.kind === "member"
+        ? found.userId
+        : found?.kind === "slack-person" && uuidPattern.test(found.id)
+          ? found.id
+          : undefined;
+    if (tokenId !== undefined) {
+      if (this.mentioned.has(tokenId) || this.mentioned.size < maxMentionedPeople) {
+        this.mentioned.add(tokenId);
+        return personToken(tokenId);
       }
     }
-    const name = found?.kind === "name" ? found.name : (label ?? "someone");
-    return `@${plain(name.startsWith("@") ? name.slice(1) : name)}`;
+    const name = found !== undefined && found.kind !== "member" ? found.name : (label ?? "someone");
+    return `@${plainWords(name.startsWith("@") ? name.slice(1) : name)}`;
   }
 
   private special(command: string, label: string | undefined) {
@@ -232,12 +251,12 @@ class Converter {
         return hereToken;
       case "subteam": {
         const shown = label ?? "@group";
-        return `@${plain(shown.startsWith("@") ? shown.slice(1) : shown)}`;
+        return `@${plainWords(shown.startsWith("@") ? shown.slice(1) : shown)}`;
       }
       case "date":
-        return plain(label ?? parts[1] ?? "");
+        return plainWords(label ?? parts[1] ?? "");
       default:
-        return label === undefined ? "" : plain(label);
+        return label === undefined ? "" : plainWords(label);
     }
   }
 
@@ -454,7 +473,11 @@ export type ZekeMentioned =
   | { readonly kind: "name"; readonly name: string };
 
 export interface ZekeTextContext {
-  /** The member a `<@userId>` names, or `undefined` when Zeke does not know them. */
+  /**
+   * The member a `<@userId>` names, or the Slack person a `<@slackPersonId>`
+   * of a message from Slack names (as `slack`, by their own Slack id, never
+   * Zeke's), or `undefined` when Zeke does not know them.
+   */
   readonly person: (userId: string) => ZekeMentioned | undefined;
   /**
    * `false` for a plain thread reply: `@channel` and `@here` are written
