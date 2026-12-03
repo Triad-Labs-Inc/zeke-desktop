@@ -209,6 +209,13 @@ export const StartSlackConnectRequest = Schema.Struct({
   purpose: SlackConnectPurpose,
   /** Which app the server's page opens at the end: `development` for a development run. */
   desktopBuild: Schema.Literals(["installed", "development"]),
+  /**
+   * Also ask Slack for `emoji:read` (an optional scope), for an owner's or
+   * admin's import of the workspace's custom emoji (`CustomEmoji.ts`):
+   * only the importing person's connection asks, so nobody else connects
+   * again. Ignored for anyone else, and by a server from before it.
+   */
+  emoji: Schema.optionalKey(Schema.Boolean),
 });
 
 export type StartSlackConnectRequest = typeof StartSlackConnectRequest.Type;

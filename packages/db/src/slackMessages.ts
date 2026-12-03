@@ -1,6 +1,6 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
-import { maxReactionsPerMessage, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
+import { isReaction, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { and, asc, eq, inArray, isNull, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { Effect, Predicate, Schema } from "effect";
 import {
@@ -1388,7 +1388,7 @@ export const setSlackReaction = (
   Effect.gen(function* () {
     if (
       !isSlackTs(input.slackTs) ||
-      reactionEmojiOf(input.emoji) !== input.emoji ||
+      !isReaction(input.emoji) ||
       (input.eventTs !== null && !isSlackTs(input.eventTs))
     ) {
       return { kind: "unmapped" } as const;

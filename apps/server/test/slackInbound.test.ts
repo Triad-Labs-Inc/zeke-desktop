@@ -578,14 +578,18 @@ describe("Slack's messages in a linked channel", () => {
               reacted: reaction.reacted,
               names: reaction.people.map((person) => person.name),
             })),
-            [{ emoji: "👀", count: 2, reacted: true, names: ["Dana Okafor"] }],
+            [
+              { emoji: "👀", count: 2, reacted: true, names: ["Dana Okafor"] },
+              // A custom emoji is kept by its name, whether or not Zeke has it.
+              { emoji: ":party-parrot:", count: 1, reacted: false, names: ["Dana Okafor"] },
+            ],
           );
           assert.match(saved.reactions[0]?.people[0]?.userId ?? "", /^slack:/);
           const changes = team.recordedRooms.told.filter(
             (entry) => entry.command.kind === "MessagesChanged",
           );
-          // Dana's eyes, Linus's eyes, the tone added and taken back.
-          assert.strictEqual(changes.length, 4);
+          // Dana's eyes, Linus's eyes, the custom emoji, the tone added and taken back.
+          assert.strictEqual(changes.length, 5);
           // Linus is a member: Ada, the author, is told of his reaction alone.
           const reacted = changes.flatMap((entry) =>
             entry.command.kind === "MessagesChanged" && entry.command.reacted !== null
@@ -2685,6 +2689,8 @@ describe("a reaction's message read from Slack, and the people behind writes", (
             [
               ["👀", 2],
               ["🎉", 1],
+              // A custom emoji, kept by its name.
+              [":custom-party:", 1],
             ],
           );
         }),

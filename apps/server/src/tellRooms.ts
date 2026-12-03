@@ -874,3 +874,15 @@ export const tellSlackChange = (change: SlackChange) =>
       });
     }
   }).pipe(Effect.ignore);
+
+/**
+ * The workspace's custom emoji changed (one added or removed): every
+ * connection in the workspace hears `CustomEmojiChanged` and reads the
+ * list again. It notifies nobody. `workspaceId` comes from our rows (a
+ * `WorkspaceMember`). In the background, like every telling.
+ */
+export const tellCustomEmojiChanged = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "CustomEmojiChanged" }));
+  });

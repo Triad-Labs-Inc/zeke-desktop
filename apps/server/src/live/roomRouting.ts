@@ -152,6 +152,9 @@ export type {
  *   (`linksChanged`, passed on only when the Worker said); the app reads
  *   the connection through the ordinary route, which checks who may see
  *   what.
+ * - `CustomEmojiChanged` (the workspace's custom emoji changed): every
+ *   connection, guests included. It says nothing but that; the app reads
+ *   the list through the ordinary route.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
  *   themselves); a shared conversation does not count. A person's presence comes from all of their connections
@@ -1169,6 +1172,13 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
     return {
       state,
       deliveries: deliverTo(state, now, notice, () => true),
+      closings: [],
+    };
+  }
+  if (command.kind === "CustomEmojiChanged") {
+    return {
+      state,
+      deliveries: deliverTo(state, now, { _tag: "CustomEmojiChanged" }, () => true),
       closings: [],
     };
   }

@@ -462,6 +462,33 @@ export const deleteAsOf = (
 };
 
 /**
+ * Adding a custom emoji of the workspace (Settings › Emoji): everyone but
+ * guests, as in Slack. Everyone, guests included, sees and uses them.
+ */
+export const canAddCustomEmoji = (role: WorkspaceRole) => role !== "guest";
+
+/**
+ * Removing a custom emoji: the owner and admins remove any; whoever may add
+ * one removes their own (decided: a member's own mistake is theirs to
+ * take back). An emoji imported from Slack has no adder, so only the owner
+ * and admins remove it.
+ */
+export const canRemoveCustomEmoji = (input: {
+  readonly role: WorkspaceRole;
+  readonly addedByThem: boolean;
+}) => runsWorkspace(input.role) || (input.addedByThem && canAddCustomEmoji(input.role));
+
+/**
+ * Seeing who added each custom emoji: everyone but guests. A guest, an
+ * outside person, sees the emoji and uses them, but not the names of the
+ * workspace's people behind them.
+ */
+export const canSeeCustomEmojiAdders = (role: WorkspaceRole) => role !== "guest";
+
+/** Importing the connected Slack workspace's custom emoji: the owner and admins. */
+export const canImportSlackEmoji = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
  * Whether this role may add agents to the workspace: guests may not. It is
  * recorded ahead of use on purpose, before agents exist.
  */

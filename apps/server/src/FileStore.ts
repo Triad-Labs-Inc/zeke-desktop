@@ -52,6 +52,14 @@ export const fileKeys = (workspaceId: string, fileId: string) => {
   return { file, preview, previews, all: [file, ...previews] };
 };
 
+/**
+ * The key of a custom emoji's image (`CustomEmoji.ts`): in the same store
+ * as message files, under a prefix of its own, from ids only. An emoji's id
+ * names one image for ever, so nothing is ever written over a ready one.
+ */
+export const customEmojiKey = (workspaceId: string, emojiId: string) =>
+  `emoji/${workspaceId}/${emojiId}`;
+
 export class FileStore extends Context.Service<
   FileStore,
   {

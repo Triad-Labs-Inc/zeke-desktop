@@ -946,6 +946,22 @@ describe("notification settings", () => {
   });
 });
 
+describe("a change of the workspace's custom emoji", () => {
+  it("reaches every live connection, guests included, and changes nothing", () => {
+    const state = fullRoom();
+    const outcome = applyCommand(state, { kind: "CustomEmojiChanged" }, now);
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.deepStrictEqual(
+      outcome.deliveries.map((delivery) => delivery.connectionId).toSorted(),
+      [...state.connections.keys()].toSorted(),
+    );
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, { _tag: "CustomEmojiChanged" });
+    }
+  });
+});
+
 describe("a Slack connection change", () => {
   it("reaches every live connection in the workspace, guests included, and changes nothing", () => {
     const state = fullRoom();

@@ -2,8 +2,8 @@
  * The rules of a reaction's emoji, the same on the server, in the desktop
  * main process and in the window.
  *
- * This file imports nothing, so the desktop window can use it without
- * bundling Effect.
+ * This file imports only `customEmojiNames.ts`, so the desktop window can
+ * use it without bundling Effect.
  *
  * A reaction is exactly one emoji as Unicode's RGI set names them
  * (`\p{RGI_Emoji}`, a property of strings that the `v` flag reads, in
@@ -24,6 +24,8 @@
  * reaction. Nothing else is changed: two skin tones, or a sequence and
  * its parts, are different emoji.
  */
+
+import { customReactionOf } from "./customEmojiNames.ts";
 
 /**
  * The most UTF-16 code units a reaction's emoji may take, before anything
@@ -79,6 +81,21 @@ export const reactionEmojiOf = (value: string): string | null => {
 
 /** Whether `value` is a reaction's emoji exactly as stored: valid and already canonical. */
 export const isReactionEmoji = (value: string) => reactionEmojiOf(value) === value;
+
+/**
+ * `value` as a reaction, the input rule since custom emoji: one Unicode
+ * emoji in its canonical form ({@link reactionEmojiOf}), or a workspace's
+ * custom emoji by its name, `:name:` (`customReactionOf`); `null` for
+ * anything else. A custom reaction is at most 32 characters (the name's
+ * limit), so an app from before custom emoji reads it with
+ * {@link isShownEmoji} and shows its name as a pill of text. Whether the
+ * workspace has that emoji is the server's to check, at the press.
+ */
+export const reactionOf = (value: string): string | null =>
+  reactionEmojiOf(value) ?? customReactionOf(value);
+
+/** Whether `value` is a reaction exactly as stored: {@link reactionOf} answers it unchanged. */
+export const isReaction = (value: string) => reactionOf(value) === value;
 
 /**
  * A control character, or a bidirectional control, which could turn the

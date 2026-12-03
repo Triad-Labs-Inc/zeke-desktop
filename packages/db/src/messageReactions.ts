@@ -1,4 +1,5 @@
-import { isReactionEmoji, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
+import { customEmojiNameOfReaction } from "@zeke/shared/customEmojiNames";
+import { isReaction, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -94,6 +95,17 @@ export class ReactionLimitReached extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("ReactionLimitReached", {}) {}
 
+/**
+ * A custom emoji's reaction (`:name:`) the message does not carry yet, of a
+ * name the workspace has no emoji for: a reaction can be any emoji the
+ * workspace has, and one already on the message (its emoji removed since),
+ * never a name made up.
+ */
+export class ReactionEmojiUnknown extends Schema.TaggedError<
+  ReactionEmojiUnknown,
+  { readonly brand: unique symbol }
+>()("ReactionEmojiUnknown", {}) {}
+
 /** What {@link setReaction} answers. */
 export interface ReactionSet {
   /**
@@ -135,6 +147,9 @@ interface ReactionTarget {
  * `slack_reactions`' `(message_id, emoji, slack_person_id)`.
  */
 const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
+  // A custom emoji's name, for whether the workspace has it (by the primary
+  // key of `custom_emoji_names`) and whether Slack knows it.
+  const customName = customEmojiNameOfReaction(target.emoji);
   // Reactions made in Slack (`slack_reactions`) count too: the message
   // shows them beside Zeke's.
   const emojiUsed = sql`exists (
@@ -153,6 +168,7 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
       readonly mine: boolean;
       readonly emoji_used: boolean;
       readonly emoji_count: string | number | null;
+      readonly custom: ReadonlyArray<boolean> | null;
     }>(
       sql`select message.id, message.kind,
         message.slack_author_id is not null as from_slack,
@@ -174,7 +190,28 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
             select reaction.emoji from ${slackReactions} as reaction
             where reaction.message_id = message.id and not reaction.removed
           ) as every_reaction
-        ) end as emoji_count
+        ) end as emoji_count,
+        ${
+          // One value for a custom emoji: whether the workspace has a ready
+          // emoji of that name, and whether Slack knows the name; both by
+          // primary keys. `null` for a Unicode emoji.
+          customName === null
+            ? sql`null`
+            : sql`array[
+                exists (
+                  select 1 from custom_emoji_names as name
+                  join custom_emoji as emoji on emoji.id = name.emoji_id
+                    and emoji.status = 'ready'
+                  where name.workspace_id = ${access.workspaceId}::uuid
+                    and name.name = ${customName}
+                ),
+                exists (
+                  select 1 from slack_emoji_names as known
+                  where known.workspace_id = ${access.workspaceId}::uuid
+                    and known.name = ${customName}
+                )
+              ]`
+        } as custom
       from ${messages} as message
       where message.workspace_id = ${access.workspaceId}::uuid
         and message.channel_id = ${access.channelId}::uuid
@@ -193,6 +230,10 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
               mine: row.mine,
               emojiUsed: row.emoji_used,
               emojiCount: row.emoji_count === null ? null : Number(row.emoji_count),
+              custom:
+                row.custom === null
+                  ? null
+                  : { known: row.custom[0] === true, inSlack: row.custom[1] === true },
             },
       ),
     );
@@ -300,7 +341,16 @@ const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionT
  * conversation check in a one-to-one); the message is read back after the
  * commit, outside the lock, so no send waits behind that read.
  *
- * `emoji` must already be canonical (`reactionEmojiOf`, which the server
+ * 5b. a custom emoji (`:name:`) new to the message whose name the
+ *    workspace has no ready emoji for fails with {@link ReactionEmojiUnknown}
+ *    (checked before the limit); one the message carries already may be
+ *    added whatever became of its emoji, so it counts with the others.
+ *    Taking one back is always allowed. In a synced channel a custom
+ *    emoji's change goes to Slack only by a name Slack knows
+ *    (`slack_emoji_names`, kept when the emoji is removed in Zeke); a
+ *    Zeke-only one stays in Zeke.
+ *
+ * `emoji` must already be canonical (`reactionOf`, which the server
  * checks first): anything else is a bug in the caller, and a defect.
  */
 export const setReaction = (
@@ -321,12 +371,13 @@ export const setReaction = (
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
   | ReactionLimitReached
+  | ReactionEmojiUnknown
   | SlackAccountNeeded
   | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
-    if (!isReactionEmoji(input.emoji)) {
+    if (!isReaction(input.emoji)) {
       return yield* Effect.die(new Error("A reaction takes one emoji in its canonical form."));
     }
     const drizzle = drizzleOf(yield* Database);
@@ -358,11 +409,19 @@ export const setReaction = (
         if (!changed) {
           return null;
         }
+        if (input.on && facts.custom?.known === false && !facts.emojiUsed) {
+          return yield* new ReactionEmojiUnknown();
+        }
         // Taking one's own reaction back needs no Slack account: it changes
         // Zeke only (Slack keeps theirs until they connect and change it
         // there). Adding one needs it, but where Zeke Sync posts for them it
         // stays in Zeke: the bot never reacts.
-        const reactAs = sync === undefined ? null : yield* slackReactionAs(sync, input.on);
+        // A custom emoji goes to Slack by a name Slack knows, whatever became
+        // of it in Zeke since, so taking one back reaches Slack too; any
+        // other stays in Zeke and needs no account.
+        const goesToSlack = facts.custom === null || facts.custom.inSlack;
+        const reactAs =
+          sync === undefined || !goesToSlack ? null : yield* slackReactionAs(sync, input.on);
         if (input.on && !facts.emojiUsed && (facts.emojiCount ?? 0) >= maxReactionsPerMessage) {
           return yield* new ReactionLimitReached();
         }

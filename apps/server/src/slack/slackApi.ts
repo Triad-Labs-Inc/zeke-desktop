@@ -1,9 +1,18 @@
 import type { FileShareMessageEvent } from "@slack/types";
-import { fileKinds } from "@zeke/shared/messageFileRules";
+import { fileContentTypes, fileKinds } from "@zeke/shared/messageFileRules";
 import { isSlackFileAddress } from "@zeke/shared/slackFiles";
 import { slackPictureMaxBytes } from "@zeke/shared/slackPictures";
 import { Duration, Effect, Option, Redacted, Schema } from "effect";
-import { allowedBy, fetchPicture, type Picture, type PictureRules } from "../otherSiteFetch.ts";
+import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
+import { readAtMost } from "../files/fileBodies.ts";
+import {
+  allowedBy,
+  fetchPicture,
+  followRedirects,
+  type Picture,
+  retryAfterSecondsOf,
+  type PictureRules,
+} from "../otherSiteFetch.ts";
 
 /**
  * The one module that calls Slack's Web API (design decision 7): plain
@@ -117,6 +126,53 @@ const slackPictureRules: PictureRules = {
   redirects: 2,
   timeout: Duration.seconds(5),
 };
+
+/**
+ * The host Slack serves custom emoji images from, as `emoji.list`'s own
+ * example shows them (`https://emoji.slack-edge.com/T…/name/hash.png`,
+ * https://docs.slack.dev/reference/methods/emoji.list). An import fetches
+ * an emoji's image only from it, over `https`, with no token: the address
+ * needs none. Any other address Slack gives is left out (`unsupported`).
+ */
+export const slackEmojiHosts: ReadonlySet<string> = new Set(["emoji.slack-edge.com"]);
+
+/** Whether `address` is an `https` address of {@link slackEmojiHosts}, with no port or credentials. */
+export const isSlackEmojiAddress = (address: string) => {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    slackEmojiHosts.has(url.hostname)
+  );
+};
+
+/**
+ * A custom emoji's image an import does not take: `too-large`, it says or
+ * holds more than `customEmojiMaxBytes`; `unsupported`, it moved off
+ * Slack's emoji host or too many times; `failed`, no answer, or one that
+ * is not the image; `rate-limited`, the host asked to wait
+ * (`retryAfterSeconds`).
+ */
+export class SlackEmojiImageRefused extends Schema.TaggedError<
+  SlackEmojiImageRefused,
+  { readonly brand: unique symbol }
+>()("SlackEmojiImageRefused", {
+  reason: Schema.Literals(["too-large", "unsupported", "failed", "rate-limited"]),
+  retryAfterSeconds: Schema.Number,
+}) {}
+
+/** How long one emoji image's fetch may take, its redirects included. */
+const emojiImageTimeout = Duration.seconds(5);
+
+/** At most this many redirects, each to {@link slackEmojiHosts}. */
+const emojiImageRedirects = 2;
 
 /**
  * A Slack file whose bytes Zeke will not read: its address is not one of
@@ -235,7 +291,9 @@ const fetchSlackFile = (
       case "body":
         return { body: answer.body, length: answer.length };
       case "rate-limited":
-        return yield* new SlackRateLimited({ retryAfterSeconds: retryAfterOf(answer.retryAfter) });
+        return yield* new SlackRateLimited({
+          retryAfterSeconds: retryAfterSecondsOf(answer.retryAfter),
+        });
       case "unavailable":
         return yield* new SlackUnavailable();
       default:
@@ -387,19 +445,13 @@ const unavailableCodes = new Set([
   "update_failed",
 ]);
 
-/** Slack's `Retry-After`, in seconds, kept between 1 and an hour; a minute when missing. */
-export const retryAfterOf = (header: string | null) => {
-  const seconds = header === null ? Number.NaN : Number(header.trim());
-  return Number.isInteger(seconds) ? Math.min(Math.max(seconds, 1), 3600) : 60;
-};
-
 /** The failure an `ok: false` answer's `error` code stands for. */
 const failureOfCode = (code: string, retryAfter: string | null): SlackCallFailure => {
   if (revokedCodes.has(code)) return new SlackTokenRevoked();
   if (code === "missing_scope") return new SlackMissingScope();
   if (notInChannelCodes.has(code)) return new SlackNotInChannel();
   if (code === "ratelimited")
-    return new SlackRateLimited({ retryAfterSeconds: retryAfterOf(retryAfter) });
+    return new SlackRateLimited({ retryAfterSeconds: retryAfterSecondsOf(retryAfter) });
   if (unavailableCodes.has(code)) return new SlackUnavailable();
   // Slack's codes are short lowercase words; anything else is not one.
   return new SlackRefused({ code: /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unknown" });
@@ -471,7 +523,9 @@ export const callSlack = <A>(
       }),
     );
     if (response.status === 429) {
-      return yield* new SlackRateLimited({ retryAfterSeconds: retryAfterOf(response.retryAfter) });
+      return yield* new SlackRateLimited({
+        retryAfterSeconds: retryAfterSecondsOf(response.retryAfter),
+      });
     }
     if (response.status !== 200 || response.body === undefined) {
       return yield* new SlackUnavailable();
@@ -524,6 +578,53 @@ const AuthTestAnswer = Schema.Struct({
   // Only for a bot token.
   bot_id: Schema.optional(Schema.String),
 });
+
+/** `emoji.list`: each value is read on its own, so one Slack changed the shape of is skipped. */
+const EmojiListAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  emoji: Schema.Record(Schema.String, Schema.Unknown),
+});
+
+/**
+ * Fetches one emoji image (see `SlackApi.emojiImage`) through the one loop
+ * of another site's fetch (`followRedirects`), its body read to the cap.
+ */
+const fetchEmojiImage = (
+  fetch: typeof globalThis.fetch,
+  address: string,
+): Effect.Effect<Uint8Array, SlackEmojiImageRefused> =>
+  followRedirects(fetch, address, {
+    isAllowed: allowedBy(isSlackEmojiAddress),
+    redirects: emojiImageRedirects,
+    accept: fileKinds.map((kind) => fileContentTypes[kind]).join(", "),
+    maxBytes: customEmojiMaxBytes,
+  }).pipe(
+    Effect.mapError(
+      (refusal) =>
+        new SlackEmojiImageRefused({
+          reason: refusal.reason === "not-allowed" ? "unsupported" : refusal.reason,
+          retryAfterSeconds: refusal.retryAfterSeconds ?? 0,
+        }),
+    ),
+    Effect.flatMap(({ response }) =>
+      response.body === null
+        ? Effect.fail(new SlackEmojiImageRefused({ reason: "failed", retryAfterSeconds: 0 }))
+        : readAtMost(response.body, customEmojiMaxBytes).pipe(
+            Effect.flatMap((bytes) =>
+              Option.isNone(bytes)
+                ? Effect.fail(
+                    new SlackEmojiImageRefused({ reason: "too-large", retryAfterSeconds: 0 }),
+                  )
+                : Effect.succeed(bytes.value),
+            ),
+          ),
+    ),
+    Effect.timeoutOrElse({
+      duration: emojiImageTimeout,
+      orElse: () =>
+        Effect.fail(new SlackEmojiImageRefused({ reason: "failed", retryAfterSeconds: 0 })),
+    }),
+  );
 
 const RevokeAnswer = Schema.Struct({ ok: Schema.Literal(true) });
 
@@ -718,6 +819,28 @@ export interface SlackApi {
    * token: Slack's picture addresses need none.
    */
   readonly picture: (address: string) => Effect.Effect<Picture, SlackPictureRefused>;
+  /**
+   * `emoji.list`: the Slack workspace's custom emoji, each name with its
+   * image's address or `alias:<name>`. Tier 2, `emoji:read`
+   * (https://docs.slack.dev/reference/methods/emoji.list). One answer, no
+   * pages: the method takes no `limit` or `cursor` and its answer has no
+   * `response_metadata.next_cursor` (checked against Slack's page on
+   * 2026-12-03); if Slack ever adds them, the import must page through
+   * them, resumable from its own state.
+   */
+  readonly listEmoji: (
+    token: Redacted.Redacted,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly name: string; readonly value: string }>,
+    SlackCallFailure
+  >;
+  /**
+   * A custom emoji's image at `address`, as `emoji.list` gave it: only from
+   * {@link slackEmojiHosts}, redirects followed by hand within them, at
+   * most `customEmojiMaxBytes` (refused past them, never read whole), no
+   * token. Its kind and size are the caller's to read from the bytes.
+   */
+  readonly emojiImage: (address: string) => Effect.Effect<Uint8Array, SlackEmojiImageRefused>;
   /**
    * `oauth.v2.access`: exchanges the code Slack sent the browser back with
    * for the person's user token, with the same `redirect_uri` the
@@ -1237,6 +1360,15 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         return { members: answer.members, nextCursor: next === "" ? null : next };
       }),
     ),
+  listEmoji: (token) =>
+    callSlack(fetch, "emoji.list", { kind: "token", token }, {}, EmojiListAnswer).pipe(
+      Effect.map((answer) =>
+        Object.entries(answer.emoji).flatMap(([name, value]) =>
+          typeof value === "string" ? [{ name, value }] : [],
+        ),
+      ),
+    ),
+  emojiImage: (address) => fetchEmojiImage(fetch, address),
   teamName: (token, teamId) =>
     callSlack(fetch, "team.info", { kind: "token", token }, { team: teamId }, TeamInfoAnswer).pipe(
       Effect.map((answer) => answer.team.name ?? null),

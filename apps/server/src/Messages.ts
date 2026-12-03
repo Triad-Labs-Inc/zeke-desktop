@@ -54,6 +54,8 @@ import {
   tooManyMentionsMessage,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
+  CustomEmojiNotFound,
+  customEmojiSentences,
 } from "@zeke/shared";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Context, Effect } from "effect";
@@ -312,6 +314,7 @@ export class Messages extends Context.Service<
       | ConversationPersonGone
       | MessageNotFound
       | TooManyReactions
+      | CustomEmojiNotFound
       | SlackAccountNeeded
     >;
 
@@ -513,6 +516,8 @@ export class Messages extends Context.Service<
             ReactedMessageNotFound: () => Effect.fail(messageNotFound),
             MessageNotReactable: () => Effect.fail(notReactable),
             ReactionLimitReached: () => Effect.fail(tooManyReactions),
+            ReactionEmojiUnknown: () =>
+              Effect.fail(new CustomEmojiNotFound({ message: customEmojiSentences.notFound })),
             SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
           }),
         ),

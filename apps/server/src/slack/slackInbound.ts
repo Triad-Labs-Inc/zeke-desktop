@@ -49,7 +49,7 @@ import {
 } from "@zeke/db";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { slackFileLinkOf } from "@zeke/shared/slackFiles";
-import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
+import { reactionOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
@@ -1670,9 +1670,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (ts === undefined || ts === null || !isSlackTs(ts)) {
         return;
       }
-      const emoji = emojiOfSlackName(reaction);
+      const emoji = reactionOfSlackName(reaction);
       if (emoji === null) {
-        yield* Effect.logInfo("A Slack reaction with a custom emoji was skipped.");
+        yield* Effect.logInfo("A Slack reaction whose emoji Zeke cannot keep was skipped.");
         return;
       }
       const linked = yield* linkedOf(teamId, channel, attempts, eventTime);
@@ -1803,7 +1803,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     Effect.gen(function* () {
       let changed: SlackReactionChanged | undefined;
       for (const shown of message.reactions ?? []) {
-        const emoji = emojiOfSlackName(shown.name);
+        const emoji = reactionOfSlackName(shown.name);
         if (emoji === null) {
           continue;
         }

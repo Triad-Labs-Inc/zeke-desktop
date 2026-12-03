@@ -51,6 +51,8 @@ import {
   workspaceMembers,
   workspaces,
   messageReactions,
+  customEmoji,
+  slackEmojiImports,
 } from "./schema.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -151,6 +153,12 @@ export const deleteWorkspacesOfUserForTests = (
     yield* drizzle
       .delete(messageFiles)
       .where(inArray(messageFiles.workspaceId, workspaceIds))
+      .pipe(Effect.mapError(toDatabaseError));
+    // Custom emoji have no key to their workspace either (shipped code must
+    // remove their bytes first); a test's bytes were in a test's store.
+    yield* drizzle
+      .delete(customEmoji)
+      .where(inArray(customEmoji.workspaceId, workspaceIds))
       .pipe(Effect.mapError(toDatabaseError));
     // Queued Slack tokens have no foreign key to cascade through (they
     // outlive their rows on purpose); a test's go with its workspaces.
@@ -1587,4 +1595,60 @@ export const hasSlackDepartureForTests = (input: {
       )
       .pipe(Effect.mapError(toDatabaseError));
     return result.rows[0]?.found === true;
+  });
+
+/** Every custom emoji row of a workspace, whatever its status, for tests only. */
+export const customEmojiRowsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({ id: customEmoji.id, status: customEmoji.status, createdAt: customEmoji.createdAt })
+      .from(customEmoji)
+      .where(eq(customEmoji.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Moves a custom emoji row's start back by `minutes`, as if it had waited, for tests only. */
+export const ageCustomEmojiForTests = (emojiId: string, minutes: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(customEmoji)
+      .set({ createdAt: sql`created_at - make_interval(mins => ${minutes})` })
+      .where(eq(customEmoji.id, emojiId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Moves a Slack emoji import's last move back by `minutes`, for tests only. */
+export const ageSlackEmojiImportForTests = (workspaceId: string, minutes: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackEmojiImports)
+      .set({ movedAt: sql`moved_at - make_interval(mins => ${minutes})` })
+      .where(eq(slackEmojiImports.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Gives a workspace `count` ready custom emoji named `filler-<n>`, as
+ * imported from Slack, with no bytes: for the tests of the limit only.
+ */
+export const fillCustomEmojiForTests = (workspaceId: string, count: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`with made as (
+            insert into custom_emoji (workspace_id, source, kind, size, width, height, animated, status)
+            select ${workspaceId}::uuid, 'slack', 'png', 100, 16, 16, false, 'ready'
+            from generate_series(1, ${count})
+            returning id
+          ), numbered as (
+            select id, row_number() over () as n from made
+          )
+          insert into custom_emoji_names (workspace_id, name, emoji_id, alias)
+          select ${workspaceId}::uuid, 'filler-' || n, id, false from numbered`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
   });

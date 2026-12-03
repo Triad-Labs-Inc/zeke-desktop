@@ -499,6 +499,16 @@ export const LiveSlackChanged = Schema.TaggedStruct("SlackChanged", {
 
 export type LiveSlackChanged = typeof LiveSlackChanged.Type;
 
+/**
+ * The workspace's custom emoji changed (one added, removed, or imported
+ * from Slack): read the list again (`workspaceEmojiPath`). Sent to every
+ * connection in the workspace, guests included; it notifies nobody. An
+ * app that does not know it ignores it.
+ */
+export const LiveCustomEmojiChanged = Schema.TaggedStruct("CustomEmojiChanged", {});
+
+export type LiveCustomEmojiChanged = typeof LiveCustomEmojiChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -512,6 +522,7 @@ export const LiveNotice = Schema.Union([
   LiveChannelsChanged,
   LiveMembersChanged,
   LiveSlackChanged,
+  LiveCustomEmojiChanged,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,

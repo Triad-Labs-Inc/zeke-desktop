@@ -44,6 +44,12 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
   WorkspacesUnavailable,
+  CustomEmojiImageRefused,
+  CustomEmojiLimitReached,
+  CustomEmojiNameTaken,
+  CustomEmojiNotFound,
+  SlackEmojiScopeMissing,
+  SlackEmojiTryLater,
 } from "@zeke/shared";
 import { ByteSize, Effect, type Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -178,6 +184,12 @@ const routeFailures = [
   routeFailure(TooManyReactions, refusalStatuses.TooManyReactions),
   routeFailure(SlackAccountNeeded, refusalStatuses.SlackAccountNeeded),
   routeFailure(SlackTextTooLong, refusalStatuses.SlackTextTooLong),
+  routeFailure(CustomEmojiNotFound, refusalStatuses.CustomEmojiNotFound),
+  routeFailure(CustomEmojiNameTaken, refusalStatuses.CustomEmojiNameTaken),
+  routeFailure(CustomEmojiLimitReached, refusalStatuses.CustomEmojiLimitReached),
+  routeFailure(CustomEmojiImageRefused, refusalStatuses.CustomEmojiImageRefused),
+  routeFailure(SlackEmojiScopeMissing, refusalStatuses.SlackEmojiScopeMissing),
+  routeFailure(SlackEmojiTryLater, refusalStatuses.SlackEmojiTryLater),
   routeFailure(ReactingTooFast, refusalStatuses.ReactingTooFast),
   routeFailure(FileNotFound, refusalStatuses.FileNotFound),
   routeFailure(FileNotReady, refusalStatuses.FileNotReady),

@@ -12,7 +12,7 @@ import { Effect } from "effect";
  * message carries one id (a `slack_inbox` row, a `slack_outbound` job, a
  * workspace whose authors wait, a person in a channel to mark read, a
  * `slack_history_copies` row, a message whose Slack files wait, a post
- * whose uploads wait), never
+ * whose uploads wait, an import of Slack's emoji), never
  * text.
  *
  * Tests give their own, which keeps the ids for the test to hand the
@@ -50,6 +50,12 @@ export interface SlackWork {
    * queue to hand it over again.
    */
   readonly enqueueSlackUploads: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends the next step of imports of Slack's custom emoji
+   * (`slackEmojiImport.ts`) to the history queue. Never fails: one not sent
+   * waits for the hourly sweep.
+   */
+  readonly enqueueEmojiImport: (importIds: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
 /** For a server without the queues: nothing is sent, and nothing is consumed. */
@@ -61,4 +67,5 @@ export const noSlackWork: SlackWork = {
   enqueueHistory: () => Effect.void,
   enqueueSlackFiles: () => Effect.void,
   enqueueSlackUploads: () => Effect.void,
+  enqueueEmojiImport: () => Effect.void,
 };

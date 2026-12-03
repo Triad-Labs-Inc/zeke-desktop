@@ -26,6 +26,8 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
+import { CustomEmoji } from "../src/CustomEmoji.ts";
+import type { EmojiImportStepResult } from "../src/slack/slackEmojiImport.ts";
 import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts";
 import type { SlackFileDownloadTiming } from "../src/slack/slackFileDownloads.ts";
 import type { SlackFileReaderSource } from "../src/slack/slackFileReaders.ts";
@@ -113,6 +115,14 @@ export interface SlackTeam extends Team {
    * or `limit` steps ran: answers each step's result.
    */
   readonly takeUploads: (limit?: number) => Effect.Effect<ReadonlyArray<FileStepResult>>;
+  /** The imports of Slack's emoji whose next step was sent to the history queue and not taken yet. */
+  readonly emojiQueued: Array<string>;
+  /**
+   * Takes the emoji import's steps one at a time, as the history queue's
+   * consumer does (a step that leaves more sends the next), until none is
+   * queued or `limit` steps ran: answers each step's result.
+   */
+  readonly takeEmojiImport: (limit?: number) => Effect.Effect<ReadonlyArray<EmojiImportStepResult>>;
 }
 
 /**
@@ -152,6 +162,7 @@ export const withSlackTeam = <A, E>(
       const historyQueued: Array<string> = [];
       const filesQueued: Array<string> = [];
       const uploadsQueued: Array<string> = [];
+      const emojiQueued: Array<string> = [];
       const files = makeMemoryFileStore();
       const logLines: Array<string> = [];
       const collectLogs = Logger.make((logOptions) => {
@@ -181,6 +192,8 @@ export const withSlackTeam = <A, E>(
             enqueueSlackFiles: (messageIds) =>
               Effect.sync(() => void filesQueued.push(...messageIds)),
             enqueueSlackUploads: (jobIds) => Effect.sync(() => void uploadsQueued.push(...jobIds)),
+            enqueueEmojiImport: (importIds) =>
+              Effect.sync(() => void emojiQueued.push(...importIds)),
           },
           fileStore: files.store,
           ...(options.history === undefined ? {} : { history: options.history }),
@@ -226,6 +239,12 @@ export const withSlackTeam = <A, E>(
             ),
             Effect.provideService(MessageFiles, MessageFiles.fromDatabase(team.database)),
             Effect.provideService(FileStore, files.store),
+            Effect.provideService(
+              CustomEmoji,
+              CustomEmoji.fromDatabase(team.database, files.store, {
+                sweepOnly: [team.workspaceId],
+              }),
+            ),
             Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
             Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
             Effect.provideService(Rooms, team.rooms),
@@ -313,6 +332,22 @@ export const withSlackTeam = <A, E>(
           }
           return results;
         });
+      const takeEmojiImport = (limit = 100) =>
+        Effect.gen(function* () {
+          const results: Array<EmojiImportStepResult> = [];
+          while (results.length < limit) {
+            const importId = emojiQueued.shift();
+            if (importId === undefined) {
+              break;
+            }
+            const result = yield* slackService.takeEmojiImportStep(importId);
+            results.push(result);
+            if (result.kind === "next") {
+              emojiQueued.push(importId);
+            }
+          }
+          return results;
+        });
       const takeUploads = (limit = 100) =>
         Effect.gen(function* () {
           const results: Array<FileStepResult> = [];
@@ -328,6 +363,8 @@ export const withSlackTeam = <A, E>(
       return yield* use({
         ...team,
         files,
+        emojiQueued,
+        takeEmojiImport,
         filesQueued,
         takeFiles,
         uploadsQueued,

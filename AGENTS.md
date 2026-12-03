@@ -70,6 +70,9 @@ The build order is the `desktop` issues on the
   newest release. Every installed app reads it to find updates.
 - **release notes**: `release-notes/<version>.md`, what a release changed,
   in words for people; published beside the feed as `release-notes.json`.
+- **custom emoji**: a workspace's own emoji (Settings › Emoji), written
+  `:name:` in messages and reactions; some imported once from Slack. See
+  "Custom emoji on the server" below.
 - **Zeke Sync**: the Slack app that keeps chosen Slack channels in step
   with a workspace. People who connect their own Slack accounts act as
   themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) posts for
@@ -340,7 +343,11 @@ A pnpm workspace run by Turborepo.
   `src/MessageFiles.ts`, their rows; `src/FileStore.ts`, the bytes'
   service; `src/files` its R2 bucket (`messageFilesBucket.ts`), the
   removal and the sweep (`fileRemoval.ts`) and the bodies' limits
-  (`fileBodies.ts`). See "Message files on the server" below.
+  (`fileBodies.ts`). See "Message files on the server" below. Custom
+  emoji: `src/emojiRoutes.ts`, the routes; `src/CustomEmoji.ts`, the
+  service, its bytes in the same store (`customEmojiKey`) and its sweep;
+  `src/slack/slackEmojiImport.ts`, the import from Slack. See "Custom
+  emoji on the server" below.
   `src/messageWire.ts` is a message as the routes answer it
   (`toMessage`). Link previews: `src/LinkPreviews.ts`, the service
   (reading pages after a write, serving pictures);
@@ -441,8 +448,11 @@ A pnpm workspace run by Turborepo.
   words of "Needs attention"), `slackAutoSync.ts` auto-sync's states,
   limits and the held line, and `slackPictures.ts` a Slack author's
   picture address in the app's scheme and its limits, and
-  `linkPreviewPictures.ts` a link preview picture's, with no Effect
-  import.
+  `linkPreviewPictures.ts` a link preview picture's, and
+  `customEmojiNames.ts` (a custom emoji's name rule, its limits and a
+  custom reaction's form, `:name:`) and `customEmojiImages.ts` (what an
+  emoji's image may be, read from its bytes), with no Effect import.
+  `CustomEmoji.ts` holds the custom emoji routes' Schemas.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -476,7 +486,9 @@ A pnpm workspace run by Turborepo.
   (`messagePositions.ts`), and link previews (`linkPreviews.ts`, the
   operations and the pages' sweep; `linkPreviewRows.ts`, the stored
   column and its read; `linkPreviewUserReads.ts`, a person's count of
-  fetches across workspaces). It
+  fetches across workspaces), and custom emoji (`customEmoji.ts`; the
+  import from Slack in `slackEmojiImports.ts`, its plan in
+  `slackEmojiPlan.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -719,6 +731,14 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    our rows, only for people whose own connected account Slack says left
    or joined it. The switch, the list and every decision on a held or
    auto-synced channel take the owner's or admin's `WorkspaceMember`.
+   Custom emoji (`packages/db/src/customEmoji.ts`) are listed, added,
+   removed and served with the `WorkspaceMember`; turning a row the
+   caller's own insert just answered `ready` or `removing`, and the
+   emoji sweep, act for nobody by our own rows' ids. An import of
+   Slack's emoji starts with the owner's or admin's `WorkspaceMember`;
+   its steps and its sweep (`packages/db/src/slackEmojiImports.ts` lists
+   them) act for nobody, by the id of our own import row its queue
+   message carries, on that import's workspace's emoji only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -1350,6 +1370,103 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
   uploader: its rows count toward nobody's limits, are bounded by the
   copy's own steps (one file a step, its size from `files.info`), and an
   unfinished one is an unsent upload the sweep removes a day later.
+
+### Custom emoji on the server
+
+A workspace's own custom emoji (Settings › Emoji, issue #99) and the
+one-time import of the connected Slack workspace's. The routes and
+Schemas are the header of `packages/shared/src/CustomEmoji.ts`, the rules
+the headers of `packages/db/src/customEmoji.ts`, `slackEmojiImports.ts`
+and `slackEmojiPlan.ts`, the import's steps the header of
+`apps/server/src/slack/slackEmojiImport.ts`. The traps:
+
+- Messages and reactions keep an emoji's name, never its image: text
+  keeps `:name:` as written, a custom reaction is the string `:name:`
+  (`reactionOf` in `reactionEmoji.ts`). So an emoji removed, or never
+  imported, still shows as its name (the window's muted chip), and one
+  added later under that name shows in what was written before. Never
+  store an emoji's id in a message or a reaction.
+- A name is 1 to 30 of `a-z`, `0-9`, `-` and `_`, never a standard
+  emoji's (`customEmojiNameProblem`: `:smile:` stays Unicode), unique in
+  the workspace with its aliases (the primary key of
+  `custom_emoji_names`). 30, not Slack's longer limit, because `:name:`
+  must stay within `maxReactionEmojiLength` (32): every installed app
+  reads a reaction with `isShownEmoji`, which checks that length, and one
+  longer would make them refuse the whole page. An older app shows a
+  custom reaction as a pill of text.
+- A reaction's input is strict (`reactionOf`); a custom one new to the
+  message needs a ready emoji of that name in the workspace at the press
+  (else 404 `CustomEmojiNotFound`, `ReactionEmojiUnknown`), while one the
+  message already carries may always be added, so a name-only one counts
+  with the others; taking one back is always allowed. It counts toward
+  `maxReactionsPerMessage` and the room's toggle limit like any. In a
+  synced channel a custom reaction goes to Slack only by a name Slack
+  knows (`slack_emoji_names`, written by the import and kept when the
+  emoji is removed in Zeke, so taking back a reaction that went to Slack
+  takes it back there too), with the person's account; a Zeke-only one
+  stays in Zeke and needs no account. The rule is by name alone: a Zeke
+  emoji added by hand under the name of a removed Slack-imported one
+  reacts in Slack by that name (Slack shows its own picture). After
+  connecting another Slack
+  workspace a kept name may be unknown there: Slack's refusal shows as
+  "Not sent to Slack".
+  From Slack, a custom reaction is kept by name (`reactionOfSlackName`).
+- Bytes: the message files' store under `emoji/<workspace>/<emoji id>`
+  (`customEmojiKey`), stored for a hand add and an import alike by
+  `storeEmojiBytes` in `CustomEmoji.ts`, with a file's order: the row (`storing`) before any
+  byte, `ready` after, a removal turning it `removing` (its names freed
+  at once), the bytes deleted, then the row; the hourly sweep
+  (`CustomEmoji.sweep`) takes a row left `storing` for 15 minutes and
+  every `removing` one. No foreign key from `custom_emoji` to the
+  workspace, as for an unsent upload: code that ever deletes a workspace
+  removes its emoji's bytes first. The kind, size and sides come from
+  the bytes alone (`customEmojiImageOf`: PNG, JPEG, GIF or WebP, at most
+  256 KB and 512 pixels a side, never SVG). An upload is one request of
+  raw bytes with `content-type: application/octet-stream` (the CSRF rule
+  of raw bytes) and the name in the query.
+- Who added an emoji (`addedBy`) is answered to everyone but guests
+  (`canSeeCustomEmojiAdders`): a guest sees and uses the emoji, never the
+  names behind them.
+- The image route serves an emoji to every member, guests included, with
+  `nosniff`, the sandbox policy, `same-origin` and `private,
+max-age=31536000, immutable`: an id names one image for ever (a new
+  image is a new emoji). Never write over a ready emoji's key.
+- At most 2,000 per workspace (`maxCustomEmoji`), counted under the
+  workspace's emoji lock (`lockEmojiOf`, after the actor's member row,
+  advisory space 7303), being stored included. Everyone but guests adds;
+  owners and admins remove any and import; a member removes their own
+  (`workspacePermissions.ts`). Every change tells the room
+  `CustomEmojiChanged` (apps read the list again); it notifies nobody.
+- The import is one-time, pressable again (no `emoji_changed`, renames
+  or removals followed: the owner's decision). Its `emoji.list` call is
+  in the request, with the importing owner's or admin's own account,
+  which needs `emoji:read`: an optional scope asked for only by their
+  own connection made for it (`emoji: true`), so nobody else connects
+  again and a Slack app whose settings lack it breaks nothing else.
+  Without it the answer is 409 `SlackEmojiScopeMissing` saying who
+  connects again, never an error; a pause in `slack_pauses` or Slack's
+  429 is 429 `SlackEmojiTryLater`. The images are fetched in the
+  background on the history queue (`{ slackEmojiImportOf }`), ten a step
+  within 20 seconds, items leased by a materialized CTE (a derived table
+  with `limit` and `skip locked` can lease more than asked), only from
+  `emoji.slack-edge.com` (`isSlackEmojiAddress`; redirects by hand
+  within it; 256 KB; no token). An emoji whose name is the workspace's
+  own is left out (`clash`: Zeke's is kept); one already imported under
+  that name is not counted, nor is one an owner or admin removed
+  after an import (`slack_emoji_names.removed_at`, set by the removal:
+  it stays removed), while one whose bytes failed to store or whose step
+  stopped is tried again; an alias becomes
+  another name of its emoji. `emoji.list` has no pages (Slack documents
+  no `limit` or cursor for it): one call. A connection again by someone
+  who granted `emoji:read` keeps asking for it, with or without
+  `emoji: true` (`grantedScopes` of `startSlackConnectAttempt`), so it is
+  never lost.
+  The state is in Postgres, so a step that stops loses nothing: the next
+  claim undoes or counts an item a step left with a row, and the hourly
+  sweep (`sweepHistory`) sends an import that has not moved for ten
+  minutes again.
+- Never log an emoji's name, an address or an id;
+  `test/customEmoji.test.ts` checks the captured logs.
 
 ### Link previews on the server
 
@@ -4216,7 +4333,10 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   with the person's messages). `message_reactions` holds Zeke's own
   presses only. Reads count both in `reactionsOf`, leaving out removed
   rows, naming a matched one as the member and someone only in Slack
-  with `slack:<slack person id>` as the id. A custom emoji is skipped.
+  with `slack:<slack person id>` as the id. A custom emoji is kept by its
+  name, `:name:` (`reactionOfSlackName` in `slackText.ts`), whether or
+  not the workspace has it (see "Custom emoji on the server"); one with a
+  skin tone, or a name Zeke does not take, is skipped.
   `maxReactionsPerMessage` counts both tables, in `setReaction` too; a
   reaction from Slack past it is not kept (Slack allows more).
 - A person's match decides their messages' author. Every write of
@@ -5700,6 +5820,20 @@ for a maintainer to confirm, following `docs/operations/link-previews.md`.
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
 maintainer to confirm, following `docs/operations/two-computer-test.md`.
+
+Custom emoji and their import from Slack have run only in tests: the
+routes, rows and sweep against the local Postgres with an in-memory store
+in place of R2, and the import against the local stand-in for Slack
+(`emoji.list` and an emoji host serving images made in code). For a
+maintainer to confirm: `emoji.list` with a real user token holding
+`emoji:read` (its shape, and whether every image is on
+`emoji.slack-edge.com`), whether Slack keeps a person's earlier optional
+scopes when they connect again without asking for them (if not, an
+admin's later ordinary reconnect drops `emoji:read` and Import asks
+again), what Slack's page does when the app's settings lack a scope the
+address asks for, the history queue running the import's steps under
+`alchemy dev` and on Cloudflare, and the image route's year-long cache
+in the desktop app. There is no window for them yet (the next layer).
 
 ## Working agreements
 

@@ -16,7 +16,8 @@ import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMark
 /**
  * The user scopes Zeke always asks for: `oauth_config.scopes.user` in
  * `apps/server/slack/manifest.yaml` is these plus
- * {@link slackReadMarkScopes} (a test holds them equal).
+ * {@link slackReadMarkScopes}, {@link slackBotInviteScopes} and
+ * {@link slackEmojiScopes} (a test holds them equal).
  */
 export const slackRequiredUserScopes = [
   "channels:read",
@@ -60,14 +61,34 @@ export { grantsReadMarks, slackReadMarkScopes };
  */
 export { slackBotInviteScopes };
 
-/** The user scopes the authorize address asks for, with or without read marks' and the bot's invite. */
+/**
+ * The user scope that reads the Slack workspace's custom emoji
+ * (`emoji.list`, https://docs.slack.dev/reference/scopes/emoji.read), for
+ * an owner's or admin's import (`CustomEmoji.ts` in `@zeke/shared`). An
+ * optional scope (`user_optional`) asked for only by the importing
+ * person's own connection (`emoji: true` on the connect request), so
+ * nobody else connects again, and a Slack app whose settings lack it
+ * breaks nothing but that connection.
+ */
+export const slackEmojiScopes = ["emoji:read"] as const;
+
+/** Whether the scopes a person granted let their token read the workspace's emoji. */
+export const grantsEmojiRead = (grantedScopes: string) =>
+  slackEmojiScopes.every((scope) => grantedSet(grantedScopes).has(scope));
+
+/**
+ * The user scopes the authorize address asks for, with or without read
+ * marks', the bot's invite and the emoji's.
+ */
 export const slackUserScopesToAsk = (
   askReadMarks: boolean,
   askBotInvites = false,
+  askEmoji = false,
 ): ReadonlyArray<string> => [
   ...slackRequiredUserScopes,
   ...(askReadMarks ? slackReadMarkScopes : []),
   ...(askBotInvites ? slackBotInviteScopes : []),
+  ...(askEmoji ? slackEmojiScopes : []),
 ];
 
 /**

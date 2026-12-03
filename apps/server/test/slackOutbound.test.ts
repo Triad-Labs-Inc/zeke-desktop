@@ -32,6 +32,13 @@ import {
 import {
   ChannelList,
   channelMessagesPath,
+  CustomEmojiAdded,
+  CustomEmojiList,
+  SlackEmojiImport,
+  workspaceEmojiAddPath,
+  workspaceEmojiImportPath,
+  workspaceEmojiItemPath,
+  workspaceEmojiPath,
   MessageChanges,
   MessagePage,
   MessageSent,
@@ -55,8 +62,10 @@ import {
 } from "@zeke/shared";
 import { emojiOfSlackName } from "@zeke/shared/slackText";
 import { Effect } from "effect";
+import { gifOf, imageAnswer, pngOf } from "./emojiImages.ts";
 import {
   type FakeSlackMessage,
+  fakeGrantedScopes,
   fakeSlackSetUp,
   signedEventRequest,
   slackEvents,
@@ -562,6 +571,119 @@ describe("what members write in a channel synced with Slack", () => {
           assert.deepStrictEqual(
             after[0]?.reactions.map((reaction) => [reaction.emoji, reaction.count]),
             [[emojiOfSlackName("eyes"), 1]],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a custom emoji imported from Slack reacts in Slack by its name; a Zeke-only one stays in Zeke",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          team.slack.grantScopes(`${fakeGrantedScopes},emoji:read`);
+          const linked = yield* linkGeneral(team);
+          const parrot = "https://emoji.slack-edge.com/T0000TEST1/partyparrot/1.gif";
+          team.slack.setEmoji({ partyparrot: parrot });
+          team.slack.addPicture(parrot, () => imageAnswer(gifOf(32, 32, 2), "image/gif"));
+          yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceEmojiImportPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {}),
+            ),
+            200,
+            SlackEmojiImport,
+          );
+          yield* team.takeEmojiImport();
+          // Linus adds one of Zeke's own.
+          yield* expectJson(
+            yield* team.fetchSlack(workspaceEmojiAddPath(team.workspaceId, "fern"), {
+              method: "POST",
+              headers: { ...bearer(team.linus.token), "content-type": "application/octet-stream" },
+              body: new Blob([pngOf(32, 32).slice()]),
+            }),
+            200,
+            CustomEmojiAdded,
+          );
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "Ship it?", ts: nowTs(-10) }),
+          );
+          const [saved] = written(yield* mainList(team, linked));
+          const press = (emoji: string, session: TestSession = team.linus) =>
+            team.fetchSlack(
+              messageReactionPath(team.workspaceId, linked.channelId, saved?.id ?? "", emoji),
+              jsonRequest("PUT", session.token, {}),
+            );
+          assert.strictEqual((yield* press(":partyparrot:")).status, 200);
+          assert.strictEqual((yield* press(":fern:")).status, 200);
+          yield* team.takeOutbound();
+          assert.deepStrictEqual(
+            writesOf(team, "reactions.add").map((entry) => entry.form.name),
+            ["partyparrot"],
+          );
+          // Grace has no Slack account: a Zeke-only emoji needs none.
+          assert.strictEqual((yield* press(":fern:", team.grace)).status, 200);
+          const reactions = written(yield* mainList(team, linked))[0]?.reactions ?? [];
+          assert.deepStrictEqual(
+            reactions.map((reaction) => [reaction.emoji, reaction.count]),
+            [
+              [":partyparrot:", 1],
+              [":fern:", 2],
+            ],
+          );
+          // Slack's reaction of a custom emoji comes back by its name and counts with Zeke's.
+          yield* deliverAndTake(
+            team,
+            slackEvents.reaction(team.slack.teams.test.id, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "partyparrot",
+              channel: general,
+              ts: (yield* slackTsOf(team, saved?.id ?? ""))?.slackTs ?? "",
+            }),
+          );
+          const after = written(yield* mainList(team, linked))[0]?.reactions ?? [];
+          assert.deepStrictEqual(
+            after.map((reaction) => [reaction.emoji, reaction.count]),
+            [
+              [":partyparrot:", 2],
+              [":fern:", 2],
+            ],
+          );
+          // Removed in Zeke, the emoji is still Slack's: taking the reaction
+          // back takes it back there too.
+          const listed = yield* expectJson(
+            yield* team.fetchSlack(workspaceEmojiPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            CustomEmojiList,
+          );
+          const parrotId = listed.emoji.find((emoji) => emoji.name === "partyparrot")?.id ?? "";
+          const removed = yield* team.fetchSlack(
+            workspaceEmojiItemPath(team.workspaceId, parrotId),
+            {
+              method: "DELETE",
+              headers: { ...bearer(team.ada.token), "content-type": "application/json" },
+            },
+          );
+          assert.strictEqual(removed.status, 200);
+          const takeBack = yield* team.fetchSlack(
+            messageReactionPath(
+              team.workspaceId,
+              linked.channelId,
+              saved?.id ?? "",
+              ":partyparrot:",
+            ),
+            jsonRequest("DELETE", team.linus.token, {}),
+          );
+          assert.strictEqual(takeBack.status, 200);
+          yield* team.takeOutbound();
+          assert.deepStrictEqual(
+            writesOf(team, "reactions.remove").map((entry) => entry.form.name),
+            ["partyparrot"],
           );
         }),
       ),

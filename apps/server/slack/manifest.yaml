@@ -65,10 +65,16 @@ oauth_config:
       # Zeke Sync". Optional, so each person may decline it and still
       # connect; asked for only with SLACK_BOT=on.
       - groups:write.invites
+      # Only for importing the workspace's custom emoji (emoji.list) into
+      # Zeke. Optional, and asked for only by the owner or admin who
+      # imports, when they connect their own Slack account for it: nobody
+      # else connects again.
+      - emoji:read
     user_optional:
       - channels:write
       - groups:write
       - groups:write.invites
+      - emoji:read
     bot:
       - chat:write
       - chat:write.customize

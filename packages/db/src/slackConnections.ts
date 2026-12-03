@@ -741,6 +741,8 @@ export const findSlackAccountToken = (
   | {
       readonly slackTeamId: string;
       readonly slackUserId: string;
+      /** The scopes the person granted, Slack's comma-separated list. */
+      readonly scopes: string;
       readonly token: EncryptedSlackToken;
     }
   | undefined,
@@ -753,6 +755,7 @@ export const findSlackAccountToken = (
       .select({
         slackTeamId: slackAccounts.slackTeamId,
         slackUserId: slackAccounts.slackUserId,
+        scopes: slackAccounts.scopes,
         ciphertext: slackAccounts.tokenCiphertext,
         iv: slackAccounts.tokenIv,
         keyVersion: slackAccounts.tokenKeyVersion,
@@ -769,8 +772,49 @@ export const findSlackAccountToken = (
     const token = row === undefined ? undefined : tokenOf(row);
     return row === undefined || token === undefined
       ? undefined
-      : { slackTeamId: row.slackTeamId, slackUserId: row.slackUserId, token };
+      : { slackTeamId: row.slackTeamId, slackUserId: row.slackUserId, scopes: row.scopes, token };
   }).pipe(Effect.withSpan("findSlackAccountToken"));
+
+/**
+ * For an import of the workspace's custom emoji: whether the member's
+ * workspace is connected to Slack, and the member's own connected account
+ * with the scopes it was granted (`emoji:read` is optional) and its token.
+ * By the primary keys.
+ */
+export const findSlackEmojiReader = (
+  member: WorkspaceMember,
+): Effect.Effect<
+  {
+    readonly workspaceConnected: boolean;
+    readonly account: { readonly scopes: string; readonly token: EncryptedSlackToken } | undefined;
+  },
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [workspace] = yield* drizzle
+      .select({ slackTeamId: slackWorkspaces.slackTeamId })
+      .from(slackWorkspaces)
+      .where(
+        and(
+          eq(slackWorkspaces.workspaceId, member.workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (workspace === undefined) {
+      return { workspaceConnected: false, account: undefined };
+    }
+    const account = yield* findSlackAccountToken(member);
+    return {
+      workspaceConnected: true,
+      account:
+        account === undefined || account.slackTeamId !== workspace.slackTeamId
+          ? undefined
+          : { scopes: account.scopes, token: account.token },
+    };
+  }).pipe(Effect.withSpan("findSlackEmojiReader"));
 
 /**
  * The workspace's Zeke Sync bot token, while the workspace is connected
@@ -872,7 +916,9 @@ export const findReadySlackBotOfTeam = (
  * finish. Answers the attempt's id and the connected Slack workspace's
  * id (`null` while not connected), for the authorize address's `team`
  * hint: an `own` attempt's, and approving Zeke Sync in the connected Slack
- * workspace (`SLACK_BOT=on`).
+ * workspace (`SLACK_BOT=on`), and the scopes the member's own connected
+ * account granted (`null` with none), so the authorize address keeps
+ * asking for an optional scope they granted before (`emoji:read`).
  */
 export const startSlackConnectAttempt = (
   member: WorkspaceMember,
@@ -882,7 +928,11 @@ export const startSlackConnectAttempt = (
     readonly stateHash: string;
   },
 ): Effect.Effect<
-  { readonly attemptId: string; readonly connectedTeamId: string | null },
+  {
+    readonly attemptId: string;
+    readonly connectedTeamId: string | null;
+    readonly grantedScopes: string | null;
+  },
   | NotAWorkspaceMember
   | WorkspaceRoleNotAllowed
   | SlackNotConnectedHere
@@ -913,6 +963,18 @@ export const startSlackConnectAttempt = (
           return yield* new SlackNotConnectedHere();
         }
         const connectedTeamId = connected?.slackTeamId ?? null;
+        const [account] = yield* tx
+          .select({ scopes: slackAccounts.scopes })
+          .from(slackAccounts)
+          .where(
+            and(
+              eq(slackAccounts.workspaceId, member.workspaceId),
+              eq(slackAccounts.userId, member.userId),
+              eq(slackAccounts.status, "connected"),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        const grantedScopes = account?.scopes ?? null;
         const ofMember = and(
           eq(slackOAuthAttempts.workspaceId, member.workspaceId),
           eq(slackOAuthAttempts.userId, member.userId),
@@ -947,7 +1009,7 @@ export const startSlackConnectAttempt = (
           .returning({ id: slackOAuthAttempts.id })
           .pipe(
             Effect.mapError(toDatabaseError),
-            Effect.map(([row]) => ({ attemptId: row?.id ?? "", connectedTeamId })),
+            Effect.map(([row]) => ({ attemptId: row?.id ?? "", connectedTeamId, grantedScopes })),
           );
       }),
     );

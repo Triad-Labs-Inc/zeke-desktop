@@ -154,3 +154,97 @@ export const imageSizeOf = (bytes: Uint8Array): ImageSize | null => {
   }
   return null;
 };
+
+/** Whether a PNG has an `acTL` chunk before its first `IDAT`: an animated PNG. */
+const pngIsAnimated = (bytes: Uint8Array) => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 8;
+  while (at + 8 <= bytes.length) {
+    const length = view.getUint32(at);
+    if (startsWith(bytes, ascii("acTL"), at + 4)) {
+      return true;
+    }
+    if (startsWith(bytes, ascii("IDAT"), at + 4)) {
+      return false;
+    }
+    at += 12 + length;
+  }
+  return false;
+};
+
+/** Skips a GIF's data sub-blocks from `at`: answers where they end, or `undefined` when cut short. */
+const afterSubBlocks = (bytes: Uint8Array, start: number): number | undefined => {
+  let at = start;
+  while (at < bytes.length) {
+    const size = bytes[at] ?? 0;
+    if (size === 0) {
+      return at + 1;
+    }
+    at += 1 + size;
+  }
+  return undefined;
+};
+
+/** Whether a GIF holds more than one frame (image descriptor). */
+const gifIsAnimated = (bytes: Uint8Array) => {
+  const packed = bytes[10] ?? 0;
+  let at = 13 + ((packed & 0x80) === 0 ? 0 : 3 * 2 ** ((packed & 0x07) + 1));
+  let frames = 0;
+  while (at < bytes.length) {
+    const block = bytes[at];
+    if (block === 0x2c) {
+      frames += 1;
+      if (frames > 1) {
+        return true;
+      }
+      const localPacked = bytes[at + 9] ?? 0;
+      const table = (localPacked & 0x80) === 0 ? 0 : 3 * 2 ** ((localPacked & 0x07) + 1);
+      // The descriptor, its colour table, the LZW code size, then the data.
+      const end = afterSubBlocks(bytes, at + 10 + table + 1);
+      if (end === undefined) {
+        return false;
+      }
+      at = end;
+    } else if (block === 0x21) {
+      const end = afterSubBlocks(bytes, at + 2);
+      if (end === undefined) {
+        return false;
+      }
+      at = end;
+    } else {
+      return false;
+    }
+  }
+  return false;
+};
+
+/** Whether a WebP's extended header (`VP8X`) has its animation flag. */
+const webpIsAnimated = (bytes: Uint8Array) =>
+  startsWith(bytes, ascii("VP8X"), 12) && ((bytes[20] ?? 0) & 0x02) !== 0;
+
+/** An image's size, as {@link imageSizeOf} reads it, and whether it moves. */
+export interface ImageFacts extends ImageSize {
+  /** A GIF of more than one frame, an animated PNG (APNG), or an animated WebP. */
+  readonly animated: boolean;
+}
+
+/**
+ * The size `bytes` (an image's bytes) say and whether the image moves, or
+ * `null` when {@link imageSizeOf} says no size. Whether it moves reads the
+ * whole of what it is given: a PNG's chunks before its first `IDAT`, a
+ * GIF's blocks until a second frame, a WebP's extended header.
+ */
+export const imageFactsOf = (bytes: Uint8Array): ImageFacts | null => {
+  const size = imageSizeOf(bytes);
+  if (size === null) {
+    return null;
+  }
+  const animated = startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    ? pngIsAnimated(bytes)
+    : startsWith(bytes, ascii("GIF87a")) || startsWith(bytes, ascii("GIF89a"))
+      ? gifIsAnimated(bytes)
+      : startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8)
+        ? webpIsAnimated(bytes)
+        : false;
+  return { ...size, animated };
+};

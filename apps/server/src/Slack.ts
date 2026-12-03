@@ -91,6 +91,11 @@ import {
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectStarted,
+  type SlackEmojiImport,
+  type SlackEmojiScopeMissing,
+  type SlackEmojiTryLater,
+  type SlackNotConnected,
+  type SlackNotSetUp,
   SlackLinkNotFound,
   type SlackLinkNotPrivate,
   type SlackLinkNotPublic,
@@ -98,8 +103,6 @@ import {
   SlackMatchTaken,
   type SlackAutoSyncAction,
   type SlackAutoSyncList,
-  SlackNotConnected,
-  SlackNotSetUp,
   SlackOtherTeam,
   type MatchSlackPersonRequest,
   type SlackPeoplePage,
@@ -112,7 +115,7 @@ import {
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
-import { canManageSlack } from "@zeke/shared/workspacePermissions";
+import { canImportSlackEmoji, canManageSlack } from "@zeke/shared/workspacePermissions";
 import { grantsBotInvites, slackBotUsername } from "@zeke/shared/slackBot";
 import { slackIconPath } from "@zeke/shared/slackIcons";
 import { Context, DateTime, Duration, Effect, Option, Redacted, Result } from "effect";
@@ -159,6 +162,7 @@ import {
 } from "./slack/slackApi.ts";
 import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
 import {
+  grantsEmojiRead,
   grantsReadMarks,
   slackAuthorizeUrl,
   slackBotScopes,
@@ -211,6 +215,8 @@ import type { Picture } from "./otherSiteFetch.ts";
 import { makeSlackIcons } from "./slack/slackIcons.ts";
 import { noPictureCache, type PictureCache } from "./pictureCache.ts";
 import type { LinkPreviews } from "./LinkPreviews.ts";
+import { type EmojiImportStepResult, makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
+import { tellCustomEmojiChanged } from "./tellRooms.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -1060,6 +1066,36 @@ export class Slack extends Context.Service<
      * (`slackHistory.ts`'s `pickUp`). Logs a failure; never fails.
      */
     readonly sweepHistory: Effect.Effect<void>;
+
+    /**
+     * Where the member stands for importing the connected Slack
+     * workspace's custom emoji, and the workspace's last import
+     * (`slack/slackEmojiImport.ts`).
+     */
+    readonly emojiImport: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<SlackEmojiImport, WorkspacesUnavailable>;
+
+    /**
+     * Starts an import of Slack's custom emoji, owners and admins only, with
+     * their own Slack account's `emoji:read`; one running is answered as it
+     * is.
+     */
+    readonly startEmojiImport: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      SlackEmojiImport,
+      | SlackEmojiScopeMissing
+      | SlackEmojiTryLater
+      | SlackNotSetUp
+      | SlackNotConnected
+      | WorkspaceActionNotAllowed
+      | WorkspaceNotFound
+      | WorkspacesUnavailable
+    >;
+
+    /** One step of an import, for the history queue's consumer. Never fails. */
+    readonly takeEmojiImportStep: (importId: string) => Effect.Effect<EmojiImportStepResult>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -1111,6 +1147,9 @@ export class Slack extends Context.Service<
     fileRemovedInSlack: () => Effect.void,
     downloadFile: () => Effect.fail(workspacesUnavailable),
     sweepHistory: Effect.void,
+    emojiImport: () => Effect.fail(workspacesUnavailable),
+    startEmojiImport: () => Effect.fail(workspacesUnavailable),
+    takeEmojiImportStep: () => Effect.succeed({ kind: "ended" }),
   });
 
   /**
@@ -1523,6 +1562,19 @@ export class Slack extends Context.Service<
           ),
         );
       });
+
+    const emojiImports = makeSlackEmojiImport({
+      run,
+      slackApi,
+      store: options.fileStore,
+      withMemberToken:
+        setUp === undefined
+          ? undefined
+          : (member, token, call) => withStoredToken(setUp.tokenKeyBytes, member, token, call),
+      enqueue: options.work.enqueueEmojiImport,
+      tellChanged: (workspaceId) =>
+        tellCustomEmojiChanged(workspaceId).pipe(Effect.provideService(Rooms, rooms)),
+    });
 
     const withAccountToken = <A>(
       member: WorkspaceMember,
@@ -2432,13 +2484,21 @@ export class Slack extends Context.Service<
           // already connected (approving Zeke Sync re-runs the connection
           // there); with it off, the address is as it was before the bot.
           const askBot = setUp.botOn && request.purpose === "workspace";
+          // `emoji:read` only for an owner or admin, and only for a
+          // connection made for importing the emoji or by someone who
+          // granted it before (connecting again without it must not lose
+          // it): nobody else is asked for it.
+          const grantedEmojiRead =
+            started.grantedScopes !== null && grantsEmojiRead(started.grantedScopes);
+          const askEmoji =
+            canImportSlackEmoji(member.role) && (request.emoji === true || grantedEmojiRead);
           return {
             _tag: "SlackConnectStarted" as const,
             authorizeUrl: slackAuthorizeUrl({
               clientId: Redacted.value(setUp.clientId),
               state,
               redirectUri,
-              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn),
+              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn, askEmoji),
               ...(askBot ? { botScopes: slackBotScopes } : {}),
               team: request.purpose === "own" || askBot ? started.connectedTeamId : null,
             }),
@@ -2850,7 +2910,14 @@ export class Slack extends Context.Service<
         if (setUp !== undefined) {
           yield* history.pickUp(options.sweepOnly);
         }
+        yield* emojiImports.sweep(options.sweepOnly);
       }),
+
+      emojiImport: emojiImports.status,
+
+      startEmojiImport: emojiImports.start,
+
+      takeEmojiImportStep: emojiImports.step,
 
       sweep: Effect.gen(function* () {
         yield* run(

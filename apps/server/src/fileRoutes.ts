@@ -147,7 +147,7 @@ const piecesMissing = new FileNotReady({
  * The CSRF rule of a route whose body is raw bytes (see the top of this
  * file): `content-type: application/octet-stream`, exactly.
  */
-const requireOctetStream = HttpServerRequest.HttpServerRequest.pipe(
+export const requireOctetStream = HttpServerRequest.HttpServerRequest.pipe(
   Effect.flatMap((request) =>
     (request.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ===
     "application/octet-stream"
@@ -160,14 +160,14 @@ const requireOctetStream = HttpServerRequest.HttpServerRequest.pipe(
  * The request's body as the platform's own stream, or `None` without one.
  * The Worker and the tests both give a web `Request`.
  */
-const requestBody = Effect.gen(function* () {
+export const requestBody = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const web = yield* HttpServerRequest.toWeb(request).pipe(Effect.option);
   return Option.flatMap(web, (value) => Option.fromNullishOr(value.body));
 });
 
 /** The declared `content-length`, when there is one that is a whole number. */
-const declaredLength = Effect.map(HttpServerRequest.HttpServerRequest, (request) => {
+export const declaredLength = Effect.map(HttpServerRequest.HttpServerRequest, (request) => {
   const header = request.headers["content-length"];
   if (header === undefined || !/^[0-9]+$/.test(header)) {
     return undefined;

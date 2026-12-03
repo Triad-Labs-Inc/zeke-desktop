@@ -21,6 +21,7 @@ import { conditionsOutcomeOf } from "../src/downloads/preconditions.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
+import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { FileStore } from "../src/FileStore.ts";
 import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
@@ -137,6 +138,7 @@ const fetchWith = (downloads: Downloads["Service"], path: string, init?: Request
         Effect.provideService(Messages, Messages.unavailable),
         Effect.provideService(MessageFiles, MessageFiles.unavailable),
         Effect.provideService(FileStore, FileStore.unavailable),
+        Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
         Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
         Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
         Effect.provideService(Rooms, Rooms.unavailable),

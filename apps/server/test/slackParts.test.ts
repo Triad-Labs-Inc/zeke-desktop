@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Cause, Effect, Exit, Option, Redacted, Schema } from "effect";
 import { readFileSync } from "node:fs";
+import { retryAfterSecondsOf } from "../src/otherSiteFetch.ts";
 import {
   callSlack,
   makeSlackApi,
-  retryAfterOf,
   SlackFileRefused,
   SlackMissingScope,
   SlackNotInChannel,
@@ -19,6 +19,7 @@ import {
   slackBotEvents,
   slackBotInviteScopes,
   slackBotScopes,
+  slackEmojiScopes,
   slackReadMarkScopes,
   slackRequiredUserScopes,
   slackUserScopesToAsk,
@@ -262,9 +263,9 @@ describe("Slack's Web API", () => {
           ),
         );
         assert.instanceOf(offline, SlackUnavailable);
-        assert.strictEqual(retryAfterOf(null), 60);
-        assert.strictEqual(retryAfterOf("0"), 1);
-        assert.strictEqual(retryAfterOf("99999"), 3600);
+        assert.strictEqual(retryAfterSecondsOf(null), 60);
+        assert.strictEqual(retryAfterSecondsOf("0"), 1);
+        assert.strictEqual(retryAfterSecondsOf("99999"), 3600);
       }),
   );
 
@@ -331,13 +332,18 @@ describe("the app's settings file", () => {
   };
 
   it("asks for exactly the user scopes the server asks Slack for with SLACK_BOT=on", () => {
-    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true)]);
+    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true, true)]);
   });
 
-  it("marks exactly the scopes of read marks and the bot's invite optional", () => {
+  it("marks exactly the scopes of read marks, the bot's invite and the emoji optional", () => {
     assert.deepStrictEqual(scopesOf("user_optional"), [
       ...slackReadMarkScopes,
       ...slackBotInviteScopes,
+      ...slackEmojiScopes,
+    ]);
+    assert.deepStrictEqual(slackUserScopesToAsk(false, false, true), [
+      ...slackRequiredUserScopes,
+      ...slackEmojiScopes,
     ]);
     assert.deepStrictEqual(slackUserScopesToAsk(false), [...slackRequiredUserScopes]);
     assert.deepStrictEqual(slackUserScopesToAsk(true), [

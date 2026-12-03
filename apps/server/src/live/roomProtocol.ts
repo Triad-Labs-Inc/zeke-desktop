@@ -264,6 +264,10 @@ export interface RoomReaction {
  *   out and every app loads `GET channels` on every `SlackChanged` until
  *   the Worker is deployed: before this layer a `SlackChanged` never
  *   reloaded the channel list at all.
+ * - `CustomEmojiChanged`: the workspace's custom emoji changed (added,
+ *   removed, imported): tell every connection to read the list again. A
+ *   room from before it ignores it (or, older still, takes it for a
+ *   `SessionEnded` of no session); the apps' next check reloads.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -358,7 +362,8 @@ export type RoomCommand =
       readonly kind: "SlackChanged";
       /** Whether the channel list's links changed; missing from an older Worker. */
       readonly linksChanged?: boolean;
-    };
+    }
+  | { readonly kind: "CustomEmojiChanged" };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */
 export interface RoomCheck {

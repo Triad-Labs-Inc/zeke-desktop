@@ -7,6 +7,8 @@
     ".": "./src/index.ts",
     "./channelNames": "./src/channelNames.ts",
     "./conversationTitles": "./src/conversationTitles.ts",
+    "./customEmojiImages": "./src/customEmojiImages.ts",
+    "./customEmojiNames": "./src/customEmojiNames.ts",
     "./desktopDownloads": "./src/desktopDownloads.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
