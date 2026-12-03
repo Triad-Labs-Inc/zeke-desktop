@@ -89,6 +89,10 @@ export const IpcChannel = {
   linkSlackChannel: "slack:link-channel",
   unlinkSlackChannel: "slack:unlink-channel",
   addSlackBot: "slack:add-bot",
+  loadSlackAutoSync: "slack:load-auto-sync",
+  reportSlackAutoSyncShown: "slack:report-auto-sync-shown",
+  setSlackAutoSync: "slack:set-auto-sync",
+  decideSlackAutoSync: "slack:decide-auto-sync",
   slackLinkChoices: "slack:link-choices",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
@@ -289,6 +293,10 @@ export const slackChannels = [
   IpcChannel.linkSlackChannel,
   IpcChannel.unlinkSlackChannel,
   IpcChannel.addSlackBot,
+  IpcChannel.loadSlackAutoSync,
+  IpcChannel.reportSlackAutoSyncShown,
+  IpcChannel.setSlackAutoSync,
+  IpcChannel.decideSlackAutoSync,
   IpcChannel.slackLinkChoices,
 ] as const;
 
@@ -707,6 +715,36 @@ export interface ZekeApi {
     workspaceId: string,
     slackChannelId: string,
     linkId: string,
+  ): Promise<SlackViewEncoded>;
+  /** Loads auto-sync's held and auto-synced channels (owners and admins). */
+  loadSlackAutoSync(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /**
+   * The window shows auto-sync's list of the workspace on screen, or no
+   * longer does: hidden, the main process drops it and reloads nothing.
+   */
+  reportSlackAutoSyncShown(
+    accountId: string,
+    workspaceId: string,
+    shown: boolean,
+  ): Promise<SlackViewEncoded>;
+  /** Turns "New Slack channels" on or off. Owners and admins. */
+  setSlackAutoSync(accountId: string, workspaceId: string, on: boolean): Promise<SlackViewEncoded>;
+  /**
+   * Decides for a held or auto-synced Slack channel (the tab's `id`): link
+   * it to the Zeke channel it clashed with (for a private one, with the
+   * `key` of who would newly see its history, as confirmed), create it
+   * under `name`, dismiss it, or Undo. Owners and admins. Answers once the
+   * server did.
+   */
+  decideSlackAutoSync(
+    accountId: string,
+    workspaceId: string,
+    slackChannelId: string,
+    action:
+      | { readonly kind: "link"; readonly confirmNewlySee?: string }
+      | { readonly kind: "create"; readonly name: string }
+      | { readonly kind: "skip" }
+      | { readonly kind: "undo" },
   ): Promise<SlackViewEncoded>;
   /** The Zeke channels the link dialog may offer for a Slack channel (the tab's `id`), from the server. */
   slackLinkChoices(

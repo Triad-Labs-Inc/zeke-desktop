@@ -3,6 +3,7 @@ import {
   isSlackAuthorizeUrl,
   type MatchSlackPersonRequest,
   NotSignedIn,
+  type SlackAutoSyncAction,
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectPurpose,
@@ -43,6 +44,7 @@ import {
   withoutHeldCode,
   workspaceKey,
 } from "./slackLists.ts";
+import { makeAutoSyncActions } from "./slackAutoSyncActions.ts";
 import { makeChannelsActions } from "./slackChannelsActions.ts";
 import { noticeFor, slackNotices } from "./slackNotices.ts";
 import { makePeopleActions } from "./slackPeopleActions.ts";
@@ -106,6 +108,13 @@ export { slackNotices } from "./slackNotices.ts";
  * turns a link off (`unlinkChannel`), choosing among the channels the
  * server offers (`slackLinkChoices`); the row takes the server's answer
  * at once, and the tab and the connection load again after it.
+ *
+ * "Auto-sync new channels" (`slackAutoSyncActions.ts`): an owner or admin
+ * turns it on or off (`setAutoSync`), and its list of held and
+ * auto-synced channels is held only while the window shows Settings ›
+ * Slack to someone who may change it (`setAutoSyncShown`), where they
+ * link a held channel to the Zeke channel of its name, create it under
+ * another name, dismiss it, or Undo an auto-synced one (`decideAutoSync`).
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
  * live open and passed check, which loads the People and Channels tabs'
@@ -267,6 +276,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       // The tabs' first pages, if the window asked while they could not start.
       yield* Effect.forkIn(people.loadWanted, scope);
       yield* Effect.forkIn(channels.loadWanted, scope);
+      yield* Effect.forkIn(autoSync.loadWanted, scope);
     }).pipe(Semaphore.withPermit(followLock));
 
     /** The account's session for an action on the workspace on screen, or `undefined`. */
@@ -578,15 +588,16 @@ const makeSlack = ({ build }: SlackSettings) =>
     /**
      * Runs an action on the workspace on screen that answers its
      * connection (a disconnect of the person's own account, a Refresh from
-     * Slack), kept out for that workspace meanwhile. A failure stays on
-     * the row it was taken from, for Try again (`withActionFailed`).
+     * Slack, a turn of "New Slack channels"), kept out for that workspace
+     * meanwhile. A failure stays on the row it was taken from, for Try
+     * again (`withActionFailed`).
      */
     const runWorkspaceAction = (
-      action: "disconnectingAccount" | "refreshing",
+      action: "disconnectingAccount" | "refreshing" | "switchingAutoSync",
       accountId: string,
       workspaceId: string,
       call: (token: string) => Effect.Effect<SlackConnection, SlackCallFailure>,
-      failed: { readonly log: string; readonly notAllowed?: string },
+      failed: { readonly log: string; readonly notAllowed?: string; readonly on?: boolean },
     ) =>
       Effect.gen(function* () {
         yield* setNotice(null);
@@ -616,7 +627,11 @@ const makeSlack = ({ build }: SlackSettings) =>
             action,
             accountId,
             workspaceId,
-            noticeFor(answer.failure, failed.notAllowed),
+            {
+              notice: noticeFor(answer.failure, failed.notAllowed),
+              canRetry: answer.failure instanceof ServerUnreachable,
+              ...(failed.on === undefined ? {} : { on: failed.on }),
+            },
           ),
         );
         yield* afterRefusal(session, workspaceId, answer.failure);
@@ -662,6 +677,32 @@ const makeSlack = ({ build }: SlackSettings) =>
       botAdded: tellBotFollowers,
     });
 
+    const autoSync = makeAutoSyncActions({
+      server,
+      getState: Ref.get(state),
+      modifyState,
+      updateState,
+      sessionFor,
+      afterRefusal,
+      reloadConnection: reload,
+      reloadChannels: channels.reloadChannels,
+      inBackground: (effect) => Effect.forkIn(effect, scope).pipe(Effect.asVoid),
+    });
+
+    // The list loads again after it: what auto-sync holds may follow the switch.
+    const setAutoSync = (accountId: string, workspaceId: string, on: boolean) =>
+      runWorkspaceAction(
+        "switchingAutoSync",
+        accountId,
+        workspaceId,
+        (token) => server.setSlackAutoSync(token, workspaceId, on),
+        {
+          log: "Turning Slack's auto-sync failed",
+          notAllowed: slackNotices.notAllowedAutoSync,
+          on,
+        },
+      ).pipe(Effect.andThen(Effect.forkIn(autoSync.reloadAutoSync, scope)), Effect.asVoid);
+
     const refresh = Effect.gen(function* () {
       yield* setNotice(null);
       const { target } = yield* Ref.get(state);
@@ -681,6 +722,7 @@ const makeSlack = ({ build }: SlackSettings) =>
         // Only while the window shows each tab: hidden, none are held.
         yield* people.reloadPeople;
         yield* channels.reloadChannels;
+        yield* autoSync.reloadAutoSync;
       }
     });
 
@@ -713,6 +755,10 @@ const makeSlack = ({ build }: SlackSettings) =>
       slackLinkChoices: channels.linkChoices,
       unlinkChannel: channels.unlinkChannel,
       addBot: channels.addBot,
+      loadAutoSync: autoSync.loadAutoSync,
+      setAutoSyncShown: autoSync.setAutoSyncShown,
+      setAutoSync,
+      decideAutoSync: autoSync.decide,
       followBot: (follower: Effect.Effect<void>) =>
         Effect.sync(() => {
           botFollowers.push(follower);
@@ -804,6 +850,22 @@ export class Slack extends Context.Service<
       workspaceId: string,
       slackChannelId: string,
       linkId: string,
+    ): Effect.Effect<void>;
+    /** Loads auto-sync's list of the workspace on screen (owners and admins). */
+    loadAutoSync(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /** The window shows auto-sync's list of the workspace on screen, or no longer does. */
+    setAutoSyncShown(accountId: string, workspaceId: string, shown: boolean): Effect.Effect<void>;
+    /** Turns "New Slack channels" on or off (owners and admins). */
+    setAutoSync(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
+    /**
+     * Decides for a held or auto-synced Slack channel (the tab's `id`):
+     * link, create under a name, dismiss, or Undo (owners and admins).
+     */
+    decideAutoSync(
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+      action: SlackAutoSyncAction,
     ): Effect.Effect<void>;
     /**
      * Runs `follower` whenever the Zeke Sync bot's state changes in the

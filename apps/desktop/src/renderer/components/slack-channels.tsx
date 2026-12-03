@@ -5,6 +5,7 @@ import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { ChannelsBody, type SlackChannelRow } from "./slack-channel-rows.tsx";
+import { decide, UndoAutoSyncDialog } from "./slack-auto-sync.tsx";
 import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
 
 /**
@@ -35,6 +36,11 @@ import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
  * A linked row says "Copying history · 62%" while its history is copied:
  * the channel list's copy of that, which the rooms update while it runs,
  * wins over the tab's own, as old as its last load.
+ *
+ * A row auto-sync linked says "New from Slack" for a week, and, for an
+ * owner or admin while nobody wrote in it from Zeke (auto-sync's list,
+ * which Settings holds for them, says `canUndo`), offers Undo, which asks
+ * first (`UndoAutoSyncDialog`); one refused says why under the row.
  */
 export function SlackChannels({
   view,
@@ -64,6 +70,9 @@ export function SlackChannels({
   const [linking, setLinking] = useState<SlackChannelRow | undefined>(undefined);
   const [stopping, setStopping] = useState<SlackChannelRow | undefined>(undefined);
   const [dialogNotice, setDialogNotice] = useState<string | null>(null);
+  const [undoing, setUndoing] = useState<SlackChannelRow | null>(null);
+  // The Undo last pressed: its dialog gives it the focus back while it is there.
+  const lastUndo = useRef<HTMLElement | null>(null);
   // The switch last pressed: the dialogs give it the focus back.
   const lastSwitch = useRef<HTMLElement | null>(null);
   const { act } = slack;
@@ -111,6 +120,23 @@ export function SlackChannels({
         onSendAgain={sendAgain}
         onTryAgain={searchAgain}
         onMore={() => void act(() => window.zeke.moreSlackChannels(accountId, workspaceId))}
+        autoSync={view.autoSync}
+        onUndo={(row, element) => {
+          lastUndo.current = element;
+          setUndoing(row);
+        }}
+        onRetryUndo={(slackChannelId) =>
+          void act(() => decide(view, slackChannelId, { kind: "undo" }))
+        }
+      />
+      <UndoAutoSyncDialog
+        row={undoing}
+        view={view}
+        slack={slack}
+        finalFocus={() =>
+          lastUndo.current?.isConnected === true ? lastUndo.current : lastSwitch.current
+        }
+        onClose={() => setUndoing(null)}
       />
       <LinkDialog
         row={linking}

@@ -45,12 +45,16 @@ export const historyLineDay = (sentAt: string, now: Date = new Date()) => {
  * linked to a channel that had messages (`SlackLinkedLine` in
  * `message-rows.tsx`): its Slack name then, and the day it was linked
  * (`sentAt`), in the person's locale, with the year when not `now`'s.
+ * A channel auto-sync made and linked (`automatic`) says "Linked to Slack
+ * #general automatically on 5 June".
  */
 export const slackLinkedWords = (
   slackChannelName: string,
   sentAt: string,
+  automatic = false,
   now: Date = new Date(),
-) => `Linked to Slack #${slackChannelName} on ${historyLineDay(sentAt, now)}`;
+) =>
+  `Linked to Slack #${slackChannelName}${automatic ? " automatically" : ""} on ${historyLineDay(sentAt, now)}`;
 
 /** "Copying history · 62%", the words of a copy still running. */
 export const copyingHistoryLabel = (percent: number) => `Copying history · ${percent}%`;

@@ -1057,6 +1057,25 @@ describe("ServerApi conversation calls", () => {
     }),
   );
 
+  it.effect("read how many people a refused Link to it would let see a channel's history", () =>
+    Effect.gen(function* () {
+      const [counted, uncounted] = yield* Effect.all([
+        withFetch(
+          answering(409, { _tag: "SlackLinkWidensAccess", message: "Confirm them.", count: 3 }),
+          (api) =>
+            api
+              .decideSlackAutoSync("token", workspaceId, "row", { kind: "link" })
+              .pipe(Effect.flip),
+        ),
+        withFetch(answering(409, { _tag: "SlackLinkWidensAccess" }), (api) =>
+          api.decideSlackAutoSync("token", workspaceId, "row", { kind: "link" }).pipe(Effect.flip),
+        ),
+      ]);
+      assert.deepInclude(counted, { _tag: "SlackLinkWidensAccess", count: 3 });
+      assert.deepInclude(uncounted, { _tag: "SlackLinkWidensAccess", count: 0 });
+    }),
+  );
+
   it.effect("read a person who left as our server's refusal, never as an outage", () =>
     Effect.gen(function* () {
       const memberGone = answering(404, { _tag: "MemberNotFound", message: "Gone." });

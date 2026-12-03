@@ -425,8 +425,28 @@ describe("a Slack channel linked to a channel that had messages", () => {
       "Linked to Slack #general on 20 November",
     );
     expect(within(list).getAllByRole("button", { name: /History from Slack/ })).toHaveLength(1);
-    expect(slackLinkedWords("random", "2025-12-05T09:00:00.000Z", now)).toBe(
+    expect(slackLinkedWords("random", "2025-12-05T09:00:00.000Z", false, now)).toBe(
       "Linked to Slack #random on 5 December 2025",
+    );
+  });
+
+  it("says a channel auto-sync made and linked was linked automatically", async () => {
+    const automaticLine = {
+      ...linkedLine,
+      event: { slackChannelName: "launch-spring", automatic: true as const },
+    };
+    const list = await show({ state: "done", percent: 100, since: null }, [
+      copied(4970, "2026-06-05T09:00:00.000Z", "Slack second"),
+      automaticLine,
+    ]);
+    const line = within(list)
+      .getAllByRole("listitem")
+      .find((item) => item.hasAttribute("data-slack-linked-line"));
+    expect(line?.querySelector("p")?.textContent).toBe(
+      "Linked to Slack #launch-spring automatically on 20 November",
+    );
+    expect(slackLinkedWords("random", "2025-12-05T09:00:00.000Z", true, now)).toBe(
+      "Linked to Slack #random automatically on 5 December 2025",
     );
   });
 });

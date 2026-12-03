@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { AccountId } from "./DesktopAccounts.ts";
 import {
   MatchSlackPersonRequest,
+  SlackAutoSyncAction,
   SlackChannel,
   SlackConnectPurpose,
   slackConnectionFields,
@@ -159,6 +160,48 @@ export const SlackLinkChoicesView = Schema.Union([
 
 export type SlackLinkChoicesView = typeof SlackLinkChoicesView.Type;
 
+/**
+ * "Auto-sync new channels" as the main process holds it for an owner or
+ * admin while the window shows Settings › Slack: the held channels and
+ * those auto-sync linked (`GET …/slack/auto-sync`), and the decisions on
+ * them. Never a Slack id: a channel's `id` is the Channels tab's.
+ */
+export const SlackAutoSyncView = Schema.Struct({
+  /** `loading` until the first answer, `unreachable` when the last load failed. */
+  status: SlackStatus,
+  /** The channels waiting for an owner or admin: a Zeke channel has their name. */
+  held: Schema.Array(SlackChannel),
+  /** The channels auto-sync linked, newest first, each saying whether Undo may still work. */
+  synced: Schema.Array(SlackChannel),
+  /** How many held private channels the list leaves out: the person is not in them in Slack. */
+  heldPrivateUnseen: Schema.Number,
+  /** The last load was refused for the person's role. */
+  refused: Schema.Boolean,
+  /** The channels (by `id`) a decision is out for. */
+  deciding: Schema.Array(Schema.String),
+  /**
+   * The channels (by `id`) whose decision ended without the list as it is
+   * now: their actions are not offered until the reload brings it.
+   */
+  outdated: Schema.Array(Schema.String),
+  /**
+   * The decisions that failed, each shown where it was taken (the held
+   * row, or the Channels tab's row for Undo), with Try again, which sends
+   * the same action, only when `canRetry`: the server could not be reached.
+   */
+  failures: Schema.Array(
+    Schema.Struct({
+      slackChannelId: Schema.String,
+      channelName: Schema.String,
+      notice: Schema.String,
+      action: SlackAutoSyncAction,
+      canRetry: Schema.Boolean,
+    }),
+  ),
+});
+
+export type SlackAutoSyncView = typeof SlackAutoSyncView.Type;
+
 /** The workspace on screen and its Slack connection. */
 export const SlackWorkspaceView = Schema.Struct({
   accountId: AccountId,
@@ -188,6 +231,17 @@ export const SlackWorkspaceView = Schema.Struct({
   people: Schema.NullOr(SlackPeopleView),
   /** The Channels tab, or `null` while the window does not show it. */
   channels: Schema.NullOr(SlackChannelsView),
+  /** Auto-sync's list, or `null` while the window does not show it. */
+  autoSync: Schema.NullOr(SlackAutoSyncView),
+  /** Whether turning "New Slack channels" on or off is out. */
+  switchingAutoSync: Schema.Boolean,
+  /**
+   * Why the last turn of "New Slack channels" failed, shown under its row,
+   * with Try again (which asks for `on` again) only when `canRetry`.
+   */
+  autoSyncSwitchFailure: Schema.NullOr(
+    Schema.Struct({ notice: Schema.String, on: Schema.Boolean, canRetry: Schema.Boolean }),
+  ),
 });
 
 export type SlackWorkspaceView = typeof SlackWorkspaceView.Type;

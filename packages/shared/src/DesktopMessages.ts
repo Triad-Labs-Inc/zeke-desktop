@@ -41,6 +41,8 @@ export type MessageEventView = typeof MessageEventView.Type;
  */
 export const SlackLinkedEventView = Schema.Struct({
   slackChannelName: Schema.String,
+  /** Auto-sync linked it ("Linked to Slack #name automatically on <day>"); left out otherwise. */
+  automatic: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type SlackLinkedEventView = typeof SlackLinkedEventView.Type;

@@ -196,10 +196,12 @@ const nameHint = "Lowercase letters, numbers, hyphens and underscores.";
 /**
  * The "Channel name" field of the create and rename dialogs. What people
  * type is turned into a channel name's shape as they type (see
- * `toChannelName`); `problem` shows under it once they tried to save a
- * name that still does not fit.
+ * `toChannelName`); the rule shows under it while `showProblem` and the
+ * name does not fit: the create and rename dialogs pass it once a save was
+ * tried, the Slack auto-sync's create (`slack-auto-sync.tsx`) whenever the
+ * name is not empty.
  */
-function ChannelNameField({
+export function ChannelNameField({
   value,
   onChange,
   showProblem,

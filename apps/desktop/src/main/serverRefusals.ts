@@ -16,11 +16,15 @@ import {
   SlackFileUnreachable,
   SlackAccountNeeded,
   SlackAlreadyConnected,
+  SlackAutoSyncKept,
+  SlackAutoSyncNotFound,
   SlackChannelNotFound,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
+  SlackLinkNotPublic,
   SlackLinkTaken,
+  SlackLinkWidensAccess,
   SlackMatchTaken,
   SlackNotConnected,
   SlackNotSetUp,
@@ -79,6 +83,11 @@ export const refusalSentence = (failure: WorkspaceActionNotAllowed) =>
 /** The longest refusal sentence kept; a longer one is not our server's, and is dropped. */
 const refusalSentenceMaxLength = 300;
 
+/** How many people a refused "Link to it" would let newly see a private channel's history. */
+const WidensAccessBody = Schema.Struct({
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
 const RefusalMessageBody = Schema.Struct({
   message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(refusalSentenceMaxLength)),
 });
@@ -89,9 +98,19 @@ const RefusalMessageBody = Schema.Struct({
  * {@link refusalSentence}), or a `SlackAccountNeeded` whose sentence is
  * not the usual one (`slackPostedAsYouRefusal`: an edit or a delete of a
  * message posted to Slack as its author, whose account is gone; see
- * {@link slackAccountSentence}).
+ * {@link slackAccountSentence}), or a `SlackLinkWidensAccess` with the
+ * count of its body.
  */
 export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
+  if (refusal instanceof SlackLinkWidensAccess) {
+    const widened = Schema.decodeUnknownOption(WidensAccessBody)(body);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed (`refusal` is one), with the count its body says
+    return (
+      Option.isSome(widened)
+        ? new SlackLinkWidensAccess({ message: "", count: widened.value.count })
+        : refusal
+    ) as typeof refusal;
+  }
   if (!(refusal instanceof WorkspaceActionNotAllowed) && !(refusal instanceof SlackAccountNeeded)) {
     return refusal;
   }
@@ -259,6 +278,24 @@ export const slackLinkTaken = new SlackLinkTaken({ message: "That channel is lin
 
 /** Only linking answers it: a private Slack channel to a public Zeke channel. */
 export const slackLinkNotPrivate = new SlackLinkNotPrivate({ message: "Not a private channel." });
+
+/** Only auto-sync's "Link to it" answers it: a public Slack channel to a private Zeke channel. */
+export const slackLinkNotPublic = new SlackLinkNotPublic({ message: "Not a public channel." });
+
+/** Only auto-sync's decisions answer it: no such held or auto-synced channel. */
+export const slackAutoSyncNotFound = new SlackAutoSyncNotFound({
+  message: "No such channel to decide for.",
+});
+
+/**
+ * Only auto-sync's "Link to it" answers it: people would newly see a held
+ * private channel's history, unconfirmed. Its `count` is read from the
+ * body ({@link withSentence}); 0 when the body says none.
+ */
+export const slackLinkWidensAccess = new SlackLinkWidensAccess({ message: "", count: 0 });
+
+/** Only auto-sync's Undo answers it: someone wrote in the channel from Zeke. */
+export const slackAutoSyncKept = new SlackAutoSyncKept({ message: "The channel stays." });
 
 /** Only unlinking answers it: no such link. */
 export const slackLinkNotFound = new SlackLinkNotFound({ message: "No such link." });

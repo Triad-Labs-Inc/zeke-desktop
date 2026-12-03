@@ -194,7 +194,10 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       message.event === null
         ? null
         : Predicate.isTagged(message.event, "SlackLinked")
-          ? { slackChannelName: message.event.slackChannelName }
+          ? {
+              slackChannelName: message.event.slackChannelName,
+              ...(message.event.automatic === true ? { automatic: true as const } : {}),
+            }
           : {
               people: message.event.people.map((person) => ({
                 userId: person.userId,
