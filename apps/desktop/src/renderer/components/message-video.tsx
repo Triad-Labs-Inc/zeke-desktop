@@ -288,7 +288,10 @@ function VideoPlayer({
     <div
       ref={frame}
       data-video-player=""
-      className={cn("absolute inset-0 bg-black", !shown && "cursor-none")}
+      // A container, so a narrow tile (a portrait video) drops its time from the
+      // bar and keeps every control on screen. 16rem is about the narrowest bar
+      // that holds the time, four buttons and a usable seek bar.
+      className={cn("@container absolute inset-0 bg-black", !shown && "cursor-none")}
       onPointerMove={showControls}
       onKeyDown={showControls}
       onPointerLeave={() => {
@@ -331,7 +334,7 @@ function VideoPlayer({
       <div
         data-video-controls=""
         className={cn(
-          "absolute inset-x-0 bottom-0 flex h-11 items-center gap-2.5 bg-video-bar px-2.5 text-white transition-opacity duration-200",
+          "absolute inset-x-0 bottom-0 flex h-11 items-center gap-2.5 bg-video-bar px-2.5 text-white transition-opacity duration-200 @max-[16rem]:gap-1.5 @max-[16rem]:px-1.5",
           // The keyboard in the bar keeps it shown: a focus ring never hides with it.
           shown
             ? "opacity-100"
@@ -345,7 +348,9 @@ function VideoPlayer({
         >
           {playing ? <PauseIcon className="fill-current" /> : <PlayIcon className="fill-current" />}
         </ControlButton>
-        <span className="shrink-0 text-xs/4 tabular-nums">{playbackLine(current, length)}</span>
+        <span className="shrink-0 text-xs/4 tabular-nums @max-[16rem]:hidden">
+          {playbackLine(current, length)}
+        </span>
         <SeekBar
           currentMillis={current}
           durationMillis={length}
@@ -353,6 +358,7 @@ function VideoPlayer({
           valueText={playbackWords(current, length)}
           stepMillis={seekStepMillis}
           onSeek={seek}
+          className="min-w-8"
         />
         <ControlButton
           label={muted ? "Turn sound on" : "Turn sound off"}
