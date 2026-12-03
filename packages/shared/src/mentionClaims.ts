@@ -185,8 +185,10 @@ const halfToken = /<[@!][A-Za-z0-9_-]*$/;
  * hand only, which never hold them. The name is written as
  * {@link plainWords} writes it, and its `@` after a backslash where the
  * text has a `<` just before it, so it can never make a token or change
- * how its neighbours read; a token the cut left half written is dropped,
- * so no part of an id shows. With no Slack name, the excerpt is
+ * how its neighbours read; an unfinished token at the very end (one the
+ * cut left half written, here or in Postgres before the server passes it
+ * in, so the local `cut` cannot tell) is dropped, so no part of an id
+ * shows. With no Slack name, the excerpt is
  * `excerptOf`'s exactly, so excerpts the server answered before stay as
  * they were.
  *

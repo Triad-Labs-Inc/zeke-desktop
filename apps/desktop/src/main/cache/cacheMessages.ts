@@ -123,7 +123,9 @@ const deletedAtOf = (message: Message) =>
     : DateTime.formatIso(message.deletedAt);
 const encodeEvent = Schema.encodeSync(Schema.Union([MessageEvent, SlackLinkedEvent]));
 const encodeMentions = Schema.encodeSync(MessageMentions);
-const decodeMentionsColumn = Schema.decodeUnknownSync(Schema.NullOr(MessageMentions));
+const decodeMentionsColumn = unusableOnFailure(
+  Schema.decodeUnknownSync(Schema.NullOr(MessageMentions)),
+);
 
 /**
  * The Slack names of a `mentions` column (`slackNamesOf`), for a reply's
