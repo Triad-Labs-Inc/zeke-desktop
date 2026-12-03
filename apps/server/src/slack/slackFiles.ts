@@ -19,6 +19,7 @@ import {
 import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
 import {
   detectFileKind,
+  detectMediaKind,
   type FileKind,
   filePieceSize,
   filePreviewMaxSize,
@@ -482,6 +483,9 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
           finishSlackFileCopy(copy, {
             fileId,
             kind,
+            // A video, a sound or a PDF plays or reads in Zeke too, with no
+            // poster or length: Slack's word for them is not taken.
+            media: detectMediaKind(streamed.head),
             width: size?.width ?? null,
             height: size?.height ?? null,
             preview: stored,

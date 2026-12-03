@@ -1,7 +1,7 @@
 import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
 import { writtenExcerptOf } from "@zeke/shared/mentionClaims";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
-import { fileKinds } from "@zeke/shared/messageFileRules";
+import { fileKinds, mediaKinds } from "@zeke/shared/messageFileRules";
 import { slackFileDownloadReasons } from "@zeke/shared/slackFiles";
 import { canReadChannel } from "@zeke/shared/workspacePermissions";
 import {
@@ -28,6 +28,7 @@ import {
   linkPreviewsOf,
   storedLinkPreviewsOfRow,
 } from "./linkPreviewRows.ts";
+import { fileMediaOf } from "./messageFileRows.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
 import {
   type MessageKind,
@@ -603,8 +604,11 @@ const FilesRow = Schema.Array(
     name: Schema.String,
     size: Schema.Number,
     kind: Schema.NullOr(Schema.Literals(fileKinds)),
+    mediaKind: Schema.NullOr(Schema.Literals(mediaKinds)),
     width: Schema.NullOr(Schema.Number),
     height: Schema.NullOr(Schema.Number),
+    durationMs: Schema.NullOr(Schema.Number),
+    pageCount: Schema.NullOr(Schema.Number),
     hasPreview: Schema.Boolean,
   }),
 );
@@ -871,7 +875,13 @@ export const toChannelMessages = (
         deletedAt: row.deletedAt,
         // A deleted message has none: its delete deleted them.
         reactions: row.reactions === null || deleted ? [] : decodeReactions(row.reactions),
-        files: deleted || row.files === null ? [] : decodeFiles(row.files),
+        files:
+          deleted || row.files === null
+            ? []
+            : decodeFiles(row.files).map(({ mediaKind, durationMs, pageCount, ...file }) => ({
+                ...file,
+                media: fileMediaOf({ mediaKind, durationMs, pageCount }),
+              })),
         filesNotCopied: deleted ? 0 : row.filesNotCopied,
         slackAuthor:
           deleted ||
@@ -1152,7 +1162,8 @@ export const selectMessages = (
         select coalesce(
           json_agg(json_build_object(
             'id', sent.id, 'name', sent.name, 'size', sent.size, 'kind', sent.kind,
-            'width', sent.width, 'height', sent.height,
+            'mediaKind', sent.media_kind, 'width', sent.width, 'height', sent.height,
+            'durationMs', sent.duration_ms, 'pageCount', sent.page_count,
             'hasPreview', sent.preview_size is not null)
             order by sent.position),
           '[]'::json)

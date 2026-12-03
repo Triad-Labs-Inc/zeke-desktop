@@ -1,6 +1,7 @@
 import type { ChannelAccess } from "@zeke/db";
 import {
   detectFileKind,
+  detectMediaKind,
   fileContentTypes,
   fileNameMaxLength,
   FileNotReady,
@@ -14,11 +15,15 @@ import {
   InvalidWorkspaceRequest,
   isPreviewKind,
   maxFileSize,
+  mediaContentTypes,
+  mediaFamilies,
+  mediaKindsWithPreview,
   pieceLengthOf,
   piecesOf,
   StartFileUploadRequest,
   WorkspacesUnavailable,
 } from "@zeke/shared";
+import type { FileKind, MediaKind } from "@zeke/shared/messageFileRules";
 import { Effect, Option } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -68,8 +73,9 @@ import { signedInAccess } from "./signedInRequests.ts";
  *   (`fileWritesPerPiece` for each piece of the file, all told): past it,
  *   409 `TooManyFileWrites`.
  * - `PUT files/<fileId>/preview`, raw image bytes: the app's own preview of
- *   an image, while uploading and after piece 1: a PNG, JPEG or WebP (by
- *   its bytes) of at most `filePreviewMaxSize`. Answers
+ *   an image (or a video's poster, a PDF's first page), while uploading
+ *   and after piece 1: a PNG, JPEG or WebP (by its bytes) of at most
+ *   `filePreviewMaxSize`. Answers
  *   `FilePreviewStored`. At most `maxPreviewWrites` writes, counted
  *   before the bytes are stored: past it, 409 `TooManyFileWrites`.
  * - `POST files/<fileId>/complete`, no body: finishes the upload once
@@ -102,9 +108,12 @@ import { signedInAccess } from "./signedInRequests.ts";
  * one. So no form or script on another site can upload as the person.
  *
  * A download is served by the kind read from the file's bytes, never its
- * name: `image/png`, `image/jpeg`, `image/gif` and `image/webp` inline;
- * anything else, SVG and HTML included, `application/octet-stream` as an
- * attachment. Every answer says `nosniff`, a sandboxing Content Security
+ * name: `image/png`, `image/jpeg`, `image/gif` and `image/webp` inline,
+ * and so are a video's and a sound's types (`mediaContentTypes`), to play;
+ * a PDF as `application/pdf` but as an attachment, so no browser ever
+ * opens it as a page (only the desktop app's own renderer reads its
+ * bytes); anything else, SVG and HTML included, `application/octet-stream`
+ * as an attachment. Every answer says `nosniff`, a sandboxing Content Security
  * Policy that allows nothing and no page to frame it, `private, no-store, no-transform` (Cloudflare neither compresses it nor drops its length; access can be taken
  * away, so no cache keeps a copy), and `same-origin` for other sites'
  * pages. A file that starts with an image's signature and holds anything
@@ -194,6 +203,8 @@ const startUpload = (rawWorkspaceId: string, rawChannelId: string) =>
       size: body.size,
       width: body.width ?? null,
       height: body.height ?? null,
+      durationMillis: body.durationMillis ?? null,
+      pages: body.pages ?? null,
       installationId: body.installationId ?? null,
     });
     const key = fileKeys(access.workspaceId, fileId).file;
@@ -269,9 +280,16 @@ const storePiece = (
       );
     // Only the first piece's bytes say what the file is.
     const kind = piece === 1 ? detectFileKind(watch.head()) : null;
-    const recorded = yield* files.recordPiece(access, { fileId: upload.fileId, piece, tag, kind });
-    if (piece === 1 && recorded.kind === null) {
-      // A first piece that is not an image cleared any preview its row
+    const media = piece === 1 ? detectMediaKind(watch.head()) : null;
+    const recorded = yield* files.recordPiece(access, {
+      fileId: upload.fileId,
+      piece,
+      tag,
+      kind,
+      media,
+    });
+    if (piece === 1 && !takesPreview(recorded)) {
+      // A first piece that takes no preview cleared any preview its row
       // named, also one recorded while this body arrived, after the row
       // was read: its bytes go too, whether or not there were any (a
       // delete of a missing key costs nothing). Should this fail, they
@@ -279,7 +297,7 @@ const storePiece = (
       yield* store.remove(fileKeys(access.workspaceId, upload.fileId).previews).pipe(Effect.ignore);
     }
     return yield* encodePieceStored(
-      { _tag: "FilePieceStored", piece, kind: recorded.kind },
+      { _tag: "FilePieceStored", piece, kind: recorded.kind, media: recorded.media },
       privateResponse,
     );
   });
@@ -292,7 +310,7 @@ const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
     const files = yield* MessageFiles;
     const store = yield* FileStore;
     const upload = yield* files.findOwnUpload(access, rawFileId);
-    if (upload.status !== "uploading" || upload.kind === null) {
+    if (upload.status !== "uploading" || !takesPreview(upload)) {
       return yield* previewNotTaken;
     }
     const declared = yield* declaredLength;
@@ -369,7 +387,7 @@ const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId:
       return yield* encodeCompleted(
         {
           _tag: "FileUploadCompleted",
-          file: toMessageFile(yield* settleCompleted(access, upload.fileId)),
+          file: toMessageFile(yield* settleCompleted(access, upload.fileId), true),
         },
         privateResponse,
       );
@@ -406,7 +424,7 @@ const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId:
       Effect.catchTag("FileNotReady", () => settleCompleted(access, upload.fileId)),
     );
     return yield* encodeCompleted(
-      { _tag: "FileUploadCompleted", file: toMessageFile(file) },
+      { _tag: "FileUploadCompleted", file: toMessageFile(file, true) },
       privateResponse,
     );
   });
@@ -441,13 +459,14 @@ const readFile = (
     const keys = fileKeys(access.workspaceId, file.fileId);
     const served =
       part === "file"
-        ? { key: keys.file, size: file.size, kind: file.kind, name: file.name }
+        ? { key: keys.file, size: file.size, kind: file.kind, media: file.media, name: file.name }
         : file.preview === null
           ? undefined
           : {
               key: keys.preview(file.preview.number),
               size: file.preview.size,
               kind: file.preview.kind,
+              media: null,
               // A neutral name: a preview is the app's own picture, not the file.
               name: `preview.${file.preview.kind}`,
             };
@@ -471,18 +490,38 @@ const readFile = (
       yield* Effect.logWarning("A message file's row named bytes the store did not have.");
       return yield* fileNotFound;
     }
-    const image = served.kind !== null;
     const headers = {
       ...downloadHeaders,
-      "content-type":
-        served.kind === null ? "application/octet-stream" : fileContentTypes[served.kind],
-      "content-disposition": contentDispositionOf(image ? "inline" : "attachment", served.name),
+      "content-type": contentTypeOf(served),
+      "content-disposition": contentDispositionOf(
+        isInline(served) ? "inline" : "attachment",
+        served.name,
+      ),
       "accept-ranges": "bytes",
       "content-length": String(span === undefined ? served.size : span.length),
       ...(span === undefined ? {} : { "content-range": contentRangeOf(span, served.size) }),
     };
     return HttpServerResponse.raw(body.value, { status: span === undefined ? 200 : 206, headers });
   });
+
+/** Whether a file of these kinds takes a preview: an image, a video's poster, a PDF's first page. */
+const takesPreview = (file: { readonly kind: FileKind | null; readonly media: MediaKind | null }) =>
+  file.kind !== null || (file.media !== null && mediaKindsWithPreview.includes(file.media));
+
+/** The `content-type` a file is served with: its kind's, else `application/octet-stream`. */
+const contentTypeOf = (file: {
+  readonly kind: FileKind | null;
+  readonly media: MediaKind | null;
+}) =>
+  file.kind !== null
+    ? fileContentTypes[file.kind]
+    : file.media !== null
+      ? mediaContentTypes[file.media]
+      : "application/octet-stream";
+
+/** Whether a file is served inline: an image, a video or a sound. A PDF never is. */
+const isInline = (file: { readonly kind: FileKind | null; readonly media: MediaKind | null }) =>
+  file.kind !== null || (file.media !== null && mediaFamilies[file.media] !== "pdf");
 
 /**
  * The route for `method` on `…/channels/<channelId>/files` and the paths

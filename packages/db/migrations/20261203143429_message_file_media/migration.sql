@@ -1,0 +1,7 @@
+ALTER TABLE "message_files" ADD COLUMN "media_kind" text;--> statement-breakpoint
+ALTER TABLE "message_files" ADD COLUMN "duration_ms" integer;--> statement-breakpoint
+ALTER TABLE "message_files" ADD COLUMN "page_count" integer;--> statement-breakpoint
+ALTER TABLE "message_files" ADD CONSTRAINT "message_files_media_kind_check" CHECK ("media_kind" is null or ("media_kind" in ('mp4', 'mov', 'webm', 'mp3', 'm4a', 'wav', 'ogg', 'flac', 'pdf') and "kind" is null));--> statement-breakpoint
+ALTER TABLE "message_files" ADD CONSTRAINT "message_files_media_details_check" CHECK (("duration_ms" is null or "duration_ms" between 1 and 604800000) and ("page_count" is null or "page_count" between 1 and 100000));--> statement-breakpoint
+ALTER TABLE "message_files" DROP CONSTRAINT "message_files_dimensions_check", ADD CONSTRAINT "message_files_dimensions_check" CHECK ("status" <> 'ready' or "kind" is not null or "media_kind" in ('mp4', 'mov', 'webm') or "width" is null);--> statement-breakpoint
+ALTER TABLE "message_files" DROP CONSTRAINT "message_files_preview_check", ADD CONSTRAINT "message_files_preview_check" CHECK (("preview_size" is null) = ("preview_kind" is null) and ("preview_size" is null) = ("preview_number" is null) and ("preview_size" is null or (("kind" is not null or "media_kind" in ('mp4', 'mov', 'webm', 'pdf')) and "preview_size" between 1 and 262144 and "preview_kind" in ('png', 'jpeg', 'webp') and "preview_number" between 1 and "preview_writes")));

@@ -41,7 +41,7 @@ import {
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
-import type { FileKind, PreviewKind } from "@zeke/shared/messageFileRules";
+import type { FileKind, MediaKind, PreviewKind } from "@zeke/shared/messageFileRules";
 import { Context, Effect } from "effect";
 import { channelNotFound } from "./Channels.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
@@ -73,16 +73,46 @@ export const fileNotFound = new FileNotFound({
   message: "This file is not here, or it was removed.",
 });
 
-/** A file as a message carries it, and as the complete route answers it. */
-export const toMessageFile = (file: MessageFileDetails): MessageFile => ({
-  id: file.id,
-  name: file.name,
-  size: file.size,
-  kind: file.kind,
-  width: file.width,
-  height: file.height,
-  hasPreview: file.hasPreview,
-});
+/**
+ * A file as a message carries it, and as the complete route answers it.
+ * With `withMedia` (an answer by position, and the completion's) a video,
+ * a sound or a PDF says so in `media`. Without it (an answer by sequence,
+ * which desktop apps before positions read byte for byte) the file is
+ * exactly what it was before media: a file of no image kind, with no size
+ * and no preview.
+ */
+export const toMessageFile = (file: MessageFileDetails, withMedia: boolean): MessageFile => {
+  if (file.media === null) {
+    return {
+      id: file.id,
+      name: file.name,
+      size: file.size,
+      kind: file.kind,
+      width: file.width,
+      height: file.height,
+      hasPreview: file.hasPreview,
+    };
+  }
+  const { kind, durationMillis, pages } = file.media;
+  return {
+    id: file.id,
+    name: file.name,
+    size: file.size,
+    kind: null,
+    width: withMedia ? file.width : null,
+    height: withMedia ? file.height : null,
+    hasPreview: withMedia && file.hasPreview,
+    ...(withMedia
+      ? {
+          media: {
+            kind,
+            ...(durationMillis === null ? {} : { durationMillis }),
+            ...(pages === null ? {} : { pages }),
+          },
+        }
+      : {}),
+  };
+};
 
 /** The answer to someone who sees a public channel but is not in it, when they upload. */
 const joinChannelToUpload = new WorkspaceActionNotAllowed({
@@ -106,7 +136,8 @@ const previewWritesUsedUp = new TooManyFileWrites({
 });
 
 export const previewNotTaken = new FileNotReady({
-  message: "Only an image takes a preview, after its first piece and before it is complete.",
+  message:
+    "Only an image, a video or a PDF takes a preview, after its first piece and before it is complete.",
 });
 
 /** The answer to a piece, a preview or completing for an upload already complete or removed. */
@@ -144,6 +175,8 @@ export class MessageFiles extends Context.Service<
         readonly size: number;
         readonly width: number | null;
         readonly height: number | null;
+        readonly durationMillis: number | null;
+        readonly pages: number | null;
         readonly installationId: string | null;
       },
     ) => Effect.Effect<
@@ -198,7 +231,7 @@ export class MessageFiles extends Context.Service<
       | WorkspacesUnavailable
     >;
 
-    /** Records a stored piece, and for the first its kind: 409 once not uploading. */
+    /** Records a stored piece, and for the first its kind and media kind: 409 once not uploading. */
     readonly recordPiece: (
       access: ChannelAccess,
       input: {
@@ -206,8 +239,12 @@ export class MessageFiles extends Context.Service<
         readonly piece: number;
         readonly tag: string;
         readonly kind: FileKind | null;
+        readonly media: MediaKind | null;
       },
-    ) => Effect.Effect<{ readonly kind: FileKind | null }, FileNotReady | WorkspacesUnavailable>;
+    ) => Effect.Effect<
+      { readonly kind: FileKind | null; readonly media: MediaKind | null },
+      FileNotReady | WorkspacesUnavailable
+    >;
 
     /** Records a stored preview: 409 once not uploading. */
     readonly recordPreview: (

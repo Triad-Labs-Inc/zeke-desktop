@@ -2,6 +2,7 @@ import {
   cleanFileName,
   fileNameProblem,
   type FileKind,
+  type MediaKind,
   maxFileSize,
 } from "@zeke/shared/messageFileRules";
 import {
@@ -454,6 +455,8 @@ export const finishSlackFileCopy = (
   input: {
     readonly fileId: string;
     readonly kind: FileKind | null;
+    /** Its media kind, read from its bytes: never beside an image `kind`. */
+    readonly media?: MediaKind | null;
     readonly width: number | null;
     readonly height: number | null;
     readonly preview: { readonly size: number; readonly kind: "png" | "jpeg" | "webp" } | null;
@@ -515,6 +518,7 @@ export const finishSlackFileCopy = (
           .set({
             status: "ready",
             kind: input.kind,
+            mediaKind: input.kind === null ? (input.media ?? null) : null,
             width: input.kind === null ? null : width,
             height: input.kind === null ? null : height,
             previewSize: input.kind === null ? null : (input.preview?.size ?? null),
