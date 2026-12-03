@@ -459,16 +459,14 @@ function CreateForm({
 }) {
   const takenName = row.autoSync?.state === "held" ? row.autoSync.name : row.name;
   const [name, setName] = useState(() => suggestedNewName(takenName));
-  const [triedName, setTriedName] = useState(false);
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<AutoSyncFailure | null>(null);
   const announceRefusal = useAnnouncedLine(refusal !== null);
+  // Checked as the person types, not at Create: the name starts filled
+  // in, and Create stays off while it does not fit the rule.
+  const nameFits = isChannelName(name);
   const send = async () => {
-    if (pending) return;
-    if (!isChannelName(name)) {
-      setTriedName(true);
-      return;
-    }
+    if (pending || !nameFits) return;
     setPending(true);
     setRefusal(null);
     let answer: SlackViewEncoded | undefined;
@@ -499,7 +497,7 @@ function CreateForm({
           {`Zeke makes a new ${visibility} channel under this name and links it to ${spacedChannelName(row.name)} in Slack. ${spacedChannelName(takenName)} in Zeke stays as it is.`}
         </DialogDescription>
       </DialogHeader>
-      <ChannelNameField value={name} onChange={setName} showProblem={triedName} />
+      <ChannelNameField value={name} onChange={setName} showProblem={name !== ""} />
       {refusal === null ? null : (
         <FailureLine
           text={refusal.notice}
@@ -510,7 +508,7 @@ function CreateForm({
       )}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
-        <Button type="submit" aria-disabled={pending ? true : undefined} disabled={name === ""}>
+        <Button type="submit" aria-disabled={pending ? true : undefined} disabled={!nameFits}>
           {pending ? "Creating…" : "Create channel"}
         </Button>
       </DialogFooter>

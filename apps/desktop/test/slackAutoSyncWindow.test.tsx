@@ -427,15 +427,30 @@ describe("Settings › Slack › Waiting for you", () => {
     const dialog = await screen.findByRole("dialog", { name: "Create # roadmap as a new channel" });
     const field = within(dialog).getByRole("textbox", { name: "Channel name" });
     expect(field).toHaveProperty("value", "roadmap-2");
+    const create = within(dialog).getByRole("button", { name: "Create channel" });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    // Checked as it is typed: the rule shows at once and Create is off,
+    // with no try at Create first.
+    await user.clear(field);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(create).toHaveProperty("disabled", true);
+    await user.type(field, "bad name!");
+    expect(field).toHaveProperty("value", "bad-name!");
+    expect(within(dialog).getByRole("alert").textContent).toContain("A channel name needs");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(create).toHaveProperty("disabled", true);
     await user.clear(field);
     await user.type(field, "-");
-    await user.click(within(dialog).getByRole("button", { name: "Create channel" }));
-    // A name that breaks the rules is never sent.
     expect(within(dialog).getByRole("alert").textContent).toContain("A channel name needs");
+    expect(create).toHaveProperty("disabled", true);
+    // A name that breaks the rules is never sent.
+    await user.click(create);
     expect(zeke.slackCalls.some((call) => call.name === "decideSlackAutoSync")).toBe(false);
 
     await user.clear(field);
     await user.type(field, "roadmap-2");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(create).toHaveProperty("disabled", false);
     await user.click(within(dialog).getByRole("button", { name: "Create channel" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "decideSlackAutoSync",
