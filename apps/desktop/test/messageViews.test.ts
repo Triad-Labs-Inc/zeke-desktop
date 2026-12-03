@@ -213,6 +213,28 @@ describe("edited messages", () => {
     expect("slackNotSent" in toMessageView(own, "ada")).toBe(false);
   });
 
+  it("take a file's media from a copy of the same change that says it, never lose it to one that does not", () => {
+    const file = {
+      id: uuid(900),
+      name: "clip.mp4",
+      size: 4096,
+      kind: null,
+      width: 1280,
+      height: 720,
+      hasPreview: true,
+    };
+    // As an app before media saved it, then as the server answers it now.
+    const saidNone = toMessageView({ ...message(1), files: [file] }, "ada");
+    const saidMedia = toMessageView(
+      { ...message(1), files: [{ ...file, media: { kind: "mp4", durationMillis: 12_000 } }] },
+      "ada",
+    );
+    const taken = newerMessage(saidNone, saidMedia, "ada", none);
+    expect(taken.files?.[0]?.media?.kind).toBe("mp4");
+    expect(newerMessage(taken, saidNone, "ada", none)).toBe(taken);
+    expect(newerMessage(saidNone, saidNone, "ada", none)).toBe(saidNone);
+  });
+
   it("keep the copy with the larger change, whichever arrived later, its summary whole after a delete", () => {
     const older = toMessageView(
       { ...message(1), thread: { ...summary(3, 9), following: true, lastSeenSequence: 9 } },

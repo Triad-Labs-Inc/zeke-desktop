@@ -1322,6 +1322,35 @@ describe("deletes in the cache", () => {
     database.close();
   });
 
+  it("take a video's media from a copy of the same change when the row an older app saved says none", () => {
+    const { database } = openFile();
+    const file = {
+      id: uuid(9, 2),
+      name: "clip.mp4",
+      size: 4096,
+      kind: null,
+      width: 1280,
+      height: 720,
+      hasPreview: true,
+    };
+    const media = { kind: "mp4", durationMillis: 12_000 };
+    const mediaOf = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map(
+        (entry) => entry.files?.[0]?.media?.kind ?? null,
+      );
+    // Saved without media, as 0.1.13 kept it.
+    database.saveMessages(engine, generalId, pageAt([{ ...written(1), files: [file] }], 1, 0));
+    assert.deepStrictEqual(mediaOf(), [null]);
+    // The same message read again, saying its media: it is taken.
+    const withMedia: PlacedMessage = { ...written(1), files: [{ ...file, media }] };
+    database.saveMessages(engine, generalId, pageAt([withMedia], 1, 0));
+    assert.deepStrictEqual(mediaOf(), ["mp4"]);
+    // A copy of the same change saying none never takes it away.
+    database.saveMessages(engine, generalId, pageAt([{ ...written(1), files: [file] }], 1, 0));
+    assert.deepStrictEqual(mediaOf(), ["mp4"]);
+    database.close();
+  });
+
   it("show a deleted parent with replies as deleted, and empty its replies' excerpts", () => {
     const { database } = openFile();
     const parent = { ...written(1), thread: threadOf(1, 2) };

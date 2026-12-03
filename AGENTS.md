@@ -285,7 +285,10 @@ A pnpm workspace run by Turborepo.
   message's files to its row as one string, as its mentions are, and
   holds the rules of how a saved message lays them out. A saved
   message's files are `message-files.tsx` (its pictures and file
-  cards), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
+  cards), `message-video.tsx` (a video's tile and its player, with
+  `components/ui/seek-bar.tsx` and `lib/mediaPlayback.ts`, the rules every
+  player shares: one plays at a time, a file that would not play is a
+  card for the run), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
   (the main process's files view and the window's one large view) and
   `lib/useMessageFiles.ts` (the files view's store, read per file, and
   their contexts), with `lib/filesWidth.ts` (each list's measured column
@@ -1381,6 +1384,15 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
 - A file's kind comes only from its first bytes (`detectFileKind`), and
   only PNG, JPEG, GIF and WebP are ever served inline; every download keeps
   `nosniff`, the sandbox policy and `private, no-store, no-transform`.
+- A video, a sound or a PDF (`media_kind`, also from the first bytes:
+  `detectMediaKind`, the `mediaKinds` of `messageFileRules.ts`) is never
+  an image `kind`: `kind` stays `null`, and its media rides in `media`,
+  only by position, so an app before media shows the card it always did.
+  Its own `content-type` (a video's and a sound's inline, a PDF's as an
+  attachment) is answered only to `?media=1` (`fileMediaQuery`): 0.1.13
+  and earlier take any type but the images' and octet-stream as a broken
+  answer. Its length and page count are the uploader's claims, for
+  showing only.
 - Object keys are made from ids only (`fileKeys`), and each preview write
   has a key of its own: never write over bytes a row names. A removal
   deletes every key a file can have (`fileKeys(...).all`).
@@ -2590,6 +2602,12 @@ too. The traps:
 - Only the attachments the window showed at the press that are still in
   the draft are sent (`sendableIds`), and a removal waits for a send being
   queued (`sendLock`): a file removed a moment before never goes.
+- A video's upload waits likewise for its poster (one frame, drawn by
+  the window from its own `File`, or from the whole file
+  `readAttachmentImage` hands it, within `maxFileSize`) and its length
+  (`setAttachmentPreview`'s `durationMillis`), which go with the start and
+  the preview; with none it goes with neither, and the tile is a plain
+  card with a film icon.
 - An image's upload waits for the window's preview, at most
   `previewWaitMillis`: its width and height go with the start, and the
   server takes a preview only between piece 1 and the completion. Every
@@ -2650,8 +2668,9 @@ messages and downloads their files; the rules are at the top of
   which the window imports without Effect), and the main process answers it on the default session
   (`protocol.handle`, declared privileged before `ready` in `index.ts`),
   fetching with the account's `signed-in` token. The page's Content
-  Security Policy names `zeke-file:` in `img-src` only
-  (`electron.vite.config.ts`); the scheme is not `bypassCSP`,
+  Security Policy names `zeke-file:` in `img-src` and `media-src` only
+  (`electron.vite.config.ts`; `media-src` also takes `blob:`, for the
+  poster the window grabs from the person's own file at send time); the scheme is not `bypassCSP`,
   `supportFetchAPI` or `corsEnabled`, so the page cannot read one with
   `fetch`. The address is read back strictly (`readMessageFileUrl`): ids
   only, composed into the server's path by `ServerApi`, never a URL. No
@@ -2663,6 +2682,17 @@ messages and downloads their files; the rules are at the top of
   and the answer's `content-type`, which must agree) and `nosniff`; any
   other file is never served, only saved. An unsent message's files are
   not held: the window shows its own attachment previews for those.
+- A video or a sound plays from `zeke-file://media/…` (`messageMediaUrl`,
+  read back by `readMessageMediaUrl`), answered by `serveMedia`: only a
+  held file whose `media` is a video or a sound, with `?media=1`, passing
+  the player's one range through (`mediaSpanOf`: several ranges or a
+  malformed one ask for the whole file) and answering 206 with
+  `content-range` after checking the server's answer covers exactly what
+  was asked. Its stream (`mediaBody`) holds no `wholeImagesAtOnce` slot
+  and no stall timer: a paused player leaves its request idle, and
+  unmounting the player cancels it. The tile mounts the `<video>` only on
+  a press, with `preload="none"`, so nothing of a video is fetched before
+  play; its poster is the file's preview (a `preview` address).
 - Only the server's previews are kept on the disk (at most
   `previewCacheMaxBytes`, 200 MiB per account, least recently used out),
   never a whole image or a download: `cache/previewFiles.ts`, beside the
@@ -2987,6 +3017,11 @@ Each file's header has the details; the traps:
   (its switch, NULL for not said), keeping every run and the queue: no
   released server sent previews. Previews written over count as text
   written over for the log's truncation (`previewsOverwritten`).
+  A file's `media` (0.1.14) needs no layout: it rides in the `files`
+  JSON. An app before it saved such a message without the key, at the
+  same `change`, so a copy of the same `change` that says media the row
+  does not takes its files (`bringsMedia`, in the cache's `insert` and in
+  `newerMessage`), or a video read by 0.1.13 stays a card after the update.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -5960,6 +5995,15 @@ picker's section scrolling with its images, the Add emoji dialog's
 chooser and drop, the import against real Slack (the reconnect with
 `emoji: true` and its progress) and the section in both themes are for
 a maintainer to confirm on a Mac.
+
+Video in messages (0.1.14: the media kinds, `?media=1`, the scheme's
+`media` address and its ranges, the poster and length at send time, the
+tile and its player) has run in tests: the server against the local
+Postgres with an in-memory store, the main process with the fake server's
+ranges, and the window in jsdom, where no video plays. Playing, seeking
+and full screen in a real window, ranges through Electron's scheme to
+Chromium's player, a poster grabbed from a real MP4, WebM and MOV, and R2
+answering a range through the binding are for a maintainer to confirm.
 
 The message More menu's descriptions (a disabled item's reason under
 it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu

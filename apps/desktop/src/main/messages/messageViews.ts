@@ -442,13 +442,32 @@ export const newerMessage = (
   }
   const excerpted =
     incoming.reply === null || known.reply === null ? known : withExcerptOf(known, incoming.reply);
-  const base = excerpted;
+  const base =
+    incoming.files !== undefined && bringsMedia(excerpted, incoming)
+      ? { ...excerpted, files: incoming.files }
+      : excerpted;
   if (!bringsSummaryWhole(known, incoming, dropped)) {
     return base;
   }
   const thread = outrightSummary(incoming.thread, known.thread, accountId);
   return thread === base.thread ? base : { ...base, thread };
 };
+
+/** How many of a message's files say what media they are. */
+const mediaCountOf = (message: MessageViewEncoded) =>
+  (message.files ?? []).reduce(
+    (count, file) => (file.media === null || file.media === undefined ? count : count + 1),
+    0,
+  );
+
+/**
+ * Whether `incoming`, of the same `change`, says more of its files' media
+ * than `known`: a copy an app before media saved (0.1.13 kept the message
+ * and dropped the key it did not know) is the same message with less said,
+ * and a message's files never change, so the read that says more wins.
+ */
+const bringsMedia = (known: MessageViewEncoded, incoming: MessageViewEncoded) =>
+  mediaCountOf(incoming) > mediaCountOf(known);
 
 /** `message`, a reply, with the excerpt of `reply`; `message` itself when it has it already. */
 const withExcerptOf = (

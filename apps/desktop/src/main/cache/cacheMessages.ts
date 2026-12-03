@@ -241,6 +241,15 @@ const reactionsColumnOf = (message: Message) =>
 const encodeRepliers = Schema.encodeSync(ThreadSummary.fields.recentRepliers);
 const encodeFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
+/**
+ * Whether a copy of the same `change` says what media its files are while
+ * the row says none: a row an app before media saved (it kept the message
+ * and dropped the key it did not know). A message's files never change, so
+ * the copy that says more wins, and one saying less never takes it away.
+ */
+const bringsMedia = `(excluded.change = change AND excluded.files IS NOT NULL
+  AND instr(excluded.files, '"media":{') > 0 AND (files IS NULL OR instr(files, '"media":{') = 0))`;
+
 /** A message's files as their column holds them: the JSON of `Message.files`, NULL for none. */
 const filesColumnOf = (message: Message) =>
   message.files === undefined || message.files.length === 0
@@ -307,7 +316,10 @@ export const messageRowStatements = {
   // files and `files_not_copied` (a delete takes them away), and its
   // mentions and reactions. Of
   // the same `change`, it keeps everything but its mentions, reactions
-  // and Slack author, which follow the newest read: a named person's
+  // and Slack author, which follow the newest read, and its files when
+  // the newest says what media they are and the row says none (a row an
+  // app before media saved: a message's files never change, and that app
+  // dropped the key it did not know): a named person's
   // name, and a Slack person's, can change without a `change`. An
   // older copy changes nothing of those. Its summary is taken whole only
   // when `?26` says so (`summaryGoesWhole`, decided in `insert`). A reply's
@@ -338,7 +350,7 @@ export const messageRowStatements = {
       slack_files = iif(excluded.change > change, excluded.slack_files, slack_files),
       link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
-      files = iif(excluded.change > change, excluded.files, files),
+      files = iif(excluded.change > change OR ${bringsMedia}, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
       reply_count = iif(?26 = 1, excluded.reply_count, reply_count),
       last_reply_at = iif(?26 = 1, excluded.last_reply_at, last_reply_at),
@@ -355,6 +367,7 @@ export const messageRowStatements = {
         OR (excluded.change = change
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
             OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author))
+        OR ${bringsMedia}
         OR parent_excerpt IS NOT excluded.parent_excerpt
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)
     ON CONFLICT DO NOTHING`,
