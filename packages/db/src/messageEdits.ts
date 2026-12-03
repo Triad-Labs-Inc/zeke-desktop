@@ -1,7 +1,6 @@
 import { type MentionClaims, mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { messageTextProblem } from "@zeke/shared/messageText";
 import { canEditMessage } from "@zeke/shared/workspacePermissions";
-import { linkPreviewUrlsOf } from "@zeke/shared/linkPreviewRules";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -38,7 +37,11 @@ import {
 } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
 import { type ChannelKind, isNotDeleted, messages, type StoredLinkPreview } from "./schema.ts";
-import { editedLinkPreviews, storedLinkPreviewsOfRow } from "./linkPreviewRows.ts";
+import {
+  editedLinkPreviews,
+  linkPreviewUrlsIn,
+  storedLinkPreviewsOfRow,
+} from "./linkPreviewRows.ts";
 import { followNamedInThread } from "./threads.ts";
 import {
   type NotAWorkspaceMember,
@@ -359,7 +362,7 @@ export const editMessage = (
             ? {
                 linkPreviews: editedLinkPreviews(
                   storedLinkPreviewsOfRow(row.linkPreviews),
-                  linkPreviewUrlsOf(input.text),
+                  linkPreviewUrlsIn(channel, input.text),
                 ),
               }
             : {}),

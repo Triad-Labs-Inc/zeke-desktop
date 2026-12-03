@@ -52,7 +52,10 @@ const encodeMessageLinkPreviewsChanged = HttpServerResponse.schemaJson(MessageLi
  * get a preview, reads the pages it needs in the background
  * (`LinkPreviews.readPages`, which asks the database what is stored:
  * never read, lost, or expired), so the answer never waits for them. A
- * message from Slack has Slack's unfurls and reads nothing.
+ * message from Slack has Slack's unfurls and reads nothing. A message
+ * that kept no preview (in someone's notes) costs the one statement of
+ * `findLinkPreviewWork`, which finds nothing stored to read: what the
+ * answer shows cannot tell, since a lost read shows no preview either.
  */
 export const readLinkPreviewsLater = (access: ChannelAccess, message: ChannelMessage) =>
   Effect.gen(function* () {

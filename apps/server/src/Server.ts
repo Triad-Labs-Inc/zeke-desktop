@@ -276,7 +276,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // The same hourly run sweeps expired Slack connection attempts and
       // goes on with the reads of Slack's people still due, telling the
       // rooms of the workspaces whose people changed, each sweep on its
-      // own: a failure of one never skips the other.
+      // own: a failure of one never skips the other. Link previews sweep
+      // the pages no message links any more, and the counts of fetches
+      // whose window ended.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
         runSweepsApart([
           sweepFiles(store, messageFiles),
@@ -292,6 +294,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
           ),
           slack.sweepInbox,
           slack.sweepHistory,
+          linkPreviews.sweep,
         ]),
       );
     }

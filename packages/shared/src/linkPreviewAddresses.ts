@@ -1,4 +1,5 @@
 import { linkUrlMaxLength } from "./messageLinks.ts";
+import { productionServerOrigin } from "./serverOrigins.ts";
 
 /**
  * The one rule for which address the server may fetch for a link preview
@@ -29,6 +30,14 @@ import { linkUrlMaxLength } from "./messageLinks.ts";
  *   every way of writing an IPv4 address (`0x7f.1`, `2130706433`,
  *   `0177.0.0.1`) into dotted decimal, and every IPv6 address into its
  *   short form, so the check reads only those.
+ *
+ * - its host is not Zeke's own zone ({@link ownZone}, `zeke.so` and every
+ *   name under it, {@link isOwnZoneHost}). Cloudflare's cache
+ *   (`caches.default`) is shared with fetches of the same zone, so a fetch
+ *   of our own addresses could reach what the server keeps for another
+ *   workspace; and nothing of ours needs a preview. The server also
+ *   refuses its own public origin's host and the names under it
+ *   (`publicFetch.ts`), which this file cannot know.
  *
  * A host name passes this rule by its spelling alone. Before fetching it,
  * the server resolves it and checks every address it answers with
@@ -85,6 +94,27 @@ export const isPublicHostName = (host: string): boolean => {
   }
   return !localSuffixes.some((suffix) => name === suffix || name.endsWith(`.${suffix}`));
 };
+
+/** `host` in lower case without its one trailing dot. */
+const bareHost = (host: string) => (host.endsWith(".") ? host.slice(0, -1) : host).toLowerCase();
+
+/**
+ * Zeke's own zone: the last two labels of the production server's host
+ * (`work.zeke.so` gives `zeke.so`), derived here so the address is written
+ * once (`productionServerOrigin`). Two labels are the zone for `zeke.so`;
+ * a host under a longer public suffix would need its own rule.
+ */
+export const ownZone = new URL(productionServerOrigin).hostname.split(".").slice(-2).join(".");
+
+/** Whether `host` is `base` or a name under it, ignoring case and one trailing dot on either. */
+export const isUnderHost = (host: string, base: string): boolean => {
+  const name = bareHost(host);
+  const parent = bareHost(base);
+  return parent !== "" && (name === parent || name.endsWith(`.${parent}`));
+};
+
+/** Whether `host` is in Zeke's own zone ({@link ownZone}): never fetched for a preview. */
+export const isOwnZoneHost = (host: string): boolean => isUnderHost(host, ownZone);
 
 /** The four bytes of a dotted-decimal IPv4 address written plainly, else `undefined`. */
 const ipv4Bytes = (text: string): ReadonlyArray<number> | undefined => {
@@ -284,7 +314,9 @@ export const publicWebAddress = (text: string): string | undefined => {
     return undefined;
   }
   const host = url.hostname;
-  const allowed = isIpAddressHost(host) ? isPublicIpAddress(host) : isPublicHostName(host);
+  const allowed = isIpAddressHost(host)
+    ? isPublicIpAddress(host)
+    : isPublicHostName(host) && !isOwnZoneHost(host);
   if (!allowed || url.href.length > linkUrlMaxLength) {
     return undefined;
   }

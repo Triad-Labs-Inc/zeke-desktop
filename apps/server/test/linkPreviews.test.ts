@@ -1,6 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { onDatabase } from "./testRoutes.ts";
-import { readLinkPreviewPagesForTests, setLinkPreviewPageForTests } from "@zeke/db/testing";
+import { admitLinkPreviewUserFetch } from "@zeke/db";
+import {
+  ageLinkPreviewUserReadsForTests,
+  hasLinkPreviewUserReadsForTests,
+  readLinkPreviewPagesForTests,
+  setLinkPreviewPageForTests,
+} from "@zeke/db/testing";
 import {
   ChannelList,
   FileNotFound,
@@ -28,7 +34,8 @@ import {
 import { Effect, Logger } from "effect";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
-import { linkPreviewPageLimit } from "../src/live/windowLimits.ts";
+import { linkPreviewPageLimit, linkPreviewPictureLimit } from "../src/live/windowLimits.ts";
+import { type PictureCache, pictureCacheOrigin } from "../src/pictureCache.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
@@ -106,11 +113,22 @@ const image =
   () =>
     new Response(bytes.slice(), { status: 200, headers: { "content-type": type } });
 
+/** The `LinkPreviews` of the team's database over `site`. */
+const previewsOver = (team: Team, site: FakeSite, cache?: PictureCache) =>
+  LinkPreviews.fromDatabase(team.database, {
+    fetch: site.fetch,
+    resolve: site.resolve,
+    publicOrigin: "http://localhost:1337",
+    sweepOnly: [team.workspaceId],
+    ...(cache === undefined ? {} : { cache }),
+  });
+
 /** The team's routes with a `LinkPreviews` over `site`. */
 const previewsFetch = (
   team: Team,
   site: FakeSite,
   rooms: Rooms["Service"] = team.recordedRooms.rooms,
+  cache?: PictureCache,
 ) =>
   makeTestFetch(authFromBetterAuth(team.betterAuth), {
     workspaces: team.workspaces,
@@ -120,11 +138,7 @@ const previewsFetch = (
     messages: team.messages,
     routingNotes: team.routingNotes,
     rooms,
-    linkPreviews: LinkPreviews.fromDatabase(team.database, {
-      fetch: site.fetch,
-      resolve: site.resolve,
-      publicOrigin: "http://localhost:1337",
-    }),
+    linkPreviews: previewsOver(team, site, cache),
   });
 
 type Fetch = ReturnType<typeof previewsFetch>;
@@ -972,5 +986,289 @@ describe("link previews", () => {
         }),
       ),
     timeout,
+  );
+
+  it.effect("never previews a link in someone's notes, at a send or an edit", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const site = makeSite();
+        site.answers.set(
+          "https://a.example.com/",
+          html(page('<meta property="og:title" content="A">')),
+        );
+        const fetch = previewsFetch(team, site);
+        const list = yield* expectJson(
+          yield* fetch(workspaceChannelsPath(team.workspaceId), {
+            headers: bearer(team.linus.token),
+          }),
+          200,
+          ChannelList,
+        );
+        const notes = list.conversations.find((entry) => entry.isNotes)?.id ?? "";
+        assert.notStrictEqual(notes, "");
+        const sent = yield* send(fetch, team, team.linus, notes, "keep https://a.example.com/");
+        assert.deepStrictEqual(previewsOf(sent.message), []);
+        const edited = yield* expectJson(
+          yield* fetch(
+            messagePath(team.workspaceId, notes, sent.message.id, { positions: true }),
+            jsonRequest("PATCH", team.linus.token, { text: "now https://a.example.com/ again" }),
+          ),
+          200,
+          MessageEdited,
+        );
+        assert.deepStrictEqual(previewsOf(edited.message), []);
+        assert.deepStrictEqual(
+          previewsOf(yield* shown(fetch, team, team.linus, notes, sent.message.id)),
+          [],
+        );
+        assert.deepStrictEqual(site.fetched, []);
+        assert.deepStrictEqual(team.recordedRooms.linkPreviewAsks, []);
+      }),
+    ),
+  );
+
+  it.effect(
+    "never reads a one-time link or Zeke's own address, and reads http and https of a page once",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(
+            "https://dup.example.com/x",
+            html(page('<meta property="og:title" content="Dup">')),
+          );
+          const fetch = previewsFetch(team, site);
+          const general = yield* generalOf(team, fetch);
+          const sent = yield* send(
+            fetch,
+            team,
+            team.linus,
+            general,
+            "https://a.example.com/reset-password?token=abc https://b.example.com/x?code=1 " +
+              "https://work.zeke.so/link-preview-pictures/x zeke.so " +
+              "http://dup.example.com/x https://dup.example.com/x https://dup.example.com./x",
+          );
+          assert.deepStrictEqual(
+            previewsOf(sent.message).map((preview) => preview.url),
+            ["https://dup.example.com/x"],
+          );
+          assert.deepStrictEqual(site.fetched, ["https://dup.example.com/x"]);
+          assert.strictEqual(
+            previewsOf(yield* shown(fetch, team, team.linus, general, sent.message.id))[0]?.title,
+            "Dup",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "counts a person's page reads across every workspace they are in",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          const limit = linkPreviewPageLimit.limit;
+          for (let index = 0; index <= limit; index += 1) {
+            site.answers.set(
+              `https://q${String(index)}.example.com/`,
+              html(page(`<meta property="og:title" content="q${String(index)}">`)),
+            );
+          }
+          const fetch = previewsFetch(team, site);
+          const general = yield* generalOf(team, fetch);
+          for (let index = 0; index < limit; index += 3) {
+            yield* send(
+              fetch,
+              team,
+              team.linus,
+              general,
+              [index, index + 1, index + 2]
+                .filter((n) => n < limit)
+                .map((n) => `q${String(n)}.example.com`)
+                .join(" "),
+            );
+          }
+          assert.strictEqual(site.fetched.length, limit);
+          // Another workspace of Linus's: a fresh window in its room, but not
+          // across workspaces.
+          const other = yield* expectJson(
+            yield* fetch(workspacesPath, jsonRequest("POST", team.linus.token, { name: "Other" })),
+            200,
+            Workspace,
+          );
+          const otherChannels = yield* expectJson(
+            yield* fetch(workspaceChannelsPath(other.id), { headers: bearer(team.linus.token) }),
+            200,
+            ChannelList,
+          );
+          const otherGeneral = otherChannels.channels[0]?.id ?? "";
+          const over = yield* expectJson(
+            yield* fetch(
+              sendMessagePath(other.id, otherGeneral, { positions: true }),
+              jsonRequest("POST", team.linus.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: `q${String(limit)}.example.com`,
+              }),
+            ),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(site.fetched.length, limit);
+          assert.deepInclude(team.recordedRooms.linkPreviewAsks, {
+            workspaceId: other.id,
+            userId: team.linus.user.id,
+            kind: "page",
+          });
+          const page2 = yield* expectJson(
+            yield* fetch(messagesByPositionPath(other.id, otherGeneral), {
+              headers: bearer(team.linus.token),
+            }),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(
+            previewsOf(page2.messages.find((message) => message.id === over.message.id) ?? {}),
+            [],
+          );
+
+          // The window ends, and the count starts again.
+          yield* onDatabase(
+            team.database,
+            ageLinkPreviewUserReadsForTests(team.linus.user.id, "page", 301),
+          );
+          assert.isTrue(
+            yield* onDatabase(
+              team.database,
+              admitLinkPreviewUserFetch(team.linus.user.id, "page", linkPreviewPageLimit),
+            ),
+          );
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.effect(
+    "counts a person's pictures across workspaces, and keys the cache under a host no request names",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(
+            "https://pic.example.com/",
+            html(
+              page(
+                '<meta property="og:title" content="p"><meta property="og:image" content="/p.png">',
+              ),
+            ),
+          );
+          site.answers.set("https://pic.example.com/p.png", image(png()));
+          const keys: Array<string> = [];
+          const cache: PictureCache = {
+            match: (key) => {
+              keys.push(key);
+              return Promise.resolve(undefined);
+            },
+            put: (key) => {
+              keys.push(key);
+              return Promise.resolve();
+            },
+          };
+          const fetch = previewsFetch(team, site, team.recordedRooms.rooms, cache);
+          const general = yield* generalOf(team, fetch);
+          const sent = yield* send(fetch, team, team.linus, general, "pic.example.com");
+          const path = linkPreviewPicturePath(
+            team.workspaceId,
+            general,
+            sent.message.id,
+            0,
+            "image",
+          );
+          assert.strictEqual((yield* fetch(path, { headers: bearer(team.ada.token) })).status, 200);
+          assert.isAbove(keys.length, 0);
+          for (const key of keys) {
+            assert.isTrue(
+              key.startsWith(`${pictureCacheOrigin}/link-preview-pictures/${team.workspaceId}/`),
+            );
+          }
+          // Ada used up her pictures elsewhere: the room lets this one
+          // through, the count across workspaces does not.
+          for (let index = 0; index < linkPreviewPictureLimit.limit; index += 1) {
+            yield* onDatabase(
+              team.database,
+              admitLinkPreviewUserFetch(team.ada.user.id, "picture", linkPreviewPictureLimit),
+            );
+          }
+          const before = site.fetched.length;
+          yield* expectJson(
+            yield* fetch(path, { headers: bearer(team.ada.token) }),
+            404,
+            FileNotFound,
+          );
+          assert.strictEqual(site.fetched.length, before);
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.effect(
+    "the sweep removes expired pages no message links, keeps the rest, and prunes ended counts",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          for (const name of ["old", "fresh"]) {
+            site.answers.set(
+              `https://${name}.example.com/`,
+              html(page(`<meta property="og:title" content="${name}">`)),
+            );
+          }
+          const fetch = previewsFetch(team, site);
+          const previews = previewsOver(team, site);
+          const general = yield* generalOf(team, fetch);
+          const old = yield* send(fetch, team, team.linus, general, "old.example.com");
+          const fresh = yield* send(fetch, team, team.linus, general, "fresh.example.com");
+          const urls = ["https://old.example.com/", "https://fresh.example.com/"];
+          const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+          yield* onDatabase(
+            team.database,
+            setLinkPreviewPageForTests(team.workspaceId, urls[0]!, { expiresAt: twoDaysAgo }),
+          );
+          // Still linked: kept, and looked at.
+          const first = yield* previews.sweep;
+          assert.deepInclude(first, { pagesRemoved: 0, pagesKept: 1 });
+          // Neither message links its page any more; only the expired row goes.
+          for (const id of [old.message.id, fresh.message.id]) {
+            const deleted = yield* fetch(messagePath(team.workspaceId, general, id), {
+              method: "DELETE",
+              headers: jsonHeaders(team.linus.token),
+            });
+            assert.strictEqual(deleted.status, 200, yield* bodyText(deleted));
+          }
+          const second = yield* previews.sweep;
+          assert.deepInclude(second, { pagesRemoved: 1, pagesKept: 0 });
+          const rows = yield* onDatabase(
+            team.database,
+            readLinkPreviewPagesForTests(team.workspaceId, urls),
+          );
+          assert.deepStrictEqual(
+            rows.map((row) => row.url),
+            ["https://fresh.example.com/"],
+          );
+
+          // A count whose window ended over an hour ago goes.
+          yield* onDatabase(
+            team.database,
+            ageLinkPreviewUserReadsForTests(team.linus.user.id, "page", 2 * 60 * 60),
+          );
+          const third = yield* previews.sweep;
+          assert.isAtLeast(third.countsRemoved, 1);
+          assert.isFalse(
+            yield* onDatabase(
+              team.database,
+              hasLinkPreviewUserReadsForTests(team.linus.user.id, "page"),
+            ),
+          );
+        }),
+      ),
   );
 });

@@ -11,6 +11,7 @@ import { Duration, Effect, Option } from "effect";
 import { allowedBy, fetchPicture, type Picture, type PictureRules } from "../otherSiteFetch.ts";
 import {
   type PictureCache,
+  pictureCacheOrigin,
   putCachedPicture,
   readCachedPicture,
   refusedPictureSeconds,
@@ -27,8 +28,8 @@ import { databaseFailures, type runOn } from "../Workspaces.ts";
  * Zeke stores no picture of its own. The token is read back first
  * (`findSlackIconPicture`), every time: a retired token, or one of a
  * member removed, stops at once. Only then the cache (Cloudflare's
- * `caches.default` in the Worker), keyed by the server's own address and
- * the token alone, spares Google the fetch; a token's picture never
+ * `caches.default` in the Worker), keyed by the token alone under a host
+ * no request can name (`pictureCacheOrigin`), spares Google the fetch; a token's picture never
  * changes, since a new picture gets a new token. A fetch Google refused
  * is kept too, as a marker for `refusedPictureSeconds`, so a token that
  * cannot be served costs Google one request in that time, not one a hit;
@@ -66,7 +67,6 @@ export const makeSlackIcons = (options: {
   readonly run: ReturnType<typeof runOn>;
   readonly fetch: typeof globalThis.fetch;
   readonly cache: PictureCache;
-  readonly publicOrigin: string;
   /** Runs work after the answer (`Rooms.inBackground`). */
   readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
 }) => {
@@ -93,7 +93,7 @@ export const makeSlackIcons = (options: {
       if (address === null) {
         return Option.none();
       }
-      const key = `${options.publicOrigin}${slackIconPath(token)}`;
+      const key = `${pictureCacheOrigin}${slackIconPath(token)}`;
       const cached = yield* readCachedPicture(cache, key, memberPictureRules);
       if (cached !== undefined) {
         return cached.kind === "picture" ? Option.some(cached.picture) : Option.none();

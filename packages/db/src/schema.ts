@@ -1107,6 +1107,15 @@ export const messages = pgTable(
     index("messages_main_list_position_idx")
       .on(table.channelId, table.position)
       .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
+    // The messages with link previews, by what they hold: whether any
+    // message of a workspace still links a page, for the sweep of
+    // `link_preview_pages` (`sweepLinkPreviewPages`, which repeats the
+    // condition). Only rows with previews are in it; built by its
+    // migration without `concurrently`, while no deployed message had
+    // previews.
+    index("messages_link_previews_idx")
+      .using("gin", table.linkPreviews.op("jsonb_path_ops"))
+      .where(sql`${table.linkPreviews} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
@@ -1262,9 +1271,12 @@ export const messageMentions = pgTable(
  * again for a new message: a day after a ready read, an hour after none.
  * A read never changes a row of another workspace.
  *
- * The workspace's foreign key cascades. Rows are never removed otherwise:
- * the messages of the workspace that link a page read it for as long as
- * they exist.
+ * The workspace's foreign key cascades. The hourly sweep
+ * (`sweepLinkPreviewPages`) removes a row a day after it expired (or after
+ * a read was lost on its first read) once no message of the workspace
+ * links it; `sweep_checked_at` is when the sweep last found one that
+ * still does, so each run looks at the rows looked at longest ago first
+ * and a row still linked never holds the others back.
  */
 export const linkPreviewPages = pgTable(
   "link_preview_pages",
@@ -1284,11 +1296,44 @@ export const linkPreviewPages = pgTable(
     iconUrl: text("icon_url"),
     imageWidth: integer("image_width"),
     imageHeight: integer("image_height"),
+    sweepCheckedAt: timestamp("sweep_checked_at", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.url] }),
+    // The sweep's walk: rows never looked at first, then the oldest look.
+    index("link_preview_pages_sweep_idx").on(table.sweepCheckedAt.asc().nullsFirst()),
     check("link_preview_pages_state_check", sql`${table.state} in ('loading', 'ready', 'none')`),
     check("link_preview_pages_url_check", sql`char_length(${table.url}) <= 2000`),
+  ],
+);
+
+/**
+ * How many link preview fetches one person started in the current window,
+ * across every workspace (`linkPreviewUserReads.ts` says the rules): one
+ * row per person and kind (`page` for their messages' links, `picture`
+ * for the pictures they asked for that the cache did not hold). The
+ * rooms count the same per workspace in memory; this row bounds a person
+ * in many workspaces. Keyed by the user alone, like
+ * `notification_settings`: only a message's author read from our rows or
+ * the session's user reaches it. The hourly sweep deletes rows whose
+ * window ended over an hour ago, so there are at most two per person who
+ * fetched in the last hour.
+ */
+export const linkPreviewUserReads = pgTable(
+  "link_preview_user_reads",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["page", "picture"] }).notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    taken: integer("taken").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.kind] }),
+    index("link_preview_user_reads_window_idx").on(table.windowStartedAt),
+    check("link_preview_user_reads_kind_check", sql`${table.kind} in ('page', 'picture')`),
+    check("link_preview_user_reads_taken_check", sql`${table.taken} >= 1`),
   ],
 );
 

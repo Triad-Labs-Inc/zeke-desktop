@@ -15,6 +15,9 @@
  * `<link rel="icon">` (or `apple-touch-icon`) of a kind the server can
  * serve ({@link mayServeIcon}: not one its `type` or its address's
  * extension says is ICO or SVG). The first of each wins.
+ * Also read: the page's own `<meta charset>` or
+ * `<meta http-equiv="content-type" content="…; charset=…">`
+ * ({@link PageHead.charset}), which {@link readHeadText} uses to decode.
  * The scan stops at `</head>`, at `<body`, or at the end of what was read.
  * Comments, `<script>`, `<style>`, `<noscript>`, `<template>` and
  * `<textarea>` are skipped whole. Values are returned as written (raw);
@@ -30,6 +33,8 @@ export interface PageHead {
   readonly imageWidth?: string;
   readonly imageHeight?: string;
   readonly icon?: string;
+  /** The encoding the page names for itself, as written (a label, not checked). */
+  readonly charset?: string;
 }
 
 /** `text` with only ASCII letters in lower case, so it keeps its length and every index. */
@@ -221,6 +226,16 @@ export const readPageHead = (html: string): PageHead => {
       continue;
     }
     if (name === "meta") {
+      if (head.charset === undefined) {
+        const charset =
+          attributes.get("charset") ??
+          ((attributes.get("http-equiv") ?? "").trim().toLowerCase() === "content-type"
+            ? charsetOfContentType(attributes.get("content"))
+            : undefined);
+        if (charset !== undefined && charset.trim() !== "") {
+          head.charset = charset.trim();
+        }
+      }
       const key = (attributes.get("property") ?? attributes.get("name") ?? "").toLowerCase();
       const part = metaPart.get(key);
       const content = attributes.get("content");
@@ -257,42 +272,110 @@ export const readPageHead = (html: string): PageHead => {
   return head;
 };
 
+/** The `charset` parameter of a `content-type` value, or `undefined`. */
+export const charsetOfContentType = (value: string | null | undefined): string | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const found = /;\s*charset\s*=\s*(?:"([^"]*)"|([^;\s]+))/i.exec(value);
+  const charset = found?.[1] ?? found?.[2];
+  return charset === undefined || charset.trim() === "" ? undefined : charset.trim();
+};
+
+/** `bytes` as text with one character per byte: enough to find ASCII markup in any ASCII-compatible encoding. */
+const byteText = (bytes: Uint8Array) => {
+  let text = "";
+  for (let start = 0; start < bytes.length; start += 8192) {
+    text += String.fromCharCode(...bytes.subarray(start, start + 8192));
+  }
+  return text;
+};
+
 /**
- * Reads the start of a page's body as text, at most `maxBytes` bytes,
- * decoded as UTF-8, and stops (cancelling the rest) once `</head` or
- * `<body` has been read: everything a preview needs is before it. Never
- * holds more than `maxBytes` bytes' worth of text; a page cut off at the
- * bound is read as far as it got. `signal`, aborted, cancels the read.
+ * A decoder for `label`, or `undefined` when the runtime knows no such
+ * encoding (`TextDecoder` throws a `RangeError`) or it is a UTF-16 label
+ * read from the page itself, which HTML reads as UTF-8 (a page that names
+ * UTF-16 in ASCII bytes is not UTF-16).
+ */
+const decoderFor = (label: string | undefined, fromPage: boolean) => {
+  if (label === undefined) {
+    return undefined;
+  }
+  try {
+    const decoder = new TextDecoder(label);
+    return fromPage && decoder.encoding.startsWith("utf-16") ? undefined : decoder;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Decodes the bytes of a page's head as the page says, never throwing: a
+ * byte order mark first, then the answer's `content-type` charset
+ * (`headerCharset`), then the head's own `<meta charset>` or
+ * `http-equiv` (read from the bytes, {@link PageHead.charset}), else
+ * UTF-8. A label the runtime does not know is passed over. Bytes that do
+ * not decode become U+FFFD.
+ */
+export const decodeHead = (bytes: Uint8Array, headerCharset?: string): string => {
+  const [b0, b1, b2] = bytes;
+  const bom =
+    b0 === 0xef && b1 === 0xbb && b2 === 0xbf
+      ? "utf-8"
+      : b0 === 0xfe && b1 === 0xff
+        ? "utf-16be"
+        : b0 === 0xff && b1 === 0xfe
+          ? "utf-16le"
+          : undefined;
+  const decoder =
+    decoderFor(bom, false) ??
+    decoderFor(headerCharset, false) ??
+    decoderFor(readPageHead(byteText(bytes)).charset, true) ??
+    new TextDecoder("utf-8");
+  try {
+    return decoder.decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+};
+
+/**
+ * Reads the start of a page's body, at most `maxBytes` bytes, and stops
+ * (cancelling the rest) once `</head` or `<body` has been read:
+ * everything a preview needs is before it. Then decodes it
+ * ({@link decodeHead}, with the answer's `content-type` charset,
+ * `headerCharset`). Never holds more than `maxBytes` bytes; a page cut
+ * off at the bound is read as far as it got. `signal`, aborted, cancels
+ * the read.
  */
 export const readHeadText = async (
   body: ReadableStream<Uint8Array>,
   maxBytes: number,
   signal?: AbortSignal,
+  headerCharset?: string,
 ): Promise<string> => {
   const reader = body.getReader();
   // A time limit that runs out cancels the read, and the fetch's body.
   signal?.addEventListener("abort", () => void reader.cancel().catch(() => undefined), {
     once: true,
   });
-  const decoder = new TextDecoder("utf-8");
-  let text = "";
+  const chunks: Array<Uint8Array> = [];
   let received = 0;
+  // The last bytes already read, so a marker split across chunks is found.
+  let carried = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) {
-        text += decoder.decode();
         break;
       }
       const room = maxBytes - received;
       const chunk = value.byteLength > room ? value.subarray(0, room) : value;
       received += chunk.byteLength;
-      // Look again from a little before the new text, so a marker split
-      // across chunks is found.
-      const lookFrom = Math.max(0, text.length - 6);
-      text += decoder.decode(chunk, { stream: received < maxBytes });
-      const tail = asciiLower(text.slice(lookFrom));
-      if (tail.includes("</head") || tail.includes("<body") || received >= maxBytes) {
+      chunks.push(chunk);
+      const seen = asciiLower(carried + byteText(chunk));
+      carried = seen.slice(-6);
+      if (seen.includes("</head") || seen.includes("<body") || received >= maxBytes) {
         await reader.cancel().catch(() => undefined);
         break;
       }
@@ -300,5 +383,11 @@ export const readHeadText = async (
   } finally {
     reader.releaseLock();
   }
-  return text;
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decodeHead(bytes, headerCharset);
 };

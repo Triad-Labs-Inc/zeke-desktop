@@ -2,8 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   decodeLinkPreviews,
   editedLinkPreviews,
+  linkPreviewUrlsIn,
   storedLinkPreviewsOf,
 } from "../src/linkPreviewRows.ts";
+import { peopleKey } from "../src/workspaces.ts";
 
 /** The pure parts of link previews: what a message stores, and how a read shows it. */
 
@@ -43,6 +45,19 @@ describe("storedLinkPreviewsOf and editedLinkPreviews", () => {
       ],
     );
     assert.isNull(editedLinkPreviews([{ source: "page", url: "https://a.example.com/" }], []));
+  });
+});
+
+describe("linkPreviewUrlsIn", () => {
+  const text = "see https://a.example.com/x";
+  it("gives no links in someone's notes, and the text's links elsewhere", () => {
+    assert.deepStrictEqual(linkPreviewUrlsIn({ peopleKey: peopleKey(["ada"]) }, text), []);
+    assert.deepStrictEqual(linkPreviewUrlsIn({ peopleKey: peopleKey(["ada", "linus"]) }, text), [
+      "https://a.example.com/x",
+    ]);
+    assert.deepStrictEqual(linkPreviewUrlsIn({ peopleKey: null }, text), [
+      "https://a.example.com/x",
+    ]);
   });
 });
 

@@ -1,7 +1,6 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { messageChangesMaxLimit } from "@zeke/shared";
-import { linkPreviewUrlsOf } from "@zeke/shared/linkPreviewRules";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -24,7 +23,7 @@ import { isListedFor } from "./conversationLists.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
-import { storedLinkPreviewsOf } from "./linkPreviewRows.ts";
+import { linkPreviewUrlsIn, storedLinkPreviewsOf } from "./linkPreviewRows.ts";
 import {
   checkMentionClaims,
   mentionCountOf,
@@ -388,7 +387,7 @@ export const sendMessage = (
           authorUserId: actor.userId,
           slackAuthorId: null,
           onlineUserIds: input.onlineUserIds ?? [],
-          linkPreviews: storedLinkPreviewsOf(linkPreviewUrlsOf(input.text)),
+          linkPreviews: storedLinkPreviewsOf(linkPreviewUrlsIn(channel, input.text)),
         });
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });

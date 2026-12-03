@@ -2,7 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ipv6Groups,
   isPublicHostName,
+  isOwnZoneHost,
   isPublicIpAddress,
+  isUnderHost,
+  ownZone,
   publicWebAddress,
 } from "../src/linkPreviewAddresses.ts";
 
@@ -196,11 +199,11 @@ describe("isPublicHostName", () => {
 describe("publicWebAddress", () => {
   it("normalises an allowed address", () => {
     assert.strictEqual(
-      publicWebAddress("https://Zeke.so/Path?q=1#x"),
-      "https://zeke.so/Path?q=1#x",
+      publicWebAddress("https://News.dev/Path?q=1#x"),
+      "https://news.dev/Path?q=1#x",
     );
-    assert.strictEqual(publicWebAddress("http://zeke.so:80/"), "http://zeke.so/");
-    assert.strictEqual(publicWebAddress("https://zeke.so:443/"), "https://zeke.so/");
+    assert.strictEqual(publicWebAddress("http://news.dev:80/"), "http://news.dev/");
+    assert.strictEqual(publicWebAddress("https://news.dev:443/"), "https://news.dev/");
     assert.strictEqual(publicWebAddress("https://8.8.8.8/"), "https://8.8.8.8/");
     assert.strictEqual(
       publicWebAddress("https://[2606:4700::1111]/"),
@@ -210,13 +213,13 @@ describe("publicWebAddress", () => {
 
   it("refuses schemes other than http and https", () => {
     for (const address of [
-      "ftp://zeke.so/",
+      "ftp://news.dev/",
       "file:///etc/passwd",
       "javascript:alert(1)",
       "data:text/html,hi",
-      "gopher://zeke.so/",
-      "ws://zeke.so/",
-      "mailto:a@zeke.so",
+      "gopher://news.dev/",
+      "ws://news.dev/",
+      "mailto:a@news.dev",
       "zeke-desktop://auth",
     ]) {
       assert.isUndefined(publicWebAddress(address), address);
@@ -225,12 +228,12 @@ describe("publicWebAddress", () => {
 
   it("refuses credentials and other ports", () => {
     for (const address of [
-      "https://user@zeke.so/",
-      "https://user:pass@zeke.so/",
-      "https://zeke.so:8080/",
-      "https://zeke.so:80/",
-      "http://zeke.so:443/",
-      "http://zeke.so:22/",
+      "https://user@news.dev/",
+      "https://user:pass@news.dev/",
+      "https://news.dev:8080/",
+      "https://news.dev:80/",
+      "http://news.dev:443/",
+      "http://news.dev:22/",
     ]) {
       assert.isUndefined(publicWebAddress(address), address);
     }
@@ -268,12 +271,38 @@ describe("publicWebAddress", () => {
       "http://nas.local/",
       "http://metadata.google.internal/",
       "http://printer/",
-      "zeke.so",
+      "news.dev",
       "/relative",
       "",
-      `https://zeke.so/${"a".repeat(2000)}`,
+      `https://news.dev/${"a".repeat(2000)}`,
     ]) {
       assert.isUndefined(publicWebAddress(address), address);
     }
+  });
+
+  it("refuses Zeke's own zone at any depth, however it is written", () => {
+    assert.strictEqual(ownZone, "zeke.so");
+    for (const address of [
+      "https://zeke.so/",
+      "https://work.zeke.so/link-preview-pictures/w/image/x",
+      "https://WORK.Zeke.SO./api/me",
+      "http://a.b.zeke.so/",
+      "https://zeke.so./invite#code=x",
+    ]) {
+      assert.isUndefined(publicWebAddress(address), address);
+    }
+    // A name that only ends in the same letters is someone else's.
+    assert.strictEqual(publicWebAddress("https://notzeke.so/"), "https://notzeke.so/");
+  });
+});
+
+describe("isUnderHost", () => {
+  it("matches the host and the names under it, ignoring case and a trailing dot", () => {
+    assert.isTrue(isUnderHost("work.zeke.so", "work.zeke.so"));
+    assert.isTrue(isUnderHost("a.Work.Zeke.So.", "work.zeke.so"));
+    assert.isTrue(isOwnZoneHost("zeke.so."));
+    assert.isFalse(isUnderHost("otherwork.zeke.so", "work.zeke.so"));
+    assert.isFalse(isUnderHost("zeke.so", "work.zeke.so"));
+    assert.isFalse(isUnderHost("a.example.com", ""));
   });
 });

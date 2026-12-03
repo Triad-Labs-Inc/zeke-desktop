@@ -187,11 +187,20 @@ export {
   type LinkPreviewsSet,
   type LinkPreviewWork,
   linkPreviewPagesBeingRead,
+  linkPreviewPagesPerSweep,
+  type LinkPreviewPagesSwept,
   saveLinkPreviewPage,
   setLinkPreviewRemoved,
   setWorkspaceLinkPreviews,
+  sweepLinkPreviewPages,
   type WorkspaceLinkPreviewsSet,
 } from "./linkPreviews.ts";
+export {
+  admitLinkPreviewUserFetch,
+  type LinkPreviewUserFetch,
+  type LinkPreviewUserLimit,
+  pruneLinkPreviewUserReads,
+} from "./linkPreviewUserReads.ts";
 export { type LinkPreviewDetails } from "./linkPreviewRows.ts";
 export { type LinkPreviewContent, type StoredLinkPreview } from "./schema.ts";
 export {

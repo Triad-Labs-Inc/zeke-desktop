@@ -11,9 +11,19 @@ import { type Picture, type PictureRules, readPicture } from "./otherSiteFetch.t
  * refused fetch, so a picture that cannot be served costs its site one
  * request in the marker's time, not one per hit. The caller reads an entry
  * only after its own check of who may see the picture, and keys it by
- * what it may not show (a token, a digest), never by the site's address.
+ * what it may not show (a token, a digest), never by the site's address,
+ * under {@link pictureCacheOrigin}.
  * Its failures are ignored: the cache is a help, never a need.
  */
+
+/**
+ * The origin of every key of this cache: `.invalid` never resolves
+ * (RFC 6761), so no request, ours or anyone's, has such an address.
+ * Cloudflare's cache is shared with the zone's fetches, so a key on a
+ * real address could be reached by a request for it; a key here can be
+ * reached only by the code that makes it, after its own checks.
+ */
+export const pictureCacheOrigin = "https://picture-cache.invalid";
 
 /** `match` and `put` of the Web Cache API, as Cloudflare's `caches.default` has them. */
 export interface PictureCache {

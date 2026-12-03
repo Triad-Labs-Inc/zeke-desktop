@@ -15,8 +15,9 @@ import {
  * `Room.ts` keeps the windows in memory only, as it does the connections'
  * rate limits: hibernation starts fresh windows, letting a few more
  * through. Every limit is per person per workspace: someone in many
- * workspaces has a window in each (a count across workspaces would need
- * a store of its own, which Zeke does not have).
+ * workspaces has a window in each. The link previews' limits are also
+ * counted across workspaces, in Postgres (`admitLinkPreviewUserFetch` in
+ * `@zeke/db`, asked after the room lets a fetch through).
  */
 
 /** A limit: how many requests per window. */

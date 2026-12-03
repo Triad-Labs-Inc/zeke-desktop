@@ -530,6 +530,85 @@ export const finishLinkPreviews = (
   }).pipe(Effect.withSpan("finishLinkPreviews"));
 
 // ---------------------------------------------------------------------------
+// The sweep of pages no message links any more.
+
+/** How many rows of `link_preview_pages` one sweep looks at, at most. */
+export const linkPreviewPagesPerSweep = 500;
+
+/** What {@link sweepLinkPreviewPages} did. */
+export interface LinkPreviewPagesSwept {
+  /** Rows deleted: expired, and linked by no message of their workspace. */
+  readonly removed: number;
+  /** Rows looked at and kept, since a message still links them. */
+  readonly kept: number;
+}
+
+/**
+ * The hourly sweep of `link_preview_pages`, acting for nobody on our own
+ * rows: of at most `limit` rows that expired over a day ago (or whose
+ * first read was lost over a day ago) and have no read out, those looked
+ * at longest ago first (`link_preview_pages_sweep_idx`), it deletes the
+ * ones no message of their workspace links (`messages_link_previews_idx`,
+ * whose condition it repeats) and stamps the others' `sweep_checked_at`,
+ * so the next run looks at others. A message that links one later reads
+ * the page again, as for a page never read. One statement, rows locked
+ * with `skip locked`, so a read being claimed is never waited for.
+ * `onlyWorkspaceIds` keeps it to those workspaces' rows: tests share one
+ * Postgres, and one test's sweep must not take another's.
+ */
+export const sweepLinkPreviewPages = (
+  options: { readonly limit?: number; readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
+): Effect.Effect<LinkPreviewPagesSwept, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const ofWorkspaces =
+      options.onlyWorkspaceIds === undefined
+        ? sql``
+        : sql`and page.workspace_id = any(${textArray(
+            options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+          )}::uuid[])`;
+    const [row] = yield* drizzle
+      .execute<{ readonly removed: number; readonly kept: number }>(
+        sql`with candidates as materialized (
+            select page.workspace_id, page.url from ${linkPreviewPages} as page
+            where coalesce(page.expires_at, page.fetching_since) < now() - interval '1 day'
+              and (page.fetching_since is null or page.fetching_since < now() - interval '1 day')
+              ${ofWorkspaces}
+            order by page.sweep_checked_at asc nulls first
+            limit ${options.limit ?? linkPreviewPagesPerSweep}
+            for update skip locked
+          ),
+          judged as materialized (
+            select candidate.workspace_id, candidate.url, exists (
+                select 1 from ${messages} as message
+                where message.link_previews is not null
+                  and message.link_previews @> jsonb_build_array(
+                    jsonb_build_object('source', 'page', 'url', candidate.url))
+                  and message.workspace_id = candidate.workspace_id
+              ) as linked
+            from candidates as candidate
+          ),
+          removed as (
+            delete from ${linkPreviewPages} as page using judged
+            where page.workspace_id = judged.workspace_id and page.url = judged.url
+              and not judged.linked
+            returning 1
+          ),
+          kept as (
+            update ${linkPreviewPages} as page set sweep_checked_at = now() from judged
+            where page.workspace_id = judged.workspace_id and page.url = judged.url
+              and judged.linked
+            returning 1
+          )
+          select (select count(*)::int from removed) as removed,
+            (select count(*)::int from kept) as kept`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return { removed: row?.removed ?? 0, kept: row?.kept ?? 0 };
+  }).pipe(Effect.withSpan("sweepLinkPreviewPages"));
+
+// ---------------------------------------------------------------------------
 // The pictures.
 
 /**

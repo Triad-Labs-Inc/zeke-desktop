@@ -1,4 +1,5 @@
 import {
+  admitLinkPreviewUserFetch,
   type ChannelAccess,
   claimLinkPreviewPages,
   type Database,
@@ -8,7 +9,9 @@ import {
   type LinkPreviewContent,
   type LinkPreviewPlace,
   linkPreviewPagesBeingRead,
+  pruneLinkPreviewUserReads,
   saveLinkPreviewPage,
+  sweepLinkPreviewPages,
 } from "@zeke/db";
 import type { ChannelNotFound, WorkspacesUnavailable } from "@zeke/shared";
 import { publicWebAddress } from "@zeke/shared/linkPreviewAddresses";
@@ -27,7 +30,12 @@ import { fileKinds } from "@zeke/shared/messageFileRules";
 import { Context, Duration, Effect, Option } from "effect";
 import { channelNotFound } from "./Channels.ts";
 import type { HostResolver } from "./linkPreviews/dnsOverHttps.ts";
-import { readHeadText, readPageHead, type PageHead } from "./linkPreviews/pageHead.ts";
+import {
+  charsetOfContentType,
+  readHeadText,
+  readPageHead,
+  type PageHead,
+} from "./linkPreviews/pageHead.ts";
 import { decodeEntities, plainPreviewText } from "./linkPreviews/previewText.ts";
 import {
   fetchPublic,
@@ -39,11 +47,13 @@ import {
 import {
   noPictureCache,
   type PictureCache,
+  pictureCacheOrigin,
   putCachedPicture,
   readCachedPicture,
   refusedPictureSeconds,
 } from "./pictureCache.ts";
 import { cancelBody, fetchPicture, type Picture, type PictureRules } from "./otherSiteFetch.ts";
+import { type LinkPreviewFetch, linkPreviewLimits } from "./live/windowLimits.ts";
 import type { Rooms } from "./Rooms.ts";
 import { quietChange } from "./tellRooms.ts";
 import { databaseFailures, runOn } from "./Workspaces.ts";
@@ -71,8 +81,11 @@ import { databaseFailures, runOn } from "./Workspaces.ts";
  * queue is needed. A read that is lost all the same (the Worker stopped)
  * leaves a placeholder for a minute at most, and is read again by the
  * next message. Each page read is counted first in the workspace's room
- * against the message's author (`Rooms.admitLinkPreview`, `page`); a page
- * over the limit is simply not read. The message then takes the channel's
+ * against the message's author (`Rooms.admitLinkPreview`, `page`), then,
+ * once the room lets it through, across every workspace of the author in
+ * Postgres (`admitLinkPreviewUserFetch`, the same limit: someone in many
+ * workspaces gets one window, not one per room); a page over either limit
+ * is simply not read. The message then takes the channel's
  * next change, and the room hears a quiet `MessagesChanged`
  * (`quietChange`), so apps read it again.
  *
@@ -89,11 +102,21 @@ import { databaseFailures, runOn } from "./Workspaces.ts";
  * (an icon `linkPreviewIconMaxBytes`), within `linkPreviewImageMaxPixels`
  * by its own header. The pictures' cache (`pictureCache.ts`) keeps what
  * was fetched (a refused fetch as a marker for five minutes), keyed by
- * the workspace and a digest of the picture's address, so a page's server
- * is asked once a day per picture and workspace, not once per reader. A
- * fetch the cache misses is counted against the reader in the room
- * (`Rooms.admitLinkPreview`, `picture`); past the limit the picture is
- * not served this time, and nothing is kept of it.
+ * the workspace and a digest of the picture's address under a host that
+ * names no site (`pictureCacheOrigin` in `pictureCache.ts`), so no request can reach an entry,
+ * and a page's server is asked once a day per picture and workspace, not
+ * once per reader. A fetch the cache misses is counted against the reader
+ * in the room and across workspaces, as a page is (`picture`); past
+ * either limit the picture is not served this time, and nothing is kept
+ * of it.
+ *
+ * Every address fetched, a page's, a redirect's or a picture's, passes
+ * `isPublicAddress`: never Zeke's own zone or the server's own public
+ * origin, never a name that resolves to any private address.
+ *
+ * {@link LinkPreviews.sweep}, from the hourly cron, removes the pages no
+ * message links any more (`sweepLinkPreviewPages`) and the person counts
+ * whose window ended (`pruneLinkPreviewUserReads`).
  *
  * Never log an address, a text or an id: only fixed sentences.
  */
@@ -173,8 +196,11 @@ export const previewOfHead = (head: PageHead, pageUrl: string): LinkPreviewConte
 };
 
 /** How a picture of `rendition` is fetched and read back from the cache. */
-const pictureRulesOf = (rendition: LinkPreviewPicture, resolve: HostResolver): PictureRules => ({
-  isAllowed: isPublicAddress(resolve),
+const pictureRulesOf = (
+  rendition: LinkPreviewPicture,
+  deps: Pick<PublicFetchDeps, "resolve" | "ownHost">,
+): PictureRules => ({
+  isAllowed: isPublicAddress(deps),
   kinds: fileKinds,
   maxBytes: rendition === "image" ? linkPreviewImageMaxBytes : linkPreviewIconMaxBytes,
   redirects: previewRedirects,
@@ -193,13 +219,25 @@ const drawable = (picture: Picture | undefined) => {
     : undefined;
 };
 
+/** The cache key of `address` as a picture of the workspace: its digest, never the address. */
+const cacheKeyOf = (workspaceId: string, picture: LinkPreviewPicture, address: string) =>
+  Effect.promise(async () => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
+    const hex = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    return `${pictureCacheOrigin}/link-preview-pictures/${workspaceId}/${picture}/${hex}`;
+  });
+
 /** What the service reaches: `fetch`, a resolver, and the pictures' cache. */
 export interface LinkPreviewsOptions {
   readonly fetch: typeof globalThis.fetch;
   readonly resolve: HostResolver;
   readonly cache?: PictureCache;
-  /** The server's own origin, the cache keys' base: they name no real route. */
+  /** The server's own public origin: its host, and every name under it, is never fetched. */
   readonly publicOrigin: string;
+  /** For tests: the sweep acts only on these workspaces' pages (see {@link LinkPreviews.sweep}). */
+  readonly sweepOnly?: ReadonlyArray<string>;
 }
 
 /** The message whose pages are read: our own row ids, who wrote it, and its channel's visibility. */
@@ -232,6 +270,13 @@ export const pagesToReadOf = (
 /** What the reads need of the rooms. */
 export type PreviewRooms = Pick<Rooms["Service"], "admitLinkPreview" | "tell" | "inBackground">;
 
+/** What the hourly sweep did, counts only. */
+export interface LinkPreviewsSwept {
+  readonly pagesRemoved: number;
+  readonly pagesKept: number;
+  readonly countsRemoved: number;
+}
+
 export class LinkPreviews extends Context.Service<
   LinkPreviews,
   {
@@ -257,34 +302,68 @@ export class LinkPreviews extends Context.Service<
       },
       rooms: PreviewRooms,
     ) => Effect.Effect<Option.Option<Picture>, ChannelNotFound | WorkspacesUnavailable>;
+    /**
+     * The hourly sweep: removes expired pages no message links, a bounded
+     * number a run, and the person counts whose window ended. Fails only
+     * when the database cannot answer.
+     */
+    readonly sweep: Effect.Effect<LinkPreviewsSwept, WorkspacesUnavailable>;
   }
 >()("@zeke/server/LinkPreviews") {
   /** For a server without a database, and tests about something else: no page read, no picture served. */
   static readonly none = LinkPreviews.of({
     readPages: () => Effect.void,
     picture: () => Effect.succeedNone,
+    sweep: Effect.succeed({ pagesRemoved: 0, pagesKept: 0, countsRemoved: 0 }),
   });
 
   static readonly fromDatabase = (database: Database["Service"], options: LinkPreviewsOptions) => {
     const run = runOn(database);
     const cache = options.cache ?? noPictureCache;
-    const deps: PublicFetchDeps = { fetch: options.fetch, resolve: options.resolve };
+    const deps: PublicFetchDeps = {
+      fetch: options.fetch,
+      resolve: options.resolve,
+      ownHost: new URL(options.publicOrigin).hostname,
+    };
+
+    /**
+     * Counts one fetch of `kind` for `userId`: in the workspace's room
+     * first (memory, no database call for what it refuses), then across
+     * every workspace (`admitLinkPreviewUserFetch`). A database that cannot
+     * answer refuses it, as a room that cannot.
+     */
+    const admit = (
+      rooms: PreviewRooms,
+      workspaceId: string,
+      userId: string,
+      kind: LinkPreviewFetch,
+    ): Effect.Effect<boolean> =>
+      rooms
+        .admitLinkPreview(workspaceId, userId, kind)
+        .pipe(
+          Effect.flatMap((admitted) =>
+            admitted
+              ? run(admitLinkPreviewUserFetch(userId, kind, linkPreviewLimits[kind])).pipe(
+                  Effect.orElseSucceed(() => false),
+                )
+              : Effect.succeed(false),
+          ),
+        );
 
     /** Reads the page at `url`: what a preview keeps of it, or `null`. */
     const readPage = (url: string): Effect.Effect<LinkPreviewContent | null> =>
       fetchPublic(deps, url, pageAccept).pipe(
         Effect.flatMap(({ response, url: pageUrl }) => {
-          const type = (response.headers.get("content-type") ?? "")
-            .split(";")[0]!
-            .trim()
-            .toLowerCase();
+          const contentType = response.headers.get("content-type");
+          const type = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
           const body = response.body;
           if (!pageTypes.has(type) || body === null) {
             return cancelBody(response).pipe(Effect.as(null));
           }
           // The time limit's interruption aborts the signal, which cancels the read.
           return Effect.tryPromise({
-            try: (signal) => readHeadText(body, pageMaxBytes, signal),
+            try: (signal) =>
+              readHeadText(body, pageMaxBytes, signal, charsetOfContentType(contentType)),
             catch: () => null,
           }).pipe(Effect.map((text) => previewOfHead(readPageHead(text), pageUrl)));
         }),
@@ -314,9 +393,9 @@ export class LinkPreviews extends Context.Service<
           (url) =>
             author === null
               ? Effect.succeed({ url, allowed: false })
-              : rooms
-                  .admitLinkPreview(place.workspaceId, author, "page")
-                  .pipe(Effect.map((admitted) => ({ url, allowed: admitted }))),
+              : admit(rooms, place.workspaceId, author, "page").pipe(
+                  Effect.map((admitted) => ({ url, allowed: admitted })),
+                ),
           { concurrency: "unbounded" },
         );
         const admitted = allowed.flatMap((entry) => (entry.allowed ? [entry.url] : []));
@@ -354,16 +433,6 @@ export class LinkPreviews extends Context.Service<
         Effect.catchCause(() => Effect.logWarning("Reading a message's link previews failed.")),
       );
 
-    /** The cache key of `address` as a picture of the workspace: its digest, never the address. */
-    const cacheKeyOf = (workspaceId: string, picture: LinkPreviewPicture, address: string) =>
-      Effect.promise(async () => {
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
-        const hex = Array.from(new Uint8Array(digest), (byte) =>
-          byte.toString(16).padStart(2, "0"),
-        ).join("");
-        return `${options.publicOrigin}/link-preview-pictures/${workspaceId}/${picture}/${hex}`;
-      });
-
     return LinkPreviews.of({
       readPages,
       picture: (access, input, rooms) =>
@@ -377,7 +446,7 @@ export class LinkPreviews extends Context.Service<
           if (address === null) {
             return Option.none<Picture>();
           }
-          const rules = pictureRulesOf(input.picture, options.resolve);
+          const rules = pictureRulesOf(input.picture, deps);
           const key = yield* cacheKeyOf(access.workspaceId, input.picture, address);
           const cached = yield* readCachedPicture(cache, key, rules);
           if (cached !== undefined) {
@@ -385,7 +454,7 @@ export class LinkPreviews extends Context.Service<
               ? Option.fromUndefinedOr(drawable(cached.picture))
               : Option.none<Picture>();
           }
-          if (!(yield* rooms.admitLinkPreview(access.workspaceId, access.userId, "picture"))) {
+          if (!(yield* admit(rooms, access.workspaceId, access.userId, "picture"))) {
             return Option.none<Picture>();
           }
           const fetched = drawable(
@@ -397,6 +466,22 @@ export class LinkPreviews extends Context.Service<
           yield* rooms.inBackground(putCachedPicture(cache, key, fetched, pictureLifetimes));
           return Option.fromUndefinedOr(fetched);
         }),
+      sweep: Effect.gen(function* () {
+        const pages = yield* run(
+          sweepLinkPreviewPages(
+            options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly },
+          ),
+        );
+        const countsRemoved = yield* run(pruneLinkPreviewUserReads());
+        yield* Effect.logInfo("Swept link previews.").pipe(
+          Effect.annotateLogs({
+            pagesRemoved: pages.removed,
+            pagesKept: pages.kept,
+            countsRemoved,
+          }),
+        );
+        return { pagesRemoved: pages.removed, pagesKept: pages.kept, countsRemoved };
+      }).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

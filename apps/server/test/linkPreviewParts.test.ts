@@ -2,7 +2,12 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { previewOfHead } from "../src/LinkPreviews.ts";
 import { dnsOverHttpsResolver, dnsOverHttpsUrl } from "../src/linkPreviews/dnsOverHttps.ts";
-import { mayServeIcon, readHeadText, readPageHead } from "../src/linkPreviews/pageHead.ts";
+import {
+  charsetOfContentType,
+  mayServeIcon,
+  readHeadText,
+  readPageHead,
+} from "../src/linkPreviews/pageHead.ts";
 import { decodeEntities, plainPreviewText, stripTags } from "../src/linkPreviews/previewText.ts";
 import { fetchPublic, previewRedirects } from "../src/linkPreviews/publicFetch.ts";
 import { slackLinkPreviewsOf } from "../src/linkPreviews/slackUnfurls.ts";
@@ -30,7 +35,16 @@ const streamOf = (chunks: ReadonlyArray<string>) => {
 };
 
 const publicResolve = (host: string) =>
-  Effect.succeed(host.startsWith("private") ? ["192.168.1.2"] : ["93.184.216.34"]);
+  Effect.succeed(
+    host.startsWith("private")
+      ? ["192.168.1.2"]
+      : host.startsWith("mixed")
+        ? ["93.184.216.34", "2606:4700::1111", "10.0.0.7"]
+        : ["93.184.216.34"],
+  );
+
+/** The server's own public origin's host in these tests: a tunnel's, say. */
+const ownHost = "chat.acme-team.com";
 const redirectTo = (location: string) => () =>
   new Response(null, { status: 301, headers: { location } });
 
@@ -140,6 +154,19 @@ describe("the icon a head offers", () => {
   });
 });
 
+/** A head whose title is "Café" with é as windows-1252's single byte 0xE9. */
+const latin1Head = (head: string) =>
+  new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      const bytes = Array.from(`<head>${head}<title>Caf\u00e9</title></head>`, (character) =>
+        character.charCodeAt(0),
+      );
+      controller.enqueue(new Uint8Array(bytes));
+      controller.close();
+    },
+  });
+const titleOf = (text: string) => readPageHead(text).title;
+
 describe("readHeadText", () => {
   it("stops at the end of the head, even split across chunks", async () => {
     const source = streamOf(["<head><title>x</title></he", "ad><body>", "never read", "never"]);
@@ -162,6 +189,45 @@ describe("readHeadText", () => {
     abort.abort();
     await reading.catch(() => undefined);
     assert.isTrue(cancelled);
+  });
+
+  it("decodes as the answer's charset says, else as the page's own meta, else UTF-8", async () => {
+    assert.strictEqual(
+      titleOf(await readHeadText(latin1Head(""), 1024, undefined, "windows-1252")),
+      "Caf\u00e9",
+    );
+    assert.strictEqual(
+      titleOf(await readHeadText(latin1Head('<meta charset="ISO-8859-1">'), 1024)),
+      "Caf\u00e9",
+    );
+    assert.strictEqual(
+      titleOf(
+        await readHeadText(
+          latin1Head('<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'),
+          1024,
+        ),
+      ),
+      "Caf\u00e9",
+    );
+    // An unknown label is passed over; a page naming UTF-16 in ASCII is read as UTF-8.
+    assert.strictEqual(
+      titleOf(await readHeadText(latin1Head('<meta charset="utf-16">'), 1024, undefined, "nope")),
+      "Caf\ufffd",
+    );
+    // The answer's charset wins over the page's.
+    assert.strictEqual(
+      titleOf(await readHeadText(latin1Head('<meta charset="utf-8">'), 1024, undefined, "latin1")),
+      "Caf\u00e9",
+    );
+    const utf8 = streamOf(["<head><title>Caf\u00e9 \u{1F600}</title></head>"]);
+    assert.strictEqual(titleOf(await readHeadText(utf8.stream, 1024)), "Caf\u00e9 \u{1F600}");
+  });
+
+  it("reads the charset parameter of a content type", () => {
+    assert.strictEqual(charsetOfContentType("text/html; charset=Shift_JIS"), "Shift_JIS");
+    assert.strictEqual(charsetOfContentType('text/html;charset="utf-8"'), "utf-8");
+    assert.isUndefined(charsetOfContentType("text/html"));
+    assert.isUndefined(charsetOfContentType(null));
   });
 
   it("stops at the byte bound", async () => {
@@ -222,9 +288,9 @@ const runFetch = (answers: Record<string, () => Response>, address: string) => {
     const answer = answers[url];
     return Promise.resolve(answer === undefined ? new Response(null, { status: 404 }) : answer());
   };
-  return Effect.exit(fetchPublic({ fetch, resolve: publicResolve }, address, "text/html")).pipe(
-    Effect.map((exit) => ({ exit, fetched })),
-  );
+  return Effect.exit(
+    fetchPublic({ fetch, resolve: publicResolve, ownHost }, address, "text/html"),
+  ).pipe(Effect.map((exit) => ({ exit, fetched })));
 };
 
 describe("fetchPublic", () => {
@@ -248,6 +314,11 @@ describe("fetchPublic", () => {
         "https://private.example.com/",
         "file:///etc/passwd",
         "https://a.example.com:8443/",
+        "https://mixed.example.com/",
+        "https://chat.acme-team.com/link-preview-pictures/w/image/x",
+        "https://cdn.chat.acme-team.com/",
+        "https://work.zeke.so/api/me",
+        "https://zeke.so./",
       ]) {
         const refused = yield* runFetch(
           { "https://a.example.com/": redirectTo(location) },
@@ -284,6 +355,31 @@ describe("fetchPublic", () => {
       const credentials = yield* runFetch({}, "https://user:pass@a.example.com/");
       assert.isTrue(Exit.isFailure(credentials.exit));
     }),
+  );
+
+  it.effect(
+    "never fetches the server's own host, Zeke's zone, or a name with any private address",
+    () =>
+      Effect.gen(function* () {
+        for (const address of [
+          "https://chat.acme-team.com/",
+          "https://CHAT.acme-team.com./x",
+          "https://a.chat.acme-team.com/",
+          "https://zeke.so/",
+          "https://work.zeke.so/link-preview-pictures/w/image/x",
+          "https://mixed.example.com/",
+        ]) {
+          const refused = yield* runFetch({ [address]: () => new Response("hi") }, address);
+          assert.isTrue(Exit.isFailure(refused.exit), address);
+          assert.deepStrictEqual(refused.fetched, [], address);
+        }
+        // Another host of the same parent is someone else's.
+        const sibling = yield* runFetch(
+          { "https://www.acme-team.com/": () => new Response("hi") },
+          "https://www.acme-team.com/",
+        );
+        assert.isTrue(Exit.isSuccess(sibling.exit));
+      }),
   );
 });
 

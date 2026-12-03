@@ -1110,7 +1110,6 @@ export class Slack extends Context.Service<
       run,
       fetch: options.fetch,
       cache: options.iconCache ?? noPictureCache,
-      publicOrigin: options.publicOrigin,
       inBackground: options.rooms.inBackground,
     });
     const redirectUri = slackRedirectUri(options.publicOrigin);
