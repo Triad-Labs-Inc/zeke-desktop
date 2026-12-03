@@ -324,7 +324,7 @@ function MembersBody({
         <TableHeader>
           <TableRow>
             <TableHead scope="col">Member in Slack</TableHead>
-            <TableHead scope="col" className="w-[170px]">
+            <TableHead scope="col" className="w-[240px]">
               In Zeke
             </TableHead>
             {withActions ? (
@@ -373,7 +373,10 @@ function MemberState({ person }: { person: SlackPersonRow }) {
           <StatusDot variant="connected" />
           In Zeke
         </span>
-        <span className="truncate text-xs/4 text-muted-foreground">
+        <span
+          className="truncate text-xs/4 text-muted-foreground"
+          title={`${person.match.name} · ${matchWords[person.match.how]}`}
+        >
           {person.match.name} · {matchWords[person.match.how]}
         </span>
       </span>
@@ -450,7 +453,7 @@ function PersonRows({
         </TableCell>
         {canMatch || canInvite ? (
           <TableCell className="text-right">
-            <div className="flex items-center justify-end gap-1">
+            <div className="flex items-center justify-end gap-3">
               {canInvite && matchable && person.match === null && person.invited !== true ? (
                 <Button
                   variant="row-action"
