@@ -279,11 +279,15 @@ const makeMessageFiles = Effect.gen(function* () {
   // rule is `tokenDoubts.ts`). The person's own download uses them.
   const refusedTokens = new Set<string>();
   const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
-  // How the last request of each video or sound for the window's player
-  // went, by `fileKeyOf`: `served` once its bytes were answered as asked,
-  // `unreachable` when the connection failed it (or cut its stream). A
-  // failed play is the file's own fault only after `served`
-  // (`mediaPlayFailed`). Memory only.
+  // How the requests of each video or sound for the window's player went
+  // since its last failed play was judged, by `fileKeyOf`: `served` once
+  // its bytes were answered as asked, `unreachable` once the connection
+  // failed one (or cut its stream). A player asks several ranges, in any
+  // order, so `unreachable` is never written over by a later `served`:
+  // the doubt goes to the connection, and the tile shows its poster again.
+  // A failed play is the file's own fault only after `served` alone
+  // (`mediaPlayFailed`), which then starts the record afresh. Memory
+  // only, one entry per file played this run.
   const mediaOutcomes = new Map<string, "served" | "unreachable">();
 
   const publish = Effect.flatMap(Ref.get(state), (current) =>
@@ -657,7 +661,9 @@ const makeMessageFiles = Effect.gen(function* () {
         body.cancel();
         return notFound;
       }
-      mediaOutcomes.set(outcomeKey, "served");
+      if (mediaOutcomes.get(outcomeKey) !== "unreachable") {
+        mediaOutcomes.set(outcomeKey, "served");
+      }
       return {
         status: "ok",
         kind: media,
@@ -1046,6 +1052,11 @@ const makeMessageFiles = Effect.gen(function* () {
         savedPaths.delete(key);
       }
     }
+    for (const key of mediaOutcomes.keys()) {
+      if (!shown.has(key.slice(0, key.indexOf(" ")))) {
+        mediaOutcomes.delete(key);
+      }
+    }
     yield* update((files) => withoutAccounts(files, (accountId) => !shown.has(accountId)));
   });
 
@@ -1093,12 +1104,17 @@ const makeMessageFiles = Effect.gen(function* () {
         withRetried(current, (entry) => entry.accountId === accountId && entry.fileId === fileId),
       ),
     mediaPlayFailed: (accountId, fileId) =>
-      // Only a file whose bytes this run served as asked, with no cut
-      // stream since: anything else failed for the connection, or was
-      // never asked of the server at all.
-      mediaOutcomes.get(fileKeyOf(accountId, fileId)) === "served"
-        ? update((current) => withUnplayable(current, accountId, fileId))
-        : Effect.void,
+      Effect.suspend(() => {
+        // Only a file whose bytes were served as asked, with no failed or
+        // cut request since the last judgment: anything else failed for
+        // the connection, or was never asked of the server at all.
+        const key = fileKeyOf(accountId, fileId);
+        const outcome = mediaOutcomes.get(key);
+        mediaOutcomes.delete(key);
+        return outcome === "served"
+          ? update((current) => withUnplayable(current, accountId, fileId))
+          : Effect.void;
+      }),
   });
 });
 

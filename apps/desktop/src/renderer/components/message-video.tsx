@@ -76,6 +76,16 @@ export function MessageVideo({
   const actions = useMessageFileActions();
   const [started, setStarted] = useState(false);
   const [notPlayed, setNotPlayed] = useState(false);
+  const playButton = useRef<HTMLButtonElement>(null);
+  // A play that failed unmounts the player, maybe with the focus in it:
+  // the play button that comes back takes it, so it never falls to the page.
+  const refocusPlay = useRef(false);
+  useEffect(() => {
+    if (!started && refocusPlay.current) {
+      refocusPlay.current = false;
+      playButton.current?.focus();
+    }
+  }, [started]);
   const posterTries = usePictureTries(state.attempt);
   const filePlace = filePlaceOf(place, messageId, file.id);
   const claimedLength = file.media?.durationMillis ?? null;
@@ -85,6 +95,7 @@ export function MessageVideo({
       : null;
 
   const failed = () => {
+    refocusPlay.current = document.activeElement?.closest("[data-video-player]") != null;
     setStarted(false);
     void actions.playFailed(place.accountId, file.id).then(() => setNotPlayed(true));
   };
@@ -110,6 +121,7 @@ export function MessageVideo({
           />
         ) : (
           <PlainButton
+            ref={playButton}
             variant="ghost"
             aria-label={`Play ${file.name}`}
             title={file.name}

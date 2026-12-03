@@ -241,6 +241,9 @@ export const mediaBody = (
 ): ReadableStream<Uint8Array> => {
   const reader = body.body.getReader();
   let received = 0;
+  // The player dropping the request (a seek, the tile closed) is no cut,
+  // though the read it leaves waiting then fails.
+  let cancelled = false;
   const stop = () => {
     body.cancel();
     reader.cancel().catch(() => {});
@@ -263,10 +266,15 @@ export const mediaBody = (
         controller.enqueue(chunk.value);
       } catch {
         stop();
-        onCut();
+        if (!cancelled) {
+          onCut();
+        }
         controller.error(new Error("The file did not arrive whole."));
       }
     },
-    cancel: stop,
+    cancel: () => {
+      cancelled = true;
+      stop();
+    },
   });
 };

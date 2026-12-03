@@ -1157,6 +1157,8 @@ describe("videos in a saved message", () => {
     expect(zeke.messageFileCalls).toEqual([
       { name: "mediaPlayFailed", accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" },
     ]);
+    // The focus that was in the player goes back to the play button, never the page.
+    expect(document.activeElement).toBe(within(list).getByRole("button", { name: "Play far.mp4" }));
     // The main process did not mark it (the connection failed it): a press plays it again.
     expect(
       await within(list).findByText("far.mp4 · 64 MB · couldn't play, try again"),
