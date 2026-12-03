@@ -9,7 +9,7 @@ import {
   MediaDuration,
   PdfPageCount,
 } from "@zeke/shared";
-import { filePreviewMaxSize, maxFileSize } from "@zeke/shared/messageFileRules";
+import { filePreviewMaxSize, pastedFileMaxSize } from "@zeke/shared/messageFileRules";
 import { Effect, Option, Schema } from "effect";
 import { type AttachmentsChannel, handedFilesMaxCount, IpcChannel } from "../../ipc.ts";
 import { Attachments, type HandedFile } from "./Attachments.ts";
@@ -60,7 +60,7 @@ export const handedFileOf = (maxBytes: number) =>
   ]);
 
 const HandedFileRequest = Schema.Union([
-  handedFileOf(maxFileSize),
+  handedFileOf(pastedFileMaxSize),
   // A file past the cap the preload did not read: only counted.
   Schema.Struct({ pastCap: Schema.Literal(true) }),
 ]);

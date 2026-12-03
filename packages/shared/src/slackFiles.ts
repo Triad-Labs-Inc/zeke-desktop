@@ -1,3 +1,4 @@
+import { maxFileSizeWords } from "./fileSizes.ts";
 import { maxFilesPerMessage } from "./messageFileRules.ts";
 
 /**
@@ -10,9 +11,10 @@ import { maxFilesPerMessage } from "./messageFileRules.ts";
  * Zeke's own file store as one of the message's files (the server's file
  * copy, one bounded step at a time), or left in Slack and shown as a card
  * with "Open in Slack". A file stays in Slack when it is larger than
- * Zeke's `maxFileSize`, when Slack does not host it (a remote file:
- * its address is another service's), or when its bytes cannot be read
- * from Slack's file host. Until its copy lands, a file shows as a card
+ * Zeke's `maxFileSize`, when it is a program or an installer (its name or
+ * its first bytes: `isBlockedFileName`, `detectExecutable`), when Slack
+ * does not host it (a remote file: its address is another service's), or
+ * when its bytes cannot be read from Slack's file host. Until its copy lands, a file shows as a card
  * that says it is on its way. One left in Slack too large to copy, or
  * whose copy failed, can still be downloaded through Zeke's server, which
  * streams it from Slack and keeps nothing (`slackFileDownloadReasons`).
@@ -95,13 +97,20 @@ export type SlackFileState = (typeof slackFileStates)[number];
 
 /**
  * Why a Slack file stays in Slack: `too-large`, past Zeke's
- * `maxFileSize`; `not-hosted`, Slack does not hold its bytes for
+ * `maxFileSize`; `blocked`, a program or an installer, by its name or its
+ * first bytes, which Zeke never takes; `not-hosted`, Slack does not hold its bytes for
  * Zeke to read (a remote file, a file Slack hides past a plan's limit);
  * `unreadable`, Slack's file host did not give its bytes after every try,
  * or gave other bytes than it said; `unlinked`, the channel stopped
  * syncing before it was copied.
  */
-export const slackFileReasons = ["too-large", "not-hosted", "unreadable", "unlinked"] as const;
+export const slackFileReasons = [
+  "too-large",
+  "blocked",
+  "not-hosted",
+  "unreadable",
+  "unlinked",
+] as const;
 
 export type SlackFileReason = (typeof slackFileReasons)[number];
 
@@ -110,8 +119,10 @@ export type SlackFileReason = (typeof slackFileReasons)[number];
  * server (`GET …/messages/<id>/slack-files/<position>/download`): one too
  * large to copy, and one whose copy failed. Slack still hosts its bytes,
  * so the server streams them from Slack's file host to the person and
- * keeps nothing. A remote file (`not-hosted`) has no bytes on Slack, and
- * one of a link that stopped syncing (`unlinked`) has no reader to ask.
+ * keeps nothing. A remote file (`not-hosted`) has no bytes on Slack, one
+ * of a link that stopped syncing (`unlinked`) has no reader to ask, and a
+ * program (`blocked`) is never handed out through Zeke: only "Open in
+ * Slack".
  */
 export const slackFileDownloadReasons = [
   "too-large",
@@ -171,6 +182,29 @@ export const messageSlackFileDownloadPath = (
 ) =>
   `/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/slack-files/${position}/download`;
 
-/** What a file card from Slack says under its name. */
-export const slackFileStateWords = (state: SlackFileState): string =>
-  state === "copying" ? "Copying from Slack…" : "In Slack";
+/**
+ * Why a file left in Slack stays there, in the card's words after "in
+ * Slack, ", for the reasons that say something to the person; any other
+ * reason, a reason this app does not know included, says only "In Slack".
+ * The next reason to show (storage full) is one more entry here.
+ */
+const slackFileReasonWords: Readonly<Record<string, string>> = {
+  "too-large": `over ${maxFileSizeWords}`,
+  blocked: "programs aren't copied",
+};
+
+/**
+ * What a file card from Slack says under its name: "Copying from Slack…"
+ * on its way, and left in Slack "In Slack", or with a reason the server
+ * gave (`reason`, only by position) "in Slack, over 1 GB", "in Slack,
+ * programs aren't copied".
+ */
+export const slackFileStateWords = (state: SlackFileState, reason?: string): string => {
+  if (state === "copying") {
+    return "Copying from Slack…";
+  }
+  // Own keys only: a reason read loosely could be any string ("toString").
+  return reason !== undefined && Object.hasOwn(slackFileReasonWords, reason)
+    ? `in Slack, ${slackFileReasonWords[reason]}`
+    : "In Slack";
+};

@@ -15,6 +15,7 @@ import {
   type MediaFamily,
   type MediaKind,
   mediaFamilyOf,
+  pdfOpensInReader,
 } from "@zeke/shared/messageFileRules";
 import { largeViewMaxPixels, previewSourceOf } from "@zeke/shared/messageFileUrls";
 import { formatFileSize } from "@zeke/shared/fileSizes";
@@ -141,7 +142,8 @@ export const mediaFamilyOfFile = (file: MessageFileValues): MediaFamily | null =
  * How one file of a message shows: a picture's tile, a video's tile, a
  * PDF's tile (its first page, that opens the reader), a sound's row (a
  * card's size, that plays), or a card (every other file: a download). A
- * file shows as media only when a read by position said its `media`.
+ * file shows as media only when a read by position said its `media`. A
+ * PDF too large for the reader to hold (`pdfOpensInReader`) is a card.
  */
 export type FileShape = "image" | "video" | "pdf" | "audio" | "card";
 
@@ -154,7 +156,7 @@ export const shapeOf = (file: MessageFileValues): FileShape => {
     ? "video"
     : family === "audio"
       ? "audio"
-      : family === "pdf"
+      : family === "pdf" && pdfOpensInReader(file.size)
         ? "pdf"
         : "card";
 };
@@ -457,7 +459,8 @@ const wrappedTilesHeight = (tiles: ReadonlyArray<MessageFileValues>, width: numb
  * carries its Slack address: `opensInSlack` (the view's `link` is not
  * `null`) says whether the card offers "Open in Slack", which names the
  * message and the `position`. `downloadable` says its card's press
- * downloads it through the server.
+ * downloads it through the server. `reason` is why it stays in Slack, as
+ * the server said (only by position); none when it did not say.
  */
 export interface SlackFileValues {
   readonly position: number;
@@ -466,6 +469,7 @@ export interface SlackFileValues {
   readonly state: SlackFileState;
   readonly opensInSlack: boolean;
   readonly downloadable: boolean;
+  readonly reason?: string | undefined;
 }
 
 /** A message's Slack files as one string, `null` for none, as {@link filesKeyOf} writes its files. */
@@ -484,6 +488,7 @@ export const slackFilesKeyOf = (
           file.state,
           file.link !== null,
           file.downloadable,
+          file.reason ?? null,
         ]),
       );
 
@@ -509,7 +514,7 @@ export const slackFilesOfKey = (key: string | null): ReadonlyArray<SlackFileValu
     if (!Array.isArray(entry)) {
       return [];
     }
-    const [position, name, size, state, opensInSlack, downloadable] =
+    const [position, name, size, state, opensInSlack, downloadable, reason] =
       entry as ReadonlyArray<unknown>;
     if (
       typeof position !== "number" ||
@@ -521,17 +526,30 @@ export const slackFilesOfKey = (key: string | null): ReadonlyArray<SlackFileValu
     ) {
       return [];
     }
-    files.push({ position, name, size, state, opensInSlack, downloadable });
+    files.push({
+      position,
+      name,
+      size,
+      state,
+      opensInSlack,
+      downloadable,
+      // A string written before the reason has none.
+      ...(typeof reason === "string" ? { reason } : {}),
+    });
   }
   return files;
 };
 
 /**
  * The line under a Slack file's name: its size when Slack said one, then
- * where it is ("12 MB · In Slack", "Copying from Slack…").
+ * where it is and, left in Slack, why when the server said a reason the
+ * card words ("12 MB · In Slack", "1.4 GB · in Slack, over 1 GB",
+ * "Copying from Slack…").
  */
-export const slackFileDetail = (file: Pick<SlackFileValues, "size" | "state">): string => {
-  const words = slackFileStateWords(file.state);
+export const slackFileDetail = (
+  file: Pick<SlackFileValues, "size" | "state" | "reason">,
+): string => {
+  const words = slackFileStateWords(file.state, file.reason);
   return file.size !== null && Number.isFinite(file.size) && file.size >= 0
     ? `${formatFileSize(file.size)} · ${words}`
     : words;

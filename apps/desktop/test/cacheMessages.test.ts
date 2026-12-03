@@ -1351,6 +1351,33 @@ describe("deletes in the cache", () => {
     database.close();
   });
 
+  it("take why a Slack file stays in Slack from a copy of the same change when the row an older app saved says none", () => {
+    const { database } = openFile();
+    const file = {
+      position: 0,
+      name: "setup.exe",
+      size: 300,
+      state: "in-slack",
+      link: null,
+    } as const;
+    const reasonOf = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map(
+        (entry) => entry.slackFiles?.[0]?.reason ?? null,
+      );
+    const saidNone: PlacedMessage = { ...written(1), fromSlack: true, slackFiles: [file] };
+    // Saved without a reason, as an app before it kept it.
+    database.saveMessages(engine, generalId, pageAt([saidNone], 1, 0));
+    assert.deepStrictEqual(reasonOf(), [null]);
+    // The same message read again, saying why: it is taken.
+    const withReason: PlacedMessage = { ...saidNone, slackFiles: [{ ...file, reason: "blocked" }] };
+    database.saveMessages(engine, generalId, pageAt([withReason], 1, 0));
+    assert.deepStrictEqual(reasonOf(), ["blocked"]);
+    // A copy of the same change saying none never takes it away.
+    database.saveMessages(engine, generalId, pageAt([saidNone], 1, 0));
+    assert.deepStrictEqual(reasonOf(), ["blocked"]);
+    database.close();
+  });
+
   it("show a deleted parent with replies as deleted, and empty its replies' excerpts", () => {
     const { database } = openFile();
     const parent = { ...written(1), thread: threadOf(1, 2) };

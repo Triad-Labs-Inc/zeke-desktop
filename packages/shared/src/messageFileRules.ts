@@ -12,8 +12,13 @@
  * name says, is offered as a download.
  */
 
-/** The largest file, in bytes: 100 MiB. */
-export const maxFileSize = 100 * 1024 * 1024;
+/**
+ * The largest file, in bytes: 1 GiB (1,073,741,824 bytes), which the
+ * window words "1 GB" (`maxFileSizeWords` in `fileSizes.ts`). It is sent in
+ * 128 pieces of {@link filePieceSize}, far inside R2's 10,000 parts of a
+ * multipart upload.
+ */
+export const maxFileSize = 1024 * 1024 * 1024;
 
 /**
  * The smallest size R2 takes for every part of a multipart upload but the
@@ -54,6 +59,35 @@ export const maxImageSide = 65_535;
  * A larger one is sent with no preview.
  */
 export const previewSourceMaxSize = 32 * 1024 * 1024;
+
+/**
+ * The largest video, sound or PDF, in bytes, the desktop app reads whole
+ * into memory: to draw a video's poster or read a sound's length when it
+ * has only the file's path, to draw a PDF's first page at send time, and to
+ * open a PDF in its reader: 256 MiB. A larger one is sent with no poster,
+ * length or page count, and a saved PDF larger than it is a plain card
+ * that downloads. A video and a sound in a message stream, whatever their
+ * size, so they play past it.
+ */
+export const mediaSourceMaxSize = 256 * 1024 * 1024;
+
+/**
+ * Whether a message's PDF of `size` bytes opens in the window's reader,
+ * which reads it whole into memory: more than nothing and at most
+ * {@link mediaSourceMaxSize}. A larger one shows as a plain card, a
+ * download, for the desktop app's main process and its window alike.
+ */
+export const pdfOpensInReader = (size: number) => size > 0 && size <= mediaSourceMaxSize;
+
+/**
+ * The largest pasted file with no file behind it (a picture copied from a
+ * page, say), in bytes: 100 MiB. Its bytes cross from the window to the
+ * main process in one message and are held in memory until sent, so they
+ * keep the limit files had before {@link maxFileSize} grew; a larger one is
+ * not taken ("Zeke could not read 1 file."). A file with a path is read from the disk a piece at a
+ * time, up to {@link maxFileSize}.
+ */
+export const pastedFileMaxSize = 100 * 1024 * 1024;
 
 /**
  * The most pixels (width times height, as the image's own header says
@@ -433,7 +467,8 @@ export const mediaKindsWithSize = mediaKinds.filter(
 /**
  * The longest duration an app may give for a video or a sound, in
  * milliseconds: a week. Only for showing, and only a sanity bound (a
- * 100 MiB sound at the lowest bit rates lasts about a day).
+ * 1 GiB sound at the lowest bit rates can last longer: the window then
+ * reads its length as none, and sends none).
  */
 export const maxMediaDurationMillis = 7 * 24 * 60 * 60 * 1000;
 
@@ -596,3 +631,105 @@ export const detectMediaKind = (bytes: Uint8Array): MediaKind | null => {
   }
   return null;
 };
+
+/**
+ * File name extensions Zeke never takes, read on the last extension of the
+ * name, whatever its case: programs, installers, scripts that Windows runs
+ * on a double click, shortcuts and settings files that run something.
+ * Someone in a workspace may be an outsider, and a file in a message looks
+ * as trusted as the person who sent it.
+ *
+ * - Windows: programs and libraries (`exe`, `com`, `scr`, `pif`, `cpl`,
+ *   `dll`, `sys`), installers (`msi`, `msix`, `msixbundle`, `msp`, `appx`,
+ *   `appxbundle`, `application`), scripts run by a double click (`bat`,
+ *   `cmd`, `ps1`, `psm1`, `vbs`, `vbe`, `jse`, `wsf`, `wsh`, `hta`), and
+ *   files that run something (`lnk`, `reg`, `scf`, `gadget`);
+ * - macOS: apps and installers (`app`, `pkg`, `mpkg`), and scripts Terminal
+ *   runs on a double click (`command`, `tool`, `terminal`);
+ * - Linux and macOS: shell scripts (`sh`) and `appimage`.
+ *
+ * Not blocked, on purpose: `py`, `js` and `jar` (teams share code, and
+ * nothing runs them on a double click from a download: a download carries
+ * no execute bit), `zip` and `dmg` (archives and disk images, which macOS
+ * quarantines like every download, so Gatekeeper still checks what is
+ * inside). A program inside an archive is not looked for: a zipped
+ * program can still be sent.
+ */
+export const blockedFileExtensions: ReadonlyArray<string> = [
+  "exe",
+  "msi",
+  "msix",
+  "msixbundle",
+  "msp",
+  "appx",
+  "appxbundle",
+  "bat",
+  "cmd",
+  "com",
+  "scr",
+  "pif",
+  "cpl",
+  "dll",
+  "sys",
+  "ps1",
+  "psm1",
+  "vbs",
+  "vbe",
+  "jse",
+  "wsf",
+  "wsh",
+  "hta",
+  "lnk",
+  "reg",
+  "scf",
+  "gadget",
+  "application",
+  "app",
+  "pkg",
+  "mpkg",
+  "command",
+  "tool",
+  "terminal",
+  "sh",
+  "appimage",
+];
+
+/**
+ * Whether `name` ends in one of {@link blockedFileExtensions}, in any case.
+ * Dots and whitespace at the end are passed over first (Windows drops
+ * them when it saves a file, so `setup.exe.` and `setup.exe ` are
+ * `setup.exe` there), and so are the characters {@link cleanFileName}
+ * removes, so a name is judged as it will be shown and saved.
+ */
+export const isBlockedFileName = (name: string): boolean => {
+  const shown = cleanFileName(name).replace(/[.\s]+$/u, "");
+  const dot = shown.lastIndexOf(".");
+  if (dot < 0) {
+    return false;
+  }
+  const extension = shown.slice(dot + 1).toLowerCase();
+  return blockedFileExtensions.includes(extension);
+};
+
+/**
+ * Whether a file's first bytes (those {@link detectFileKind} reads, up to
+ * {@link fileKindSniffLength}) say it is a program, whatever its name:
+ *
+ * - Windows and DOS: `MZ` (`4D 5A`);
+ * - Linux and other Unix: ELF (`7F 45 4C 46`);
+ * - macOS: Mach-O, 32 and 64 bits in either byte order (`FE ED FA CE`,
+ *   `FE ED FA CF`, `CE FA ED FE`, `CF FA ED FE`), and a universal binary
+ *   (`CA FE BA BE`, `CA FE BA BF` for its 64-bit form).
+ *
+ * `CA FE BA BE` also starts a Java class file, which is refused too:
+ * accepted, as nobody sends a lone class file to a channel.
+ */
+export const detectExecutable = (bytes: Uint8Array): boolean =>
+  startsWith(bytes, [0x4d, 0x5a]) ||
+  startsWith(bytes, [0x7f, 0x45, 0x4c, 0x46]) ||
+  startsWith(bytes, [0xfe, 0xed, 0xfa, 0xce]) ||
+  startsWith(bytes, [0xfe, 0xed, 0xfa, 0xcf]) ||
+  startsWith(bytes, [0xce, 0xfa, 0xed, 0xfe]) ||
+  startsWith(bytes, [0xcf, 0xfa, 0xed, 0xfe]) ||
+  startsWith(bytes, [0xca, 0xfe, 0xba, 0xbe]) ||
+  startsWith(bytes, [0xca, 0xfe, 0xba, 0xbf]);

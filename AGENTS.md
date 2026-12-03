@@ -1397,6 +1397,14 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
 - A file's kind comes only from its first bytes (`detectFileKind`), and
   only PNG, JPEG, GIF and WebP are ever served inline; every download keeps
   `nosniff`, the sandbox policy and `private, no-store, no-transform`.
+- A file is at most 1 GiB (`maxFileSize`, worded "1 GB": 128 pieces of
+  8 MiB). Programs and installers are refused with 400 `FileTypeBlocked`:
+  by name at the start (`isBlockedFileName`, before any row), and by the
+  bytes of piece 1 (`detectExecutable`), which removes the upload with the
+  removal's order; complete needs every piece, so no file is completed
+  unchecked. The desktop app keeps such a file `blocked` (never uploaded,
+  no Try again); from Slack it stays in Slack, reason `blocked`, never
+  downloadable through Zeke.
 - A video, a sound or a PDF (`media_kind`, also from the first bytes:
   `detectMediaKind`, the `mediaKinds` of `messageFileRules.ts`) is never
   an image `kind`: `kind` stays `null`, and its media rides in `media`,
@@ -2612,12 +2620,20 @@ too. The traps:
   bytes, the old one removed; a file that changed meanwhile "needs adding
   again" (no Try again: `canRetry`), and Send stays off until it is
   removed.
+- A program or an installer by its name (`isBlockedFileName`) is kept
+  `blocked`, as a file over the limit is `too-large`: never uploaded,
+  "Programs can't be sent.", no Try again, Send off until it is removed.
+  A `FileTypeBlocked` answer (the server read a program's bytes in piece
+  1 and removed the upload) turns an attachment `blocked` the same way.
+  Bytes pasted with no file behind them are taken only up to
+  `pastedFileMaxSize` (100 MiB): they cross IPC whole and wait in memory.
 - Only the attachments the window showed at the press that are still in
   the draft are sent (`sendableIds`), and a removal waits for a send being
   queued (`sendLock`): a file removed a moment before never goes.
 - A video's upload waits likewise for its poster (one frame, drawn by
   the window from its own `File`, or from the whole file
-  `readAttachmentImage` hands it, within `maxFileSize`) and its length
+  `readAttachmentImage` hands it, within `mediaSourceMaxSize`, 256 MiB:
+  past it the main process hands nothing) and its length
   (`setAttachmentPreview`'s `durationMillis`), which go with the start and
   the preview; with none it goes with neither, and the tile is a plain
   card with a film icon.
@@ -2631,7 +2647,8 @@ too. The traps:
   from its `File` or the whole file `readAttachmentImage` hands it),
   which go with the start (`setAttachmentPreview`'s `pages`, refused past
   `maxPdfPages`) and the preview; one locked with a password or one
-  pdf.js cannot read goes with neither, and one past
+  pdf.js cannot read goes with neither, one past `mediaSourceMaxSize` is
+  never opened and goes with neither, and one past
   `previewTimeLimitMillis` is cancelled (its open or drawing stopped, the
   document destroyed) and goes with neither.
 - An image's upload waits for the window's preview, at most
@@ -2733,7 +2750,9 @@ messages and downloads their files; the rules are at the top of
 - A PDF opens in the window's one reader (`pdf-reader.tsx`), which asks
   the main process for its bytes when it opens (`readMessagePdf`, memory
   only) and hands them to pdf.js; `lib/pdf.ts`'s header says what keeps
-  a PDF inert. The traps: the worker's entry (`pdfWorker.ts`) imports
+  a PDF inert. A PDF past `mediaSourceMaxSize` (256 MiB) never opens
+  there: it is a plain card, a download (`pdfOpensInReader`, for the main
+  process's `heldPdf` and the window's `shapeOf`). The traps: the worker's entry (`pdfWorker.ts`) imports
   `pdfWorkerNetwork.ts` first and pdf.js's worker after, both static:
   pdf.js sends to a port it is handed at once, and modules run in import
   order, so the network is gone before pdf.js runs. The first wall is
@@ -5068,7 +5087,10 @@ running it is `docs/operations/slack-bridge.md`. The traps:
 - A Slack message is written at once with its text; each of its files
   (`files`, the first ten) is a `slack_files` row in the message's own
   transaction: `queued`, or `in-slack` with why (`too-large`, past Zeke's
-  100 MiB; `not-hosted`, a remote or hidden file). The live queue never
+  1 GiB; `blocked`, a program's or an installer's name, or first bytes
+  the copy read; `not-hosted`, a remote or hidden file). The reason is
+  answered as `reason`, only by position and only for `in-slack`, read
+  loosely as a string. The live queue never
   waits for bytes: the file copy runs on the history queue (a message
   `{ slackFilesOf }`), one file a step, the step sending the message
   again while files are due and coming back after a failed file's
@@ -5166,7 +5188,9 @@ identity`) and held to `files.info`'s size.
   as its author one a step (`files.getUploadURLExternal`, the bytes
   streamed from the store to the address Slack gave, only on Slack's
   file hosts, never following a redirect, with no token,
-  `recordSlackUpload`), then hands the job back, due a second later, and one
+  `recordSlackUpload`; a file has 12 minutes, under the uploads' own
+  claim of 15, the history queue's wall time, so 1 GiB goes over about
+  1.5 MiB/s; every other claim keeps 5), then hands the job back, due a second later, and one
   `files.completeUploadExternal` shares
   them with the text as `initial_comment`, under the parent for a reply
   (no "also send to the channel": the share has none). Its answer names
@@ -5187,7 +5211,7 @@ identity`) and held to `files.info`'s size.
   offers no Try again: the same file would be refused again. An upload
   address off Slack's hosts, or one that redirects, is `unavailable`.
 - The history queue is shared by every workspace: one workspace's large
-  files (a step can move 100 MiB) delay the others' file steps and
+  files (a step can move 1 GiB) delay the others' file steps and
   history steps. At its concurrency of five that means at most five such
   downloads at once, about 45 MiB held in all; nothing is fair per
   workspace, and live sync is not on that queue.
@@ -5861,7 +5885,7 @@ read, and anything on Cloudflare: R2 itself and its multipart uploads
 and range reads through the binding, the bucket's lifecycle rule, the
 Cron Trigger in a deployed Worker (and the database connection inside a
 scheduled run there), the sweep's time budget and R2's `NoSuchUpload`
-code on an abort, and a 100 MiB upload through a real Worker; see
+code on an abort, and a 1 GiB upload through a real Worker; see
 `docs/operations/message-files.md`.
 
 Attaching files in the desktop app (`src/main/attachments`, the send
@@ -6012,9 +6036,9 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   and the thumbnails are always on `files.slack.com` (an Enterprise Grid
   or GovSlack host would leave every file in Slack, and `slackFileHosts`
   would need it), and `FixedLengthStream`, used for an upload's body only
-  on Workers, on a real 100 MiB upload.
+  on Workers, on a real 1 GiB upload.
 - Downloading a file left in Slack has run only in tests, against the
-  stand-in's file host (a 300 MB body made as it is read): streaming a
+  stand-in's file host (a body over 1 GB made as it is read): streaming a
   real file of hundreds of megabytes through a deployed Worker
   (`FixedLengthStream` on a response, a slow link, a deploy during it),
   `files.info` answering another member's token for a file they did not

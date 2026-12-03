@@ -254,7 +254,7 @@ describe("Dropping files", () => {
     const file = pdf();
     fireEvent.dragEnter(list, filesDrag([file]));
     expect(screen.getByText("Drop to add to #general")).toBeTruthy();
-    expect(screen.getByText("Up to 10 files, 100 MB each")).toBeTruthy();
+    expect(screen.getByText("Up to 10 files, 1 GB each")).toBeTruthy();
 
     const over = filesDrag([file]);
     fireEvent.dragOver(screen.getByText("Drop to add to #general"), over);
@@ -548,22 +548,46 @@ describe("The tray", () => {
     expect(document.querySelectorAll("[data-file-problems]")).toHaveLength(1);
   });
 
-  it("shows a file too large with its problem, and Send is off", async () => {
+  it("shows a program with its problem and no Try again, and Send is off", async () => {
     show({
       attachments: draftWith(
         [
-          attachment("a-1", "all-hands-recording.mov", {
-            size: 312 * megabyte,
-            status: "too-large",
-            problem: "312 MB. The most is 100 MB.",
+          attachment("a-1", "setup.exe", {
+            status: "blocked",
+            problem: "Programs can't be sent.",
           }),
         ],
         { canSend: false },
       ),
     });
-    const sentence = await screen.findByText("312 MB. The most is 100 MB.");
-    // As wide as every other tile: the sentence wraps instead.
-    expect(sentence.closest(".h-16")?.classList.contains("w-[228px]")).toBe(true);
+    const sentence = await screen.findByText("Programs can't be sent.");
+    expect(sentence.closest(".h-14")?.classList.contains("w-[245px]")).toBe(true);
+    expect(sentence.classList.contains("text-destructive")).toBe(true);
+    expect(screen.queryByRole("button", { name: /Try again/ })).toBeNull();
+    expect(screen.getByRole("listitem", { name: "setup.exe, blocked" })).toBeTruthy();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.hasAttribute("data-disabled")).toBe(true);
+  });
+
+  it("shows a file too large with its problem, and Send is off", async () => {
+    show({
+      attachments: draftWith(
+        [
+          attachment("a-1", "all-hands-recording.mov", {
+            size: 1_400_000_000,
+            status: "too-large",
+            problem: "1.4 GB. The most is 1 GB.",
+          }),
+        ],
+        { canSend: false },
+      ),
+    });
+    const sentence = await screen.findByText("1.4 GB. The most is 1 GB.");
+    // The design's chip of a file the box will never send: 245 by 56, red-bordered.
+    const chip = sentence.closest(".h-14");
+    expect(chip?.classList.contains("w-[245px]")).toBe(true);
+    expect(chip?.classList.contains("border-destructive")).toBe(true);
+    expect(sentence.classList.contains("text-destructive")).toBe(true);
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.hasAttribute("data-disabled")).toBe(true);
   });

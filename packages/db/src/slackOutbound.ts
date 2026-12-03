@@ -146,6 +146,18 @@ export const slackJobMaxAttempts = 8;
 /** How long a consumer holds the jobs it claimed: far longer than one call. */
 const leaseMinutes = 5;
 
+/**
+ * How long the uploads' step holds the post it claimed
+ * ({@link claimSlackJobForUploads}): 15 minutes, the history queue's
+ * consumer's whole wall time, so no other consumer takes the post while
+ * a step that can last that long still runs. The step sends one file of
+ * up to 1 GiB within 12 minutes (`uploadTimeout` in the server's
+ * `slackApi.ts`), its other calls within the rest; a consumer cut off at
+ * the wall time leaves the lease ending then. Every step after the claim
+ * is fenced by `claim_seq` all the same.
+ */
+const uploadsLeaseMinutes = 15;
+
 /** How long a job may stay due without moving before the sweep sends it again. */
 const stuckAfterMinutes = 10;
 
@@ -763,7 +775,8 @@ export const claimSlackJobs = (
  * {@link claimSlackJobs}, but whenever it is due or not: the live queue
  * handed the uploads over and put the job off, so the uploads, not the
  * live queue, decide when the next one goes. Takes an attempt and a lease
- * as a claim does. One statement by the primary key.
+ * as a claim does, the lease of {@link uploadsLeaseMinutes}. One statement
+ * by the primary key.
  */
 export const claimSlackJobForUploads = (
   id: string,
@@ -778,7 +791,7 @@ export const claimSlackJobForUploads = (
       .set({
         attempts: sql`${slackOutbound.attempts} + 1`,
         claimSeq: sql`${slackOutbound.claimSeq} + 1`,
-        leaseUntil: sql`now() + make_interval(mins => ${leaseMinutes})`,
+        leaseUntil: sql`now() + make_interval(mins => ${uploadsLeaseMinutes})`,
       })
       .where(
         and(

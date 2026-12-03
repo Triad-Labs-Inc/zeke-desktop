@@ -386,6 +386,65 @@ describe("downloading a Slack file left in Slack", () => {
   });
 });
 
+describe("why a file from Slack stays in Slack", () => {
+  it("says it after where the file is for a reason the card words, and only In Slack for any other", async () => {
+    showing([
+      fromSlack([
+        { ...recording, position: 0, size: 1_400_000_000, reason: "too-large" },
+        {
+          ...recording,
+          position: 1,
+          name: "setup.exe",
+          size: 2_000_000,
+          reason: "blocked",
+          downloadable: false,
+        },
+        {
+          ...recording,
+          position: 2,
+          name: "map.key",
+          size: 5_000_000,
+          reason: "not-hosted",
+          downloadable: false,
+        },
+        {
+          ...recording,
+          position: 3,
+          name: "notes.txt",
+          size: 1000,
+          reason: "later",
+          downloadable: false,
+        },
+        { ...recording, position: 4, name: "old.txt", size: 1000, downloadable: false },
+        {
+          ...recording,
+          position: 5,
+          name: "photo.png",
+          size: 1000,
+          state: "copying",
+          link: null,
+          downloadable: false,
+        },
+      ]),
+    ]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const cards = within(list).getByRole("list", { name: "Files from Slack" });
+    expect(
+      within(cards)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "recording.mov1.4 GB · in Slack, over 1 GB",
+      "setup.exe2 MB · in Slack, programs aren't copied",
+      "map.key5 MB · In Slack",
+      "notes.txt1 KB · In Slack",
+      "old.txt1 KB · In Slack",
+      "photo.png1 KB · Copying from Slack…",
+    ]);
+  });
+});
+
 /** A message's own file that is no picture, drawn as a card. */
 const fileCard = (id: string, name: string) => ({
   id,

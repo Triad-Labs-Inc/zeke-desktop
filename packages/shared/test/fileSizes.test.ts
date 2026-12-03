@@ -16,16 +16,17 @@ describe("a file's size for people", () => {
     [2_400_077, "2.4 MB"],
     [9_990_000, "10 MB"],
     [312_000_000, "312 MB"],
-    // The limit, 100 MiB, is slightly above 100 decimal MB.
-    [maxFileSize, "105 MB"],
     [104_000_000, "104 MB"],
+    // The limit, 1 GiB, is slightly above 1 decimal GB.
+    [maxFileSize, "1.1 GB"],
+    [1_000_000_000, "1 GB"],
     [1_200_000_000, "1.2 GB"],
   ])("writes %d bytes as %s, in steps of 1,000 as Finder does", (bytes, words) => {
     expect(formatFileSize(bytes)).toBe(words);
   });
 
-  it("words the limit as designed, 100 MB, though it is 100 MiB", () => {
-    expect(maxFileSize).toBe(100 * 1024 * 1024);
-    expect(maxFileSizeWords).toBe("100 MB");
+  it("words the limit as designed, 1 GB, though it is 1 GiB", () => {
+    expect(maxFileSize).toBe(1024 * 1024 * 1024);
+    expect(maxFileSizeWords).toBe("1 GB");
   });
 });

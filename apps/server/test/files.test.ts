@@ -18,6 +18,7 @@ import {
   FileNotFound,
   FileNotReady,
   FilePieceStored,
+  FileTypeBlocked,
   filePiecePath,
   filePieceSize,
   FilePreviewStored,
@@ -34,6 +35,7 @@ import {
   OpenedConversation,
   fileUploadsPerMinute,
   fileWritesPerPiece,
+  maxFileSize,
   maxOpenUploads,
   maxPreviewWrites,
   TooManyFileWrites,
@@ -584,7 +586,7 @@ describe("uploading and sending a file", () => {
             { name: "a".repeat(256), size: 1 },
             { name: "", size: 1 },
             { name: "a", size: 0 },
-            { name: "a", size: 100 * 1024 * 1024 + 1 },
+            { name: "a", size: maxFileSize + 1 },
           ]) {
             yield* expectJson(
               yield* start(team, team.linus, generalId, body),
@@ -1415,6 +1417,111 @@ describe("bounded writes", () => {
           );
           assert.isTrue(done.file.hasPreview);
           assert.isTrue(team.memoryFiles.objects.has(fileKey));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("programs and installers", () => {
+  it.live(
+    "a blocked name is refused at the start, after the channel's check and before the role's",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          for (const name of ["setup.exe", "Installer.MSI", "run.sh", "Zeke.app"]) {
+            const refused = yield* expectJson(
+              yield* start(team, team.linus, generalId, { name, size: 10 }),
+              400,
+              FileTypeBlocked,
+            );
+            assert.strictEqual(refused.message, "Programs can't be sent.");
+          }
+          // Someone outside the workspace still gets its one 404.
+          yield* expectJson(
+            yield* start(team, team.eve, generalId, { name: "setup.exe", size: 10 }),
+            404,
+            WorkspaceNotFound,
+          );
+          // Nothing was started.
+          assert.strictEqual(team.memoryFiles.uploads.size, 0);
+          // Code and archives go.
+          yield* upload(team, team.linus, generalId, bytesOf("echo hi"), "run.py");
+          yield* upload(team, team.linus, generalId, bytesOf("PK", 3, 4), "app.zip");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a first piece whose bytes are a program removes the upload, which never completes",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const program = bytesOf("MZ", 0x90, 0, "rest of a program");
+          // A first piece that was fine, then the same piece again as a program.
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "notes.txt", size: program.length }),
+            200,
+            FileUploadStarted,
+          );
+          yield* expectJson(
+            yield* putPiece(
+              team,
+              team.linus,
+              generalId,
+              started.fileId,
+              1,
+              bytesOf("t".repeat(program.length)),
+            ),
+            200,
+            FilePieceStored,
+          );
+          const refused = yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, started.fileId, 1, program),
+            400,
+            FileTypeBlocked,
+          );
+          assert.strictEqual(refused.message, "Programs can't be sent.");
+          // The store's upload is aborted and nothing is kept; the row is
+          // being removed, so complete and every later piece are the 404.
+          assert.strictEqual(team.memoryFiles.uploads.size, 0);
+          assert.strictEqual(team.memoryFiles.objects.size, 0);
+          const rows = yield* onDatabase(
+            team.database,
+            messageFileStatusesForTests([started.fileId]),
+          );
+          assert.deepStrictEqual([...rows.values()], ["removing"]);
+          yield* expectJson(
+            yield* complete(team, team.linus, generalId, started.fileId),
+            404,
+            FileNotFound,
+          );
+          yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, started.fileId, 1, program),
+            404,
+            FileNotFound,
+          );
+
+          // Every program kind is refused the same way.
+          for (const bytes of [
+            bytesOf(0x7f, "ELF", 2, 1, 1, 0),
+            bytesOf(0xcf, 0xfa, 0xed, 0xfe, 7, 0),
+            bytesOf(0xca, 0xfe, 0xba, 0xbe, 0, 2),
+          ]) {
+            const next = yield* expectJson(
+              yield* start(team, team.linus, generalId, { name: "data", size: bytes.length }),
+              200,
+              FileUploadStarted,
+            );
+            yield* expectJson(
+              yield* putPiece(team, team.linus, generalId, next.fileId, 1, bytes),
+              400,
+              FileTypeBlocked,
+            );
+          }
         }),
       ),
     timeout,

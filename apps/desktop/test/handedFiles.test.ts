@@ -1,4 +1,4 @@
-import { maxFileSize, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
+import { maxFilesPerMessage, pastedFileMaxSize } from "@zeke/shared/messageFileRules";
 import { describe, expect, it, vi } from "vitest";
 import { handedFilesOf } from "../src/preload/handedFiles.ts";
 
@@ -22,17 +22,17 @@ describe("the files a drop or paste hands over", () => {
     const pasted = Array.from({ length: maxFilesPerMessage + 2 }, (_, index) =>
       fileOf(`pasted-${index}`, reads),
     );
-    const huge = fileOf("huge.bin", reads, maxFileSize + 1);
+    const huge = fileOf("huge.bin", reads, pastedFileMaxSize + 1);
     const handed = await handedFilesOf([...onDisk, huge, ...pasted], (file) =>
       file.name.startsWith("disk-") ? `/files/${file.name}` : "",
     );
     expect(handed.slice(0, maxFilesPerMessage)).toEqual(
       onDisk.map((file) => ({ path: `/files/${file.name}` })),
     );
-    // Too large to send: never read, and it takes no place in the cap.
+    // Too large to hold in memory: never read, and it takes no place in the cap.
     expect(handed[maxFilesPerMessage]).toEqual({
       name: "huge.bin",
-      size: maxFileSize + 1,
+      size: pastedFileMaxSize + 1,
       bytes: null,
     });
     const afterHuge = handed.slice(maxFilesPerMessage + 1);

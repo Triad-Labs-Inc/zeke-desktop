@@ -23,6 +23,7 @@ import {
   workspaceSlackLinksPath,
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
+import { maxFileSize } from "@zeke/shared/messageFileRules";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { Effect } from "effect";
 import type { SlackSetUp } from "../src/Slack.ts";
@@ -60,7 +61,7 @@ const hiring = "G0000HIR01";
 const boundary = "1700000000.000100";
 
 /** What Slack says when the file is shared: past Zeke's copy limit, so it stays in Slack. */
-const claimedTooLarge = 200 * 1024 * 1024;
+const claimedTooLarge = maxFileSize + 1;
 
 interface Linked {
   readonly channelId: string;

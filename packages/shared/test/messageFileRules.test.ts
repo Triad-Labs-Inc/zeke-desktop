@@ -1,11 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit, Schema } from "effect";
 import {
+  blockedFileExtensions,
+  detectExecutable,
   detectFileKind,
   fileNameMaxLength,
   cleanFileName,
   fileNameProblem,
   filePieceSize,
+  isBlockedFileName,
   isPreviewKind,
   maxFileSize,
   pieceLengthOf,
@@ -43,6 +46,79 @@ describe("detectFileKind", () => {
   });
 });
 
+describe("blocked files", () => {
+  it("blocks programs and installers by the last extension, in any case", () => {
+    for (const name of [
+      "setup.exe",
+      "SETUP.EXE",
+      "Installer.Msi",
+      "run.bat",
+      "script.ps1",
+      "link.lnk",
+      "Zeke.app",
+      "Zeke.pkg",
+      "start.command",
+      "deploy.sh",
+      "tool.AppImage",
+      "photo.jpg.exe",
+      // Windows drops trailing dots and spaces when it saves a file.
+      "setup.exe.",
+      "setup.exe . ",
+      // Characters the name loses when it is cleaned do not hide it.
+      "setup.e\u200bxe",
+      "C:\\Users\\a\\setup.exe",
+    ]) {
+      assert.isTrue(isBlockedFileName(name), name);
+    }
+    for (const extension of blockedFileExtensions) {
+      assert.isTrue(isBlockedFileName(`a.${extension}`), extension);
+    }
+  });
+
+  it("takes code, archives, disk images and names with no extension", () => {
+    for (const name of [
+      "main.py",
+      "index.js",
+      "app.jar",
+      "archive.zip",
+      "Zeke.dmg",
+      "exe",
+      "notes.exe.txt",
+      "application form.pdf",
+      ".exe-notes",
+      "",
+    ]) {
+      assert.isFalse(isBlockedFileName(name), name);
+    }
+  });
+
+  it("reads programs from their first bytes", () => {
+    for (const start of [
+      bytes("MZ", 0x90, 0),
+      bytes(0x7f, "ELF", 2, 1, 1),
+      bytes(0xfe, 0xed, 0xfa, 0xce),
+      bytes(0xfe, 0xed, 0xfa, 0xcf),
+      bytes(0xce, 0xfa, 0xed, 0xfe),
+      bytes(0xcf, 0xfa, 0xed, 0xfe),
+      bytes(0xca, 0xfe, 0xba, 0xbe),
+      bytes(0xca, 0xfe, 0xba, 0xbf),
+    ]) {
+      assert.isTrue(detectExecutable(start), Array.from(start).join(" "));
+    }
+    for (const start of [
+      bytes("%PDF-1.7"),
+      bytes(0x89, "PNG", 0x0d, 0x0a, 0x1a, 0x0a),
+      bytes("PK", 3, 4),
+      bytes("M"),
+      bytes(0x7f, "EL"),
+      bytes(0xca, 0xfe, 0xba),
+      new Uint8Array(),
+    ]) {
+      assert.isFalse(detectExecutable(start), Array.from(start).join(" "));
+    }
+  });
+});
+
 describe("pieces", () => {
   it("are all one size but the last, which holds the rest", () => {
     assert.strictEqual(piecesOf(1, filePieceSize), 1);
@@ -52,9 +128,10 @@ describe("pieces", () => {
     assert.strictEqual(piecesOf(filePieceSize + 1, filePieceSize), 2);
     assert.strictEqual(pieceLengthOf(filePieceSize + 1, 1, filePieceSize), filePieceSize);
     assert.strictEqual(pieceLengthOf(filePieceSize + 1, 2, filePieceSize), 1);
-    assert.strictEqual(piecesOf(maxFileSize, filePieceSize), 13);
+    // The largest file is 128 pieces, far inside R2's 10,000 parts.
+    assert.strictEqual(piecesOf(maxFileSize, filePieceSize), 128);
     assert.strictEqual(
-      Array.from({ length: 13 }, (_, index) =>
+      Array.from({ length: 128 }, (_, index) =>
         pieceLengthOf(maxFileSize, index + 1, filePieceSize),
       ).reduce((sum, length) => sum + length, 0),
       maxFileSize,

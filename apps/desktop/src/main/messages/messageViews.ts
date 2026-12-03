@@ -324,6 +324,7 @@ const slackFileViewOf = (file: SlackFile) => ({
   state: file.state,
   link: file.link === null ? null : slackFileLinkOf(file.link),
   downloadable: file.state === "in-slack" && file.downloadable === true,
+  ...(file.state === "in-slack" && file.reason !== undefined ? { reason: file.reason } : {}),
 });
 
 /**
@@ -442,10 +443,14 @@ export const newerMessage = (
   }
   const excerpted =
     incoming.reply === null || known.reply === null ? known : withExcerptOf(known, incoming.reply);
-  const base =
+  const withMedia =
     incoming.files !== undefined && bringsMedia(excerpted, incoming)
       ? { ...excerpted, files: incoming.files }
       : excerpted;
+  const base =
+    incoming.slackFiles !== undefined && bringsSlackReasons(withMedia, incoming)
+      ? { ...withMedia, slackFiles: incoming.slackFiles }
+      : withMedia;
   if (!bringsSummaryWhole(known, incoming, dropped)) {
     return base;
   }
@@ -468,6 +473,20 @@ const mediaCountOf = (message: MessageViewEncoded) =>
  */
 const bringsMedia = (known: MessageViewEncoded, incoming: MessageViewEncoded) =>
   mediaCountOf(incoming) > mediaCountOf(known);
+
+/** How many of a message's Slack files say why they stay in Slack. */
+const slackReasonCountOf = (message: MessageViewEncoded) =>
+  (message.slackFiles ?? []).filter((file) => file.reason !== undefined).length;
+
+/**
+ * Whether `incoming`, of the same `change`, says why more of its Slack
+ * files stay in Slack than `known`: a copy an app before `reason` saved
+ * (it kept the message and dropped the key), or one read by sequence. A
+ * file's reason moves only with the message's `change`, so the read that
+ * says more wins, as {@link bringsMedia} does for files.
+ */
+const bringsSlackReasons = (known: MessageViewEncoded, incoming: MessageViewEncoded) =>
+  slackReasonCountOf(incoming) > slackReasonCountOf(known);
 
 /** `message`, a reply, with the excerpt of `reply`; `message` itself when it has it already. */
 const withExcerptOf = (

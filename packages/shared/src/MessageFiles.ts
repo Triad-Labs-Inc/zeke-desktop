@@ -84,7 +84,8 @@ import {
  * in the wrong step, {@link TooManyUploads} (429, too many starts in a
  * minute: wait and start again) and {@link TooManyOpenUploads} (409, too
  * many uploads not sent: send or remove one first), {@link TooManyFileWrites}
- * (409, an upload's pieces or preview stored too many times), and the usual
+ * (409, an upload's pieces or preview stored too many times),
+ * {@link FileTypeBlocked} (400, a program or an installer), and the usual
  * `InvalidWorkspaceRequest` (400) for a body or piece that breaks a rule.
  */
 
@@ -456,3 +457,22 @@ export class TooManyFileWrites extends Schema.TaggedError<
   TooManyFileWrites,
   { readonly brand: unique symbol }
 >()("TooManyFileWrites", { message: Schema.String }) {}
+
+/**
+ * The words of {@link FileTypeBlocked}, which the server answers and the
+ * desktop app shows as they are.
+ */
+export const fileTypeBlockedSentence = "Programs can't be sent.";
+
+/**
+ * Zeke does not take this file: its name ends in one of
+ * `blockedFileExtensions` (refused at the start, before anything is
+ * stored), or its first bytes say it is a program (`detectExecutable`,
+ * refused at piece 1, and the upload is then removed as a `DELETE` would
+ * remove it). The server answers 400 with {@link fileTypeBlockedSentence};
+ * the same file is refused every time, so an app never tries it again.
+ */
+export class FileTypeBlocked extends Schema.TaggedError<
+  FileTypeBlocked,
+  { readonly brand: unique symbol }
+>()("FileTypeBlocked", { message: Schema.String }) {}

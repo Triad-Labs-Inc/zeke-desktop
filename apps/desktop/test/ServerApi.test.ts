@@ -1269,6 +1269,7 @@ describe("ServerApi file calls", () => {
         [409, { _tag: "TooManyFileWrites", message: "Start again." }, "TooManyFileWrites"],
         [404, { _tag: "FileNotFound", message: "No." }, "FileNotFound"],
         [409, { _tag: "FileNotReady", message: "No." }, "FileNotReady"],
+        [400, { _tag: "FileTypeBlocked", message: "Programs can't be sent." }, "FileTypeBlocked"],
         [
           403,
           { _tag: "WorkspaceActionNotAllowed", message: "Join first." },

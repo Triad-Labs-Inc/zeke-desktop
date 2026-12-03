@@ -1,5 +1,6 @@
 import type { ChannelAccess } from "@zeke/db";
 import {
+  detectExecutable,
   detectFileKind,
   detectMediaKind,
   fileContentTypes,
@@ -9,10 +10,13 @@ import {
   filePieceSize,
   filePreviewMaxSize,
   FilePreviewStored,
+  FileTypeBlocked,
+  fileTypeBlockedSentence,
   FileUploadCompleted,
   FileUploadRemoved,
   FileUploadStarted,
   InvalidWorkspaceRequest,
+  isBlockedFileName,
   isPreviewKind,
   maxFileSize,
   mediaContentTypes,
@@ -65,11 +69,16 @@ import { signedInAccess } from "./signedInRequests.ts";
  * `messageFiles.ts` the rules and why nothing is ever orphaned.
  *
  * - `POST files` with `StartFileUploadRequest`: starts an upload, the row
- *   first, then the store's upload; answers `FileUploadStarted`.
+ *   first, then the store's upload; answers `FileUploadStarted`. A name of
+ *   a program or an installer (`isBlockedFileName`) is refused first, as
+ *   part of reading the body: 400 `FileTypeBlocked`.
  * - `PUT files/<fileId>/pieces/<n>`, the piece's raw bytes: stores piece
  *   `n` (1 to `pieces`), exactly its length, streamed to the store; the
  *   first piece decides the file's kind from its bytes. Answers
- *   `FilePieceStored`. Each write is counted before its bytes are stored
+ *   `FilePieceStored`. A first piece whose bytes are a program
+ *   (`detectExecutable`) removes the upload, as `DELETE` would, and is
+ *   refused with 400 `FileTypeBlocked`; a file is completed only once
+ *   every piece is recorded, so never without its first piece checked. Each write is counted before its bytes are stored
  *   (`fileWritesPerPiece` for each piece of the file, all told): past it,
  *   409 `TooManyFileWrites`.
  * - `PUT files/<fileId>/preview`, raw image bytes: the app's own preview of
@@ -150,6 +159,8 @@ const invalidPreview = new InvalidWorkspaceRequest({
   message: `A preview is a PNG, JPEG or WebP image of at most ${filePreviewMaxSize} bytes.`,
 });
 
+const typeBlocked = new FileTypeBlocked({ message: fileTypeBlockedSentence });
+
 const piecesMissing = new FileNotReady({
   message: "Some pieces of this file are missing. Send them, then complete it again.",
 });
@@ -197,6 +208,10 @@ const startUpload = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const body = yield* decodeJsonBody(StartFileUploadRequest, invalidStartRequest);
+    // Part of the body's checks, so before the role's (`files.start`).
+    if (isBlockedFileName(body.name)) {
+      return yield* typeBlocked;
+    }
     const files = yield* MessageFiles;
     const store = yield* FileStore;
     // The row first: nothing is ever stored without a row naming it.
@@ -280,6 +295,22 @@ const storePiece = (
           Effect.fail(watch.wrongLength() ? invalidPiece : filesUnavailable),
         ),
       );
+    if (piece === 1 && detectExecutable(watch.head())) {
+      // A program: nothing of it is recorded, and the upload goes the way
+      // a `DELETE` takes it (the row `removing`, then its store upload
+      // aborted and its keys deleted), so a complete can never finish it.
+      // An upload already being removed has nothing more to remove; a
+      // database failure answers 503, so the piece comes again and is
+      // refused then.
+      const objects = yield* files.startRemoving(access, upload.fileId).pipe(
+        Effect.map(Option.some),
+        Effect.catchTag("FileNotFound", () => Effect.succeed(Option.none())),
+      );
+      if (Option.isSome(objects)) {
+        yield* deleteFileObjects(store, files, [objects.value]);
+      }
+      return yield* typeBlocked;
+    }
     // Only the first piece's bytes say what the file is.
     const kind = piece === 1 ? detectFileKind(watch.head()) : null;
     const media = piece === 1 ? detectMediaKind(watch.head()) : null;

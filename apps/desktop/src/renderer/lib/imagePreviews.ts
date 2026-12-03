@@ -4,6 +4,7 @@ import {
   filePreviewMaxSize,
   maxImageSide,
   maxPdfPages,
+  mediaSourceMaxSize,
   previewDecodeMaxPixels,
   previewSourceMaxSize,
 } from "@zeke/shared/messageFileRules";
@@ -436,6 +437,12 @@ export const soundLengthOf = (sound: Blob): Promise<number | null> =>
 export const previewOf = (image: Blob): Promise<MadePreview | null> =>
   inTurn(() => imageWork.makePreview(image));
 
-/** {@link imageWork}'s preview and page count of `pdf`, in turn ({@link inTurn}). */
+/**
+ * {@link imageWork}'s preview and page count of `pdf`, in turn
+ * ({@link inTurn}). pdf.js reads the whole file into memory, so one past
+ * `mediaSourceMaxSize` is never opened: no preview and no page count.
+ */
 export const pdfPreviewOf = (pdf: Blob): Promise<MadePdfPreview | null> =>
-  inTurn((signal) => imageWork.makePdfPreview(pdf, signal));
+  pdf.size > mediaSourceMaxSize
+    ? Promise.resolve(null)
+    : inTurn((signal) => imageWork.makePdfPreview(pdf, signal));

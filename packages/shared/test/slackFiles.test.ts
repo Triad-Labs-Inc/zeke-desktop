@@ -50,6 +50,15 @@ describe("the words of Slack files", () => {
     expect(slackFileStateWords("copying")).toBe("Copying from Slack…");
     expect(slackFileStateWords("in-slack")).toBe("In Slack");
   });
+
+  it("says why a file stays in Slack for the reasons the card words, else only where it is", () => {
+    expect(slackFileStateWords("in-slack", "too-large")).toBe("in Slack, over 1 GB");
+    expect(slackFileStateWords("in-slack", "blocked")).toBe("in Slack, programs aren't copied");
+    for (const other of ["not-hosted", "unreadable", "unlinked", "later", "toString", ""]) {
+      expect(slackFileStateWords("in-slack", other)).toBe("In Slack");
+    }
+    expect(slackFileStateWords("copying", "too-large")).toBe("Copying from Slack…");
+  });
 });
 
 describe("Slack asking to wait", () => {

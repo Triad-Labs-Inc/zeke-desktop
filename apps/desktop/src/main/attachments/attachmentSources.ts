@@ -7,6 +7,7 @@ import {
   type FileKind,
   type MediaKind,
   maxFileSize,
+  pastedFileMaxSize,
   pieceLengthOf,
 } from "@zeke/shared/messageFileRules";
 import { Effect, Schema } from "effect";
@@ -146,15 +147,17 @@ export const usableFileName = (name: string, kind: FileKind | null) => {
 
 /**
  * Bytes pasted from the clipboard (`size` of them, with `bytes` only when
- * they fit under `maxFileSize`), named `name` when the clipboard gave a
- * usable one.
+ * they fit under `pastedFileMaxSize`), named `name` when the clipboard
+ * gave a usable one. Pasted bytes are held in memory until uploaded, so
+ * past `pastedFileMaxSize` (and within `maxFileSize`) they are not taken:
+ * "unreadable", left out and counted. A file on the disk has no such cap.
  */
 export const checkPasted = (name: string, size: number, bytes: Uint8Array | null): CheckedPath => {
   if (size === 0) {
     return { kind: "empty" };
   }
   const tooLarge = size > maxFileSize;
-  if (!tooLarge && (bytes === null || bytes.length !== size)) {
+  if (!tooLarge && (size > pastedFileMaxSize || bytes === null || bytes.length !== size)) {
     return { kind: "unreadable" };
   }
   const first = bytes === null || tooLarge ? null : bytes.subarray(0, fileKindSniffLength);

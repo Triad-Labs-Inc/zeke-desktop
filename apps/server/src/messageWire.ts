@@ -1,5 +1,10 @@
 import type { ChannelMessage, ThreadSummaryDetails } from "@zeke/db";
-import { InvalidWorkspaceRequest, type Message, type ThreadSummary } from "@zeke/shared";
+import {
+  InvalidWorkspaceRequest,
+  type Message,
+  type SlackFile,
+  type ThreadSummary,
+} from "@zeke/shared";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { toMessageFile } from "./MessageFiles.ts";
@@ -102,7 +107,9 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
     ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
     ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
     ...(message.fromSlack ? { fromSlack: true } : {}),
-    ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
+    ...(message.slackFiles.length === 0
+      ? {}
+      : { slackFiles: message.slackFiles.map((file) => toSlackFile(file, byPosition)) }),
     ...(message.slackHistory ? { slackHistory: true } : {}),
     ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
     // What the reader wrote about it that did not reach Slack, a tombstone's
@@ -118,6 +125,18 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
       : {}),
     ...(byPosition && message.linkPreviewsRemoved ? { linkPreviewsRemoved: true } : {}),
   };
+};
+
+/**
+ * A Slack file on the wire: why it stays in Slack (`reason`) only by
+ * position, so an answer by sequence stays exactly what it was.
+ */
+const toSlackFile = (
+  file: ChannelMessage["slackFiles"][number],
+  byPosition: boolean,
+): SlackFile => {
+  const { reason, ...rest } = file;
+  return byPosition && reason !== undefined ? { ...rest, reason } : rest;
 };
 
 /**

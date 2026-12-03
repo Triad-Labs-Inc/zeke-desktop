@@ -46,6 +46,10 @@ export type DraftPlace = typeof DraftPlace.Type;
  *
  * - `too-large`: over `maxFileSize`; never uploaded. It shows its size
  *   and the limit as its `problem` and blocks Send until it is removed.
+ * - `blocked`: a program or an installer (`isBlockedFileName` by its
+ *   name, or the server refused its bytes with `FileTypeBlocked`); never
+ *   uploaded, or its upload removed, with no Try again. It blocks Send
+ *   until it is removed, as `too-large` does.
  * - `waiting`: not uploading now: it waits its turn, for the connection
  *   (`DraftAttachmentsView.offline`), for the account's sign-in to be
  *   confirmed, or for the server's limit on uploads to pass; it starts by
@@ -57,6 +61,7 @@ export type DraftPlace = typeof DraftPlace.Type;
  */
 export const AttachmentStatus = Schema.Literals([
   "too-large",
+  "blocked",
   "waiting",
   "uploading",
   "ready",

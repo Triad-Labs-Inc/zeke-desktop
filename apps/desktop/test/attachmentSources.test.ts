@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
-import { fileNameProblem } from "@zeke/shared/messageFileRules";
+import { fileNameProblem, maxFileSize, pastedFileMaxSize } from "@zeke/shared/messageFileRules";
 import {
   checkPasted,
   checkPath,
@@ -92,5 +92,13 @@ describe("attachmentSources", () => {
     };
     assert.strictEqual(named(" shot\t1.png"), "shot 1.png");
     assert.strictEqual(named(".."), "Pasted image.png");
+  });
+
+  it("takes pasted bytes only up to their own limit: past it they are not read, past a file's too large", () => {
+    // Held in memory until sent, so not taken: left out and counted.
+    assert.strictEqual(checkPasted("clip.bin", pastedFileMaxSize + 1, null).kind, "unreadable");
+    assert.strictEqual(checkPasted("clip.bin", maxFileSize, null).kind, "unreadable");
+    const tooLarge = checkPasted("clip.bin", maxFileSize + 1, null);
+    assert.deepInclude(tooLarge, { kind: "file", size: maxFileSize + 1, source: null });
   });
 });

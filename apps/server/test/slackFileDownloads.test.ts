@@ -34,6 +34,7 @@ import {
   workspaceSlackLinkPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
+import { maxFileSize } from "@zeke/shared/messageFileRules";
 import {
   messageSlackFileDownloadPath,
   slackFileTryLaterSentence,
@@ -86,7 +87,7 @@ const boundary = `${base + 1000}.000100`;
 const live = (n: number) => `${base + 2000 + n}.000200`;
 
 /** What Slack says when the message is shared: past Zeke's copy limit, so it stays in Slack. */
-const claimedTooLarge = 200 * 1024 * 1024;
+const claimedTooLarge = maxFileSize + 1;
 
 /** Plain bytes of `length`, from a seed. */
 const plainBytes = (length: number, seed = 3) => {
@@ -1029,12 +1030,38 @@ describe("downloading a Slack file left in Slack", () => {
     timeout,
   );
 
-  it.live("a 300 MB file streams through as it is made, never held whole", () =>
+  it.live("a program's bytes never leave: its stream fails before them", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const linked = yield* linkGeneral(team);
+        const program = plainBytes(5000);
+        program.set([0x7f, 0x45, 0x4c, 0x46]);
+        const { messageId } = yield* shared(team, linked, {
+          ts: live(1),
+          file: { id: "F0000ELF01", name: "tool.bin", bytes: program },
+        });
+        const response = yield* download(team, linked, team.grace, messageId);
+        assert.strictEqual(response.status, 200);
+        assert.isTrue(yield* bodyFails(response));
+        // A file that is no program streams whole.
+        const plain = plainBytes(5000);
+        const other = yield* shared(team, linked, {
+          ts: live(2),
+          file: { id: "F0000TXT09", name: "notes.bin", bytes: plain },
+        });
+        const fine = yield* download(team, linked, team.grace, other.messageId);
+        assert.isTrue(sameBytes(yield* bodyBytes(fine), plain));
+      }),
+    ),
+  );
+
+  it.live("a file over 1 GB streams through as it is made, never held whole", () =>
     withSlackTeam((team) =>
       Effect.gen(function* () {
         const linked = yield* linkGeneral(team);
         const chunk = 1024 * 1024;
-        const chunks = 300;
+        // Past Zeke's copy limit, so it stays in Slack.
+        const chunks = 1100;
         let made = 0;
         const { messageId } = yield* shared(team, linked, {
           ts: live(1),

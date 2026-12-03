@@ -148,7 +148,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     /**
      * The one video or sound whose whole bytes the window asked of the
      * main process and has not yet read (a poster and length, or a length):
-     * one read through IPC can be 100 MiB, held several times over on its
+     * one read through IPC can be 256 MiB (`mediaSourceMaxSize`), held several times over on its
      * way, so the next is asked only once this one is done (its bytes let
      * go: `release`) or gone from the drafts.
      */
@@ -393,8 +393,12 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       for (const attachment of draft.attachments) {
         const { id, kind, wantsPreview } = attachment;
         const contentType = contentTypeToPreview(attachment);
-        // Too large, it shows as a file tile and never uploads: nothing to draw or make.
-        if (contentType === undefined || attachment.status === "too-large") {
+        // Too large or blocked, it shows as a file tile and never uploads: nothing to draw or make.
+        if (
+          contentType === undefined ||
+          attachment.status === "too-large" ||
+          attachment.status === "blocked"
+        ) {
           continue;
         }
         if (current.previewed.has(id)) {

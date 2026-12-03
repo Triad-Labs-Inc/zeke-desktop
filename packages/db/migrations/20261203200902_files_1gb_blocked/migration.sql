@@ -1,0 +1,3 @@
+ALTER TABLE "message_files" DROP CONSTRAINT "message_files_size_check", ADD CONSTRAINT "message_files_size_check" CHECK ("size" between 1 and 1073741824);--> statement-breakpoint
+ALTER TABLE "slack_files" DROP CONSTRAINT "slack_files_reason_check", ADD CONSTRAINT "slack_files_reason_check" CHECK (("state" = 'in-slack') = ("reason" is not null)
+        and ("reason" is null or "reason" in ('too-large', 'blocked', 'not-hosted', 'unreadable', 'unlinked')));

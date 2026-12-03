@@ -5,6 +5,7 @@ import {
   type DraftPlace,
   FileNotFound,
   FileNotReady,
+  FileTypeBlocked,
   filePieceSize,
   InvalidWorkspaceRequest,
   maxFileSize,
@@ -40,6 +41,7 @@ import {
   uploadsToRemove,
   withAdded,
   withAttachment,
+  withBlocked,
   withDraft,
   withNeedsAddingAgain,
   withoutAttachment,
@@ -128,14 +130,76 @@ describe("adding files", () => {
     expect(small).toMatchObject({ status: "waiting", waitingFor: "turn" });
     expect(result.toUpload).toEqual(["attachment-2"]);
     if (large === undefined) throw new Error("No attachment");
-    // One byte over 100 MiB reads 105 MB: sizes are decimal, the limit's
-    // words are "100 MB" (`fileSizes.ts`).
-    expect(problemSentence(large)).toBe("105 MB. The most is 100 MB.");
+    // One byte over 1 GiB reads 1.1 GB: sizes are decimal, the limit's
+    // words are "1 GB" (`fileSizes.ts`).
+    expect(problemSentence(large)).toBe("1.1 GB. The most is 1 GB.");
     // The window's tile adds Try again after it (`composerFiles.test.tsx` draws this sentence).
     expect(problemSentence({ ...large, status: "failed", problem: "upload-failed" })).toBe(
       "Upload failed.",
     );
-    expect(problemSentence({ ...large, size: 312_000_000 })).toBe("312 MB. The most is 100 MB.");
+    expect(problemSentence({ ...large, size: 1_400_000_000 })).toBe("1.4 GB. The most is 1 GB.");
+  });
+
+  it("keeps a program or an installer by its name as blocked: never uploaded, no Try again, Send off", () => {
+    const result = withAdded(
+      noAttachments,
+      place,
+      [
+        { ...newFile(1), name: "setup.exe" },
+        { ...newFile(2), name: "install.sh" },
+        { ...newFile(3), name: "tool.zip" },
+      ],
+      noneLeftOut,
+    );
+    const draft = draftOf(result.state, place);
+    const [exe, script, zipped] = draft.attachments;
+    expect(exe).toMatchObject({
+      status: "blocked",
+      problem: "blocked",
+      source: null,
+      waitingFor: null,
+      wantsPreview: false,
+    });
+    expect(script).toMatchObject({ status: "blocked", problem: "blocked" });
+    // A zipped program still goes.
+    expect(zipped).toMatchObject({ status: "waiting", waitingFor: "turn" });
+    expect(result.toUpload).toEqual(["attachment-3"]);
+    if (exe === undefined) throw new Error("No attachment");
+    expect(problemSentence(exe)).toBe("Programs can't be sent.");
+    expect(canRetryAttachment(exe)).toBe(false);
+    expect(canSendDraft(draft)).toBe(false);
+    expect(canSendChosen(draft, ["attachment-3"])).toBe(true);
+  });
+
+  it("turns an upload the server refused as a program's blocked, with nothing on the server", () => {
+    const result = withAdded(noAttachments, place, [newFile(1)], noneLeftOut);
+    const uploading = withAttachment(result.state, draftKeyOf(place), "attachment-1", (held) => ({
+      ...held,
+      status: "uploading",
+      waitingFor: null,
+      fileId: "30000000-0000-4000-8000-000000000001",
+      startedAt: 1,
+      piecesStored: 0,
+    }));
+    const blocked = withAttachment(uploading, draftKeyOf(place), "attachment-1", withBlocked);
+    const [attachment] = draftOf(blocked, place).attachments;
+    expect(attachment).toMatchObject({
+      status: "blocked",
+      problem: "blocked",
+      fileId: null,
+      startedAt: null,
+      source: null,
+    });
+    if (attachment === undefined) throw new Error("No attachment");
+    expect(canRetryAttachment(attachment)).toBe(false);
+    expect(canSendDraft(draftOf(blocked, place))).toBe(false);
+    // Its old upload's record is no draft's any more: the sweep may remove it.
+    const record = {
+      workspaceId: place.workspaceId,
+      channelId: place.channelId,
+      fileId: "30000000-0000-4000-8000-000000000001",
+    };
+    expect(uploadsToRemove([record], blocked, place.accountId, [])).toEqual([record]);
   });
 
   it("wants the window's preview for an image only", () => {
@@ -293,6 +357,7 @@ describe("an upload's failures", () => {
     [new ChannelNotFound({ message: "" }), { kind: "gone", what: "channel" }],
     [new WorkspaceNotFound({ message: "" }), { kind: "gone", what: "workspace" }],
     [new WorkspaceActionNotAllowed({ message: "" }), { kind: "failed", problem: "not-allowed" }],
+    [new FileTypeBlocked({ message: "" }), { kind: "blocked" }],
     [new InvalidWorkspaceRequest({ message: "" }), { kind: "failed", problem: "upload-failed" }],
     [new RequestNotEncoded(), { kind: "failed", problem: "upload-failed" }],
   ] as const)("classifies %s", (failure, outcome) => {

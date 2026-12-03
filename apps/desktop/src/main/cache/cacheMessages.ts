@@ -250,6 +250,18 @@ const encodeFiles = Schema.encodeSync(Schema.Array(MessageFile));
 const bringsMedia = `(excluded.change = change AND excluded.files IS NOT NULL
   AND instr(excluded.files, '"media":{') > 0 AND (files IS NULL OR instr(files, '"media":{') = 0))`;
 
+/**
+ * Whether a copy of the same `change` says why its Slack files stay in
+ * Slack while the row says it of none: a row an app before `reason` saved
+ * (it kept the message and dropped the key). A file's reason moves only
+ * with the message's `change`, so the copy that says more wins, as
+ * {@link bringsMedia} does. Inside a JSON string a quote is escaped, so
+ * `"reason":` matches only the key.
+ */
+const bringsSlackReasons = `(excluded.change = change AND excluded.slack_files IS NOT NULL
+  AND instr(excluded.slack_files, '"reason":') > 0
+  AND (slack_files IS NULL OR instr(slack_files, '"reason":') = 0))`;
+
 /** A message's files as their column holds them: the JSON of `Message.files`, NULL for none. */
 const filesColumnOf = (message: Message) =>
   message.files === undefined || message.files.length === 0
@@ -347,7 +359,8 @@ export const messageRowStatements = {
       open_in_slack = iif(excluded.change > change, excluded.open_in_slack, open_in_slack),
       from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
       slack_not_sent = iif(excluded.change > change, excluded.slack_not_sent, slack_not_sent),
-      slack_files = iif(excluded.change > change, excluded.slack_files, slack_files),
+      slack_files = iif(excluded.change > change OR ${bringsSlackReasons}, excluded.slack_files,
+        slack_files),
       link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change OR ${bringsMedia}, excluded.files, files),
@@ -368,6 +381,7 @@ export const messageRowStatements = {
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
             OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author))
         OR ${bringsMedia}
+        OR ${bringsSlackReasons}
         OR parent_excerpt IS NOT excluded.parent_excerpt
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)
     ON CONFLICT DO NOTHING`,

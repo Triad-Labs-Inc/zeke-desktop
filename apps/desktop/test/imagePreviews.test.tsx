@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { previewSourceMaxSize } from "@zeke/shared/messageFileRules";
+import { mediaSourceMaxSize, previewSourceMaxSize } from "@zeke/shared/messageFileRules";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canDecodeForPreview,
@@ -81,6 +81,16 @@ const documentDrawing = (done: Promise<"drawn" | "cancelled">) => {
 };
 
 describe("A PDF's preview at send time", () => {
+  it("never opens a PDF too large to hold whole: no preview and no page count", async () => {
+    const open = vi.spyOn(pdfWork, "open");
+    const large = new Blob(["%PDF-"]);
+    Object.defineProperty(large, "size", { value: mediaSourceMaxSize + 1 });
+    const arrayBuffer = vi.spyOn(large, "arrayBuffer");
+    expect(await pdfPreviewOf(large)).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
   it("destroys the document and lets the canvas go when encoding throws", async () => {
     vi.stubGlobal(
       "OffscreenCanvas",
