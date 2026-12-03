@@ -55,6 +55,7 @@ import {
 } from "../cache/messageRuns.ts";
 import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
+import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { type EditMessageFailure, ServerApi, type SetReactionFailure } from "../ServerApi.ts";
@@ -3750,6 +3751,24 @@ const makeMessages = Effect.gen(function* () {
     ).pipe(Effect.asVoid),
   );
   /**
+   * Reads the channel on screen again with a fresh newest page, which
+   * replaces its run in the state too, when `runDropped` says the cache
+   * dropped its run (a link preview switch turned back on, "Keep
+   * messages"). Nothing when no channel is on screen.
+   */
+  const reloadOnScreenIf = (runDropped: (target: ChannelOnScreen) => boolean) =>
+    Effect.gen(function* () {
+      const target = (yield* Ref.get(state)).channel?.target;
+      if (target === undefined || !runDropped(target)) {
+        return;
+      }
+      const load = yield* modifyState(startNewestLoad);
+      if (load !== undefined) {
+        yield* Effect.forkIn(runCheck({ kind: "newest", ...load, fresh: true }), scope);
+      }
+    });
+
+  /**
    * The workspaces' "Show link previews" switches as last seen
    * (`linkPreviewSwitches.ts`). A workspace whose switch turns back on
    * drops every cached run of its channels (`Cache.emptyRun`: the next
@@ -3778,19 +3797,12 @@ const makeMessages = Effect.gen(function* () {
         yield* cache.emptyRun({ accountId, workspaceId, channelId: channel.id });
       }
     }
-    const target = (yield* Ref.get(state)).channel?.target;
-    if (
-      target !== undefined &&
+    yield* reloadOnScreenIf((target) =>
       turnedOn.some(
         (workspace) =>
           workspace.accountId === target.accountId && workspace.workspaceId === target.workspaceId,
-      )
-    ) {
-      const load = yield* modifyState(startNewestLoad);
-      if (load !== undefined) {
-        yield* Effect.forkIn(runCheck({ kind: "newest", ...load, fresh: true }), scope);
-      }
-    }
+      ),
+    );
     return changed;
   });
 
@@ -3818,18 +3830,12 @@ const makeMessages = Effect.gen(function* () {
     retentionChecks = checks;
     for (const { accountId, workspaceId } of due) {
       const dropped = yield* cache.dropRunsPastRetention(accountId, workspaceId, now);
-      const target = (yield* Ref.get(state)).channel?.target;
-      if (
-        target !== undefined &&
-        target.accountId === accountId &&
-        target.workspaceId === workspaceId &&
-        dropped.includes(target.channelId)
-      ) {
-        const load = yield* modifyState(startNewestLoad);
-        if (load !== undefined) {
-          yield* Effect.forkIn(runCheck({ kind: "newest", ...load, fresh: true }), scope);
-        }
-      }
+      yield* reloadOnScreenIf(
+        (target) =>
+          target.accountId === accountId &&
+          target.workspaceId === workspaceId &&
+          dropped.includes(target.channelId),
+      );
     }
   });
   const checkRetention = coalesced("retention", holdToRetention);
