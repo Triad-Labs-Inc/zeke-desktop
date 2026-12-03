@@ -1,6 +1,8 @@
 import { channelNameFromSlack } from "@zeke/shared/channelNames";
 import {
   type SlackAutoSyncHeldReason,
+  slackAutoSyncHeldReasons,
+  slackAutoSyncNewlySeeNamesMax,
   slackAutoSyncStates,
   slackAutoSyncUndoWalk,
 } from "@zeke/shared/slackAutoSync";
@@ -19,14 +21,20 @@ import {
   channelMembers,
   channels,
   messages,
+  slackAccounts,
   slackAutoSyncs,
+  slackChannelMembers,
   slackChannels,
   slackHistoryCopies,
   slackLinks,
+  slackPeople,
   slackWorkspaces,
+  users,
+  workspaceMembers,
 } from "./schema.ts";
 import { existingLinkRefusal } from "./slackLinkRules.ts";
-import type { WorkspaceMember } from "./workspaces.ts";
+import type { ChannelAccess } from "./channels.ts";
+import { activeMember, type WorkspaceMember } from "./workspaces.ts";
 
 /**
  * What the Channels tab says of auto-sync on a row (`slackAutoSync.ts`
@@ -70,6 +78,8 @@ export type SlackAutoSyncRowState =
       /** When it was held, ISO 8601. */
       readonly at: string;
       readonly canLink?: true;
+      /** Who of the clashing private channel would newly see its Slack history ({@link newlySeeingOf}). */
+      readonly wouldNewlySee?: NewlySeeing;
     }
   | {
       readonly state: "synced";
@@ -80,13 +90,18 @@ export type SlackAutoSyncRowState =
 
 /**
  * The row's auto-sync row as JSON (its state, when it last changed in
- * epoch milliseconds, and its link), or `null` for none: one read of
- * `slack_auto_syncs_slack_channel_key` per row of `slack_channels`.
+ * epoch milliseconds, its link, and for a held row why and the name of the
+ * Zeke channel it clashed with), or `null` for none: one read of
+ * `slack_auto_syncs_slack_channel_key` per row of `slack_channels`, and of
+ * the clashing channel's primary key for a held one.
  */
 export const autoSyncOfRow = sql<unknown>`(select json_build_object(
     'state', ${slackAutoSyncs.state},
     'at', floor(extract(epoch from ${slackAutoSyncs.updatedAt}) * 1000),
-    'linkId', ${slackAutoSyncs.linkId})
+    'linkId', ${slackAutoSyncs.linkId},
+    'heldReason', ${slackAutoSyncs.heldReason},
+    'heldName', (select ${channels.name} from ${channels}
+      where ${channels.id} = ${slackAutoSyncs.heldChannelId}))
   from ${slackAutoSyncs}
   where ${slackAutoSyncs.workspaceId} = ${slackChannels.workspaceId}
     and ${slackAutoSyncs.slackChannelId} = ${slackChannels.slackChannelId})`;
@@ -97,6 +112,8 @@ const StoredAutoSync = Schema.NullOr(
     state: Schema.Literals(slackAutoSyncStates),
     at: Schema.Finite,
     linkId: Schema.NullOr(Schema.String),
+    heldReason: Schema.NullOr(Schema.Literals(slackAutoSyncHeldReasons)),
+    heldName: Schema.NullOr(Schema.String),
   }),
 );
 
@@ -117,7 +134,13 @@ export const autoSyncStateOf = (
   }
   const at = new Date(decoded.at).toISOString();
   if (decoded.state === "held") {
-    return { state: "held", reason: "name-taken", name: channelNameFromSlack(row.name), at };
+    return {
+      state: "held",
+      reason: decoded.heldReason ?? "name-taken",
+      // The clashing channel's name now; the name the Slack channel would get when it is gone.
+      name: decoded.heldName ?? channelNameFromSlack(row.name),
+      at,
+    };
   }
   if (
     decoded.state === "synced" &&
@@ -175,16 +198,90 @@ export const zekeWriteSeen = (
     );
 
 interface AutoSyncListRow {
+  readonly id: string;
   readonly isPrivate: boolean;
   readonly link: { readonly id: string; readonly channel: { readonly id: string } | null } | null;
   readonly autoSync?: SlackAutoSyncRowState;
 }
 
+/** Who would newly see a private Slack channel's history if it were linked to a Zeke channel. */
+export interface NewlySeeing {
+  readonly count: number;
+  /** The first {@link slackAutoSyncNewlySeeNamesMax} of their names, in order. */
+  readonly names: ReadonlyArray<string>;
+  /** The set's key (an MD5 of their sorted user ids): what a link must confirm. */
+  readonly key: string;
+}
+
+/**
+ * The people of the Zeke channel `channelId` (active members) who are not
+ * in the Slack channel of the Channels tab's row `slackChannelRowId` by
+ * their own connected account, or by a Slack person in it matched to
+ * them by their account or email: who would newly see its copied history
+ * if it were linked. As a statement answering `count`, `names` and `key`,
+ * through `channel_members`' primary key, then one range of
+ * `slack_channel_members` and the accounts' and people's keys per person.
+ */
+const newlySeeingStatement = (channelId: SQL, slackChannelRowId: SQL) => sql`select
+    count(*)::int as count,
+    coalesce(md5(string_agg(seeing.user_id, ',' order by seeing.user_id)), '') as key,
+    coalesce((array_agg(seeing.name order by seeing.name, seeing.user_id))[1:${slackAutoSyncNewlySeeNamesMax}],
+      '{}') as names
+  from (select ${channelMembers.userId} as user_id, ${users.name} as name
+    from ${channelMembers}
+    join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${channelMembers.workspaceId}
+      and ${workspaceMembers.userId} = ${channelMembers.userId} and ${activeMember}
+    join ${users} on ${users.id} = ${channelMembers.userId}
+    where ${channelMembers.channelId} = ${channelId}
+      and not exists (select 1 from ${slackChannels} as sc
+        join ${slackChannelMembers} as scm on scm.workspace_id = sc.workspace_id
+          and scm.slack_channel_id = sc.slack_channel_id
+        where sc.id = ${slackChannelRowId}
+          and (exists (select 1 from ${slackAccounts} as sa
+              where sa.workspace_id = sc.workspace_id and sa.slack_user_id = scm.slack_user_id
+                and sa.status = 'connected' and sa.slack_team_id = sc.slack_team_id
+                and sa.user_id = ${channelMembers.userId})
+            or exists (select 1 from ${slackPeople} as sp
+              where sp.workspace_id = sc.workspace_id and sp.slack_user_id = scm.slack_user_id
+                and sp.match in ('email', 'account')
+                and sp.matched_user_id = ${channelMembers.userId})))) as seeing`;
+
+/** A {@link newlySeeingStatement} row as {@link NewlySeeing}, `undefined` for nobody. */
+const toNewlySeeing = (
+  row:
+    | { readonly count: number; readonly key: string; readonly names: ReadonlyArray<string> }
+    | undefined,
+): NewlySeeing | undefined =>
+  row === undefined || row.count === 0
+    ? undefined
+    : { count: row.count, names: row.names, key: row.key };
+
+/**
+ * Who would newly see the private Slack channel of `slackChannelRowId`'s
+ * history if it were linked to the Zeke channel `channelId`
+ * ({@link newlySeeingStatement}), or `undefined` for nobody. Inside "Link
+ * to it"'s transaction, after the channel's and the Slack lock. One
+ * statement.
+ */
+export const newlySeeingOf = (
+  db: Transaction | EffectPgDatabase,
+  input: { readonly channelId: string; readonly slackChannelRowId: string },
+): Effect.Effect<NewlySeeing | undefined, DatabaseError> =>
+  db
+    .execute<{ count: number; key: string; names: ReadonlyArray<string> }>(
+      newlySeeingStatement(sql`${input.channelId}::uuid`, sql`${input.slackChannelRowId}::uuid`),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((result) => toNewlySeeing(result.rows[0])),
+    );
+
 /**
  * Adds the facts only owners and admins act on to auto-sync's list: one
- * statement for the held rows' taken names, one for every synced row's
- * walk ({@link walkAboveBand}, side by side). Anyone else gets the rows
- * as they are.
+ * statement for the held rows' clashing channels, one for who would newly
+ * see the private ones' history ({@link newlySeeingStatement}, side by
+ * side), one for every synced row's walk ({@link walkAboveBand}, side by
+ * side). Anyone else gets the rows as they are.
  */
 export const withAutoSyncFacts = <Row extends AutoSyncListRow>(
   member: WorkspaceMember,
@@ -199,22 +296,37 @@ export const withAutoSyncFacts = <Row extends AutoSyncListRow>(
       return lists;
     }
     const drizzle = drizzleOf(yield* Database);
-    const heldNames = lists.held.flatMap((row) =>
-      row.autoSync?.state === "held" ? [row.autoSync.name] : [],
+    const heldIds = lists.held.flatMap((row) =>
+      row.autoSync?.state === "held" && row.autoSync.reason === "name-taken" ? [row.id] : [],
     );
-    const taken =
-      heldNames.length === 0
+    const clashes =
+      heldIds.length === 0
         ? []
         : yield* drizzle
             .select({
-              name: channels.name,
+              rowId: slackChannels.id,
+              channelId: channels.id,
               kind: channels.kind,
               visibility: channels.visibility,
               isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
               linked: sql<boolean>`exists (select 1 from ${slackLinks}
                 where ${slackLinks.channelId} = ${channels.id} and ${slackLinks.status} = 'active')`,
             })
-            .from(channels)
+            .from(slackChannels)
+            .innerJoin(
+              slackAutoSyncs,
+              and(
+                eq(slackAutoSyncs.workspaceId, slackChannels.workspaceId),
+                eq(slackAutoSyncs.slackChannelId, slackChannels.slackChannelId),
+              ),
+            )
+            .innerJoin(
+              channels,
+              and(
+                eq(channels.id, slackAutoSyncs.heldChannelId),
+                eq(channels.workspaceId, slackChannels.workspaceId),
+              ),
+            )
             .leftJoin(
               channelMembers,
               and(
@@ -224,20 +336,53 @@ export const withAutoSyncFacts = <Row extends AutoSyncListRow>(
               ),
             )
             .where(
-              and(eq(channels.workspaceId, member.workspaceId), inArray(channels.name, heldNames)),
+              and(
+                eq(slackChannels.workspaceId, member.workspaceId),
+                inArray(slackChannels.id, heldIds),
+              ),
             )
             .pipe(Effect.mapError(toDatabaseError));
+    const linkable = lists.held.flatMap((row) => {
+      const clash = clashes.find((entry) => entry.rowId === row.id);
+      return clash !== undefined &&
+        !clash.linked &&
+        canSeeChannel({ role: member.role, ...clash }) &&
+        existingLinkRefusal({ slackIsPrivate: row.isPrivate, sameVisibility: true, ...clash }) ===
+          null
+        ? [{ row, channelId: clash.channelId }]
+        : [];
+    });
+    const privatePairs = linkable.filter((entry) => entry.row.isPrivate);
+    const seeing =
+      privatePairs.length === 0
+        ? []
+        : (yield* drizzle
+            .execute<{
+              row_id: string;
+              count: number;
+              key: string;
+              names: ReadonlyArray<string>;
+            }>(
+              sql`select pair.row_id, seeing.count, seeing.key, seeing.names
+                from unnest(${uuidArray(privatePairs.map((pair) => pair.row.id))},
+                  ${uuidArray(privatePairs.map((pair) => pair.channelId))}) as pair(row_id, channel_id)
+                cross join lateral (${newlySeeingStatement(sql`pair.channel_id`, sql`pair.row_id`)}) as seeing`,
+            )
+            .pipe(Effect.mapError(toDatabaseError))).rows;
     const held = lists.held.map((row): Row => {
       const auto = row.autoSync;
-      const channel = taken.find((entry) => auto?.state === "held" && entry.name === auto.name);
-      const canLink =
-        auto?.state === "held" &&
-        channel !== undefined &&
-        !channel.linked &&
-        canSeeChannel({ role: member.role, ...channel }) &&
-        existingLinkRefusal({ slackIsPrivate: row.isPrivate, sameVisibility: true, ...channel }) ===
-          null;
-      return canLink ? { ...row, autoSync: { ...auto, canLink: true } } : row;
+      if (auto?.state !== "held" || !linkable.some((entry) => entry.row.id === row.id)) {
+        return row;
+      }
+      const wouldNewlySee = toNewlySeeing(seeing.find((entry) => entry.row_id === row.id));
+      return {
+        ...row,
+        autoSync: {
+          ...auto,
+          canLink: true,
+          ...(wouldNewlySee === undefined ? {} : { wouldNewlySee }),
+        },
+      };
     });
     const pairs = lists.synced.flatMap((row) =>
       row.link?.channel === null || row.link?.channel === undefined
@@ -264,3 +409,36 @@ export const withAutoSyncFacts = <Row extends AutoSyncListRow>(
     });
     return { held, synced };
   });
+
+/**
+ * After a message was sent from Zeke in a channel synced with Slack (the
+ * route knows it from the send's Slack job): whether the channel is one
+ * auto-sync made, its link still the one auto-sync made, and the send one
+ * of its first two messages written from Zeke ({@link walkAboveBand}): it
+ * just ended Undo, which the tab shows (`canUndo`), so the workspace hears
+ * `SlackChanged`. Two writes at once can each find the other: the second
+ * tells too. One statement through `slack_auto_syncs_channel_idx`, which
+ * walks only for such a channel.
+ */
+export const endsAutoSyncUndo = (
+  access: ChannelAccess,
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const result = yield* drizzleOf(yield* Database)
+      .execute<{ zeke: number; walked: number }>(
+        sql`select walk.zeke, walk.walked
+          from ${slackAutoSyncs}
+          join ${slackLinks} on ${slackLinks.id} = ${slackAutoSyncs.linkId}
+            and ${slackLinks.status} = 'active'
+            and ${slackLinks.channelId} = ${slackAutoSyncs.channelId}
+          cross join lateral (${walkAboveBand(sql`${slackAutoSyncs.channelId}`, sql`${slackAutoSyncs.linkId}`)}) as walk
+          where ${slackAutoSyncs.channelId} = ${access.channelId}::uuid
+            and ${slackAutoSyncs.workspaceId} = ${access.workspaceId}::uuid
+            and ${slackAutoSyncs.state} = 'synced'`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const walk = result.rows[0];
+    return (
+      walk !== undefined && walk.zeke >= 1 && walk.zeke <= 2 && walk.walked <= slackAutoSyncUndoWalk
+    );
+  }).pipe(Effect.withSpan("endsAutoSyncUndo"));

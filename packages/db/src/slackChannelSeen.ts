@@ -33,7 +33,8 @@ import { uuidShape } from "./workspaces.ts";
  * {@link saveSlackChannelSeen} takes as when its "page" was read, and
  * whether the channel is known with its date already. One statement
  * through the connected team's unique index and the channel's key.
- * `undefined` for no workspace connected to that team.
+ * `undefined` for no workspace connected to that team, or one with
+ * auto-sync off (nothing then asks Slack).
  */
 export const startSlackChannelSeen = (input: {
   readonly teamId: string;
@@ -64,7 +65,12 @@ export const startSlackChannelSeen = (input: {
       })
       .from(slackWorkspaces)
       .where(
-        and(eq(slackWorkspaces.slackTeamId, input.teamId), eq(slackWorkspaces.status, "connected")),
+        and(
+          eq(slackWorkspaces.slackTeamId, input.teamId),
+          eq(slackWorkspaces.status, "connected"),
+          // Only auto-sync asks: switched off, the next read finds the channel.
+          eq(slackWorkspaces.autoSync, true),
+        ),
       )
       .pipe(Effect.mapError(toDatabaseError));
     return row;

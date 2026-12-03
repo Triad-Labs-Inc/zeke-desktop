@@ -28,13 +28,45 @@ export const slackAutoSyncReasons = ["new-public", "connector"] as const;
 
 export type SlackAutoSyncReason = (typeof slackAutoSyncReasons)[number];
 
-/** Why a channel that would sync waits for an owner or admin: its name is taken in Zeke. */
-export const slackAutoSyncHeldReasons = ["name-taken"] as const;
+/**
+ * Why a channel that would sync waits for an owner or admin: its name is
+ * taken in Zeke (`name-taken`), or Zeke can make no channel name of its
+ * Slack name (`name-unusable`: a name of letters Zeke's names do not take,
+ * which would become the generic `slack-channel`, so unrelated channels
+ * would clash or merge).
+ */
+export const slackAutoSyncHeldReasons = ["name-taken", "name-unusable"] as const;
 
 export type SlackAutoSyncHeldReason = (typeof slackAutoSyncHeldReasons)[number];
 
-/** The line the tab shows under a held channel: `name` is the Zeke channel's name. */
+/** The line the tab shows under a held channel whose name is taken: `name` is the Zeke channel's name. */
 export const slackAutoSyncHeldLine = (name: string) => `#${name} already exists in Zeke.`;
+
+/** The line under a held channel Zeke can make no name of: `slackName` is Slack's name. */
+export const slackAutoSyncUnusableLine = (slackName: string) =>
+  `#${slackName} has no name Zeke can use. Create it under a name you type.`;
+
+/** The line under a held channel, by why it is held. */
+export const slackAutoSyncHeldLineOf = (
+  held: { readonly reason: SlackAutoSyncHeldReason; readonly name: string },
+  slackName: string,
+) =>
+  held.reason === "name-taken"
+    ? slackAutoSyncHeldLine(held.name)
+    : slackAutoSyncUnusableLine(slackName);
+
+/**
+ * How many names of the people who would newly see a held private
+ * channel's Slack history ("Link to it") the list carries; the count is
+ * always whole.
+ */
+export const slackAutoSyncNewlySeeNamesMax = 20;
+
+/** The confirmation "Link to it" asks for a held private channel: `count` people, by name. */
+export const slackAutoSyncNewlySeeLine = (count: number, channelName: string) =>
+  count === 1
+    ? `1 person will see #${channelName}'s Slack history.`
+    : `These ${count} people will see #${channelName}'s Slack history.`;
 
 /**
  * How many messages after the link Undo looks through for one written

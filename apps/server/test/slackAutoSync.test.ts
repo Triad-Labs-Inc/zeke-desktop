@@ -4,6 +4,10 @@ import { channelRowForTests, slackAutoSyncStateForTests } from "@zeke/db/testing
 import {
   Channel,
   ChannelList,
+  channelMessagesPath,
+  MessageSent,
+  SlackChannelLinked,
+  workspaceSlackLinksPath,
   ChannelNameTaken,
   InvalidWorkspaceRequest,
   MessagePage,
@@ -20,6 +24,7 @@ import {
   slackEventsPath,
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
+  SlackLinkWidensAccess,
   SlackPeoplePage,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -305,10 +310,13 @@ describe("what counts as new", () => {
           assert.notProperty(launch.autoSync ?? {}, "canUndo");
           const listed = named((yield* autoSyncList(team, team.ada)).synced, "launch");
           assert.strictEqual(listed.autoSync?.state === "synced" && listed.autoSync.canUndo, true);
-          // A member sees the list without the facts owners and admins act on.
-          assert.notProperty(
-            named((yield* autoSyncList(team, team.linus)).synced, "launch").autoSync ?? {},
-            "canUndo",
+          // The list is owners' and admins' alone.
+          yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackAutoSyncPath(team.workspaceId), {
+              headers: bearer(team.linus.token),
+            }),
+            403,
+            WorkspaceActionNotAllowed,
           );
           const channelId = launch.link?.channel?.id ?? "";
           assert.strictEqual(launch.link?.channel?.visibility, "public");
@@ -439,10 +447,10 @@ describe("what counts as new", () => {
                 (channel) => channel.id === channelId,
               ),
             );
-            assert.isUndefined(
-              (yield* autoSyncList(team, session)).synced.find((row) => row.name === "plans"),
-            );
           }
+          assert.isUndefined(
+            (yield* autoSyncList(team, team.grace)).synced.find((row) => row.name === "plans"),
+          );
           const linusOwn = named(yield* tab(team, team.linus), "linus-own");
           assert.isNull(linusOwn.link);
           assert.isUndefined(linusOwn.autoSync);
@@ -1131,6 +1139,464 @@ describe("the logs of auto-sync", () => {
           ]) {
             assert.notInclude(logs, secret);
           }
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** Whether `session` is in the Zeke channel `channelId`. */
+const isIn = (team: SlackTeam, session: TestSession, channelId: string) =>
+  channelList(team, session).pipe(
+    Effect.map((list) =>
+      list.channels.some((channel) => channel.id === channelId && channel.isInChannel),
+    ),
+  );
+
+const memberEvent = (
+  team: SlackTeam,
+  kind: "member_joined_channel" | "member_left_channel",
+  slackUserId: string,
+  slackChannelId: string,
+  eventTime: number,
+) =>
+  sendEventAt(
+    team,
+    { type: kind, user: slackUserId, channel: slackChannelId, channel_type: "G" },
+    eventTime,
+  );
+
+describe("a private channel auto-sync made follows Slack's members", () => {
+  it.live(
+    "someone who leaves in Slack leaves it, and joins again with Slack; a channel linked by hand keeps its people",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada, linus } = team.slack.people;
+          const manualId = "G0000MAN01";
+          team.slack.addChannel({
+            id: manualId,
+            teamId: team.slack.teams.test.id,
+            name: "manual",
+            isPrivate: true,
+            members: [ada.id, linus.id],
+            messages: ["1700000000.000100"],
+          });
+          addNewChannel(team, {
+            id: ids.ops,
+            name: "ops",
+            isPrivate: true,
+            members: [ada.id, linus.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const ops = named(yield* tab(team, team.ada), "ops");
+          assert.strictEqual(ops.autoSync?.state, "synced");
+          const opsId = ops.link?.channel?.id ?? "";
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // Linked by hand: the same people, by the rule of a link by hand.
+          const manual = named(yield* tab(team, team.ada), "manual");
+          const linked = yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceSlackLinksPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                slackChannelId: manual.id,
+                target: { kind: "new" },
+              }),
+            ),
+            200,
+            SlackChannelLinked,
+          );
+          assert.isTrue(yield* isIn(team, team.linus, linked.channelId));
+          team.recordedRooms.told.splice(0);
+          // Linus leaves both in Slack.
+          team.slack.changeChannel(ids.ops, { members: [ada.id] });
+          team.slack.changeChannel(manualId, { members: [ada.id] });
+          const left = nowSeconds() + 3;
+          yield* memberEvent(team, "member_left_channel", linus.id, ids.ops, left);
+          yield* memberEvent(team, "member_left_channel", linus.id, manualId, left);
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+          assert.isTrue(yield* isIn(team, team.ada, opsId));
+          // The channel linked by hand keeps him (not followed: a known gap).
+          assert.isTrue(yield* isIn(team, team.linus, linked.channelId));
+          // His notes, and the channel's people, as a removal tells them.
+          const refreshed = team.recordedRooms.told.filter(
+            (entry) =>
+              entry.command.kind === "NotesRefreshed" &&
+              entry.command.inChannel === opsId &&
+              entry.command.channelsChangedFor.includes(team.linus.user.id),
+          );
+          assert.lengthOf(refreshed, 1);
+          // He joins again in Slack: he is in it again.
+          team.slack.changeChannel(ids.ops, { members: [ada.id, linus.id] });
+          yield* memberEvent(team, "member_joined_channel", linus.id, ids.ops, left + 2);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a leave in doubt (the same second as the join) takes him out: the safe side",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada, linus } = team.slack.people;
+          addNewChannel(team, {
+            id: ids.ops,
+            name: "ops",
+            isPrivate: true,
+            members: [ada.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const opsId = named(yield* tab(team, team.ada), "ops").link?.channel?.id ?? "";
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+          const at = nowSeconds() + 3;
+          team.slack.changeChannel(ids.ops, { members: [ada.id, linus.id] });
+          yield* memberEvent(team, "member_joined_channel", linus.id, ids.ops, at);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // The leave in the same second: its order is unknown, and it wins.
+          team.slack.changeChannel(ids.ops, { members: [ada.id] });
+          yield* memberEvent(team, "member_left_channel", linus.id, ids.ops, at);
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("Link to it on a held private channel", () => {
+  it.live(
+    "asks to confirm who would newly see its Slack history, and refuses a set that changed",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada, linus } = team.slack.people;
+          const zekePlans = yield* createZekeChannel(team, team.ada, "plans", "private");
+          // Grace is in the Zeke channel, not in the Slack one.
+          const added = yield* team.fetchSlack(
+            `${workspaceChannelsPath(team.workspaceId)}/${zekePlans.id}/members`,
+            jsonRequest("POST", team.ada.token, { userId: team.grace.user.id }),
+          );
+          assert.strictEqual(added.status, 200);
+          addNewChannel(team, {
+            id: ids.plans,
+            name: "plans",
+            isPrivate: true,
+            members: [ada.id, linus.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const held = named((yield* autoSyncList(team, team.ada)).held, "plans");
+          assert.strictEqual(held.autoSync?.state, "held");
+          const seeing = held.autoSync?.state === "held" ? held.autoSync.wouldNewlySee : undefined;
+          assert.deepStrictEqual(
+            { count: seeing?.count, names: seeing?.names },
+            { count: 1, names: [team.grace.user.name] },
+          );
+          // Grace may not decide it: she is not in it in Slack. She is told one is held.
+          const forGrace = yield* autoSyncList(team, team.grace);
+          assert.isUndefined(forGrace.held.find((row) => row.name === "plans"));
+          assert.strictEqual(forGrace.heldPrivateUnseen, 1);
+          assert.notProperty(yield* autoSyncList(team, team.ada), "heldPrivateUnseen");
+          // Not confirmed, or confirmed for another set: refused with the count.
+          for (const action of [
+            { kind: "link" },
+            { kind: "link", confirmNewlySee: "0".repeat(32) },
+          ]) {
+            const refused = yield* expectJson(
+              yield* act(team, team.ada, held.id, action),
+              409,
+              SlackLinkWidensAccess,
+            );
+            assert.strictEqual(refused.count, 1);
+          }
+          const linked = yield* expectJson(
+            yield* act(team, team.ada, held.id, { kind: "link", confirmNewlySee: seeing?.key }),
+            200,
+            SlackAutoSyncDone,
+          );
+          assert.strictEqual(linked.channelId, zekePlans.id);
+        }),
+      ),
+    timeout * 2,
+  );
+});
+
+describe("a held channel whose clash is gone", () => {
+  it.live(
+    "syncs once the Zeke channel is renamed, or the Slack channel is, and Link to it goes only to the channel it clashed with",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada } = team.slack.people;
+          const zekeDesign = yield* createZekeChannel(team, team.ada, "design", "public");
+          yield* createZekeChannel(team, team.ada, "launch", "public");
+          addNewChannel(team, {
+            id: ids.design,
+            name: "design",
+            members: [ada.id],
+            creator: ada.id,
+          });
+          addNewChannel(team, {
+            id: ids.launch,
+            name: "launch",
+            members: [ada.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          assert.deepStrictEqual(
+            (yield* autoSyncList(team, team.ada)).held.map((row) => row.name).toSorted(),
+            ["design", "launch"],
+          );
+          // The Zeke channel is renamed: the list settles it, and it syncs under its name.
+          const renamed = yield* team.fetchSlack(
+            `${workspaceChannelsPath(team.workspaceId)}/${zekeDesign.id}`,
+            jsonRequest("PATCH", team.ada.token, { name: "design-old" }),
+          );
+          assert.strictEqual(renamed.status, 200);
+          const list = yield* autoSyncList(team, team.ada);
+          assert.deepStrictEqual(
+            list.held.map((row) => row.name),
+            ["launch"],
+          );
+          const design = named(list.synced, "design");
+          assert.strictEqual(design.link?.channel?.name, "design");
+          assert.notStrictEqual(design.link?.channel?.id, zekeDesign.id);
+          // The Slack channel is renamed: the rename's settling syncs it under the new name.
+          team.slack.changeChannel(ids.launch, { name: "launch-team" });
+          yield* sendEventAt(
+            team,
+            { type: "channel_rename", channel: { id: ids.launch, name: "launch-team" } },
+            nowSeconds() + 3,
+          );
+          const launch = named(yield* tab(team, team.ada), "launch-team");
+          assert.strictEqual(launch.autoSync?.state, "synced");
+          assert.strictEqual(launch.link?.channel?.name, "launch-team");
+          assert.deepStrictEqual((yield* autoSyncList(team, team.ada)).held, []);
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a name Zeke cannot use holds the channel rather than calling it slack-channel",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada } = team.slack.people;
+          addNewChannel(team, { id: ids.design, name: "設計", members: [ada.id], creator: ada.id });
+          addNewChannel(team, { id: ids.launch, name: "発表", members: [ada.id], creator: ada.id });
+          yield* refresh(team);
+          const list = yield* autoSyncList(team, team.ada);
+          assert.deepStrictEqual(
+            list.held.map((row) => row.autoSync?.state === "held" && row.autoSync.reason),
+            ["name-unusable", "name-unusable"],
+          );
+          assert.isFalse(
+            (yield* channelList(team, team.ada)).channels.some((channel) =>
+              channel.name.startsWith("slack-channel"),
+            ),
+          );
+          const held = named(list.held, "設計");
+          assert.notProperty(held.autoSync ?? {}, "canLink");
+          const created = yield* expectJson(
+            yield* act(team, team.ada, held.id, { kind: "create", name: "design" }),
+            200,
+            SlackAutoSyncDone,
+          );
+          assert.isNotNull(created.channelId);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the review's second cases", () => {
+  it.live(
+    "a channel id change keeps the dismissed row over a join note, so it never syncs",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada } = team.slack.people;
+          const newId = "C0000NEW01";
+          yield* createZekeChannel(team, team.ada, "design", "public");
+          addNewChannel(team, {
+            id: ids.design,
+            name: "design",
+            members: [ada.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const held = named((yield* autoSyncList(team, team.ada)).held, "design");
+          yield* expectJson(
+            yield* act(team, team.ada, held.id, { kind: "skip" }),
+            200,
+            SlackAutoSyncDone,
+          );
+          // Ada joins the channel under its new id before Zeke hears of the change.
+          team.slack.failNext("conversations.list");
+          yield* memberEvent(team, "member_joined_channel", ada.id, newId, nowSeconds() + 2);
+          assert.deepStrictEqual(
+            (yield* stateOf(team)).rows.map((row) => [row.slackChannelId, row.state]),
+            [
+              [ids.design, "skipped"],
+              [newId, "joined"],
+            ],
+          );
+          team.slack.failNext("conversations.list");
+          yield* sendEventAt(
+            team,
+            { type: "channel_id_changed", old_channel_id: ids.design, new_channel_id: newId },
+            nowSeconds() + 3,
+          );
+          assert.deepStrictEqual(
+            (yield* stateOf(team)).rows.map((row) => [row.slackChannelId, row.state]),
+            [[newId, "skipped"]],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "another admin connecting again keeps the connecting person while they are here; after they disconnect, it changes",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const before = yield* stateOf(team);
+          const grace = { id: "U0000GRC01", teamId: team.slack.teams.test.id };
+          yield* Effect.sleep("1100 millis");
+          yield* connectWorkspace(team, team.grace, grace);
+          const kept = yield* connectionOf(team, team.ada);
+          assert.strictEqual(kept.workspace?.connectedByName, team.ada.user.name);
+          // Its time stays too: auto-sync's start does not move.
+          assert.strictEqual((yield* stateOf(team)).sinceSeconds, before.sinceSeconds);
+          // Ada disconnects her own account: the next connection names its own person.
+          const disconnected = yield* team.fetchSlack(
+            `${workspaceSlackPath(team.workspaceId)}/account/disconnect`,
+            jsonRequest("POST", team.ada.token, {}),
+          );
+          assert.strictEqual(disconnected.status, 200);
+          yield* connectWorkspace(team, team.grace, grace);
+          assert.strictEqual(
+            (yield* connectionOf(team, team.ada)).workspace?.connectedByName,
+            team.grace.user.name,
+          );
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a channel shared with another company never syncs by itself",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada } = team.slack.people;
+          team.slack.addChannel({
+            id: ids.launch,
+            teamId: team.slack.teams.test.id,
+            name: "launch",
+            isShared: true,
+            members: [ada.id],
+            creator: ada.id,
+            created: nowSeconds() + 2,
+          });
+          yield* refresh(team);
+          const launch = named(yield* tab(team, team.ada), "launch");
+          assert.isNull(launch.link);
+          assert.isUndefined(launch.autoSync);
+          assert.deepStrictEqual((yield* stateOf(team)).rows, []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "channel_created asks Slack nothing while auto-sync is off",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          yield* expectJson(yield* setSwitch(team, team.ada, false), 200, SlackConnection);
+          addNewChannel(team, {
+            id: ids.launch,
+            name: "launch",
+            members: [],
+            creator: "U0000OTH01",
+          });
+          const asked = team.slack.calls.filter((method) => method === "conversations.info").length;
+          yield* sendEventAt(
+            team,
+            { type: "channel_created", channel: { id: ids.launch, name: "launch" } },
+            nowSeconds() + 2,
+          );
+          assert.strictEqual(
+            team.slack.calls.filter((method) => method === "conversations.info").length,
+            asked,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the first message from Zeke in a channel auto-sync made tells the tab Undo ended",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { linus } = team.slack.people;
+          addNewChannel(team, {
+            id: ids.launch,
+            name: "launch",
+            members: [linus.id],
+            creator: linus.id,
+          });
+          yield* refresh(team);
+          const launch = named(yield* tab(team, team.ada), "launch");
+          const channelId = launch.link?.channel?.id ?? "";
+          const send = (text: string) =>
+            team
+              .fetchSlack(
+                channelMessagesPath(team.workspaceId, channelId),
+                jsonRequest("POST", team.linus.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text,
+                }),
+              )
+              .pipe(Effect.flatMap((response) => expectJson(response, 200, MessageSent)));
+          const told = slackChangedFor(team).length;
+          yield* send("first from zeke");
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
+          assert.notProperty(
+            named((yield* autoSyncList(team, team.ada)).synced, "launch").autoSync ?? {},
+            "canUndo",
+          );
+          // Later ones tell nothing more.
+          yield* send("second");
+          yield* send("third");
+          assert.strictEqual(slackChangedFor(team).length, told + 2);
         }),
       ),
     timeout,

@@ -1,0 +1,4 @@
+ALTER TABLE "slack_auto_syncs" ADD COLUMN "held_channel_id" uuid;--> statement-breakpoint
+CREATE INDEX "slack_auto_syncs_held_channel_idx" ON "slack_auto_syncs" ("held_channel_id") WHERE "held_channel_id" is not null;--> statement-breakpoint
+ALTER TABLE "slack_auto_syncs" ADD CONSTRAINT "slack_auto_syncs_held_channel_id_channels_id_fkey" FOREIGN KEY ("held_channel_id") REFERENCES "channels"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "slack_auto_syncs" DROP CONSTRAINT "slack_auto_syncs_held_check", ADD CONSTRAINT "slack_auto_syncs_held_check" CHECK (("state" = 'held') = ("held_reason" is not null) and ("held_reason" is null or "held_reason" in ('name-taken', 'name-unusable')));

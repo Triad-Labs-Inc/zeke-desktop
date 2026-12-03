@@ -3,6 +3,7 @@ import {
   type Database,
   type FileObjects,
   findWorkspaceMember,
+  followSlackAutoSyncMembers,
   listSlackAutoSyncChannels,
   listSlackAutoSyncRemovals,
   listSlackAutoSyncWorkspaces,
@@ -32,6 +33,7 @@ import {
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
   SlackLinkTaken,
+  SlackLinkWidensAccess,
   SlackNotConnected,
   type SlackNotSetUp,
   type WorkspaceActionNotAllowed,
@@ -106,6 +108,16 @@ const nameTaken = new ChannelNameTaken({ message: "A channel with that name alre
 
 const invalidChannelName = new InvalidWorkspaceRequest({ message: channelNameRule });
 
+/** "Link to it" would let `count` people newly see a private Slack channel's history, unconfirmed. */
+const widensAccess = (count: number) =>
+  new SlackLinkWidensAccess({
+    message:
+      count === 1
+        ? "1 person in that channel would newly see its Slack history. Confirm them first."
+        : `${count} people in that channel would newly see its Slack history. Confirm them first.`,
+    count,
+  });
+
 /**
  * The changes of one piece of work as one per workspace: the channel list
  * changed if any said so, and every person whose channels changed.
@@ -115,10 +127,14 @@ export const mergeChanges = (changes: ReadonlyArray<SlackChange>): ReadonlyArray
   for (const change of changes) {
     const earlier = byWorkspace.get(change.workspaceId);
     const notesFor = [...new Set([...(earlier?.notesFor ?? []), ...(change.notesFor ?? [])])];
+    const peopleChangedIn = [
+      ...new Set([...(earlier?.peopleChangedIn ?? []), ...(change.peopleChangedIn ?? [])]),
+    ];
     byWorkspace.set(change.workspaceId, {
       workspaceId: change.workspaceId,
       linksChanged: (earlier?.linksChanged ?? false) || change.linksChanged,
       ...(notesFor.length === 0 ? {} : { notesFor }),
+      ...(peopleChangedIn.length === 0 ? {} : { peopleChangedIn }),
     });
   }
   return [...byWorkspace.values()];
@@ -146,6 +162,7 @@ export type AutoSyncActFailure =
   | SlackLinkTaken
   | SlackLinkNotPrivate
   | SlackLinkNotPublic
+  | SlackLinkWidensAccess
   | ChannelNotFound
   | ChannelNameTaken
   | InvalidWorkspaceRequest
@@ -179,15 +196,34 @@ export interface SlackAutoSync {
     { readonly changed: boolean },
     SlackNotConnected | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
   >;
+  /**
+   * The held and auto-synced channels, for owners and admins, after
+   * settling the workspace (a held channel whose clash is gone is linked
+   * or held again): answers the change that settling made, to tell.
+   */
   readonly list: (
     member: WorkspaceMember,
-  ) => Effect.Effect<SlackAutoSyncList, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+  ) => Effect.Effect<
+    { readonly list: SlackAutoSyncList; readonly changes: ReadonlyArray<SlackChange> },
+    WorkspaceActionNotAllowed | WorkspacesUnavailable
+  >;
+  /**
+   * After Slack said who is in a channel (a member event: `slackChannelId`
+   * and, for a join, `joinedSlackUserId`; or a read: the whole
+   * workspace): the private channels auto-sync made follow it
+   * (`followSlackAutoSyncMembers`). Answers the change to tell: the people
+   * who left or joined, and their channels. Never fails.
+   */
+  readonly follow: (
+    workspaceId: string,
+    options?: { readonly slackChannelId?: string; readonly joinedSlackUserId?: string },
+  ) => Effect.Effect<ReadonlyArray<SlackChange>>;
   readonly act: (
     member: WorkspaceMember,
     slackChannelRowId: string,
     action: SlackAutoSyncAction,
   ) => Effect.Effect<AutoSyncActed, AutoSyncActFailure>;
-  /** The hourly sweep's part: settling, the removals Undo started, old notes. Never fails. */
+  /** The hourly sweep's part: settling, following memberships, the removals Undo started, old notes. Never fails. */
   readonly sweep: Effect.Effect<ReadonlyArray<SlackChange>>;
 }
 
@@ -265,6 +301,38 @@ export const makeSlackAutoSync = (deps: {
           ),
         );
 
+  const follow = (
+    workspaceId: string,
+    options: { readonly slackChannelId?: string; readonly joinedSlackUserId?: string } = {},
+  ): Effect.Effect<ReadonlyArray<SlackChange>> =>
+    !deps.setUp
+      ? Effect.succeed([])
+      : run(followSlackAutoSyncMembers({ workspaceId, ...options })).pipe(
+          Effect.map((followed): ReadonlyArray<SlackChange> => {
+            if (followed.length === 0) {
+              return [];
+            }
+            const notesFor = [
+              ...new Set(
+                followed.flatMap((entry) => [...entry.removedUserIds, ...entry.addedUserIds]),
+              ),
+            ];
+            return [
+              {
+                workspaceId,
+                linksChanged: false,
+                notesFor,
+                peopleChangedIn: followed.map((entry) => entry.channelId),
+              },
+            ];
+          }),
+          Effect.catch(() =>
+            Effect.logWarning(
+              "Following Slack's members of a channel auto-sync made failed: a query failed.",
+            ).pipe(Effect.as<ReadonlyArray<SlackChange>>([])),
+          ),
+        );
+
   const channelCreated = (
     teamId: string,
     slackChannelId: string,
@@ -309,6 +377,11 @@ export const makeSlackAutoSync = (deps: {
           continue;
         }
         const info = answer.success;
+        if (info.name === null) {
+          // No name to make a channel of (its id is no name): the next read names it.
+          yield* Effect.logInfo("A new Slack channel waits for the next read of the channels.");
+          return [];
+        }
         const saved = yield* run(
           saveSlackChannelSeen({
             workspaceId,
@@ -316,7 +389,7 @@ export const makeSlackAutoSync = (deps: {
             startedAt: start.startedAt,
             channel: {
               slackChannelId,
-              name: info.name ?? slackChannelId,
+              name: info.name,
               isPrivate: info.isPrivate,
               isShared: info.isShared,
               isArchived: info.isArchived,
@@ -365,17 +438,28 @@ export const makeSlackAutoSync = (deps: {
       ),
 
     list: (member) =>
-      run(listSlackAutoSyncChannels(member, { withBot })).pipe(
-        Effect.map((lists): SlackAutoSyncList => ({
+      Effect.gen(function* () {
+        // Only owners and admins, checked before anything settles.
+        if (!canManageSlack(member.role)) {
+          return yield* workspaceActionNotAllowed;
+        }
+        const changes = yield* settle(member.workspaceId);
+        const lists = yield* run(listSlackAutoSyncChannels(member, { withBot })).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
+          }),
+        );
+        const list: SlackAutoSyncList = {
           _tag: "SlackAutoSyncList",
           held: lists.held,
           synced: lists.synced,
-        })),
-        Effect.catchTags({
-          ...databaseFailures,
-          WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
-        }),
-      ),
+          ...(lists.heldPrivateUnseen > 0 ? { heldPrivateUnseen: lists.heldPrivateUnseen } : {}),
+        };
+        return { list, changes };
+      }),
+
+    follow,
 
     act: (member, slackChannelRowId, action) =>
       Effect.gen(function* () {
@@ -420,6 +504,7 @@ export const makeSlackAutoSync = (deps: {
             SlackLinkTaken: () => Effect.fail(linkTaken),
             SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
             SlackLinkNotPublic: () => Effect.fail(linkNotPublic),
+            SlackLinkWidensAccess: (refusal) => Effect.fail(widensAccess(refusal.count)),
             // The request's Schema checks the name already.
             SlackChannelNameNotValid: () => Effect.fail(invalidChannelName),
             ChannelNameInUse: () => Effect.fail(nameTaken),
@@ -445,6 +530,7 @@ export const makeSlackAutoSync = (deps: {
       const changes: Array<SlackChange> = [];
       for (const workspaceId of workspaces) {
         changes.push(...(yield* settle(workspaceId)));
+        changes.push(...(yield* follow(workspaceId)));
       }
       const removals = yield* run(
         listSlackAutoSyncRemovals({ limit: sweepRemovals, ...sweepScope }),

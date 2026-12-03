@@ -23,6 +23,7 @@ import {
   SlackLinkNotPublic,
   SlackAutoSyncNotFound,
   SlackAutoSyncKept,
+  SlackLinkWidensAccess,
   SlackLinkTaken,
   SlackMatchTaken,
   SlackNotConnected,
@@ -202,6 +203,7 @@ const routeFailures = [
   routeFailure(SlackLinkNotPublic, refusalStatuses.SlackLinkNotPublic),
   routeFailure(SlackAutoSyncNotFound, refusalStatuses.SlackAutoSyncNotFound),
   routeFailure(SlackAutoSyncKept, refusalStatuses.SlackAutoSyncKept),
+  routeFailure(SlackLinkWidensAccess, refusalStatuses.SlackLinkWidensAccess),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -613,6 +613,11 @@ const tellNotesRead = (
     readonly membersChanged: boolean;
     readonly inChannel: ChannelAccess | null;
     readonly onFailedRead: "reload" | "close";
+    /**
+     * More private channels whose people list changed: everyone in each
+     * hears it, in one more `NotesRefreshed` each with the same read.
+     */
+    readonly alsoInPrivate?: ReadonlyArray<string>;
   },
 ) =>
   Effect.gen(function* () {
@@ -623,15 +628,26 @@ const tellNotesRead = (
       yield* rooms.tell(workspaceId, { kind: "AccessEnded", userIds });
       return;
     }
-    yield* rooms.tell(workspaceId, {
-      kind: "NotesRefreshed",
-      read: Option.getOrNull(read),
-      channelsChangedFor: userIds,
-      inChannel: options.inChannel?.channelId ?? null,
-      isPublic: options.inChannel?.visibility === "public",
-      membersChanged: options.membersChanged,
-      thenMessage: null,
-    });
+    const refreshed = (inChannel: string | null, isPublic: boolean) =>
+      rooms.tell(workspaceId, {
+        kind: "NotesRefreshed",
+        read: Option.getOrNull(read),
+        channelsChangedFor: userIds,
+        inChannel,
+        isPublic,
+        membersChanged: options.membersChanged,
+        thenMessage: null,
+      });
+    const alsoInPrivate = options.alsoInPrivate ?? [];
+    if (options.inChannel !== null || alsoInPrivate.length === 0) {
+      yield* refreshed(
+        options.inChannel?.channelId ?? null,
+        options.inChannel?.visibility === "public",
+      );
+    }
+    for (const channelId of alsoInPrivate) {
+      yield* refreshed(channelId, false);
+    }
   });
 
 /**
@@ -830,10 +846,11 @@ export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<SlackCha
 
 /**
  * One {@link SlackChange}: `SlackChanged` to the workspace's room, and,
- * when it put people in new channels (auto-sync), their notes read again
- * and handed to the room with a reload of their channel lists
+ * when it put people in channels or took them out (auto-sync), their notes
+ * read again and handed to the room with a reload of their channel lists
  * (`refreshNotes`, as after any write that changes someone's channels),
- * for a workspace id read from our rows. Never fails. The hourly sweep's
+ * everyone in a private channel whose people changed hearing it too, for
+ * a workspace id read from our rows. Never fails. The hourly sweep's
  * changes go through it too.
  */
 export const tellSlackChange = (change: SlackChange) =>
@@ -849,6 +866,7 @@ export const tellSlackChange = (change: SlackChange) =>
         membersChanged: false,
         inChannel: null,
         onFailedRead: "reload",
+        alsoInPrivate: change.peopleChangedIn ?? [],
       });
     }
   }).pipe(Effect.ignore);

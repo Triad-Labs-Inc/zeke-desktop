@@ -364,6 +364,7 @@ export {
   type SlackAutoSyncMade,
   SlackAutoSyncMissing,
   SlackChannelNameNotValid,
+  SlackLinkWidensAccess,
 } from "./slackAutoSync.ts";
 export {
   type HeldSlackChannelAction,
@@ -376,7 +377,11 @@ export {
   type SlackAutoSyncUndone,
   undoSlackAutoSync,
 } from "./slackAutoSyncRemoval.ts";
-export type { SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
+export { endsAutoSyncUndo, type SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
+export {
+  followSlackAutoSyncMembers,
+  type SlackAutoSyncMembersFollowed,
+} from "./slackAutoSyncMembers.ts";
 export {
   emptyChannelBoundary,
   findLinkedChannel,

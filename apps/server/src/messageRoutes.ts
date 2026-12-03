@@ -49,6 +49,7 @@ import {
   tellMessageEdited,
   tellMessageSent,
   tellReactionChanged,
+  tellSlackChangedAfter,
   tellSlackSyncChanged,
   tellThreadRead,
 } from "./tellRooms.ts";
@@ -459,6 +460,10 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     });
     yield* tellMessageSent(access, sent);
     yield* sendToSlack(sent.slackJobId);
+    if (sent.slackJobId !== undefined) {
+      // In a channel auto-sync made, this may end its Undo (the tab's `canUndo`).
+      yield* tellSlackChangedAfter((yield* Slack).zekeWroteIn(access));
+    }
     yield* readLinkPreviewsLater(access, sent.message);
     return yield* encodeMessageSent(
       {

@@ -72,12 +72,12 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * whether this member may change it, which `PUT workspaceSlackAutoSyncPath`
  * does ({@link SetSlackAutoSyncRequest}, owners and admins, answering the
  * connection). `GET workspaceSlackAutoSyncPath` answers the held channels
- * and those auto-sync linked ({@link SlackAutoSyncList}, everyone but
- * guests), each a {@link SlackChannel} whose `autoSync` says which, and
+ * and those auto-sync linked ({@link SlackAutoSyncList}, owners and
+ * admins), each a {@link SlackChannel} whose `autoSync` says which, and
  * `POST workspaceSlackAutoSyncChannelPath` decides for one
  * ({@link SlackAutoSyncAction}, owners and admins): link a held one to the
- * Zeke channel of its name or create it under another name, dismiss it, or
- * Undo an auto-synced one. A server before auto-sync leaves the keys out
+ * Zeke channel it clashed with or create it under another name, dismiss
+ * it, or Undo an auto-synced one. A server before auto-sync leaves the keys out
  * and has neither path.
  *
  * The Zeke Sync bot in the linked channels (only on a server with
@@ -173,8 +173,8 @@ export const workspaceSlackLinkBotPath = (workspaceId: string, linkId: string) =
 /**
  * "Auto-sync new channels": `PUT` turns it on or off
  * ({@link SetSlackAutoSyncRequest}, owners and admins), `GET` answers the
- * held and auto-synced channels ({@link SlackAutoSyncList}, everyone but
- * guests).
+ * held and auto-synced channels ({@link SlackAutoSyncList}, owners and
+ * admins).
  */
 export const workspaceSlackAutoSyncPath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/auto-sync`;
@@ -183,8 +183,8 @@ export const workspaceSlackAutoSyncPath = (workspaceId: string) =>
  * `POST` decides for one held or auto-synced Slack channel, by the
  * Channels tab's `id` ({@link SlackAutoSyncAction}, owners and admins).
  */
-export const workspaceSlackAutoSyncChannelPath = (workspaceId: string, slackChannelId: string) =>
-  `${workspaceSlackAutoSyncPath(workspaceId)}/${encodeURIComponent(slackChannelId)}`;
+export const workspaceSlackAutoSyncChannelPath = (workspaceId: string, slackChannelRowId: string) =>
+  `${workspaceSlackAutoSyncPath(workspaceId)}/${encodeURIComponent(slackChannelRowId)}`;
 
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
@@ -623,6 +623,22 @@ export const SlackChannel = Schema.Struct({
         name: Schema.String,
         at: Schema.String,
         canLink: Schema.optionalKey(Schema.Literal(true)),
+        /**
+         * For a private Slack channel "Link to it" may link: the people
+         * of the Zeke channel who are not in the Slack channel (by their
+         * own connected account, or a match by their account or email)
+         * and would newly see its copied Slack history: how many, the
+         * first names (`slackAutoSyncNewlySeeNamesMax`), and the `key`
+         * of that set, which the link must send back
+         * (`confirmNewlySee`). Left out when nobody would.
+         */
+        wouldNewlySee: Schema.optionalKey(
+          Schema.Struct({
+            count: Schema.Number,
+            names: Schema.Array(Schema.String),
+            key: Schema.String,
+          }),
+        ),
       }),
       Schema.Struct({
         state: Schema.Literal("synced"),
@@ -736,6 +752,13 @@ export type SetSlackAutoSyncRequest = typeof SetSlackAutoSyncRequest.Type;
 export const SlackAutoSyncList = Schema.TaggedStruct("SlackAutoSyncList", {
   held: Schema.Array(SlackChannel),
   synced: Schema.Array(SlackChannel),
+  /**
+   * How many held private channels the list leaves out because the
+   * person asking is not in them in Slack (nobody but who is in them may
+   * decide them), for "1 held private channel you aren't in". Left out
+   * for none, and by a server before it.
+   */
+  heldPrivateUnseen: Schema.optionalKey(Schema.Number),
 });
 
 export type SlackAutoSyncList = typeof SlackAutoSyncList.Type;
@@ -749,7 +772,17 @@ export type SlackAutoSyncList = typeof SlackAutoSyncList.Type;
  * channel never syncs by itself again).
  */
 export const SlackAutoSyncAction = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("link") }),
+  Schema.Struct({
+    kind: Schema.Literal("link"),
+    /**
+     * For a held private channel whose link would let people of the Zeke
+     * channel newly see its Slack history: the `key` of the held row's
+     * `wouldNewlySee` the person confirmed. Refused
+     * ({@link SlackLinkWidensAccess}) when missing, or when the set no
+     * longer matches.
+     */
+    confirmNewlySee: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({ kind: Schema.Literal("create"), name: ChannelName }),
   Schema.Struct({ kind: Schema.Literal("skip") }),
   Schema.Struct({ kind: Schema.Literal("undo") }),
@@ -780,6 +813,17 @@ export class SlackAutoSyncKept extends Schema.TaggedError<
   SlackAutoSyncKept,
   { readonly brand: unique symbol }
 >()("SlackAutoSyncKept", { message: Schema.String }) {}
+
+/**
+ * "Link to it" on a held private channel: people of the Zeke channel who
+ * are not in the Slack channel would newly see its Slack history, and the
+ * request did not confirm that set (`confirmNewlySee`), or it changed
+ * since: `count` is how many would now.
+ */
+export class SlackLinkWidensAccess extends Schema.TaggedError<
+  SlackLinkWidensAccess,
+  { readonly brand: unique symbol }
+>()("SlackLinkWidensAccess", { message: Schema.String, count: Schema.Number }) {}
 
 /** "Link to it": a public Slack channel links only to a public channel there. */
 export class SlackLinkNotPublic extends Schema.TaggedError<

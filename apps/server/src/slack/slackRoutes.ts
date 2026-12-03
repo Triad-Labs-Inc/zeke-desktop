@@ -86,8 +86,8 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   ready bot) it answers 404 for any signed-in member of the workspace,
  *   before the body or the role is looked at. `PUT slack/auto-sync` with
  *   `SetSlackAutoSyncRequest` (an owner's or admin's, answering the
- *   connection), `GET slack/auto-sync` (everyone but guests) and
- *   `POST slack/auto-sync/<slackChannelId>` with `SlackAutoSyncAction`
+ *   connection), `GET slack/auto-sync` (owners and admins) and
+ *   `POST slack/auto-sync/<slackChannelRowId>` with `SlackAutoSyncAction`
  *   (an owner's or admin's): auto-sync of new channels. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
  *   workspace route.
@@ -498,25 +498,34 @@ const setAutoSync = (rawWorkspaceId: string) =>
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
-/** `GET /api/workspaces/<id>/slack/auto-sync`: the held and auto-synced channels. */
+/**
+ * `GET /api/workspaces/<id>/slack/auto-sync`: the held and auto-synced
+ * channels, owners' and admins'. Settling runs first (a held channel whose
+ * clash is gone links); what it changed is told as any settling's.
+ */
 const listAutoSync = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    return yield* encodeAutoSyncList(yield* (yield* Slack).autoSyncList(member), privateResponse);
+    const { list, changes } = yield* (yield* Slack).autoSyncList(member);
+    if (changes.length > 0) {
+      yield* tellSlackChangedAfter(Effect.succeed(changes));
+    }
+    return yield* encodeAutoSyncList(list, privateResponse);
   });
 
 /**
- * `POST /api/workspaces/<id>/slack/auto-sync/<slackChannelId>`: an owner's
+ * `POST /api/workspaces/<id>/slack/auto-sync/<slackChannelRowId>` (the
+ * Channels tab's row id): an owner's
  * or admin's decision for one held or auto-synced channel. A link tells
  * as `POST slack/links` does; an Undo takes everyone who was in the
  * channel out (their notes and channel lists), and everyone hears
  * `SlackChanged` with `linksChanged`.
  */
-const actAutoSync = (rawWorkspaceId: string, slackChannelId: string) =>
+const actAutoSync = (rawWorkspaceId: string, slackChannelRowId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     const action = yield* decodeJsonBody(SlackAutoSyncAction, invalidAutoSyncAction);
-    const acted = yield* (yield* Slack).autoSyncAct(member, slackChannelId, action);
+    const acted = yield* (yield* Slack).autoSyncAct(member, slackChannelRowId, action);
     const { made, undone } = acted;
     if (made !== null && made.created) {
       yield* tellNotesChanged(member, made.addedUserIds, { membersChanged: false });

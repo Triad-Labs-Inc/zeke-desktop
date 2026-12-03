@@ -604,6 +604,7 @@ export {
   SlackLinkNotFound,
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
+  SlackLinkWidensAccess,
   SetSlackAutoSyncRequest,
   SlackAutoSyncAction,
   SlackAutoSyncDone,

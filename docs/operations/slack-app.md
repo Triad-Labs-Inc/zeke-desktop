@@ -331,7 +331,20 @@ and a channel the person who connected Slack joins comes through
 
 Turning it off keeps every link it made. An owner or admin can remove a
 channel it made (Undo) until someone writes in it from Zeke; that Slack
-channel is then never synced by itself again.
+channel is then never synced by itself again. A channel shared with
+another company (Slack Connect) is never synced by itself: link it by
+hand on the Channels tab.
+
+A channel whose name is taken in Zeke, or whose Slack name Zeke can make
+no channel name of, waits in Settings › Slack for an owner or admin.
+A held private channel is shown, and decided, only to an owner or admin
+who is in it in Slack (through their own connected account): when no
+owner or admin is, nobody can decide it, and the list only says how many
+such channels wait ("1 held private channel you aren't in"). Someone in
+it in Slack becomes an owner or admin, or an owner or admin who is in it
+connects their own account, and it shows to them. A private channel
+auto-sync made follows who is in it in Slack: someone whose own
+connected account leaves it in Slack leaves it in Zeke.
 
 ## Scopes
 

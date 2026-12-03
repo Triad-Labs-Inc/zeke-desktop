@@ -2510,7 +2510,9 @@ export const slackLinks = pgTable(
  * - `synced`: linked to a new Zeke channel automatically (`link_id`,
  *   `channel_id`).
  * - `held`: not linked, because its name is taken in Zeke
- *   (`held_reason`): waiting for an owner or admin.
+ *   (`held_reason` `name-taken`, the clashing channel `held_channel_id`)
+ *   or Zeke can make no channel name of it (`name-unusable`): waiting for
+ *   an owner or admin.
  * - `linked`: an owner or admin linked a held one, to the channel of its
  *   name or to a new channel under another name.
  * - `skipped`: an owner or admin dismissed a held one.
@@ -2539,6 +2541,15 @@ export const slackAutoSyncs = pgTable(
     joinedEventTime: timestamp("joined_event_time", { withTimezone: true }),
     linkId: uuid("link_id").references(() => slackLinks.id, { onDelete: "set null" }),
     channelId: uuid("channel_id").references(() => channels.id, { onDelete: "set null" }),
+    /**
+     * A row held for a taken name: the Zeke channel whose name it took
+     * when held, the only one "Link to it" links to. `null` once that
+     * channel is deleted; a held row whose clash is gone (renamed or
+     * deleted) is settled again (`slackAutoSync.ts`).
+     */
+    heldChannelId: uuid("held_channel_id").references(() => channels.id, {
+      onDelete: "set null",
+    }),
     decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -2551,6 +2562,9 @@ export const slackAutoSyncs = pgTable(
     index("slack_auto_syncs_channel_idx")
       .on(table.channelId)
       .where(sql`${table.channelId} is not null`),
+    index("slack_auto_syncs_held_channel_idx")
+      .on(table.heldChannelId)
+      .where(sql`${table.heldChannelId} is not null`),
     index("slack_auto_syncs_link_idx")
       .on(table.linkId)
       .where(sql`${table.linkId} is not null`),

@@ -1255,9 +1255,34 @@ const noteConnectorJoin = (
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /**
+ * How much a row of `slack_auto_syncs` says, for a channel id change that
+ * finds one under each id: an Undo or a dismissal (never synced again)
+ * over a link made, a link over a held channel, a held channel over a
+ * `joined` note.
+ */
+const autoSyncRank = (state: string) => {
+  switch (state) {
+    case "removing":
+    case "removed":
+    case "skipped":
+      return 3;
+    case "synced":
+    case "linked":
+      return 2;
+    case "held":
+      return 1;
+    default:
+      return 0;
+  }
+};
+
+/**
  * Inside a channel id change, last: auto-sync's row of the old id becomes
- * the new id's, unless the new id has one, in which case the old one goes
- * (one Slack channel, one row). Two statements by the rows' unique key.
+ * the new id's. When the new id has one too, the one that says more stays
+ * ({@link autoSyncRank}; the new id's on a tie) and the other goes: one
+ * Slack channel, one row, and an undone or dismissed channel never syncs
+ * again because its id changed. One read and at most two writes by the
+ * rows' unique key.
  */
 const moveAutoSyncRow = (
   tx: Transaction,
@@ -1265,20 +1290,45 @@ const moveAutoSyncRow = (
   event: { readonly oldChannelId: string; readonly newChannelId: string },
 ) =>
   Effect.gen(function* () {
-    yield* tx
-      .update(slackAutoSyncs)
-      .set({ slackChannelId: event.newChannelId, updatedAt: sql`now()` })
+    const rows = yield* tx
+      .select({ slackChannelId: slackAutoSyncs.slackChannelId, state: slackAutoSyncs.state })
+      .from(slackAutoSyncs)
       .where(
         and(
           eq(slackAutoSyncs.workspaceId, workspaceId),
-          eq(slackAutoSyncs.slackChannelId, event.oldChannelId),
-          sql`not exists (select 1 from ${slackAutoSyncs} as "taken"
-            where "taken"."workspace_id" = ${workspaceId}::uuid
-              and "taken"."slack_channel_id" = ${event.newChannelId})`,
+          inArray(slackAutoSyncs.slackChannelId, [event.oldChannelId, event.newChannelId]),
         ),
       );
+    const old = rows.find((row) => row.slackChannelId === event.oldChannelId);
+    if (old === undefined) {
+      return;
+    }
+    const taken = rows.find((row) => row.slackChannelId === event.newChannelId);
+    const oldStays = taken === undefined || autoSyncRank(old.state) > autoSyncRank(taken.state);
+    if (!oldStays) {
+      yield* tx
+        .delete(slackAutoSyncs)
+        .where(
+          and(
+            eq(slackAutoSyncs.workspaceId, workspaceId),
+            eq(slackAutoSyncs.slackChannelId, event.oldChannelId),
+          ),
+        );
+      return;
+    }
+    if (taken !== undefined) {
+      yield* tx
+        .delete(slackAutoSyncs)
+        .where(
+          and(
+            eq(slackAutoSyncs.workspaceId, workspaceId),
+            eq(slackAutoSyncs.slackChannelId, event.newChannelId),
+          ),
+        );
+    }
     yield* tx
-      .delete(slackAutoSyncs)
+      .update(slackAutoSyncs)
+      .set({ slackChannelId: event.newChannelId, updatedAt: sql`now()` })
       .where(
         and(
           eq(slackAutoSyncs.workspaceId, workspaceId),

@@ -1,6 +1,6 @@
 import { isChannelName } from "@zeke/shared/channelNames";
 import { slackAutoSyncListMax, type SlackAutoSyncState } from "@zeke/shared/slackAutoSync";
-import { canManageSlack, canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
+import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -12,9 +12,13 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { ChannelNameInUse, findChannelAccess, NoChannelAccess } from "./channels.ts";
-import { channels, slackAutoSyncs, slackChannels } from "./schema.ts";
-import { SlackAutoSyncMissing, SlackChannelNameNotValid } from "./slackAutoSync.ts";
-import { withAutoSyncFacts } from "./slackAutoSyncRows.ts";
+import { slackAutoSyncs, slackChannels } from "./schema.ts";
+import {
+  SlackAutoSyncMissing,
+  SlackChannelNameNotValid,
+  SlackLinkWidensAccess,
+} from "./slackAutoSync.ts";
+import { newlySeeingOf, withAutoSyncFacts } from "./slackAutoSyncRows.ts";
 import {
   findSlackChannelRow,
   findSlackChannelRows,
@@ -51,12 +55,14 @@ import {
 
 /**
  * The held channels and those auto-sync linked (while that link is on),
- * as the Channels tab shows them to `member` (everyone but guests; a
+ * as the Channels tab shows them to `member` (owners and admins only; a
  * private one only to who may see it there), each newest first, at most
- * {@link slackAutoSyncListMax} of each, with the facts owners and admins
- * act on (`canLink`, `canUndo`: `slackAutoSyncRows.ts`), which only this
- * list carries. For each list one statement of ids and one of rows, then
- * one statement of each fact.
+ * {@link slackAutoSyncListMax} of each, with the facts they act on
+ * (`canLink`, `wouldNewlySee`, `canUndo`: `slackAutoSyncRows.ts`), which
+ * only this list carries, and how many held private channels it leaves
+ * out (nobody but who is in them may decide them). For each list one
+ * statement of ids and one of rows, one count, then one statement of
+ * each fact.
  */
 export const listSlackAutoSyncChannels = (
   member: WorkspaceMember,
@@ -65,12 +71,14 @@ export const listSlackAutoSyncChannels = (
   {
     readonly held: ReadonlyArray<SlackChannelRow>;
     readonly synced: ReadonlyArray<SlackChannelRow>;
+    /** How many held private channels the list leaves out: the person is not in them in Slack. */
+    readonly heldPrivateUnseen: number;
   },
   WorkspaceRoleNotAllowed | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
-    if (!canSeeSlackPeople(member.role)) {
+    if (!canManageSlack(member.role)) {
       return yield* new WorkspaceRoleNotAllowed();
     }
     const drizzle = drizzleOf(yield* Database);
@@ -104,12 +112,39 @@ export const listSlackAutoSyncChannels = (
       });
     const held = yield* rowsOf("held");
     const synced = yield* rowsOf("synced");
-    return yield* withAutoSyncFacts(member, { held, synced });
+    const [privateHeld] = yield* drizzle
+      .select({ count: sql<number>`count(*)::int` })
+      .from(slackAutoSyncs)
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackAutoSyncs.workspaceId),
+          eq(slackChannels.slackChannelId, slackAutoSyncs.slackChannelId),
+        ),
+      )
+      .where(
+        and(
+          eq(slackAutoSyncs.workspaceId, member.workspaceId),
+          eq(slackAutoSyncs.state, "held"),
+          eq(slackChannels.isPrivate, true),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const facts = yield* withAutoSyncFacts(member, { held, synced });
+    const listedPrivate = held.filter((row) => row.isPrivate).length;
+    return {
+      ...facts,
+      heldPrivateUnseen: Math.max(0, (privateHeld?.count ?? 0) - listedPrivate),
+    };
   }).pipe(Effect.withSpan("listSlackAutoSyncChannels"));
 
 /** What an owner or admin decides for a held channel. */
 export type HeldSlackChannelAction =
-  | { readonly kind: "link" }
+  | {
+      readonly kind: "link";
+      /** The `key` of the held row's `wouldNewlySee` the person confirmed. */
+      readonly confirmNewlySee?: string;
+    }
   | { readonly kind: "create"; readonly name: string }
   | { readonly kind: "skip" };
 
@@ -121,7 +156,7 @@ export type HeldSlackChannelAction =
 const stillHeld = (tx: Transaction, workspaceId: string, slackChannelId: string) =>
   Effect.gen(function* () {
     const [row] = yield* tx
-      .select({ state: slackAutoSyncs.state })
+      .select({ state: slackAutoSyncs.state, heldChannelId: slackAutoSyncs.heldChannelId })
       .from(slackAutoSyncs)
       .where(
         and(
@@ -133,7 +168,7 @@ const stillHeld = (tx: Transaction, workspaceId: string, slackChannelId: string)
     if (row?.state !== "held") {
       return yield* new SlackAutoSyncMissing();
     }
-    return undefined;
+    return { heldChannelId: row.heldChannelId };
   });
 
 /** After a held channel's link, last: its row says an owner or admin decided it. */
@@ -151,6 +186,7 @@ const markDecided = (
     .set({
       state: input.made === null ? "skipped" : "linked",
       heldReason: null,
+      heldChannelId: null,
       linkId: input.made?.linkId ?? null,
       channelId: input.made?.channelId ?? null,
       decidedBy: input.decidedBy,
@@ -169,11 +205,15 @@ const markDecided = (
  * `slackChannelRowId` (the Channels tab's row), which the tab must list
  * for them as held ({@link SlackAutoSyncMissing} otherwise):
  *
- * - `link` ("Link to it"): a link by hand to the Zeke channel of its name
- *   (a merge by time), only when they can see that channel
- *   ({@link NoChannelAccess}), of the same visibility both ways
+ * - `link` ("Link to it"): a link by hand to the Zeke channel it clashed
+ *   with when held (`held_channel_id`, a merge by time), only when they
+ *   can see that channel ({@link NoChannelAccess}), of the same
+ *   visibility both ways
  *   (`existingLinkRefusal` with `sameVisibility`: {@link SlackLinkNotPrivate},
- *   {@link SlackLinkNotPublic}), in no other link ({@link SlackLinkTaken});
+ *   {@link SlackLinkNotPublic}), in no other link ({@link SlackLinkTaken}),
+ *   and, for a private Slack channel, with `confirmNewlySee` the key of
+ *   who of that channel would newly see its history, read again in the
+ *   write ({@link SlackLinkWidensAccess} when it is missing or differs);
  * - `create`: a link by hand to a new channel, under `name` and only that
  *   name ({@link SlackChannelNameNotValid}, {@link ChannelNameInUse}),
  *   with the people a link by hand puts in it;
@@ -196,6 +236,7 @@ export const resolveHeldSlackChannel = (
   | SlackLinkTaken
   | SlackLinkNotPrivate
   | SlackLinkNotPublic
+  | SlackLinkWidensAccess
   | SlackChannelNameNotValid
   | ChannelNameInUse
   | DatabaseError,
@@ -212,17 +253,28 @@ export const resolveHeldSlackChannel = (
     const drizzle = drizzleOf(yield* Database);
     switch (action.kind) {
       case "link": {
-        const [channel] = yield* drizzle
-          .select({ id: channels.id })
-          .from(channels)
+        // Only the channel it clashed with when held.
+        const [clash] = yield* drizzle
+          .select({ channelId: slackAutoSyncs.heldChannelId })
+          .from(slackAutoSyncs)
+          .innerJoin(
+            slackChannels,
+            and(
+              eq(slackChannels.workspaceId, slackAutoSyncs.workspaceId),
+              eq(slackChannels.slackChannelId, slackAutoSyncs.slackChannelId),
+            ),
+          )
           .where(
-            and(eq(channels.workspaceId, member.workspaceId), eq(channels.name, row.autoSync.name)),
+            and(
+              eq(slackChannels.id, slackChannelRowId),
+              eq(slackAutoSyncs.workspaceId, member.workspaceId),
+            ),
           )
           .pipe(Effect.mapError(toDatabaseError));
-        if (channel === undefined) {
+        if (clash?.channelId === null || clash?.channelId === undefined) {
           return yield* new NoChannelAccess();
         }
-        const access = yield* findChannelAccess(member, channel.id);
+        const access = yield* findChannelAccess(member, clash.channelId);
         return yield* inTransaction(drizzle, (tx) =>
           Effect.gen(function* () {
             // The same visibility both ways: a public Slack channel's
@@ -230,7 +282,26 @@ export const resolveHeldSlackChannel = (
             const locked = yield* lockForExistingLink(tx, member, access, slackChannelRowId, {
               sameVisibility: true,
             });
-            yield* stillHeld(tx, member.workspaceId, locked.slackChannel.slackChannelId);
+            const held = yield* stillHeld(
+              tx,
+              member.workspaceId,
+              locked.slackChannel.slackChannelId,
+            );
+            if (held.heldChannelId !== access.channelId) {
+              return yield* new SlackAutoSyncMissing();
+            }
+            // A private Slack channel's history newly seen by people of the
+            // channel who are not in it in Slack: only as confirmed, read
+            // again under the channel's and the Slack lock.
+            if (locked.slackChannel.isPrivate) {
+              const seeing = yield* newlySeeingOf(tx, {
+                channelId: access.channelId,
+                slackChannelRowId,
+              });
+              if (seeing !== undefined && seeing.key !== action.confirmNewlySee) {
+                return yield* new SlackLinkWidensAccess({ count: seeing.count });
+              }
+            }
             const made = yield* linkToExisting(tx, {
               workspaceId: member.workspaceId,
               channelId: access.channelId,

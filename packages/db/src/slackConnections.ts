@@ -32,6 +32,7 @@ import {
   slackTokensToRevoke,
   slackWorkspaces,
   users,
+  workspaceMembers,
   workspaces,
 } from "./schema.ts";
 import { forgetSlackPeopleOf } from "./slackAuthors.ts";
@@ -42,6 +43,7 @@ import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
+  activeMember,
   lockActor,
   type NotAWorkspaceMember,
   type WorkspaceMember,
@@ -1256,10 +1258,25 @@ export const finishSlackConnect = (
             botCiphertext: slackWorkspaces.botTokenCiphertext,
             botIv: slackWorkspaces.botTokenIv,
             botKeyVersion: slackWorkspaces.botTokenKeyVersion,
+            // Whether the person who connected it is still an active
+            // member with their own account of this Slack connected: a
+            // finish by another owner or admin (Zeke Sync approved, the
+            // workspace connected again) then keeps them as its connecting
+            // person, and its time (auto-sync's start).
+            connectorStays: sql<boolean>`${slackWorkspaces.connectedBy} is not null
+              and exists (select 1 from ${workspaceMembers}
+                where ${workspaceMembers.workspaceId} = ${slackWorkspaces.workspaceId}
+                  and ${workspaceMembers.userId} = ${slackWorkspaces.connectedBy}
+                  and ${activeMember})
+              and exists (select 1 from ${slackAccounts}
+                where ${slackAccounts.workspaceId} = ${slackWorkspaces.workspaceId}
+                  and ${slackAccounts.userId} = ${slackWorkspaces.connectedBy}
+                  and ${slackAccounts.status} = 'connected'
+                  and ${slackAccounts.slackTeamId} = ${slackWorkspaces.slackTeamId})`,
           })
           .from(slackWorkspaces)
           .where(eq(slackWorkspaces.workspaceId, member.workspaceId))
-          .for(ownOnly ? "share" : "update")
+          .for(ownOnly ? "share" : "update", { of: slackWorkspaces })
           .pipe(Effect.mapError(toDatabaseError));
         let leftOver: ReadonlyArray<ReleasedRow> = [];
         if (ownOnly) {
@@ -1357,20 +1374,29 @@ export const finishSlackConnect = (
               : previousBotGoes
                 ? botRevoked
                 : {};
+          // A connection already standing, to the same Slack workspace,
+          // whose connecting person is still here keeps them and its time.
+          const keepsConnector =
+            current !== undefined &&
+            current.status === "connected" &&
+            current.slackTeamId === teamId &&
+            current.connectorStays;
           const connected = {
             slackTeamId: teamId,
             slackTeamName: attempt.slackTeamName,
             status: "connected" as const,
-            connectedBy: member.userId,
-            connectedAt: sql`now()`,
             disconnectedAt: null,
             disconnectReason: null,
             ...botColumns,
           };
+          const connector = { connectedBy: member.userId, connectedAt: sql`now()` };
           yield* tx
             .insert(slackWorkspaces)
-            .values({ workspaceId: member.workspaceId, ...connected })
-            .onConflictDoUpdate({ target: slackWorkspaces.workspaceId, set: connected })
+            .values({ workspaceId: member.workspaceId, ...connected, ...connector })
+            .onConflictDoUpdate({
+              target: slackWorkspaces.workspaceId,
+              set: keepsConnector ? connected : { ...connected, ...connector },
+            })
             .pipe(
               // Another workspace connected the same team at this moment.
               Effect.mapError(toDatabaseError),

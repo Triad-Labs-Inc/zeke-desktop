@@ -1,7 +1,11 @@
 import { channelNameFromSlack } from "@zeke/shared/channelNames";
-import type { SlackAutoSyncHeldReason, SlackAutoSyncReason } from "@zeke/shared/slackAutoSync";
+import {
+  type SlackAutoSyncHeldReason,
+  slackAutoSyncListMax,
+  type SlackAutoSyncReason,
+} from "@zeke/shared/slackAutoSync";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -63,7 +67,10 @@ import {
  *      channel joined before.
  *   A Slack channel that was ever in a link (`slack_links`, active or
  *   not), or that has a row here beyond a `joined` note, is never taken
- *   again: an Undo, a skip or an admin's unlink stands.
+ *   again: an Undo, a skip or an admin's unlink stands. A channel shared
+ *   with another company (Slack Connect, `is_shared`: `is_ext_shared` or
+ *   `is_pending_ext_shared`) never counts: an owner or admin links one by
+ *   hand.
  * - A channel that counts is linked to a new Zeke channel named after
  *   it, private when it is, holding the active members but guests whose
  *   own connected Slack account is in the Slack channel, or whose Slack
@@ -74,14 +81,26 @@ import {
  *   automatic. A private one waits while nobody would be in it, or while
  *   nobody connected (nor, with `SLACK_BOT=on`, the ready Zeke Sync bot)
  *   is in it to read it; it never shows to anyone else, owners and admins
- *   included.
+ *   included. Once made, it follows Slack's members both ways
+ *   (`slackAutoSyncMembers.ts`): someone whose own connected account
+ *   leaves it in Slack leaves it here, and joins again with Slack.
+ *   A channel linked by hand, or a held one an owner or admin linked, is
+ *   not followed.
  * - A name taken by any Zeke channel, conversations aside, holds the
- *   channel (`held`, `name-taken`): nothing is merged or renamed by
- *   itself. An owner or admin then links it to the channel of that name
- *   ("Link to it", only of the same visibility, in no other link: a
- *   merge by time as a link by hand to an existing channel), creates it
- *   as a new channel under a name they type, or dismisses it
- *   (`resolveHeldSlackChannel` in `slackAutoSyncHeld.ts`).
+ *   channel (`held`, `name-taken`, the clashing channel kept in
+ *   `held_channel_id`): nothing is merged or renamed by itself. So does a
+ *   Slack name Zeke can make no name of (`name-unusable`: it would be the
+ *   generic `slack-channel`), and a channel Slack gave no name waits for
+ *   the read that names it. An owner or admin then links it to the
+ *   channel it clashed with ("Link to it", only of the same visibility,
+ *   in no other link: a merge by time as a link by hand to an existing
+ *   channel; for a private one, only once they confirmed who of that
+ *   channel would newly see its Slack history), creates it as a new
+ *   channel under a name they type, or dismisses it
+ *   (`resolveHeldSlackChannel` in `slackAutoSyncHeld.ts`). Settling looks
+ *   again at held channels: one whose clash is gone (either channel
+ *   renamed, or the Zeke channel deleted) is linked, or held against the
+ *   new clash.
  * - Undo (`undoSlackAutoSync` in `slackAutoSyncRemoval.ts`): an owner or admin removes a channel
  *   auto-sync made while its link is still the active one and nothing
  *   after the link was written from Zeke (`zekeWriteSeen`). Zeke has no
@@ -98,8 +117,9 @@ import {
  * from our rows (a channel event's, a read's, the sweep's), linking only
  * for a workspace connected now with the switch on, under the Slack lock;
  * {@link listSlackAutoSyncWorkspaces} and {@link pruneSlackAutoSyncNotes},
- * and a removal's steps (`slackAutoSyncRemoval.ts`), act for nobody on
- * our own rows' ids. The `joined` note is written by a
+ * a removal's steps (`slackAutoSyncRemoval.ts`), and following Slack's
+ * members (`slackAutoSyncMembers.ts`), act for nobody on our own rows'
+ * ids. The `joined` note is written by a
  * signed channel event (`applySlackChannelEvent`). Every other operation
  * takes the `WorkspaceMember` of an owner or admin, checked again,
  * locked, in its write.
@@ -124,6 +144,17 @@ export class SlackAutoSyncKept extends Schema.TaggedError<
   SlackAutoSyncKept,
   { readonly brand: unique symbol }
 >()("SlackAutoSyncKept", {}) {}
+
+/**
+ * "Link to it" on a held private channel: people of the Zeke channel who
+ * are not in the Slack channel would newly see its history, and the
+ * request did not confirm that set, or it changed: `count` is how many
+ * would now.
+ */
+export class SlackLinkWidensAccess extends Schema.TaggedError<
+  SlackLinkWidensAccess,
+  { readonly brand: unique symbol }
+>()("SlackLinkWidensAccess", { count: Schema.Number }) {}
 
 /** The name typed is not a channel name (`channelNames.ts`). */
 export class SlackChannelNameNotValid extends Schema.TaggedError<
@@ -208,6 +239,7 @@ const candidatesOf = (
   // Linkable now, never linked, and nothing decided for it yet.
   const eligible = sql`${slackChannels.slackTeamId} = ${workspace.teamId}
     and not ${slackChannels.gone} and not ${slackChannels.isDeleted} and not ${slackChannels.isArchived}
+    and not ${slackChannels.isShared}
     and not exists (select 1 from ${slackLinks}
       where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
         and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId})
@@ -280,17 +312,89 @@ type CandidateOutcome =
 const waiting: CandidateOutcome = { kind: "waiting" };
 
 /**
+ * The generic name {@link channelNameFromSlack} falls back to when a Slack
+ * name keeps nothing Zeke's names take (a name in another script): a
+ * channel that would get it is held (`name-unusable`), so unrelated
+ * channels never clash or merge under it.
+ */
+const fallbackName = channelNameFromSlack("");
+
+/**
+ * The Zeke name a Slack channel would get, or what holds it: `none` when
+ * Slack gave no name (a read keeps the channel's id in its place: the next
+ * read names it), `unusable` when only the generic fallback is left.
+ */
+const autoSyncNameOf = (slackChannel: {
+  readonly slackChannelId: string;
+  readonly name: string;
+}):
+  | { readonly kind: "name"; readonly name: string }
+  | { readonly kind: "none" }
+  | { readonly kind: "unusable" } => {
+  if (slackChannel.name === slackChannel.slackChannelId) {
+    return { kind: "none" };
+  }
+  const name = channelNameFromSlack(slackChannel.name);
+  return name === fallbackName && slackChannel.name.toLowerCase() !== fallbackName
+    ? { kind: "unusable" }
+    : { kind: "name", name };
+};
+
+/**
+ * Inside a held row's settling, under the Slack lock: the row is still
+ * held, its Slack channel linkable now (as {@link candidatesOf}'s
+ * `eligible`, the decided row aside), and why it counted when held.
+ */
+const stillHeldCandidate = (tx: Transaction, workspaceId: string, slackChannelRowId: string) =>
+  tx
+    .select({ reason: slackAutoSyncs.reason })
+    .from(slackChannels)
+    .innerJoin(
+      slackAutoSyncs,
+      and(
+        eq(slackAutoSyncs.workspaceId, slackChannels.workspaceId),
+        eq(slackAutoSyncs.slackChannelId, slackChannels.slackChannelId),
+        eq(slackAutoSyncs.state, "held"),
+      ),
+    )
+    .innerJoin(
+      slackWorkspaces,
+      and(
+        eq(slackWorkspaces.workspaceId, slackChannels.workspaceId),
+        eq(slackWorkspaces.slackTeamId, slackChannels.slackTeamId),
+      ),
+    )
+    .where(
+      and(
+        eq(slackChannels.id, slackChannelRowId),
+        eq(slackChannels.workspaceId, workspaceId),
+        sql`not ${slackChannels.gone} and not ${slackChannels.isDeleted}
+          and not ${slackChannels.isArchived} and not ${slackChannels.isShared}
+          and not exists (select 1 from ${slackLinks}
+            where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
+              and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId})`,
+      ),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row),
+    );
+
+/**
  * One candidate in one transaction: everything checked again under the
  * Slack lock, then held for its name or linked to a new channel through
  * the step a link by hand takes (`createLinkedChannel`), with auto-sync's
- * people (`autoSyncMembersIn`). A name taken between the check and the
- * insert is tried once more, which holds it; a link made by hand at the
- * same moment leaves it.
+ * people (`autoSyncMembersIn`). `held` settles a held row again, once its
+ * clash is gone ({@link heldToSettle}): linked, or held again against
+ * the new clash. A name taken between the check and the insert is tried
+ * once more, which holds it; a link made by hand at the same moment
+ * leaves it.
  */
 const syncOne = (
   workspaceId: string,
   slackChannelRowId: string,
   withBot: boolean,
+  mode: "new" | "held",
 ): Effect.Effect<CandidateOutcome, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -303,12 +407,22 @@ const syncOne = (
         if (workspace === undefined) {
           return waiting;
         }
-        const [candidate] = yield* candidatesOf(tx, workspaceId, workspace, {
-          limit: 1,
-          slackChannelRowId,
-        });
-        if (candidate === undefined) {
-          return waiting;
+        let reason: SlackAutoSyncReason;
+        if (mode === "new") {
+          const [candidate] = yield* candidatesOf(tx, workspaceId, workspace, {
+            limit: 1,
+            slackChannelRowId,
+          });
+          if (candidate === undefined) {
+            return waiting;
+          }
+          reason = candidate.reason;
+        } else {
+          const held = yield* stillHeldCandidate(tx, workspaceId, slackChannelRowId);
+          if (held === undefined) {
+            return waiting;
+          }
+          reason = held.reason;
         }
         const [slackChannel] = yield* tx
           .select({
@@ -322,6 +436,10 @@ const syncOne = (
         if (slackChannel === undefined) {
           return waiting;
         }
+        const named = autoSyncNameOf(slackChannel);
+        if (named.kind === "none") {
+          return waiting;
+        }
         // Read again under the Slack lock: only who is still in it now.
         const stillIn = new Set(yield* autoSyncMembersIn(tx, workspaceId, slackChannelRowId));
         const addedUserIds = locked
@@ -333,19 +451,29 @@ const syncOne = (
         ) {
           return waiting;
         }
-        const name = channelNameFromSlack(slackChannel.name);
+        const auto = { workspaceId, slackChannelId: slackChannel.slackChannelId, reason };
+        if (named.kind === "unusable") {
+          yield* writeAutoSyncRow(tx, {
+            ...auto,
+            state: "held",
+            heldReason: "name-unusable",
+            heldChannelId: null,
+          });
+          return { kind: "held" } as const;
+        }
+        const { name } = named;
         const [taken] = yield* tx
           .select({ id: channels.id })
           .from(channels)
           .where(and(eq(channels.workspaceId, workspaceId), eq(channels.name, name)))
           .pipe(Effect.mapError(toDatabaseError));
-        const auto = {
-          workspaceId,
-          slackChannelId: slackChannel.slackChannelId,
-          reason: candidate.reason,
-        };
         if (taken !== undefined) {
-          yield* writeAutoSyncRow(tx, { ...auto, state: "held", heldReason: "name-taken" });
+          yield* writeAutoSyncRow(tx, {
+            ...auto,
+            state: "held",
+            heldReason: "name-taken",
+            heldChannelId: taken.id,
+          });
           return { kind: "held" } as const;
         }
         const made = yield* createLinkedChannel(tx, {
@@ -360,6 +488,7 @@ const syncOne = (
           ...auto,
           state: "synced",
           heldReason: null,
+          heldChannelId: null,
           linkId: made.linkId,
           channelId: made.channelId,
         });
@@ -391,6 +520,7 @@ const writeAutoSyncRow = (
     readonly reason: SlackAutoSyncReason;
     readonly state: "held" | "synced";
     readonly heldReason: SlackAutoSyncHeldReason | null;
+    readonly heldChannelId: string | null;
     readonly linkId?: string;
     readonly channelId?: string;
   },
@@ -404,12 +534,55 @@ const writeAutoSyncRow = (
         state: row.state,
         reason: row.reason,
         heldReason: row.heldReason,
+        heldChannelId: row.heldChannelId,
         linkId: row.linkId ?? null,
         channelId: row.channelId ?? null,
         updatedAt: sql`now()`,
       },
     })
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * The held rows of the workspace whose reason is gone, at most `limit`,
+ * looked for among the oldest {@link slackAutoSyncListMax} held rows: a taken name whose clashing channel was deleted
+ * (`held_channel_id` `null`) or no longer has the name the Slack channel
+ * would get (either was renamed), or a name Zeke could not use that Slack
+ * renamed to one it can. One statement through `slack_auto_syncs_state_idx`;
+ * which are gone is worked out here, by {@link autoSyncNameOf}.
+ */
+const heldToSettle = (db: EffectPgDatabase, workspaceId: string, limit: number) =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select({
+        id: slackChannels.id,
+        slackChannelId: slackChannels.slackChannelId,
+        name: slackChannels.name,
+        heldReason: slackAutoSyncs.heldReason,
+        clashName: channels.name,
+      })
+      .from(slackAutoSyncs)
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackAutoSyncs.workspaceId),
+          eq(slackChannels.slackChannelId, slackAutoSyncs.slackChannelId),
+        ),
+      )
+      .leftJoin(channels, eq(channels.id, slackAutoSyncs.heldChannelId))
+      .where(and(eq(slackAutoSyncs.workspaceId, workspaceId), eq(slackAutoSyncs.state, "held")))
+      .orderBy(asc(slackAutoSyncs.updatedAt))
+      .limit(slackAutoSyncListMax)
+      .pipe(Effect.mapError(toDatabaseError));
+    const settle = rows.flatMap((row) => {
+      const named = autoSyncNameOf(row);
+      const gone =
+        row.heldReason === "name-unusable"
+          ? named.kind === "name"
+          : named.kind !== "none" && (named.kind === "unusable" || named.name !== row.clashName);
+      return gone ? [row.id] : [];
+    });
+    return settle.slice(0, limit);
+  });
 
 /**
  * Links what auto-sync would link now in the workspace `workspaceId` (an
@@ -442,12 +615,23 @@ export const settleSlackAutoSync = (input: {
     });
     const made: Array<SlackAutoSyncMade> = [];
     let held = 0;
+    const settleOne = (slackChannelRowId: string, mode: "new" | "held") =>
+      Effect.gen(function* () {
+        const outcome = yield* syncOne(input.workspaceId, slackChannelRowId, input.withBot, mode);
+        if (outcome.kind === "made") {
+          made.push(outcome.made);
+        } else if (outcome.kind === "held") {
+          held += 1;
+        }
+      });
     for (const candidate of candidates) {
-      const outcome = yield* syncOne(input.workspaceId, candidate.id, input.withBot);
-      if (outcome.kind === "made") {
-        made.push(outcome.made);
-      } else if (outcome.kind === "held") {
-        held += 1;
+      yield* settleOne(candidate.id, "new");
+    }
+    // Held rows whose clash is gone: linked now, or held against the new one.
+    const room = input.limit - made.length;
+    if (room > 0) {
+      for (const slackChannelRowId of yield* heldToSettle(drizzle, input.workspaceId, room)) {
+        yield* settleOne(slackChannelRowId, "held");
       }
     }
     return { made, held };

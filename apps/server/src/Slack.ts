@@ -3,6 +3,7 @@ import {
   applySlackChannelEvent,
   type ChannelAccess,
   findSlackAutoSync,
+  endsAutoSyncUndo,
   type ClaimedSlackRevoke,
   claimSlackTokensToRevoke,
   countSlackChannels,
@@ -310,6 +311,12 @@ export interface SlackChange {
    * after any channel write (`tellSlackChange`).
    */
   readonly notesFor?: ReadonlyArray<string>;
+  /**
+   * The private channels whose people changed with it (a channel
+   * auto-sync made following Slack's members): everyone in them hears
+   * their people list changed.
+   */
+  readonly peopleChangedIn?: ReadonlyArray<string>;
 }
 
 /**
@@ -802,10 +809,24 @@ export class Slack extends Context.Service<
       SlackNotConnected | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
-    /** The held channels and those auto-sync linked: everyone but guests. */
+    /**
+     * The held channels and those auto-sync linked: owners and admins.
+     * Settles the workspace first, answering the change that made.
+     */
     readonly autoSyncList: (
       member: WorkspaceMember,
-    ) => Effect.Effect<SlackAutoSyncList, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+    ) => Effect.Effect<
+      { readonly list: SlackAutoSyncList; readonly changes: ReadonlyArray<SlackChange> },
+      WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * After a message was sent from Zeke in a channel synced with Slack:
+     * when that ended Undo of a channel auto-sync made, the workspace's
+     * room hears it (the tab's `canUndo`). Never fails; one indexed
+     * statement unless the channel is one auto-sync made.
+     */
+    readonly zekeWroteIn: (access: ChannelAccess) => Effect.Effect<ReadonlyArray<SlackChange>>;
 
     /**
      * An owner's or admin's decision for the held or auto-synced Slack
@@ -1065,6 +1086,7 @@ export class Slack extends Context.Service<
     setAutoSync: () => Effect.fail(workspacesUnavailable),
     autoSyncList: () => Effect.fail(workspacesUnavailable),
     autoSyncAct: () => Effect.fail(workspacesUnavailable),
+    zekeWroteIn: () => Effect.succeed([]),
     channelChanged: () => Effect.fail(workspacesUnavailable),
     personChanged: () => Effect.fail(workspacesUnavailable),
     withAccountToken: () => Effect.fail(workspacesUnavailable),
@@ -1896,6 +1918,7 @@ export class Slack extends Context.Service<
                 ? [{ workspaceId, linksChanged: read.linksChanged }]
                 : []),
               ...(yield* autoSync.settle(workspaceId)),
+              ...(yield* autoSync.follow(workspaceId)),
             ]);
           });
 
@@ -1925,12 +1948,20 @@ export class Slack extends Context.Service<
             : [];
         // A read when one is due, which settles auto-sync after; else
         // auto-sync alone (a join of the person who connected).
-        return mergeChanges([
-          ...changed,
-          ...(outcome.readDue
-            ? yield* readChannelsSoon(workspaceId)
-            : yield* autoSync.settle(workspaceId)),
-        ]);
+        const readOrSettled = outcome.readDue
+          ? yield* readChannelsSoon(workspaceId)
+          : yield* autoSync.settle(workspaceId);
+        // Slack said who is in a channel: the private channels auto-sync
+        // made follow it, after the read a join to a linked channel makes
+        // due (which writes the membership).
+        const membership =
+          event.kind === "memberJoined" || event.kind === "memberLeft"
+            ? yield* autoSync.follow(workspaceId, {
+                slackChannelId: event.slackChannelId,
+                ...(event.kind === "memberJoined" ? { joinedSlackUserId: event.slackUserId } : {}),
+              })
+            : [];
+        return mergeChanges([...changed, ...readOrSettled, ...membership]);
       }).pipe(Effect.catchTags(databaseFailures));
 
     /**
@@ -2693,6 +2724,14 @@ export class Slack extends Context.Service<
       autoSyncList: autoSync.list,
 
       autoSyncAct: autoSync.act,
+
+      zekeWroteIn: (access) =>
+        run(endsAutoSyncUndo(access)).pipe(
+          Effect.map((ended): ReadonlyArray<SlackChange> =>
+            ended ? [{ workspaceId: access.workspaceId, linksChanged: false }] : [],
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<SlackChange> => []),
+        ),
 
       channelChanged,
 
