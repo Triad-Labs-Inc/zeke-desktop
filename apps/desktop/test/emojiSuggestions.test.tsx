@@ -267,6 +267,16 @@ describe("Emoji in the message box after a colon", () => {
     await waitFor(() => expect(sentTexts(zeke)).toEqual(["Ship it :shipit: "]));
   });
 
+  it("offers :-1: for :-1, a name that is not a word", async () => {
+    renderApp();
+    const box = await textBox();
+    await like.type(box, "Hm :-1");
+    expect(box.value).toBe("Hm :-1");
+    expect(optionNames(await screen.findByRole("listbox"))[0]).toBe("👎:-1:");
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("Hm 👎 "));
+  });
+
   it("puts a standard emoji in as its character, with Tab", async () => {
     renderApp();
     const box = await textBox();
@@ -293,7 +303,19 @@ describe("Emoji in the message box after a colon", () => {
   it("offers nothing for one letter, after a word character or in code, so Enter sends", async () => {
     const zeke = renderApp();
     const box = await textBox();
-    for (const typed of [":s", "at 10:30", "re:fix", "`:shi"]) {
+    for (const typed of [
+      ":s",
+      "at 10:30",
+      "re:fix",
+      "`:shi",
+      "`a :shi",
+      ":-P",
+      ":-D",
+      ":-O",
+      ":-S",
+      ":-B",
+      ":-X",
+    ]) {
       await like.type(box, typed);
       expect(screen.queryByRole("listbox")).toBeNull();
       await like.keys(box, "Enter");
@@ -356,6 +378,12 @@ describe("Choosing the emoji a query offers", () => {
     // Found by the standard emoji's name too ("Party popper").
     expect(emojiSuggestionsFor(choices, "popper").has("s:tada")).toBe(true);
     expect([...emojiSuggestionsFor(choices, "rty-t")]).toEqual(["c:party-time"]);
+    // A query that does not start with a letter or digit matches only names that start with it.
+    expect([...emojiSuggestionsFor(choices, "+1")]).toEqual(["s:+1"]);
+    expect([...emojiSuggestionsFor(choices, "-1")]).toEqual(["s:-1"]);
+    for (const emoticon of ["-p", "-d", "-o", "-s", "-b", "-x", "-P"]) {
+      expect([...emojiSuggestionsFor(choices, emoticon)]).toEqual([]);
+    }
   });
 
   it("knows a colon inside code", () => {

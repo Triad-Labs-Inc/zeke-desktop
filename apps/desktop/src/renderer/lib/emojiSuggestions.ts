@@ -21,8 +21,10 @@ import type { CustomEmojiSet, ShownCustomEmoji } from "./customEmoji.ts";
  *   {@link emojiSuggestionLimit}, each kind by name. Only the best match
  *   shows: names that start with what was typed, else names with a word
  *   that does, else names that hold it; the menu keeps its data's order,
- *   so mixing them would put a weaker match first. One emoji shows once,
- *   by its own name before an alias.
+ *   so mixing them would put a weaker match first. A query that does not
+ *   start with a letter or digit matches only names that start with it,
+ *   so `:-1` and `:+1` work and an emoticon (`:-P`, `:-D`) offers
+ *   nothing. One emoji shows once, by its own name before an alias.
  * - A custom emoji is written `:name:` (the name it was found by), a
  *   standard one as its character; a space follows, as after a mention.
  *   Only standard emoji the picker offers show (the window's emoji names,
@@ -30,7 +32,8 @@ import type { CustomEmojiSet, ShownCustomEmoji } from "./customEmoji.ts";
  *   before those names have loaded.
  * - Per key, the menu asks the filter about each choice (a few thousand at
  *   most: the workspace's 2,000 and about 1,900 standard ones); the search
- *   runs once per query and caret, each ask after it a lookup.
+ *   runs once per match (the menu's own, from its controller), each ask
+ *   after it a lookup.
  */
 
 /** How many letters after the colon before anything is offered. */
@@ -146,6 +149,8 @@ const tierOf = (choice: EmojiChoice, typed: string): 1 | 2 | 3 | undefined => {
   return choice.words.some((word) => word.includes(typed)) ? 3 : undefined;
 };
 
+const startsWithWordCharacter = (typed: string) => /^[a-z0-9]/.test(typed);
+
 /**
  * The keys of the choices `query` offers (see the top of this file): none
  * below the minimum length; else those of the best match found (a name
@@ -170,7 +175,12 @@ export function emojiSuggestionsFor(
       tiers[tier - 1]?.push(choice);
     }
   }
-  const best = tiers.find((tier) => tier.length > 0) ?? [];
+  // `:-1` and `:+1` are names; `:-P` and `:-D` are emoticons, not the
+  // start of a word: a query that does not start with a letter or digit
+  // matches only a name that starts with it.
+  const best = startsWithWordCharacter(typed)
+    ? (tiers.find((tier) => tier.length > 0) ?? [])
+    : tiers[0];
   // An emoji's own name before its aliases, so it shows by it.
   const ordered = best.toSorted((a, b) => Number(b.primary) - Number(a.primary));
   const identities = new Map<string, string>();
@@ -215,15 +225,30 @@ export function emojiQueryInCode(text: string, at: number): boolean {
   return backticks % 2 === 1;
 }
 
+/** The choice a menu item's value names, if any (the menu's values are `unknown`). */
+export const choiceOf = (choices: EmojiChoices, value: unknown): EmojiChoice | undefined =>
+  typeof value === "string" ? choices.byKey.get(value) : undefined;
+
+/** The trigger menu's match, as its controller reads it (`getMatch`). */
+export interface EmojiMatch {
+  /** Where the colon is. */
+  readonly start: number;
+  /** The caret: where the query ends. */
+  readonly end: number;
+  readonly query: string;
+}
+
 /**
  * The trigger menu's filter for the emoji's data: whether a choice is
- * among those the query offers. The search runs once per query and caret
- * (the box, `textarea`, read when asked: its text and caret), so the
+ * among those the query offers. `matchOf` reads the menu's own match (its
+ * controller's `getMatch`, the colon's place), `textOf` the box's text,
+ * for code. The search runs once per match (its place and query), so the
  * menu's many asks per key cost a lookup each.
  */
 export function emojiFilterFor(
   choices: EmojiChoices,
-  textarea: { readonly current: HTMLTextAreaElement | null },
+  matchOf: () => EmojiMatch | null,
+  textOf: () => string,
 ): (item: { readonly value: unknown }, query: string) => boolean {
   let lastKey: string | undefined;
   let shown: ReadonlySet<string> = new Set();
@@ -231,16 +256,14 @@ export function emojiFilterFor(
     if (query.length < emojiQueryMinLength) {
       return false;
     }
-    const box = textarea.current;
-    const text = box?.value ?? "";
-    const caret = box?.selectionStart ?? -1;
-    const key = `${query}\u0000${caret}\u0000${text.length}`;
+    const match = matchOf();
+    const key = match === null ? `-:${query}` : `${match.start}:${match.end}:${query}`;
     if (key !== lastKey) {
       lastKey = key;
-      // The colon sits just before the query, which ends at the caret.
-      const at = caret - query.length - 1;
       shown =
-        at >= 0 && emojiQueryInCode(text, at) ? new Set() : emojiSuggestionsFor(choices, query);
+        match !== null && emojiQueryInCode(textOf(), match.start)
+          ? new Set()
+          : emojiSuggestionsFor(choices, query);
     }
     return typeof item.value === "string" && shown.has(item.value);
   };

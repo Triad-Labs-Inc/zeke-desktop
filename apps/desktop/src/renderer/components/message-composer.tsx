@@ -76,8 +76,6 @@ import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
-import { loadEmojiNames } from "../lib/emojiNames.ts";
-import { emojiTrigger } from "../lib/emojiSuggestions.ts";
 import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 
 /** A box naming nobody only in Slack: every box but an edit box of a message from Slack. */
@@ -331,10 +329,12 @@ function ComposerBox({
   const composing = useRef(false);
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
-  // Which trigger the picker opened for, for its list's name.
-  const [pickerTrigger, setPickerTrigger] = useState<string | null>(null);
   // The `@` and `:` triggers, and the emoji `:` and two letters offer.
-  const { emojiChoices, triggers } = useComposerTriggers(textarea);
+  const composerTriggers = useComposerTriggers({
+    textarea,
+    picker,
+    onMentionPickerOpen: mentions.onPickerOpen,
+  });
   // The bordered box, which the picker opens above; state, as the picker
   // reads it while rendering.
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -765,13 +765,8 @@ function ComposerBox({
     >
       <TriggerMenu
         controller={picker}
-        triggers={triggers}
-        onOpenChange={(open, details) => {
-          setPickerTrigger(open ? details.trigger : null);
-          if (open && details.trigger === "@") {
-            mentions.onPickerOpen?.();
-          }
-        }}
+        triggers={composerTriggers.triggers}
+        onOpenChange={composerTriggers.onOpenChange}
       >
         <div
           ref={setBox}
@@ -832,11 +827,7 @@ function ComposerBox({
                   }}
                   onCopy={chipControls.onCopy}
                   onCut={chipControls.onCut}
-                  onFocus={() => {
-                    loadEmojiNames().catch((error: unknown) =>
-                      console.error("Could not load the emoji", error),
-                    );
-                  }}
+                  onFocus={composerTriggers.onFocus}
                   onCompositionStart={() => {
                     composing.current = true;
                   }}
@@ -948,9 +939,9 @@ function ComposerBox({
         </div>
         <MentionPickerContent
           mentions={mentions}
-          emoji={emojiChoices}
+          emoji={composerTriggers.emojiChoices}
           anchor={box}
-          label={pickerTrigger === emojiTrigger.char ? "Emoji" : "Mention"}
+          label={composerTriggers.label}
           onPick={pick}
         />
       </TriggerMenu>

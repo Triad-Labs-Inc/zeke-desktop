@@ -3629,13 +3629,16 @@ is "Custom emoji on the server". The traps:
   (`useComposerTriggers`). Every choice (the workspace's by each name,
   then the standard ones by Slack shortcode, once the window's emoji
   names have loaded on the box's first focus) is the menu's data, narrowed
-  by `emojiFilterFor`, whose search runs once per query and caret: never
+  by `emojiFilterFor`, whose search runs once per match (the menu's own,
+  `picker.getMatch()`): never
   composed items, which register a render late (the menu decides to open
   before React draws the new query's), and never a loader (its debounce
   shows "Loading", open, swallowing Enter). The menu keeps its data's
   order, so only the best tier of match shows. Fewer than two letters, a
-  word character before the colon (UI SDK's `word` boundary) or code
-  offers nothing, so the menu stays closed and Enter sends. The people
+  word character before the colon (UI SDK's `word` boundary), code, or an
+  emoticon (a query not starting with a letter or digit matches only a
+  name that starts with it: `:-1` works, `:-P` offers nothing) offers
+  nothing, so the menu stays closed and Enter sends. The people
   are drawn whenever the trigger is not `:` (closed included), for the
   same reason. A pick writes a custom emoji as `:name:`, a standard one as
   its character, then a space.
