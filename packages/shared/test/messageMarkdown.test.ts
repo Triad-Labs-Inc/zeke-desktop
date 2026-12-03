@@ -705,7 +705,7 @@ const domain = (url: string, typed: string): MessageInline => ({
   kind: "link",
   url,
   children: [text(typed)],
-  bareDomain: true,
+  bare: "domain",
 });
 
 /** Spans or mentions in the order of where they start. */
@@ -893,6 +893,15 @@ describe("bare domains", () => {
       }
     }
     expect(problems).toEqual([]);
+  });
+
+  it("swallow the start of a refused link in their path, as a bare URL does", () => {
+    // Crafted text only: the path takes the `[`, so what the refused link
+    // hid or held reads differently, for the server and the window alike.
+    expect(countedMentions("zeke.so/[<!here>](javascript:x)")).toHaveLength(1);
+    expect(countedMentions("zeke,so/[<!here>](javascript:x)")).toHaveLength(0);
+    expect(countedMentions("zeke.so/[`](javascript:x) <!here> `")).toHaveLength(0);
+    expect(countedMentions("zeke,so/[`](javascript:x) <!here> `")).toHaveLength(1);
   });
 
   it("parse hostile text full of dots and labels quickly", () => {

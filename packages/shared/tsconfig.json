@@ -5,5 +5,5 @@
     // runs (the Worker, Node, the window, a browser script) has it.
     "lib": ["ES2024", "DOM"]
   },
-  "include": ["src", "test", "vitest.config.ts"]
+  "include": ["src", "test", "scripts", "vitest.config.ts"]
 }

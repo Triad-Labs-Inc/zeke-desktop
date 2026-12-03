@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileLikeTopLevelDomains, isLinkedTopLevelDomain } from "../src/messageMarkdown.ts";
+import { fileLikeTopLevelDomains, isLinkedTopLevelDomain } from "../src/bareLinks.ts";
 import { topLevelDomains, topLevelDomainsVersion } from "../src/topLevelDomains.ts";
 
 describe("topLevelDomains", () => {

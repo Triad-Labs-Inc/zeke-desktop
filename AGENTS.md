@@ -234,9 +234,6 @@ A pnpm workspace run by Turborepo.
   `release-markers.ts` for withdrawal markers, `release-served.ts`
   for what the server must serve and `release-notes-rules.ts` for the
   release notes, which `release-notes.ts` checks and builds),
-  and `generate-top-level-domains.ts`, which writes
-  `packages/shared/src/topLevelDomains.ts` from IANA's list (run it by
-  hand, then `pnpm format`),
   which `.github/workflows/release.yml` and `withdraw-release.yml` run.
   `electron-builder.ts` packages the macOS app, with `build/` (the
   icon's SVG source and the entitlements; `scripts/make-icon.ts`
@@ -379,8 +376,10 @@ A pnpm workspace run by Turborepo.
   "99+"), `mentionTokens.ts` (the mention tokens of a message's text),
   `messageMarkdown.ts` (how the window reads a message's text, and so the
   one rule of where a token counts, `countedMentions`, and where each
-  piece of formatting is, `formattingSpans`; it links bare domains by
-  `topLevelDomains.ts`, IANA's list, generated),
+  piece of formatting is, `formattingSpans`), `bareLinks.ts` (its bare
+  URLs and bare domains, the latter by `topLevelDomains.ts`, IANA's list,
+  which `scripts/generate-top-level-domains.ts` writes; see Commands),
+  `markdownCharacters.ts` (the character rules both share),
   `mentionClaims.ts` (what a text claims to mention, through that rule,
   for the server and the window, and `plainMessageText`, a message as
   plain text for a notification), `notifySettings.ts` (the notification
@@ -525,6 +524,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   `scripts/electron-check.mjs` inside it as Node and as the main process
   (`node:sqlite` loads, the global `WebSocket`'s `headers`). CI runs it on
   Linux under `xvfb-run`.
+- `pnpm --filter @zeke/shared generate:tlds`: write
+  `packages/shared/src/topLevelDomains.ts` afresh from IANA's list of
+  top-level domains (fetched), then run `pnpm format`. By hand, when the
+  list should be brought up to date; not in CI.
 - `pnpm --filter @zeke/desktop cache-benchmark`: time the local cache's
   statements on a file of a million messages spread over channels, plus
   one channel of a million messages in one run (`--messages`,
@@ -1885,7 +1888,7 @@ explained in the file named:
   (`sendQueue.ts`). See "Sending offline in the desktop app".
 - A link opens only if `safeLinkUrl` allows it, asked in the window and
   again in the main process (`messageLinks.ts`). A bare domain
-  (`zeke.so`, `readBareDomain` in `messageMarkdown.ts`) is a link to
+  (`zeke.so`, `bareLinks.ts`) is a link to
   `https://` and the domain under that same rule; its top-level domain
   must be on IANA's list and not one that reads as a file name
   (`fileLikeTopLevelDomains`), and it is never one in code, an email
@@ -3025,11 +3028,16 @@ still written, and in a channel `@channel` and `@here`, into tokens
   counts, and `` https://a.example/\`<!here>` `` now counts: the
   backtick that was the URL's last character paired with the one after
   the token as code, and now it is escaped and opens nothing.
-- A bare domain's path ends as a bare URL does, so it can swallow a
-  `[label](url)` after it (`zeke.so/[<!here>](javascript:x)` counts the
-  mention, which a refused link alone would not), exactly as a bare URL
-  always has. An app from before bare domains reads such a text the old
-  way.
+- A bare domain's path ends as a bare URL does, so it can swallow the
+  start of a `[label](url)` after it, and with it what that would have
+  read: a mention can count that did not (`zeke.so/[<!here>](javascript:x)`,
+  where a refused link alone hid it) and stop counting
+  (`` zeke.so/[`](javascript:x) <!here> ` ``: the path takes the `[`, so
+  the backtick after it is no longer inside a refused link and opens a
+  code span that holds the token). The same class as bare
+  URLs, crafted text only; the window and the server read it with the one
+  parser and agree. An app from before bare domains reads such a text the
+  old way.
 
 ### Formatting and emoji in the message box
 
