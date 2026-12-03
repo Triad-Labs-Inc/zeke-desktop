@@ -202,8 +202,13 @@ describe("Keep messages in Settings", () => {
     const zeke = renderApp();
     const page = await openMessagesSettings(zeke);
     expect(within(page).getByRole("heading", { name: "History" })).toBeTruthy();
-    expect(within(page).getByRole("combobox", { name: "Keep messages" }).textContent).toContain(
-      "Forever",
+    const select = within(page).getByRole("combobox", { name: "Keep messages" });
+    expect(select.textContent).toContain("Forever");
+    expect(select.getAttribute("aria-describedby")).toBeTruthy();
+    expect(
+      document.getElementById(select.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe(
+      "Older messages and their files are deleted for everyone, in channels, direct messages and notes. A channel can choose its own. Slack keeps its copies.",
     );
   });
 

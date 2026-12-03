@@ -246,7 +246,8 @@ A pnpm workspace run by Turborepo.
   calls; `electronServices.ts`, the window); see "The workspace's storage"
   under "Message files on the server" below. `src/main/messageRetention`
   is the window's "Keep messages" calls (`messageRetentionIpc.ts`, over
-  `Workspaces` and `Channels`); see "Message retention in the desktop
+  `Workspaces` and `Channels`, whose setters answer `retentionSaves.ts`'
+  shape); see "Message retention in the desktop
   app" below. `src/main/updates` updates the
   installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
@@ -3803,7 +3804,8 @@ shows what a read by position answers (`Message.linkPreviews`,
 
 "Keep messages" (issue #154; the server's side is "Message retention on
 the server"): Settings › Messages' History group (`messages-settings.tsx`),
-a channel's "Keep messages" submenu in its "…" menu (`channel-page.tsx`,
+a channel's "Keep messages" submenu in its "…" menu
+(`keep-messages-menu.tsx`, in `channel-page.tsx`'s menu, over
 `DropdownMenuSub` in `components/ui/dropdown-menu.tsx`), the one
 confirmation both open (`keep-messages-dialog.tsx`) and the line at the
 top of a channel's history (`message-list.tsx`); the words and the rule
@@ -3812,8 +3814,9 @@ of "shorter" are `lib/messageRetention.ts`. The traps:
 - A choice needs the server and is never queued
   (`Workspaces.setMessageRetention`, `Channels.setMessageRetention`, by
   their actions' rules). The select and the checks move only with the
-  view the answer puts in place; the IPC answers whether it was saved
-  with the notice's sentence (`MessageRetentionSaveAnswer`), so the
+  view the answer puts in place; each setter answers whether it was
+  saved with the notice's sentence that call left
+  (`MessageRetentionSaveAnswer`), which the IPC hands on, so the
   confirmation stays open saying why.
 - Only a shorter choice asks first (`isShorterRetention`: later in
   `retentionChoices`); a channel's is compared by what it keeps now and
@@ -3826,7 +3829,9 @@ of "shorter" are `lib/messageRetention.ts`. The traps:
   screen and through the cached pass, and their text leaves the log as
   any text written over. `Cache.dropRunsPastRetention` is the second way,
   for what an app offline or closed missed: a run that still holds a
-  message with text below the cutoff less `retentionGraceDays` is dropped
+  written message (no `event`: history lines and a Slack link's line stay
+  for ever, as the server's `isRetentionCandidateRow` says) not deleted
+  below the cutoff less `retentionGraceDays` is dropped
   whole (`cache/retentionRuns.ts` says why the whole run, why by position
   and why the grace), looked for in at most `retentionLookRows` rows of
   `messages_position_key` (a plan test holds it). `Messages` asks for it

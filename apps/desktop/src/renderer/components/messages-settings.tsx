@@ -145,7 +145,7 @@ function HistorySettings({
         titleId={titleId}
         descriptionId={descriptionId}
         title="Keep messages"
-        description="Older messages and their files are deleted for everyone. Conversations follow this; a channel can choose its own."
+        description="Older messages and their files are deleted for everyone, in channels, direct messages and notes. A channel can choose its own. Slack keeps its copies."
       >
         <Select value={keep} onValueChange={choose} disabled={pending}>
           <SelectTrigger
