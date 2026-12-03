@@ -76,6 +76,9 @@ import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
+import { loadEmojiNames } from "../lib/emojiNames.ts";
+import { emojiTrigger } from "../lib/emojiSuggestions.ts";
+import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 
 /** A box naming nobody only in Slack: every box but an edit box of a message from Slack. */
 const noSlackChipIds: ReadonlySet<string> = new Set();
@@ -328,6 +331,10 @@ function ComposerBox({
   const composing = useRef(false);
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
+  // Which trigger the picker opened for, for its list's name.
+  const [pickerTrigger, setPickerTrigger] = useState<string | null>(null);
+  // The `@` and `:` triggers, and the emoji `:` and two letters offer.
+  const { emojiChoices, triggers } = useComposerTriggers(textarea);
   // The bordered box, which the picker opens above; state, as the picker
   // reads it while rendering.
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -758,9 +765,10 @@ function ComposerBox({
     >
       <TriggerMenu
         controller={picker}
-        triggers={[{ char: "@", spaces: 3, maxLength: 64 }]}
-        onOpenChange={(open) => {
-          if (open) {
+        triggers={triggers}
+        onOpenChange={(open, details) => {
+          setPickerTrigger(open ? details.trigger : null);
+          if (open && details.trigger === "@") {
             mentions.onPickerOpen?.();
           }
         }}
@@ -824,6 +832,11 @@ function ComposerBox({
                   }}
                   onCopy={chipControls.onCopy}
                   onCut={chipControls.onCut}
+                  onFocus={() => {
+                    loadEmojiNames().catch((error: unknown) =>
+                      console.error("Could not load the emoji", error),
+                    );
+                  }}
                   onCompositionStart={() => {
                     composing.current = true;
                   }}
@@ -933,7 +946,13 @@ function ComposerBox({
             )}
           </div>
         </div>
-        <MentionPickerContent mentions={mentions} anchor={box} onPick={pick} />
+        <MentionPickerContent
+          mentions={mentions}
+          emoji={emojiChoices}
+          anchor={box}
+          label={pickerTrigger === emojiTrigger.char ? "Emoji" : "Mention"}
+          onPick={pick}
+        />
       </TriggerMenu>
       <FormattingShortcuts textarea={textarea} onFormat={format} onLink={openLinkBox} />
       <LinkPopover

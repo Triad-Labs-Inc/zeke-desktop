@@ -298,8 +298,8 @@ A pnpm workspace run by Turborepo.
   `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
-  row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
-  picker); see "Formatting and emoji in the message box" below. Its files
+  row, shortcuts and link box), `composer-emoji.tsx` (its emoji
+  picker) and `composer-emoji-suggestions.tsx` (the emoji after `:`); see "Formatting and emoji in the message box" below. Its files
   are `lib/useComposerFiles.ts` (a sending box's files and sending with
   them), `composer-files.tsx` (the "+", the tray, the lines under the
   box), `file-tile.tsx` (the tile and the saved message's card a file
@@ -885,7 +885,7 @@ UI SDK traps:
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
 - The trigger menu (`components/ui/trigger-menu.tsx`, the mention
-  picker) opens on a typed trigger only for input a person made
+  picker and the emoji after `:`) opens on a typed trigger only for input a person made
   (`isTrusted`), which jsdom's and user-event's events never are: tests
   type through `@ui-sdk/core/testing`'s `mount(...).type` (see
   `test/mentions.test.tsx`). The text box's own key handler runs before
@@ -3623,6 +3623,22 @@ is "Custom emoji on the server". The traps:
   it through `reactionOf`. Recent emoji may hold `:name:` and show only
   while the workspace has it. Quick reactions stay Unicode: they are per
   computer, and only `isReactionEmoji` presses count toward them.
+- Typing `:` and two letters in any message box (a channel's, a
+  thread's, an edit box) offers emoji (`lib/emojiSuggestions.ts` says the
+  rules): the `:` trigger beside `@` in the box's one trigger menu
+  (`useComposerTriggers`). Every choice (the workspace's by each name,
+  then the standard ones by Slack shortcode, once the window's emoji
+  names have loaded on the box's first focus) is the menu's data, narrowed
+  by `emojiFilterFor`, whose search runs once per query and caret: never
+  composed items, which register a render late (the menu decides to open
+  before React draws the new query's), and never a loader (its debounce
+  shows "Loading", open, swallowing Enter). The menu keeps its data's
+  order, so only the best tier of match shows. Fewer than two letters, a
+  word character before the colon (UI SDK's `word` boundary) or code
+  offers nothing, so the menu stays closed and Enter sends. The people
+  are drawn whenever the trigger is not `:` (closed included), for the
+  same reason. A pick writes a custom emoji as `:name:`, a standard one as
+  its character, then a space.
 - Settings › Emoji is listed for everyone but guests (`canAddCustomEmoji`).
   "Connect your Slack account again" starts the person's own connect
   with `emoji: true` (`connectOwnSlack(…, true)`), so only they connect

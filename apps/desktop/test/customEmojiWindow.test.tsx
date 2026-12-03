@@ -359,10 +359,13 @@ describe("Custom emoji in a message", () => {
     );
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(22);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(22);
-    const drawImage = vi.fn();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-      drawImage,
-    } as unknown as CanvasRenderingContext2D);
+    const drawImage = vi.fn<(...values: Array<unknown>) => void>();
+    const context: Pick<CanvasRenderingContext2D, "drawImage"> = { drawImage };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      // jsdom has no canvas: only what the still draws with.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      () => context as CanvasRenderingContext2D,
+    );
     renderApp({ messages: messagesView([message(1, "Yay :party-time:")]) });
     const row = rowOf(await mainList(), "Yay");
     const still = row.querySelector<HTMLCanvasElement>("canvas[data-custom-emoji='party-time']");

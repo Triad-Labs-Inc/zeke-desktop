@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { spacedChannelName } from "@zeke/shared/channelNames";
+import { type EmojiChoices, emojiTrigger } from "../lib/emojiSuggestions.ts";
 import { type MentionCandidate, writtenName } from "../lib/mentions.ts";
 import type { Presence } from "../lib/useLive.ts";
+import { EmojiSuggestionItems } from "./composer-emoji-suggestions.tsx";
 import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
 import {
   AlertDialog,
@@ -54,64 +56,92 @@ export const noComposerMentions: ComposerMentions = {
 };
 
 /**
- * The picker's list, above the text box (`anchor`): the channel's people,
- * then anyone else it may name, each with "Not in this channel" at the
- * right, then in a channel a line and `@channel` and `@here`. Picking a
- * person inserts their name as `writtenName` writes it, and calls
- * `onPick`. Goes inside the composer's `TriggerMenu`.
+ * The picker's list, above the text box (`anchor`). After `@`: the
+ * channel's people, then anyone else it may name, each with "Not in this
+ * channel" at the right, then in a channel a line and `@channel` and
+ * `@here`; picking a person inserts their name as `writtenName` writes it,
+ * and calls `onPick`. After `:` and two letters, the emoji it offers
+ * (`emoji`, `lib/emojiSuggestions.ts`). Goes inside the composer's
+ * `TriggerMenu`.
+ *
+ * The people are drawn whenever the trigger is not `:`, closed included:
+ * the menu decides whether to open from the items drawn when `@` is typed,
+ * before React draws again. While the trigger is `:` the emoji are the
+ * menu's data, and only those it shows are drawn.
  */
 export function MentionPickerContent({
   mentions,
+  emoji,
   anchor,
+  label,
   onPick,
 }: {
   mentions: ComposerMentions;
+  emoji: EmojiChoices;
   anchor: HTMLElement | null;
+  /** The list's name: "Mention", or "Emoji" while it offers emoji. */
+  label: string;
   /** `at`: where in the text the name is about to be written (its `@`). */
   onPick: (candidate: MentionCandidate, at: number) => void;
 }) {
   const people = mentions.candidates.filter((candidate) => candidate.inChannel);
   const others = mentions.candidates.filter((candidate) => !candidate.inChannel);
   const place = spacedChannelName(mentions.channelName);
+  const mentionItems = (
+    <>
+      {[...people, ...others].map((candidate) => (
+        <TriggerMenuItem
+          key={candidate.userId}
+          value={candidate.userId}
+          label={writtenName(candidate.name)}
+          onSelect={(_, details) => onPick(candidate, details.match.start)}
+        >
+          <InitialAvatar userId={candidate.userId} name={candidate.name} size="2xs" />
+          <span className="min-w-0 truncate font-medium">{candidate.name}</span>
+          <PresenceDot presence={mentions.presenceOf(candidate.userId)} />
+          {candidate.inChannel ? null : (
+            <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+              Not in this channel
+            </span>
+          )}
+        </TriggerMenuItem>
+      ))}
+      {mentions.inChannel ? (
+        <>
+          {mentions.candidates.length > 0 ? <TriggerMenuSeparator /> : null}
+          <TriggerMenuItem value="channel" label="channel">
+            <span className="font-medium">@channel</span>
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
+              Everyone in {place}
+            </span>
+          </TriggerMenuItem>
+          <TriggerMenuItem value="here" label="here">
+            <span className="font-medium">@here</span>
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
+              Everyone online in {place}
+            </span>
+          </TriggerMenuItem>
+        </>
+      ) : null}
+    </>
+  );
   return (
-    <TriggerMenuContent side="top" align="start" anchor={anchor} aria-label="Mention">
+    <TriggerMenuContent side="top" align="start" anchor={anchor} aria-label={label}>
       {/* Inside the popup, so it is on the page only while the popup is. */}
       <TriggerMenuStatus />
       <TriggerMenuList>
-        {[...people, ...others].map((candidate) => (
-          <TriggerMenuItem
-            key={candidate.userId}
-            value={candidate.userId}
-            label={writtenName(candidate.name)}
-            onSelect={(_, details) => onPick(candidate, details.match.start)}
-          >
-            <InitialAvatar userId={candidate.userId} name={candidate.name} size="2xs" />
-            <span className="min-w-0 truncate font-medium">{candidate.name}</span>
-            <PresenceDot presence={mentions.presenceOf(candidate.userId)} />
-            {candidate.inChannel ? null : (
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                Not in this channel
-              </span>
-            )}
-          </TriggerMenuItem>
-        ))}
-        {mentions.inChannel ? (
-          <>
-            {mentions.candidates.length > 0 ? <TriggerMenuSeparator /> : null}
-            <TriggerMenuItem value="channel" label="channel">
-              <span className="font-medium">@channel</span>
-              <span className="min-w-0 truncate text-xs text-muted-foreground">
-                Everyone in {place}
-              </span>
-            </TriggerMenuItem>
-            <TriggerMenuItem value="here" label="here">
-              <span className="font-medium">@here</span>
-              <span className="min-w-0 truncate text-xs text-muted-foreground">
-                Everyone online in {place}
-              </span>
-            </TriggerMenuItem>
-          </>
-        ) : null}
+        {(state) =>
+          state.trigger === emojiTrigger.char ? (
+            <EmojiSuggestionItems
+              values={state.items.flatMap((item) =>
+                typeof item === "object" && "value" in item ? [item.value] : [],
+              )}
+              choices={emoji}
+            />
+          ) : (
+            mentionItems
+          )
+        }
       </TriggerMenuList>
     </TriggerMenuContent>
   );
