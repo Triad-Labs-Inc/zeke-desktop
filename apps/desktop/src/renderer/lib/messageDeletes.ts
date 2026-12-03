@@ -1,4 +1,4 @@
-import { isFinalDeleteRefusal, slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
+import { slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
 import type { ChannelMessagesViewEncoded, MessageDeleteProblem } from "@zeke/shared";
 
 /**
@@ -56,14 +56,6 @@ export const deleteDialogWords = (
 
 /** What a moderator's confirmation adds in a channel synced with Slack. */
 export const deletedInSlackToo = "It will be deleted in Slack too.";
-
-/**
- * Whether a failed delete offers Try again: not for a refusal Slack or
- * Zeke would give again as it is (`isFinalDeleteRefusal`), which offers
- * only Dismiss. The message stays where it is either way.
- */
-export const deleteRetries = (refusal: string | null | undefined) =>
-  !isFinalDeleteRefusal(refusal ?? undefined);
 
 /** What a failed delete says under its message, after "Not deleted." */
 const problemSentences: Readonly<Record<MessageDeleteProblem, string>> = {

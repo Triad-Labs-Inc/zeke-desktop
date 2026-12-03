@@ -37,7 +37,11 @@ import { pageQuery } from "../src/messageRows.ts";
 import { channelSequencesQuery, mainListPageFilter } from "../src/messages.ts";
 import { messageMentions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  deletedForTests,
+  insertMessagesForTests,
+} from "../src/testing.ts";
 import {
   atLocalDatabase,
   analyzePlanDatabase,
@@ -81,7 +85,9 @@ const makeTeam = Effect.gen(function* () {
       sendMessage(access, { clientMessageId: crypto.randomUUID(), text, reply }),
     );
   const remove = (userId: string, channelId: string, messageId: string) =>
-    Effect.flatMap(accessOf(userId, channelId), (access) => deleteMessage(access, { messageId }));
+    Effect.flatMap(accessOf(userId, channelId), (access) =>
+      deleteMessage(access, { messageId }).pipe(Effect.flatMap(deletedForTests)),
+    );
   const countsOf = (userId: string, channelId: string) =>
     Effect.gen(function* () {
       const list = yield* listChannelSequences(yield* memberOf(userId));
@@ -429,7 +435,9 @@ describe("deleting a message", () => {
                 Effect.result(
                   editMessage(access, { messageId: sent.message.id, text: "edited text" }),
                 ),
-                deleteMessage(access, { messageId: sent.message.id }),
+                deleteMessage(access, { messageId: sent.message.id }).pipe(
+                  Effect.flatMap(deletedForTests),
+                ),
               ],
               { concurrency: "unbounded" },
             );

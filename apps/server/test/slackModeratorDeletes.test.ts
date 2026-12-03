@@ -1,8 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
-import { deleteMessage, findChannelAccess, findWorkspaceMember } from "@zeke/db";
-import { makeSlackJobsDueForTests, slackJobsForTests } from "@zeke/db/testing";
+import {
+  deleteMessage,
+  findChannelAccess,
+  findWorkspaceMember,
+  MessageNotDeletable,
+  type ModeratorSlackDelete,
+} from "@zeke/db";
+import {
+  leaveSlackPostForTests,
+  makeSlackJobsDueForTests,
+  slackJobsForTests,
+} from "@zeke/db/testing";
 import {
   ChannelList,
+  ChannelNotFound,
   channelMessagesPath,
   deleteRefusals,
   MessageDeleted,
@@ -22,6 +33,7 @@ import {
   workspaceSlackLinksPath,
 } from "@zeke/shared";
 import { Effect } from "effect";
+import { channelNotFound } from "../src/Channels.ts";
 import type { SlackSetUp } from "../src/Slack.ts";
 import {
   type FakeBotApproval,
@@ -246,6 +258,28 @@ const slackDeletes = (team: SlackTeam, ts: string) =>
     return yield* team.takeQueued();
   });
 
+/** `deleteMessage` of `@zeke/db` as Ada, the owner, with what the route would pass. */
+const deleteAsAda = (
+  team: SlackTeam,
+  linked: Linked,
+  messageId: string,
+  deletedInSlack?: ModeratorSlackDelete,
+) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const member = yield* findWorkspaceMember({
+        workspaceId: team.workspaceId,
+        userId: team.ada.user.id,
+      });
+      const access = yield* findChannelAccess(member, linked.channelId);
+      return yield* deleteMessage(access, {
+        messageId,
+        ...(deletedInSlack === undefined ? {} : { deletedInSlack }),
+      });
+    }),
+  );
+
 /** No log line names the message, its Slack `ts` or its text. */
 const assertQuietLogs = (team: SlackTeam, secrets: ReadonlyArray<string>) => {
   for (const secret of secrets) {
@@ -364,8 +398,15 @@ describe("a moderator's delete of someone else's message, synced with Slack", ()
             ),
             deleteRefusals.notAllowed,
           );
-          const guest = yield* deleteRequest(team, linked, team.mary, posted.id);
-          assert.notStrictEqual(guest.status, 200);
+          // Mary, a guest, is not in general: the one answer of a channel she cannot see.
+          assert.deepStrictEqual(
+            yield* expectJson(
+              yield* deleteRequest(team, linked, team.mary, posted.id),
+              404,
+              ChannelNotFound,
+            ),
+            channelNotFound,
+          );
           const jobsBefore = (yield* jobs(team)).length;
           // As a Slack admin, Ada deletes it there, then here, with no job.
           team.slack.letDeleteAny(team.slack.people.ada.id);
@@ -553,21 +594,159 @@ describe("a moderator's delete of someone else's message, synced with Slack", ()
           const ts = yield* slackTsOfPost(team, posted.id);
           yield* slackDeletes(team, ts);
           const latest = (yield* pageOf(team, linked, team.ada)).latestChange;
-          const answer = yield* onDatabase(
-            team.database,
-            Effect.gen(function* () {
-              const member = yield* findWorkspaceMember({
-                workspaceId: team.workspaceId,
-                userId: team.ada.user.id,
-              });
-              const access = yield* findChannelAccess(member, linked.channelId);
-              return yield* deleteMessage(access, { messageId: posted.id, deletedInSlack: true });
-            }),
-          );
+          const answer = yield* deleteAsAda(team, linked, posted.id, {
+            kind: "person",
+            slackChannelId: general,
+            slackTs: ts,
+          });
+          assert.strictEqual(answer.kind, "deleted");
+          if (answer.kind !== "deleted") {
+            return;
+          }
           assert.isTrue(answer.alreadyDeleted);
           assert.strictEqual(answer.messages[0]?.id, posted.id);
           assert.isNotNull(answer.messages[0]?.deletedAt ?? null);
           assert.strictEqual((yield* pageOf(team, linked, team.ada)).latestChange, latest);
+        }),
+      ),
+    timeout,
+  );
+  it.live(
+    "Zeke Sync's post while the bot is on but not ready: the moderator's own account deletes it",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team, { bot: true });
+            yield* disconnectOwn(team, team.linus);
+            const posted = yield* sent(team, linked, team.linus, "Through the bot");
+            yield* runJobs(team);
+            const ts = yield* slackTsOfPost(team, posted.id);
+            // Slack revokes the bot's token: the bot is no longer ready.
+            const revoked = yield* team.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.tokensRevoked(
+                  team.slack.teams.test.id,
+                  [],
+                  [fakeBotUserId(team.slack.teams.test.id)],
+                ),
+              ),
+            );
+            assert.strictEqual(revoked.status, 200);
+            const calls = deletesInSlack(team).length;
+            // Grace has no account: nobody can delete it in Slack for her.
+            assert.strictEqual(
+              yield* refusalOf(yield* deleteRequest(team, linked, team.grace, posted.id)),
+              slackModeratorDeleteRefusals.noAccount,
+            );
+            assert.lengthOf(deletesInSlack(team), calls);
+            // Ada, a Slack admin, deletes it with her own account.
+            team.slack.letDeleteAny(team.slack.people.ada.id);
+            yield* expectJson(
+              yield* deleteRequest(team, linked, team.ada, posted.id),
+              200,
+              MessageDeleted,
+            );
+            assert.strictEqual(deletesInSlack(team).at(-1)?.userId, team.slack.people.ada.id);
+            assert.isFalse(inSlack(team, ts));
+            assert.isFalse(yield* stillShown(team, linked, posted.id, "Through the bot"));
+          }),
+        botOn,
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a failed post whose call may have gone is on its way; a share of files Slack never named is lost after ten minutes",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* setUp(team);
+          team.slack.letDeleteAny(team.slack.people.ada.id);
+          // Its call may have gone: it may be in Slack, so never Zeke alone.
+          const mayHaveGone = yield* sent(team, linked, team.linus, "May have gone");
+          yield* onDatabase(
+            team.database,
+            leaveSlackPostForTests(mayHaveGone.id, { kind: "failed-may-have-gone" }),
+          );
+          assert.strictEqual(
+            yield* refusalOf(yield* deleteRequest(team, linked, team.ada, mayHaveGone.id)),
+            slackModeratorDeleteRefusals.onItsWay,
+          );
+          assert.isTrue(yield* stillShown(team, linked, mayHaveGone.id, "May have gone"));
+          // Files shared, Slack's event never named the message: waited for a while...
+          const shared = yield* sent(team, linked, team.linus, "Shared files");
+          yield* onDatabase(
+            team.database,
+            leaveSlackPostForTests(shared.id, { kind: "shared-unmapped", secondsAgo: 60 }),
+          );
+          assert.strictEqual(
+            yield* refusalOf(yield* deleteRequest(team, linked, team.ada, shared.id)),
+            slackModeratorDeleteRefusals.onItsWay,
+          );
+          // ...then, past ten minutes, Zeke says it cannot find it there.
+          yield* onDatabase(
+            team.database,
+            leaveSlackPostForTests(shared.id, { kind: "shared-unmapped", secondsAgo: 11 * 60 }),
+          );
+          assert.strictEqual(
+            yield* refusalOf(yield* deleteRequest(team, linked, team.ada, shared.id)),
+            slackModeratorDeleteRefusals.lost,
+          );
+          assert.isTrue(yield* stillShown(team, linked, shared.id, "Shared files"));
+          assert.lengthOf(deletesInSlack(team), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "asked again after Slack's delete, a message Slack holds elsewhere or not yet is never deleted in Zeke alone",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* setUp(team);
+          const posted = yield* sent(team, linked, team.linus, "Mapped");
+          yield* runJobs(team);
+          const ts = yield* slackTsOfPost(team, posted.id);
+          // The first ask plans the delete in Slack and writes nothing.
+          const first = yield* deleteAsAda(team, linked, posted.id);
+          assert.deepStrictEqual(first, {
+            kind: "inSlackFirst",
+            plan: { kind: "person", slackChannelId: general, slackTs: ts },
+          });
+          // Done in Slack at another place than the map holds: Slack first again.
+          const elsewhere = yield* deleteAsAda(team, linked, posted.id, {
+            kind: "person",
+            slackChannelId: general,
+            slackTs: "1700000000.000999",
+          });
+          assert.strictEqual(elsewhere.kind, "inSlackFirst");
+          assert.isTrue(yield* stillShown(team, linked, posted.id, "Mapped"));
+          // A post still on its way when asked again: refused, never deleted here.
+          const onItsWay = yield* sent(team, linked, team.linus, "On its way");
+          const pending = yield* Effect.flip(
+            deleteAsAda(team, linked, onItsWay.id, {
+              kind: "person",
+              slackChannelId: general,
+              slackTs: ts,
+            }),
+          );
+          assert.instanceOf(pending, MessageNotDeletable);
+          assert.strictEqual("reason" in pending ? pending.reason : null, "slack-pending");
+          assert.isTrue(yield* stillShown(team, linked, onItsWay.id, "On its way"));
+          // Done where the map holds it: deleted in Zeke, with no job.
+          const jobsBefore = (yield* jobs(team)).length;
+          const done = yield* deleteAsAda(
+            team,
+            linked,
+            posted.id,
+            first.kind === "inSlackFirst" ? first.plan : undefined,
+          );
+          assert.strictEqual(done.kind, "deleted");
+          assert.isFalse(yield* stillShown(team, linked, posted.id, "Mapped"));
+          assert.lengthOf(yield* jobs(team), jobsBefore);
         }),
       ),
     timeout,

@@ -4,7 +4,6 @@ import {
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
   type Database,
-  type DeletedMessage,
   deleteMessage,
   type EditedMessage,
   type PageBy,
@@ -16,7 +15,8 @@ import {
   listThreadReplies,
   markChannelRead,
   markThreadRead,
-  planModeratorDelete,
+  type MessageDeleteOutcome,
+  type ModeratorSlackDelete,
   type LinkPreviewsSet,
   type ReactionSet,
   type ReplyTo,
@@ -59,10 +59,9 @@ import {
   customEmojiSentences,
 } from "@zeke/shared";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";
 import { fileNotFound } from "./MessageFiles.ts";
-import type { ModeratorDeletePlan } from "./Slack.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
@@ -151,39 +150,19 @@ const accountNeeded = (refusal: { readonly postedAsYou: boolean }) =>
 
 /**
  * The answers to an owner's or admin's delete of another's message in a
- * channel synced with Slack that cannot go to Slack now: nobody can
- * delete it there for them, or its post is not answered yet.
+ * channel synced with Slack that was not done (issue #121): one value per
+ * sentence of `slackModeratorDeleteRefusals`, for this service and the
+ * delete in Slack (`slack/slackModeratorDeletes.ts`).
  */
-const slackModeratorNoAccount = new WorkspaceActionNotAllowed({
-  message: slackModeratorDeleteRefusals.noAccount,
-});
-const slackModeratorOnItsWay = new WorkspaceActionNotAllowed({
-  message: slackModeratorDeleteRefusals.onItsWay,
-});
-
-/**
- * Not an answer: an owner's or admin's delete of another's message in a
- * channel synced with Slack must be done in Slack first
- * (`Messages.planSlackDelete`, then `Slack.deleteForModerator`), then
- * asked again with `deletedInSlack`. The delete route catches it; it holds
- * nothing.
- */
-export class DeleteInSlackFirst extends Schema.TaggedError<
-  DeleteInSlackFirst,
-  { readonly brand: unique symbol }
->()("DeleteInSlackFirst", {}) {}
-
-/** The refusals of a delete, by `MessageNotDeletable`'s reason (`slack-first` is not one). */
-const deleteRefusalOf = (
-  reason: "not-allowed" | "not-text" | "from-slack" | "synced" | "slack-pending",
-) =>
-  ({
-    "not-allowed": notYoursToDelete,
-    "from-slack": fromSlack,
-    synced: slackModeratorNoAccount,
-    "slack-pending": slackModeratorOnItsWay,
-    "not-text": notDeletable,
-  })[reason];
+export const moderatorDeleteRefusals = {
+  refused: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.refused }),
+  noAccount: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.noAccount }),
+  onItsWay: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.onItsWay }),
+  lost: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.lost }),
+  unreachable: new WorkspaceActionNotAllowed({
+    message: slackModeratorDeleteRefusals.unreachable,
+  }),
+} as const;
 
 /** The answer to a message or an edit longer than Slack takes, in a channel synced with Slack. */
 const slackTextTooLong = new SlackTextTooLong({ message: slackTextTooLongMessage });
@@ -200,6 +179,16 @@ const slackWriteFailures = {
  */
 const notYoursToDelete = new WorkspaceActionNotAllowed({ message: deleteRefusals.notAllowed });
 const notDeletable = new WorkspaceActionNotAllowed({ message: deleteRefusals.notText });
+
+/** The refusals of a delete, by `MessageNotDeletable`'s reason. */
+const deleteRefusalOf = {
+  "not-allowed": notYoursToDelete,
+  "not-text": notDeletable,
+  "from-slack": fromSlack,
+  synced: moderatorDeleteRefusals.noAccount,
+  "slack-pending": moderatorDeleteRefusals.onItsWay,
+  "slack-lost": moderatorDeleteRefusals.lost,
+} as const;
 
 /** The answer to reacting to a history line. */
 const notReactable = new WorkspaceActionNotAllowed({ message: reactionRefusals.notText });
@@ -310,30 +299,23 @@ export class Messages extends Context.Service<
      * or admin. A message that is not a message of this channel, or that
      * is already deleted, gets 404 {@link messageNotFound}; one the person
      * may not delete, or a history line, 403 `WorkspaceActionNotAllowed`
-     * with one of `deleteRefusals`' sentences.
+     * with one of `deleteRefusals`' sentences, and a moderator's delete in
+     * a channel synced with Slack that cannot go there now one of
+     * {@link moderatorDeleteRefusals}. A moderator's delete that must go
+     * to Slack first answers `inSlackFirst` with its plan, having written
+     * nothing: the route deletes it in Slack, then asks again with
+     * `deletedInSlack` (`deleteMessage` in `@zeke/db`).
      */
     readonly remove: (
       access: ChannelAccess,
       input: {
         readonly messageId: string;
-        /** The server deleted it in Slack already, in this request (`deleteMessage` in `@zeke/db`). */
-        readonly deletedInSlack?: boolean;
+        readonly deletedInSlack?: ModeratorSlackDelete;
       },
     ) => Effect.Effect<
-      DeletedMessage,
-      ChannelWriteFailure | MessageNotFound | SlackAccountNeeded | DeleteInSlackFirst
+      MessageDeleteOutcome,
+      ChannelWriteFailure | MessageNotFound | SlackAccountNeeded
     >;
-
-    /**
-     * After {@link DeleteInSlackFirst}: where message `messageId` is in
-     * Slack and who deletes it there (`planModeratorDelete` in
-     * `@zeke/db`), with the same refusals as {@link remove}. `undefined`
-     * when it is no longer such a delete: the caller deletes as usual.
-     */
-    readonly planSlackDelete: (
-      access: ChannelAccess,
-      input: { readonly messageId: string },
-    ) => Effect.Effect<ModeratorDeletePlan | undefined, ChannelWriteFailure | MessageNotFound>;
 
     /**
      * The author's "Remove preview" of the link `url` of message
@@ -472,7 +454,6 @@ export class Messages extends Context.Service<
     send: () => Effect.fail(workspacesUnavailable),
     edit: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
-    planSlackDelete: () => Effect.fail(workspacesUnavailable),
     react: () => Effect.fail(workspacesUnavailable),
     setLinkPreviewRemoved: () => Effect.fail(workspacesUnavailable),
     retrySlack: () => Effect.fail(workspacesUnavailable),
@@ -546,27 +527,9 @@ export class Messages extends Context.Service<
             NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
             NoChannelAccess: channelFailures.NoChannelAccess,
             DeletedMessageNotFound: () => Effect.fail(messageNotFound),
-            MessageNotDeletable: (refusal) =>
-              refusal.reason === "slack-first"
-                ? Effect.fail(new DeleteInSlackFirst())
-                : Effect.fail(deleteRefusalOf(refusal.reason)),
+            MessageNotDeletable: (refusal) => Effect.fail(deleteRefusalOf[refusal.reason]),
             SlackAccountNeeded: accountNeeded,
             SlackBotPostOff: () => Effect.fail(slackBotPostOff),
-          }),
-        ),
-
-      planSlackDelete: (access, input) =>
-        run(planModeratorDelete(access, { ...input, slackBot })).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
-            NoChannelAccess: channelFailures.NoChannelAccess,
-            DeletedMessageNotFound: () => Effect.fail(messageNotFound),
-            MessageNotDeletable: (refusal) =>
-              // `slack-first` is never this step's answer: it plans that very delete.
-              Effect.fail(
-                deleteRefusalOf(refusal.reason === "slack-first" ? "synced" : refusal.reason),
-              ),
           }),
         ),
 

@@ -1224,7 +1224,7 @@ export const deleteSlackMessage = (
         const deleted = yield* tombstoneMessage(tx, scopeOf(linked), found.row);
         const outcome: SlackDeleteOutcome = {
           kind: "deleted",
-          deleted: { ...deleted, removedFiles },
+          deleted: { kind: "deleted", ...deleted, removedFiles },
           place: placeOf(linked, channel.visibility),
         };
         return outcome;

@@ -338,42 +338,107 @@ export const checkSlackPost = (
   chooseSlackPoster(authorKind, sync).pipe(Effect.tap(() => checkSlackLength(text)));
 
 /**
- * The statement of {@link slackPosterOf}, for its plan test: the map's
- * unique index on the message, then `slack_outbound_message_idx`.
+ * How long a post of files Slack shared may stay unmapped (`done` with
+ * `files_shared_at` and no `slack_ts`) before Zeke stops waiting for
+ * Slack's event of it: an owner's or admin's delete then says Zeke cannot
+ * find it in Slack ({@link SlackPost.shareLost}).
  */
-export const slackPosterStatement = (scope: ChannelScope, messageId: string) =>
-  sql`select coalesce(
-      (select coalesce(mapped.posted_by, 'person') from slack_messages as mapped
-        where mapped.message_id = ${messageId}::uuid),
-      (select job.poster from ${slackOutbound} as job
-        where job.message_id = ${messageId}::uuid
-          and job.channel_id = ${scope.channelId}::uuid
-          and job.kind = 'post'
-          and job.state in ('queued', 'posting', 'unknown', 'done')
-        order by job.created_at desc
-        limit 1)
-    ) as poster`;
+const unmappedShareLostSeconds = 10 * 60;
+
+/** Where a message stands in Slack, as one statement reads it ({@link slackPostOf}). */
+export interface SlackPost {
+  /**
+   * Who posted it: the map's `posted_by` (`person` for a row from Slack,
+   * or one written before it), else its newest post's `poster` while not
+   * given up; `undefined` for a message not in Slack nor on its way.
+   */
+  readonly poster: SlackPoster | undefined;
+  /** Where the map holds it in Slack, or `undefined` while it is not mapped. */
+  readonly place: { readonly slackChannelId: string; readonly slackTs: string } | undefined;
+  /**
+   * A post of it failed after its call may have gone (its sent text kept,
+   * or `share_may_have_gone`): it may be in Slack all the same.
+   */
+  readonly mayHaveGone: boolean;
+  /**
+   * Its post shared files and Slack's event never named the message, for
+   * longer than {@link unmappedShareLostSeconds}: Zeke cannot find it there.
+   */
+  readonly shareLost: boolean;
+}
+
+/**
+ * The statement of {@link slackPostOf}, for its plan test: the map's
+ * unique index on the message, then `slack_outbound_message_idx` for its
+ * newest post not given up and for a failed one whose call may have gone.
+ */
+export const slackPostStatement = (scope: ChannelScope, messageId: string) =>
+  sql`select mapped.slack_channel_id, mapped.slack_ts,
+      coalesce(
+        case when mapped.message_id is not null then coalesce(mapped.posted_by, 'person') end,
+        post.poster
+      ) as poster,
+      coalesce(post.state = 'done' and post.slack_ts is null
+        and post.files_shared_at < now() - make_interval(secs => ${unmappedShareLostSeconds}),
+        false) as share_lost,
+      exists (select 1 from ${slackOutbound} as failed
+        where failed.message_id = ${messageId}::uuid
+          and failed.channel_id = ${scope.channelId}::uuid
+          and failed.kind = 'post'
+          and failed.state = 'failed'
+          and (failed.sent_text is not null or failed.share_may_have_gone)) as may_have_gone
+    from (select 1) as one
+    left join slack_messages as mapped
+      on mapped.message_id = ${messageId}::uuid
+        and mapped.channel_id = ${scope.channelId}::uuid
+    left join lateral (
+      select job.poster, job.state, job.slack_ts, job.files_shared_at
+      from ${slackOutbound} as job
+      where job.message_id = ${messageId}::uuid
+        and job.channel_id = ${scope.channelId}::uuid
+        and job.kind = 'post'
+        and job.state in ('queued', 'posting', 'unknown', 'done')
+      order by job.created_at desc
+      limit 1
+    ) as post on true`;
+
+/** {@link SlackPost} of message `messageId`, in one statement ({@link slackPostStatement}). */
+export const slackPostOf = (
+  tx: Transaction,
+  scope: ChannelScope,
+  messageId: string,
+): Effect.Effect<SlackPost, DatabaseError> =>
+  tx
+    .execute<{
+      readonly slack_channel_id: string | null;
+      readonly slack_ts: string | null;
+      readonly poster: string | null;
+      readonly share_lost: boolean;
+      readonly may_have_gone: boolean;
+    }>(slackPostStatement(scope, messageId), "objects")
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]): SlackPost => ({
+        poster: row?.poster === "bot" ? "bot" : row?.poster === "person" ? "person" : undefined,
+        place:
+          row?.slack_channel_id == null || row.slack_ts === null
+            ? undefined
+            : { slackChannelId: row.slack_channel_id, slackTs: row.slack_ts },
+        mayHaveGone: row?.may_have_gone === true,
+        shareLost: row?.share_lost === true,
+      })),
+    );
 
 /**
  * Who posted message `messageId` to Slack, when it is there or on its way
- * ({@link isInSlack}): the map's `posted_by` (`person` for a row from
- * Slack, or one written before it), else its newest post's `poster` while
- * not given up. `undefined` for a message not in Slack. One statement
- * ({@link slackPosterStatement}).
+ * ({@link isInSlack}): {@link SlackPost.poster}.
  */
 const slackPosterOf = (
   tx: Transaction,
   scope: ChannelScope,
   messageId: string,
 ): Effect.Effect<SlackPoster | undefined, DatabaseError> =>
-  tx
-    .execute<{ readonly poster: string | null }>(slackPosterStatement(scope, messageId), "objects")
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) =>
-        row?.poster === "bot" ? "bot" : row?.poster === "person" ? "person" : undefined,
-      ),
-    );
+  slackPostOf(tx, scope, messageId).pipe(Effect.map((post) => post.poster));
 
 /** Who an edit or a delete in a synced channel goes as, and whether its message is in Slack. */
 export interface SlackChange {

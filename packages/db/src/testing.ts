@@ -22,6 +22,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { tsMicros } from "./historyBand.ts";
+import type { DeletedMessage, MessageDeleteOutcome } from "./messageDeletes.ts";
 import {
   channelMembers,
   channels,
@@ -1256,6 +1257,37 @@ export const messageFilesOfWorkspaceForTests = (workspaceId: string) =>
   });
 
 /**
+ * Puts the post of message `messageId` (not mapped yet) where a lost
+ * answer leaves it, as only time and Slack's silence would: `failed` after
+ * a call that may have gone (its sent text kept), or `done` having shared
+ * files Slack's event never named, `secondsAgo` ago. For tests only.
+ */
+export const leaveSlackPostForTests = (
+  messageId: string,
+  left:
+    | { readonly kind: "failed-may-have-gone" }
+    | { readonly kind: "shared-unmapped"; readonly secondsAgo: number },
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackOutbound)
+      .set(
+        left.kind === "failed-may-have-gone"
+          ? { state: "failed", failure: "unavailable", sentText: "sent", leaseUntil: null }
+          : {
+              state: "done",
+              slackTs: null,
+              slackFileIds: ["F0000TEST01"],
+              filesSharedAt: sql`now() - make_interval(secs => ${left.secondsAgo})`,
+              leaseUntil: null,
+            },
+      )
+      .where(and(eq(slackOutbound.messageId, messageId), eq(slackOutbound.kind, "post")))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
  * Inserts a second post of the message job `jobId` names, still to do, as
  * no shipped path does: the unique index allows at most one. For tests
  * only.
@@ -1716,3 +1748,13 @@ export const fillCustomEmojiForTests = (workspaceId: string, count: number) =>
       )
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * A delete's answer a test expects done in Zeke: one that must go to
+ * Slack first (`inSlackFirst`, a moderator's delete in a synced channel)
+ * is a defect of the test.
+ */
+export const deletedForTests = (outcome: MessageDeleteOutcome): Effect.Effect<DeletedMessage> =>
+  outcome.kind === "deleted"
+    ? Effect.succeed(outcome)
+    : Effect.die(new Error("The delete wants Slack first."));

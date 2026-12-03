@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { slackModeratorDeleteRefusals } from "@zeke/shared/workspacePermissions";
+import {
+  isFinalDeleteRefusal,
+  slackModeratorDeleteRefusals,
+} from "@zeke/shared/workspacePermissions";
 import {
   deleteDialogWords,
   deleteProblemLine,
-  deleteRetries,
   offersEdit,
 } from "../src/renderer/lib/messageDeletes.ts";
 
@@ -47,11 +49,12 @@ describe("a moderator's delete in a channel synced with Slack", () => {
   });
 
   it("offers Try again unless Slack or Zeke would refuse it again as it is", () => {
-    assert.isFalse(deleteRetries(slackModeratorDeleteRefusals.refused));
-    assert.isFalse(deleteRetries(slackModeratorDeleteRefusals.noAccount));
-    assert.isTrue(deleteRetries(slackModeratorDeleteRefusals.unreachable));
-    assert.isTrue(deleteRetries(slackModeratorDeleteRefusals.onItsWay));
-    assert.isTrue(deleteRetries(null));
+    assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.refused));
+    assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.noAccount));
+    assert.isTrue(isFinalDeleteRefusal(slackModeratorDeleteRefusals.lost));
+    assert.isFalse(isFinalDeleteRefusal(slackModeratorDeleteRefusals.unreachable));
+    assert.isFalse(isFinalDeleteRefusal(slackModeratorDeleteRefusals.onItsWay));
+    assert.isFalse(isFinalDeleteRefusal(null));
   });
 });
 

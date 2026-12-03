@@ -531,6 +531,7 @@ export {
   conversationPeopleLimit,
   grantableRoles,
   isAlwaysInGeneral,
+  isFinalDeleteRefusal,
   isSingleUseInvite,
   type PersonForConversation,
   type PersonInChannel,
@@ -539,7 +540,6 @@ export {
   slackBotPostOffRefusal,
   slackMessageRefusal,
   slackModeratorDeleteRefusals,
-  isFinalDeleteRefusal,
   slackPostedAsYouRefusal,
   slackTextTooLongMessage,
 } from "./workspacePermissions.ts";

@@ -1,6 +1,7 @@
 import {
   type ChannelMessagesViewEncoded,
   deleteAsOf,
+  isFinalDeleteRefusal,
   type MessageViewEncoded,
   type OlderMessagesStatus,
   slackMessageRefusal,
@@ -12,7 +13,6 @@ import { historyLineText } from "../lib/conversations.ts";
 import {
   deletedMessageText,
   deleteProblemLine,
-  deleteRetries,
   deletesById,
   deletingLabel,
   offersEdit,
@@ -816,6 +816,8 @@ const MessageRow = memo(function MessageRow({
   const editFailedShown = editStatus === "failed" && !isEditing;
   const draftLineShown = !editFailedShown && draftNotSaved && !isEditing;
   const deleteFailedShown = deleteStatus === "failed" && !isEditing;
+  // A refusal Slack or Zeke would give again as it is: Dismiss alone.
+  const deleteFinal = isFinalDeleteRefusal(deleteServerRefusal);
   const announceEditFailed = useAnnouncedLine(editFailedShown);
   const announceDraftLine = useAnnouncedLine(draftLineShown);
   const announceDeleteFailed = useAnnouncedLine(deleteFailedShown);
@@ -1030,11 +1032,9 @@ const MessageRow = memo(function MessageRow({
               line={deleteProblemLine(deleteProblem, deleteServerRefusal)}
               announce={announceDeleteFailed}
               retrying="Deleting"
-              onRetry={deleteRetries(deleteServerRefusal) ? onRetryDelete : undefined}
+              onRetry={deleteFinal ? undefined : onRetryDelete}
               onCancel={onCancelDelete}
-              {...(deleteRetries(deleteServerRefusal)
-                ? {}
-                : { cancelLabel: "Dismiss", cancelling: "Dismissing" })}
+              {...(deleteFinal ? { cancelLabel: "Dismiss", cancelling: "Dismissing" } : {})}
             />
           ) : null}
           {showsReactions ? (

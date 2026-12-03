@@ -427,26 +427,31 @@ export const slackBotPostOffRefusal =
  * - `refused`: Slack refused the delete (`cant_delete_message` and the
  *   like): that account may not delete it there.
  * - `noAccount`: neither the bot nor an own account can delete it there.
- * - `onItsWay`: its post to Slack has not been answered yet, so Zeke does
- *   not know which message to delete there.
- * - `unreachable`: Slack could not be reached, or asked Zeke to wait.
+ * - `onItsWay`: it may be in Slack, but Zeke does not know where yet: its
+ *   post is not answered, or a post whose call may have gone failed.
+ * - `lost`: its post of files was shared, and Slack never named the
+ *   message, for over ten minutes.
+ * - `unreachable`: Slack could not be reached, or asked Zeke to wait; the
+ *   call may have gone through.
  */
 export const slackModeratorDeleteRefusals = {
   refused: "Slack didn't let you delete this. Delete it in Slack, and it disappears here too.",
   noAccount:
     "Zeke can't delete this message in Slack for you. Connect your Slack, or delete it in Slack, and it disappears here too.",
   onItsWay: "This message is still on its way to Slack. Try again in a moment.",
-  unreachable: "Slack could not be reached, so nothing was deleted. Try again.",
+  lost: "Zeke can't find this message in Slack. Delete it in Slack, and it disappears here too.",
+  unreachable: "Slack could not be reached. Try again.",
 } as const;
 
 /**
- * Whether a refused delete is worth trying again as it is: a
- * {@link slackModeratorDeleteRefusals} sentence that says to wait. The
- * other two will be refused again, so the window offers only Dismiss.
+ * Whether a refused delete is final: a {@link slackModeratorDeleteRefusals}
+ * sentence Slack or Zeke would give again as it is, so the window offers
+ * only Dismiss. The others say to wait and try again.
  */
-export const isFinalDeleteRefusal = (sentence: string | undefined) =>
+export const isFinalDeleteRefusal = (sentence: string | null | undefined) =>
   sentence === slackModeratorDeleteRefusals.refused ||
-  sentence === slackModeratorDeleteRefusals.noAccount;
+  sentence === slackModeratorDeleteRefusals.noAccount ||
+  sentence === slackModeratorDeleteRefusals.lost;
 
 /** The refusal of a message or an edit longer than Slack takes, in a channel synced with Slack. */
 export const slackTextTooLongMessage =
@@ -472,17 +477,18 @@ export const deleteAsOf = (
   },
   moderates: boolean,
   /**
-   * The channel is synced with Slack: a moderator's delete goes to Slack
-   * first (`slackModeratorDeleteRefusals`), so a message from Slack may be
-   * deleted too. Once it is not synced, a message from Slack is changed in
-   * Slack only.
+   * They moderate a channel synced with Slack
+   * (`ChannelMessagesView.slackModerated`): a moderator's delete goes to
+   * Slack first (`slackModeratorDeleteRefusals`), so a message from Slack
+   * may be deleted too. Once it is not synced, a message from Slack is
+   * changed in Slack only.
    */
-  slackSynced = false,
+  slackModerated = false,
 ): "own" | "moderator" | null => {
   if (message.canEdit) {
     return "own";
   }
-  if (message.fromSlack === true && !slackSynced) {
+  if (message.fromSlack === true && !slackModerated) {
     return null;
   }
   return moderates && !message.deleted && message.event === null ? "moderator" : null;

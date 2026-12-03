@@ -1,4 +1,4 @@
-import type { ChannelAccess, ChannelMessagePage, PageBy } from "@zeke/db";
+import type { ChannelAccess, ChannelMessagePage, PageBy, WorkspaceMember } from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -23,14 +23,13 @@ import {
   SlackSyncRetried,
   ThreadPage,
   ThreadReadPosition,
-  WorkspaceActionNotAllowed,
-  slackModeratorDeleteRefusals,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
 import { readLinkPreviewsLater, routeLinkPreviews } from "./linkPreviewRoutes.ts";
@@ -41,7 +40,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { Messages } from "./Messages.ts";
+import { Messages, moderatorDeleteRefusals } from "./Messages.ts";
 import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
@@ -515,37 +514,27 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
 
 /**
  * A delete, and for an owner's or admin's delete of another's message in
- * a channel synced with Slack (`DeleteInSlackFirst`) the delete in Slack
- * first, in this request (`Slack.deleteForModerator`), then in Zeke with
- * `deletedInSlack`: Zeke never removes a message from Zeke alone while it
- * is in Slack, and a refusal from Slack leaves it everywhere. A plan that
- * is no longer such a delete deletes as usual, once; asked to go to Slack
- * again, it answers that Slack could not be reached.
+ * a channel synced with Slack that answers `inSlackFirst`, the delete in
+ * Slack first, in this request (`Slack.deleteForModerator`), then in Zeke
+ * with `deletedInSlack`: Zeke never removes a message from Zeke alone
+ * while it is in Slack, and a refusal from Slack leaves it everywhere.
+ * Should the second ask want Slack again (where the map holds it moved
+ * meanwhile), it is refused as on its way: nothing is deleted in Zeke.
  */
-const removeMessage = (access: ChannelAccess, messageId: string) =>
+const removeMessage = (member: WorkspaceMember, access: ChannelAccess, messageId: string) =>
   Effect.gen(function* () {
     const messages = yield* Messages;
-    return yield* messages.remove(access, { messageId }).pipe(
-      Effect.catchTag("DeleteInSlackFirst", () =>
-        Effect.gen(function* () {
-          const plan = yield* messages.planSlackDelete(access, { messageId });
-          if (plan !== undefined) {
-            yield* (yield* Slack).deleteForModerator(
-              { workspaceId: access.workspaceId, userId: access.userId },
-              plan,
-            );
-          }
-          return yield* messages.remove(access, { messageId, deletedInSlack: plan !== undefined });
-        }),
-      ),
-      Effect.catchTag("DeleteInSlackFirst", () => Effect.fail(slackDeleteUnreachable)),
-    );
+    const first = yield* messages.remove(access, { messageId });
+    if (first.kind === "deleted") {
+      return first;
+    }
+    yield* (yield* Slack).deleteForModerator(member, first.plan);
+    const after = yield* messages.remove(access, { messageId, deletedInSlack: first.plan });
+    if (after.kind === "deleted") {
+      return after;
+    }
+    return yield* moderatorDeleteRefusals.onItsWay;
   });
-
-/** A moderator's delete that wanted Slack twice: as if Slack could not be reached. */
-const slackDeleteUnreachable = new WorkspaceActionNotAllowed({
-  message: slackModeratorDeleteRefusals.unreachable,
-});
 
 /**
  * `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`,
@@ -553,10 +542,11 @@ const slackDeleteUnreachable = new WorkspaceActionNotAllowed({
  */
 const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
-    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const member = yield* signedInMember(rawWorkspaceId);
+    const access = yield* (yield* Channels).accessTo(member, rawChannelId);
     const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType;
-    const deleted = yield* removeMessage(access, rawMessageId);
+    const deleted = yield* removeMessage(member, access, rawMessageId);
     if (deleted.alreadyDeleted !== true) {
       yield* tellMessageDeleted(access, deleted);
     }

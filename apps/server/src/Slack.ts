@@ -42,6 +42,7 @@ import {
   listStuckSlackFiles,
   type FileObjects,
   markSlackAccountDead,
+  type ModeratorSlackDelete,
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
   markSlackAppUninstalled,
@@ -74,8 +75,6 @@ import {
   sweepSlackConnectAttempts,
   unlinkSlackChannel,
   type WorkspaceMember,
-  pauseSlackMethod as pauseSlackMethodIn,
-  slackPauseLeft as slackPauseLeftOf,
 } from "@zeke/db";
 import {
   ChannelNameTaken,
@@ -117,11 +116,7 @@ import {
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
-import {
-  canImportSlackEmoji,
-  canManageSlack,
-  slackModeratorDeleteRefusals,
-} from "@zeke/shared/workspacePermissions";
+import { canImportSlackEmoji, canManageSlack } from "@zeke/shared/workspacePermissions";
 import { grantsBotInvites, slackBotUsername } from "@zeke/shared/slackBot";
 import { slackIconPath } from "@zeke/shared/slackIcons";
 import { Context, DateTime, Duration, Effect, Option, Redacted, Result } from "effect";
@@ -195,6 +190,7 @@ import { toPersonInput } from "./slack/slackUsers.ts";
 import { Rooms } from "./Rooms.ts";
 import { makeSlackInbox } from "./slack/slackInbox.ts";
 import { makeBotMembership } from "./slack/slackBotMembership.ts";
+import { makeModeratorSlackDelete } from "./slack/slackModeratorDeletes.ts";
 import {
   defaultHistorySettings,
   type HistorySettings,
@@ -279,25 +275,6 @@ const teamTaken = new SlackTeamTaken({
 const alreadyConnected = new SlackAlreadyConnected({
   message: "This workspace is connected to another Slack workspace. Disconnect it first.",
 });
-
-/** The refusals of a moderator's delete in Slack, one value each (`deleteForModerator`). */
-const moderatorDeleteRefusal = {
-  refused: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.refused }),
-  noAccount: new WorkspaceActionNotAllowed({ message: slackModeratorDeleteRefusals.noAccount }),
-  unreachable: new WorkspaceActionNotAllowed({
-    message: slackModeratorDeleteRefusals.unreachable,
-  }),
-} as const;
-
-/** Where a moderator's delete goes in Slack, and who makes it (`planModeratorDelete`). */
-export type ModeratorDeletePlan =
-  | { readonly kind: "bot"; readonly slackChannelId: string; readonly slackTs: string }
-  | {
-      readonly kind: "person";
-      readonly slackChannelId: string;
-      readonly slackTs: string;
-      readonly token: EncryptedSlackToken;
-    };
 
 const accountInUse = new WorkspaceActionNotAllowed({
   message: "That Slack account is already connected for another person in this workspace.",
@@ -933,21 +910,13 @@ export class Slack extends Context.Service<
 
     /**
      * An owner's or admin's delete of someone else's message in a channel
-     * synced with Slack, done in Slack first, in the request (issue #121;
-     * `planModeratorDelete` in `@zeke/db` says who deletes it): as the
-     * Zeke Sync bot (its own post), or with the moderator's own token.
-     * Succeeds once Slack deleted it, or says it is gone already
-     * (`message_not_found`); Zeke then deletes it with `deletedInSlack`.
-     * Otherwise 403 `WorkspaceActionNotAllowed` with one of
-     * `slackModeratorDeleteRefusals`, and nothing is deleted anywhere:
-     * Slack refused (`refused`), no token can do it (`noAccount`, also a
-     * dead token, which is marked), or Slack is out of reach or paused
-     * `chat.delete` (`unreachable`; its `Retry-After` is saved in
-     * `slack_pauses` for every caller).
+     * synced with Slack, done in Slack first, in the request, as the plan
+     * of `deleteMessage` in `@zeke/db` says (`slack/slackModeratorDeletes.ts`
+     * says the answers). Zeke then deletes it with `deletedInSlack`.
      */
     readonly deleteForModerator: (
-      owner: { readonly workspaceId: string; readonly userId: string },
-      plan: ModeratorDeletePlan,
+      member: WorkspaceMember,
+      plan: ModeratorSlackDelete,
     ) => Effect.Effect<void, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
 
     /** Whether a request to the events address is Slack's (`slackSignature.ts`). */
@@ -1685,66 +1654,13 @@ export class Slack extends Context.Service<
         );
       });
 
-    const deleteForModerator = (
-      owner: { readonly workspaceId: string; readonly userId: string },
-      plan: ModeratorDeletePlan,
-    ): Effect.Effect<void, WorkspaceActionNotAllowed | WorkspacesUnavailable> =>
-      Effect.gen(function* () {
-        if (setUp === undefined) {
-          return yield* moderatorDeleteRefusal.noAccount;
-        }
-        const method = "chat.delete";
-        // Slack's limit is per app, workspace and method, whatever the token.
-        const paused = yield* run(slackPauseLeftOf(owner.workspaceId, method)).pipe(
-          Effect.catchTags(databaseFailures),
-        );
-        if (paused > 0) {
-          return yield* moderatorDeleteRefusal.unreachable;
-        }
-        const target = { slackChannelId: plan.slackChannelId, ts: plan.slackTs };
-        const call = (token: Redacted.Redacted) => slackApi.deleteMessage(token, target);
-        const deleted: Effect.Effect<boolean, SlackCallFailure | WorkspacesUnavailable> =
-          plan.kind === "bot"
-            ? withBotToken(owner.workspaceId, call).pipe(Effect.map(Option.isSome))
-            : withStoredToken(
-                setUp.tokenKeyBytes,
-                { workspaceId: owner.workspaceId, userId: owner.userId },
-                plan.token,
-                call,
-              ).pipe(Effect.as(true));
-        const outcome = yield* deleted.pipe(
-          Effect.map((done) => (done ? ("deleted" as const) : ("no-token" as const))),
-          Effect.catchTags({
-            // Gone in Slack already: Zeke follows.
-            SlackRefused: (refused) =>
-              Effect.succeed(
-                refused.code === "message_not_found" ? ("deleted" as const) : ("refused" as const),
-              ),
-            SlackNotInChannel: () => Effect.succeed("refused" as const),
-            SlackMissingScope: () => Effect.succeed("refused" as const),
-            // Marked dead by `withStoredToken`.
-            SlackTokenRevoked: () => Effect.succeed("no-token" as const),
-            SlackUnavailable: () => Effect.succeed("unreachable" as const),
-            SlackRateLimited: (limited) =>
-              run(pauseSlackMethodIn(owner.workspaceId, method, limited.retryAfterSeconds)).pipe(
-                Effect.catchTags(databaseFailures),
-                Effect.andThen(
-                  Effect.logWarning("A moderator's delete in Slack was rate limited."),
-                ),
-                Effect.as("unreachable" as const),
-              ),
-          }),
-        );
-        if (outcome === "deleted") {
-          return yield* Effect.void;
-        }
-        yield* Effect.logInfo("A moderator's delete was not done in Slack.");
-        return yield* outcome === "refused"
-          ? moderatorDeleteRefusal.refused
-          : outcome === "no-token"
-            ? moderatorDeleteRefusal.noAccount
-            : moderatorDeleteRefusal.unreachable;
-      });
+    const deleteForModerator = makeModeratorSlackDelete({
+      setUp: setUp !== undefined,
+      run: (query) => run(query).pipe(Effect.catchTags(databaseFailures)),
+      slackApi,
+      withAccountToken,
+      withBotToken,
+    });
 
     /** A connected account's token for a read that acts for nobody (`listSlackReadTokens`). */
     const withReadToken = <A, E = SlackCallFailure>(

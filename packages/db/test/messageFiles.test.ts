@@ -61,6 +61,7 @@ import { mainListPageFilter } from "../src/messages.ts";
 import { messageFiles, messages, type WorkspaceRole } from "../src/schema.ts";
 import {
   addWorkspaceMemberForTests,
+  deletedForTests,
   deleteMessageAsBeforeFilesForTests,
   insertRemovingFilesForTests,
 } from "../src/testing.ts";
@@ -298,7 +299,9 @@ describe("starting an upload", () => {
           for (let index = 0; index < fileUploadsPerMinute; index += 1) {
             const sentFile = yield* team.upload(grace, team.generalId, { kind: null });
             const sent = yield* team.send(grace, team.generalId, "", [sentFile]);
-            const deleted = yield* deleteMessage(graceAccess, { messageId: sent.message.id });
+            const deleted = yield* deleteMessage(graceAccess, { messageId: sent.message.id }).pipe(
+              Effect.flatMap(deletedForTests),
+            );
             yield* forgetFiles(deleted.removedFiles.map((file) => file.fileId));
           }
           const stillCounted = yield* Effect.result(
@@ -682,7 +685,9 @@ describe("sending with files", () => {
           // Linus can download it; after the delete nobody can, and the
           // tombstone carries no files.
           assert.strictEqual((yield* findReadableFile(access, file)).fileId, file);
-          const deleted = yield* deleteMessage(ada, { messageId: reply.message.id });
+          const deleted = yield* deleteMessage(ada, { messageId: reply.message.id }).pipe(
+            Effect.flatMap(deletedForTests),
+          );
           assert.lengthOf(deleted.removedFiles, 1);
           const removedId = deleted.removedFiles[0]?.fileId ?? "";
           assert.strictEqual((yield* rowOf(removedId))?.status, "removing");
@@ -1034,7 +1039,9 @@ describe("copying a conversation's history", () => {
             assert.instanceOf(refused.failure, EditEmptiesMessage);
           }
           // Deleted, it is a tombstone with no count, read or stored.
-          const gone = yield* deleteMessage(copy, { messageId: aloneCopy?.id ?? "" });
+          const gone = yield* deleteMessage(copy, { messageId: aloneCopy?.id ?? "" }).pipe(
+            Effect.flatMap(deletedForTests),
+          );
           assert.strictEqual(gone.messages[0]?.filesNotCopied, 0);
           const stored = (yield* storedRows(added.conversation.id)).find(
             (row) => row.sequence === alone.message.sequence,

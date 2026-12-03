@@ -308,16 +308,17 @@ const editableOnScreen = (current: MessagesState, messageId: string) => {
  * The saved message `messageId` of the channel on screen the person may
  * delete, in the main list or the open thread, by the window's own rule
  * (`deleteAsOf`, with `moderates`: they may delete others' messages
- * there, and `slackSynced`: in Slack too); `undefined` otherwise.
+ * there, and `slackModerated`: the channel is synced with Slack too);
+ * `undefined` otherwise.
  */
 const deletableOnScreen = (
   current: MessagesState,
   messageId: string,
   moderates: boolean,
-  slackSynced: boolean,
+  slackModerated: boolean,
 ) => {
   const found = heldMessage(current, messageId);
-  return found !== undefined && deleteAsOf(found, moderates, slackSynced) !== null
+  return found !== undefined && deleteAsOf(found, moderates, slackModerated) !== null
     ? found
     : undefined;
 };
@@ -590,8 +591,8 @@ const makeMessages = Effect.gen(function* () {
   // whenever either changes (`refreshModeration`), never with a request.
   // With it, whether a message from Slack may be changed there from Zeke:
   // `false` once the list says the channel is not synced with Slack.
-  // And whether the person moderates a channel synced with Slack
-  // (`slackModerated`), where their delete of another's message goes to
+  // And `slackModerated`: they moderate (`moderates`) and the channel is
+  // synced with Slack, where their delete of another's message goes to
   // Slack first, on the server, and a message from Slack is theirs to
   // delete too.
   let moderation:
@@ -616,7 +617,7 @@ const makeMessages = Effect.gen(function* () {
   const slackWritableIn = (key: ChannelKey) =>
     moderation === undefined || moderation.key !== channelKeyText(key) || moderation.slackWritable;
 
-  /** Whether the person deletes others' messages in `key` in Slack too (it is synced). */
+  /** Whether the person moderates `key` and it is synced with Slack (`moderation`). */
   const slackModeratedIn = (key: ChannelKey) =>
     moderation !== undefined && moderation.key === channelKeyText(key) && moderation.slackModerated;
 
@@ -650,7 +651,7 @@ const makeMessages = Effect.gen(function* () {
       onList?.slack === undefined
         ? undefined
         : onList.slack !== null && onList.slack.synced !== false;
-    const wouldModerate =
+    const moderates =
       role !== undefined &&
       onList !== undefined &&
       canDeleteMessage({
@@ -658,8 +659,7 @@ const makeMessages = Effect.gen(function* () {
         role,
         kind: onList.conversation === null ? "channel" : "conversation",
       });
-    const moderates = wouldModerate;
-    const slackModerated = wouldModerate && synced === true;
+    const slackModerated = moderates && synced === true;
     const key = channelKeyText(target);
     const slackWritable = synced !== false;
     const changed =
