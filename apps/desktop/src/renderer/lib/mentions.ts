@@ -25,8 +25,8 @@ export interface NamedPerson {
  * What the mentions of one text show by: the people's names by user id,
  * whether `<!channel>` and `<!here>` are mentions there, who is looking
  * (their mention is the solid chip), and whether the message counts as a
- * mention of them (`readerMentioned`, the message's `mentionsReader`):
- * then `<!channel>` and `<!here>` reached them and are solid too.
+ * mention of them (`readerMentioned`, the message's `mentionsReader`),
+ * from which `mentionLook` tells whether a broadcast reached them.
  */
 export interface MentionNames {
   readonly names: ReadonlyMap<string, string>;
@@ -46,7 +46,7 @@ export const noMentionNames = (readerId: string): MentionNames => ({
 });
 
 /**
- * How a mention is drawn (`mention-chip` in `styles.css`): `other`, a
+ * How a mention is drawn (`mention-chip.tsx`): `other`, a
  * tinted clay chip, for someone else; `you`, a solid clay chip, for the
  * person looking and for `@channel` and `@here` that reached them.
  */
@@ -63,9 +63,9 @@ export interface MentionLook {
  * the solid chip when it is the person looking; one `names` does not know
  * (an account deleted since, or an id that was never a member) shows as
  * `@unknown` on the tinted chip. `<!channel>` and `<!here>` show as chips
- * where they count (solid when the message counts as a mention of the
- * person looking), and as their plain words where they do not (a
- * conversation).
+ * where they count, and as their plain words where they do not (a
+ * conversation). A broadcast is solid only when it reached the person
+ * looking ({@link broadcastReachedReader}).
  */
 export const mentionLook = (token: MentionToken, names: MentionNames): MentionLook => {
   if (token.kind === "person") {
@@ -77,9 +77,23 @@ export const mentionLook = (token: MentionToken, names: MentionNames): MentionLo
   const counts = token.kind === "channel" ? names.channel : names.here;
   return {
     text: token.kind === "channel" ? "@channel" : "@here",
-    chip: counts ? (names.readerMentioned ? "you" : "other") : null,
+    chip: counts ? (broadcastReachedReader(token.kind, names) ? "you" : "other") : null,
   };
 };
+
+/**
+ * Whether a broadcast that counted reached the person looking, as far as
+ * the message says: it says only whether it counts as a mention of them
+ * at all (`readerMentioned`), not why. `<!channel>` reaches everyone in
+ * the channel, so it reached them whenever the message mentions them.
+ * `<!here>` reaches only those online: it reached them only when nothing
+ * else in the message could have mentioned them (their own name, or
+ * `<!channel>`). With either beside it, `@here` stays tinted even when it
+ * did reach them, which only the server's own reason could tell.
+ */
+const broadcastReachedReader = (kind: "channel" | "here", names: MentionNames) =>
+  names.readerMentioned &&
+  (kind === "channel" || (!names.channel && !names.names.has(names.readerId)));
 
 /** What a saved message mentions, as the main process sends it. */
 interface MessageMentions {
@@ -114,12 +128,13 @@ const partsOf = (key: string): ReadonlyArray<string> => {
 
 /**
  * The names a saved message shows its mentions by, from {@link mentionsKeyOf}'s
- * string; `readerMentioned` is the message's `mentionsReader`.
+ * string; `readerMentioned` is the message's `mentionsReader` (`false`
+ * where only the words matter: a copy, the editing names).
  */
 export const mentionNamesOf = (
   key: string | null,
   readerId: string,
-  readerMentioned = false,
+  readerMentioned: boolean,
 ): MentionNames => {
   if (key === null) {
     return { ...noMentionNames(readerId), readerMentioned };
@@ -163,7 +178,7 @@ export const pendingEditMentionNames = (
   readerId: string,
 ): MentionNames => {
   const atHand = unsentMentionNames(people, inChannel, readerId);
-  const own = mentionNamesOf(mentionsKey, readerId);
+  const own = mentionNamesOf(mentionsKey, readerId, false);
   return { ...atHand, names: new Map([...atHand.names, ...own.names]) };
 };
 
@@ -269,6 +284,8 @@ export const toSentText = (
   picked: ReadonlyArray<NamedPerson>,
   inChannel: boolean,
 ): string => draftMentionsOf(typed, picked, inChannel).sentText;
+// Kept beside `draftMentionsOf` for the callers that need only the text
+// sent (the tests of the send rules, and anything that sends without a box).
 
 /**
  * A picked name in the text box that will be sent as its person's token
@@ -311,12 +328,10 @@ export const draftMentionsOf = (
       result = result.slice(0, token.start) + token.words + result.slice(token.end);
     }
   }
-  const people = new Map(picked.map((person) => [personToken(person.userId), person.userId]));
   const chips: Array<ComposerChip> = [];
-  for (const place of made) {
-    const userId = people.get(place.token);
-    if (place.counts && userId !== undefined) {
-      chips.push({ start: place.at, end: place.at + place.words.length, userId });
+  for (const { at, words, counts, userId } of made) {
+    if (counts && userId !== undefined) {
+      chips.push({ start: at, end: at + words.length, userId });
     }
   }
   return { sentText: result, chips };
@@ -367,10 +382,11 @@ export const toTypedText = (
   return { text: text + source.slice(from), picked };
 };
 
-/** Words that may become a token, and the token. */
+/** Words that may become a token, the token, and the person's id for a person's. */
 interface Candidate {
   readonly words: string;
   readonly token: string;
+  readonly userId?: string;
 }
 
 /** One place of {@link withTokens} where candidate words became a token. */
@@ -383,8 +399,8 @@ interface MadeToken {
   readonly words: string;
   /** Every candidate words that fit there, the longest first. */
   readonly fitting: ReadonlyArray<string>;
-  /** The token written there. */
-  readonly token: string;
+  /** The person whose token is written there; `undefined` for `@channel` and `@here`. */
+  readonly userId: string | undefined;
   /** Whether the token counts there (`countedMentions`). */
   readonly counts: boolean;
   /**
@@ -502,7 +518,7 @@ function withTokens(
       end: sent.length + chosen.token.length,
       words: place.words,
       fitting: place.fitting,
-      token: chosen.token,
+      userId: chosen.userId,
       counts,
       holds,
     });
@@ -547,22 +563,31 @@ export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) 
     }
   }
   const met = new Map<string, number>();
-  const written = new Map<string, number>();
+  const isWrittenTouching = writtenTouchingIn(text);
   return picked.filter((person) => {
     const words = `@${person.name}`;
     const nth = met.get(words) ?? 0;
     met.set(words, nth + 1);
-    if (inside.has(words) || nth < (used.get(words) ?? 0)) {
-      return true;
-    }
+    return inside.has(words) || nth < (used.get(words) ?? 0) || isWrittenTouching(words, nth);
+  });
+};
+
+/**
+ * For {@link pickedStillIn}: whether the `nth` pick of `words` (from 0)
+ * is still written in `text` even where no mention reads it, such as a
+ * name a letter now touches. Each name's places are counted once.
+ */
+function writtenTouchingIn(text: string): (words: string, nth: number) => boolean {
+  const written = new Map<string, number>();
+  return (words, nth) => {
     let count = written.get(words);
     if (count === undefined) {
       count = timesWritten(text, words);
       written.set(words, count);
     }
     return nth < count;
-  });
-};
+  };
+}
 
 /** How many times `words` is written in `text`, side by side or not. */
 function timesWritten(text: string, words: string): number {
@@ -576,6 +601,7 @@ function timesWritten(text: string, words: string): number {
 const candidateOf = (person: NamedPerson): Candidate => ({
   words: `@${person.name}`,
   token: personToken(person.userId),
+  userId: person.userId,
 });
 
 /** A place where a name of `people` is written, as {@link placesOf} reads it. */

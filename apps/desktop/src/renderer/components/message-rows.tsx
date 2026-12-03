@@ -1155,7 +1155,7 @@ function RowBar({
   // As the row draws it (`PendingEditText` for an edit not saved yet).
   const copiedText = () =>
     pendingText === null
-      ? copiedMessageText(text, mentionNamesOf(mentionsKey, readerId))
+      ? copiedMessageText(text, mentionNamesOf(mentionsKey, readerId, false))
       : copiedMessageText(
           pendingText,
           pendingEditMentionNames(people, inChannel, mentionsKey, readerId),

@@ -298,10 +298,18 @@ describe("two people of the same name", () => {
   });
 });
 
+/** How `@here` shows to Ada in a message that counts as a mention of her. */
+const hereOf = (named: ReadonlyArray<typeof ada>, channel: boolean) =>
+  mentionLook(
+    { kind: "here" },
+    mentionNamesOf(mentionsKeyOf({ people: named, channel, here: true }), ada.userId, true),
+  ).chip;
+
 describe("mentionLook", () => {
   const names = mentionNamesOf(
     mentionsKeyOf({ people: [ada, grace], channel: true, here: false }),
     ada.userId,
+    false,
   );
 
   it("shows a person by name, the solid chip when it is the reader, and @unknown otherwise", () => {
@@ -333,6 +341,10 @@ describe("mentionLook", () => {
       text: "@channel",
       chip: "you",
     });
+    // @here is solid only when nothing else could have mentioned the reader.
+    assert.strictEqual(hereOf([grace], false), "you");
+    assert.strictEqual(hereOf([ada], false), "other");
+    assert.strictEqual(hereOf([], true), "other");
     assert.deepStrictEqual(mentionLook({ kind: "here" }, names), {
       text: "@here",
       chip: null,

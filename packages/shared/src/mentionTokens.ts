@@ -46,6 +46,15 @@ export const maxMentionedPeople = 50;
  */
 const userIdCharacter = /^[A-Za-z0-9_-]$/;
 const longestUserId = 64;
+/** A whole user id, as {@link userIdCharacter} and {@link longestUserId} say. */
+const tokenUserIdPattern = new RegExp(`^[A-Za-z0-9_-]{1,${longestUserId}}$`);
+
+/**
+ * Whether `userId` is one a person's token can hold whole: 1 to 64
+ * letters, digits, `_` and `-`, so its token reads back as that person
+ * alone. For an id from outside the window's own data, such as a paste.
+ */
+export const isTokenUserId = (userId: string) => tokenUserIdPattern.test(userId);
 
 /** The token of a person: a user id of letters, digits, `_` and `-`, which {@link tokenAt} reads back. */
 export const personToken = (userId: string) => `<@${userId}>`;

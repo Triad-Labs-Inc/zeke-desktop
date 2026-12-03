@@ -744,6 +744,17 @@ describe("Mention chips in the text box", () => {
     });
     // Left to the text area, which jsdom does not paste into.
     expect(box.value).toBe("");
+    // A chip of someone the box does not offer, here Ada herself: words too.
+    fireEvent.paste(box, {
+      clipboardData: fakeClipboard({
+        "text/plain": "@Ada Lovelace",
+        "application/x-zeke-mentions": JSON.stringify({
+          text: "@Ada Lovelace",
+          chips: [{ start: 0, end: 13, userId: ada.userId }],
+        }),
+      }).clipboardData,
+    });
+    expect(box.value).toBe("");
     expect(boxChips()).toEqual([]);
     expect(sentTexts(zeke)).toEqual([]);
   });

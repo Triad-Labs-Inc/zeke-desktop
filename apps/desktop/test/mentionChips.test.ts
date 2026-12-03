@@ -142,21 +142,24 @@ describe("The caret and a chip", () => {
   });
 });
 
-/** What a crafted clipboard could hold for the text "@Ann". */
-const crafted = (userId: string, start = 0, end = 4) =>
-  JSON.stringify({ text: "@Ann", chips: [{ start, end, userId }] });
+/** What a crafted clipboard could hold for `text`, with one chip. */
+const crafted = (userId: string, start = 0, end = 4, text = "@Ann") =>
+  JSON.stringify({ text, chips: [{ start, end, userId }] });
+
+const ann = { userId: "u-ann", name: "Ann" };
 
 describe("Copying and pasting a chip", () => {
   const text = "Hi @Maya Chen and @Theo Brandt ok";
   const chips = draftMentionsOf(text, [maya, theo], false).chips;
+  const candidates = [maya, theo, ann];
 
   it("carries the chips held whole by the selection, by place in the copied text", () => {
     const data = copiedMentions(text, 0, 20, chips) ?? "";
-    const pasted = pastedMentions(data, text.slice(0, 20));
+    const pasted = pastedMentions(data, text.slice(0, 20), candidates);
     assert.deepStrictEqual(pasted, [{ start: 3, person: maya }]);
     assert.isUndefined(copiedMentions(text, 0, 8, chips));
     assert.deepStrictEqual(
-      pastedMentions(copiedMentions(text, 3, 30, chips) ?? "", text.slice(3, 30)),
+      pastedMentions(copiedMentions(text, 3, 30, chips) ?? "", text.slice(3, 30), candidates),
       [
         { start: 0, person: maya },
         { start: 15, person: theo },
@@ -166,13 +169,45 @@ describe("Copying and pasting a chip", () => {
 
   it("refuses what does not read, another text, or an id that is not a token's", () => {
     const data = copiedMentions(text, 0, 20, chips) ?? "";
-    assert.deepStrictEqual(pastedMentions(data, "other text"), []);
-    assert.deepStrictEqual(pastedMentions("not json", "Hi"), []);
-    assert.deepStrictEqual(pastedMentions(crafted("x> <!channel"), "@Ann"), []);
-    assert.deepStrictEqual(pastedMentions(crafted("u-ann", 1, 4), "@Ann"), []);
-    assert.deepStrictEqual(pastedMentions(crafted("u-ann", 0, 9), "@Ann"), []);
-    assert.deepStrictEqual(pastedMentions(crafted("u-ann"), "@Ann"), [
-      { start: 0, person: { userId: "u-ann", name: "Ann" } },
+    assert.deepStrictEqual(pastedMentions(data, "other text", candidates), []);
+    assert.deepStrictEqual(pastedMentions("not json", "Hi", candidates), []);
+    assert.deepStrictEqual(pastedMentions(crafted("x> <!channel"), "@Ann", candidates), []);
+    assert.deepStrictEqual(pastedMentions(crafted("u-ann", 1, 4), "@Ann", candidates), []);
+    assert.deepStrictEqual(pastedMentions(crafted("u-ann", 0, 9), "@Ann", candidates), []);
+    assert.deepStrictEqual(pastedMentions(crafted("u-ann"), "@Ann", candidates), [
+      { start: 0, person: ann },
     ]);
+  });
+
+  it("keeps only chips of people the box may mention, under the name the picker writes", () => {
+    // Someone the box does not offer: plain words.
+    assert.deepStrictEqual(pastedMentions(crafted("u-ann"), "@Ann", [maya]), []);
+    // A known id under another name: plain words, never a rename.
+    assert.deepStrictEqual(
+      pastedMentions(crafted("u-ann", 0, 6, "@Grace"), "@Grace", candidates),
+      [],
+    );
+    // A name as the picker writes it (escaped), never as typed raw.
+    const odd = { userId: "u-odd", name: "<Odd>" };
+    assert.deepStrictEqual(pastedMentions(crafted("u-odd", 0, 6, "@<Odd>"), "@<Odd>", [odd]), []);
+    assert.deepStrictEqual(pastedMentions(crafted("u-odd", 0, 7, "@\\<Odd>"), "@\\<Odd>", [odd]), [
+      { start: 0, person: { userId: "u-odd", name: "\\<Odd>" } },
+    ]);
+  });
+
+  it("keeps at most fifty pasted chips", () => {
+    const people = Array.from({ length: 60 }, (_, index) => ({
+      userId: `u-${index}`,
+      name: `P${index}`,
+    }));
+    const plain = people.map((person) => `@${person.name}`).join(" ");
+    let at = 0;
+    const many = people.map((person) => {
+      const chip = { start: at, end: at + person.name.length + 1, userId: person.userId };
+      at = chip.end + 1;
+      return chip;
+    });
+    const data = JSON.stringify({ text: plain, chips: many });
+    assert.strictEqual(pastedMentions(data, plain, people).length, 50);
   });
 });

@@ -1,14 +1,9 @@
-import {
-  formatCharacterCount,
-  messageMaxLength,
-  messageTextProblem,
-} from "@zeke/shared/messageText";
+import { messageMaxLength, messageTextProblem } from "@zeke/shared/messageText";
 import { slackTextMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackLengthOf } from "@zeke/shared/slackText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
 import { AtSignIcon, LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
-  type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -56,20 +51,11 @@ import {
   withPickAt,
   writtenName,
 } from "../lib/mentions.ts";
-import {
-  arrowOverChip,
-  type BoxSelection,
-  caretOutOfChip,
-  chipToSelect,
-  copiedMentions,
-  mentionsClipboardType,
-  pastedMentions,
-  selectedChipOf,
-} from "../lib/mentionChips.ts";
-import { chipTextAreaClass, ComposerChips } from "./composer-chips.tsx";
-import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
+import { useComposerChips } from "../lib/useComposerChips.ts";
+import { chipTextAreaClass, ComposerChips, composerTextClass } from "./composer-chips.tsx";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
-import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
+import type { SendQueueLine } from "../lib/sendQueueLine.ts";
+import { ComposerProblemLine, QuietLine } from "./composer-lines.tsx";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { editHintOf, editNotSavedLine } from "../lib/messageEdits.ts";
@@ -89,9 +75,6 @@ import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
-
-/** From this many characters on, the text box shows how many there are. */
-const showCountFrom = 9_000;
 
 /** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
 const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
@@ -180,11 +163,8 @@ export interface ComposerEdit {
  *   name still written becomes the person's token, and in a channel the
  *   words `@channel` and `@here` become theirs (`toSentText`). While the
  *   picker is open, Enter and Tab pick and Escape closes it, keeping the
- *   text. The box itself still shows names, never tokens: each picked
- *   name that will be sent as a mention shows as one chip
- *   (`composer-chips.tsx`), which the caret, Backspace and Delete treat as
- *   one character and a copy carries to a paste (`lib/mentionChips.ts`).
- *   A message that
+ *   text. The box itself still shows names, never tokens, a picked name
+ *   as one chip (`composer-chips.tsx`, `useComposerChips`). A message that
  *   names more than `maxMentionedPeople` people is not sent, and a line
  *   says why.
  * - Formatting (`composer-formatting.tsx`): the row above the text, its
@@ -337,16 +317,6 @@ function ComposerBox({
   if (seenPutBack !== putBackCount) {
     setSeenPutBack(putBackCount);
     setState((current) => typeText(current, drafts.draftOf(draftKey)));
-  }
-  // What the status line last told screen readers: only a change of kind
-  // (offline, the sign-in checked, not saved) is announced again, not each
-  // new count while the same thing holds.
-  const [announced, setAnnounced] = useState(() => ({
-    kind: queueLine?.kind,
-    text: queueLine?.text ?? null,
-  }));
-  if (announced.kind !== queueLine?.kind) {
-    setAnnounced({ kind: queueLine?.kind, text: queueLine?.text ?? null });
   }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -513,24 +483,17 @@ function ComposerBox({
   // The chips the box draws: none while it shows another text than the
   // draft (a send being handed over).
   const chips = boxText === text ? draftChips : [];
-  const selectedChip = selectedChipOf(chips, edits.selection);
-  // A caret that lands inside a chip (a click, Up or Down arrow) goes to
-  // its nearer edge: to the caret a chip is one character.
-  const caretInside =
-    selectionStart === selectionEnd ? caretOutOfChip(chips, selectionStart) : undefined;
-  useEffect(() => {
-    const element = textarea.current;
-    if (
-      caretInside === undefined ||
-      element === null ||
-      composing.current ||
-      document.activeElement !== element ||
-      element.selectionStart !== element.selectionEnd
-    ) {
-      return;
-    }
-    element.setSelectionRange(caretInside, caretInside);
-  }, [caretInside]);
+  const chipControls = useComposerChips({
+    textarea,
+    edits,
+    chips,
+    candidates: mentions.candidates,
+    pickedOf: () => drafts.pickedOf(draftKey),
+    setPicked: (next) => drafts.setPicked(draftKey, next),
+    isComposing: () => composing.current,
+    isPickerOpen: () => picker.isOpen(),
+  });
+  const { selectedChip } = chipControls;
   // With files, a message may have no text: one being sent, or one being
   // edited that has files (`edit.savesEmpty`).
   // In a channel synced with Slack the server takes at most Slack's 4,000,
@@ -675,8 +638,8 @@ function ComposerBox({
     // Chromium marks that keydown as composing, and older ones as key code 229.
     const composingNow =
       composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
-    if (!composingNow && !picker.isOpen() && chipKey(event)) {
-      event.preventDefault();
+    // The chips' keys first: they say whether they took it.
+    if (chipControls.onKeyDown(event)) {
       return;
     }
     if (
@@ -730,108 +693,6 @@ function ComposerBox({
   };
 
   /**
-   * The keys that treat a chip as one character (`lib/mentionChips.ts`):
-   * the arrows step over it, and Backspace just after it (Delete just
-   * before it) selects it, so the next press deletes it whole. Says
-   * whether it took the key; with a modifier (a word or a line at a
-   * time) the text area has it.
-   */
-  const chipKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const element = textarea.current;
-    if (chips.length === 0 || element === null || event.altKey || event.metaKey || event.ctrlKey) {
-      return false;
-    }
-    const selection: BoxSelection = {
-      start: element.selectionStart,
-      end: element.selectionEnd,
-      direction: element.selectionDirection,
-    };
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      const next = arrowOverChip(
-        chips,
-        selection,
-        event.key === "ArrowLeft" ? "left" : "right",
-        event.shiftKey,
-      );
-      if (next === undefined) {
-        return false;
-      }
-      element.setSelectionRange(next.start, next.end, next.direction);
-      return true;
-    }
-    if ((event.key === "Backspace" || event.key === "Delete") && !event.shiftKey) {
-      const chip = chipToSelect(chips, selection, event.key);
-      if (chip === undefined) {
-        return false;
-      }
-      element.setSelectionRange(chip.start, chip.end);
-      return true;
-    }
-    return false;
-  };
-
-  /**
-   * Copy and cut write, beside the plain text, the chips the selection
-   * holds whole (`mentionsClipboardType`), so a paste into a message box
-   * keeps them as mentions. A cut then deletes the selection through
-   * `useTextEdits`, so undo brings it back. With no chip, the text area
-   * copies as always.
-   */
-  const copyChips = (event: ClipboardEvent<HTMLTextAreaElement>, cut: boolean) => {
-    const element = textarea.current;
-    if (element === null) {
-      return;
-    }
-    const { selectionStart: start, selectionEnd: end, value } = element;
-    const data = copiedMentions(value, start, end, chips);
-    if (data === undefined) {
-      return;
-    }
-    event.preventDefault();
-    event.clipboardData.setData("text/plain", value.slice(start, end));
-    event.clipboardData.setData(mentionsClipboardType, data);
-    if (cut && !element.readOnly) {
-      edits.apply({
-        text: value.slice(0, start) + value.slice(end),
-        selectionStart: start,
-        selectionEnd: start,
-      });
-    }
-  };
-
-  /**
-   * A paste of text copied from a message box with its chips: the text goes
-   * in through `useTextEdits` (one step of undo), and each chip's person
-   * is picked where their name now is (`withPickAt`), as the picker would.
-   * Files go to the box's files first; any other paste is the text area's.
-   */
-  const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    files?.pasteFiles(event, sending);
-    if (event.isDefaultPrevented() || sending) {
-      return;
-    }
-    // Most pastes carry no chip: nothing more to read.
-    if (!Array.from(event.clipboardData.types).includes(mentionsClipboardType)) {
-      return;
-    }
-    const plain = event.clipboardData.getData("text/plain");
-    const pasted = pastedMentions(event.clipboardData.getData(mentionsClipboardType), plain);
-    const current = edits.current();
-    if (pasted.length === 0 || current === undefined) {
-      return;
-    }
-    event.preventDefault();
-    const at = current.selectionStart;
-    edits.apply(insertText(current, plain));
-    const written = textarea.current?.value ?? "";
-    let picks = drafts.pickedOf(draftKey);
-    for (const chip of pasted) {
-      picks = withPickAt(written, at + chip.start, picks, chip.person);
-    }
-    drafts.setPicked(draftKey, picks);
-  };
-
-  /**
    * Escape anywhere in the edit box (its text, Save, Cancel, the
    * formatting row) cancels the edit, once what was opened from the box
    * had it: the mention picker (see `trigger-menu`), a popover, the
@@ -850,39 +711,6 @@ function ComposerBox({
     cancelEdit();
   };
 
-  let line: ReactNode = null;
-  if (problem === "too-long") {
-    line = (
-      <p id={problemId} role="alert" className="text-destructive">
-        This message is {formatCharacterCount(tooLongBy)}{" "}
-        {tooLongBy === 1 ? "character" : "characters"} too long.
-      </p>
-    );
-  } else if (problem === "not-storable") {
-    line = (
-      <p id={problemId} role="alert" className="text-destructive">
-        This message has a character Zeke cannot send.
-      </p>
-    );
-  } else if (tooManyPeople) {
-    line = (
-      <p id={problemId} role="alert" className="text-destructive">
-        A message can mention at most {maxMentionedPeople} people.
-      </p>
-    );
-  } else if (cap !== null) {
-    line = (
-      <p id={problemId} role="status" className="text-muted-foreground">
-        {queueFullLine(cap, isConversation(channel))}
-      </p>
-    );
-  } else if (counted >= Math.min(showCountFrom, maxLength - 1000)) {
-    line = (
-      <p className="text-xs/[18px] text-muted-foreground">
-        {formatCharacterCount(counted)} of {formatCharacterCount(maxLength)} characters
-      </p>
-    );
-  }
   const invalid = problem === "too-long" || problem === "not-storable" || tooManyPeople;
 
   // A press on the bottom row outside its buttons puts the caret in the
@@ -973,9 +801,12 @@ function ComposerBox({
                   aria-invalid={invalid}
                   aria-describedby={invalid || cap !== null ? problemId : undefined}
                   onKeyDown={onKeyDown}
-                  onPaste={paste}
-                  onCopy={(event) => copyChips(event, false)}
-                  onCut={(event) => copyChips(event, true)}
+                  onPaste={(event) => {
+                    files?.pasteFiles(event, sending);
+                    chipControls.onPaste(event);
+                  }}
+                  onCopy={chipControls.onCopy}
+                  onCut={chipControls.onCut}
                   onCompositionStart={() => {
                     composing.current = true;
                   }}
@@ -987,12 +818,11 @@ function ComposerBox({
                   // (2), like the bars that stand in its place (`channel-page.tsx`);
                   // the formatting row, when shown, adds its 38.
                   // Eight lines (190), then it scrolls.
-                  // Its text is a message's: 15 on 22 (`--text-message`).
-                  // Over the chips' layer (`composer-chips.tsx`), which draws
-                  // the text while the box holds a chip: the same padding,
-                  // font and wrapping, kept in step there.
+                  // Its text is a message's: 15 on 22 (`--text-message`), as
+                  // the chips' layer under it has (`composerTextClass`).
                   className={cn(
-                    "relative max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 text-message focus-visible:ring-0 dark:bg-transparent",
+                    "relative max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent focus-visible:ring-0 dark:bg-transparent",
+                    composerTextClass,
                     chips.length > 0 && chipTextAreaClass,
                   )}
                 />
@@ -1113,35 +943,22 @@ function ComposerBox({
           return send(true);
         }}
       />
-      {line}
+      <ComposerProblemLine
+        id={problemId}
+        problem={problem}
+        tooLongBy={tooLongBy}
+        tooManyPeople={tooManyPeople}
+        cap={cap}
+        inConversation={isConversation(channel)}
+        counted={counted}
+        maxLength={maxLength}
+      />
       {files === null ? null : <FileLines files={files} />}
       {edit === undefined ? (
         <>
           {hint}
           {footer}
-          {/* Its height is kept when empty, so the page does not move when it changes. */}
-          <div className="flex h-[18px] min-w-0 items-center gap-2">
-            <p
-              title={queueLine?.text}
-              className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
-            >
-              {queueLine?.text ?? typing}
-            </p>
-            {/* Announced apart, so a new count alone does not interrupt the person. */}
-            <p aria-live="polite" className="sr-only">
-              {queueLine === null ? typing : announced.text}
-            </p>
-            {queueLine !== null && queueLine.kind !== "not-saved" ? (
-              <Button
-                variant="link"
-                className="h-[18px] px-0 py-0 text-xs/[18px]"
-                pendingAnnouncement="Trying again"
-                onClick={() => messages.act(() => window.zeke.refreshMessages())}
-              >
-                Try again
-              </Button>
-            ) : null}
-          </div>
+          <QuietLine queueLine={queueLine} typing={typing} messages={messages} />
         </>
       ) : edit.notSaved ? (
         <p className="text-xs/4 text-muted-foreground">

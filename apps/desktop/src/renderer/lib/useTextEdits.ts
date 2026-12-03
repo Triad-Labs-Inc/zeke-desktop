@@ -10,9 +10,10 @@ export interface TextEdits {
   /**
    * Puts `next` (the text and selection an edit of `lib/textFormatting.ts`
    * returned) in the text area, as one step of the browser's undo where
-   * the browser allows it.
+   * the browser allows it. Says whether it did: nothing is applied to a
+   * read-only box or during an input method's composition.
    */
-  readonly apply: (next: TextSelection) => void;
+  readonly apply: (next: TextSelection) => boolean;
 }
 
 /**
@@ -105,7 +106,7 @@ export function useTextEdits(
     // During an input method's composition the text area's text is the
     // input method's: an edit then would mix with what it confirms.
     if (element === null || element.readOnly || isComposing()) {
-      return;
+      return false;
     }
     const { start, end, inserted } = replacementOf(element.value, next.text);
     element.focus();
@@ -124,6 +125,7 @@ export function useTextEdits(
     element.setSelectionRange(next.selectionStart, next.selectionEnd);
     pendingSelection.current = { start: next.selectionStart, end: next.selectionEnd };
     setSelection({ start: next.selectionStart, end: next.selectionEnd });
+    return true;
   };
 
   return { selection, current, apply };

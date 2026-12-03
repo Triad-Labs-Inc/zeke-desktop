@@ -259,9 +259,11 @@ A pnpm workspace run by Turborepo.
   the window (how a token shows, what the text box sends, who the
   picker offers), `lib/mentionPeople.ts` the people at hand for
   them, `lib/mentionChips.ts` the box's chips to the caret and the
-  clipboard, `components/mention-chip.tsx` a chip's one look and
+  clipboard, `lib/useComposerChips.ts` their handlers in the box,
+  `components/mention-chip.tsx` a chip's one look and
   `components/composer-chips.tsx` the layer that draws them in the box;
-  see "Mentions" below. `lib/messageFiles.ts` carries a
+  see "Mentions" below. `composer-lines.tsx` holds the lines under the
+  message box (what holds its text back, and the quiet line). `lib/messageFiles.ts` carries a
   message's files to its row as one string, as its mentions are, and
   holds the rules of how a saved message lays them out. A saved
   message's files are `message-files.tsx` (its pictures and file
@@ -2927,21 +2929,21 @@ still written, and in a channel `@channel` and `@here`, into tokens
 (`toSentText` in `lib/mentions.ts`). The traps:
 
 - A mention is a chip: tinted clay for someone else, solid clay for the
-  person looking (and `@channel` or `@here` that reached them, the
-  message's `mentionsReader`, which also gives its row a faint clay
-  band). In the box a chip is exactly a picked name that will be sent as
+  person looking (and `@channel` or `@here` that reached them, as far as
+  the message's `mentionsReader` tells: `broadcastReachedReader`); a
+  message that counts as a mention of them has a faint clay band. In the box a chip is exactly a picked name that will be sent as
   a token (`draftMentionsOf`, from the send's one reading of the text);
   `@channel` and `@here` stay words there. The box still holds plain
   text: `composer-chips.tsx` draws the text behind the text area, whose
-  own text turns transparent while a chip shows, so the layer's padding,
-  font and wrapping must stay the text area's (and a chip there keeps its
-  words' width and the box's weight). The caret treats a chip as one
+  own text turns transparent while a chip shows; both take
+  `composerTextClass`, and a chip there keeps its words' width and the
+  box's weight. The caret treats a chip as one
   character (`lib/mentionChips.ts`: arrows, Backspace selects then
   deletes, Delete the same from before it), and a copy carries its people
-  in `application/x-zeke-mentions`, read back strictly on paste (a
-  token's id, the name written there), so pasting into a box keeps the
-  mention. Someone only in Slack gets no chip: Slack's converter writes
-  them as plain escaped words, with nothing that says who they are.
+  in `application/x-zeke-mentions`. A paste trusts none of it: a chip
+  comes back only for someone the box may mention, under the name the
+  picker writes (`pastedMentions`), else it is words. Someone only in
+  Slack gets no chip yet.
 - A saved message shows its mentions by what the server answered
   (`MessageView.mentions`): an id it does not name shows as `@unknown`,
   never a name looked up elsewhere. Only an unsent message and a reply's

@@ -1,4 +1,5 @@
-import type { ComposerChip, NamedPerson } from "./mentions.ts";
+import { isTokenUserId, maxMentionedPeople } from "@zeke/shared/mentionTokens";
+import { type ComposerChip, type NamedPerson, writtenName } from "./mentions.ts";
 
 /**
  * The mention chips of the message box, as pure functions: how the caret
@@ -148,54 +149,60 @@ export const copiedMentions = (
   });
 };
 
-/**
- * A user id a pasted chip may name: what a person's token holds
- * (`personToken` in `@zeke/shared/mentionTokens`), so a crafted clipboard
- * can never write anything but a person's token into the sent text.
- */
-const pastedUserId = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** A pasted chip: where its name goes in the pasted text, and the person as picked. */
 export interface PastedChip {
   readonly start: number;
   readonly person: NamedPerson;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
 /**
- * The chips of a paste: {@link copiedMentions}'s JSON read back, only
- * when its text is the paste's plain text (`plain`; another program may
- * have put other text beside an old copy), and only the chips whose place
- * in that text holds `@` and a name. The name is taken from the text, as
- * the box wrote it (`writtenName`), so a paste can only ever pick a name
- * that is written. Anything that does not read gives no chip: the paste is
- * then plain text, as any other.
+ * The chips of a paste: {@link copiedMentions}'s JSON read back. The
+ * clipboard is not trusted, so the paste's chips are only those where all
+ * of this holds, and none at all when the JSON does not read:
+ *
+ * - its text is the paste's plain text (`plain`; another program may have
+ *   put other text beside an old copy);
+ * - each chip lies in order inside that text, on `@` and a name;
+ * - its id is one a person's token holds whole (`isTokenUserId`), so
+ *   nothing but a person's token can ever be written into the sent text;
+ * - it names someone the box may mention (`candidates`, whom the picker
+ *   offers), under the very name the picker would write
+ *   (`writtenName`), so a paste picks only what picking could;
+ * - at most `maxMentionedPeople` of them.
+ *
+ * A chip that fails stays plain words in the pasted text.
  */
-export const pastedMentions = (data: string, plain: string): ReadonlyArray<PastedChip> => {
+export const pastedMentions = (
+  data: string,
+  plain: string,
+  candidates: ReadonlyArray<NamedPerson>,
+): ReadonlyArray<PastedChip> => {
   let value: unknown;
   try {
     value = JSON.parse(data);
   } catch {
     return [];
   }
-  if (typeof value !== "object" || value === null) {
+  if (!isRecord(value) || value["text"] !== plain || !Array.isArray(value["chips"])) {
     return [];
   }
-  const { text, chips } = value as { text?: unknown; chips?: unknown };
-  if (text !== plain || !Array.isArray(chips)) {
-    return [];
-  }
+  const writtenNames = new Map(
+    candidates.map((candidate) => [candidate.userId, writtenName(candidate.name)]),
+  );
   const pasted: Array<PastedChip> = [];
   let after = 0;
-  for (const chip of chips as ReadonlyArray<unknown>) {
-    if (typeof chip !== "object" || chip === null) {
+  for (const chip of value["chips"] as ReadonlyArray<unknown>) {
+    if (!isRecord(chip)) {
       return [];
     }
-    const { start, end, userId } = chip as Partial<Record<keyof CopiedChip, unknown>>;
+    const { start, end, userId } = chip;
     if (
       typeof start !== "number" ||
       typeof end !== "number" ||
       typeof userId !== "string" ||
-      !pastedUserId.test(userId) ||
       !Number.isInteger(start) ||
       !Number.isInteger(end) ||
       start < after ||
@@ -205,8 +212,15 @@ export const pastedMentions = (data: string, plain: string): ReadonlyArray<Paste
     ) {
       return [];
     }
-    pasted.push({ start, person: { userId, name: plain.slice(start + 1, end) } });
     after = end;
+    const name = plain.slice(start + 1, end);
+    if (
+      isTokenUserId(userId) &&
+      writtenNames.get(userId) === name &&
+      pasted.length < maxMentionedPeople
+    ) {
+      pasted.push({ start, person: { userId, name } });
+    }
   }
   return pasted;
 };

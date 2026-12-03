@@ -104,11 +104,12 @@
   /*
    * Mention chips, in a message's text and in the message box
    * (mention-chip.tsx), the design's values: clay ink on a 12% clay tint
-   * for someone else (#9c4a2e on the tint over white is about 5.7:1; white on solid clay about 4.2:1, as the unread marks); solid
-   * clay with white for the person looking, and for @channel and @here that
-   * reached them; the stronger tint and a clay ring of a chip the box's
-   * selection holds; and the faint clay band on the row of a message that
-   * mentions the person looking (message-rows.tsx).
+   * for someone else (#9c4a2e on the tint over white is about 5.7:1);
+   * solid clay with white for the person looking, and for @channel and
+   * @here that reached them (about 4.2:1, as the unread marks); the
+   * stronger tint and a clay ring of a chip the box's selection holds;
+   * and the faint clay band on the row of a message that mentions the
+   * person looking (message-rows.tsx).
    */
   --mention: #9c4a2e;
   --mention-chip: #c2603f1f;

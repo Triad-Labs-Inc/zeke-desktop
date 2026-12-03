@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   channelToken,
   hereToken,
+  isTokenUserId,
   maxMentionedPeople,
   personToken,
   tokenAt,
@@ -28,5 +29,15 @@ describe("mention tokens", () => {
     // An id longer than 64 characters is no token.
     assert.isUndefined(tokenAt(`<@${"a".repeat(65)}>`, 0));
     assert.isDefined(tokenAt(`<@${"a".repeat(64)}>`, 0));
+  });
+
+  it("tells which ids a person's token holds whole", () => {
+    for (const userId of ["ada", "Ab3_x-9", "a".repeat(64)]) {
+      assert.isTrue(isTokenUserId(userId), userId);
+      assert.deepStrictEqual(tokenAt(personToken(userId), 0)?.token, { kind: "person", userId });
+    }
+    for (const userId of ["", "a".repeat(65), "x> <!channel", "a b", "é"]) {
+      assert.isFalse(isTokenUserId(userId), userId);
+    }
   });
 });

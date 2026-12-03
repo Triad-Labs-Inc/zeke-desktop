@@ -1,5 +1,13 @@
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import type { ComposerChip } from "../lib/mentions.ts";
+import { cn } from "../lib/utils.ts";
 import { mentionChipClass } from "./mention-chip.tsx";
 
 /**
@@ -37,7 +45,8 @@ export function ComposerChips({
 }) {
   const inner = useRef<HTMLDivElement>(null);
 
-  const follow = () => {
+  // Reads and writes only the two elements, so it never changes.
+  const follow = useCallback(() => {
     const element = textarea.current;
     const layer = inner.current;
     if (element === null || layer === null) {
@@ -45,7 +54,7 @@ export function ComposerChips({
     }
     layer.style.width = `${element.clientWidth}px`;
     layer.style.transform = `translateY(${-element.scrollTop}px)`;
-  };
+  }, [textarea]);
   // After every render: the text, the box's height or its width may have changed.
   useLayoutEffect(follow);
   useEffect(() => {
@@ -55,7 +64,7 @@ export function ComposerChips({
     }
     element.addEventListener("scroll", follow);
     return () => element.removeEventListener("scroll", follow);
-  });
+  }, [textarea, follow]);
 
   const pieces: Array<ReactNode> = [];
   let from = 0;
@@ -81,13 +90,21 @@ export function ComposerChips({
     >
       <div
         ref={inner}
-        className="px-3.5 pt-2.5 pb-1 text-message wrap-break-word whitespace-pre-wrap text-foreground"
+        className={cn(composerTextClass, "wrap-break-word whitespace-pre-wrap text-foreground")}
       >
         {pieces}
       </div>
     </div>
   );
 }
+
+/**
+ * The padding and type of the message box's text, which the text area and
+ * the chips' layer both take, so every character of the layer lies under
+ * the text area's own. The layer adds the text area's own wrapping
+ * (`pre-wrap`, breaking long words).
+ */
+export const composerTextClass = "px-3.5 pt-2.5 pb-1 text-message";
 
 /**
  * The text area's classes while the box holds a chip: its own text
