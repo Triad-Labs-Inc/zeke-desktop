@@ -1,6 +1,6 @@
 import {
   type RetentionChoice,
-  retentionCutoff,
+  type RetentionPeriod,
   retentionForever,
 } from "@zeke/shared/messageRetention";
 
@@ -38,9 +38,10 @@ import {
  *   server goes by, so the server has deleted those messages before a run
  *   is dropped for them: otherwise a run dropped for a message the sweep
  *   has not reached yet (it runs hourly, and a first shortening of a long
- *   history takes a few hours), or that Postgres' calendar keeps a few days
- *   longer near a month's end (`retentionCutoff` says why), would come back
- *   with the next page and be dropped again.
+ *   history takes a few hours) would come back with the next page and be
+ *   dropped again. Each period is counted in its most days
+ *   ({@link retentionMostDays}: a year of 366, six months of 184), so the
+ *   cutoff here is never later than Postgres' calendar one.
  * - Only a row not deleted counts: a tombstone holds no text, and a
  *   deleted parent that still has replies is shown by the server, so a run
  *   that holds it must stay. The look is bounded
@@ -58,6 +59,21 @@ export const retentionLookRows = 200;
 const dayMillis = 24 * 60 * 60 * 1000;
 
 /**
+ * The most days each period can step back by on Postgres' calendar
+ * (`now() - interval`, by which the server decides): a month of 31 days
+ * at most, a year of 366. Counted this way, the app never drops a run for
+ * a message the server still keeps.
+ */
+export const retentionMostDays: Readonly<Record<RetentionPeriod, number>> = {
+  "2y": 731,
+  "1y": 366,
+  "6m": 184,
+  "90d": 90,
+  "30d": 30,
+  "7d": 7,
+};
+
+/**
  * The position below which a cached run must hold no message with its
  * text, for a channel that keeps `keep`, seen from `nowMillis`: twice the
  * microseconds of the cutoff less the grace. `undefined` for
@@ -67,11 +83,11 @@ export const retentionPositionBelow = (
   keep: RetentionChoice,
   nowMillis: number,
 ): number | undefined => {
-  const cutoff = retentionCutoff(keep, new Date(nowMillis));
-  if (cutoff === null) {
+  if (keep === retentionForever) {
     return undefined;
   }
-  return 2 * (cutoff.getTime() - retentionGraceDays * dayMillis) * 1000;
+  const days = retentionMostDays[keep] + retentionGraceDays;
+  return 2 * (nowMillis - days * dayMillis) * 1000;
 };
 
 /**
