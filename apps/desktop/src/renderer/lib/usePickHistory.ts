@@ -32,8 +32,9 @@ export interface PickHistoryControls {
  * Which change is an undo or a redo comes from the `inputType` of the text
  * area's last `input` event, with the text it made: a capturing listener
  * on the element runs before every other listener of the event, React's
- * `onChange` and UI SDK's included. The text a draft opened with (a draft
- * kept, an edit's start) is remembered once, at its first change.
+ * `onChange` and UI SDK's included. A text this hook did not see made (a
+ * draft kept, an edit's start, a send's text put back) is remembered at
+ * its first change: one compare with the last text it saw.
  */
 export function usePickHistory(
   textarea: RefObject<HTMLTextAreaElement | null>,
@@ -41,8 +42,10 @@ export function usePickHistory(
   draftKey: string,
 ): PickHistoryControls {
   const history = useRef<PickHistory | undefined>(undefined);
-  // The draft whose opening text is remembered.
-  const seeded = useRef<string | undefined>(undefined);
+  // The last text this hook saw the draft hold, and which draft.
+  const lastSeen = useRef<{ readonly draftKey: string; readonly text: string } | undefined>(
+    undefined,
+  );
   const lastInput = useRef<{ readonly type: string; readonly text: string } | undefined>(undefined);
   useEffect(() => {
     const element = textarea.current;
@@ -67,11 +70,12 @@ export function usePickHistory(
   };
 
   const picksFor: PickHistoryControls["picksFor"] = (before, next, fallback) => {
-    if (seeded.current !== draftKey) {
-      // The first change of this draft: remember what it opened with.
-      seeded.current = draftKey;
+    const seen = lastSeen.current;
+    if (seen === undefined || seen.draftKey !== draftKey || seen.text !== before) {
+      // A text put in the box from elsewhere: remember it with its picks.
       remember(before, drafts.pickedOf(draftKey));
     }
+    lastSeen.current = { draftKey, text: next };
     const input = lastInput.current;
     lastInput.current = undefined;
     const recalled =
@@ -84,6 +88,7 @@ export function usePickHistory(
   const setPicks: PickHistoryControls["setPicks"] = (text, picks) => {
     drafts.setPicked(draftKey, picks);
     remember(text, picks);
+    lastSeen.current = { draftKey, text };
   };
 
   return { picksFor, setPicks };
