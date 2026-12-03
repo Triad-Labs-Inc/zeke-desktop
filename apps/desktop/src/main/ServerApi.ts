@@ -139,6 +139,7 @@ import {
   SlackLinkBotAdded,
   SlackLinkChoices,
   SlackConnection,
+  SlackReadsChecked,
   SlackConnectFinished,
   slackConnectFinishPath,
   type SlackConnectNotFound,
@@ -170,6 +171,7 @@ import {
   MatchSlackPersonRequest,
   StartSlackConnectRequest,
   workspaceSlackAccountDisconnectPath,
+  workspaceSlackAccountReadsPath,
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
@@ -379,6 +381,7 @@ const decodeFileUploadRemoved = Schema.decodeUnknownEffect(FileUploadRemoved);
 const encodeRemoveUnsentUploads = Schema.encodeEffect(RemoveUnsentUploadsRequest);
 const decodeUnsentUploadsRemoved = Schema.decodeUnknownEffect(UnsentUploadsRemoved);
 const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
+const decodeSlackReadsChecked = Schema.decodeUnknownEffect(SlackReadsChecked);
 const decodeCustomEmojiList = Schema.decodeUnknownEffect(CustomEmojiList);
 const decodeCustomEmojiAdded = Schema.decodeUnknownEffect(CustomEmojiAdded);
 const decodeCustomEmojiRemoved = Schema.decodeUnknownEffect(CustomEmojiRemoved);
@@ -1335,6 +1338,17 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
     ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
+    /**
+     * Asks the server to read the person's own cursors in Slack for the
+     * linked channels that show unread for them, at `POST
+     * …/slack/account/reads`; any member. A server before the route
+     * answers 404 with no tag: an unexpected answer.
+     */
+    readFromSlack(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackReadsChecked, WorkspaceCallFailure>;
+
     /** Reads the people from Slack again, at `POST …/slack/refresh`. Owners and admins. */
     refreshSlackPeople(
       token: string,
@@ -1992,6 +2006,14 @@ const makeServerApi = ({
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace],
         decodeSlackConnection,
+      ),
+
+    readFromSlack: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackAccountReadsPath(workspaceId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace],
+        decodeSlackReadsChecked,
       ),
 
     refreshSlackPeople: (token, workspaceId) =>

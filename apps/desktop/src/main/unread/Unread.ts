@@ -494,6 +494,7 @@ const makeUnread = Effect.gen(function* () {
       }),
     notifyOf: (key) => Ref.get(state).pipe(Effect.map((current) => heldNotifyOf(current, key))),
     setChannelNotify,
+    reloadCounts: reload,
     windowFocusChanged: (focused) => changeState((current) => withFocus(current, focused)),
     channelPageShown: (shown) => changeState((current) => withPageShown(current, shown)),
   });
@@ -563,6 +564,13 @@ export class Unread extends Context.Service<
      * (the channels' notice then says why).
      */
     setChannelNotify(key: ChannelKey, setting: ChannelNotify): Effect.Effect<void>;
+    /**
+     * For `SlackReads`: asks the server again for the workspace's read
+     * state, coalesced, after a read in Slack moved some of its read
+     * positions (the `ChannelRead` notices do it too, while the live
+     * connection is up).
+     */
+    reloadCounts(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
      * For `index.ts`: whether one of the app's windows has focus, from
      * Electron's own window events. With focus, and the channel's page
