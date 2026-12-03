@@ -575,6 +575,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
     reindex or analyze the shared database for a plan: other files churn
     it, and plans flaked. Give a plan a fixture where the index it asserts
     wins clearly, not by a near tie that random ids can flip.
+  - A test's bulk insert (`insertMessagesForTests` and the like in
+    `@zeke/db/testing`) reads what it needs of `messages` once, in a
+    `materialized` CTE, never in a subquery per inserted row: on the shared
+    database such a subquery scans the whole table for every row whenever
+    the statistics say `messages` is small, and seeding a copy-limit
+    history of 10,000 rows took up to 40 seconds under `pnpm check` and
+    timed out on CI (issue #41).
   - CI's runner has two CPUs, so Vitest's default (one fewer worker than
     CPUs) is one worker. The desktop tests take at least two; the server
     and db tests at most four, as they share the one Postgres. CI's test
