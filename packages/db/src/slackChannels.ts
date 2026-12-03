@@ -1916,6 +1916,63 @@ const listedChannels = <T extends PgSelect>(
       ),
     );
 
+/**
+ * How many held private Slack channels (auto-sync's `held` rows) the
+ * Channels tab, and so auto-sync's list, does not list for `member`: the
+ * inverse of {@link listedChannels} for a private row of the connected
+ * team that is not gone, deleted or archived (neither their own connected
+ * account is in it, nor is it linked to a private Zeke channel they are
+ * in). Only for an owner's or admin's list, as a count with no name: a
+ * deliberate exception to a private channel being nobody's business but
+ * its people's (AGENTS.md says so). One statement through
+ * `slack_auto_syncs_state_idx`.
+ */
+export const countHeldPrivateNotListed = (
+  member: WorkspaceMember,
+): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ count: sql<number>`count(*)::int` })
+      .from(slackAutoSyncs)
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackAutoSyncs.workspaceId),
+          eq(slackChannels.slackChannelId, slackAutoSyncs.slackChannelId),
+        ),
+      )
+      .innerJoin(
+        slackWorkspaces,
+        and(
+          eq(slackWorkspaces.workspaceId, slackChannels.workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.slackTeamId, slackChannels.slackTeamId),
+        ),
+      )
+      .where(
+        and(
+          eq(slackAutoSyncs.workspaceId, member.workspaceId),
+          eq(slackAutoSyncs.state, "held"),
+          eq(slackChannels.isPrivate, true),
+          eq(slackChannels.gone, false),
+          eq(slackChannels.isDeleted, false),
+          eq(slackChannels.isArchived, false),
+          sql`not ${ownAccountIn(member)}`,
+          sql`not exists (select 1 from ${slackLinks}
+            join ${channels} on ${channels.id} = ${slackLinks.channelId}
+              and ${channels.visibility} = 'private'
+            join ${channelMembers} on ${channelMembers.channelId} = ${channels.id}
+              and ${channelMembers.workspaceId} = ${channels.workspaceId}
+              and ${channelMembers.userId} = ${member.userId}
+            where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
+              and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId}
+              and ${slackLinks.status} = 'active')`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.count ?? 0;
+  }).pipe(Effect.withSpan("countHeldPrivateNotListed"));
+
 /** The links of a listed channel Zeke turned off, through `slack_links_unlinked_reason_idx`. */
 const earlierLinks = alias(slackLinks, "earlier_links");
 

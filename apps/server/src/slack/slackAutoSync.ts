@@ -208,15 +208,19 @@ export interface SlackAutoSync {
     WorkspaceActionNotAllowed | WorkspacesUnavailable
   >;
   /**
-   * After Slack said who is in a channel (a member event: `slackChannelId`
-   * and, for a join, `joinedSlackUserId`; or a read: the whole
-   * workspace): the private channels auto-sync made follow it
+   * After Slack said who is in a channel (a member event: `slackChannelId`,
+   * the event's person as `judgedSlackUserId`, and for a join
+   * `joinedSlackUserId`; or a read: the whole workspace): the private channels auto-sync made follow it
    * (`followSlackAutoSyncMembers`). Answers the change to tell: the people
    * who left or joined, and their channels. Never fails.
    */
   readonly follow: (
     workspaceId: string,
-    options?: { readonly slackChannelId?: string; readonly joinedSlackUserId?: string },
+    options?: {
+      readonly slackChannelId?: string;
+      readonly judgedSlackUserId?: string;
+      readonly joinedSlackUserId?: string;
+    },
   ) => Effect.Effect<ReadonlyArray<SlackChange>>;
   readonly act: (
     member: WorkspaceMember,
@@ -303,7 +307,11 @@ export const makeSlackAutoSync = (deps: {
 
   const follow = (
     workspaceId: string,
-    options: { readonly slackChannelId?: string; readonly joinedSlackUserId?: string } = {},
+    options: {
+      readonly slackChannelId?: string;
+      readonly judgedSlackUserId?: string;
+      readonly joinedSlackUserId?: string;
+    } = {},
   ): Effect.Effect<ReadonlyArray<SlackChange>> =>
     !deps.setUp
       ? Effect.succeed([])

@@ -628,25 +628,29 @@ const tellNotesRead = (
       yield* rooms.tell(workspaceId, { kind: "AccessEnded", userIds });
       return;
     }
-    const refreshed = (inChannel: string | null, isPublic: boolean) =>
-      rooms.tell(workspaceId, {
+    // One `NotesRefreshed` per channel whose people changed, or one for none.
+    const inChannels = [
+      ...(options.inChannel === null
+        ? []
+        : [
+            {
+              channelId: options.inChannel.channelId,
+              isPublic: options.inChannel.visibility === "public",
+            },
+          ]),
+      ...(options.alsoInPrivate ?? []).map((channelId) => ({ channelId, isPublic: false })),
+    ];
+    const targets = inChannels.length === 0 ? [{ channelId: null, isPublic: false }] : inChannels;
+    for (const target of targets) {
+      yield* rooms.tell(workspaceId, {
         kind: "NotesRefreshed",
         read: Option.getOrNull(read),
         channelsChangedFor: userIds,
-        inChannel,
-        isPublic,
+        inChannel: target.channelId,
+        isPublic: target.isPublic,
         membersChanged: options.membersChanged,
         thenMessage: null,
       });
-    const alsoInPrivate = options.alsoInPrivate ?? [];
-    if (options.inChannel !== null || alsoInPrivate.length === 0) {
-      yield* refreshed(
-        options.inChannel?.channelId ?? null,
-        options.inChannel?.visibility === "public",
-      );
-    }
-    for (const channelId of alsoInPrivate) {
-      yield* refreshed(channelId, false);
     }
   });
 

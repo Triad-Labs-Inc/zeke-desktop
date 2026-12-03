@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { findChannelAccess, findWorkspaceMember, sendMessage } from "@zeke/db";
-import { channelRowForTests, slackAutoSyncStateForTests } from "@zeke/db/testing";
+import {
+  channelRowForTests,
+  endSlackChannelsReadPauseForTests,
+  makeSlackEventsDueForTests,
+  slackAutoSyncStateForTests,
+} from "@zeke/db/testing";
 import {
   Channel,
   ChannelList,
@@ -1267,6 +1272,76 @@ describe("a private channel auto-sync made follows Slack's members", () => {
         }),
       ),
     timeout,
+  );
+});
+
+/** Ends Slack's pauses of the workspace's reads, as their time being up would. */
+const endPauses = (team: SlackTeam) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      yield* endSlackChannelsReadPauseForTests(team.workspaceId);
+      yield* makeSlackEventsDueForTests(team.workspaceId);
+    }),
+  );
+
+describe("a private channel auto-sync made takes people out only on evidence", () => {
+  it.live(
+    "a membership not read yet (connecting again, a read stopped early) takes nobody out; a member event judges only its person; a finished read does",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada, linus } = team.slack.people;
+          addNewChannel(team, {
+            id: ids.ops,
+            name: "ops",
+            isPrivate: true,
+            members: [ada.id, linus.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const opsId = named(yield* tab(team, team.ada), "ops").link?.channel?.id ?? "";
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // Linus connects his own account again: his memberships are forgotten,
+          // and the read of his channels that follows is stopped by Slack's limit.
+          const disconnected = yield* team.fetchSlack(
+            `${workspaceSlackPath(team.workspaceId)}/account/disconnect`,
+            jsonRequest("POST", team.linus.token, {}),
+          );
+          assert.strictEqual(disconnected.status, 200);
+          team.slack.rateLimitNext("users.conversations", 60);
+          const again = yield* connectUntilCode(team, team.linus, linus, undefined, {
+            purpose: "own",
+          });
+          yield* expectJson(
+            yield* finish(team, team.linus, again.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // A member event of someone else judges only that person.
+          yield* memberEvent(team, "member_joined_channel", ada.id, ids.ops, nowSeconds() + 2);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // A Refresh stopped early too.
+          yield* endPauses(team);
+          team.slack.rateLimitNext("users.conversations", 60);
+          yield* refresh(team);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // Read through: he is in it in Slack, so he stays.
+          yield* endPauses(team);
+          yield* refresh(team);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // He left in Slack with no event Zeke heard: the finished read says so.
+          team.slack.changeChannel(ids.ops, { members: [ada.id] });
+          yield* endPauses(team);
+          yield* refresh(team);
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+          assert.isTrue(yield* isIn(team, team.ada, opsId));
+        }),
+      ),
+    timeout * 2,
   );
 });
 

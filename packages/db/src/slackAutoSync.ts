@@ -5,7 +5,7 @@ import {
   type SlackAutoSyncReason,
 } from "@zeke/shared/slackAutoSync";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -18,13 +18,13 @@ import {
 } from "./Database.ts";
 import {
   channels,
-  slackAccounts,
   slackAutoSyncs,
   slackChannelMembers,
   slackChannels,
   slackLinks,
   slackWorkspaces,
 } from "./schema.ts";
+import { connectedSlackUserOf } from "./slackAccountOf.ts";
 import { autoSyncStart } from "./slackAutoSyncRows.ts";
 import { botInNow, hasConnectedMember, SlackChannelsNotConnected } from "./slackChannels.ts";
 import { autoSyncMembersIn, createLinkedChannel, type SlackLinkMade } from "./slackLinks.ts";
@@ -197,12 +197,11 @@ const readAutoSyncWorkspace = (
       teamId: slackWorkspaces.slackTeamId,
       since: sql<string>`${autoSyncStart}::text`,
       connectorUserId: slackWorkspaces.connectedBy,
-      connectorSlackUserId: sql<string | null>`(select ${slackAccounts.slackUserId}
-        from ${slackAccounts}
-        where ${slackAccounts.workspaceId} = ${slackWorkspaces.workspaceId}
-          and ${slackAccounts.userId} = ${slackWorkspaces.connectedBy}
-          and ${slackAccounts.status} = 'connected'
-          and ${slackAccounts.slackTeamId} = ${slackWorkspaces.slackTeamId})`,
+      connectorSlackUserId: connectedSlackUserOf({
+        workspaceId: slackWorkspaces.workspaceId,
+        teamId: slackWorkspaces.slackTeamId,
+        userId: slackWorkspaces.connectedBy,
+      }),
     })
     .from(slackWorkspaces)
     .where(
@@ -225,6 +224,19 @@ const readAutoSyncWorkspace = (
  * a connecting person, those a `joined` note dated after the start names.
  * Each answers which rule it meets.
  */
+/**
+ * Whether the Slack channel of the `slack_channels` row in the statement
+ * can be linked by auto-sync now: of the connected team, not gone,
+ * deleted, archived or shared with another company, and never in a link.
+ * What auto-sync decided for it is each caller's own condition.
+ */
+const linkableNow = (teamId: SQLWrapper) => sql`${slackChannels.slackTeamId} = ${teamId}
+    and not ${slackChannels.gone} and not ${slackChannels.isDeleted} and not ${slackChannels.isArchived}
+    and not ${slackChannels.isShared}
+    and not exists (select 1 from ${slackLinks}
+      where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
+        and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId})`;
+
 const candidatesOf = (
   db: Transaction | EffectPgDatabase,
   workspaceId: string,
@@ -237,12 +249,7 @@ const candidatesOf = (
       ? sql``
       : sql`and ${slackChannels.id} = ${input.slackChannelRowId}::uuid`;
   // Linkable now, never linked, and nothing decided for it yet.
-  const eligible = sql`${slackChannels.slackTeamId} = ${workspace.teamId}
-    and not ${slackChannels.gone} and not ${slackChannels.isDeleted} and not ${slackChannels.isArchived}
-    and not ${slackChannels.isShared}
-    and not exists (select 1 from ${slackLinks}
-      where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
-        and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId})
+  const eligible = sql`${linkableNow(sql`${workspace.teamId}`)}
     and not exists (select 1 from ${slackAutoSyncs} as "decided"
       where "decided"."workspace_id" = ${slackChannels.workspaceId}
         and "decided"."slack_channel_id" = ${slackChannels.slackChannelId}
@@ -312,6 +319,23 @@ type CandidateOutcome =
 const waiting: CandidateOutcome = { kind: "waiting" };
 
 /**
+ * Inside {@link syncOne}, under the Slack lock: why the Slack channel of
+ * `slackChannelRowId` counts now, or `undefined` when it no longer does.
+ */
+type CandidateCheck = (
+  tx: Transaction,
+  workspaceId: string,
+  workspace: AutoSyncWorkspace,
+  slackChannelRowId: string,
+) => Effect.Effect<SlackAutoSyncReason | undefined, DatabaseError>;
+
+/** A channel new to auto-sync: still one of its candidates ({@link candidatesOf}). */
+const stillNewCandidate: CandidateCheck = (tx, workspaceId, workspace, slackChannelRowId) =>
+  candidatesOf(tx, workspaceId, workspace, { limit: 1, slackChannelRowId }).pipe(
+    Effect.map(([candidate]) => candidate?.reason),
+  );
+
+/**
  * The generic name {@link channelNameFromSlack} falls back to when a Slack
  * name keeps nothing Zeke's names take (a name in another script): a
  * channel that would get it is held (`name-unusable`), so unrelated
@@ -341,11 +365,11 @@ const autoSyncNameOf = (slackChannel: {
 };
 
 /**
- * Inside a held row's settling, under the Slack lock: the row is still
- * held, its Slack channel linkable now (as {@link candidatesOf}'s
- * `eligible`, the decided row aside), and why it counted when held.
+ * Inside a held row's settling, under the Slack lock: why it counted when
+ * held, while the row is still held and its Slack channel linkable now
+ * ({@link linkableNow}).
  */
-const stillHeldCandidate = (tx: Transaction, workspaceId: string, slackChannelRowId: string) =>
+const stillHeldCandidate: CandidateCheck = (tx, workspaceId, workspace, slackChannelRowId) =>
   tx
     .select({ reason: slackAutoSyncs.reason })
     .from(slackChannels)
@@ -357,36 +381,26 @@ const stillHeldCandidate = (tx: Transaction, workspaceId: string, slackChannelRo
         eq(slackAutoSyncs.state, "held"),
       ),
     )
-    .innerJoin(
-      slackWorkspaces,
-      and(
-        eq(slackWorkspaces.workspaceId, slackChannels.workspaceId),
-        eq(slackWorkspaces.slackTeamId, slackChannels.slackTeamId),
-      ),
-    )
     .where(
       and(
         eq(slackChannels.id, slackChannelRowId),
         eq(slackChannels.workspaceId, workspaceId),
-        sql`not ${slackChannels.gone} and not ${slackChannels.isDeleted}
-          and not ${slackChannels.isArchived} and not ${slackChannels.isShared}
-          and not exists (select 1 from ${slackLinks}
-            where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
-              and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId})`,
+        linkableNow(sql`${workspace.teamId}`),
       ),
     )
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row),
+      Effect.map(([row]) => row?.reason),
     );
 
 /**
  * One candidate in one transaction: everything checked again under the
  * Slack lock, then held for its name or linked to a new channel through
  * the step a link by hand takes (`createLinkedChannel`), with auto-sync's
- * people (`autoSyncMembersIn`). `held` settles a held row again, once its
- * clash is gone ({@link heldToSettle}): linked, or held again against
- * the new clash. A name taken between the check and the insert is tried
+ * people (`autoSyncMembersIn`). `stillCounts` says why it counts now:
+ * {@link stillNewCandidate} for a new one, {@link stillHeldCandidate} for a
+ * held row whose clash is gone ({@link heldToSettle}), linked or held
+ * again against the new clash. A name taken between the check and the insert is tried
  * once more, which holds it; a link made by hand at the same moment
  * leaves it.
  */
@@ -394,7 +408,7 @@ const syncOne = (
   workspaceId: string,
   slackChannelRowId: string,
   withBot: boolean,
-  mode: "new" | "held",
+  stillCounts: CandidateCheck,
 ): Effect.Effect<CandidateOutcome, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -407,22 +421,9 @@ const syncOne = (
         if (workspace === undefined) {
           return waiting;
         }
-        let reason: SlackAutoSyncReason;
-        if (mode === "new") {
-          const [candidate] = yield* candidatesOf(tx, workspaceId, workspace, {
-            limit: 1,
-            slackChannelRowId,
-          });
-          if (candidate === undefined) {
-            return waiting;
-          }
-          reason = candidate.reason;
-        } else {
-          const held = yield* stillHeldCandidate(tx, workspaceId, slackChannelRowId);
-          if (held === undefined) {
-            return waiting;
-          }
-          reason = held.reason;
+        const reason = yield* stillCounts(tx, workspaceId, workspace, slackChannelRowId);
+        if (reason === undefined) {
+          return waiting;
         }
         const [slackChannel] = yield* tx
           .select({
@@ -615,9 +616,14 @@ export const settleSlackAutoSync = (input: {
     });
     const made: Array<SlackAutoSyncMade> = [];
     let held = 0;
-    const settleOne = (slackChannelRowId: string, mode: "new" | "held") =>
+    const settleOne = (slackChannelRowId: string, stillCounts: CandidateCheck) =>
       Effect.gen(function* () {
-        const outcome = yield* syncOne(input.workspaceId, slackChannelRowId, input.withBot, mode);
+        const outcome = yield* syncOne(
+          input.workspaceId,
+          slackChannelRowId,
+          input.withBot,
+          stillCounts,
+        );
         if (outcome.kind === "made") {
           made.push(outcome.made);
         } else if (outcome.kind === "held") {
@@ -625,13 +631,13 @@ export const settleSlackAutoSync = (input: {
         }
       });
     for (const candidate of candidates) {
-      yield* settleOne(candidate.id, "new");
+      yield* settleOne(candidate.id, stillNewCandidate);
     }
     // Held rows whose clash is gone: linked now, or held against the new one.
     const room = input.limit - made.length;
     if (room > 0) {
       for (const slackChannelRowId of yield* heldToSettle(drizzle, input.workspaceId, room)) {
-        yield* settleOne(slackChannelRowId, "held");
+        yield* settleOne(slackChannelRowId, stillHeldCandidate);
       }
     }
     return { made, held };

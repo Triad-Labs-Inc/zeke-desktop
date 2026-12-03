@@ -21,7 +21,6 @@ import {
   channelMembers,
   channels,
   messages,
-  slackAccounts,
   slackAutoSyncs,
   slackChannelMembers,
   slackChannels,
@@ -32,6 +31,7 @@ import {
   users,
   workspaceMembers,
 } from "./schema.ts";
+import { connectedSlackUserOf } from "./slackAccountOf.ts";
 import { existingLinkRefusal } from "./slackLinkRules.ts";
 import type { ChannelAccess } from "./channels.ts";
 import { activeMember, type WorkspaceMember } from "./workspaces.ts";
@@ -133,10 +133,11 @@ export const autoSyncStateOf = (
     return undefined;
   }
   const at = new Date(decoded.at).toISOString();
-  if (decoded.state === "held") {
+  // A held row always has its reason (`slack_auto_syncs_held_check`).
+  if (decoded.state === "held" && decoded.heldReason !== null) {
     return {
       state: "held",
-      reason: decoded.heldReason ?? "name-taken",
+      reason: decoded.heldReason,
       // The clashing channel's name now; the name the Slack channel would get when it is gone.
       name: decoded.heldName ?? channelNameFromSlack(row.name),
       at,
@@ -237,10 +238,11 @@ const newlySeeingStatement = (channelId: SQL, slackChannelRowId: SQL) => sql`sel
         join ${slackChannelMembers} as scm on scm.workspace_id = sc.workspace_id
           and scm.slack_channel_id = sc.slack_channel_id
         where sc.id = ${slackChannelRowId}
-          and (exists (select 1 from ${slackAccounts} as sa
-              where sa.workspace_id = sc.workspace_id and sa.slack_user_id = scm.slack_user_id
-                and sa.status = 'connected' and sa.slack_team_id = sc.slack_team_id
-                and sa.user_id = ${channelMembers.userId})
+          and (scm.slack_user_id = ${connectedSlackUserOf({
+            workspaceId: sql`sc.workspace_id`,
+            teamId: sql`sc.slack_team_id`,
+            userId: channelMembers.userId,
+          })}
             or exists (select 1 from ${slackPeople} as sp
               where sp.workspace_id = sc.workspace_id and sp.slack_user_id = scm.slack_user_id
                 and sp.match in ('email', 'account')

@@ -1958,6 +1958,8 @@ export class Slack extends Context.Service<
           event.kind === "memberJoined" || event.kind === "memberLeft"
             ? yield* autoSync.follow(workspaceId, {
                 slackChannelId: event.slackChannelId,
+                // A member event judges only its own person.
+                judgedSlackUserId: event.slackUserId,
                 ...(event.kind === "memberJoined" ? { joinedSlackUserId: event.slackUserId } : {}),
               })
             : [];

@@ -467,8 +467,9 @@ A pnpm workspace run by Turborepo.
   (`slackAutoSync.ts`, the rules and linking; `slackAutoSyncHeld.ts`,
   held channels and the list; `slackAutoSyncRemoval.ts`, Undo and its
   removal; `slackAutoSyncMembers.ts`, a private auto-synced channel
-  following Slack's members; `slackAutoSyncRows.ts`, what the Channels
-  tab says of it;
+  following Slack's members; `slackAccountOf.ts`, a person's connected
+  account of a Slack workspace, asked one way; `slackAutoSyncRows.ts`,
+  what the Channels tab says of it;
   `slackChannelSeen.ts`, a channel `channel_created` named;
   `slackLinkRules.ts`, the one rule of a link to an existing channel),
   and messages' positions by time
@@ -4920,13 +4921,22 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   takes the people as input. A private one waits while there is nobody,
   or nobody (nor, with `SLACK_BOT=on`, the ready bot) who can read it for
   Zeke. Once made, a private one follows Slack's members both ways
-  (`slackAutoSyncMembers.ts`): someone whose own connected account Slack
-  says left it (a leave in doubt counts: the safe side) leaves it, by a
-  member event or a read, and someone whose account Slack says joined
-  joins it, by the join's event only. Zeke knows who is in a Slack channel
-  only for connected accounts, so someone without one (added by hand)
-  stays. Accepted gap: a channel linked by hand, or a held one an owner or
-  admin linked, keeps who it has.
+  (`slackAutoSyncMembers.ts`). Out only on positive evidence about
+  someone's own connected account: a departure of that channel (a leave in
+  doubt counts: the safe side), or a finished read of their channels that
+  no longer lists it (no person read of theirs due, no whole read in its
+  `members` phase short of them, and the last whole read `skipped`
+  nobody). A membership not read yet (after connecting again, which
+  forgets them; a read cut short by its budget, a due read or a
+  `Retry-After`; a person read of several pages) never counts as a leave.
+  A member event judges only its own person; a read judges everyone in
+  the channel. In: someone whose account Slack says joined, by the join's
+  event only. So someone an owner or admin added by hand stays unless
+  Slack says they are not in it (a leave, or their finished read), and
+  someone with no connected account always stays. A go follows at most 50
+  channels, in random order, so all get their turn over the runs.
+  Accepted gap: a channel linked by hand, or a held one an owner or admin
+  linked, keeps who it has.
 - A taken name holds the channel (`held`, the clashing channel in
   `held_channel_id`); nothing is merged or renamed by itself. So does a
   Slack name that would become the generic `slack-channel`
@@ -4949,7 +4959,10 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   the Slack channel's visibility. The list is owners' and admins'; a
   private held channel is listed, and decided, only by someone who sees
   it on the Channels tab, and the list counts the others
-  (`heldPrivateUnseen`, no name). `canLink`, `wouldNewlySee` and
+  (`heldPrivateUnseen`, no name, `countHeldPrivateNotListed`, the inverse
+  of `listedChannels`): a deliberate exception, for owners and admins
+  only, to never showing anything of a private channel to people not in
+  it. `canLink`, `wouldNewlySee` and
   `canUndo` cost a statement each for the whole list, so only auto-sync's
   list carries them, never a Channels tab page.
 - An auto-synced channel's line is the band's top row as `slack-linked`

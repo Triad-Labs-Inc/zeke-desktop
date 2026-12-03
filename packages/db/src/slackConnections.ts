@@ -35,6 +35,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { connectedSlackUserOf } from "./slackAccountOf.ts";
 import { forgetSlackPeopleOf } from "./slackAuthors.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
@@ -1268,11 +1269,11 @@ export const finishSlackConnect = (
                 where ${workspaceMembers.workspaceId} = ${slackWorkspaces.workspaceId}
                   and ${workspaceMembers.userId} = ${slackWorkspaces.connectedBy}
                   and ${activeMember})
-              and exists (select 1 from ${slackAccounts}
-                where ${slackAccounts.workspaceId} = ${slackWorkspaces.workspaceId}
-                  and ${slackAccounts.userId} = ${slackWorkspaces.connectedBy}
-                  and ${slackAccounts.status} = 'connected'
-                  and ${slackAccounts.slackTeamId} = ${slackWorkspaces.slackTeamId})`,
+              and ${connectedSlackUserOf({
+                workspaceId: slackWorkspaces.workspaceId,
+                teamId: slackWorkspaces.slackTeamId,
+                userId: slackWorkspaces.connectedBy,
+              })} is not null`,
           })
           .from(slackWorkspaces)
           .where(eq(slackWorkspaces.workspaceId, member.workspaceId))

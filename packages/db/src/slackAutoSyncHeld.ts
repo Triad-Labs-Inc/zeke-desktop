@@ -20,6 +20,7 @@ import {
 } from "./slackAutoSync.ts";
 import { newlySeeingOf, withAutoSyncFacts } from "./slackAutoSyncRows.ts";
 import {
+  countHeldPrivateNotListed,
   findSlackChannelRow,
   findSlackChannelRows,
   type SlackChannelRow,
@@ -112,30 +113,9 @@ export const listSlackAutoSyncChannels = (
       });
     const held = yield* rowsOf("held");
     const synced = yield* rowsOf("synced");
-    const [privateHeld] = yield* drizzle
-      .select({ count: sql<number>`count(*)::int` })
-      .from(slackAutoSyncs)
-      .innerJoin(
-        slackChannels,
-        and(
-          eq(slackChannels.workspaceId, slackAutoSyncs.workspaceId),
-          eq(slackChannels.slackChannelId, slackAutoSyncs.slackChannelId),
-        ),
-      )
-      .where(
-        and(
-          eq(slackAutoSyncs.workspaceId, member.workspaceId),
-          eq(slackAutoSyncs.state, "held"),
-          eq(slackChannels.isPrivate, true),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
+    const heldPrivateUnseen = yield* countHeldPrivateNotListed(member);
     const facts = yield* withAutoSyncFacts(member, { held, synced });
-    const listedPrivate = held.filter((row) => row.isPrivate).length;
-    return {
-      ...facts,
-      heldPrivateUnseen: Math.max(0, (privateHeld?.count ?? 0) - listedPrivate),
-    };
+    return { ...facts, heldPrivateUnseen };
   }).pipe(Effect.withSpan("listSlackAutoSyncChannels"));
 
 /** What an owner or admin decides for a held channel. */
