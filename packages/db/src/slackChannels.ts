@@ -1100,6 +1100,8 @@ export const applySlackChannelEvent = (input: {
                   plan.personReads.add(slackUserId);
                 }
               }
+              // Whether this leave takes them out of the channel, as Zeke holds it.
+              const wasIn = membership !== undefined;
               plan.memberWrites.push(
                 Effect.gen(function* () {
                   // Noted first: no page or late join older than this puts them back.
@@ -1119,7 +1121,17 @@ export const applySlackChannelEvent = (input: {
                         slackChannelDepartures.slackUserId,
                       ],
                       set: {
-                        leftAt: sql`now()`,
+                        // Only a leave that took them out, or one Slack
+                        // dispatched strictly after the one noted, moves its
+                        // time: a retried or duplicated leave must not make
+                        // it newer than a join since (someone added back by
+                        // hand to a channel auto-sync made).
+                        leftAt: wasIn
+                          ? sql`now()`
+                          : sql`case when excluded.left_event_time > ${slackChannelDepartures.leftEventTime}
+                                or (${slackChannelDepartures.leftEventTime} is null
+                                  and excluded.left_event_time is not null)
+                              then now() else ${slackChannelDepartures.leftAt} end`,
                         leftEventTime: sql`greatest(${slackChannelDepartures.leftEventTime}, excluded.left_event_time)`,
                       },
                     })

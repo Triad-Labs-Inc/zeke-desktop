@@ -1537,3 +1537,54 @@ export const channelRowForTests = (
       messages: result.rows[0]?.messages ?? 0,
     };
   });
+
+/**
+ * A leave of a private channel auto-sync made that was noted but never
+ * applied: `slackUserId` left the Slack channel `slackChannelId`
+ * `daysAgo` days ago (its departure, its membership gone), and joined the
+ * Zeke channel `channelId` a day before that. For tests only: a follow
+ * that failed leaves such a departure.
+ */
+export const unappliedSlackDepartureForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly userId: string;
+  readonly slackChannelId: string;
+  readonly slackUserId: string;
+  readonly daysAgo: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const run = (statement: SQL) =>
+      drizzle.execute(statement).pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+    yield* run(sql`update channel_members
+      set created_at = now() - make_interval(days => ${input.daysAgo + 1})
+      where channel_id = ${input.channelId}::uuid and user_id = ${input.userId}`);
+    yield* run(sql`delete from slack_channel_members
+      where workspace_id = ${input.workspaceId}::uuid
+        and slack_channel_id = ${input.slackChannelId} and slack_user_id = ${input.slackUserId}`);
+    yield* run(sql`insert into slack_channel_departures
+        (workspace_id, slack_channel_id, slack_user_id, left_at, left_event_time)
+      values (${input.workspaceId}::uuid, ${input.slackChannelId}, ${input.slackUserId},
+        now() - make_interval(days => ${input.daysAgo}), now() - make_interval(days => ${input.daysAgo}))
+      on conflict (workspace_id, slack_channel_id, slack_user_id) do update
+        set left_at = excluded.left_at, left_event_time = excluded.left_event_time`);
+  });
+
+/** Whether a departure is noted for `slackUserId` of `slackChannelId`. For tests only. */
+export const hasSlackDepartureForTests = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+  readonly slackUserId: string;
+}): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const result = yield* drizzleOf(yield* Database)
+      .execute<{ found: boolean }>(
+        sql`select exists (select 1 from slack_channel_departures
+          where workspace_id = ${input.workspaceId}::uuid
+            and slack_channel_id = ${input.slackChannelId}
+            and slack_user_id = ${input.slackUserId}) as found`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return result.rows[0]?.found === true;
+  });

@@ -367,6 +367,7 @@ describe("@zeke/db exports", () => {
       "expireWorkspaceInvitesForTests",
       "fillSlackHistoryHoldsForTests",
       "hasLinkPreviewUserReadsForTests",
+      "hasSlackDepartureForTests",
       "hasSlackPausesForTests",
       "holdSlackLockForTests",
       "holdSlackPersonMatchForTests",
@@ -417,6 +418,7 @@ describe("@zeke/db exports", () => {
       "testDatabaseUrl",
       "testDatabaseUrlFor",
       "tombstoneAsBeforeFilesForTests",
+      "unappliedSlackDepartureForTests",
     ]);
   });
 });

@@ -3,8 +3,10 @@ import { findChannelAccess, findWorkspaceMember, sendMessage } from "@zeke/db";
 import {
   channelRowForTests,
   endSlackChannelsReadPauseForTests,
+  hasSlackDepartureForTests,
   makeSlackEventsDueForTests,
   slackAutoSyncStateForTests,
+  unappliedSlackDepartureForTests,
 } from "@zeke/db/testing";
 import {
   Channel,
@@ -1359,6 +1361,92 @@ describe("a private channel auto-sync made takes people out only on a departure"
         }),
       ),
     timeout * 2,
+  );
+});
+
+describe("departures of a private channel auto-sync made", () => {
+  it.live(
+    "a departure over a day old that was never applied survives the end of a read, which applies it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada, linus } = team.slack.people;
+          addNewChannel(team, {
+            id: ids.ops,
+            name: "ops",
+            isPrivate: true,
+            members: [ada.id, linus.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const opsId = named(yield* tab(team, team.ada), "ops").link?.channel?.id ?? "";
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // Linus left two days ago; the follow of that leave never ran.
+          team.slack.changeChannel(ids.ops, { members: [ada.id] });
+          const departure = {
+            workspaceId: team.workspaceId,
+            slackChannelId: ids.ops,
+            slackUserId: linus.id,
+          };
+          yield* onDatabase(
+            team.database,
+            unappliedSlackDepartureForTests({
+              ...departure,
+              channelId: opsId,
+              userId: team.linus.user.id,
+              daysAgo: 2,
+            }),
+          );
+          // A whole read ends (pruning day-old departures), then follows.
+          yield* endPauses(team);
+          yield* refresh(team);
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+          // Applied, it is no longer kept: the next read's end prunes it.
+          yield* endPauses(team);
+          yield* refresh(team);
+          assert.isFalse(yield* onDatabase(team.database, hasSlackDepartureForTests(departure)));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a leave sent again does not take out someone added back by hand; a later leave does",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addOldChannels(team);
+          yield* connectBoth(team);
+          const { ada, linus } = team.slack.people;
+          addNewChannel(team, {
+            id: ids.ops,
+            name: "ops",
+            isPrivate: true,
+            members: [ada.id, linus.id],
+            creator: ada.id,
+          });
+          yield* refresh(team);
+          const opsId = named(yield* tab(team, team.ada), "ops").link?.channel?.id ?? "";
+          team.slack.changeChannel(ids.ops, { members: [ada.id] });
+          const left = nowSeconds() + 3;
+          yield* memberEvent(team, "member_left_channel", linus.id, ids.ops, left);
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+          const added = yield* team.fetchSlack(
+            `${workspaceChannelsPath(team.workspaceId)}/${opsId}/members`,
+            jsonRequest("POST", team.ada.token, { userId: team.linus.user.id }),
+          );
+          assert.strictEqual(added.status, 200);
+          // Slack sends the same leave again: he stays.
+          yield* memberEvent(team, "member_left_channel", linus.id, ids.ops, left);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // A leave Slack dispatched later takes him out.
+          yield* memberEvent(team, "member_left_channel", linus.id, ids.ops, left + 2);
+          assert.isFalse(yield* isIn(team, team.linus, opsId));
+        }),
+      ),
+    timeout,
   );
 });
 

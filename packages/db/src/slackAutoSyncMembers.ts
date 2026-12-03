@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -40,8 +40,8 @@ import { lockMemberRows, uuidShape } from "./workspaces.ts";
  *   newer than their join of the Zeke channel, and is not in it again.
  *   A read never takes anyone out ({@link leavingOf}). A member event
  *   judges only its own person; a read or the sweep applies any departure
- *   not applied yet, before a read of the workspace could prune it (the
- *   server follows before each read). Accepted gap, on the safe side: a
+ *   not applied yet, which the prune at the end of a read keeps until it
+ *   is ({@link departureStillToApply}). Accepted gap, on the safe side: a
  *   leave Zeke never hears (no connected person nor ready Zeke Sync bot in
  *   the channel to deliver the event) removes nobody; an owner or admin
  *   can still take them out by hand. Someone added by hand in Zeke after
@@ -152,7 +152,53 @@ const joiningOf = (tx: Transaction, workspaceId: string, target: Target, slackUs
       Effect.map((result) => result.rows.map((row) => row.user_id)),
     );
 
-/** The private channels auto-sync made and still links, of the workspace, or of one Slack channel. */
+/**
+ * Whether a departure (`slack_channel_departures`, its columns given as
+ * `departure`) is one {@link leavingOf} would still act on: its Slack
+ * channel has a private channel auto-sync made and still links, someone
+ * in that channel joined it before the departure, it is their own
+ * connected account's, and that account is not in the Slack channel
+ * again. The prune at the end of a read keeps such a departure
+ * (`endSlackChannelsRead`), and the workspace's follow looks only at
+ * channels with one. Through `slack_auto_syncs_slack_channel_key`,
+ * `channel_members`' primary key and the accounts' unique key.
+ */
+export const departureStillToApply = (departure: {
+  readonly workspaceId: SQLWrapper;
+  readonly slackChannelId: SQLWrapper;
+  readonly slackUserId: SQLWrapper;
+  readonly leftAt: SQLWrapper;
+}) => sql<boolean>`(exists (select 1 from ${slackAutoSyncs} as "to_apply"
+    join ${slackLinks} as "to_apply_link" on "to_apply_link"."id" = "to_apply"."link_id"
+      and "to_apply_link"."status" = 'active'
+      and "to_apply_link"."channel_id" = "to_apply"."channel_id"
+    join ${channels} as "to_apply_channel" on "to_apply_channel"."id" = "to_apply"."channel_id"
+      and "to_apply_channel"."visibility" = 'private'
+    join ${slackChannels} as "to_apply_slack" on "to_apply_slack"."workspace_id" = "to_apply"."workspace_id"
+      and "to_apply_slack"."slack_channel_id" = "to_apply"."slack_channel_id"
+    join ${channelMembers} as "to_apply_member" on "to_apply_member"."channel_id" = "to_apply"."channel_id"
+      and "to_apply_member"."workspace_id" = "to_apply"."workspace_id"
+      and "to_apply_member"."created_at" < ${departure.leftAt}
+    where "to_apply"."workspace_id" = ${departure.workspaceId}
+      and "to_apply"."slack_channel_id" = ${departure.slackChannelId}
+      and "to_apply"."state" = 'synced'
+      and ${connectedSlackUserOf({
+        workspaceId: sql`"to_apply"."workspace_id"`,
+        teamId: sql`"to_apply_slack"."slack_team_id"`,
+        userId: sql`"to_apply_member"."user_id"`,
+      })} = ${departure.slackUserId})
+  and not exists (select 1 from ${slackChannelMembers} as "to_apply_in"
+    where "to_apply_in"."workspace_id" = ${departure.workspaceId}
+      and "to_apply_in"."slack_channel_id" = ${departure.slackChannelId}
+      and "to_apply_in"."slack_user_id" = ${departure.slackUserId}))`;
+
+/**
+ * The private channels auto-sync made and still links: of one Slack
+ * channel (a member event), or, for the whole workspace (a read, the
+ * sweep), only those with a departure still to apply
+ * ({@link departureStillToApply}), which applying takes out of the set, so
+ * the next go takes the rest.
+ */
 const targetsOf = (
   db: Transaction | EffectPgDatabase,
   workspaceId: string,
@@ -191,12 +237,19 @@ const targetsOf = (
         eq(slackAutoSyncs.workspaceId, workspaceId),
         eq(slackAutoSyncs.state, "synced"),
         slackChannelId === undefined
-          ? undefined
+          ? sql`exists (select 1 from ${slackChannelDepartures} as "departure"
+              where "departure"."workspace_id" = ${slackAutoSyncs.workspaceId}
+                and "departure"."slack_channel_id" = ${slackAutoSyncs.slackChannelId}
+                and ${departureStillToApply({
+                  workspaceId: sql`"departure"."workspace_id"`,
+                  slackChannelId: sql`"departure"."slack_channel_id"`,
+                  slackUserId: sql`"departure"."slack_user_id"`,
+                  leftAt: sql`"departure"."left_at"`,
+                })})`
           : eq(slackAutoSyncs.slackChannelId, slackChannelId),
       ),
     )
-    // In random order: with more channels than a go takes, each gets its turn over the runs.
-    .orderBy(sql`random()`)
+    .orderBy(slackAutoSyncs.slackChannelId)
     .limit(followedPerRun)
     .pipe(Effect.mapError(toDatabaseError));
 
@@ -204,10 +257,15 @@ const targetsOf = (
 const followOne = (
   workspaceId: string,
   target: Target,
-  options: { readonly judgedSlackUserId?: string; readonly joinedSlackUserId?: string },
+  {
+    judgedSlackUserId,
+    joinedSlackUserId,
+  }: {
+    readonly judgedSlackUserId: string | undefined;
+    readonly joinedSlackUserId: string | undefined;
+  },
 ): Effect.Effect<SlackAutoSyncMembersFollowed | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
-    const { judgedSlackUserId, joinedSlackUserId } = options;
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
@@ -293,8 +351,9 @@ const followOne = (
  * the workspace `workspaceId` (an id read from our rows), or of the one
  * Slack channel `slackChannelId`, each in its own transaction (see the top
  * of this file): `joinedSlackUserId` is a Slack person Slack just said
- * joined it. Answers what changed. When nothing does, one statement (the
- * channels), then one per channel.
+ * joined it. Answers what changed. One statement for the channels (for
+ * the whole workspace, only those with a departure still to apply), then
+ * one per channel.
  */
 export const followSlackAutoSyncMembers = (input: {
   readonly workspaceId: string;
@@ -311,7 +370,10 @@ export const followSlackAutoSyncMembers = (input: {
     const targets = yield* targetsOf(drizzle, input.workspaceId, input.slackChannelId);
     const followed: Array<SlackAutoSyncMembersFollowed> = [];
     for (const target of targets) {
-      const changed = yield* followOne(input.workspaceId, target, input);
+      const changed = yield* followOne(input.workspaceId, target, {
+        judgedSlackUserId: input.judgedSlackUserId,
+        joinedSlackUserId: input.joinedSlackUserId,
+      });
       if (changed !== undefined) {
         followed.push(changed);
       }

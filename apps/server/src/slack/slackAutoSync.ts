@@ -208,11 +208,13 @@ export interface SlackAutoSync {
     WorkspaceActionNotAllowed | WorkspacesUnavailable
   >;
   /**
-   * After Slack said who is in a channel (a member event: `slackChannelId`,
-   * the event's person as `judgedSlackUserId`, and for a join
-   * `joinedSlackUserId`; or a read: the whole workspace): the private channels auto-sync made follow it
-   * (`followSlackAutoSyncMembers`). Answers the change to tell: the people
-   * who left or joined, and their channels. Never fails.
+   * The private channels auto-sync made follow Slack's members
+   * (`followSlackAutoSyncMembers`): after a member event, that channel,
+   * judging only the event's person (`judgedSlackUserId`) and, for a join,
+   * putting them in (`joinedSlackUserId`); after a read and in the sweep,
+   * every channel of the workspace with a departure still to apply. Only a
+   * departure takes anyone out. Answers the change to tell: the people who
+   * left or joined, and their channels. Never fails.
    */
   readonly follow: (
     workspaceId: string,

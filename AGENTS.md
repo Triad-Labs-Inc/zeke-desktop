@@ -4929,15 +4929,18 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   again. A read never takes anyone out: what it does not list may only
   not be read yet (connecting again forgets memberships; reads stop for
   budgets, due reads and `Retry-After`). A member event judges only its
-  own person, in its own background work; before every read of the
-  workspace (a request's and the sweep's) the server applies departures
-  not applied yet, since the read's end prunes day-old ones. In: someone
+  own person, in its own background work; a read and the sweep apply any
+  departure still to apply (`departureStillToApply`), looking only at
+  channels with one, and the end of a read never prunes such a departure.
+  A leave moves its departure's time only when it took them out or Slack
+  dispatched it strictly after the one noted, so a retried leave never
+  takes out someone added back by hand. In: someone
   whose account Slack says joined, by the join's event only. Accepted
   gap, on the safe side: a leave Zeke never hears (no connected person
   nor ready Zeke Sync bot in the channel to deliver it) removes nobody;
   an owner or admin still takes them out by hand. Someone added by hand
   after their departure, or with no connected account, stays. A go
-  follows at most 50 channels, in random order, so all get their turn.
+  follows at most 50 channels; applying takes a channel out of the set.
   Accepted gap: a channel linked by hand, or a held one an owner or admin
   linked, keeps who it has.
 - A taken name holds the channel (`held`, the clashing channel in
