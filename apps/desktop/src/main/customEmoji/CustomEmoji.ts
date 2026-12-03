@@ -50,7 +50,7 @@ import {
   withEmojiAdded,
   withEmojiRemoved,
 } from "./customEmojiLists.ts";
-import { type HandedEmojiImage, readHandedEmojiImage } from "./emojiImageFile.ts";
+import { checkPasted, checkPath, readWhole } from "../attachments/attachmentSources.ts";
 
 /**
  * The selected workspace's custom emoji, as the window may know them: the
@@ -80,6 +80,41 @@ import { type HandedEmojiImage, readHandedEmojiImage } from "./emojiImageFile.ts
  * Never log a name, an id or bytes: every log line is a fixed sentence.
  */
 
+/**
+ * The image to add as the preload hands it (`handedFilesOf`, the same as
+ * an attachment's): the path of the `File` chosen or dropped, or a pasted
+ * image's bytes (`null` past what the preload reads).
+ */
+export type HandedEmojiImage =
+  | { readonly path: string }
+  | { readonly name: string; readonly size: number; readonly bytes: Uint8Array | null };
+
+/**
+ * The image's bytes, or why there are none to send: read as an
+ * attachment's file is (`checkPath`, `checkPasted`: an absolute path to a
+ * regular file this user can read, links followed, never a folder), and
+ * never past `customEmojiMaxBytes` (`readWhole`).
+ */
+const readHandedEmojiImage = (
+  image: HandedEmojiImage,
+): Effect.Effect<Uint8Array | "too-large" | "unreadable"> =>
+  Effect.gen(function* () {
+    if (!("path" in image) && image.size > customEmojiMaxBytes) {
+      return "too-large";
+    }
+    const checked =
+      "path" in image
+        ? yield* checkPath(image.path)
+        : checkPasted(image.name, image.size, image.bytes);
+    if (checked.kind !== "file") {
+      return "unreadable";
+    }
+    if (checked.size > customEmojiMaxBytes || checked.source === null) {
+      return "too-large";
+    }
+    return (yield* readWhole(checked.source, customEmojiMaxBytes)) ?? "unreadable";
+  });
+
 /** Hears about every change, to pass it on to the window. */
 export class CustomEmojiListener extends Context.Service<
   CustomEmojiListener,
@@ -89,8 +124,12 @@ export class CustomEmojiListener extends Context.Service<
 /** How often a running import is read again while Settings › Emoji is shown. */
 export const importPollMillis = 4000;
 
-/** The most bytes of emoji images kept in memory: 16 MiB. */
-export const cacheMaxBytes = 16 * 1024 * 1024;
+/**
+ * The most bytes of emoji images kept in memory: 32 MiB, the least
+ * recently used out. Most emoji are a few KB, so a whole picker's worth
+ * fits; a workspace of large GIFs reads some again.
+ */
+export const cacheMaxBytes = 32 * 1024 * 1024;
 
 /** How long an image the server has not, or refused, is remembered as none. */
 export const noneLifetimeMillis = 10 * 60 * 1000;
@@ -296,20 +335,25 @@ const makeCustomEmoji = Effect.gen(function* () {
 
   const add = (accountId: string, workspaceId: string, name: string, image: HandedEmojiImage) =>
     Effect.gen(function* () {
-      const current = yield* Ref.get(state);
-      if (current.adding) {
+      // Taken at once, before any read: a second press while this one reads
+      // its file or waits for the server does nothing.
+      const claimed = yield* modifyState((current) =>
+        current.adding || !isOnScreen(current, accountId, workspaceId)
+          ? ([false, current] as const)
+          : ([true, { ...current, adding: true, addFailure: null }] as const),
+      );
+      if (!claimed) {
         return;
       }
       const fail = (sentence: string) =>
-        updateState((latest) =>
-          isOnScreen(latest, accountId, workspaceId) ? { ...latest, addFailure: sentence } : latest,
-        );
+        updateState((latest) => ({
+          ...latest,
+          adding: false,
+          addFailure: isOnScreen(latest, accountId, workspaceId) ? sentence : latest.addFailure,
+        }));
       const session = yield* sessionFor(accountId, workspaceId);
-      if (session === undefined) {
-        return;
-      }
-      if (typeof session === "string") {
-        yield* fail(session);
+      if (session === undefined || typeof session === "string") {
+        yield* fail(session ?? customEmojiNotices.notDone);
         return;
       }
       const nameProblem = customEmojiNameProblem(name);
@@ -334,7 +378,6 @@ const makeCustomEmoji = Effect.gen(function* () {
         yield* fail(imageProblemSentence(checked.problem));
         return;
       }
-      yield* updateState((latest) => ({ ...latest, adding: true, addFailure: null }));
       const answer = yield* server
         .addCustomEmoji(session.token, workspaceId, name, read)
         .pipe(Effect.result);
@@ -496,6 +539,10 @@ const makeCustomEmoji = Effect.gen(function* () {
     });
   });
 
+  // Only the import's state follows the person's Slack account, and only
+  // while Settings › Emoji reads it (`startLoad` asks).
+  const refreshImportQuietly = reload("import");
+
   const refresh = Effect.gen(function* () {
     yield* updateState((current) => ({ ...current, notice: null }));
     yield* refreshQuietly;
@@ -534,6 +581,7 @@ const makeCustomEmoji = Effect.gen(function* () {
     view,
     refresh,
     refreshQuietly,
+    refreshImportQuietly,
     showSettings,
     add,
     remove,
@@ -551,6 +599,12 @@ export class CustomEmoji extends Context.Service<
     readonly refresh: Effect.Effect<void>;
     /** The same without touching the notice: for `Live`. */
     readonly refreshQuietly: Effect.Effect<void>;
+    /**
+     * Reads the import's state again, only while Settings › Emoji is
+     * shown: for `Live` on `SlackChanged`, since whether Slack's emoji can
+     * be imported follows the person's own Slack account.
+     */
+    readonly refreshImportQuietly: Effect.Effect<void>;
     /** Whether Settings › Emoji is on screen: the import is read only then. */
     showSettings(shown: boolean): Effect.Effect<void>;
     /** Adds an emoji named `name` with the image the window handed over. */

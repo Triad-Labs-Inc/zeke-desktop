@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { CustomEmojiView, WorkspacesView } from "@zeke/shared";
 import { customEmojiSentences } from "@zeke/shared";
-import { Effect, Logger } from "effect";
+import { Effect, Fiber, Logger } from "effect";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -140,19 +140,36 @@ describe("Adding an emoji", () => {
       const failures = yield* run(world, (customEmoji) =>
         Effect.gen(function* () {
           const seen: Array<string | null | undefined> = [];
-          yield* customEmoji.add(ada.id, engine, "Not OK", { size: 10, bytes: pngOf(16, 16) });
+          yield* customEmoji.add(ada.id, engine, "Not OK", {
+            name: "image.png",
+            size: 10,
+            bytes: pngOf(16, 16),
+          });
           seen.push((yield* customEmoji.view).workspace?.addFailure);
-          yield* customEmoji.add(ada.id, engine, "smile", { size: 10, bytes: pngOf(16, 16) });
+          yield* customEmoji.add(ada.id, engine, "smile", {
+            name: "image.png",
+            size: 10,
+            bytes: pngOf(16, 16),
+          });
           seen.push((yield* customEmoji.view).workspace?.addFailure);
           yield* customEmoji.add(ada.id, engine, "drawing", {
+            name: "drawing.svg",
             size: svgBytes.length,
             bytes: svgBytes,
           });
           seen.push((yield* customEmoji.view).workspace?.addFailure);
-          yield* customEmoji.add(ada.id, engine, "huge", { size: 300_000, bytes: null });
+          yield* customEmoji.add(ada.id, engine, "huge", {
+            name: "image.png",
+            size: 300_000,
+            bytes: null,
+          });
           seen.push((yield* customEmoji.view).workspace?.addFailure);
           const big = pngOf(600, 600);
-          yield* customEmoji.add(ada.id, engine, "wide", { size: big.length, bytes: big });
+          yield* customEmoji.add(ada.id, engine, "wide", {
+            name: "image.png",
+            size: big.length,
+            bytes: big,
+          });
           seen.push((yield* customEmoji.view).workspace?.addFailure);
           return seen;
         }),
@@ -179,11 +196,19 @@ describe("Adding an emoji", () => {
       const views = yield* run(world, (customEmoji) =>
         Effect.gen(function* () {
           const png = pngOf(32, 32);
-          yield* customEmoji.add(ada.id, engine, "engine", { size: png.length, bytes: png });
+          yield* customEmoji.add(ada.id, engine, "engine", {
+            name: "image.png",
+            size: png.length,
+            bytes: png,
+          });
           const pasted = yield* customEmoji.view;
           yield* customEmoji.add(ada.id, engine, "party", { path: file });
           const fromDisk = yield* customEmoji.view;
-          yield* customEmoji.add(ada.id, engine, "pebble", { size: png.length, bytes: png });
+          yield* customEmoji.add(ada.id, engine, "pebble", {
+            name: "image.png",
+            size: png.length,
+            bytes: png,
+          });
           const taken = yield* customEmoji.view;
           return { pasted, fromDisk, taken };
         }),
@@ -223,6 +248,28 @@ describe("Adding an emoji", () => {
       );
       assert.strictEqual(failure, customEmojiNotices.unreadable);
       assert.strictEqual(requestsTo(world, "POST", `/api/workspaces/${engine}/emoji`).length, 0);
+    }),
+  );
+});
+
+describe("Adding twice at once", () => {
+  it.effect("sends one add: the second press finds the first under way", () =>
+    Effect.gen(function* () {
+      const { world, engine } = emojiWorld();
+      yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          const png = pngOf(32, 32);
+          const image = { name: "a.png", size: png.length, bytes: png };
+          yield* Effect.all(
+            [
+              customEmoji.add(ada.id, engine, "twice", image),
+              customEmoji.add(ada.id, engine, "twice", image),
+            ],
+            { concurrency: "unbounded" },
+          );
+        }),
+      );
+      assert.strictEqual(requestsTo(world, "POST", `/api/workspaces/${engine}/emoji`).length, 1);
     }),
   );
 });
@@ -319,6 +366,53 @@ describe("Importing Slack's emoji", () => {
         sentence: customEmojiSentences.noAccount,
         kind: "account",
       });
+    }),
+  );
+});
+
+describe("Serving many images at once", () => {
+  it.effect("reads at most six at a time, and one read per emoji however many ask", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = emojiWorld();
+      const ids = Array.from({ length: 10 }, (_, index) =>
+        routes.add(engine, {
+          name: `emoji-${index}`,
+          aliases: [],
+          animated: false,
+          source: "zeke",
+          addedByUserId: ada.id,
+          bytes: pngOf(16, 16),
+        }),
+      );
+      // Image answers wait until let go, counting how many are out at once.
+      let out = 0;
+      let mostOut = 0;
+      const gate = Promise.withResolvers<void>();
+      const answering = world.server.answer;
+      world.server.answer = async (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).endsWith("/image")) {
+          return answering(input, init);
+        }
+        out += 1;
+        mostOut = Math.max(mostOut, out);
+        await gate.promise;
+        out -= 1;
+        return answering(input, init);
+      };
+      const answers = yield* run(world, (customEmoji) =>
+        Effect.gen(function* () {
+          const asks = [...ids, ids[0] ?? ""].map((emojiId) =>
+            customEmoji.serve({ accountId: ada.id, workspaceId: engine, emojiId }),
+          );
+          const fiber = yield* Effect.forkChild(Effect.all(asks, { concurrency: "unbounded" }));
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+          gate.resolve();
+          return yield* Fiber.join(fiber);
+        }),
+      );
+      assert.strictEqual(mostOut, 6);
+      assert.isTrue(answers.every((answer) => answer.status === "ok"));
+      assert.strictEqual(routes.imageReads.length, 10);
     }),
   );
 });

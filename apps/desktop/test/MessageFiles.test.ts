@@ -24,6 +24,7 @@ import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { cacheFileName, previewsFolderName } from "../src/main/cache/cacheFiles.ts";
 import { answerFileRequest } from "../src/main/messageFiles/fileProtocol.ts";
+import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
 import { fileRetryPause } from "../src/main/messageFiles/messageFileLists.ts";
 import { exactBody } from "../src/main/messageFiles/fileStreams.ts";
 import { fileStateOf } from "../src/renderer/lib/messageFiles.ts";
@@ -205,6 +206,26 @@ const captureLogs = Logger.layer([
   }),
 ]);
 
+/**
+ * The scheme also answers custom emoji (`CustomEmoji.serve`); none is on
+ * screen in these tests, so every address of one is not found.
+ */
+const noCustomEmoji = Layer.succeed(
+  CustomEmoji,
+  CustomEmoji.of({
+    view: Effect.succeed({ _tag: "CustomEmojiView", workspace: null, notice: null }),
+    refresh: Effect.void,
+    refreshQuietly: Effect.void,
+    refreshImportQuietly: Effect.void,
+    showSettings: () => Effect.void,
+    add: () => Effect.void,
+    remove: () => Effect.void,
+    startImport: () => Effect.void,
+    dismissFailure: () => Effect.void,
+    serve: () => Effect.succeed({ status: "not-found" }),
+  }),
+);
+
 const filesLayer = (setup: AdaWorld) => {
   const server = ServerApi.layer({
     serverAddress: serverAddressOf(undefined),
@@ -215,6 +236,7 @@ const filesLayer = (setup: AdaWorld) => {
     MessageFiles.layer.pipe(Layer.provide([server, setup.views.layer, setup.downloads.layer])),
     SlackPictures.layer.pipe(Layer.provide(server)),
     LinkPreviewPictures.layer.pipe(Layer.provide(server)),
+    noCustomEmoji,
   ).pipe(
     Layer.provideMerge(
       messagesLayer(
@@ -236,7 +258,14 @@ const run = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    MessageFiles | SlackPictures | LinkPreviewPictures | Messages | Accounts | Cache | Workspaces
+    | MessageFiles
+    | SlackPictures
+    | LinkPreviewPictures
+    | CustomEmoji
+    | Messages
+    | Accounts
+    | Cache
+    | Workspaces
   >,
 ) =>
   Effect.gen(function* () {
@@ -2023,7 +2052,14 @@ const runWithSlack = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    MessageFiles | SlackPictures | LinkPreviewPictures | Messages | Accounts | Cache | Workspaces
+    | MessageFiles
+    | SlackPictures
+    | LinkPreviewPictures
+    | CustomEmoji
+    | Messages
+    | Accounts
+    | Cache
+    | Workspaces
   >,
 ) =>
   run(setup, (files) =>

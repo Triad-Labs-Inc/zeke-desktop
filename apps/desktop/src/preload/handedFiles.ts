@@ -1,4 +1,3 @@
-import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { maxFileSize, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 
 /**
@@ -29,21 +28,4 @@ export const handedFilesOf = (files: ReadonlyArray<File>, pathOf: (file: File) =
       return { name: file.name, size: file.size, bytes: new Uint8Array(await file.arrayBuffer()) };
     }),
   );
-};
-
-/**
- * A custom emoji's image `File` as the main process takes it: its path,
- * read from the object itself (`pathOf`), or for one with no file behind
- * it (pasted) its bytes, read only when within `customEmojiMaxBytes`, else
- * only its size, which the main process refuses as too large.
- */
-export const handedEmojiImageOf = async (file: File, pathOf: (file: File) => string) => {
-  const path = pathOf(file);
-  if (path !== "") {
-    return { path };
-  }
-  if (file.size > customEmojiMaxBytes) {
-    return { size: file.size, bytes: null };
-  }
-  return { size: file.size, bytes: new Uint8Array(await file.arrayBuffer()) };
 };

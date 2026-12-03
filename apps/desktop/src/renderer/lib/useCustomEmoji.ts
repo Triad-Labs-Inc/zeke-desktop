@@ -1,6 +1,11 @@
 import type { CustomEmojiViewEncoded } from "@zeke/shared";
 import { useState } from "react";
-import { type CustomEmojiSet, customEmojiSetKeyOf, customEmojiSetOf } from "./customEmoji.ts";
+import {
+  customEmojiDefaultLabel,
+  type CustomEmojiSet,
+  customEmojiSetKeyOf,
+  customEmojiSetOf,
+} from "./customEmoji.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 
 export type WorkspaceCustomEmoji = NonNullable<CustomEmojiViewEncoded["workspace"]>;
@@ -17,20 +22,22 @@ const onCustomEmojiChanged = (listener: (view: CustomEmojiViewEncoded) => void) 
 
 /**
  * The selected workspace's custom emoji (see `useMainProcessView`), and
+ * the set (its picker section named `workspaceName`), and
  * the set the leaves that draw a `:name:` read: rebuilt only when what it
  * draws changes, so an add's progress or an import's count renders no
  * message.
  */
-export function useCustomEmoji(): CustomEmojiController {
+export function useCustomEmoji(workspaceName: string | undefined): CustomEmojiController {
   const controller = useMainProcessView("custom emoji", getCustomEmoji, onCustomEmojiChanged);
-  const key = customEmojiSetKeyOf(controller.view);
-  const [held, setHeld] = useState(() => ({ key, set: customEmojiSetOf(controller.view) }));
+  const label = workspaceName ?? customEmojiDefaultLabel;
+  const key = customEmojiSetKeyOf(controller.view, label);
+  const [held, setHeld] = useState(() => ({ key, set: customEmojiSetOf(controller.view, label) }));
   if (held.key === key) {
     return { ...controller, set: held.set };
   }
   // A new set only when what it draws changed (React's way of keeping
   // state in step with what it is derived from, during the render).
-  const next = { key, set: customEmojiSetOf(controller.view) };
+  const next = { key, set: customEmojiSetOf(controller.view, label) };
   setHeld(next);
   return { ...controller, set: next.set };
 }

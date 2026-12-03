@@ -1678,12 +1678,14 @@ const makeServerApi = ({
     init: RequestOptions,
     refusals: ReadonlyArray<Refusal>,
     decode: (body: unknown) => Effect.Effect<A, unknown>,
+    /** What more a refusal's body says, read into the refusal (an emoji refusal's `reason`). */
+    readDetails: <Failure>(failure: Failure, body: unknown) => Failure = (failure) => failure,
   ): Effect.Effect<A, WorkspaceCallFailure | Refusal> =>
     Effect.gen(function* () {
       const { status, body } = yield* send(path, { ...init, readRefusalBody: true });
       if (status !== 200) {
         return yield* Effect.fail(
-          withEmojiDetails(
+          readDetails(
             withSentence(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]), body),
             body,
           ),
@@ -2411,6 +2413,7 @@ const makeServerApi = ({
         },
         [noSuchWorkspace, customEmojiNameTaken, customEmojiLimitReached, customEmojiImageRefused],
         decodeCustomEmojiAdded,
+        withEmojiDetails,
       ),
 
     removeCustomEmoji: (token, workspaceId, emojiId) =>
@@ -2448,6 +2451,7 @@ const makeServerApi = ({
           slackNotConnected,
         ],
         decodeSlackEmojiImport,
+        withEmojiDetails,
       ),
 
     readSlackPicture: (token, workspaceId, slackPersonId) =>

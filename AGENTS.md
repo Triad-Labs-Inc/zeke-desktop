@@ -218,7 +218,6 @@ A pnpm workspace run by Turborepo.
   `src/main/customEmoji` is the selected workspace's custom emoji
   (`CustomEmoji.ts`, the state, the actions and the images through the
   same scheme and picture memory; `customEmojiLists.ts`, the rules;
-  `emojiImageFile.ts`, reading the image the window hands over;
   `customEmojiIpc.ts`, the window's calls; `electronServices.ts`, the
   window); see "Custom emoji in the desktop app" below.
   `src/main/messageFiles` is the files of saved messages: their pictures
@@ -3572,20 +3571,20 @@ is "Custom emoji on the server". The traps:
   `:name:` in messages with it); the import from Slack only while
   Settings › Emoji is shown (`showCustomEmojiSettings`), and a running
   import is read again every `importPollMillis` there, since one that
-  only leaves emoji out tells the room nothing. `Live` reloads on
-  `CustomEmojiChanged`, on `SlackChanged` (readiness follows the
-  person's own Slack account) and after every live open and passed
-  check. `Live` and the scheme take `CustomEmoji` as an optional service
-  (`Effect.serviceOption`), so their tests run without it.
+  only leaves emoji out tells the room nothing. `Live` reloads the list
+  on `CustomEmojiChanged` and after every live open and passed check,
+  and on `SlackChanged` only the import (readiness follows the person's
+  own Slack account), and only while it is shown.
 - Every action needs the server and is never queued; a failure shows
   where it was taken (`addFailure` in the dialog, `removeFailure` in the
   confirmation, `importFailure` on the import's row). A removal answered
   `CustomEmojiNotFound` counts as done. A `WorkspaceNotFound` only marks
   the list unreachable: `Members` and `Channels` take the workspace out.
-- An image to add reaches the main process as the preload's path of the
-  `File` or a pasted image's bytes (`handedEmojiImageOf`), read as
-  untrusted (`emojiImageFile.ts`: absolute, a regular file, never past
-  256 KB) and checked by `customEmojiImageOf` before it is sent. The
+- An image to add reaches the main process as an attachment's does
+  (`handedFilesOf` in the preload), read as one (`checkPath`,
+  `checkPasted`, `readWhole` of `attachmentSources.ts`, never past
+  256 KB) and checked by `customEmojiImageOf` before it is sent. The add
+  is claimed before the file is read, so a second press sends nothing. The
   window checks the bytes too before it previews one (a small file can
   say a huge picture).
 - An emoji's image is `zeke-file://custom-emoji/<account>/<workspace>/<emoji>`
@@ -3593,18 +3592,24 @@ is "Custom emoji on the server". The traps:
   for an emoji of the list on screen, fetched with the account's
   `signed-in` token, bounded by size and header before the window
   decodes it, and kept by the picture memory by its id (an id names one
-  image for ever).
+  image for ever). The memory reads at most `defaultReadsAtOnce` (6)
+  pictures at a time, merging repeats, and every emoji `<img>` is
+  `loading="lazy"` (a still loads once near the screen): Settings ›
+  Emoji's list can hold 2,000, drawn still.
 - In the window, `:name:` is cut out of text pieces outside code by
   `emojiTextPieces` (never touching a letter or digit, never a standard
-  emoji's name), and drawn by a leaf (`CustomEmojiInText`, `ReactionFace`)
+  emoji's name, never inside a link's text), and drawn by a leaf (`CustomEmojiInText`, `ReactionFace`)
   that reads `CustomEmojiContext`: rows stay memoised plain values, and a
   list change renders those leaves alone (`test/messageListMemo.test.tsx`).
   `useCustomEmoji` rebuilds the context only when what it draws changes,
   so an add's progress renders nothing. Before the first answer a name
   shows as typed; after it, one the workspace lacks is a quiet chip.
 - An animated emoji is drawn still (its first frame onto a canvas,
-  `StillImage`) in the picker until pointed at, and everywhere while
-  the system reduces motion: an `<img>` of a GIF cannot be paused.
+  `StillImage`) in the picker until pointed at, in Settings' list, and
+  everywhere while the system reduces motion: an `<img>` of a GIF cannot
+  be paused. The canvas's bitmap is the image's own size, never measured
+  from the layout (0 while the page is hidden); a failed load shows the
+  name.
 - The picker adds the workspace's emoji as frimousse data of their own
   (`withCustomEmoji`: the first category, named after the workspace, each
   `:name:` with its names as tags, so search finds aliases), drawn

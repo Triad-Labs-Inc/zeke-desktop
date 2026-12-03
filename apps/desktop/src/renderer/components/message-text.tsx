@@ -29,7 +29,8 @@ import { MentionSlackMark, mentionChipClass } from "./mention-chip.tsx";
  * `@here` that reached them, and neutral with the Slack mark for someone
  * only in Slack. Only the name is taken from data, as React text.
  *
- * A `:name:` written outside code (`emojiTextPieces`) is a leaf of its
+ * A `:name:` written outside code and links (`emojiTextPieces`; a link's
+ * text is its address, or a label that names it, never an emoji) is a leaf of its
  * own (`CustomEmojiInText`), which reads the workspace's custom emoji
  * itself: their image at the text's height, or a quiet chip for a name
  * the workspace does not have. This component reads no context, so a
@@ -153,17 +154,19 @@ function renderBlock(
 
 /**
  * The elements for a list of pieces. It calls itself for nested pieces;
- * the parser caps how deeply they nest, so this stays shallow.
+ * the parser caps how deeply they nest, so this stays shallow. `inLink`:
+ * the pieces are a link's text, where `:name:` stays text.
  */
 function renderInlines(
   pieces: MessageInline[],
   onOpenLink: OpenLink,
   mentions: MentionNames,
+  inLink = false,
 ): ReactNode[] {
   return pieces.map((piece, index) => {
     switch (piece.kind) {
       case "text":
-        return renderText(piece.text, index);
+        return inLink ? piece.text : renderText(piece.text, index);
       case "code":
         return (
           <code key={index} className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.9em]">
@@ -171,11 +174,13 @@ function renderInlines(
           </code>
         );
       case "bold":
-        return <strong key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</strong>;
+        return (
+          <strong key={index}>{renderInlines(piece.children, onOpenLink, mentions, inLink)}</strong>
+        );
       case "italic":
-        return <em key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</em>;
+        return <em key={index}>{renderInlines(piece.children, onOpenLink, mentions, inLink)}</em>;
       case "strike":
-        return <s key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</s>;
+        return <s key={index}>{renderInlines(piece.children, onOpenLink, mentions, inLink)}</s>;
       case "mention": {
         const look = mentionLook(piece.mention, mentions);
         if (look.chip === null) {
@@ -190,10 +195,10 @@ function renderInlines(
       }
       case "link":
         return onOpenLink === undefined ? (
-          <span key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</span>
+          <span key={index}>{renderInlines(piece.children, onOpenLink, mentions, true)}</span>
         ) : (
           <MessageLink key={index} url={piece.url} onOpenLink={onOpenLink}>
-            {renderInlines(piece.children, onOpenLink, mentions)}
+            {renderInlines(piece.children, onOpenLink, mentions, true)}
           </MessageLink>
         );
     }

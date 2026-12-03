@@ -12,9 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { unknownCustomEmojiTip, useCustomEmojiSet } from "../lib/customEmoji.ts";
 import { useEmojiNames } from "../lib/emojiNames.ts";
-import { customEmojiNameOfReaction } from "@zeke/shared/customEmojiNames";
 import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
 import {
   focusAfterPillGone,
@@ -35,7 +33,7 @@ import { useRowsBlocked } from "../lib/rowsBlocked.ts";
 import { useAnnouncedLines } from "../lib/useAnnouncedLine.ts";
 import { cn } from "../lib/utils.ts";
 import { EmojiPickerPanel, emojiPopoverClass } from "./composer-emoji.tsx";
-import { ReactionFace } from "./custom-emoji.tsx";
+import { CustomReactionName, ReactionFace } from "./custom-emoji.tsx";
 import { barButtonClass } from "./message-actions.tsx";
 import { FailedChangeLine } from "./message-edit.tsx";
 import { Button, buttonVariants } from "./ui/button.tsx";
@@ -978,24 +976,4 @@ export function ReactionFailureLines({
       cancelling="Dismissing"
     />
   ));
-}
-
-/**
- * Under the people in a pill's tooltip, for a custom reaction: its name,
- * since an image has no name a reader already knows; or, when the
- * workspace has no emoji of that name (the face shows the name), that it
- * has none.
- */
-function CustomReactionName({ emoji }: { emoji: string }) {
-  const set = useCustomEmojiSet();
-  const name = customEmojiNameOfReaction(emoji);
-  if (name === null) {
-    return null;
-  }
-  // A name the workspace lacks shows already, as the tooltip's face.
-  return set.known && !set.byName.has(name) ? (
-    <span className="block text-background/70">{unknownCustomEmojiTip}</span>
-  ) : (
-    <span className="block font-mono text-background/70">{emoji}</span>
-  );
 }

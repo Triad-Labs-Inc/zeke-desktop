@@ -2,7 +2,7 @@ import { readMessageFileUrl, readSlackPictureUrl } from "@zeke/shared";
 import { readCustomEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
 import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { fileContentTypes, type FileKind } from "@zeke/shared/messageFileRules";
-import { Effect, Option } from "effect";
+import { Effect } from "effect";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
@@ -76,10 +76,8 @@ export const answerFileRequest = (request: { readonly method: string; readonly u
     }
     const emojiPicture = readCustomEmojiPictureUrl(request.url);
     if (emojiPicture !== undefined) {
-      // Optional, so a scheme built without it (tests of message files) answers not found.
-      const customEmoji = yield* Effect.serviceOption(CustomEmoji);
-      return request.method === "GET" && Option.isSome(customEmoji)
-        ? pictureResponse(yield* customEmoji.value.serve(emojiPicture))
+      return request.method === "GET"
+        ? pictureResponse(yield* (yield* CustomEmoji).serve(emojiPicture))
         : new Response(null, { status: 404 });
     }
     const previewPicture = readLinkPreviewPictureUrl(request.url);

@@ -55,6 +55,7 @@ const setOf = (
   workspaceId: string,
   known: boolean,
   list: ReadonlyArray<Omit<ShownCustomEmoji, "url">>,
+  label: string,
 ): CustomEmojiSet => {
   const emoji = list.map((one): ShownCustomEmoji => ({
     id: one.id,
@@ -75,7 +76,7 @@ const setOf = (
       }
     }
   }
-  return { known, emoji, byName, label: customEmojiDefaultLabel };
+  return { known, emoji, byName, label };
 };
 
 /**
@@ -84,12 +85,16 @@ const setOf = (
  * the context keeps its identity across views that change nothing of it
  * (`useCustomEmoji`).
  */
-export const customEmojiSetKeyOf = (view: CustomEmojiViewEncoded | undefined): string => {
+export const customEmojiSetKeyOf = (
+  view: CustomEmojiViewEncoded | undefined,
+  label: string = customEmojiDefaultLabel,
+): string => {
   const workspace = view?.workspace;
   if (workspace === null || workspace === undefined) {
     return "";
   }
   return JSON.stringify([
+    label,
     workspace.accountId,
     workspace.workspaceId,
     workspace.status === "loaded" || workspace.emoji.length > 0,
@@ -97,8 +102,11 @@ export const customEmojiSetKeyOf = (view: CustomEmojiViewEncoded | undefined): s
   ]);
 };
 
-/** The set the custom emoji view holds. */
-export const customEmojiSetOf = (view: CustomEmojiViewEncoded | undefined): CustomEmojiSet => {
+/** The set the custom emoji view holds, its section named `label` (the workspace's name). */
+export const customEmojiSetOf = (
+  view: CustomEmojiViewEncoded | undefined,
+  label: string = customEmojiDefaultLabel,
+): CustomEmojiSet => {
   const workspace = view?.workspace;
   if (workspace === null || workspace === undefined) {
     return noCustomEmoji;
@@ -108,6 +116,7 @@ export const customEmojiSetOf = (view: CustomEmojiViewEncoded | undefined): Cust
     workspace.workspaceId,
     workspace.status === "loaded" || workspace.emoji.length > 0,
     workspace.emoji,
+    label,
   );
 };
 

@@ -1,5 +1,5 @@
 import { customEmojiNameOfReaction } from "@zeke/shared/customEmojiNames";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   type ShownCustomEmoji,
   unknownCustomEmojiTip,
@@ -42,46 +42,86 @@ export function UnknownCustomEmoji({ name, className }: { name: string; classNam
 }
 
 /**
- * The first frame of an animated emoji, drawn once onto a canvas of the
- * box's size. Until the image has loaded, the box stays empty.
+ * Starts `load` once `element` comes near the screen, as `loading="lazy"`
+ * does for an `<img>`: at once where the page cannot watch
+ * (`IntersectionObserver` missing). Answers the clean-up.
  */
-function StillImage({ emoji, className }: { emoji: ShownCustomEmoji; className?: string }) {
+const whenNearScreen = (element: Element, load: () => void) => {
+  if (typeof IntersectionObserver !== "function") {
+    load();
+    return () => {};
+  }
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        load();
+      }
+    },
+    { rootMargin: "200px" },
+  );
+  observer.observe(element);
+  return () => observer.disconnect();
+};
+
+/**
+ * The first frame of an animated emoji, drawn once onto a canvas. Its
+ * bitmap is the image's own size, made square (the boxes an emoji is
+ * drawn in are square) with the picture fitted in it, and the box's CSS
+ * scales it: so nothing is measured from the layout, which is 0 while
+ * the page is hidden (Settings over the workspace, `isLaidOut`), and a
+ * change of the screen's pixel ratio needs no redraw, the bitmap being
+ * the most detail the image has (at most 512 pixels a side). It loads
+ * once near the screen; an image that does not load shows the name.
+ */
+function StillImage({
+  emoji,
+  className,
+  onFailed,
+}: {
+  emoji: ShownCustomEmoji;
+  className?: string;
+  onFailed: () => void;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
+    const target = canvas.current;
+    if (target === null) {
+      return () => {};
+    }
     const image = new Image();
     let active = true;
     const draw = () => {
-      const target = canvas.current;
-      if (!active || target === null) {
-        return;
-      }
-      const box = target.getBoundingClientRect();
-      const scale = window.devicePixelRatio || 1;
-      target.width = Math.max(1, Math.round(box.width * scale));
-      target.height = Math.max(1, Math.round(box.height * scale));
+      const side = Math.max(1, image.naturalWidth, image.naturalHeight);
+      target.width = side;
+      target.height = side;
       const context = target.getContext("2d");
-      if (context === null) {
+      if (!active || context === null) {
         return;
       }
-      // Fitted in the box, keeping its shape, as `object-contain` does.
-      const fit = Math.min(target.width / image.naturalWidth, target.height / image.naturalHeight);
-      const width = image.naturalWidth * fit;
-      const height = image.naturalHeight * fit;
       context.drawImage(
         image,
-        (target.width - width) / 2,
-        (target.height - height) / 2,
-        width,
-        height,
+        (side - image.naturalWidth) / 2,
+        (side - image.naturalHeight) / 2,
+        image.naturalWidth,
+        image.naturalHeight,
       );
     };
+    const failed = () => {
+      if (active) onFailed();
+    };
     image.addEventListener("load", draw);
-    image.src = emoji.url;
+    image.addEventListener("error", failed);
+    const stopWatching = whenNearScreen(target, () => {
+      image.src = emoji.url;
+    });
     return () => {
       active = false;
+      stopWatching();
       image.removeEventListener("load", draw);
+      image.removeEventListener("error", failed);
     };
-  }, [emoji.url]);
+  }, [emoji.url, onFailed]);
   return (
     <canvas
       ref={canvas}
@@ -94,39 +134,46 @@ function StillImage({ emoji, className }: { emoji: ShownCustomEmoji; className?:
   );
 }
 
-/**
- * One custom emoji's image, in a box `className` sizes: still while
- * `still` says so or the system reduces motion, when it moves.
- */
-export function CustomEmojiImage({
-  emoji,
-  still = false,
-  className,
-  title,
-}: {
+interface CustomEmojiImageProps {
   emoji: ShownCustomEmoji;
+  /** Still even when the system lets things move: the picker until pointed at, Settings' list. */
   still?: boolean;
   className?: string;
   /** The tooltip, where the image is not inside a control that names it. */
   title?: string;
-}) {
+}
+
+/**
+ * One custom emoji's image, in a box `className` sizes: still while
+ * `still` says so or the system reduces motion, when it moves. Loaded
+ * once near the screen (`loading="lazy"`), so a list of hundreds asks
+ * for the ones shown; an image that does not load shows the name.
+ * Keyed by the image's address, so another emoji starts afresh.
+ */
+export function CustomEmojiImage(props: CustomEmojiImageProps) {
+  return <OneCustomEmojiImage key={props.emoji.url} {...props} />;
+}
+
+function OneCustomEmojiImage({ emoji, still = false, className, title }: CustomEmojiImageProps) {
   const reduced = useReducedMotion();
   const [failed, setFailed] = useState(false);
+  const fail = useCallback(() => setFailed(true), []);
   const box = cn("inline-block object-contain", className);
   if (failed) {
     return <UnknownCustomEmoji name={emoji.name} />;
   }
   if (emoji.animated && (still || reduced)) {
-    return <StillImage emoji={emoji} className={box} />;
+    return <StillImage emoji={emoji} className={box} onFailed={fail} />;
   }
   return (
     <img
       src={emoji.url}
       alt={`:${emoji.name}:`}
       title={title}
+      loading="lazy"
       draggable={false}
       data-custom-emoji={emoji.name}
-      onError={() => setFailed(true)}
+      onError={fail}
       className={box}
     />
   );
@@ -187,3 +234,22 @@ export const ReactionFace = memo(function ReactionFace({
     <>{emoji}</>
   );
 });
+
+/**
+ * Under the people in a pill's tooltip, for a custom reaction: its name,
+ * since an image has no name a reader already knows; or, when the
+ * workspace has no emoji of that name (the face shows the name), that it
+ * has none. Nothing for a Unicode emoji.
+ */
+export function CustomReactionName({ emoji }: { emoji: string }) {
+  const set = useCustomEmojiSet();
+  const name = customEmojiNameOfReaction(emoji);
+  if (name === null) {
+    return null;
+  }
+  return set.known && !set.byName.has(name) ? (
+    <span className="block text-background/70">{unknownCustomEmojiTip}</span>
+  ) : (
+    <span className="block font-mono text-background/70">{emoji}</span>
+  );
+}

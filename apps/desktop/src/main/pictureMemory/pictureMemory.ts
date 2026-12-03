@@ -1,6 +1,6 @@
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { detectFileKind, type FileKind } from "@zeke/shared/messageFileRules";
-import { Clock, Deferred, Effect } from "effect";
+import { Clock, Deferred, Effect, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import type { FileBody } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -26,7 +26,9 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
  *   Only the workspace on screen keeps any: what is kept goes when
  *   another is selected or it is left, and with the account when it signs
  *   out (or is no longer confirmed). One request per picture at a time,
- *   however many `<img>` ask.
+ *   however many `<img>` ask, and at most `readsAtOnce` requests of the
+ *   memory at a time (a page of many pictures, such as Settings › Emoji's
+ *   list, queues the rest rather than opening hundreds at once).
  *
  * Never log an id, an address or bytes.
  */
@@ -131,6 +133,9 @@ export const pictureOfBody = (
     Effect.catch(() => Effect.succeed(undefined)),
   );
 
+/** How many requests one picture memory has out at once, by default: as many as a browser opens to one host. */
+export const defaultReadsAtOnce = 6;
+
 /** What memory holds for a picture: a none with when it stops counting. */
 type Entry = ShownPicture | { readonly none: true; readonly until: number };
 
@@ -152,6 +157,8 @@ export const makePictureMemory = (options: {
   readonly maxEntries: number;
   /** How long a none is remembered; `undefined` remembers none. */
   readonly noneLifetimeMillis: number | undefined;
+  /** The most requests out at once; {@link defaultReadsAtOnce} when not given. */
+  readonly readsAtOnce?: number;
 }) =>
   Effect.gen(function* () {
     const accounts = yield* Accounts;
@@ -161,6 +168,7 @@ export const makePictureMemory = (options: {
     const kept = new Map<string, Entry>();
     let keptBytes = 0;
     const reading = new Map<string, Deferred.Deferred<PictureAnswer>>();
+    const readPermits = yield* Semaphore.make(options.readsAtOnce ?? defaultReadsAtOnce);
 
     const forget = (key: string) => {
       const entry = kept.get(key);
@@ -278,7 +286,9 @@ export const makePictureMemory = (options: {
         const done = yield* Deferred.make<PictureAnswer>();
         reading.set(key, done);
         return yield* Effect.gen(function* () {
-          const read = yield* fetch(session.token);
+          // Waiting here keeps the read merged: later asks of the same
+          // picture await `done` without taking a permit of their own.
+          const read = yield* fetch(session.token).pipe(Semaphore.withPermit(readPermits));
           const answer: PictureAnswer =
             read === undefined
               ? unavailable

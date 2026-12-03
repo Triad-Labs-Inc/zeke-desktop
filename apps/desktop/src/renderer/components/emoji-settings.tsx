@@ -202,7 +202,8 @@ function EmojiRow({
   return (
     <TableRow>
       <TableCell>
-        {image === undefined ? null : <CustomEmojiImage emoji={image} className="size-7" />}
+        {/* Still, so a list of hundreds never animates at once. */}
+        {image === undefined ? null : <CustomEmojiImage emoji={image} still className="size-7" />}
       </TableCell>
       <TableCell>
         <p className="truncate">

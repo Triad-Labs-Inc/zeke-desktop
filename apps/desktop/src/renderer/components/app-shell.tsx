@@ -58,15 +58,9 @@ export function AppShell() {
   const appearance = useAppearance();
   const notificationSettings = useNotificationSettings();
   const composerChoices = useComposerChoices();
-  const customEmoji = useCustomEmoji();
   const selectedEntry = findSelectedEntry(workspaces.view);
   // The picker names the workspace's own emoji after the workspace.
-  const workspaceName = selectedEntry?.workspace.name;
-  const customEmojiSet = useMemo(
-    () =>
-      workspaceName === undefined ? customEmoji.set : { ...customEmoji.set, label: workspaceName },
-    [customEmoji.set, workspaceName],
-  );
+  const customEmoji = useCustomEmoji(selectedEntry?.workspace.name);
   const pages = useWorkspacePage(selectedEntry);
   // "Invite to Zeke" on someone only in Slack: the Members page, where
   // invite links are made, for someone who may make one.
@@ -87,7 +81,7 @@ export function AppShell() {
   const sidebarWidth = useSidebarWidth();
   const pasteInvite = () => setPastingInvite(true);
   return (
-    <CustomEmojiContext value={customEmojiSet}>
+    <CustomEmojiContext value={customEmoji.set}>
       <div className="flex h-screen overflow-hidden">
         <div className="flex shrink-0 flex-col">
           {/*

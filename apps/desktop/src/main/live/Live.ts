@@ -133,9 +133,10 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   (`Slack.followBot`): a change of its state in the connection, or an
  *   "Add Zeke Sync" that worked, reads the list's `botPosts` again.
  * - `CustomEmojiChanged` → `CustomEmoji.refreshQuietly`, for the selected
- *   workspace only, and so does `SlackChanged` (whether Slack's emoji can
- *   be imported follows the person's own Slack account). `CustomEmoji` is
- *   optional here, so a `Live` built without it (tests) runs.
+ *   workspace only. `SlackChanged` also reads the import's state again
+ *   (`refreshImportQuietly`, only while Settings › Emoji shows it):
+ *   whether Slack's emoji can be imported follows the person's own Slack
+ *   account.
  * - `Hello`, `Presence`, `Typing` and `ThreadTyping` are kept here, for
  *   the window: typing in a thread apart from typing in the channel.
  *
@@ -340,10 +341,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
     const reloadSlack = coalesced("slack", slack.refreshQuietly);
-    const customEmoji = yield* Effect.serviceOption(CustomEmoji);
-    const reloadCustomEmoji = Option.isSome(customEmoji)
-      ? coalesced("custom emoji", customEmoji.value.refreshQuietly)
-      : Effect.void;
+    const customEmoji = yield* CustomEmoji;
+    const reloadCustomEmoji = coalesced("custom emoji", customEmoji.refreshQuietly);
+    const reloadEmojiImport = coalesced("custom emoji import", customEmoji.refreshImportQuietly);
     // The channel list says where Zeke Sync may post (`botPosts`): read it
     // again when the bot changes, whatever a notice said of the links.
     yield* slack.followBot(reloadChannels);
@@ -670,7 +670,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         if (Predicate.isTagged(notice, "SlackChanged")) {
           if (yield* isSelected(running)) {
             yield* reloadSlack;
-            yield* reloadCustomEmoji;
+            yield* reloadEmojiImport;
             // A channel linked, unlinked or renamed in Slack: its Slack mark.
             if (notice.linksChanged !== false) {
               yield* reloadChannels;

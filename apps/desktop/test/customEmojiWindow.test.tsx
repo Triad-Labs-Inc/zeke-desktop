@@ -269,6 +269,38 @@ describe("Custom emoji in a message", () => {
     expect(within(row).getAllByRole("img", { name: ":stone:" })).toHaveLength(1);
   });
 
+  it("never draws one inside a link's text", async () => {
+    renderApp({ messages: messagesView([message(1, "See https://example.com/:stone:/x now")]) });
+    const row = rowOf(await mainList(), "See");
+    const link = within(row).getByRole("link");
+    expect(link.textContent).toBe("https://example.com/:stone:/x");
+    expect(within(row).queryByRole("img", { name: ":stone:" })).toBeNull();
+  });
+
+  it("shows the name when a still one's image does not load", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("reduce"),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    // An image that fails as soon as it is asked for.
+    vi.stubGlobal(
+      "Image",
+      class extends EventTarget {
+        naturalWidth = 0;
+        naturalHeight = 0;
+        set src(_address: string) {
+          queueMicrotask(() => this.dispatchEvent(new Event("error")));
+        }
+      },
+    );
+    renderApp({ messages: messagesView([message(1, "Yay :party-time:")]) });
+    const row = rowOf(await mainList(), "Yay");
+    await waitFor(() =>
+      expect(row.querySelector("[data-custom-emoji-unknown]")?.textContent).toBe(":party-time:"),
+    );
+  });
+
   it("shows a name as typed until the list is known, then draws it", async () => {
     const zeke = renderApp({
       messages: messagesView([message(1, "Look :stone: here")]),
@@ -455,6 +487,9 @@ describe("Settings › Emoji", () => {
       `:stone:Also :pebble:From Slack${day}`,
     ]);
     expect(zeke.customEmojiCalls).toContainEqual({ name: "showCustomEmojiSettings", shown: true });
+    // Still in the list, so hundreds never move at once; loaded once near the screen.
+    expect(rows[0]?.querySelector("canvas[data-still]")).toBeTruthy();
+    expect(rows[1]?.querySelector("img")?.getAttribute("loading")).toBe("lazy");
     expect(screen.getByText("2 of 2,000")).toBeTruthy();
   });
 
