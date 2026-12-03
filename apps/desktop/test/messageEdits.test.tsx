@@ -535,6 +535,12 @@ describe("Saving and cancelling", () => {
       ["@Jonah Park", "slack"],
       ["@Grace Hopper", "other"],
     ]);
+    // The Slack mark stands over the `@`, which keeps its width, transparent.
+    const marks = row.querySelectorAll("[data-composer-chips] [data-chip-slack-mark]");
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.textContent).toBe("@");
+    expect(marks[0]?.querySelector("svg")).not.toBeNull();
+    expect(marks[0]?.closest("[data-chip]")?.getAttribute("data-chip")).toBe("slack");
     await user.type(box, "!", { skipClick: true });
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "editMessage")).toEqual([

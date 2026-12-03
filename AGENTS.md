@@ -2962,8 +2962,10 @@ still written, and in a channel `@channel` and `@here`, into tokens
   their Slack chip in messages written before: nothing rewrites tokens.
   Once the workspace is connected to another Slack workspace, its old
   Slack people are forgotten and such mentions show `@unknown`. In the
-  edit box their chip is the neutral one, with no mark (it would take
-  width the text area's words do not have). A reply's excerpt, read with
+  edit box their chip is the neutral one with the mark drawn over its
+  `@`, which stays, transparent, keeping its width (`BoxSlackMark` in
+  `composer-chips.tsx`): a mark after the name would take width the text
+  area's words do not have. A reply's excerpt, read with
   the people at hand only, gets them written by name: every place that
   builds an excerpt (the server's read, the desktop app's run, open
   thread and send queue) goes through the one `writtenExcerptOf` in
@@ -4846,7 +4848,8 @@ The mention chips (0.1.12) have run only in jsdom, which lays nothing
 out: that the box's chip layer lies exactly under the text area's text
 (wrapping, a scroll bar, scrolling past eight lines), the selection and
 caret over it, an input method beside a chip, undo and redo after a
-chip's delete, a cut or a paste (Chromium's `inputType` on them), and copying between two boxes through the system clipboard
+chip's delete, a cut or a paste (Chromium's `inputType` on them), the
+Slack mark over a Slack person's `@` in an edit box, and copying between two boxes through the system clipboard
 are for a maintainer to confirm on a Mac, in both themes.
 
 Offline sending (the send queue, its retries, the "Waiting to send" and

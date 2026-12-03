@@ -9,6 +9,7 @@ import {
 import type { ComposerChip, MentionChip } from "../lib/mentions.ts";
 import { cn } from "../lib/utils.ts";
 import { mentionChipClass } from "./mention-chip.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 
 /**
  * The message box's mention chips, drawn behind its text area.
@@ -44,8 +45,8 @@ export function ComposerChips({
   readerId: string;
   /**
    * The people only in Slack the box may name (an edit box of a message
-   * from Slack): their chip is the neutral one, with no Slack mark, which
-   * would take width the text area's words do not have.
+   * from Slack): their chip is the neutral one, its `@` drawn as the Slack
+   * mark (`BoxSlackMark`), which takes no width of its own.
    */
   slackPeople: ReadonlySet<string>;
   textarea: RefObject<HTMLTextAreaElement | null>;
@@ -78,9 +79,18 @@ export function ComposerChips({
   for (const chip of chips) {
     pieces.push(text.slice(from, chip.start));
     const look = chip === selected ? "selected" : chipLook(chip, readerId, slackPeople);
+    const words = text.slice(chip.start, chip.end);
+    const inSlack = slackPeople.has(chip.userId) && words.startsWith("@");
     pieces.push(
       <span key={chip.start} data-chip={look} className={mentionChipClass(look, true)}>
-        {text.slice(chip.start, chip.end)}
+        {inSlack ? (
+          <>
+            <BoxSlackMark />
+            {words.slice(1)}
+          </>
+        ) : (
+          words
+        )}
       </span>,
     );
     from = chip.end;
@@ -102,6 +112,24 @@ export function ComposerChips({
         {pieces}
       </div>
     </div>
+  );
+}
+
+/**
+ * The Slack mark of a chip of someone only in Slack in the box, in place
+ * of its `@`. A sent message ends such a chip with the mark
+ * (`MentionSlackMark`), but in the box that would take width the text
+ * area's words do not have, and the text after it would no longer lie
+ * under the caret. So the `@` stays, transparent, keeping exactly its
+ * width, and the mark is drawn over it, centred and absolutely placed:
+ * no character moves.
+ */
+function BoxSlackMark() {
+  return (
+    <span data-chip-slack-mark="" className="relative">
+      <span className="text-transparent">@</span>
+      <SlackMark className="absolute inset-0 m-auto size-[0.7em] text-slack-mark" />
+    </span>
   );
 }
 
