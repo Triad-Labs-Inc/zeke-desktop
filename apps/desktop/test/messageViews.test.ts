@@ -399,6 +399,29 @@ describe("mentions of someone only in Slack", () => {
     );
     expect(before.mentions?.people).toEqual([jonah]);
   });
+
+  it("are written by name in the excerpt of a reply to a parent edited since", () => {
+    const jonah = { userId: uuid(900), name: "Jonah Park" };
+    const alsoSent = reply(2, 1, summary(1, 2));
+    const list = views([
+      message(1),
+      alsoSent.reply === null
+        ? alsoSent
+        : { ...alsoSent, reply: { ...alsoSent.reply, alsoInChannel: true } },
+    ]);
+    const parent: PlacedMessage = {
+      ...edited(1, 1, `Ask <@${jonah.userId}>`),
+      mentions: { people: [{ ...jonah, slack: true }], channel: false, here: false },
+    };
+    const next = withChangedMessages(
+      list,
+      new Map([[uuid(1), toMessageView(parent, "ada")]]),
+      "ada",
+      none,
+    );
+    expect(next[0]?.text).toBe(`Ask <@${jonah.userId}>`);
+    expect(next[1]?.reply?.parentExcerpt).toBe("Ask @Jonah Park");
+  });
 });
 
 describe("a Slack author's name", () => {

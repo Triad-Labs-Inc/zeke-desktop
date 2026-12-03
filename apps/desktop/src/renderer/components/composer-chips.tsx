@@ -33,6 +33,7 @@ export function ComposerChips({
   chips,
   selected,
   readerId,
+  slackPeople,
   textarea,
 }: {
   text: string;
@@ -41,6 +42,12 @@ export function ComposerChips({
   selected: ComposerChip | undefined;
   /** The person writing: a chip of their own name is the solid one. */
   readerId: string;
+  /**
+   * The people only in Slack the box may name (an edit box of a message
+   * from Slack): their chip is the neutral one, with no Slack mark, which
+   * would take width the text area's words do not have.
+   */
+  slackPeople: ReadonlySet<string>;
   textarea: RefObject<HTMLTextAreaElement | null>;
 }) {
   const inner = useRef<HTMLDivElement>(null);
@@ -70,7 +77,14 @@ export function ComposerChips({
   let from = 0;
   for (const chip of chips) {
     pieces.push(text.slice(from, chip.start));
-    const look = chip === selected ? "selected" : chip.userId === readerId ? "you" : "other";
+    const look =
+      chip === selected
+        ? "selected"
+        : slackPeople.has(chip.userId)
+          ? "slack"
+          : chip.userId === readerId
+            ? "you"
+            : "other";
     pieces.push(
       <span key={chip.start} data-chip={look} className={mentionChipClass(look, true)}>
         {text.slice(chip.start, chip.end)}

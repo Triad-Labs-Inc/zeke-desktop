@@ -126,13 +126,19 @@ export function MessageEditBox({
   // Decided once, when the box opens.
   const [texts] = useState(() => {
     const names = new Map(people.map((person) => [person.userId, person.name]));
-    for (const [userId, name] of mentionNamesOf(mentionsKey, readerId, false).names) {
-      names.set(userId, name);
+    // The message's own people only in Slack: their chip in the box is the neutral one.
+    const slackPeople = new Set<string>();
+    for (const [userId, person] of mentionNamesOf(mentionsKey, readerId, false).people) {
+      names.set(userId, person.name);
+      if (person.slack) {
+        slackPeople.add(userId);
+      }
     }
     const saved = toTypedText(savedText, names, inChannel);
     return {
       saved,
       start: pendingText === null ? saved : toTypedText(pendingText, names, inChannel),
+      slackPeople,
     };
   });
   const [opener] = useState(() => place?.editing.opener() ?? null);
@@ -190,6 +196,7 @@ export function MessageEditBox({
           savedText,
           savedTypedText: texts.saved.text,
           start: texts.start,
+          slackPeople: texts.slackPeople,
           isPlainReply,
           savesEmpty,
           drafts: place.editing.drafts,

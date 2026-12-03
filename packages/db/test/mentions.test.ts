@@ -22,7 +22,7 @@ import {
   TooManyMentions,
 } from "../src/index.ts";
 import { channelSequencesQuery } from "../src/messages.ts";
-import { resolveMentions } from "../src/mentions.ts";
+import { noSlackPeople, resolveMentions, slackWriterPeople } from "../src/mentions.ts";
 import {
   messageMentions,
   messages,
@@ -518,9 +518,9 @@ describe("mentions of someone only in Slack", () => {
           const drizzle = drizzleOf(yield* Database);
           const resolved = yield* inTransaction(drizzle, (tx) =>
             Effect.all([
-              resolveMentions(tx, access, claims, "channel", { kind: "slack-writer" }),
+              resolveMentions(tx, access, claims, "channel", slackWriterPeople),
               resolveMentions(tx, access, claims, "channel", { kind: "kept", ids: [stranger] }),
-              resolveMentions(tx, access, claims, "channel"),
+              resolveMentions(tx, access, claims, "channel", noSlackPeople),
             ]),
           );
           assert.deepStrictEqual(resolved, [

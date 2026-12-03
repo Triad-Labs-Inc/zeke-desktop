@@ -32,7 +32,7 @@ import {
 import { latestChangeOf } from "./latestSequence.ts";
 import { copiedPositionWanted, evenPositions, nextLivePositions } from "./messagePositions.ts";
 import { readLatestSequence } from "./messageRows.ts";
-import { resolveMentionsOfMany } from "./mentions.ts";
+import { resolveMentionsOfMany, slackWriterPeople } from "./mentions.ts";
 import {
   channels,
   messages,
@@ -1667,7 +1667,7 @@ const writeCopied = (
       scope,
       fresh.map(({ message }) => (message.deleted ? noClaims : mentionClaimsOf(message.text))),
       kind,
-      { kind: "slack-writer" },
+      slackWriterPeople,
     );
     const mentionsByTs = new Map(fresh.map(({ message }, index) => [message.ts, resolved[index]]));
     const mentionsOf = (message: SlackHistoryMessage) =>

@@ -1,6 +1,6 @@
 import { slackLengthOf, slackTextMaxLength } from "@zeke/shared/slackText";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -1071,7 +1071,12 @@ const mentionedIdsOf = (
   if (typeof mentions !== "object" || mentions === null) {
     return [];
   }
-  const ids: unknown = Reflect.get(mentions, key);
+  let ids: unknown = undefined;
+  if (key === "userIds" && "userIds" in mentions) {
+    ids = mentions.userIds;
+  } else if (key === "slackPeople" && "slackPeople" in mentions) {
+    ids = mentions.slackPeople;
+  }
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
 };
 
@@ -1128,24 +1133,36 @@ export const findSlackMentionPeople = (
     return rows.map((row) => ({ userId: row.id, name: row.name, slackUserId: row.slack_user_id }));
   }).pipe(Effect.withSpan("findSlackMentionPeople"));
 
+/** Someone only in Slack a Zeke text's token names, as Slack will name them. */
+export interface SlackMentionedSlackPerson {
+  /** Their Slack person's id in Zeke (`slack_people.id`): the id the token holds. */
+  readonly slackPersonId: string;
+  readonly name: string;
+  /** Their own Slack user id, or `null` when Zeke no longer holds it. */
+  readonly slackUserId: string | null;
+}
+
 /**
  * The people only in Slack that `ids` (Slack persons' ids in Zeke, as a
  * message from Slack stores them) name in the workspace, with their Slack
  * user id and name, for writing them back as Slack's mention when their
- * Slack author edits such a message from Zeke: `userId` is the id the
- * token holds. One statement through `slack_people`'s primary key; none
- * forgotten (a Slack workspace connected before), whose Slack id is gone.
+ * Slack author edits such a message from Zeke. One statement through
+ * `slack_people`'s primary key; none forgotten (a Slack workspace
+ * connected before), whose Slack id is gone.
  */
 export const findSlackMentionedSlackPeople = (
   workspaceId: string,
   ids: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<SlackMentionPerson>, DatabaseError, Database> =>
+): Effect.Effect<ReadonlyArray<SlackMentionedSlackPerson>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const wanted = ids.filter((id) => uuidShape.test(id));
     if (wanted.length === 0 || !uuidShape.test(workspaceId)) {
       return [];
     }
     const drizzle = drizzleOf(yield* Database);
+    // This workspace's Slack people by id, none forgotten, as the Slack
+    // writer (`slackPeopleAmong` in `mentions.ts`) and the read
+    // (`slackMentionPeople` in `messageRows.ts`) take them.
     const rows = yield* drizzle
       .select({ id: slackPeople.id, name: slackPeople.name, slackUserId: slackPeople.slackUserId })
       .from(slackPeople)
@@ -1153,11 +1170,15 @@ export const findSlackMentionedSlackPeople = (
         and(
           eq(slackPeople.workspaceId, workspaceId),
           inArray(slackPeople.id, wanted),
-          sql`${slackPeople.forgottenAt} is null`,
+          isNull(slackPeople.forgottenAt),
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return rows.map((row) => ({ userId: row.id, name: row.name, slackUserId: row.slackUserId }));
+    return rows.map((row) => ({
+      slackPersonId: row.id,
+      name: row.name,
+      slackUserId: row.slackUserId,
+    }));
   }).pipe(Effect.withSpan("findSlackMentionedSlackPeople"));
 
 /**

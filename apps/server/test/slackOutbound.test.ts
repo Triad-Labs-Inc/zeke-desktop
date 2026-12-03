@@ -774,13 +774,30 @@ describe("what members write in a channel synced with Slack", () => {
             { userId: danaId, name: "Dana Okafor", slack: true },
           ]);
 
+          // A reply's excerpt of it names Dana by name: the window reads an
+          // excerpt with the people at hand only.
+          const replied = yield* expectJson(
+            yield* send(team, linked, team.linus, "On it", {
+              parentMessageId: fromSlack?.id ?? "",
+              alsoInChannel: true,
+            }),
+            200,
+            MessageSent,
+          );
+          const shownReply = written(yield* mainList(team, linked)).find(
+            (entry) => entry.id === replied.message.id,
+          );
+          assert.strictEqual(shownReply?.reply?.parentExcerpt, "Ask @Dana Okafor today");
+
           // Typed by hand in a Zeke message, the same token names nobody, and
           // no Slack person's id reaches Slack.
           const typed = yield* sent(team, linked, team.linus, `Hi <@${danaId}>`);
           assert.isNull(typed.mentions);
-          yield* team.takeOutbound();
-          const posts = writesOf(team, "chat.postMessage");
-          assert.strictEqual(posts.at(-1)?.form["text"], "Hi @someone");
+          // Linus's posts go in order: his reply, then this one.
+          yield* team.takeOutbound(3);
+          const posts = writesOf(team, "chat.postMessage").map((post) => post.form["text"]);
+          assert.include(posts, "Hi @someone");
+          assert.isFalse(posts.some((text) => text?.includes(danaId) === true));
         }),
       ),
     timeout,

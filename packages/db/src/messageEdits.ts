@@ -22,7 +22,9 @@ import {
   checkMentionClaims,
   mentionRowsOfChange,
   type MentionRowsWritten,
+  keptSlackPeople,
   resolveMentions,
+  slackWriterPeople,
   rewriteMentionRows,
   type TooManyMentions,
 } from "./mentions.ts";
@@ -349,7 +351,7 @@ export const editMessage = (
           editId: input.editId ?? null,
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
-          fromSlackText: false,
+          slackPeople: "kept",
         });
         if (sync === undefined || editAs === null || change?.inSlack !== true) {
           return edited;
@@ -386,12 +388,12 @@ export const rewriteMessage = (
     readonly authorUserId: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
     /**
-     * `true` for the Slack writer, whose text came through Slack's
-     * converter: its Slack people's tokens name them. Otherwise (a Zeke
-     * edit) the text keeps only the Slack people the message named
-     * already (`SlackPeopleRule` in `mentions.ts`).
+     * Who the text's tokens of someone only in Slack may name
+     * (`SlackPeopleRule` in `mentions.ts`): `slack-writer` for the Slack
+     * writer, whose text came through Slack's converter; `kept` for a Zeke
+     * edit, which keeps only the Slack people the message named already.
      */
-    readonly fromSlackText: boolean;
+    readonly slackPeople: "slack-writer" | "kept";
   },
 ) =>
   Effect.gen(function* () {
@@ -402,9 +404,7 @@ export const rewriteMessage = (
       scope,
       input.claims,
       input.kind,
-      input.fromSlackText
-        ? { kind: "slack-writer" }
-        : { kind: "kept", ids: before?.slackPeople ?? [] },
+      input.slackPeople === "slack-writer" ? slackWriterPeople : keptSlackPeople(before),
     );
     const updated = yield* tx
       .update(messages)

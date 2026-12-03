@@ -507,6 +507,41 @@ describe("Saving and cancelling", () => {
     );
   });
 
+  it("draws someone only in Slack as the neutral chip in the box, and saves their token back", async () => {
+    const jonah = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const fromSlack = message(
+      4,
+      `Ask <@${jonah}> and <@u-grace>`,
+      {
+        mentions: {
+          people: [grace, { userId: jonah, name: "Jonah Park", slack: true }],
+          channel: false,
+          here: false,
+        },
+      },
+      ada,
+    );
+    const zeke = renderEdits({ messages: messagesView({ messages: [fromGrace, fromSlack] }) });
+    const user = userEvent.setup();
+    const row = rowOf(await mainList(), "Ask");
+    const box = await editFromMenu(user, row);
+    expect(box.value).toBe("Ask @Jonah Park and @Grace Hopper");
+    expect(
+      [...row.querySelectorAll("[data-composer-chips] [data-chip]")].map((chip) => [
+        chip.textContent,
+        chip.getAttribute("data-chip"),
+      ]),
+    ).toEqual([
+      ["@Jonah Park", "slack"],
+      ["@Grace Hopper", "other"],
+    ]);
+    await user.type(box, "!", { skipClick: true });
+    await user.keyboard("{Enter}");
+    expect(callsNamed(zeke, "editMessage")).toEqual([
+      [...at, fromSlack.id, `Ask <@${jonah}> and <@u-grace>!`],
+    ]);
+  });
+
   it("keeps two people of the same name apart, saved unchanged or changed", async () => {
     const sam1 = { userId: "u-sam1", name: "Sam" };
     const sam2 = { userId: "u-sam2", name: "Sam" };

@@ -4,6 +4,7 @@ import {
   mentionsNothing,
   plainMentionText,
   plainMessageText,
+  withSlackNamesWritten,
 } from "../src/mentionClaims.ts";
 import { countedMentions } from "../src/messageMarkdown.ts";
 
@@ -108,5 +109,31 @@ describe("plainMessageText", () => {
       "<b>hi</b> [x](javascript:alert(1)) <@a>",
     );
     assert.strictEqual(plain("\\*not bold\\* 2*3*4"), "*not bold* 2*3*4");
+  });
+});
+
+describe("withSlackNamesWritten", () => {
+  const jonah = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const mentions = {
+    people: [
+      { userId: "user-ada", name: "Ada" },
+      { userId: jonah, name: "Jonah <@user-ada> Park", slack: true as const },
+    ],
+  };
+
+  it("writes someone only in Slack by name, and leaves every other token", () => {
+    assert.strictEqual(
+      withSlackNamesWritten(`Ask <@${jonah}> and <@user-ada>`, mentions),
+      "Ask @Jonah ‹@user-ada> Park and <@user-ada>",
+    );
+    // Their name can make no token.
+    assert.deepStrictEqual(countedMentions(withSlackNamesWritten(`<@${jonah}>`, mentions)), []);
+    // Not in code, and untouched with nobody only in Slack.
+    assert.strictEqual(withSlackNamesWritten(`\`<@${jonah}>\``, mentions), `\`<@${jonah}>\``);
+    assert.strictEqual(withSlackNamesWritten(`<@${jonah}>`, null), `<@${jonah}>`);
+    assert.strictEqual(
+      withSlackNamesWritten(`<@${jonah}>`, { people: [{ userId: jonah, name: "Jonah" }] }),
+      `<@${jonah}>`,
+    );
   });
 });

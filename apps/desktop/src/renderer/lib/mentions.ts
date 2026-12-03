@@ -30,17 +30,23 @@ export interface MentionedPerson extends NamedPerson {
   readonly slack?: true;
 }
 
+/** How a mentioned person shows: their name, and whether they are only in Slack. */
+export interface MentionedName {
+  readonly name: string;
+  readonly slack: boolean;
+}
+
 /**
- * What the mentions of one text show by: the people's names by user id,
- * which of them are only in Slack (`slack`, drawn with the Slack mark),
- * whether `<!channel>` and `<!here>` are mentions there, who is looking
- * (their mention is the solid chip), and whether the message counts as a
- * mention of them (`readerMentioned`, the message's `mentionsReader`),
- * from which `mentionLook` tells whether a broadcast reached them.
+ * What the mentions of one text show by: the people by user id, each with
+ * their name and whether they are only in Slack (drawn with the Slack
+ * mark), whether `<!channel>` and `<!here>` are mentions there, who is
+ * looking (their mention is the solid chip), and whether the message
+ * counts as a mention of them (`readerMentioned`, the message's
+ * `mentionsReader`), from which `mentionLook` tells whether a broadcast
+ * reached them.
  */
 export interface MentionNames {
-  readonly names: ReadonlyMap<string, string>;
-  readonly slack: ReadonlySet<string>;
+  readonly people: ReadonlyMap<string, MentionedName>;
   readonly channel: boolean;
   readonly here: boolean;
   readonly readerId: string;
@@ -49,8 +55,7 @@ export interface MentionNames {
 
 /** No mention at all: every token shows as an unknown person or plain words. */
 export const noMentionNames = (readerId: string): MentionNames => ({
-  names: new Map(),
-  slack: new Set(),
+  people: new Map(),
   channel: false,
   here: false,
   readerId,
@@ -83,14 +88,14 @@ export interface MentionLook {
  */
 export const mentionLook = (token: MentionToken, names: MentionNames): MentionLook => {
   if (token.kind === "person") {
-    const name = names.names.get(token.userId);
-    if (name === undefined) {
+    const person = names.people.get(token.userId);
+    if (person === undefined) {
       return { text: "@unknown", chip: "other" };
     }
-    if (names.slack.has(token.userId)) {
-      return { text: `@${name}`, chip: "slack" };
+    if (person.slack) {
+      return { text: `@${person.name}`, chip: "slack" };
     }
-    return { text: `@${name}`, chip: token.userId === names.readerId ? "you" : "other" };
+    return { text: `@${person.name}`, chip: token.userId === names.readerId ? "you" : "other" };
   }
   const counts = token.kind === "channel" ? names.channel : names.here;
   return {
@@ -111,7 +116,7 @@ export const mentionLook = (token: MentionToken, names: MentionNames): MentionLo
  */
 const broadcastReachedReader = (kind: "channel" | "here", names: MentionNames) =>
   names.readerMentioned &&
-  (kind === "channel" || (!names.channel && !names.names.has(names.readerId)));
+  (kind === "channel" || (!names.channel && !names.people.has(names.readerId)));
 
 /** What a saved message mentions, as the main process sends it. */
 interface MessageMentions {
@@ -162,17 +167,15 @@ export const mentionNamesOf = (
   if (key === null) {
     return { ...noMentionNames(readerId), readerMentioned };
   }
-  const [channel, here, ...people] = partsOf(key);
-  const names = new Map<string, string>();
-  const slack = new Set<string>();
-  for (let index = 0; index + 2 < people.length; index += 3) {
-    const userId = people[index + 1] ?? "";
-    names.set(userId, people[index + 2] ?? "");
-    if (people[index] === "1") {
-      slack.add(userId);
-    }
+  const [channel, here, ...parts] = partsOf(key);
+  const people = new Map<string, MentionedName>();
+  for (let index = 0; index + 2 < parts.length; index += 3) {
+    people.set(parts[index + 1] ?? "", {
+      name: parts[index + 2] ?? "",
+      slack: parts[index] === "1",
+    });
   }
-  return { names, slack, channel: channel === "1", here: here === "1", readerId, readerMentioned };
+  return { people, channel: channel === "1", here: here === "1", readerId, readerMentioned };
 };
 
 /**
@@ -186,8 +189,7 @@ export const unsentMentionNames = (
   inChannel: boolean,
   readerId: string,
 ): MentionNames => ({
-  names: new Map(people.map((person) => [person.userId, person.name])),
-  slack: new Set(),
+  people: new Map(people.map((person) => [person.userId, { name: person.name, slack: false }])),
   channel: inChannel,
   here: inChannel,
   readerId,
@@ -210,7 +212,7 @@ export const pendingEditMentionNames = (
   const own = mentionNamesOf(mentionsKey, readerId, false);
   // The message's own people only in Slack keep their chip: the server
   // keeps those the edit still names.
-  return { ...atHand, names: new Map([...atHand.names, ...own.names]), slack: own.slack };
+  return { ...atHand, people: new Map([...atHand.people, ...own.people]) };
 };
 
 /**

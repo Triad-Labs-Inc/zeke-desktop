@@ -1,3 +1,4 @@
+import { withSlackNamesWritten } from "@zeke/shared/mentionClaims";
 import {
   excerptOf,
   isDroppedMessage,
@@ -817,7 +818,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     // The row held, if newer still (a race), keeps its text for the excerpt.
     const heldIsNewer = held !== undefined && numberOf(held["change"]) > change;
     if (message.reply === null && message.event === null && !heldIsNewer) {
-      rewriteExcerpts(runId, message.id, message.text);
+      rewriteExcerpts(runId, message.id, withSlackNamesWritten(message.text, message.mentions));
     }
     return !heldIsNewer;
   };

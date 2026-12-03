@@ -5,6 +5,7 @@ import { channelToken, hereToken, maxMentionedPeople, personToken } from "./ment
 import { messageMaxLength } from "./messageText.ts";
 import { reactionEmojiOf } from "./reactionEmoji.ts";
 import { slackEmojiNames } from "./slackEmojiNames.ts";
+import { isUuid } from "./uuids.ts";
 
 /**
  * Slack's message text (its `mrkdwn`) read into Zeke's Markdown subset
@@ -81,9 +82,6 @@ export interface SlackTextContext {
 
 /** A Slack id inside a token: letters and digits only. */
 const slackIdPattern = /^[A-Z0-9]{2,32}$/;
-
-/** A Slack person's own id in Zeke (`slack_people.id`): a UUID, which a token holds whole. */
-const slackPersonIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The Slack user ids `<@U…>` names in `text`, each once, in order. */
 export const slackUserIdsIn = (text: string): ReadonlyArray<string> => {
@@ -229,7 +227,7 @@ class Converter {
     const tokenId =
       found?.kind === "member"
         ? found.userId
-        : found?.kind === "slack-person" && slackPersonIdPattern.test(found.id)
+        : found?.kind === "slack-person" && isUuid(found.id)
           ? found.id
           : undefined;
     if (tokenId !== undefined) {

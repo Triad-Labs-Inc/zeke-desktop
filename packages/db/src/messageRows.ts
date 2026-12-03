@@ -1,4 +1,5 @@
 import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
+import { withSlackNamesWritten } from "@zeke/shared/mentionClaims";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds } from "@zeke/shared/messageFileRules";
 import { slackFileDownloadReasons } from "@zeke/shared/slackFiles";
@@ -490,6 +491,8 @@ export interface MessageRow {
    * their Slack names now, unchecked; `null` for a row naming none.
    */
   readonly slackMentionPeople: unknown;
+  /** The same of the parent of a reply, for its excerpt; `null` for none. */
+  readonly parentSlackMentionPeople: unknown;
   readonly mentionsReader: boolean;
   readonly mentionChange: number | null;
   readonly editedAt: Date | null;
@@ -720,7 +723,17 @@ const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null 
     parentMessageId: row.parentMessageId,
     parentSequence: row.parentSequence,
     parentPosition: row.parentPosition,
-    parentExcerpt: row.parentExcerpt,
+    // The excerpt is read with the people at hand only: someone only in
+    // Slack the parent names is written by name, as before their chip.
+    parentExcerpt:
+      row.parentSlackMentionPeople === null
+        ? row.parentExcerpt
+        : withSlackNamesWritten(row.parentExcerpt, {
+            people: decodeMentionPeople(row.parentSlackMentionPeople).map((person) => ({
+              ...person,
+              slack: true as const,
+            })),
+          }),
     parentExcerptCut: row.parentExcerptCut,
     alsoInChannel: row.alsoInChannel,
     thread,
@@ -902,6 +915,29 @@ const columnBy = (
   by === "change" ? table.change : by === "position" ? table.position : table.sequence;
 
 /**
+ * The people only in Slack a row mentions (`mentions.slackPeople`), with
+ * their Slack names now, as JSON: only a row from Slack names any, so this
+ * never runs for the rest (the `case`). Each by `slack_people`'s primary
+ * key, in the order they were mentioned; one forgotten since drops out, as
+ * a deleted account does. This workspace's Slack people by id, none
+ * forgotten, as the Slack writer (`slackPeopleAmong` in `mentions.ts`) and
+ * the way back to Slack (`findSlackMentionedSlackPeople` in
+ * `slackOutbound.ts`) take them.
+ */
+const slackMentionPeopleOf = (mentions: SQLWrapper, workspaceId: string) =>
+  sql<unknown>`case when ${mentions} -> 'slackPeople' is null then null else (
+    select coalesce(
+      json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
+        order by named.position),
+      '[]'::json)
+    from jsonb_array_elements_text(${mentions} -> 'slackPeople')
+      with ordinality as named(person_id, position)
+    join ${slackPeople} as mentioned on mentioned.id = named.person_id::uuid
+      and mentioned.workspace_id = ${workspaceId}::uuid
+      and mentioned.forgotten_at is null
+  ) end`;
+
+/**
  * The messages of the channel `access` names that match `filter`, each with
  * its author and, for a reply, its parent: at most `bound.limit` of them,
  * in `bound.order` of sequence, when a bound is given.
@@ -1058,21 +1094,9 @@ export const selectMessages = (
           with ordinality as named(user_id, position)
         join ${users} as mentioned on mentioned.id = named.user_id
       ) end`,
-      // Only a row from Slack names people only in Slack: its Slack people
-      // by `slack_people`'s primary key, in the order they were mentioned
-      // (one forgotten since drops out, as a deleted account does), never
-      // run for the rest (the `case`).
-      slackMentionPeople: sql<unknown>`case when ${page.mentions} -> 'slackPeople' is null then null else (
-        select coalesce(
-          json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
-            order by named.position),
-          '[]'::json)
-        from jsonb_array_elements_text(${page.mentions} -> 'slackPeople')
-          with ordinality as named(person_id, position)
-        join ${slackPeople} as mentioned on mentioned.id = named.person_id::uuid
-          and mentioned.workspace_id = ${access.workspaceId}::uuid
-          and mentioned.forgotten_at is null
-      ) end`,
+      slackMentionPeople: slackMentionPeopleOf(page.mentions, access.workspaceId),
+      // For a reply's excerpt, its parent's (`withSlackNamesWritten`).
+      parentSlackMentionPeople: slackMentionPeopleOf(parents.mentions, access.workspaceId),
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,
       reactions: reactionsOf(page.id, access.userId),

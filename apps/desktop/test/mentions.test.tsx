@@ -596,12 +596,13 @@ describe("A mention in a message", () => {
     render(<App />);
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     const [first, second] = within(list).getAllByRole("listitem");
-    expect(first?.textContent).toContain("Looping in @Jonah Park and @Linus Torvalds");
+    // A screen reader hears that Jonah is in Slack; the mark says it to the eye.
+    expect(first?.textContent).toContain("Looping in @Jonah Park (in Slack) and @Linus Torvalds");
     const chips = [...(first?.querySelectorAll("[data-mention]") ?? [])];
     expect(
       chips.map((element) => [element.textContent, element.getAttribute("data-mention")]),
     ).toEqual([
-      ["@Jonah Park", "slack"],
+      ["@Jonah Park (in Slack)", "slack"],
       [`@${linus.name}`, "other"],
     ]);
     expect(chips[0]?.querySelector("svg")).not.toBeNull();

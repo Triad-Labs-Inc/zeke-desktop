@@ -173,21 +173,10 @@ function renderInlines(
         if (look.chip === null) {
           return <span key={index}>{look.text}</span>;
         }
-        if (look.chip === "slack") {
-          return (
-            <span
-              key={index}
-              data-mention={look.chip}
-              className={mentionChipClass(look.chip, false)}
-            >
-              {look.text}
-              <MentionSlackMark />
-            </span>
-          );
-        }
         return (
           <span key={index} data-mention={look.chip} className={mentionChipClass(look.chip, false)}>
             {look.text}
+            {look.chip === "slack" ? <MentionSlackMark /> : null}
           </span>
         );
       }

@@ -485,6 +485,7 @@ export {
   slackJobsWaiting,
   type SlackJobsRetried,
   type SlackMentionPerson,
+  type SlackMentionedSlackPerson,
   type SlackPoster,
   type SlackPostOut,
   SlackTextTooLong,

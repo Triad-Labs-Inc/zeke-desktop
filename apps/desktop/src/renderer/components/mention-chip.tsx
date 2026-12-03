@@ -34,10 +34,18 @@ export const mentionChipClass = (chip: MentionChip | "selected", inBox: boolean)
   );
 
 /**
- * The small grey Slack mark at the end of a chip of someone only in Slack,
- * inline with the name so it wraps with it. Decorative: the chip's label
- * says Slack (`message-text.tsx`).
+ * The end of a chip of someone only in Slack: the small grey Slack mark,
+ * inline with the name so it wraps with it, and for a screen reader the
+ * words "(in Slack)", which the mark itself (decorative) does not say.
+ * The words are visually hidden and kept out of a selection
+ * (`select-none`), so a copy of the text gets the name alone, as "Copy
+ * text" (`mentionLook`'s words) does.
  */
 export function MentionSlackMark() {
-  return <SlackMark className="ml-1 inline-block size-[0.7em] align-[-0.05em] text-slack-mark" />;
+  return (
+    <>
+      <SlackMark className="ml-1 inline-block size-[0.7em] align-[-0.05em] text-slack-mark" />
+      <span className="sr-only select-none"> (in Slack)</span>
+    </>
+  );
 }

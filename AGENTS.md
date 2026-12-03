@@ -390,7 +390,8 @@ A pnpm workspace run by Turborepo.
   `imageSizes.ts` (an image's size from its header, without decoding
   it), `draftKeys.ts` (the one key of a message box's draft, for the
   main process and the window), `fileSizes.ts` (a file's size in words),
-  `unsentMessages.ts` and `releaseNotes.ts` (the
+  `uuids.ts` (the one UUID pattern), `unsentMessages.ts` and
+  `releaseNotes.ts` (the
   release notes' format and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
@@ -2959,8 +2960,16 @@ still written, and in a channel `@channel` and `@here`, into tokens
   the message had and adds none, and the same token typed in a Zeke
   message names nobody (`@unknown`). Matched later, the person keeps
   their Slack chip in messages written before: nothing rewrites tokens.
-  In the edit box their chip is the clay one, and a reply's excerpt of
-  such a parent (people at hand only) shows them as `@unknown`.
+  Once the workspace is connected to another Slack workspace, its old
+  Slack people are forgotten and such mentions show `@unknown`. In the
+  edit box their chip is the neutral one, with no mark (it would take
+  width the text area's words do not have). A reply's excerpt, read with
+  the people at hand only, gets them written by name
+  (`withSlackNamesWritten`: by the server's read, and by the main
+  process when a parent edited since gives its replies a new excerpt).
+  After a rollback, an older Worker that rewrites such a message (an
+  edit) drops its `slackPeople`, so the chip shows `@unknown`, and that
+  Worker's consumer would send the edit to Slack with `@someone`.
 - A saved message shows its mentions by what the server answered
   (`MessageView.mentions`): an id it does not name shows as `@unknown`,
   never a name looked up elsewhere. Only an unsent message and a reply's

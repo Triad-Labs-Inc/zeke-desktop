@@ -395,7 +395,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           : yield* deps.run(
               findSlackMentionedSlackPeople(job.workspaceId, message.mentionedSlackPeople),
             );
-      const byId = new Map([...inSlack, ...people].map((person) => [person.userId, person]));
+      const byId = new Map<string, { readonly name: string; readonly slackUserId: string | null }>([
+        ...inSlack.map((person) => [person.slackPersonId, person] as const),
+        ...people.map((person) => [person.userId, person] as const),
+      ]);
       const text = zekeTextToSlack(message.text, {
         // Never from the bot: a member with no Slack account would ping a
         // whole Slack channel through it, past the workspace's own rule of

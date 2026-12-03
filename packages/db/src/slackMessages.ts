@@ -14,7 +14,7 @@ import {
 } from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
-import { resolveMentions } from "./mentions.ts";
+import { resolveMentions, slackWriterPeople } from "./mentions.ts";
 import { type DeletedMessage, tombstoneMessage } from "./messageDeletes.ts";
 import { type EditedMessage, rewriteMessage } from "./messageEdits.ts";
 import {
@@ -798,9 +798,7 @@ export const sendSlackMessage = (
           }
           parentMessageId = yield* findReplyParent(tx, scope, parent.messageId);
         }
-        const mentions = yield* resolveMentions(tx, scope, claims, channel.kind, {
-          kind: "slack-writer",
-        });
+        const mentions = yield* resolveMentions(tx, scope, claims, channel.kind, slackWriterPeople);
         const sequence = (yield* readLatestSequence(tx, scope)) + 1;
         const inserted = yield* insertMessage(tx, scope, {
           sequence,
@@ -1017,7 +1015,7 @@ export const editSlackMessage = (
           editId: null,
           authorUserId: found.row.authorUserId,
           onlineUserIds: input.onlineUserIds,
-          fromSlackText: true,
+          slackPeople: "slack-writer",
         });
         const outcome: SlackEditOutcome = {
           kind: "edited",

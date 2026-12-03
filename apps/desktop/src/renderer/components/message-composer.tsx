@@ -77,6 +77,9 @@ import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
 
+/** A box naming nobody only in Slack: every box but an edit box of a message from Slack. */
+const noSlackPeople: ReadonlySet<string> = new Set();
+
 /** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
 const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
 
@@ -92,6 +95,8 @@ export interface ComposerEdit {
   readonly savedTypedText: string;
   /** What the box opens with when it keeps no draft for the message. */
   readonly start: { readonly text: string; readonly picked: ReadonlyArray<NamedPerson> };
+  /** The ids of the people only in Slack the message names: their chips are the neutral one. */
+  readonly slackPeople: ReadonlySet<string>;
   /** Whether the message is a reply shown only in its thread: `@channel` and `@here` ask nothing there. */
   readonly isPlainReply: boolean;
   /**
@@ -790,6 +795,7 @@ function ComposerBox({
                 chips={chips}
                 selected={selectedChip}
                 readerId={entry.accountId}
+                slackPeople={edit?.slackPeople ?? noSlackPeople}
                 textarea={textarea}
               />
             )}

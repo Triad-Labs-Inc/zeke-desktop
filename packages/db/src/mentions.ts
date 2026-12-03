@@ -23,7 +23,7 @@ import {
   type StoredMentions,
   workspaceMembers,
 } from "./schema.ts";
-import { activeMember } from "./workspaces.ts";
+import { activeMember, uuidShape } from "./workspaces.ts";
 
 /**
  * Mentions: what a message mentions, resolved from our rows when it is
@@ -106,10 +106,17 @@ export type SlackPeopleRule =
   | { readonly kind: "slack-writer" }
   | { readonly kind: "kept"; readonly ids: ReadonlyArray<string> };
 
-const noSlackPeople: SlackPeopleRule = { kind: "none" };
+/** A Zeke send's rule: no claimed id names someone only in Slack. */
+export const noSlackPeople: SlackPeopleRule = { kind: "none" };
 
-/** A Slack person's id as `slack_people.id` holds it: a UUID. */
-const slackPersonIdShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The Slack writer's rule: a claimed id that is a Slack person of the workspace names them. */
+export const slackWriterPeople: SlackPeopleRule = { kind: "slack-writer" };
+
+/** A Zeke edit's rule: only the Slack people the message named before (`slackPeople`). */
+export const keptSlackPeople = (before: StoredMentions | null): SlackPeopleRule => ({
+  kind: "kept",
+  ids: before?.slackPeople ?? [],
+});
 
 /** Whether `mentions` shows nothing at all: no member, no broadcast and nobody only in Slack. */
 const storesNothing = (mentions: StoredMentions) =>
@@ -157,10 +164,13 @@ const slackPeopleAmong = (
     const kept = new Set(rule.ids);
     return Effect.succeed(new Set(candidates.filter((id) => kept.has(id))));
   }
-  const ids = [...new Set(candidates.filter((id) => slackPersonIdShape.test(id)))];
+  const ids = [...new Set(candidates.filter((id) => uuidShape.test(id)))];
   if (ids.length === 0) {
     return Effect.succeed(new Set<string>());
   }
+  // This workspace's Slack people by id, none forgotten, as the read
+  // (`slackMentionPeople` in `messageRows.ts`) and the way back to Slack
+  // (`findSlackMentionedSlackPeople` in `slackOutbound.ts`) take them.
   return tx
     .select({ id: slackPeople.id })
     .from(slackPeople)
@@ -208,7 +218,7 @@ export const resolveMentions = (
   access: ChannelScope,
   claims: MentionClaims,
   kind: ChannelKind,
-  slackPeopleRule: SlackPeopleRule = noSlackPeople,
+  slackPeopleRule: SlackPeopleRule,
 ): Effect.Effect<StoredMentions | null, DatabaseError> =>
   Effect.gen(function* () {
     if (mentionsNothing(claims)) {
@@ -235,7 +245,7 @@ export const resolveMentionsOfMany = (
   access: ChannelScope,
   claimsOf: ReadonlyArray<MentionClaims>,
   kind: ChannelKind,
-  slackPeopleRule: SlackPeopleRule = noSlackPeople,
+  slackPeopleRule: SlackPeopleRule,
 ): Effect.Effect<ReadonlyArray<StoredMentions | null>, DatabaseError> =>
   Effect.gen(function* () {
     const claimed = [...new Set(claimsOf.flatMap((claims) => claims.userIds))];

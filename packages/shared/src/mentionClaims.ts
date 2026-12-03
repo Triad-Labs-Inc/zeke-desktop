@@ -132,3 +132,44 @@ export const plainMessageText = (
     .map(({ block, afterBlankLine }) => (afterBlankLine ? "\n" : "") + plainBlock(block))
     .join("\n");
 };
+
+/** The people of a message's mentions, as far as {@link withSlackNamesWritten} reads them. */
+interface MentionedPeople {
+  readonly people: ReadonlyArray<{
+    readonly userId: string;
+    readonly name: string;
+    readonly slack?: true | undefined;
+  }>;
+}
+
+/**
+ * `text` with each token that counts of someone only in Slack whom
+ * `mentions` names (`slack`) written as `@` and their Slack name, for the
+ * one place that shows a message's text without its mentions: a reply's
+ * excerpt of its parent, which the window reads with the people at hand
+ * only. A `<` in the name is written `‹`, so a name can never make a
+ * token there. Every other token stays as it is. `text` itself when
+ * `mentions` names nobody only in Slack.
+ */
+export const withSlackNamesWritten = (text: string, mentions: MentionedPeople | null): string => {
+  const names = new Map(
+    (mentions?.people ?? [])
+      .filter((person) => person.slack === true)
+      .map((person) => [person.userId, person.name] as const),
+  );
+  if (names.size === 0) {
+    return text;
+  }
+  // Line breaks read as `\n`, as `countedMentions` counts them.
+  const source = text.replace(/\r\n?/g, "\n");
+  let written = "";
+  let from = 0;
+  for (const { token, start, end } of countedMentions(source)) {
+    const name = token.kind === "person" ? names.get(token.userId) : undefined;
+    if (name !== undefined) {
+      written += `${source.slice(from, start)}@${name.replaceAll("<", "‹")}`;
+      from = end;
+    }
+  }
+  return written + source.slice(from);
+};

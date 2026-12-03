@@ -1,3 +1,4 @@
+import { withSlackNamesWritten } from "@zeke/shared/mentionClaims";
 import {
   excerptOf,
   isDroppedMessage,
@@ -451,7 +452,9 @@ export const withChangedMessages = (
     const held = known?.id === incoming.id ? known : undefined;
     const newer = held === undefined ? incoming : newerMessage(held, incoming, accountId, dropped);
     if (incoming.reply === null && incoming.event === null) {
-      texts.set(incoming.id, newer.text);
+      // Someone only in Slack it names by name: the excerpt is read with
+      // the people at hand only (`withSlackNamesWritten`).
+      texts.set(incoming.id, withSlackNamesWritten(newer.text, newer.mentions));
     }
     if (held !== undefined && newer !== held) {
       next ??= [...messages];
