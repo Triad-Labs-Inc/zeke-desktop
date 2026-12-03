@@ -305,7 +305,8 @@ export const shownHostLength = 32;
  * before them as fits: "paypal.com-account-security.verify-login.evil.example"
  * reads "…urity.verify-login.evil.example". The end is what says whose
  * page it is, so it is never cut, even when the last two labels alone are
- * longer than `max`.
+ * longer than `max`. This is the first cut; in a card too narrow even for
+ * that, the site row's CSS cuts the host again at its start (`SiteRow`).
  */
 export const hostCut = (host: string, max = shownHostLength): string => {
   const characters = Array.from(host);

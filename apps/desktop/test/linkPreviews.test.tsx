@@ -247,11 +247,14 @@ describe("The cards under a message", () => {
     const name = card!.querySelector<HTMLElement>("[data-site-name]")!;
     expect(host.textContent).toBe("…urity.verify-login.evil.example");
     expect(host.textContent?.endsWith("evil.example")).toBe(true);
-    expect(host.className).toContain("shrink-0");
-    expect(host.className).not.toContain("truncate");
+    // Cut at its start when narrower still, never at its end.
+    expect(host.className).toContain("[direction:rtl]");
+    expect(host.className).toContain("overflow-hidden");
+    expect(host.querySelector("bdi")?.getAttribute("dir")).toBe("ltr");
     expect(name.textContent).toBe("PayPal");
     expect(name.className).toContain("truncate");
     expect(name.className).toContain("min-w-0");
+    expect(name.className).toContain("shrink-[999]");
     // Its accessible name carries the whole host.
     expect(
       within(card!).getByRole("button", { name: `PayPal · ${spoof}: ${ledger.title ?? ""}` }),

@@ -405,12 +405,17 @@ function SiteRow({
       )}
       {/* The host is always shown, and its end always: a page can call
           itself anything, and only the end of its host says whose it is.
-          The site name truncates first; the host never shrinks, and a
-          long one is cut at its start (`hostCut`). */}
+          The site name gives way first (it shrinks far faster); a long
+          host is cut at its start, by characters (`hostCut`) and, in a
+          card narrower still, by the CSS ellipsis on its left (`rtl`
+          around an LTR `<bdi>`), so its end is never covered or cut. */}
       <span data-site-label="" className="flex min-w-0 items-baseline gap-1 text-[13px]/[18px]">
         {name === undefined ? null : (
           <>
-            <span data-site-name="" className="min-w-0 truncate font-medium text-muted-foreground">
+            <span
+              data-site-name=""
+              className="min-w-0 shrink-[999] truncate font-medium text-muted-foreground"
+            >
               {name}
             </span>
             <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
@@ -421,11 +426,11 @@ function SiteRow({
         <span
           data-site-host=""
           className={cn(
-            "shrink-0 whitespace-nowrap",
+            "min-w-0 overflow-hidden text-left text-ellipsis whitespace-nowrap [direction:rtl]",
             name === undefined ? "font-medium text-muted-foreground" : "text-muted-foreground/80",
           )}
         >
-          {hostCut(host)}
+          <bdi dir="ltr">{hostCut(host)}</bdi>
         </span>
       </span>
     </div>
