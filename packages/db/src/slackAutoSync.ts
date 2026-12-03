@@ -540,7 +540,8 @@ export const setSlackAutoSync = (
   }).pipe(Effect.withSpan("setSlackAutoSync"));
 
 /**
- * For the hourly sweep: deletes `joined` notes a month old, of a channel
+ * For the hourly sweep: deletes `joined` notes not refreshed for a month
+ * (`updated_at`, which a later join moves: `noteConnectorJoin`), of a channel
  * that never became one auto-sync links (never read, or the connecting
  * person no longer in it). One statement. `onlyWorkspaceIds` as above.
  */
@@ -554,7 +555,7 @@ export const pruneSlackAutoSyncNotes = (
       .where(
         and(
           eq(slackAutoSyncs.state, "joined"),
-          sql`${slackAutoSyncs.createdAt} < now() - interval '30 days'`,
+          sql`${slackAutoSyncs.updatedAt} < now() - interval '30 days'`,
           input.onlyWorkspaceIds === undefined
             ? undefined
             : inArray(
