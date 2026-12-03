@@ -3330,6 +3330,11 @@ shows what a read by position answers (`Message.linkPreviews`,
   `change`, so a page read again is never answered from an older
   picture) and never a refusal, so Try again (`?attempt=`) asks again.
   The window never holds a page's or a picture's address.
+- A card's site row always shows the link's host (`hostOf`, `www.`
+  stripped) beside the page's `og:site_name` ("PayPal · evil.example",
+  `siteLabelOf`), the host alone when the name is the host
+  (`siteNameOf`): a page names itself as it likes, so never draw its
+  site name without the host, in the row or the card's accessible name.
 - Rows stay memoised plain values: a row takes its previews and the
   person's rights over them as one string (`rowPreviewsKeyOf`), its
   change as another, and the list's calls as one object that never

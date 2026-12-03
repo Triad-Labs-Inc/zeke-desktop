@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  hostOf,
   linkPreviewsHeightOf,
   linkPreviewsKeyOf,
   linkPreviewsOfKey,
@@ -11,6 +12,7 @@ import {
   previewLayoutOf,
   type ShownLinkPreview,
   siteLabelOf,
+  siteNameOf,
 } from "../src/renderer/lib/linkPreviews.ts";
 
 /** A preview with only what every preview has, and `extra`. */
@@ -120,12 +122,31 @@ describe("A change's words", () => {
     );
   });
 
-  it("names the card by its site and title, else its address", () => {
-    expect(previewCardName(preview(0))).toBe("Fernhill: Plans and pricing");
+  it("names the card by its site, its host and title, else its address", () => {
+    expect(previewCardName(preview(0))).toBe("Fernhill · fernhill.example: Plans and pricing");
     expect(previewCardName(bare(0, { title: "Plans and pricing" }))).toBe(
       "fernhill.example: Plans and pricing",
     );
     expect(previewCardName(bare(0))).toBe("https://www.fernhill.example/0");
+    expect(previewCardName(bare(0, { siteName: "Fernhill" }))).toBe(
+      "Fernhill: https://www.fernhill.example/0",
+    );
     expect(siteLabelOf(preview(0, { siteName: " " }))).toBe("fernhill.example");
+  });
+
+  it("always shows the host beside the site name a page claims", () => {
+    expect(siteLabelOf(preview(0, { url: "https://evil.example/login", siteName: "PayPal" }))).toBe(
+      "PayPal · evil.example",
+    );
+    // A name like the host's first label is still a claim: the host shows.
+    expect(
+      siteLabelOf(preview(0, { url: "https://paypal.evil.example/", siteName: "PayPal" })),
+    ).toBe("PayPal · paypal.evil.example");
+    // The host alone when the name is the host.
+    expect(siteLabelOf(preview(0, { siteName: "Fernhill.example" }))).toBe("fernhill.example");
+    expect(siteLabelOf(preview(0, { siteName: "www.fernhill.example" }))).toBe("fernhill.example");
+    expect(siteNameOf(preview(0, { siteName: "fernhill.example" }))).toBeUndefined();
+    expect(siteNameOf(preview(0))).toBe("Fernhill");
+    expect(hostOf("https://www.a.example./x")).toBe("a.example");
   });
 });

@@ -249,9 +249,14 @@ describe("The cards under a message", () => {
     expect(image.getAttribute("alt")).toBe("");
     expect(
       within(card!).getByRole("button", {
-        name: "The Daily Ledger: Why more small teams are moving to annual billing",
+        name: "The Daily Ledger · dailyledger.example: Why more small teams are moving to annual billing",
       }),
     ).toBeTruthy();
+    // The site row shows the host beside the name the page gave itself.
+    expect(card!.querySelector("[data-site-label]")?.textContent).toBe(
+      "The Daily Ledger·dailyledger.example",
+    );
+    expect(card!.querySelector("[data-site-host]")?.textContent).toBe("dailyledger.example");
   });
 
   it("draws two or three cards with their images as thumbnails, and a card with no image compact", async () => {

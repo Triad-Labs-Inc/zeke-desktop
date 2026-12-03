@@ -21,7 +21,7 @@ import {
   previewLayoutOf,
   type ShownLinkPreview,
   showsImage,
-  siteLabelOf,
+  siteNameOf,
 } from "../lib/linkPreviews.ts";
 import { focusRowActions } from "../lib/messageBar.ts";
 import { type MessagePlace, pictureAddress } from "../lib/messageFiles.ts";
@@ -376,7 +376,8 @@ function SiteRow({
   place: MessagePlace | null;
 }) {
   const [iconFailed, setIconFailed] = useState(false);
-  const label = siteLabelOf(preview);
+  const name = siteNameOf(preview);
+  const host = hostOf(preview.url);
   const icon = preview.hasIcon && !iconFailed ? pictureOf(place, messageId, preview, "icon") : null;
   return (
     <div aria-hidden="true" className="flex min-w-0 items-center gap-2 pr-6">
@@ -385,10 +386,10 @@ function SiteRow({
           data-site-initial=""
           className={cn(
             "flex size-4 shrink-0 items-center justify-center rounded-[4px] font-display text-[10px] leading-none font-extrabold text-foreground",
-            avatarTint(hostOf(preview.url)),
+            avatarTint(host),
           )}
         >
-          {initialOf(label)}
+          {initialOf(name ?? host)}
         </span>
       ) : (
         <img
@@ -401,7 +402,28 @@ function SiteRow({
           className="size-4 shrink-0 rounded-[4px] object-cover"
         />
       )}
-      <span className="truncate text-[13px]/[18px] font-medium text-muted-foreground">{label}</span>
+      {/* The host is always shown: a page can call itself anything. */}
+      <span data-site-label="" className="flex min-w-0 items-baseline gap-1 text-[13px]/[18px]">
+        {name === undefined ? null : (
+          <>
+            <span className="truncate font-medium text-muted-foreground">{name}</span>
+            <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+              ·
+            </span>
+          </>
+        )}
+        <span
+          data-site-host=""
+          className={cn(
+            "truncate",
+            name === undefined
+              ? "font-medium text-muted-foreground"
+              : "max-w-[60%] shrink-0 text-muted-foreground/80",
+          )}
+        >
+          {host}
+        </span>
+      </span>
     </div>
   );
 }

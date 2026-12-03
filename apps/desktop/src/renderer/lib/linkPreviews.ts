@@ -286,25 +286,46 @@ export const previewChangeLine = (
       : problemSentences[problem]
   }`;
 
-/** The host of `url` without `www.`, or the address itself when it does not read. */
+/** The host of `url` without `www.` (or a trailing dot), or the address itself when it does not read. */
 export const hostOf = (url: string): string => {
   try {
-    return new URL(url).hostname.replace(/^www\./, "");
+    return new URL(url).hostname.replace(/\.$/, "").replace(/^www\./, "");
   } catch {
     return url;
   }
 };
 
-/** What names the card's site: its site name, else its address's host. */
-export const siteLabelOf = (preview: ShownLinkPreview): string =>
-  preview.siteName !== undefined && preview.siteName.trim() !== ""
-    ? preview.siteName
-    : hostOf(preview.url);
+/**
+ * The page's own site name when it says something its host does not, else
+ * `undefined`: "PayPal" on `evil.example` is shown, "example.com" on
+ * `www.example.com` is not. Only what the page claims; the card always
+ * shows the host beside it ({@link siteLabelOf}).
+ */
+export const siteNameOf = (preview: ShownLinkPreview): string | undefined => {
+  const name = preview.siteName?.trim() ?? "";
+  if (name === "") {
+    return undefined;
+  }
+  const host = hostOf(preview.url).toLowerCase();
+  const said = name.toLowerCase();
+  return said === host || said === `www.${host}` ? undefined : name;
+};
+
+/**
+ * What names the card's site, in words: its site name and its host
+ * ("PayPal · evil.example"), or the host alone. A page names itself as it
+ * likes, so the host, which it cannot choose, is always there.
+ */
+export const siteLabelOf = (preview: ShownLinkPreview): string => {
+  const name = siteNameOf(preview);
+  const host = hostOf(preview.url);
+  return name === undefined ? host : `${name} · ${host}`;
+};
 
 /** The card's accessible name: "The Daily Ledger: Why more small teams…", else its address. */
 export const previewCardName = (preview: ShownLinkPreview): string =>
   preview.title === undefined || preview.title.trim() === ""
-    ? preview.siteName === undefined || preview.siteName.trim() === ""
+    ? siteNameOf(preview) === undefined
       ? preview.url
-      : `${preview.siteName}: ${preview.url}`
+      : `${siteNameOf(preview) ?? ""}: ${preview.url}`
     : `${siteLabelOf(preview)}: ${preview.title}`;
