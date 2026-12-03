@@ -216,6 +216,22 @@ const slackTsOf = (team: SlackTeam, messageId: string) =>
 const writesOf = (team: SlackTeam, method: string) =>
   team.slack.written.filter((entry) => entry.method === method);
 
+/** The pages link previews read, in order. */
+const pagesRead: Array<string> = [];
+
+/** The web of the link preview test: one page, its title Zeke's read. */
+const newsPage: typeof globalThis.fetch = (input) => {
+  const url = input instanceof Request ? input.url : input.toString();
+  pagesRead.push(url);
+  return Promise.resolve(
+    url === "https://news.example.com/a"
+      ? new Response(`<html><head><meta property="og:title" content="Zeke's read"></head></html>`, {
+          headers: { "content-type": "text/html" },
+        })
+      : new Response(null, { status: 404 }),
+  );
+};
+
 describe("link previews of a message written in Zeke and edited in Slack", () => {
   it.live(
     "keeps Zeke's own previews of the new text's links, read by the server, never Slack's unfurls",
@@ -228,6 +244,9 @@ describe("link previews of a message written in Zeke and edited in Slack", () =>
             yield* team.takeOutbound();
             const ts = (yield* slackTsOf(team, saved.id))?.slackTs ?? "";
             const text = "See <https://news.example.com/a>";
+            // The live queue's handling of the edit never waits for the page:
+            // its read is background work, held here until the edit is done.
+            team.recordedRooms.background.hold = true;
             yield* deliverAndTake(
               team,
               slackEvents.messageChanged(
@@ -243,8 +262,15 @@ describe("link previews of a message written in Zeke and edited in Slack", () =>
                 { user: team.slack.people.linus.id, text: "First words", ts },
               ),
             );
+            const [handled] = written(yield* mainList(team, linked));
+            assert.strictEqual(handled?.text, "See https://news.example.com/a");
+            assert.deepStrictEqual(pagesRead, []);
+            team.recordedRooms.background.hold = false;
+            const held = team.recordedRooms.background.held.splice(0);
+            assert.isAbove(held.length, 0);
+            yield* Effect.all(held, { discard: true });
+            assert.deepStrictEqual(pagesRead, ["https://news.example.com/a"]);
             const [edited] = written(yield* mainList(team, linked));
-            assert.strictEqual(edited?.text, "See https://news.example.com/a");
             assert.deepStrictEqual(
               edited?.linkPreviews.map((preview) => [preview.source, preview.title]),
               [["page", "Zeke's read"]],
@@ -271,18 +297,7 @@ describe("link previews of a message written in Zeke and edited in Slack", () =>
             assert.strictEqual(after?.linkPreviews[0]?.title, "Zeke's read");
           }),
         fakeSlackSetUp,
-        {
-          pagesFetch: (input) =>
-            Promise.resolve(
-              (input instanceof Request ? input.url : input.toString()) ===
-                "https://news.example.com/a"
-                ? new Response(
-                    `<html><head><meta property="og:title" content="Zeke's read"></head></html>`,
-                    { headers: { "content-type": "text/html" } },
-                  )
-                : new Response(null, { status: 404 }),
-            ),
-        },
+        { pagesFetch: newsPage },
       ),
     timeout,
   );

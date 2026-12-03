@@ -4,13 +4,13 @@ import {
   publicWebAddress,
 } from "@zeke/shared/linkPreviewAddresses";
 import { Effect } from "effect";
-import { followRedirects, type OtherSiteAnswer, type OtherSiteRefused } from "../pictureFetch.ts";
+import { followRedirects, type OtherSiteAnswer, type OtherSiteRefused } from "../otherSiteFetch.ts";
 import type { HostResolver } from "./dnsOverHttps.ts";
 
 /**
  * The fetch of a link preview's page or picture, on the one loop every
  * fetch of another site goes through (`followRedirects` in
- * `pictureFetch.ts`): every address it reaches, the first and each
+ * `otherSiteFetch.ts`): every address it reaches, the first and each
  * redirect's, passes the address rule (`publicWebAddress` in
  * `@zeke/shared/linkPreviewAddresses`), and a host name resolves to public
  * addresses only (`HostResolver`), before it is fetched. Redirects are

@@ -8,8 +8,13 @@ import {
   slackIconTokenShape,
 } from "@zeke/shared/slackIcons";
 import { Duration, Effect, Option } from "effect";
-import { allowedBy, fetchPicture, type Picture, type PictureRules } from "../pictureFetch.ts";
-import { type PictureCache, putCachedPicture, readCachedPicture } from "../pictureCache.ts";
+import { allowedBy, fetchPicture, type Picture, type PictureRules } from "../otherSiteFetch.ts";
+import {
+  type PictureCache,
+  putCachedPicture,
+  readCachedPicture,
+  refusedPictureSeconds,
+} from "../pictureCache.ts";
 import { databaseFailures, type runOn } from "../Workspaces.ts";
 
 /**
@@ -25,7 +30,7 @@ import { databaseFailures, type runOn } from "../Workspaces.ts";
  * `caches.default` in the Worker), keyed by the server's own address and
  * the token alone, spares Google the fetch; a token's picture never
  * changes, since a new picture gets a new token. A fetch Google refused
- * is kept too, as a marker for {@link refusedSeconds}, so a token that
+ * is kept too, as a marker for `refusedPictureSeconds`, so a token that
  * cannot be served costs Google one request in that time, not one a hit;
  * a marker is read only after the token's check, like a picture. Writes
  * to the cache run after the answer (`inBackground`, a Worker's
@@ -50,11 +55,11 @@ const memberPictureRules: PictureRules = {
 /** How long Slack, and our cache, may keep an icon: a day, never revalidated. */
 export const slackIconCacheControl = "public, max-age=86400, immutable";
 
-/** How long a refused fetch is kept before Google is asked again: five minutes. */
-const refusedSeconds = 300;
-
 /** How long our cache keeps an icon, and a refused fetch. */
-const iconLifetimes = { pictureCacheControl: slackIconCacheControl, refusedSeconds };
+const iconLifetimes = {
+  pictureCacheControl: slackIconCacheControl,
+  refusedSeconds: refusedPictureSeconds,
+};
 
 /** The icons, over the database (`run`), `fetch` and the cache. */
 export const makeSlackIcons = (options: {

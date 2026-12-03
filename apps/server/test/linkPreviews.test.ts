@@ -831,7 +831,7 @@ describe("link previews", () => {
                 authorUserId: team.linus.user.id,
                 visibility: "public",
               },
-              { admitLinkPreview: () => Effect.succeed(true), tell: failingRooms.tell },
+              { ...failingRooms, admitLinkPreview: () => Effect.succeed(true) },
             )
             .pipe(Effect.provide(Logger.layer([collectLogs])));
           assert.include(site.fetched, "https://zq-secret-host.example.com/zq-path");

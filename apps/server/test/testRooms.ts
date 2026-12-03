@@ -48,6 +48,12 @@ export interface RecordedRooms {
    * start a new minute, as the room would after its window.
    */
   readonly slackDownloads: Map<string, SlackDownloadLimits>;
+  /**
+   * Background work runs inline unless a test sets `hold`: then it waits in
+   * `held` until the test runs it, so the test sees what a request or a
+   * queue message did before its background work.
+   */
+  readonly background: { hold: boolean; readonly held: Array<Effect.Effect<void>> };
 }
 
 /**
@@ -65,6 +71,7 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const online: Array<string> = [];
   const reactionAsks: RecordedRooms["reactionAsks"] = [];
   const linkPreviewAsks: RecordedRooms["linkPreviewAsks"] = [];
+  const background: RecordedRooms["background"] = { hold: false, held: [] };
   // The rooms' own fixed windows, per workspace and limit, by the wall clock.
   const windows = new Map<string, Map<string, LimitWindow>>();
   const admit = (workspaceId: string, name: string, userId: string, rule: WindowLimit) => {
@@ -107,7 +114,8 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
       Effect.sync(() => admitSlackDownloadOf(slackDownloadsOf(workspaceId), lease, Date.now())),
     releaseSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => releaseSlackDownloadOf(slackDownloadsOf(workspaceId), lease)),
-    inBackground: (effect) => effect,
+    inBackground: (effect) =>
+      background.hold ? Effect.sync(() => void background.held.push(effect)) : effect,
     ...transport,
   });
   return {
@@ -120,6 +128,7 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     reactionAsks,
     linkPreviewAsks,
     slackDownloads,
+    background,
   };
 };
 

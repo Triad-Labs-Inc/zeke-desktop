@@ -41,8 +41,9 @@ import {
   type PictureCache,
   putCachedPicture,
   readCachedPicture,
+  refusedPictureSeconds,
 } from "./pictureCache.ts";
-import { cancelBody, fetchPicture, type Picture, type PictureRules } from "./pictureFetch.ts";
+import { cancelBody, fetchPicture, type Picture, type PictureRules } from "./otherSiteFetch.ts";
 import type { Rooms } from "./Rooms.ts";
 import { quietChange } from "./tellRooms.ts";
 import { databaseFailures, runOn } from "./Workspaces.ts";
@@ -115,7 +116,7 @@ const waitStep = Duration.millis(500);
 /** How long the pictures' cache keeps a picture, and a refused fetch. */
 const pictureLifetimes = {
   pictureCacheControl: "public, max-age=86400",
-  refusedSeconds: 300,
+  refusedSeconds: refusedPictureSeconds,
 };
 
 /** What `accept` a page's read sends. */
@@ -208,8 +209,28 @@ export interface PagesToRead extends LinkPreviewPlace {
   readonly visibility: "public" | "private";
 }
 
+/**
+ * The pages to read of `message`, saved in the channel `place` names:
+ * our own row ids, its author (none for someone only in Slack), and the
+ * channel's visibility.
+ */
+export const pagesToReadOf = (
+  place: {
+    readonly workspaceId: string;
+    readonly channelId: string;
+    readonly visibility: "public" | "private";
+  },
+  message: { readonly id: string; readonly author: { readonly userId: string } | null },
+): PagesToRead => ({
+  workspaceId: place.workspaceId,
+  channelId: place.channelId,
+  messageId: message.id,
+  authorUserId: message.author?.userId ?? null,
+  visibility: place.visibility,
+});
+
 /** What the reads need of the rooms. */
-export type PreviewRooms = Pick<Rooms["Service"], "admitLinkPreview" | "tell">;
+export type PreviewRooms = Pick<Rooms["Service"], "admitLinkPreview" | "tell" | "inBackground">;
 
 export class LinkPreviews extends Context.Service<
   LinkPreviews,
@@ -218,7 +239,7 @@ export class LinkPreviews extends Context.Service<
      * Reads the pages of the message at `place` that need a read, and
      * stamps it when done (see the top of this file). Never fails: every
      * failure is logged as a fixed sentence. Run it in the background
-     * (`Rooms.inBackground`), or inline where nothing waits for it.
+     * (`Rooms.inBackground`): it can take seconds.
      */
     readonly readPages: (place: PagesToRead, rooms: PreviewRooms) => Effect.Effect<void>;
     /**
@@ -372,7 +393,8 @@ export class LinkPreviews extends Context.Service<
               Effect.orElseSucceed(() => undefined),
             ),
           );
-          yield* putCachedPicture(cache, key, fetched, pictureLifetimes);
+          // Kept after the answer, as the bot posts' icons are.
+          yield* rooms.inBackground(putCachedPicture(cache, key, fetched, pictureLifetimes));
           return Option.fromUndefinedOr(fetched);
         }),
     });

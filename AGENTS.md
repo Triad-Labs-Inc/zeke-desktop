@@ -361,7 +361,7 @@ A pnpm workspace run by Turborepo.
   and reading where it is; `slackBotReads.ts`, its reads for Zeke in
   linked channels it is in (`readAsBot`); `slackIcons.ts`, the pictures
   of its posts (`GET /api/slack/icons/<token>`), fetched through
-  `src/pictureFetch.ts`, the one loop of every fetch of another site
+  `src/otherSiteFetch.ts`, the one loop of every fetch of another site
   (`followRedirects`, each hop checked) and on it the one fetch of a
   picture (Slack people's and link previews' too), and kept in
   `src/pictureCache.ts`, the one cache of other sites' pictures;
@@ -1360,8 +1360,9 @@ of `apps/server/src/LinkPreviews.ts`, the limits
   its author cannot remove them (`canRemoveLinkPreview`). A Zeke message
   posted to Slack keeps Zeke's previews, whatever Slack unfurls there:
   edited in Slack, it gets its new text's links' previews, whose pages
-  the live consumer reads inline (`previewsAfterSlackChange` in
-  `slackMessages.ts`, the one rule of what Slack may write there).
+  the live consumer reads in the background, never on its one lane
+  (`previewsAfterSlackChange` in `slackMessages.ts`, the one rule of
+  what Slack may write there).
   Slack's unfurl changes carry no version: the last one worked wins.
 - The switch off answers no preview, reads nothing and serves no picture;
   a change tells everyone `MembersChanged`, so apps load the workspaces
@@ -3409,7 +3410,7 @@ the steps are the header of
   picture of its own, so a new source must be served with the same rules.
   The route is public and matched before `Auth`: it reads the token back
   every time (current, member active, the picture's digest unchanged),
-  fetches through `pictureFetch.ts` from Google's picture hosts alone
+  fetches through `otherSiteFetch.ts` from Google's picture hosts alone
   (https, redirects by hand within the list, 256 KiB while streaming,
   PNG, JPEG or GIF by the bytes, 5 seconds), answers with `nosniff`, the
   sandbox policy, CORP `cross-origin`, a day's immutable public cache

@@ -53,7 +53,7 @@ import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/
 import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
-import type { LinkPreviews } from "../LinkPreviews.ts";
+import { type LinkPreviews, pagesToReadOf } from "../LinkPreviews.ts";
 import { Rooms } from "../Rooms.ts";
 import {
   tellChannelMessage,
@@ -1482,18 +1482,14 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* tellOf(tellMessageEdited(outcome.place, outcome.edited));
         if (outcome.readsPages) {
           // A message written in Zeke keeps Zeke's previews: their pages
-          // are read here, inline, bounded as a write's background reads
-          // are (`LinkPreviews.ts`).
-          const saved = outcome.edited.message;
-          yield* deps.linkPreviews.readPages(
-            {
-              workspaceId: linked.workspaceId,
-              channelId: linked.channelId,
-              messageId: saved.id,
-              authorUserId: saved.author?.userId ?? null,
-              visibility: outcome.place.visibility,
-            },
-            rooms,
+          // are read after this event, in the background, as a write's
+          // are (`LinkPreviews.ts`), so a slow page never holds up the
+          // live queue's one lane.
+          yield* rooms.inBackground(
+            deps.linkPreviews.readPages(
+              pagesToReadOf(outcome.place, outcome.edited.message),
+              rooms,
+            ),
           );
         }
       } else if (outcome.kind === "unchanged") {

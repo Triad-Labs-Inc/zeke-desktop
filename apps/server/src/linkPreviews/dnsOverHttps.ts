@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { readAtMost } from "../files/fileBodies.ts";
-import { cancelBody } from "../pictureFetch.ts";
+import { cancelBody } from "../otherSiteFetch.ts";
 
 /**
  * Resolving a host name before a link preview's fetch, so the address rule

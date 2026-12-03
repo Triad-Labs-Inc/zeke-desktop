@@ -10,6 +10,7 @@ import { localServerOrigin, WorkspacesUnavailable, workspaceMemberPath } from "@
 import { slackIconPath, slackIconTokenShape } from "@zeke/shared/slackIcons";
 import { Effect, Option } from "effect";
 import { Slack } from "../src/Slack.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import type { PictureCache } from "../src/pictureCache.ts";
 import { noSlackWork } from "../src/slack/slackWork.ts";
 import { fakeSlackSetUp } from "./fakeSlack.ts";
@@ -452,6 +453,7 @@ describe("Slack icons", () => {
       Effect.gen(function* () {
         const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
         const service = Slack.fromDatabase(yield* makeTestDatabase(closedPortUrl), {
+          linkPreviews: LinkPreviews.none,
           publicOrigin: localServerOrigin,
           setUp: botOn,
           fetch: () => Promise.reject(new Error("no fetch here")),

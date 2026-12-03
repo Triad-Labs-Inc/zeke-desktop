@@ -1,6 +1,6 @@
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect } from "effect";
-import { type Picture, type PictureRules, readPicture } from "./pictureFetch.ts";
+import { type Picture, type PictureRules, readPicture } from "./otherSiteFetch.ts";
 
 /**
  * A cache of pictures fetched from other sites, in front of them: the bot
@@ -33,6 +33,12 @@ const refusedHeader = "x-picture-refused";
 /** What an entry holds: a picture, or a refused fetch. */
 export type CachedPicture =
   { readonly kind: "picture"; readonly picture: Picture } | { readonly kind: "refused" };
+
+/**
+ * How long a refused fetch is kept before its site is asked again: five
+ * minutes, for every caller.
+ */
+export const refusedPictureSeconds = 300;
 
 /** How long entries stay: a picture's `cache-control`, and a refused fetch's seconds. */
 export interface PictureCacheLifetimes {

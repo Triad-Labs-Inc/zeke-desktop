@@ -188,10 +188,10 @@ import { type SlackFileReaderSource, slackFileReaderSources } from "./slack/slac
 import { FileStore, fileKeys } from "./FileStore.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
-import type { Picture } from "./pictureFetch.ts";
+import type { Picture } from "./otherSiteFetch.ts";
 import { makeSlackIcons } from "./slack/slackIcons.ts";
 import { noPictureCache, type PictureCache } from "./pictureCache.ts";
-import { LinkPreviews } from "./LinkPreviews.ts";
+import type { LinkPreviews } from "./LinkPreviews.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -1080,10 +1080,10 @@ export class Slack extends Context.Service<
       readonly iconCache?: PictureCache;
       /**
        * Link previews, for a message written in Zeke and edited in Slack,
-       * whose pages are read again; none (`LinkPreviews.none`) when left
-       * out, as in the tests that are about something else.
+       * whose pages are read again (`LinkPreviews.none` in the tests that
+       * are about something else).
        */
-      readonly linkPreviews?: LinkPreviews["Service"];
+      readonly linkPreviews: LinkPreviews["Service"];
       /**
        * The workspaces the hourly sweep acts on (expired attempts, queued
        * tokens, people and channels to read); every one when left out.
@@ -1545,7 +1545,7 @@ export class Slack extends Context.Service<
       rooms,
       enqueueFiles: options.work.enqueueSlackFiles,
       removeFiles,
-      linkPreviews: options.linkPreviews ?? LinkPreviews.none,
+      linkPreviews: options.linkPreviews,
       // Defined below; called only once a batch runs.
       channelMadePrivate: (teamId, slackChannelId, eventTime) =>
         Effect.suspend(() =>

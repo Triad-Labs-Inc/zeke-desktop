@@ -5,13 +5,18 @@ import {
   RemoveLinkPreviewRequest,
   ShowLinkPreviewsRequest,
 } from "@zeke/shared";
-import { linkPreviewUrlsOf } from "@zeke/shared/linkPreviewRules";
+import {
+  linkPreviewUrlsOf,
+  type LinkPreviewPicture,
+  maxLinkPreviewsPerMessage,
+} from "@zeke/shared/linkPreviewRules";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect, Option } from "effect";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { downloadHeaders } from "./files/fileBodies.ts";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
-import { LinkPreviews } from "./LinkPreviews.ts";
+import { LinkPreviews, pagesToReadOf } from "./LinkPreviews.ts";
 import { fileNotFound } from "./MessageFiles.ts";
 import { Messages } from "./Messages.ts";
 import { readAnswerByPosition, toMessage } from "./messageWire.ts";
@@ -60,18 +65,7 @@ export const readLinkPreviewsLater = (access: ChannelAccess, message: ChannelMes
     }
     const previews = yield* LinkPreviews;
     const rooms = yield* Rooms;
-    yield* rooms.inBackground(
-      previews.readPages(
-        {
-          workspaceId: access.workspaceId,
-          channelId: access.channelId,
-          messageId: message.id,
-          authorUserId: message.author?.userId ?? null,
-          visibility: access.visibility,
-        },
-        rooms,
-      ),
-    );
+    yield* rooms.inBackground(previews.readPages(pagesToReadOf(access, message), rooms));
   });
 
 const invalidRemovePreviewRequest = new InvalidWorkspaceRequest({
@@ -84,24 +78,27 @@ const invalidShowPreviewsRequest = new InvalidWorkspaceRequest({
 });
 
 /**
- * `POST …/messages/<messageId>/link-previews/remove` with `{ "url": "…" }`,
- * and `POST …/link-previews/show` with `{}` (`url` `null`), optionally
- * `?positions=1`: the author's "Remove preview" and "Show previews".
- * Answers `MessageLinkPreviewsChanged`; a change tells the room a quiet
+ * `POST …/messages/<messageId>/link-previews/remove` with `{ "url": "…" }`
+ * (`url`), and `POST …/link-previews/show` with `{}` (`url` `null`, read
+ * by {@link showLinkPreviews}), optionally `?positions=1`: the author's
+ * "Remove preview" and "Show previews". Answers
+ * `MessageLinkPreviewsChanged`; a change tells the room a quiet
  * `MessagesChanged`, as a reaction does. Nothing goes to Slack.
  */
 const setLinkPreviewRemoved = (
   rawWorkspaceId: string,
   rawChannelId: string,
   rawMessageId: string,
-  remove: boolean,
+  readUrl: Effect.Effect<
+    string | null,
+    InvalidWorkspaceRequest,
+    HttpServerRequest.HttpServerRequest
+  >,
 ) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const byPosition = yield* readAnswerByPosition;
-    const url = remove
-      ? (yield* decodeJsonBody(RemoveLinkPreviewRequest, invalidRemovePreviewRequest)).url
-      : (yield* decodeJsonBody(ShowLinkPreviewsRequest, invalidShowPreviewsRequest), null);
+    const url = yield* readUrl;
     const set = yield* (yield* Messages).setLinkPreviewRemoved(access, {
       messageId: rawMessageId,
       url,
@@ -115,6 +112,25 @@ const setLinkPreviewRemoved = (
     );
   });
 
+/** The body of Remove preview: the link whose preview goes. */
+const removedUrl = decodeJsonBody(RemoveLinkPreviewRequest, invalidRemovePreviewRequest).pipe(
+  Effect.map((body) => body.url),
+);
+
+/** The body of Show previews: `{}`, which names no link. */
+const showLinkPreviews = decodeJsonBody(ShowLinkPreviewsRequest, invalidShowPreviewsRequest).pipe(
+  Effect.as(null),
+);
+
+/** A preview's position as the path writes it: a whole number below `maxLinkPreviewsPerMessage`. */
+const readPosition = (raw: string) => {
+  if (!/^(0|[1-9][0-9]{0,2})$/.test(raw)) {
+    return undefined;
+  }
+  const position = Number(raw);
+  return position < maxLinkPreviewsPerMessage ? position : undefined;
+};
+
 /**
  * `GET …/messages/<messageId>/link-previews/<position>/image` (or `icon`):
  * the picture, fetched by the server (`LinkPreviews.picture`), answered
@@ -127,11 +143,11 @@ const linkPreviewPicture = (
   rawChannelId: string,
   rawMessageId: string,
   rawPosition: string,
-  picture: "image" | "icon",
+  picture: LinkPreviewPicture,
 ) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
-    const position = /^[0-9]$/.test(rawPosition) ? Number(rawPosition) : undefined;
+    const position = readPosition(rawPosition);
     if (position === undefined) {
       return yield* fileNotFound;
     }
@@ -165,7 +181,12 @@ export const routeLinkPreviews = (
   const [first, second, ...beyond] = rest;
   if ((first === "remove" || first === "show") && second === undefined && method === "POST") {
     return answerFailures(
-      setLinkPreviewRemoved(rawWorkspaceId, rawChannelId, messageId, first === "remove"),
+      setLinkPreviewRemoved(
+        rawWorkspaceId,
+        rawChannelId,
+        messageId,
+        first === "remove" ? removedUrl : showLinkPreviews,
+      ),
     );
   }
   if (
