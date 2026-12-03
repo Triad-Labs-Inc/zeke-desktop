@@ -1,5 +1,11 @@
 import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
-import { canDecodeForPreview, previewSourceMaxSize } from "@zeke/shared/messageFileRules";
+import {
+  canDecodeForPreview,
+  isMediaKind,
+  maxFileSize,
+  mediaFamilyOf,
+  previewSourceMaxSize,
+} from "@zeke/shared/messageFileRules";
 import {
   type AttachmentsSendOutcome,
   type AttachmentsView,
@@ -71,6 +77,7 @@ import {
   withSendEnded,
   withSendEndedTaken,
   withUploadAgain,
+  serverTakesPreview,
 } from "./attachmentLists.ts";
 import {
   checkPasted,
@@ -485,7 +492,7 @@ const makeAttachments = Effect.gen(function* () {
         attachment.previewStored ||
         attachment.fileId === null ||
         attachment.piecesStored < 1 ||
-        attachment.serverKind === null
+        !serverTakesPreview(attachment)
       ) {
         return;
       }
@@ -523,7 +530,7 @@ const makeAttachments = Effect.gen(function* () {
         return;
       }
       if (attachment.fileId === null) {
-        const { name, size, width, height } = attachment;
+        const { name, size, width, height, durationMillis } = attachment;
         // Started and recorded in one step: a removal waits for it, so it
         // always knows the upload to remove.
         yield* Semaphore.withPermit(startsLock)(
@@ -540,6 +547,7 @@ const makeAttachments = Effect.gen(function* () {
                   name,
                   size,
                   ...(width !== null && height !== null ? { width, height } : {}),
+                  ...(durationMillis === null ? {} : { durationMillis }),
                 },
               );
               if (!isUsableStart(size, started)) {
@@ -554,6 +562,7 @@ const makeAttachments = Effect.gen(function* () {
                 piecesStored: 0,
                 pieceSize: started.pieceSize,
                 serverKind: null,
+                serverMedia: null,
                 previewStored: false,
               }));
               // Recorded on the disk too, so a later start can remove it if
@@ -590,6 +599,8 @@ const makeAttachments = Effect.gen(function* () {
           ...now,
           piecesStored: piece,
           serverKind: piece === 1 ? stored.kind : now.serverKind,
+          serverMedia:
+            piece === 1 ? (isMediaKind(stored.media) ? stored.media : null) : now.serverMedia,
         }));
         yield* publishSoon;
         if (piece === 1) {
@@ -846,6 +857,7 @@ const makeAttachments = Effect.gen(function* () {
               name: file.name,
               size: file.size,
               kind: file.fileKind,
+              media: file.mediaKind,
               source: file.source,
             });
             break;
@@ -1150,6 +1162,7 @@ const makeAttachments = Effect.gen(function* () {
     preview: Uint8Array | null,
     width: number | null,
     height: number | null,
+    durationMillis: number | null = null,
   ) =>
     Effect.gen(function* () {
       const usable =
@@ -1171,8 +1184,11 @@ const makeAttachments = Effect.gen(function* () {
                 ...held,
                 wantsPreview: false,
                 preview: usable ? preview : null,
-                // The size goes with the start, so only before it.
+                // The size and the length go with the start, so only before it.
                 ...(held.fileId === null && sized ? { width, height } : {}),
+                ...(held.fileId === null && durationMillis !== null && held.media !== null
+                  ? { durationMillis }
+                  : {}),
               },
         ),
       );
@@ -1185,8 +1201,15 @@ const makeAttachments = Effect.gen(function* () {
   const readImage = (place: DraftPlace, id: string) =>
     Effect.gen(function* () {
       const held = attachmentIn(yield* Ref.get(state), draftKeyOf(place), id);
-      if (held === undefined || held.kind === null || held.source === null) {
+      if (held === undefined || held.source === null) {
         return null;
+      }
+      if (held.kind === null) {
+        // A video's poster and length are read from the whole file, as the
+        // window's player reads it; never a sound's or another file's.
+        return held.media !== null && mediaFamilyOf(held.media) === "video"
+          ? ((yield* readWhole(held.source, maxFileSize)) ?? null)
+          : null;
       }
       const bytes = yield* readWhole(held.source, previewSourceMaxSize);
       // Never handed over when its header says a picture too large to
@@ -1257,6 +1280,8 @@ export class Attachments extends Context.Service<
       preview: Uint8Array | null,
       width: number | null,
       height: number | null,
+      /** A video's length, as the window's player read it; ignored for an image. */
+      durationMillis?: number | null,
     ): Effect.Effect<void>;
     /** Removes an attachment: its upload stops, and the server's copy is removed. */
     remove(place: DraftPlace, id: string): Effect.Effect<void>;
@@ -1280,7 +1305,9 @@ export class Attachments extends Context.Service<
      * The bytes of the image attachment `id`, for the window to make its
      * preview from: at most `previewSourceMaxSize`, and only when its
      * header says a size it may decode (`canDecodeForPreview`); `null`
-     * otherwise.
+     * otherwise. For a video, the whole file (at most `maxFileSize`), for
+     * the window's player to read its poster and length from, when the
+     * window has no `File` of it (one added with the chooser).
      */
     readImage(place: DraftPlace, id: string): Effect.Effect<Uint8Array | null>;
     /**

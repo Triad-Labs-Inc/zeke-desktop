@@ -6,6 +6,8 @@ import {
   fileNameProblem,
   maxFileSize,
   maxImageSide,
+  maxMediaDurationMillis,
+  maxPdfPages,
 } from "./messageFileRules.ts";
 
 /**
@@ -29,10 +31,12 @@ import {
  *    piece decides the file's kind from its bytes ({@link FilePieceStored}
  *    says it).
  * 3. For an image whose kind came back as `png`, `jpeg`, `gif` or `webp`,
- *    and only after piece 1 and before step 4, the app may `PUT` a small
- *    preview it made itself (PNG, JPEG or WebP, at most
- *    `filePreviewMaxSize` bytes) to {@link filePreviewPath}. A piece 1
- *    sent again whose bytes are not an image drops that preview.
+ *    or a video or a PDF (`media`, see `mediaKindsWithPreview`), and only
+ *    after piece 1 and before step 4, the app may `PUT` a small preview it
+ *    made itself (PNG, JPEG or WebP, at most `filePreviewMaxSize` bytes) to
+ *    {@link filePreviewPath}: an image's thumbnail, a video's poster
+ *    frame, a PDF's first page. A piece 1 sent again whose bytes are none
+ *    of those drops that preview.
  * 4. `POST` {@link fileCompletePath} once every piece is stored: the file
  *    is then `ready` ({@link FileUploadCompleted}).
  * 5. Send the message with the file's id in `fileIds`. Until then only
@@ -62,7 +66,10 @@ import {
  * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
  * the session as for every route, answer the bytes to whoever can read
  * the channel, for a file of a message shown there. A preview answers
- * under a neutral name (`preview.<kind>`), never the file's.
+ * under a neutral name (`preview.<kind>`), never the file's. A file of a
+ * media kind answers its own `content-type` only with
+ * {@link fileMediaQuery} (`?media=1`), else `application/octet-stream` as
+ * before media, which is what an app from before them takes.
  *
  * What an app must not trust when it shows a file: a preview is checked
  * only by its first bytes (its kind) and its size, never decoded, so it
@@ -88,6 +95,13 @@ export const channelFilesPath = (workspaceId: string, channelId: string) =>
 /** One file: `GET` reads it, `DELETE` removes the person's own unsent upload. */
 export const channelFilePath = (workspaceId: string, channelId: string, fileId: string) =>
   `${channelFilesPath(workspaceId, channelId)}/${encodeURIComponent(fileId)}`;
+
+/**
+ * The query an app adds to `GET` {@link channelFilePath} when it knows the
+ * media kinds: the file is then answered with its media kind's own
+ * `content-type` (`mediaContentTypes`).
+ */
+export const fileMediaQuery = "media=1";
 
 /** One piece of an upload, numbered from 1: `PUT` its bytes. */
 export const filePiecePath = (
@@ -160,6 +174,18 @@ export const InstallationId = Schema.String.check(Schema.isUUID());
 
 export type InstallationId = typeof InstallationId.Type;
 
+/** A video's or a sound's length in milliseconds, as the app read it: for showing only. */
+const DurationMillis = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxMediaDurationMillis),
+);
+
+/** A PDF's number of pages, as the app read it: for showing only. */
+const PageCount = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxPdfPages),
+);
+
 /** An image's width or height, as the app read it: for layout only. */
 const ImageSide = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
@@ -168,8 +194,11 @@ const ImageSide = Schema.Int.check(
 
 /**
  * The JSON body of `POST` {@link channelFilesPath}. `width` and `height`
- * go together, for an image only; the server keeps them only when the
- * bytes turn out to be an image. `installationId` is the app's
+ * go together, for an image or a video (its frame); the server keeps them
+ * only when the bytes turn out to be one. `durationMillis`, for a video or
+ * a sound, and `pages`, for a PDF, are kept likewise only when the bytes
+ * turn out to be one: all of them are the uploader's claims, for showing
+ * only (a server from before them ignores them). `installationId` is the app's
  * {@link InstallationId}: optional, so an app without one still uploads,
  * but only an upload that names one is removed by
  * {@link RemoveUnsentUploadsRequest}. Other fields are ignored.
@@ -179,6 +208,8 @@ export const StartFileUploadRequest = Schema.Struct({
   size: FileSize,
   width: Schema.optionalKey(ImageSide),
   height: Schema.optionalKey(ImageSide),
+  durationMillis: Schema.optionalKey(DurationMillis),
+  pages: Schema.optionalKey(PageCount),
   installationId: Schema.optionalKey(InstallationId),
 }).check(
   Schema.makeFilter((body) =>
@@ -205,21 +236,51 @@ export type FileUploadStarted = typeof FileUploadStarted.Type;
 /**
  * The answer to a piece: which piece was stored, and the file's kind as
  * its first piece showed it (`null` before piece 1, and for every file
- * that is not one of the image kinds).
+ * that is not one of the image kinds), and its media kind likewise
+ * (`media`: one of `mediaKinds`, read loosely as a string, so a kind added
+ * later never breaks an app; missing from a server from before media).
  */
 export const FilePieceStored = Schema.TaggedStruct("FilePieceStored", {
   piece: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   kind: Schema.NullOr(FileKind),
+  media: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type FilePieceStored = typeof FilePieceStored.Type;
 
 /**
+ * What a file of a media kind is (`mediaKinds` in `messageFileRules.ts`):
+ * a video or a sound to play, a PDF to read.
+ *
+ * - `kind` is decided from the bytes, and read loosely, as a string: an
+ *   app shows one of the `mediaKinds` it knows (`isMediaKind`) and treats
+ *   any other as no media (a download), so a kind a later server adds
+ *   never breaks a page.
+ * - `durationMillis` (a video, a sound) and `pages` (a PDF) are the
+ *   uploader's claims, for showing only, missing when it said none.
+ */
+export const MessageFileMedia = Schema.Struct({
+  kind: Schema.String,
+  durationMillis: Schema.optionalKey(Schema.Int),
+  pages: Schema.optionalKey(Schema.Int),
+});
+
+export type MessageFileMedia = typeof MessageFileMedia.Type;
+
+/**
  * A file as a message carries it, and as its uploader sees it once
  * completed. `kind` is decided from the bytes: only these four are ever
- * shown inline, everything else is a download. `width` and `height` are
- * what the app said, for layout only, and only for a file of an image
- * kind. `hasPreview`: whether {@link filePreviewPath} has a preview.
+ * shown as pictures. `width` and `height` are what the app said, for
+ * layout only: an image's, or (with `media`) a video's frame.
+ * `hasPreview`: whether {@link filePreviewPath} has a preview (an image's,
+ * or with `media` a video's poster or a PDF's first page).
+ *
+ * `media` ({@link MessageFileMedia}) is only in answers by position and in
+ * the completion's answer: an answer by sequence, which an app from before
+ * positions reads, stays exactly what it was, a file of no image kind
+ * with no size and no preview. An app from before media ignores the key,
+ * and `kind` stays `null` for these files, so it shows them as it always
+ * did: a card that downloads.
  */
 export const MessageFile = Schema.Struct({
   id: FileId,
@@ -229,6 +290,7 @@ export const MessageFile = Schema.Struct({
   width: Schema.NullOr(Schema.Int),
   height: Schema.NullOr(Schema.Int),
   hasPreview: Schema.Boolean,
+  media: Schema.optionalKey(MessageFileMedia),
 });
 
 export type MessageFile = typeof MessageFile.Type;

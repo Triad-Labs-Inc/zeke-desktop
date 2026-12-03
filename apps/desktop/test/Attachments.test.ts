@@ -667,6 +667,9 @@ describe("an attachment's upload", () => {
           pieces: new Map(),
           kind: null,
           preview: null,
+          media: null,
+          durationMillis: null,
+          pages: null,
           messageId: null,
         });
       }
@@ -850,6 +853,9 @@ describe("an attachment's upload", () => {
           pieces: new Map(),
           kind: null,
           preview: null,
+          media: null,
+          durationMillis: null,
+          pages: null,
           messageId: null,
         });
       }
@@ -944,6 +950,51 @@ describe("an attachment's upload", () => {
             "pieces/2",
             `${upload?.id}/complete`,
           ]);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "waits for a video's poster and length, starts with them, and never waits for a sound",
+    () => {
+      const world = adaWorld();
+      const videoBytes = patternBytes(filePieceSize + 70);
+      videoBytes.set([0, 0, 0, 0x18, ...new TextEncoder().encode("ftypisom"), 0, 0, 2, 0]);
+      videoBytes.set(new TextEncoder().encode("isommp42"), 16);
+      const video = writeTestFile(world.folder, "clip.mp4", videoBytes);
+      const soundBytes = patternBytes(4000);
+      soundBytes.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0]);
+      const sound = writeTestFile(world.folder, "hum.mp3", soundBytes);
+      const poster = pngBytes(300);
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [
+            { kind: "path", path: video },
+            { kind: "path", path: sound },
+          ]);
+          yield* settleALot;
+          const [clip, hum] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          assert.deepInclude(clip, { kind: null, media: "mp4", wantsPreview: true });
+          assert.deepInclude(hum, { kind: null, media: "mp3", wantsPreview: false });
+          // The window's player reads the whole video; a sound is never handed over.
+          assert.strictEqual(
+            (yield* attachments.readImage(world.draft, clip?.id ?? ""))?.length,
+            filePieceSize + 70,
+          );
+          assert.isNull(yield* attachments.readImage(world.draft, hum?.id ?? ""));
+          yield* attachments.setPreview(world.draft, clip?.id ?? "", poster, 1280, 720, 12_345);
+          yield* waitForAll(world.draft, "ready", 2);
+          const clipUpload = world.files.uploads.find((upload) => upload.name === "clip.mp4");
+          assert.deepInclude(clipUpload, {
+            media: "mp4",
+            width: 1280,
+            height: 720,
+            durationMillis: 12_345,
+          });
+          assert.deepStrictEqual(clipUpload?.preview, poster);
+          const humUpload = world.files.uploads.find((upload) => upload.name === "hum.mp3");
+          assert.deepInclude(humUpload, { media: "mp3", preview: null });
         }),
       );
     },
@@ -1750,6 +1801,9 @@ describe("uploads nothing will send", () => {
         pieces: new Map(),
         kind: null,
         preview: null,
+        media: null,
+        durationMillis: null,
+        pages: null,
         messageId: null,
       });
     }

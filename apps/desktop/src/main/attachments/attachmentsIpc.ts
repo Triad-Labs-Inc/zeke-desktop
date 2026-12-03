@@ -6,6 +6,7 @@ import {
   type AttachmentsViewEncoded,
   DraftPlace,
   ImageSide,
+  MediaDuration,
 } from "@zeke/shared";
 import { filePreviewMaxSize, maxFileSize } from "@zeke/shared/messageFileRules";
 import { Effect, Option, Schema } from "effect";
@@ -80,6 +81,8 @@ const decodePreview = Schema.decodeUnknownOption(
     preview: Schema.NullOr(bytesUpTo(filePreviewMaxSize)),
     width: Schema.NullOr(ImageSide),
     height: Schema.NullOr(ImageSide),
+    // Missing from a window before videos.
+    durationMillis: Schema.optionalKey(Schema.NullOr(MediaDuration)),
   }),
 );
 const decodeSend = Schema.decodeUnknownOption(AttachmentsSendRequest);
@@ -148,6 +151,7 @@ export const makeAttachmentsIpcHandlers = Effect.gen(function* () {
         request.preview,
         request.width,
         request.height,
+        request.durationMillis ?? null,
       ),
     ),
     [IpcChannel.removeAttachment]: withRequest(

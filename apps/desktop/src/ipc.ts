@@ -221,6 +221,7 @@ export const IpcChannel = {
   downloadMessageFile: "message-files:download",
   showDownloadedFile: "message-files:show-downloaded",
   retryMessageFile: "message-files:retry",
+  mediaPlayFailed: "message-files:media-play-failed",
   downloadSlackFile: "message-files:download-slack-file",
   showDownloadedSlackFile: "message-files:show-downloaded-slack-file",
   /** Main to window: a file turned out gone, its picture waits or loads again, a download moved on. */
@@ -511,6 +512,7 @@ export const messageFilesChannels = [
   IpcChannel.downloadMessageFile,
   IpcChannel.showDownloadedFile,
   IpcChannel.retryMessageFile,
+  IpcChannel.mediaPlayFailed,
   IpcChannel.downloadSlackFile,
   IpcChannel.showDownloadedSlackFile,
 ] as const;
@@ -1444,7 +1446,9 @@ export interface ZekeApi {
    * `wantsPreview`): a PNG, JPEG or WebP of at most 256 KB the window drew
    * from the image's own bytes, with the image's full width and height, or
    * `null` (and `null` sizes) when it cannot make one. Its upload waits for
-   * this, a few seconds at most.
+   * this, a few seconds at most. For a video, the preview is its poster,
+   * the sizes its frame's, and `durationMillis` its length, as the
+   * window's player read them (`null` when it could not).
    */
   setAttachmentPreview(
     draft: DraftPlace,
@@ -1452,11 +1456,13 @@ export interface ZekeApi {
     preview: ArrayBuffer | null,
     width: number | null,
     height: number | null,
+    durationMillis?: number | null,
   ): Promise<AttachmentsViewEncoded>;
   /**
    * The bytes of the image attachment `attachmentId` (at most 32 MB), for
    * the window to make its preview from when it has no `File` of its own
-   * (a file from the chooser); `null` otherwise.
+   * (a file from the chooser); for a video, the whole file (at most
+   * 100 MiB), for its player; `null` otherwise.
    */
   readAttachmentImage(draft: DraftPlace, attachmentId: string): Promise<Uint8Array | null>;
   /** Removes an attachment: its upload stops, and the server's copy goes. */
@@ -1510,6 +1516,12 @@ export interface ZekeApi {
   showDownloadedFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
   /** Try again on a picture that waits for the connection: it loads again now. */
   retryMessageFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
+  /**
+   * The window's player could not play the file (its `error`): the main
+   * process marks it `unplayable` for the run only if it served the bytes
+   * whole; a play the connection failed marks nothing.
+   */
+  mediaPlayFailed(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
   /**
    * Saves the Slack file left in Slack at `place` (one the window shows
    * with Download, named by its message and its position) to the

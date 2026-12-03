@@ -223,3 +223,58 @@ export const resumedBody = (body: FileBody, head: ImageHead): FileBody => ({
     cancel: () => head.reader.cancel(),
   }),
 });
+
+/**
+ * A video's or a sound's body as the window's `<video>` or `<audio>` reads
+ * it: exactly `length` bytes (the range asked for, or the whole file),
+ * else it breaks, as {@link exactBody} does. Unlike a picture's, it waits
+ * as long as the window does: a paused player stops reading, and the
+ * player itself drops the request when it no longer wants the bytes,
+ * which cancels the server's read. No slot is held for it. `onCut` hears
+ * a body that broke (shorter or longer than said, or the read failed), not
+ * one the player cancelled.
+ */
+export const mediaBody = (
+  body: FileBody,
+  length: number,
+  onCut: () => void = () => {},
+): ReadableStream<Uint8Array> => {
+  const reader = body.body.getReader();
+  let received = 0;
+  // The player dropping the request (a seek, the tile closed) is no cut,
+  // though the read it leaves waiting then fails.
+  let cancelled = false;
+  const stop = () => {
+    body.cancel();
+    reader.cancel().catch(() => {});
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          if (received !== length) {
+            throw new Error("shorter than said");
+          }
+          controller.close();
+          return;
+        }
+        received += chunk.value.length;
+        if (received > length) {
+          throw new Error("longer than said");
+        }
+        controller.enqueue(chunk.value);
+      } catch {
+        stop();
+        if (!cancelled) {
+          onCut();
+        }
+        controller.error(new Error("The file did not arrive whole."));
+      }
+    },
+    cancel: () => {
+      cancelled = true;
+      stop();
+    },
+  });
+};

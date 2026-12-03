@@ -579,7 +579,15 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       const runPicture = Effect.runPromiseWith(
         yield* Effect.context<MessageFiles | SlackPictures | LinkPreviewPictures | CustomEmoji>(),
       );
-      answerPicture.resolve((request) => runPicture(answerFileRequest(request)));
+      answerPicture.resolve((request) =>
+        runPicture(
+          answerFileRequest({
+            method: request.method,
+            url: request.url,
+            range: request.headers.get("range"),
+          }),
+        ),
+      );
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);

@@ -1,5 +1,6 @@
 import { messageFileUrl } from "@zeke/shared/messageFileUrls";
-import { ExternalLinkIcon, ImageIcon } from "lucide-react";
+import { ExternalLinkIcon, ImageIcon, type LucideIcon, VideoIcon } from "lucide-react";
+import { formatFileSize } from "@zeke/shared/fileSizes";
 import {
   memo,
   type CSSProperties,
@@ -27,10 +28,13 @@ import {
   slackFilePlaceOf,
   type SlackFileValues,
   slackFilesOfKey,
+  shapeOf,
   splitFiles,
+  tileBoxOf,
   tileNotLoadedSentence,
   tileSourceOf,
 } from "../lib/messageFiles.ts";
+import { MessageVideo } from "./message-video.tsx";
 import {
   downloadingTooFastSentence,
   slackFileTryLaterWords,
@@ -81,11 +85,11 @@ export const MessageFiles = memo(function MessageFiles({
   onOpenSlackFile: (messageId: string, position: number) => void;
 }) {
   const place = useContext(MessagePlaceContext);
-  const { images, others } = useMemo(() => splitFiles(filesOfKey(filesKey)), [filesKey]);
+  const { tiles, images, others } = useMemo(() => splitFiles(filesOfKey(filesKey)), [filesKey]);
   const slackFiles = useMemo(() => slackFilesOfKey(slackFilesKey), [slackFilesKey]);
   // Pictures and cards of the message's own files need the list's place;
   // Slack's cards only name the message.
-  const ownShown = place !== null && images.length + others.length > 0;
+  const ownShown = place !== null && tiles.length + others.length > 0;
   if (!ownShown && slackFiles.length === 0) {
     return null;
   }
@@ -95,6 +99,7 @@ export const MessageFiles = memo(function MessageFiles({
         <OwnFiles
           place={place}
           messageId={messageId}
+          tiles={tiles}
           images={images}
           others={others}
           authorName={authorName}
@@ -127,10 +132,16 @@ export const MessageFiles = memo(function MessageFiles({
   );
 });
 
-/** A message's own files: its pictures, then its cards, as {@link MessageFiles} lays them out. */
+/**
+ * A message's own files: its tiles (pictures and videos, in its order),
+ * then its cards, as {@link MessageFiles} lays them out. A message of
+ * pictures alone lays them out as before: one in its own box, several as
+ * tiles; a video takes its own box among them.
+ */
 function OwnFiles({
   place,
   messageId,
+  tiles,
   images,
   others,
   authorName,
@@ -138,26 +149,37 @@ function OwnFiles({
 }: {
   place: MessagePlace;
   messageId: string;
+  tiles: ReadonlyArray<MessageFileValues>;
   images: ReadonlyArray<MessageFileValues>;
   others: ReadonlyArray<MessageFileValues>;
   authorName: string | null;
   sentAt: string;
 }) {
   const picture = { place, messageId, images, authorName, sentAt };
+  const tileOf = (file: MessageFileValues, alone: boolean) =>
+    shapeOf(file) === "video" ? (
+      <PlayableVideo place={place} messageId={messageId} file={file} box={tileBoxOf(file, alone)} />
+    ) : (
+      <MessageImage
+        {...picture}
+        index={images.indexOf(file)}
+        box={alone ? singleImageBox(file.width, file.height) : imageTile}
+        scales={alone}
+      />
+    );
+  const onlyPictures = tiles.every((file) => shapeOf(file) === "image");
   return (
     <>
-      {images.length === 1 ? (
-        <MessageImage
-          {...picture}
-          index={0}
-          box={singleImageBox(images[0]!.width, images[0]!.height)}
-          scales
-        />
-      ) : images.length > 1 ? (
-        <ul aria-label="Pictures" className="flex flex-wrap gap-1.5">
-          {images.map((image, index) => (
-            <li key={image.id}>
-              <MessageImage {...picture} index={index} box={imageTile} />
+      {tiles.length === 1 ? (
+        tileOf(tiles[0]!, true)
+      ) : tiles.length > 1 ? (
+        <ul
+          aria-label={onlyPictures ? "Pictures" : "Pictures and videos"}
+          className="flex flex-wrap items-start gap-1.5"
+        >
+          {tiles.map((file) => (
+            <li key={file.id} className="max-w-full">
+              {tileOf(file, false)}
             </li>
           ))}
         </ul>
@@ -446,9 +468,11 @@ function DownloadableFileCard({
   onPress,
   onShowInFinder,
   trailing = null,
+  icon,
 }: {
   name: string;
   detail: string;
+  icon?: LucideIcon | undefined;
   savedName: string | undefined;
   onPress: () => unknown;
   onShowInFinder: () => unknown;
@@ -458,6 +482,7 @@ function DownloadableFileCard({
     <FileCard
       name={name}
       detail={detail}
+      {...(icon === undefined ? {} : { icon })}
       pressLabel={savedName !== undefined ? `Download ${name} again` : `Download ${name}`}
       onPress={onPress}
       trailing={
@@ -609,6 +634,36 @@ function MessageImage({
 }
 
 /**
+ * A video as its tile ({@link MessageVideo}), or, once the main process
+ * judged this run that it cannot be played here (`unplayable`), as a card
+ * that says so and downloads: "Video · 64 MB · can't play this here".
+ */
+function PlayableVideo({
+  place,
+  messageId,
+  file,
+  box,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  file: MessageFileValues;
+  box: { readonly width: number; readonly height: number };
+}) {
+  const { unplayable } = useFileState(place.accountId, file.id);
+  return unplayable ? (
+    <MessageFileCard
+      place={place}
+      messageId={messageId}
+      file={file}
+      icon={VideoIcon}
+      detail={`Video · ${formatFileSize(file.size)} · can't play this here`}
+    />
+  ) : (
+    <MessageVideo place={place} messageId={messageId} file={file} box={box} />
+  );
+}
+
+/**
  * A file that is not a picture, as a {@link FileCard}: a press saves it to
  * the Downloads folder and shows it in Finder (`downloadMessageFile`).
  * While it downloads, the card says how far, with a thin bar along its
@@ -625,10 +680,16 @@ function MessageFileCard({
   place,
   messageId,
   file,
+  icon,
+  detail,
 }: {
   place: MessagePlace;
   messageId: string;
   file: MessageFileValues;
+  /** Its icon, for a file whose kind is known; a page by default. */
+  icon?: LucideIcon;
+  /** Its line under the name, in place of its type and size (a reason it is only a card). */
+  detail?: string;
 }) {
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
@@ -639,7 +700,14 @@ function MessageFileCard({
     return actions.download(filePlaceOf(place, messageId, file.id));
   };
   if (state.unavailable || download?.status === "gone") {
-    return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
+    return (
+      <FileCard
+        name={file.name}
+        detail={fileGoneSentence}
+        dimmed
+        {...(icon === undefined ? {} : { icon })}
+      />
+    );
   }
   if (download?.status === "downloading") {
     return (
@@ -658,7 +726,8 @@ function MessageFileCard({
   return (
     <DownloadableFileCard
       name={file.name}
-      detail={fileDetail(file.name, file.size)}
+      icon={icon}
+      detail={detail ?? fileDetail(file.name, file.size)}
       savedName={download?.status === "done" ? (download.savedName ?? file.name) : undefined}
       onPress={save}
       onShowInFinder={() => actions.showInFinder(place.accountId, file.id)}

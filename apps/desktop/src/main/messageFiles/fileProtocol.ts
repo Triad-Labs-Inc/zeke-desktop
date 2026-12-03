@@ -1,13 +1,13 @@
-import { readMessageFileUrl, readSlackPictureUrl } from "@zeke/shared";
+import { readMessageFileUrl, readMessageMediaUrl, readSlackPictureUrl } from "@zeke/shared";
 import { readCustomEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
 import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
-import { fileContentTypes, type FileKind } from "@zeke/shared/messageFileRules";
+import { fileContentTypes, type FileKind, mediaContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect } from "effect";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
 import type { PictureAnswer } from "../pictureMemory/pictureMemory.ts";
-import { type FileAnswer, MessageFiles } from "./MessageFiles.ts";
+import { type FileAnswer, type MediaAnswer, MessageFiles } from "./MessageFiles.ts";
 
 /**
  * The answers of the app's own scheme for message images
@@ -36,6 +36,12 @@ import { type FileAnswer, MessageFiles } from "./MessageFiles.ts";
  * token, and only a file of a message on screen (`Messages.heldFile`) is
  * served. Electron's `initiatorOrigin`, which a page cannot set, could be
  * checked once a real window shows what it holds for a `file:` page.
+ *
+ * A video or a sound (`zeke-file://media/…`) is answered the same way,
+ * with its own type (one of `mediaContentTypes`, from the kind the
+ * server detected), and the player's single `range` passed through to
+ * the server: 206 with `content-range`, every answer `accept-ranges`. The
+ * page's policy names the scheme in `media-src` for it, never elsewhere.
  */
 
 /** The headers of every picture the scheme answers. */
@@ -47,8 +53,40 @@ export const pictureHeaders = (kind: FileKind, size: number) => ({
   "content-security-policy": "default-src 'none'; sandbox",
 });
 
-const statusOf = (answer: Exclude<FileAnswer, { readonly status: "ok" }>) =>
-  answer.status === "not-found" ? 404 : 503;
+const statusOf = (
+  answer:
+    | Exclude<FileAnswer, { readonly status: "ok" }>
+    | { readonly status: "not-found" | "unavailable" },
+) => (answer.status === "not-found" ? 404 : 503);
+
+/** The response to a video or a sound (`MessageFiles.serveMedia`). */
+const mediaResponse = (answer: MediaAnswer) => {
+  if (answer.status === "unsatisfiable") {
+    return new Response(null, {
+      status: 416,
+      headers: { "content-range": `bytes */${answer.total}`, "accept-ranges": "bytes" },
+    });
+  }
+  if (answer.status !== "ok") {
+    return new Response(null, { status: statusOf(answer) });
+  }
+  const span = answer.span;
+  const length = span === undefined ? answer.total : span.end - span.start + 1;
+  return new Response(answer.body as ConstructorParameters<typeof Response>[0], {
+    status: span === undefined ? 200 : 206,
+    headers: {
+      "content-type": mediaContentTypes[answer.kind],
+      "content-length": String(length),
+      "accept-ranges": "bytes",
+      ...(span === undefined
+        ? {}
+        : { "content-range": `bytes ${span.start}-${span.end}/${answer.total}` }),
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; sandbox",
+    },
+  });
+};
 
 /** The response to a picture a picture memory answered (`pictureMemory.ts`). */
 const pictureResponse = (answer: PictureAnswer) =>
@@ -66,8 +104,19 @@ const pictureResponse = (answer: PictureAnswer) =>
  * `LinkPreviewPictures`, likewise), or a custom emoji's (`custom-emoji`,
  * served by `CustomEmoji`, likewise).
  */
-export const answerFileRequest = (request: { readonly method: string; readonly url: string }) =>
+export const answerFileRequest = (request: {
+  readonly method: string;
+  readonly url: string;
+  /** The request's `range` header, which only a video's or a sound's answer reads. */
+  readonly range?: string | null;
+}) =>
   Effect.gen(function* () {
+    const media = readMessageMediaUrl(request.url);
+    if (media !== undefined) {
+      return request.method === "GET"
+        ? mediaResponse(yield* (yield* MessageFiles).serveMedia(media, request.range ?? null))
+        : new Response(null, { status: 404 });
+    }
     const slackPicture = readSlackPictureUrl(request.url);
     if (slackPicture !== undefined) {
       return request.method === "GET"

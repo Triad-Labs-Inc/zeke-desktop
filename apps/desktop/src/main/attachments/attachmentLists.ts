@@ -18,6 +18,9 @@ import { formatFileSize, maxFileSizeWords } from "@zeke/shared/fileSizes";
 import {
   type FileKind,
   filePieceSize,
+  type MediaKind,
+  mediaFamilyOf,
+  mediaKindsWithPreview,
   maxFileSize,
   maxFilesPerMessage,
   maxOpenUploads,
@@ -175,6 +178,8 @@ export interface Attachment {
   readonly size: number;
   /** What the first bytes say the file is (`detectFileKind`); `null` for any other file. */
   readonly kind: FileKind | null;
+  /** A video, a sound or a PDF its first bytes say (`detectMediaKind`); `null` for an image or any other. */
+  readonly media: MediaKind | null;
   /** `null` for a file `too-large`, which is never read. */
   readonly source: AttachmentSource | null;
   /**
@@ -201,6 +206,8 @@ export interface Attachment {
   readonly pieceSize: number;
   /** The kind the server read from piece 1; `null` before it, and for a file that is no image. */
   readonly serverKind: FileKind | null;
+  /** The media kind the server read from piece 1; `null` before it, and for any other file. */
+  readonly serverMedia: MediaKind | null;
   /** The file as the server completed it, once `ready`. */
   readonly file: MessageFile | null;
   /** Whether the upload still waits for the window's preview. */
@@ -211,9 +218,11 @@ export interface Attachment {
    */
   readonly preview: Uint8Array | null;
   readonly previewStored: boolean;
-  /** The image's size as the window decoded it, for the start; `null` when not known. */
+  /** The image's or the video's size as the window decoded it, for the start; `null` when not known. */
   readonly width: number | null;
   readonly height: number | null;
+  /** A video's length as the window's player read it, for the start; `null` when not known. */
+  readonly durationMillis: number | null;
 }
 
 /**
@@ -290,6 +299,7 @@ export interface NewAttachment {
   readonly name: string;
   readonly size: number;
   readonly kind: FileKind | null;
+  readonly media: MediaKind | null;
   readonly source: AttachmentSource | null;
 }
 
@@ -333,6 +343,24 @@ export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
   return sentences.length === 0 ? null : sentences.join(" ");
 };
 
+/**
+ * Whether the upload of a new attachment waits for the window's preview:
+ * an image's (its preview and size), and a video's (its poster, size and
+ * length, read by the window's player).
+ */
+const wantsWindowPreview = (added: {
+  readonly kind: FileKind | null;
+  readonly media: MediaKind | null;
+}) => added.kind !== null || (added.media !== null && mediaFamilyOf(added.media) === "video");
+
+/**
+ * Whether the server takes a preview of `attachment`'s upload, as it read
+ * piece 1: an image's, or a video's or a PDF's (`mediaKindsWithPreview`).
+ */
+export const serverTakesPreview = (attachment: Attachment) =>
+  attachment.serverKind !== null ||
+  (attachment.serverMedia !== null && mediaKindsWithPreview.includes(attachment.serverMedia));
+
 /** A new attachment as the state keeps it: `too-large` past the limit, else `waiting` its turn. */
 const attachmentOf = (added: NewAttachment): Attachment => {
   const tooLarge = added.size > maxFileSize || added.source === null;
@@ -341,6 +369,7 @@ const attachmentOf = (added: NewAttachment): Attachment => {
     name: added.name,
     size: added.size,
     kind: added.kind,
+    media: added.media,
     source: tooLarge ? null : added.source,
     sourceStale: false,
     status: tooLarge ? "too-large" : "waiting",
@@ -351,12 +380,14 @@ const attachmentOf = (added: NewAttachment): Attachment => {
     piecesStored: 0,
     pieceSize: filePieceSize,
     serverKind: null,
+    serverMedia: null,
     file: null,
-    wantsPreview: !tooLarge && added.kind !== null,
+    wantsPreview: !tooLarge && wantsWindowPreview(added),
     preview: null,
     previewStored: false,
     width: null,
     height: null,
+    durationMillis: null,
   };
 };
 
@@ -834,6 +865,7 @@ export const startedOver = (attachment: Attachment): Attachment => ({
   piecesStored: 0,
   pieceSize: filePieceSize,
   serverKind: null,
+  serverMedia: null,
   previewStored: false,
 });
 
@@ -874,6 +906,7 @@ const draftView = <Prepared>(
     name: attachment.name,
     size: attachment.size,
     kind: attachment.kind,
+    media: attachment.media,
     status: attachment.status,
     uploadedBytes: uploadedBytesOf(attachment),
     problem: problemSentence(attachment),

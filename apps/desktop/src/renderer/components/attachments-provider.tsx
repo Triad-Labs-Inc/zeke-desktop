@@ -4,10 +4,15 @@ import type {
   DraftPlace,
 } from "@zeke/shared";
 import { draftKeyOf } from "@zeke/shared/draftKeys";
-import { detectFileKind, fileContentTypes } from "@zeke/shared/messageFileRules";
+import {
+  detectFileKind,
+  fileContentTypes,
+  mediaContentTypes,
+  mediaFamilyOf,
+} from "@zeke/shared/messageFileRules";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { followInsideDrags, isOutsideFileDrag } from "../lib/fileDrags.ts";
-import { previewOf } from "../lib/imagePreviews.ts";
+import { previewOf, videoPosterOf } from "../lib/imagePreviews.ts";
 import {
   type AttachmentActions,
   AttachmentActionsContext,
@@ -48,6 +53,21 @@ const getAttachments = () => window.zeke.getAttachments();
  * Its children are created by the app shell, so a new view renders only
  * what reads the contexts.
  */
+/**
+ * The type the window reads an attachment's bytes as, to draw its preview:
+ * an image's, or a video's for its poster; `undefined` for any other file,
+ * which has none.
+ */
+const contentTypeToPreview = (attachment: {
+  readonly kind: keyof typeof fileContentTypes | null;
+  readonly media: keyof typeof mediaContentTypes | null;
+}) =>
+  attachment.kind !== null
+    ? fileContentTypes[attachment.kind]
+    : attachment.media !== null && mediaFamilyOf(attachment.media) === "video"
+      ? mediaContentTypes[attachment.media]
+      : undefined;
+
 export function AttachmentsProvider({ children }: { children: ReactNode }) {
   // The preview drawn for each image attachment the window made one of:
   // an object URL, by id.
@@ -55,6 +75,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
   // The ids whose bytes the window holds to make a preview from (`images`).
   const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dragging, setDragging] = useState(false);
+
   // Drafts with an add of dropped or pasted files still out, by
   // `draftKeyOf`: their new ids wait for its answer, which brings the
   // `File`s.
@@ -69,6 +90,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     asked: new Set<string>(),
     /** Ids whose preview was handed over or is being made (once). */
     previewed: new Set<string>(),
+    /**
+     * The one video whose whole bytes the window asked of the main process
+     * and has not yet made a poster of: one read through IPC can be
+     * 100 MiB, held several times over on its way, so the next is asked
+     * only once this one is done (its bytes let go: `release`) or gone
+     * from the drafts.
+     */
+    videoRead: null as string | null,
     /** What each box typed for a send waiting for its files, by the send's id. */
     waiting: new Map<string, WaitingText>(),
     /** What each box typed for a send whose call is still out, by `draftKeyOf`. */
@@ -87,6 +116,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       /** Keeps an image attachment's bytes, to make its preview from. */
       hold: (id: string, image: Blob) => {
         current.images.set(id, image);
+        setHeldIds(new Set(current.images.keys()));
+      },
+      /** Lets an attachment's bytes go once its preview is made, or none could be. */
+      release: (id: string) => {
+        current.images.delete(id);
+        if (current.videoRead === id) {
+          current.videoRead = null;
+        }
         setHeldIds(new Set(current.images.keys()));
       },
       /** Draws the preview made of an attachment still shown. */
@@ -124,6 +161,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           if (!shown.has(id)) {
             current.images.delete(id);
           }
+        }
+        if (current.videoRead !== null && !shown.has(current.videoRead)) {
+          current.videoRead = null;
         }
         for (const asks of [current.asked, current.previewed]) {
           for (const id of asks) {
@@ -212,7 +252,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
               (file) => file.name === attachment.name && file.size === attachment.size,
             );
             const [file] = index === -1 ? [] : left.splice(index, 1);
-            if (file !== undefined && attachment.kind !== null) {
+            if (file !== undefined && contentTypeToPreview(attachment) !== undefined) {
               keeper.hold(attachment.id, file);
             }
           }
@@ -285,6 +325,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     const { current } = work;
     keeper.follow(view);
     const handOverNoPreview = (place: DraftPlace, id: string, wantsPreview: boolean) => {
+      keeper.release(id);
       if (wantsPreview && !current.previewed.has(id)) {
         current.previewed.add(id);
         void act(() => window.zeke.setAttachmentPreview(place, id, null, null, null));
@@ -294,8 +335,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       const place = draft.draft;
       for (const attachment of draft.attachments) {
         const { id, kind, wantsPreview } = attachment;
+        const contentType = contentTypeToPreview(attachment);
         // Too large, it shows as a file tile and never uploads: nothing to draw or make.
-        if (kind === null || attachment.status === "too-large") {
+        if (contentType === undefined || attachment.status === "too-large") {
           continue;
         }
         if (current.previewed.has(id)) {
@@ -308,6 +350,12 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           if (addsOut.has(draftKeyOf(place)) || current.asked.has(id)) {
             continue;
           }
+          if (kind === null) {
+            if (current.videoRead !== null) {
+              continue;
+            }
+            current.videoRead = id;
+          }
           current.asked.add(id);
           window.zeke.readAttachmentImage(place, id).then(
             (bytes) => {
@@ -315,10 +363,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
                 // No bytes (too large, or too many pixels): an icon, and no preview.
                 handOverNoPreview(place, id, wantsPreview);
               } else {
-                keeper.hold(
-                  id,
-                  new Blob([new Uint8Array(bytes)], { type: fileContentTypes[kind] }),
-                );
+                keeper.hold(id, new Blob([new Uint8Array(bytes)], { type: contentType }));
               }
             },
             (error: unknown) => {
@@ -329,22 +374,29 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           continue;
         }
         current.previewed.add(id);
-        void previewOf(image).then(async (preview) => {
-          current.images.delete(id);
+        // A video's poster and length come from a player of its own.
+        const made =
+          kind === null
+            ? videoPosterOf(image).then((video) => ({
+                preview: video?.poster ?? null,
+                durationMillis: video?.durationMillis ?? null,
+              }))
+            : previewOf(image).then((preview) => ({ preview, durationMillis: null }));
+        void made.then(async ({ preview, durationMillis }) => {
+          keeper.release(id);
           if (preview !== null) {
             keeper.draw(id, preview.bytes);
           }
           if (wantsPreview) {
             await act(() =>
-              preview === null
-                ? window.zeke.setAttachmentPreview(place, id, null, null, null)
-                : window.zeke.setAttachmentPreview(
-                    place,
-                    id,
-                    preview.bytes,
-                    preview.width,
-                    preview.height,
-                  ),
+              window.zeke.setAttachmentPreview(
+                place,
+                id,
+                preview?.bytes ?? null,
+                preview?.width ?? null,
+                preview?.height ?? null,
+                durationMillis,
+              ),
             );
           }
         });

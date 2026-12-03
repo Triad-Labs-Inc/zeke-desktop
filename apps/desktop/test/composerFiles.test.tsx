@@ -178,10 +178,15 @@ const attachment = (
   problem: null,
   canRetry: extra.status === "failed",
   wantsPreview: false,
+  media: null,
   ...extra,
 });
 
 /** The attachments view with one draft, the channel's box by default. */
+/** A video the file chooser added: the window has no `File` for it. */
+const chosenVideo = (id: string, name: string) =>
+  attachment(id, name, { media: "mp4", status: "waiting", uploadedBytes: 0, wantsPreview: true });
+
 const draftWith = (
   attachments: ReadonlyArray<AttachmentEncoded>,
   extra: Partial<DraftEncoded> = {},
@@ -864,6 +869,94 @@ describe("Image previews", () => {
     // Its own file, never read again from the main process.
     expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
     expect(screen.getByRole("img", { name: "site.png" }).getAttribute("src")).toMatch(/^blob:/);
+  });
+
+  it("give a dropped video its poster and length, read by a player of its own", async () => {
+    const poster = { bytes: new ArrayBuffer(8), width: 1280, height: 720 };
+    const makeVideoPoster = vi
+      .spyOn(imageWork, "makeVideoPoster")
+      .mockResolvedValue({ poster, durationMillis: 12_345 });
+    const makePreview = vi.spyOn(imageWork, "makePreview");
+    const clip = new File(["clip"], "clip.mp4", { type: "video/mp4" });
+    const zeke = show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "clip.mp4", {
+            media: "mp4",
+            size: clip.size,
+            status: "waiting",
+            uploadedBytes: 0,
+            wantsPreview: true,
+          }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([clip]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([clip]));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(makeVideoPoster).toHaveBeenCalledWith(clip);
+    expect(makePreview).not.toHaveBeenCalled();
+    expect(callsOf(zeke, "setAttachmentPreview")[0]).toEqual({
+      name: "setAttachmentPreview",
+      draft: channelBox,
+      args: ["a-1", poster.bytes, 1280, 720, 12_345],
+    });
+    expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
+  });
+
+  it("read the whole bytes of chosen videos one at a time, the next once the first has its poster", async () => {
+    const posters: Array<(made: { poster: null; durationMillis: number }) => void> = [];
+    vi.spyOn(imageWork, "makeVideoPoster").mockImplementation(
+      () => new Promise((resolve) => posters.push(resolve)),
+    );
+    const zeke = show({
+      attachments: draftWith([chosenVideo("a-1", "one.mp4"), chosenVideo("a-2", "two.mp4")]),
+      attachmentImage: new Uint8Array([7, 7, 7]),
+    });
+    await waitFor(() => expect(posters).toHaveLength(1));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([["a-1"]]);
+    act(() => posters[0]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(posters).toHaveLength(2));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([
+      ["a-1"],
+      ["a-2"],
+    ]);
+    // The previews' queue is the whole window's: free it for the tests after.
+    act(() => posters[1]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(2));
+  });
+
+  it("hand over a video's length alone when no frame could be drawn", async () => {
+    vi.spyOn(imageWork, "makeVideoPoster").mockResolvedValue({
+      poster: null,
+      durationMillis: 4_000,
+    });
+    const clip = new File(["clip"], "clip.webm", { type: "video/webm" });
+    const zeke = show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "clip.webm", {
+            media: "webm",
+            size: clip.size,
+            status: "waiting",
+            uploadedBytes: 0,
+            wantsPreview: true,
+          }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([clip]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([clip]));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(callsOf(zeke, "setAttachmentPreview")[0]?.args).toEqual([
+      "a-1",
+      null,
+      null,
+      null,
+      4_000,
+    ]);
   });
 
   it("are made from the bytes the main process reads for a chosen image", async () => {

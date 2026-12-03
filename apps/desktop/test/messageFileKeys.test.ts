@@ -16,6 +16,7 @@ import {
   singleImageHeight,
   splitFiles,
   tilesPerRow,
+  videoBox,
 } from "../src/renderer/lib/messageFiles.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
@@ -71,6 +72,7 @@ describe("how a saved message lays its files out", () => {
   it("shows image kinds as pictures and every other file as a card, each in order", () => {
     const second = { ...photo, id: "33333333-3333-4333-8333-333333333333" };
     expect(splitFiles([notes, photo, second])).toEqual({
+      tiles: [photo, second],
       images: [photo, second],
       others: [notes],
     });
@@ -167,6 +169,7 @@ describe("what the window knows of a file", () => {
         { accountId: "a-1", fileId: "f-3", rendition: "preview" as const },
         { accountId: "a-2", fileId: "f-3", rendition: "image" as const },
       ],
+      unplayable: [{ accountId: "a-1", fileId: "f-5" }],
     };
     expect(fileStateOf(view, "a-1", "f-1")).toMatchObject({
       unavailable: true,
@@ -185,6 +188,8 @@ describe("what the window knows of a file", () => {
       tileRefused: false,
       wholeRefused: true,
     });
+    expect(fileStateOf(view, "a-1", "f-5").unplayable).toBe(true);
+    expect(fileStateOf(view, "a-2", "f-5").unplayable).toBe(false);
     expect(fileStateOf(undefined, "a-1", "f-1")).toEqual({
       unavailable: false,
       waiting: false,
@@ -192,6 +197,7 @@ describe("what the window knows of a file", () => {
       download: undefined,
       tileRefused: false,
       wholeRefused: false,
+      unplayable: false,
     });
   });
 });
@@ -296,5 +302,59 @@ describe("the large view's picture and its message", () => {
     expect(isLargeViewGone(viewOf({}), inThread, "m-1")).toBe(true);
     expect(isLargeViewGone(viewOf({ thread: threadOf("m-0") }), inThread, "m-1")).toBe(false);
     expect(isLargeViewGone(viewOf({ thread: threadOf("m-9") }), inThread, "m-1")).toBe(true);
+  });
+});
+
+describe("videos among a message's files", () => {
+  const clip = {
+    id: "33333333-3333-4333-8333-333333333333",
+    name: "clip.mp4",
+    size: 5_000_000,
+    kind: null,
+    width: 1280,
+    height: 720,
+    hasPreview: true,
+    media: { kind: "mp4" as const, durationMillis: 12_000, pages: null },
+  };
+
+  it("carries a file's media through its string, and reads an older string without it", () => {
+    expect(filesOfKey(filesKeyOf([clip]))).toEqual([clip]);
+    const older = JSON.stringify([[photo.id, photo.name, photo.size, "png", 640, 480, true]]);
+    expect(filesOfKey(older)).toEqual([photo]);
+    // A kind this window does not know, or a claim out of bounds, reads as none.
+    const odd = JSON.stringify([[clip.id, clip.name, 1, null, null, null, false, "later", -1, 0]]);
+    expect(filesOfKey(odd)[0]?.media).toBeUndefined();
+  });
+
+  it("puts videos with pictures as tiles, and sounds and other files as cards", () => {
+    const sound = {
+      ...clip,
+      id: "s",
+      media: { kind: "mp3" as const, durationMillis: 1, pages: null },
+    };
+    const split = splitFiles([sound, clip, photo]);
+    expect(split.tiles).toEqual([clip, photo]);
+    expect(split.images).toEqual([photo]);
+    expect(split.others).toEqual([sound]);
+  });
+
+  it("gives a video its own shape, 440 alone or 320 sharing a row, at most 280 high", () => {
+    expect(videoBox(1280, 720, 440)).toEqual({ width: 440, height: 248 });
+    expect(videoBox(1280, 720, 320)).toEqual({ width: 320, height: 180 });
+    expect(videoBox(1080, 1920, 440)).toEqual({ width: 158, height: 280 });
+    expect(videoBox(null, null, 440)).toEqual({ width: 440, height: 248 });
+    expect(videoBox(0, 720, 440)).toEqual({ width: 440, height: 248 });
+  });
+
+  it("counts a video's box and its caption in the row's estimate", () => {
+    expect(filesHeightOf([clip], 720)).toBe(6 + 248 + 20);
+    // Narrower than its box, it scales down whole.
+    expect(filesHeightOf([clip], 220)).toBe(6 + 124 + 20);
+    // With a picture: one row, as tall as the video and its caption.
+    expect(filesHeightOf([clip, photo], 720)).toBe(6 + 180 + 20);
+    // Too narrow for both side by side: two rows.
+    expect(filesHeightOf([clip, photo], 400)).toBe(6 + 180 + 20 + 6 + 110);
+    // Narrower than a shared video: it scales down whole, as the tile does.
+    expect(filesHeightOf([clip, photo], 160)).toBe(6 + 90 + 20 + 6 + 110);
   });
 });

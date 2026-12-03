@@ -55,6 +55,7 @@
 
 export {
   FileWritesUsedUp,
+  type FileMedia,
   type FileObjects,
   type MessageFileDetails,
   MessageFileNotFound,

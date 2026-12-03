@@ -66,6 +66,7 @@ const newFile = (index: number, size = 100): NewAttachment => ({
   name: `file-${index}.txt`,
   size,
   kind: null,
+  media: null,
   source: size > maxFileSize ? null : { kind: "bytes", bytes: new Uint8Array(size) },
 });
 

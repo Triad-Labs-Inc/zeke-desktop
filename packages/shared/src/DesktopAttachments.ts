@@ -3,7 +3,12 @@ import { ChannelId } from "./Channels.ts";
 import { AccountId } from "./DesktopAccounts.ts";
 import { MessageCaption, MessageId } from "./Messages.ts";
 import { FileKind } from "./MessageFiles.ts";
-import { maxFilesPerMessage, maxImageSide } from "./messageFileRules.ts";
+import {
+  maxFilesPerMessage,
+  maxImageSide,
+  maxMediaDurationMillis,
+  mediaKinds,
+} from "./messageFileRules.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -73,6 +78,12 @@ export const AttachmentView = Schema.Struct({
    * window draws an image tile for one, a file tile for the rest.
    */
   kind: Schema.NullOr(FileKind),
+  /**
+   * What the file's first bytes say it is, when they say a video, a sound
+   * or a PDF (`detectMediaKind`); `null` for an image or any other file.
+   * The window reads a video's poster and length before its upload starts.
+   */
+  media: Schema.NullOr(Schema.Literals(mediaKinds)),
   status: AttachmentStatus,
   /** How many of its bytes the server holds, for the progress: 0 to `size`. */
   uploadedBytes: Schema.Int,
@@ -86,8 +97,9 @@ export const AttachmentView = Schema.Struct({
   canRetry: Schema.Boolean,
   /**
    * Whether the main process waits for the window's preview of this
-   * image (`setAttachmentPreview`) before it starts the upload: the window
-   * makes one from the image's bytes and calls it, or calls it with no
+   * image or video (`setAttachmentPreview`) before it starts the upload:
+   * the window makes one from the image's bytes (a video's poster, with
+   * its length, from its player) and calls it, or calls it with no
    * preview when it cannot. The main process waits a few seconds at most.
    */
   wantsPreview: Schema.Boolean,
@@ -209,6 +221,12 @@ export const AttachmentsSendRequest = Schema.Struct({
 });
 
 export type AttachmentsSendRequest = typeof AttachmentsSendRequest.Type;
+
+/** A video's length as the window's player read it, in milliseconds. */
+export const MediaDuration = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxMediaDurationMillis),
+);
 
 /** An image's width or height as the window decoded it, for layout only. */
 export const ImageSide = Schema.Int.check(

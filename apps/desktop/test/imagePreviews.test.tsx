@@ -12,7 +12,15 @@ import {
   previewOf,
   previewQueueHoldMillis,
   previewTimeLimitMillis,
+  posterFrameSeconds,
+  videoPosterOf,
 } from "../src/renderer/lib/imagePreviews.ts";
+import {
+  formatPlaybackTime,
+  playbackLine,
+  playbackWords,
+  playerDurationMillis,
+} from "../src/renderer/lib/mediaPlayback.ts";
 
 /** The preview the window makes of an attached image (`lib/imagePreviews.ts`). */
 
@@ -147,5 +155,46 @@ describe("decoding an image for its preview", () => {
     const image = new Blob([pngHeader(640, 480)]);
     await expect(imageWork.makePreview(image)).rejects.toThrow("No decoder");
     expect(decode).toHaveBeenCalledWith(image, { imageOrientation: "from-image" });
+  });
+});
+
+describe("A video's poster and length", () => {
+  it("takes the frame a second in, or a tenth of a shorter video", () => {
+    expect(posterFrameSeconds(null)).toBe(0);
+    expect(posterFrameSeconds(120)).toBe(1);
+    expect(posterFrameSeconds(4)).toBeCloseTo(0.4);
+  });
+
+  it("reads a player's length in whole milliseconds, and none it cannot say", () => {
+    expect(playerDurationMillis(12.3456)).toBe(12_346);
+    expect(playerDurationMillis(0.0001)).toBe(1);
+    expect(playerDurationMillis(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(playerDurationMillis(Number.NaN)).toBeNull();
+    expect(playerDurationMillis(0)).toBeNull();
+    expect(playerDurationMillis(8 * 24 * 60 * 60)).toBeNull();
+  });
+
+  it("reads a time as a player shows it, with hours past an hour and never below zero", () => {
+    expect(formatPlaybackTime(42_900)).toBe("0:42");
+    expect(formatPlaybackTime(724_000)).toBe("12:04");
+    expect(formatPlaybackTime(3_724_000)).toBe("1:02:04");
+    expect(formatPlaybackTime(-5)).toBe("0:00");
+    expect(playbackLine(42_000, 124_000)).toBe("0:42 / 2:04");
+    expect(playbackLine(42_000, null)).toBe("0:42");
+    expect(playbackWords(42_000, 124_000)).toBe("0:42 of 2:04");
+  });
+
+  it("gives none when the player fails or takes too long", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(imageWork, "makeVideoPoster").mockReturnValueOnce(Promise.reject(new Error("no")));
+      expect(await videoPosterOf(new Blob(["x"]))).toBeNull();
+      vi.spyOn(imageWork, "makeVideoPoster").mockReturnValueOnce(new Promise(() => {}));
+      const late = videoPosterOf(new Blob(["y"]));
+      await vi.advanceTimersByTimeAsync(previewTimeLimitMillis + 1);
+      expect(await late).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

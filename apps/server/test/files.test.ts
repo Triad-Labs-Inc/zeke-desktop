@@ -29,6 +29,7 @@ import {
   MessagePage,
   messagePath,
   messagesBeforePath,
+  messagesByPositionPath,
   MessageSent,
   OpenedConversation,
   fileUploadsPerMinute,
@@ -49,7 +50,7 @@ import {
   workspacesPath,
   type MessageFile,
 } from "@zeke/shared";
-import { Deferred, Effect, Logger } from "effect";
+import { Deferred, Effect, Logger, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
@@ -276,7 +277,12 @@ describe("uploading and sending a file", () => {
             200,
             FilePieceStored,
           );
-          assert.deepStrictEqual(piece, { _tag: "FilePieceStored", piece: 1, kind: "png" });
+          assert.deepStrictEqual(piece, {
+            _tag: "FilePieceStored",
+            piece: 1,
+            kind: "png",
+            media: null,
+          });
           yield* expectJson(
             yield* putPreview(team, team.linus, generalId, started.fileId, webpBytes),
             200,
@@ -633,6 +639,171 @@ describe("uploading and sending a file", () => {
             { method: "DELETE", headers: bearer(team.linus.token) },
           );
           yield* expectJson(plainDelete, 400, InvalidWorkspaceRequest);
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** The first bytes of a short MP4, as ffmpeg writes them: an `ftyp` box of the brand `isom`. */
+const mp4Bytes = bytesOf(
+  0,
+  0,
+  0,
+  32,
+  "ftyp",
+  "isom",
+  0,
+  0,
+  2,
+  0,
+  "isomiso2avc1mp41",
+  0,
+  0,
+  0,
+  8,
+  "free",
+);
+const pdfBytes = bytesOf("%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n");
+const mp3Bytes = bytesOf("ID3", 4, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64, "frame data");
+
+describe("videos, sounds and PDFs", () => {
+  it.live(
+    "keep their kind and claims, serve their own type, and stay plain files by sequence",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, {
+              name: "clip.mp4",
+              size: mp4Bytes.length,
+              width: 1280,
+              height: 720,
+              durationMillis: 61_500,
+            }),
+            200,
+            FileUploadStarted,
+          );
+          const piece = yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, started.fileId, 1, mp4Bytes),
+            200,
+            FilePieceStored,
+          );
+          assert.deepStrictEqual(piece, {
+            _tag: "FilePieceStored",
+            piece: 1,
+            kind: null,
+            media: "mp4",
+          });
+          // Its poster, as an image's preview.
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, started.fileId, webpBytes),
+            200,
+            FilePreviewStored,
+          );
+          const completed = yield* expectJson(
+            yield* complete(team, team.linus, generalId, started.fileId),
+            200,
+            FileUploadCompleted,
+          );
+          const asMedia: MessageFile = {
+            id: started.fileId,
+            name: "clip.mp4",
+            size: mp4Bytes.length,
+            kind: null,
+            width: 1280,
+            height: 720,
+            hasPreview: true,
+            media: { kind: "mp4", durationMillis: 61_500 },
+          };
+          assert.deepStrictEqual(completed.file, asMedia);
+
+          const pdf = yield* upload(team, team.linus, generalId, pdfBytes, "deck.pdf");
+          const sound = yield* upload(team, team.linus, generalId, mp3Bytes, "song.mp3");
+          // Named like a video, but its bytes are none.
+          const fake = yield* upload(team, team.linus, generalId, pngBytes.slice(8), "fake.mp4");
+          assert.deepStrictEqual(pdf.media, { kind: "pdf" });
+          assert.deepStrictEqual(sound.media, { kind: "mp3" });
+          assert.isUndefined(fake.media);
+          // A sound takes no preview.
+          const soundStart = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.mp3", size: mp3Bytes.length }),
+            200,
+            FileUploadStarted,
+          );
+          yield* putPiece(team, team.linus, generalId, soundStart.fileId, 1, mp3Bytes);
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, soundStart.fileId, webpBytes),
+            409,
+            FileNotReady,
+          );
+
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, {
+              fileIds: [started.fileId, pdf.id, sound.id, fake.id],
+            }),
+            200,
+            MessageSent,
+          );
+          // By position, the media says so.
+          const byPosition = yield* expectJson(
+            yield* team.fetch(messagesByPositionPath(team.workspaceId, generalId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(byPosition.messages.at(-1)?.files?.[0], asMedia);
+          // By sequence, which desktop 0.1.6 reads, exactly the file it was
+          // before media: no media, no size, no preview.
+          const bySequence = yield* team.fetch(messagesBeforePath(team.workspaceId, generalId), {
+            headers: bearer(team.ada.token),
+          });
+          const raw = Schema.decodeUnknownSync(
+            Schema.Struct({
+              messages: Schema.Array(Schema.Struct({ files: Schema.Array(Schema.Unknown) })),
+            }),
+          )(yield* Effect.promise(() => bySequence.json()));
+          assert.deepStrictEqual(raw.messages.at(-1)?.files[0], {
+            id: started.fileId,
+            name: "clip.mp4",
+            size: mp4Bytes.length,
+            kind: null,
+            width: null,
+            height: null,
+            hasPreview: false,
+          });
+
+          // To an app from before media, which asks nothing, a download as ever.
+          const asBefore = yield* download(team, team.grace, generalId, started.fileId);
+          assert.strictEqual(asBefore.headers.get("content-type"), "application/octet-stream");
+          assert.match(asBefore.headers.get("content-disposition") ?? "", /^attachment;/);
+          const asMediaFor = (fileId: string, headers: Record<string, string> = {}) =>
+            team.fetch(`${channelFilePath(team.workspaceId, generalId, fileId)}?media=1`, {
+              headers: { ...bearer(team.grace.token), ...headers },
+            });
+          // A video plays inline, by its bytes, in ranges.
+          const video = yield* asMediaFor(started.fileId, { range: "bytes=4-11" });
+          assert.strictEqual(video.status, 206);
+          assertDownloadHeaders(video);
+          assert.strictEqual(video.headers.get("content-type"), "video/mp4");
+          assert.strictEqual(video.headers.get("accept-ranges"), "bytes");
+          assert.strictEqual(video.headers.get("content-range"), `bytes 4-11/${mp4Bytes.length}`);
+          assert.match(video.headers.get("content-disposition") ?? "", /^inline;/);
+          assert.deepStrictEqual(yield* bytesOfResponse(video), mp4Bytes.slice(4, 12));
+          const audio = yield* asMediaFor(sound.id);
+          assert.strictEqual(audio.headers.get("content-type"), "audio/mpeg");
+          assert.match(audio.headers.get("content-disposition") ?? "", /^inline;/);
+          // A PDF has its own type, but is never opened as a page.
+          const read = yield* asMediaFor(pdf.id);
+          assertDownloadHeaders(read);
+          assert.strictEqual(read.headers.get("content-type"), "application/pdf");
+          assert.match(read.headers.get("content-disposition") ?? "", /^attachment;/);
+          // The renamed file is a download.
+          const other = yield* asMediaFor(fake.id);
+          assert.strictEqual(other.headers.get("content-type"), "application/octet-stream");
+          assert.match(other.headers.get("content-disposition") ?? "", /^attachment;/);
         }),
       ),
     timeout,

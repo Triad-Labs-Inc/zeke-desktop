@@ -16,6 +16,7 @@ import {
   withRetried,
   withUnavailable,
   withWaiting,
+  mediaSpanOf,
 } from "../src/main/messageFiles/messageFileLists.ts";
 
 /** Which paths `rm` refuses, to make the tidying after a placed download fail. */
@@ -305,5 +306,23 @@ describe("writeDownload", () => {
     });
     expect(outcome).toEqual({ ok: false, problem: "mark" });
     expect(readdirSync(folder)).toEqual([]);
+  });
+});
+
+describe("A player's range", () => {
+  it("reads one range of bytes, cut to the file, and nothing else", () => {
+    expect(mediaSpanOf(null, 1000)).toBe("whole");
+    expect(mediaSpanOf("bytes=0-", 1000)).toEqual({ start: 0, end: 999 });
+    expect(mediaSpanOf("bytes=10-19", 1000)).toEqual({ start: 10, end: 19 });
+    expect(mediaSpanOf("bytes=990-5000", 1000)).toEqual({ start: 990, end: 999 });
+    expect(mediaSpanOf("bytes=-100", 1000)).toEqual({ start: 900, end: 999 });
+    expect(mediaSpanOf("bytes=-5000", 1000)).toEqual({ start: 0, end: 999 });
+    expect(mediaSpanOf("bytes=1000-", 1000)).toBe("unsatisfiable");
+    expect(mediaSpanOf("bytes=-0", 1000)).toBe("unsatisfiable");
+    // Several ranges, another unit or a malformed one: the whole file.
+    expect(mediaSpanOf("bytes=0-1,5-6", 1000)).toBe("whole");
+    expect(mediaSpanOf("items=0-1", 1000)).toBe("whole");
+    expect(mediaSpanOf("bytes=20-10", 1000)).toBe("whole");
+    expect(mediaSpanOf("bytes=abc", 1000)).toBe("whole");
   });
 });

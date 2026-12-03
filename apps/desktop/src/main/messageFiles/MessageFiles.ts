@@ -16,7 +16,13 @@ import {
   wholeImageAsPreviewMaxSize,
   wholeImageMaxPixels,
 } from "@zeke/shared";
-import type { FileKind, PreviewKind } from "@zeke/shared/messageFileRules";
+import {
+  type FileKind,
+  isMediaKind,
+  type MediaKind,
+  mediaFamilyOf,
+  type PreviewKind,
+} from "@zeke/shared/messageFileRules";
 import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
 import path from "node:path";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
@@ -42,6 +48,7 @@ import {
 import { removeStaleDownloads, writeDownload } from "./downloadFiles.ts";
 import {
   exactBody,
+  mediaBody,
   PreviewRefused,
   readImageHead,
   readPreviewBody,
@@ -53,6 +60,7 @@ import {
   filesViewOf,
   fileKeyOf,
   fileRetryPause,
+  mediaSpanOf,
   renditionKeyOf,
   noFiles,
   previewFetchesAtOnce,
@@ -65,6 +73,7 @@ import {
   withRefused,
   withRetried,
   withUnavailable,
+  withUnplayable,
   withWaiting,
   wholeImagesAtOnce,
 } from "./messageFileLists.ts";
@@ -162,6 +171,26 @@ export type FileAnswer =
   /** Not now: the connection, or the account's sign-in being checked. */
   | { readonly status: "unavailable" };
 
+/**
+ * What the window's scheme answers for a video or a sound (a
+ * `zeke-file://media/…` address): the bytes asked for, with the file's
+ * whole size and, for a range, which bytes they are.
+ */
+export type MediaAnswer =
+  | {
+      readonly status: "ok";
+      readonly kind: MediaKind;
+      /** The file's whole size. */
+      readonly total: number;
+      /** For a range (206): its first and last byte. */
+      readonly span: { readonly start: number; readonly end: number } | undefined;
+      readonly body: ReadableStream<Uint8Array>;
+    }
+  /** A range that starts past the file's end (416). */
+  | { readonly status: "unsatisfiable"; readonly total: number }
+  | { readonly status: "not-found" }
+  | { readonly status: "unavailable" };
+
 const notFound: FileAnswer = { status: "not-found" };
 const unavailable: FileAnswer = { status: "unavailable" };
 
@@ -250,6 +279,16 @@ const makeMessageFiles = Effect.gen(function* () {
   // rule is `tokenDoubts.ts`). The person's own download uses them.
   const refusedTokens = new Set<string>();
   const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
+  // How the requests of each video or sound for the window's player went
+  // since its last failed play was judged, by `fileKeyOf`: `served` once
+  // its bytes were answered as asked, `unreachable` once the connection
+  // failed one (or cut its stream). A player asks several ranges, in any
+  // order, so `unreachable` is never written over by a later `served`:
+  // the doubt goes to the connection, and the tile shows its poster again.
+  // A failed play is the file's own fault only after `served` alone
+  // (`mediaPlayFailed`), which then starts the record afresh. Memory
+  // only, one entry per file played this run.
+  const mediaOutcomes = new Map<string, "served" | "unreachable">();
 
   const publish = Effect.flatMap(Ref.get(state), (current) =>
     listener.changed(filesViewOf(current)),
@@ -525,10 +564,10 @@ const makeMessageFiles = Effect.gen(function* () {
         return notFound;
       }
       const current = yield* Ref.get(state);
-      // Never a file of no image kind, never one known gone, and never a
-      // picture refused for its header.
+      // Never a file of no image kind (but a video's or a PDF's preview),
+      // never one known gone, and never a picture refused for its header.
       if (
-        held.file.kind === null ||
+        (held.file.kind === null && rendition === "image") ||
         current.unavailable.has(fileKeyOf(place.accountId, place.fileId)) ||
         current.refused.has(renditionKeyOf(place.accountId, place.fileId, rendition))
       ) {
@@ -544,6 +583,98 @@ const makeMessageFiles = Effect.gen(function* () {
       return source === "image"
         ? yield* serveWhole(place, held, wholeImageAsPreviewMaxSize)
         : yield* servePreview(place, held);
+    });
+
+  /**
+   * A video or a sound of a message on screen, for the window's player:
+   * streamed from the server as it arrives, the player's range passed
+   * through, kept nowhere. Only a file the message says is a video or a
+   * sound, whose answer says that same kind, of the file's size.
+   */
+  const serveMedia = (place: MessageFilePlace, range: string | null) =>
+    Effect.gen(function* (): Effect.fn.Return<MediaAnswer> {
+      const held = yield* messages.heldFile(place, place.messageId, place.fileId);
+      const media = held?.file.media?.kind;
+      if (
+        held === undefined ||
+        held.file.kind !== null ||
+        !isMediaKind(media) ||
+        (mediaFamilyOf(media) !== "video" && mediaFamilyOf(media) !== "audio")
+      ) {
+        return notFound;
+      }
+      const current = yield* Ref.get(state);
+      if (current.unavailable.has(fileKeyOf(place.accountId, place.fileId))) {
+        return notFound;
+      }
+      const total = held.file.size;
+      const asked = mediaSpanOf(range, total);
+      if (asked === "unsatisfiable") {
+        return { status: "unsatisfiable", total };
+      }
+      const outcomeKey = fileKeyOf(place.accountId, place.fileId);
+      const session = yield* sessionFor(place.accountId, false);
+      if (session === undefined) {
+        mediaOutcomes.set(outcomeKey, "unreachable");
+        return unavailable;
+      }
+      const opened = yield* server
+        .readFile(
+          session.token,
+          place.workspaceId,
+          place.channelId,
+          place.fileId,
+          "file",
+          asked === "whole" ? undefined : `bytes=${asked.start}-${asked.end}`,
+        )
+        .pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        const kind = classifyReadFailure(opened.failure);
+        if (kind === "gone") {
+          yield* update((now) => withUnavailable(now, session.accountId, place.fileId));
+          return notFound;
+        }
+        yield* Effect.logWarning(
+          `A message file could not be played: ${describeFailure(opened.failure)}`,
+        );
+        if (kind === "refused") {
+          yield* refuse(session, false);
+        }
+        mediaOutcomes.set(outcomeKey, "unreachable");
+        return unavailable;
+      }
+      yield* worked(session);
+      const body = opened.success;
+      const answered = body.range;
+      // The kind the message says, and exactly the bytes asked for: the
+      // range asked, or the whole file when the server serves none.
+      const fits =
+        body.kind === null &&
+        body.media === media &&
+        (answered === undefined
+          ? body.size === undefined || body.size === total
+          : asked !== "whole" &&
+            answered.total === total &&
+            answered.start === asked.start &&
+            answered.end === asked.end);
+      if (!fits) {
+        body.cancel();
+        return notFound;
+      }
+      if (mediaOutcomes.get(outcomeKey) !== "unreachable") {
+        mediaOutcomes.set(outcomeKey, "served");
+      }
+      return {
+        status: "ok",
+        kind: media,
+        total,
+        span: answered === undefined ? undefined : { start: answered.start, end: answered.end },
+        body: mediaBody(
+          body,
+          answered === undefined ? total : answered.end - answered.start + 1,
+          () => mediaOutcomes.set(outcomeKey, "unreachable"),
+        ),
+      };
     });
 
   /**
@@ -921,6 +1052,11 @@ const makeMessageFiles = Effect.gen(function* () {
         savedPaths.delete(key);
       }
     }
+    for (const key of mediaOutcomes.keys()) {
+      if (!shown.has(key.slice(0, key.indexOf(" ")))) {
+        mediaOutcomes.delete(key);
+      }
+    }
     yield* update((files) => withoutAccounts(files, (accountId) => !shown.has(accountId)));
   });
 
@@ -946,6 +1082,7 @@ const makeMessageFiles = Effect.gen(function* () {
   return MessageFiles.of({
     view: Effect.map(Ref.get(state), filesViewOf),
     serve,
+    serveMedia,
     downloadFile,
     showDownloadedFile: (accountId, fileId) =>
       Effect.gen(function* () {
@@ -966,6 +1103,18 @@ const makeMessageFiles = Effect.gen(function* () {
       update((current) =>
         withRetried(current, (entry) => entry.accountId === accountId && entry.fileId === fileId),
       ),
+    mediaPlayFailed: (accountId, fileId) =>
+      Effect.suspend(() => {
+        // Only a file whose bytes were served as asked, with no failed or
+        // cut request since the last judgment: anything else failed for
+        // the connection, or was never asked of the server at all.
+        const key = fileKeyOf(accountId, fileId);
+        const outcome = mediaOutcomes.get(key);
+        mediaOutcomes.delete(key);
+        return outcome === "served"
+          ? update((current) => withUnplayable(current, accountId, fileId))
+          : Effect.void;
+      }),
   });
 });
 
@@ -978,6 +1127,8 @@ export class MessageFiles extends Context.Service<
      * `place` (see the top of this file): never fails.
      */
     serve(rendition: FileRendition, place: MessageFilePlace): Effect.Effect<FileAnswer>;
+    /** A video or a sound for the window's player, `range` its `range` header (`serveMedia`). */
+    serveMedia(place: MessageFilePlace, range: string | null): Effect.Effect<MediaAnswer>;
     /**
      * Saves the file at `place` to the Downloads folder and shows it in
      * Finder; nothing while its download is out already.
@@ -999,6 +1150,12 @@ export class MessageFiles extends Context.Service<
     ): Effect.Effect<void>;
     /** Try again: the file's picture that waited for the connection loads again now. */
     retryFile(accountId: string, fileId: string): Effect.Effect<void>;
+    /**
+     * The window's player failed to play the file: `unplayable` for the
+     * run when its bytes were served whole, else nothing (see the top of
+     * `messageFileLists.ts`).
+     */
+    mediaPlayFailed(accountId: string, fileId: string): Effect.Effect<void>;
   }
 >()("@zeke/desktop/MessageFiles") {
   static readonly layer = Layer.effect(MessageFiles, makeMessageFiles);

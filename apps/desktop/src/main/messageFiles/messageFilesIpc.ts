@@ -102,6 +102,14 @@ export const makeMessageFilesIpcHandlers = Effect.gen(function* () {
           : refused("a file to load again"),
       );
     },
+    [IpcChannel.mediaPlayFailed]: (input) => {
+      const request = decodeFile(input);
+      return answer(
+        Option.isSome(request)
+          ? files.mediaPlayFailed(request.value.accountId, request.value.fileId)
+          : refused("a file that did not play"),
+      );
+    },
   };
   return handlers;
 });

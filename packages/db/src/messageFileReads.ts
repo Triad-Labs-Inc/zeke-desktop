@@ -51,6 +51,7 @@ export const findReadableFile = (
         name: messageFiles.name,
         size: messageFiles.size,
         kind: messageFiles.kind,
+        mediaKind: messageFiles.mediaKind,
         previewSize: messageFiles.previewSize,
         previewKind: messageFiles.previewKind,
         previewNumber: messageFiles.previewNumber,
@@ -84,6 +85,7 @@ export const findReadableFile = (
       name: row.name,
       size: row.size,
       kind: row.kind,
+      media: row.mediaKind,
       preview:
         row.previewSize === null || row.previewKind === null || row.previewNumber === null
           ? null

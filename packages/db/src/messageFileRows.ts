@@ -1,4 +1,9 @@
-import type { FileKind, PreviewKind } from "@zeke/shared/messageFileRules";
+import {
+  type FileKind,
+  type MediaKind,
+  mediaKindsWithDuration,
+  type PreviewKind,
+} from "@zeke/shared/messageFileRules";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -67,6 +72,17 @@ export interface FileObjects {
   readonly uploadId: string | null;
 }
 
+/**
+ * What a file of a media kind is: its kind, and the length (a video's or a
+ * sound's) or the pages (a PDF's) its uploader said, `null` for none or
+ * for a kind that has none.
+ */
+export interface FileMedia {
+  readonly kind: MediaKind;
+  readonly durationMillis: number | null;
+  readonly pages: number | null;
+}
+
 /** A file as a message carries it (`MessageFile` in `@zeke/shared`). */
 export interface MessageFileDetails {
   readonly id: string;
@@ -76,13 +92,35 @@ export interface MessageFileDetails {
   readonly width: number | null;
   readonly height: number | null;
   readonly hasPreview: boolean;
+  /** A video, a sound or a PDF; `null` for any other file, images included. */
+  readonly media: FileMedia | null;
 }
+
+/**
+ * A row's media as a message carries it: the length only for a kind that
+ * has one, the pages only for a PDF, so a claim the first piece did not
+ * clear (a Worker from before media completed the upload) never shows.
+ */
+export const fileMediaOf = (row: {
+  readonly mediaKind: MediaKind | null;
+  readonly durationMs: number | null;
+  readonly pageCount: number | null;
+}): FileMedia | null =>
+  row.mediaKind === null
+    ? null
+    : {
+        kind: row.mediaKind,
+        durationMillis: mediaKindsWithDuration.includes(row.mediaKind) ? row.durationMs : null,
+        pages: row.mediaKind === "pdf" ? row.pageCount : null,
+      };
 
 /** An upload as its uploader's steps need it. */
 export interface OwnUpload {
   readonly fileId: string;
   readonly size: number;
   readonly kind: FileKind | null;
+  /** Its media kind, as its first piece showed it; `null` before it, and for any other file. */
+  readonly media: MediaKind | null;
   readonly status: "uploading" | "ready";
   readonly uploadId: string | null;
   /** The tag the store answered for each piece stored, by piece number. */
@@ -95,6 +133,8 @@ export interface ReadableFile {
   readonly name: string;
   readonly size: number;
   readonly kind: FileKind | null;
+  /** Its media kind, served with its own `content-type`; `null` for any other file. */
+  readonly media: MediaKind | null;
   /** The preview's size, kind and which write of it is stored, `null` with none. */
   readonly preview: {
     readonly size: number;
@@ -143,8 +183,11 @@ export const fileColumns = {
   name: messageFiles.name,
   size: messageFiles.size,
   kind: messageFiles.kind,
+  mediaKind: messageFiles.mediaKind,
   width: messageFiles.width,
   height: messageFiles.height,
+  durationMs: messageFiles.durationMs,
+  pageCount: messageFiles.pageCount,
   previewSize: messageFiles.previewSize,
 };
 
@@ -153,8 +196,11 @@ export const toFileDetails = (row: {
   readonly name: string;
   readonly size: number;
   readonly kind: FileKind | null;
+  readonly mediaKind: MediaKind | null;
   readonly width: number | null;
   readonly height: number | null;
+  readonly durationMs: number | null;
+  readonly pageCount: number | null;
   readonly previewSize: number | null;
 }): MessageFileDetails => ({
   id: row.id,
@@ -164,4 +210,5 @@ export const toFileDetails = (row: {
   width: row.width,
   height: row.height,
   hasPreview: row.previewSize !== null,
+  media: fileMediaOf(row),
 });

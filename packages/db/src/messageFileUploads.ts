@@ -6,6 +6,10 @@ import {
   type PreviewKind,
   maxOpenUploads,
   maxPreviewWrites,
+  type MediaKind,
+  mediaKindsWithDuration,
+  mediaKindsWithPreview,
+  mediaKindsWithSize,
 } from "@zeke/shared/messageFileRules";
 import { and, eq, inArray, isNotNull, isNull, lt, ne, notInArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -117,6 +121,10 @@ export const startFileUpload = (
     readonly size: number;
     readonly width: number | null;
     readonly height: number | null;
+    /** A video's or a sound's length, as the app said: kept only for one (see {@link recordPiece}). */
+    readonly durationMillis?: number | null;
+    /** A PDF's pages, as the app said: kept only for one. */
+    readonly pages?: number | null;
     readonly installationId: string | null;
   },
 ): Effect.Effect<
@@ -149,6 +157,8 @@ export const startFileUpload = (
             size: input.size,
             width: input.width,
             height: input.height,
+            durationMs: input.durationMillis ?? null,
+            pageCount: input.pages ?? null,
             installationId: input.installationId,
           })
           .returning({ id: messageFiles.id })
@@ -196,6 +206,7 @@ const ownUploadColumns = {
   id: messageFiles.id,
   size: messageFiles.size,
   kind: messageFiles.kind,
+  mediaKind: messageFiles.mediaKind,
   status: messageFiles.status,
   uploadId: messageFiles.uploadId,
   pieces: messageFiles.pieces,
@@ -205,6 +216,7 @@ const toOwnUpload = (row: {
   readonly id: string;
   readonly size: number;
   readonly kind: FileKind | null;
+  readonly mediaKind: MediaKind | null;
   readonly status: "uploading" | "ready";
   readonly uploadId: string | null;
   readonly pieces: unknown;
@@ -217,6 +229,7 @@ const toOwnUpload = (row: {
     fileId: row.id,
     size: row.size,
     kind: row.kind,
+    media: row.mediaKind,
     status: row.status,
     uploadId: row.uploadId,
     pieces,
@@ -314,15 +327,28 @@ export const startPieceWrite = (
   }).pipe(Effect.withSpan("startPieceWrite"));
 
 /**
+ * The condition of a row that takes a preview: its first piece showed an
+ * image, a video (its poster) or a PDF (its first page).
+ */
+const takesPreview = sql`(${messageFiles.kind} is not null or ${messageFiles.mediaKind} in ${sql.raw(
+  `(${mediaKindsWithPreview.map((kind) => `'${kind}'`).join(", ")})`,
+)})`;
+
+/** {@link takesPreview} of an upload read. */
+const uploadTakesPreview = (upload: OwnUpload) =>
+  upload.kind !== null || (upload.media !== null && mediaKindsWithPreview.includes(upload.media));
+
+/**
  * Counts one more preview write of the person's upload `fileId`, before
  * the server stores the preview's bytes, and answers its number (1 to
  * `maxPreviewWrites`): the server stores this write under a key of that
  * number, which no other write ever uses. One statement, only for their
  * own unsent upload still `uploading` whose first piece showed an image,
- * and only below `maxPreviewWrites`. Otherwise nothing is counted, and a
- * second read says why: {@link WorkspaceRoleNotAllowed},
- * {@link MessageFileNotFound}, {@link MessageFileNotReady}
- * (`not-uploading`, also for a file that is not an image), or
+ * a video or a PDF ({@link takesPreview}), and only below
+ * `maxPreviewWrites`. Otherwise nothing is counted, and a second read says
+ * why: {@link WorkspaceRoleNotAllowed}, {@link MessageFileNotFound},
+ * {@link MessageFileNotReady} (`not-uploading`, also for a file that takes
+ * no preview), or
  * {@link FileWritesUsedUp}.
  */
 export const startPreviewWrite = (
@@ -349,7 +375,7 @@ export const startPreviewWrite = (
           ownFile(access, fileId),
           isNull(messageFiles.messageId),
           eq(messageFiles.status, "uploading"),
-          isNotNull(messageFiles.kind),
+          takesPreview,
           lt(messageFiles.previewWrites, maxPreviewWrites),
         ),
       )
@@ -359,7 +385,7 @@ export const startPreviewWrite = (
       return row.number;
     }
     const upload = yield* findOwnUpload(access, fileId);
-    if (upload.status !== "uploading" || upload.kind === null) {
+    if (upload.status !== "uploading" || !uploadTakesPreview(upload)) {
       return yield* new MessageFileNotReady({ reason: "not-uploading" });
     }
     return yield* new FileWritesUsedUp();
@@ -368,11 +394,13 @@ export const startPreviewWrite = (
 /**
  * Records piece `piece` of the person's upload `fileId`, stored with the
  * tag `tag`, replacing a tag the same piece had (a piece sent again). The
- * first piece also records the kind its bytes showed, and when they are
- * not an image clears the width and height the app gave and the preview
- * (a first piece sent again with other bytes after a preview was stored:
- * the server then deletes the preview's bytes, and a removal of the row
- * deletes them in any case). One
+ * first piece also records the kind and the media kind its bytes showed,
+ * and clears what the app gave that a file of that kind does not have: the
+ * width and height unless an image or a video, the length unless a video
+ * or a sound, the pages unless a PDF, and the preview unless an image, a
+ * video or a PDF (a first piece sent again with other bytes after a
+ * preview was stored: the server then deletes the preview's bytes, and a
+ * removal of the row deletes them in any case). One
  * statement, so pieces stored at the same moment never lose each other's
  * tags. An upload no longer `uploading` (completed or removed meanwhile)
  * is not changed: {@link MessageFileNotReady} (`not-uploading`).
@@ -385,9 +413,11 @@ export const recordPiece = (
     readonly tag: string;
     /** For the first piece: the kind its bytes showed. Ignored for any other. */
     readonly kind: FileKind | null;
+    /** For the first piece: the media kind its bytes showed, never beside `kind`. Ignored for any other. */
+    readonly media?: MediaKind | null;
   },
 ): Effect.Effect<
-  { readonly kind: FileKind | null },
+  { readonly kind: FileKind | null; readonly media: MediaKind | null },
   MessageFileNotReady | DatabaseError,
   Database
 > =>
@@ -397,6 +427,7 @@ export const recordPiece = (
     }
     const drizzle = drizzleOf(yield* Database);
     const first = input.piece === 1;
+    const media = input.kind === null ? (input.media ?? null) : null;
     const rows = yield* drizzle
       .update(messageFiles)
       .set({
@@ -404,14 +435,16 @@ export const recordPiece = (
         ...(first
           ? {
               kind: input.kind,
-              ...(input.kind === null
-                ? {
-                    width: null,
-                    height: null,
-                    previewSize: null,
-                    previewKind: null,
-                    previewNumber: null,
-                  }
+              mediaKind: media,
+              ...(input.kind === null && (media === null || !mediaKindsWithSize.includes(media))
+                ? { width: null, height: null }
+                : {}),
+              ...(media === null || !mediaKindsWithDuration.includes(media)
+                ? { durationMs: null }
+                : {}),
+              ...(media === "pdf" ? {} : { pageCount: null }),
+              ...(input.kind === null && (media === null || !mediaKindsWithPreview.includes(media))
+                ? { previewSize: null, previewKind: null, previewNumber: null }
                 : {}),
             }
           : {}),
@@ -423,20 +456,20 @@ export const recordPiece = (
           eq(messageFiles.status, "uploading"),
         ),
       )
-      .returning({ kind: messageFiles.kind })
+      .returning({ kind: messageFiles.kind, media: messageFiles.mediaKind })
       .pipe(Effect.mapError(toDatabaseError));
     const [row] = rows;
     if (row === undefined) {
       return yield* new MessageFileNotReady({ reason: "not-uploading" });
     }
-    return { kind: row.kind };
+    return { kind: row.kind, media: row.media };
   }).pipe(Effect.withSpan("recordPiece"));
 
 /**
  * Records that the person's upload `fileId` has as its preview the write
  * `number` ({@link startPreviewWrite}), of `size` bytes and the kind its
  * bytes showed, while it is still `uploading` and its first piece showed
- * an image; otherwise nothing changes: {@link MessageFileNotReady}
+ * an image, a video or a PDF; otherwise nothing changes: {@link MessageFileNotReady}
  * (`not-uploading`). Since only this statement ever names a write's
  * number, a write it did not record is named by no row, and the server
  * deletes its bytes.
@@ -460,7 +493,7 @@ export const recordPreview = (
           ownFile(access, input.fileId),
           isNull(messageFiles.messageId),
           eq(messageFiles.status, "uploading"),
-          isNotNull(messageFiles.kind),
+          takesPreview,
         ),
       )
       .returning({ id: messageFiles.id })

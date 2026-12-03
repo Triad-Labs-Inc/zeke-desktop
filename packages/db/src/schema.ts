@@ -12,7 +12,12 @@ import {
   maxFilesPerMessage,
   maxFileSize,
   maxImageSide,
+  maxMediaDurationMillis,
+  maxPdfPages,
   maxPreviewWrites,
+  mediaKinds,
+  mediaKindsWithPreview,
+  mediaKindsWithSize,
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import {
@@ -1464,9 +1469,18 @@ export type MessageFileStatus = (typeof messageFileStatuses)[number];
  *   path or a key; `size` is declared at the start and every piece is
  *   held to it, so a stored file is never larger. `kind` is read from the
  *   first piece's bytes (`detectFileKind`), null for any file that is not
- *   one of `fileKinds`; `width` and `height` are what the app said at the
- *   start, cleared by the first piece when its bytes are not an image;
- *   `preview_size` and `preview_kind` are the preview's size and kind
+ *   one of `fileKinds`; `media_kind` likewise (`detectMediaKind`, one of
+ *   `mediaKinds`: a video, a sound or a PDF), never beside `kind`, in a
+ *   column of its own so a Worker from before it never reads one into its
+ *   image `kind`; `width` and `height` are what the app said at the
+ *   start, cleared by the first piece when its bytes are not an image or
+ *   a video; `duration_ms` (a video's or a sound's) and `page_count` (a
+ *   PDF's) are what the app said at the start too, cleared by the first
+ *   piece when its bytes are not of a kind that has one, and only bounded
+ *   here, never tied to the kind: a Worker from before them, which never
+ *   clears them, can complete an upload a newer one started;
+ *   `preview_size` and `preview_kind` are the preview's size and kind (an
+ *   image's thumbnail, a video's poster frame or a PDF's first page)
  *   (read from its own bytes), and `preview_number` which write of the
  *   preview they are (each write is stored under a key of its own,
  *   `…/preview/<number>`, so a write never replaces bytes a row names), all
@@ -1511,8 +1525,11 @@ export const messageFiles = pgTable(
     name: text("name").notNull(),
     size: bigint("size", { mode: "number" }).notNull(),
     kind: text("kind", { enum: fileKinds }),
+    mediaKind: text("media_kind", { enum: mediaKinds }),
     width: integer("width"),
     height: integer("height"),
+    durationMs: integer("duration_ms"),
+    pageCount: integer("page_count"),
     previewSize: integer("preview_size"),
     previewKind: text("preview_kind", { enum: previewKinds }),
     previewNumber: smallint("preview_number"),
@@ -1566,20 +1583,30 @@ export const messageFiles = pgTable(
     ),
     // The same list as `fileKinds`.
     check("message_files_kind_check", sql`${table.kind} in ${valueList(fileKinds)}`),
+    // The same list as `mediaKinds`, and never beside an image kind.
+    check(
+      "message_files_media_kind_check",
+      sql`${table.mediaKind} is null or (${table.mediaKind} in ${valueList(mediaKinds)} and ${table.kind} is null)`,
+    ),
+    check(
+      "message_files_media_details_check",
+      sql`(${table.durationMs} is null or ${table.durationMs} between 1 and ${sql.raw(String(maxMediaDurationMillis))}) and (${table.pageCount} is null or ${table.pageCount} between 1 and ${sql.raw(String(maxPdfPages))})`,
+    ),
     check("message_files_status_check", sql`${table.status} in ${valueList(messageFileStatuses)}`),
     check(
       "message_files_image_check",
       sql`(${table.width} is null) = (${table.height} is null) and (${table.width} is null or (${table.width} between 1 and ${sql.raw(String(maxImageSide))} and ${table.height} between 1 and ${sql.raw(String(maxImageSide))}))`,
     ),
-    // A width and height only for an image: the first piece clears them
-    // when its bytes are not one, and completing needs the first piece.
+    // A width and height only for an image or a video: the first piece
+    // clears them when its bytes are neither, and completing needs the
+    // first piece.
     check(
       "message_files_dimensions_check",
-      sql`${table.status} <> 'ready' or ${table.kind} is not null or ${table.width} is null`,
+      sql`${table.status} <> 'ready' or ${table.kind} is not null or ${table.mediaKind} in ${valueList(mediaKindsWithSize)} or ${table.width} is null`,
     ),
     check(
       "message_files_preview_check",
-      sql`(${table.previewSize} is null) = (${table.previewKind} is null) and (${table.previewSize} is null) = (${table.previewNumber} is null) and (${table.previewSize} is null or (${table.kind} is not null and ${table.previewSize} between 1 and ${sql.raw(String(filePreviewMaxSize))} and ${table.previewKind} in ${valueList(previewKinds)} and ${table.previewNumber} between 1 and ${table.previewWrites}))`,
+      sql`(${table.previewSize} is null) = (${table.previewKind} is null) and (${table.previewSize} is null) = (${table.previewNumber} is null) and (${table.previewSize} is null or ((${table.kind} is not null or ${table.mediaKind} in ${valueList(mediaKindsWithPreview)}) and ${table.previewSize} between 1 and ${sql.raw(String(filePreviewMaxSize))} and ${table.previewKind} in ${valueList(previewKinds)} and ${table.previewNumber} between 1 and ${table.previewWrites}))`,
     ),
     check(
       "message_files_attached_check",

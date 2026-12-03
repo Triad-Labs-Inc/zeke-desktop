@@ -236,6 +236,7 @@ const progress = (uploadedBytes: number) => ({
           problem: null,
           canRetry: false,
           wantsPreview: false,
+          media: null,
         },
       ],
       notice: null,
@@ -297,6 +298,7 @@ const downloading = (received: number) => ({
   ],
   slackDownloads: [],
   refused: [],
+  unplayable: [],
 });
 
 /** A download's progress alone: no picture's state changes with it. */

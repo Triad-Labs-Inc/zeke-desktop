@@ -227,6 +227,7 @@ export {
   MessageFileNotFound,
   MessageFileNotReady,
   type MessageFileDetails,
+  type FileMedia,
   type OwnUpload,
   type ReadableFile,
   type SweepScope,

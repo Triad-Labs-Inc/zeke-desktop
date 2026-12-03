@@ -1,0 +1,239 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "16856e67-19a2-48f0-934d-509eacb9ab14",
+  "prevIds": [
+    "65d7aa67-2b47-4c81-afdf-027149333c62"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "message_files",
+        "media_kind"
+      ],
+      "writes": [
+        "s|col|public.message_files.media_kind",
+        "n|col|public.message_files.media_kind",
+        "e|col|public.message_files.media_kind"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "message_files",
+        "duration_ms"
+      ],
+      "writes": [
+        "s|col|public.message_files.duration_ms",
+        "n|col|public.message_files.duration_ms",
+        "e|col|public.message_files.duration_ms"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "message_files",
+        "page_count"
+      ],
+      "writes": [
+        "s|col|public.message_files.page_count",
+        "n|col|public.message_files.page_count",
+        "e|col|public.message_files.page_count"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|ck|public.message_files.message_files_media_kind_check",
+        "n|ck|public.message_files.message_files_media_kind_check",
+        "e|ck|public.message_files.message_files_media_kind_check",
+        "n|con|public.message_files.message_files_media_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.media_kind",
+        "n|col|public.message_files.kind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|ck|public.message_files.message_files_media_details_check",
+        "n|ck|public.message_files.message_files_media_details_check",
+        "e|ck|public.message_files.message_files_media_details_check",
+        "n|con|public.message_files.message_files_media_details_check"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.duration_ms",
+        "n|col|public.message_files.page_count"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|ck|public.message_files.message_files_dimensions_check"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.status",
+        "n|col|public.message_files.kind",
+        "n|col|public.message_files.media_kind",
+        "n|col|public.message_files.width",
+        "e|col|public.message_files.status",
+        "e|col|public.message_files.kind",
+        "e|col|public.message_files.width"
+      ],
+      "sqlHash": "7cf630fe38c999ab"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|ck|public.message_files.message_files_preview_check"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.preview_size",
+        "n|col|public.message_files.preview_kind",
+        "n|col|public.message_files.preview_number",
+        "n|col|public.message_files.kind",
+        "n|col|public.message_files.media_kind",
+        "n|col|public.message_files.preview_writes",
+        "e|col|public.message_files.preview_size",
+        "e|col|public.message_files.preview_kind",
+        "e|col|public.message_files.preview_number",
+        "e|col|public.message_files.kind",
+        "e|col|public.message_files.preview_writes"
+      ],
+      "sqlHash": "1f0c4e355b30ec27"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "media_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "duration_ms",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "page_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_media_kind_check",
+        "value": "\"media_kind\" is null or (\"media_kind\" in ('mp4', 'mov', 'webm', 'mp3', 'm4a', 'wav', 'ogg', 'flac', 'pdf') and \"kind\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_media_details_check",
+        "value": "(\"duration_ms\" is null or \"duration_ms\" between 1 and 604800000) and (\"page_count\" is null or \"page_count\" between 1 and 100000)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"message_files\",\"message_files_dimensions_check\"]",
+      "set": {
+        "value": "\"status\" <> 'ready' or \"kind\" is not null or \"media_kind\" in ('mp4', 'mov', 'webm') or \"width\" is null"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"message_files\",\"message_files_preview_check\"]",
+      "set": {
+        "value": "(\"preview_size\" is null) = (\"preview_kind\" is null) and (\"preview_size\" is null) = (\"preview_number\" is null) and (\"preview_size\" is null or ((\"kind\" is not null or \"media_kind\" in ('mp4', 'mov', 'webm', 'pdf')) and \"preview_size\" between 1 and 262144 and \"preview_kind\" in ('png', 'jpeg', 'webp') and \"preview_number\" between 1 and \"preview_writes\"))"
+      }
+    }
+  ]
+}

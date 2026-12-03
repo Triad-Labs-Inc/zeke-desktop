@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { slackFileStates } from "./slackFiles.ts";
 import { FileKind } from "./MessageFiles.ts";
+import { mediaKinds } from "./messageFileRules.ts";
 import { MessageId, ShownEmoji } from "./Messages.ts";
 
 /**
@@ -174,6 +175,15 @@ export const MessageReactionView = Schema.Struct({
 
 export type MessageReactionView = typeof MessageReactionView.Type;
 
+/** A file's media as the window shows it: see `MessageFileView.media`. */
+export const MessageFileMediaView = Schema.Struct({
+  kind: Schema.Literals(mediaKinds),
+  durationMillis: Schema.NullOr(Schema.Int),
+  pages: Schema.NullOr(Schema.Int),
+});
+
+export type MessageFileMediaView = typeof MessageFileMediaView.Type;
+
 /**
  * A file sent with a message, or queued with one, as the window shows it:
  * plain values from the server's `MessageFile`, never its bytes. `kind`
@@ -191,6 +201,14 @@ export const MessageFileView = Schema.Struct({
   width: Schema.NullOr(Schema.Int),
   height: Schema.NullOr(Schema.Int),
   hasPreview: Schema.Boolean,
+  /**
+   * A video, a sound or a PDF (`MessageFile.media`), one of the media
+   * kinds this app knows, its length and pages bounded; missing for any
+   * other file (a kind it does not know included, which stays a download).
+   * With it, `width` and `height` are a video's frame and `hasPreview`
+   * says the server holds its poster or first page.
+   */
+  media: Schema.optionalKey(MessageFileMediaView),
 });
 
 export type MessageFileView = typeof MessageFileView.Type;

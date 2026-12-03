@@ -569,6 +569,7 @@ describe("sending with files", () => {
             width: 4,
             height: 3,
             hasPreview: false,
+            media: null,
           });
 
           // A retry answers the message with its files and attaches nothing.
@@ -1235,5 +1236,139 @@ describe("the plans", () => {
         }),
       ),
     planTestTimeout,
+  );
+});
+
+describe("media files", () => {
+  it.live(
+    "keep what each kind has: a video its frame, length and poster, a sound its length, a PDF its pages",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          const start = (name: string) =>
+            Effect.gen(function* () {
+              const { fileId } = yield* startFileUpload(access, {
+                name,
+                size: 10,
+                width: 1920,
+                height: 1080,
+                durationMillis: 4200,
+                pages: 3,
+                installationId: null,
+              });
+              yield* recordUploadId(access, { fileId, uploadId: `upload-${fileId}` });
+              return fileId;
+            });
+
+          const video = yield* start("clip.mp4");
+          const piece = yield* recordPiece(access, {
+            fileId: video,
+            piece: 1,
+            tag: "tag-1",
+            kind: null,
+            media: "mp4",
+          });
+          assert.deepStrictEqual(piece, { kind: null, media: "mp4" });
+          // A video takes a poster, as an image takes its preview.
+          const number = yield* startPreviewWrite(access, video);
+          yield* recordPreview(access, { fileId: video, number, size: 100, kind: "webp" });
+
+          const sound = yield* start("song.mp3");
+          yield* recordPiece(access, {
+            fileId: sound,
+            piece: 1,
+            tag: "tag-1",
+            kind: null,
+            media: "mp3",
+          });
+          // A sound takes no preview.
+          yield* failsWith(startPreviewWrite(access, sound), "MessageFileNotReady");
+
+          const pdf = yield* start("deck.pdf");
+          yield* recordPiece(access, {
+            fileId: pdf,
+            piece: 1,
+            tag: "tag-1",
+            kind: null,
+            media: "pdf",
+          });
+
+          // A file called .mp4 whose bytes are none of them keeps nothing it claimed.
+          const renamed = yield* start("fake.mp4");
+          yield* recordPiece(access, { fileId: renamed, piece: 1, tag: "tag-1", kind: null });
+          yield* failsWith(startPreviewWrite(access, renamed), "MessageFileNotReady");
+
+          for (const fileId of [video, sound, pdf, renamed]) {
+            yield* markFileReady(access, fileId);
+          }
+          const sent = yield* team.send(team.ada, team.generalId, "", [video, sound, pdf, renamed]);
+          assert.deepStrictEqual(
+            sent.message.files.map((file) => ({
+              kind: file.kind,
+              width: file.width,
+              height: file.height,
+              hasPreview: file.hasPreview,
+              media: file.media,
+            })),
+            [
+              {
+                kind: null,
+                width: 1920,
+                height: 1080,
+                hasPreview: true,
+                media: { kind: "mp4", durationMillis: 4200, pages: null },
+              },
+              {
+                kind: null,
+                width: null,
+                height: null,
+                hasPreview: false,
+                media: { kind: "mp3", durationMillis: 4200, pages: null },
+              },
+              {
+                kind: null,
+                width: null,
+                height: null,
+                hasPreview: false,
+                media: { kind: "pdf", durationMillis: null, pages: 3 },
+              },
+              { kind: null, width: null, height: null, hasPreview: false, media: null },
+            ],
+          );
+          const readable = yield* findReadableFile(access, video);
+          assert.strictEqual(readable.media, "mp4");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("never keeps a media kind beside an image kind", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const access = yield* team.accessOf(team.ada, team.generalId);
+        const { fileId } = yield* startFileUpload(access, {
+          name: "photo.png",
+          size: 10,
+          width: 4,
+          height: 3,
+          durationMillis: 1000,
+          installationId: null,
+        });
+        const piece = yield* recordPiece(access, {
+          fileId,
+          piece: 1,
+          tag: "tag-1",
+          kind: "png",
+          media: "mp4",
+        });
+        assert.deepStrictEqual(piece, { kind: "png", media: null });
+        const row = yield* rowOf(fileId);
+        assert.strictEqual(row?.durationMs, null);
+        assert.strictEqual(row?.width, 4);
+      }),
+    ),
   );
 });

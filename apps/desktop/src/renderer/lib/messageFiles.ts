@@ -4,7 +4,17 @@ import type {
   MessagesViewEncoded,
   SlackFilePlaceView,
 } from "@zeke/shared";
-import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
+import {
+  fileKinds,
+  type FileKind,
+  isMediaKind,
+  maxImageSide,
+  maxMediaDurationMillis,
+  maxPdfPages,
+  type MediaFamily,
+  type MediaKind,
+  mediaFamilyOf,
+} from "@zeke/shared/messageFileRules";
 import { largeViewMaxPixels, previewSourceOf } from "@zeke/shared/messageFileUrls";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { type SlackFileState, slackFileStates, slackFileStateWords } from "@zeke/shared/slackFiles";
@@ -27,6 +37,15 @@ export interface MessageFileValues {
   readonly width: number | null;
   readonly height: number | null;
   readonly hasPreview: boolean;
+  /** A video, a sound or a PDF: its kind and what its uploader's app read of it. */
+  readonly media?: MessageFileMediaValues | null | undefined;
+}
+
+/** A media file's kind, length and pages, as `MessageFileMediaView` holds them. */
+export interface MessageFileMediaValues {
+  readonly kind: MediaKind;
+  readonly durationMillis: number | null;
+  readonly pages: number | null;
 }
 
 /** `files` as one string, `null` for none: the JSON of their values in order. */
@@ -42,6 +61,9 @@ export const filesKeyOf = (files: ReadonlyArray<MessageFileValues> | undefined):
           file.width,
           file.height,
           file.hasPreview,
+          file.media?.kind ?? null,
+          file.media?.durationMillis ?? null,
+          file.media?.pages ?? null,
         ]),
       );
 
@@ -65,7 +87,8 @@ export const filesOfKey = (key: string | null): ReadonlyArray<MessageFileValues>
     if (!Array.isArray(entry)) {
       return [];
     }
-    const [id, name, size, kind, width, height, hasPreview] = entry as ReadonlyArray<unknown>;
+    const [id, name, size, kind, width, height, hasPreview, mediaKind, duration, pages] =
+      entry as ReadonlyArray<unknown>;
     if (
       typeof id !== "string" ||
       typeof name !== "string" ||
@@ -77,22 +100,61 @@ export const filesOfKey = (key: string | null): ReadonlyArray<MessageFileValues>
     ) {
       return [];
     }
-    files.push({ id, name, size, kind, width, height, hasPreview });
+    const media = isMediaKind(mediaKind)
+      ? {
+          kind: mediaKind,
+          durationMillis: countUpTo(duration, maxMediaDurationMillis),
+          pages: countUpTo(pages, maxPdfPages),
+        }
+      : null;
+    files.push({
+      id,
+      name,
+      size,
+      kind,
+      width,
+      height,
+      hasPreview,
+      ...(media === null ? {} : { media }),
+    });
   }
   return files;
 };
 
+/** A whole number from 1 to `max`, else `null`. */
+const countUpTo = (value: unknown, max: number): number | null =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max ? value : null;
+
 /**
  * Whether `file` shows as a picture: one of the image kinds the server
  * detected from its bytes. Every other file (an SVG or an HTML page too,
- * whatever its name says) is a card that downloads.
+ * whatever its name says) is a card that downloads, or plays.
  */
 export const isShownAsImage = (file: MessageFileValues): boolean => file.kind !== null;
 
-/** A message's files split as they show: its pictures first, then its cards, each in order. */
+/** The media family of `file` (`video`, `audio`, `pdf`), or `null` for a picture or any other file. */
+export const mediaFamilyOfFile = (file: MessageFileValues): MediaFamily | null =>
+  file.kind === null ? mediaFamilyOf(file.media?.kind ?? null) : null;
+
+/**
+ * How one file of a message shows: a picture's tile, a video's tile, or a
+ * card (every other file: a download, a sound's row).
+ */
+export type FileShape = "image" | "video" | "card";
+
+export const shapeOf = (file: MessageFileValues): FileShape =>
+  isShownAsImage(file) ? "image" : mediaFamilyOfFile(file) === "video" ? "video" : "card";
+
+/**
+ * A message's files split as they show: its tiles first (pictures and
+ * videos, in the message's order, in one wrapping row), then its cards,
+ * each in order; `images` is its pictures alone, in order, for the large
+ * view, which shows only pictures.
+ */
 export const splitFiles = (files: ReadonlyArray<MessageFileValues>) => ({
+  tiles: files.filter((file) => shapeOf(file) !== "card"),
   images: files.filter(isShownAsImage),
-  others: files.filter((file) => !isShownAsImage(file)),
+  others: files.filter((file) => shapeOf(file) === "card"),
 });
 
 /**
@@ -174,6 +236,58 @@ export const singleImageBox = (
   };
 };
 
+/** The widest a message's only video shows, and one that shares a row. */
+export const videoMaxWidth = { alone: 440, shared: 320 } as const;
+
+/** The tallest a video's tile shows. */
+export const videoMaxHeight = 280;
+
+/** The line under a video's tile ("name · size"), 12 on 16. */
+export const videoCaptionLineHeight = 16;
+
+/** That line with the gap of 4 above it, as a row's estimate counts it. */
+export const videoCaptionHeight = 4 + videoCaptionLineHeight;
+
+/**
+ * The box a video's tile shows in, from the size its uploader's app read:
+ * `maxWidth` wide (440 alone, 320 sharing a row) at its own shape, no
+ * taller than {@link videoMaxHeight}, so a portrait video makes a narrower
+ * tile and is never stretched. A video of no known size is 16 by 9. The
+ * size is a claim: one that is not a real frame's gets 16 by 9 too.
+ */
+export const videoBox = (
+  width: number | null,
+  height: number | null,
+  maxWidth: number,
+): { readonly width: number; readonly height: number } => {
+  const known = width !== null && height !== null && isImageSide(width) && isImageSide(height);
+  const [shapeWidth, shapeHeight] = known ? [width, height] : [16, 9];
+  const tall = Math.round((maxWidth * shapeHeight) / shapeWidth);
+  if (tall <= videoMaxHeight) {
+    return { width: maxWidth, height: Math.max(smallestSide, tall) };
+  }
+  return {
+    width: Math.max(smallestSide, Math.round((videoMaxHeight * shapeWidth) / shapeHeight)),
+    height: videoMaxHeight,
+  };
+};
+
+/**
+ * The box `file` takes among a message's tiles, its caption included for
+ * a video: its own box when it is the message's only tile (a picture's
+ * {@link singleImageBox}, a video's {@link videoBox} at 440), else a
+ * picture's {@link imageTile} or a video's box at 320.
+ */
+export const tileBoxOf = (
+  file: MessageFileValues,
+  alone: boolean,
+): { readonly width: number; readonly height: number } => {
+  if (shapeOf(file) === "video") {
+    return videoBox(file.width, file.height, alone ? videoMaxWidth.alone : videoMaxWidth.shared);
+  }
+  return alone ? singleImageBox(file.width, file.height) : imageTile;
+};
+
 /** The gap between a message's tiles and cards, and above its files. */
 export const filesGap = 6;
 
@@ -215,18 +329,50 @@ export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: nu
   if (files.length === 0) {
     return 0;
   }
-  const { images, others } = splitFiles(files);
+  const { tiles, others } = splitFiles(files);
   const parts: Array<number> = [];
-  if (images.length === 1) {
-    parts.push(singleImageHeight(singleImageBox(images[0]!.width, images[0]!.height), width));
-  } else if (images.length > 1) {
-    const rows = Math.ceil(images.length / tilesPerRow(width));
+  if (tiles.length === 1) {
+    const only = tiles[0]!;
+    const caption = shapeOf(only) === "video" ? videoCaptionHeight : 0;
+    parts.push(singleImageHeight(tileBoxOf(only, true), width) + caption);
+  } else if (tiles.length > 1 && tiles.every((file) => shapeOf(file) === "image")) {
+    const rows = Math.ceil(tiles.length / tilesPerRow(width));
     parts.push(rows * imageTile.height + (rows - 1) * filesGap);
+  } else if (tiles.length > 1) {
+    parts.push(wrappedTilesHeight(tiles, width));
   }
   if (others.length > 0) {
     parts.push(others.length * fileCardHeight + (others.length - 1) * filesGap);
   }
   return parts.reduce((sum, part) => sum + filesGap + part, 0);
+};
+
+/**
+ * The height of tiles of several shapes (pictures and videos) in rows
+ * that wrap at `width`, as the browser's flex wrap lays them out: each row
+ * as tall as its tallest tile (a video's caption included), the rows
+ * `filesGap` apart. A tile wider than the column takes a row of its own,
+ * scaled down whole.
+ */
+const wrappedTilesHeight = (tiles: ReadonlyArray<MessageFileValues>, width: number): number => {
+  const rows: Array<number> = [];
+  let rowWidth = 0;
+  let rowHeight = 0;
+  for (const tile of tiles) {
+    const box = tileBoxOf(tile, false);
+    const caption = shapeOf(tile) === "video" ? videoCaptionHeight : 0;
+    const height = singleImageHeight(box, width) + caption;
+    const tileWidth = Math.min(box.width, width);
+    if (rowWidth > 0 && rowWidth + filesGap + tileWidth > width) {
+      rows.push(rowHeight);
+      rowWidth = 0;
+      rowHeight = 0;
+    }
+    rowWidth += (rowWidth > 0 ? filesGap : 0) + tileWidth;
+    rowHeight = Math.max(rowHeight, height);
+  }
+  rows.push(rowHeight);
+  return rows.reduce((sum, row) => sum + row, 0) + (rows.length - 1) * filesGap;
 };
 
 /**
@@ -397,6 +543,11 @@ export interface FileState {
    * (`refused`, `image`): the large view says it is too large to show.
    */
   readonly wholeRefused: boolean;
+  /**
+   * Its video or sound would not play though the main process served it
+   * whole (`unplayable`): a card that says so and downloads, for the run.
+   */
+  readonly unplayable: boolean;
 }
 
 const isFile =
@@ -426,6 +577,7 @@ export const fileStateOf = (
       view?.refused.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,
     wholeRefused:
       view?.refused.some((entry) => matches(entry) && entry.rendition === "image") ?? false,
+    unplayable: view?.unplayable.some(matches) ?? false,
   };
 };
 
@@ -457,6 +609,7 @@ export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.attempt === right.attempt &&
   left.tileRefused === right.tileRefused &&
   left.wholeRefused === right.wholeRefused &&
+  left.unplayable === right.unplayable &&
   sameDownload(left.download, right.download) &&
   sameDownload(left.slackDownload, right.slackDownload);
 

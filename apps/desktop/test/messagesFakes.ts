@@ -224,6 +224,12 @@ export interface FakeMessageFile {
   readonly width: number | null;
   readonly height: number | null;
   readonly hasPreview: boolean;
+  /** A video's, a sound's or a PDF's kind and claims, as the server answers by position. */
+  readonly media?: {
+    readonly kind: string;
+    readonly durationMillis?: number;
+    readonly pages?: number;
+  };
 }
 
 /**
