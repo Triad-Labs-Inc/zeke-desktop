@@ -14,10 +14,12 @@ import { topLevelDomains } from "./topLevelDomains.ts";
  * starting or ending with one) joined by dots, at least two, the last a
  * top-level domain on IANA's list (`topLevelDomains.ts`) but those that
  * read as file names ({@link fileLikeTopLevelDomains}), in any case. So
- * `notes.md`, `v1.2.3` and `e.g.` stay text. It is never part of a word,
- * an email address or a path (see {@link mayStartBareDomain}, and nothing
- * may follow it that would make it one: a letter, `@`, `_` inside a word,
- * or a port), and the parser never looks in code or a link's label. A
+ * `notes.md`, `v1.2.3` and `e.g.` stay text. It is never part of a word
+ * (a combining mark counts as one's letter), an email address, even with
+ * formatting markers between (`a@**zeke.so**`), or a path (see
+ * {@link mayStartBareDomain}, and nothing may follow it that would make
+ * it one: a letter or mark, `@`, `_` inside a word, or a port), and the
+ * parser never looks in code or a link's label. A
  * `/`, `?` or `#` right after it starts a path, which ends as a bare URL
  * ends. Only ASCII domains are read; an internationalised one links only
  * in its `xn--` form.
@@ -80,12 +82,69 @@ export function bareLinkAt(
   return domain === undefined ? undefined : { ...domain, bare: "domain" };
 }
 
-/** Characters dropped from the end of a bare URL, as GitHub does. */
-const trailingPunctuation = new Set([".", ",", ":", ";", "!", "?", "'", '"', "*", "_", "~"]);
+/**
+ * Characters dropped from the end of a bare URL, as GitHub does, with the
+ * closing quotes, the ellipsis and the CJK full stops and closing brackets
+ * a sentence puts after a link (`“zeke.so/x”`, `zeke.so/x…`).
+ */
+const trailingPunctuation = new Set([
+  ".",
+  ",",
+  ":",
+  ";",
+  "!",
+  "?",
+  "'",
+  '"',
+  "*",
+  "_",
+  "~",
+  "\u201D", // ”
+  "\u2019", // ’
+  "\u00BB", // »
+  "\u203A", // ›
+  "\u2026", // …
+  "\u3002", // 。
+  "\u3001", // 、
+  "\uFF0C", // ，
+  "\uFF0E", // ．
+  "\uFF01", // ！
+  "\uFF1F", // ？
+  "\u300D", // 」
+  "\u300F", // 』
+  "\u3011", // 】
+  "\u3009", // 〉
+  "\u300B", // 》
+]);
+
+/**
+ * The brackets a bare URL keeps only balanced: a closing one at its end
+ * with no opening one inside it is the sentence's (`(see zeke.so/x)`,
+ * `[zeke.so/docs]`), and a link to `…/Foo_(bar)` keeps its own.
+ */
+const balancedBrackets: ReadonlyMap<string, string> = new Map([
+  [")", "("],
+  ["]", "["],
+  ["}", "{"],
+]);
+const openingBrackets: ReadonlySet<string> = new Set(balancedBrackets.values());
 
 /** Where a bare URL cannot continue, besides `endsUrl`. */
 const endsBareUrl = (character: string) =>
   endsUrl(character) || character === "<" || character === ">" || character === "`";
+
+/**
+ * A letter, a digit or a combining mark: what a bare link may not touch.
+ * A mark joins the character before it (`zeke.so` with an accent on its
+ * `o`), so a link that stopped before it would split a letter. Only the
+ * bare links count marks: the emphasis markers keep `isWordCharacter`.
+ */
+const isWordOrMark = (character: string | undefined) =>
+  isWordCharacter(character) || (character !== undefined && /\p{M}/u.test(character));
+
+/** The formatting markers a bare domain may sit inside: `**zeke.so**`, `_zeke.so_`. */
+const isFormattingMarker = (character: string | undefined) =>
+  character === "*" || character === "_" || character === "~";
 
 /** An ASCII letter or digit: what a domain's label starts with. */
 const isAsciiAlphanumeric = (character: string | undefined) => {
@@ -120,7 +179,7 @@ function readBareUrl(
   from: number,
   to: number,
 ): { end: number; url: string | undefined } | undefined {
-  if (start > from && isWordCharacter(source[start - 1])) {
+  if (start > from && isWordOrMark(source[start - 1])) {
     return undefined;
   }
   const scheme = source.slice(start, start + 8).toLowerCase();
@@ -138,32 +197,33 @@ function readBareUrl(
 /**
  * Where a bare URL that starts at `start` ends: before whitespace, `<`,
  * `>`, a backtick or a backslash that escapes punctuation, then without
- * trailing punctuation and unbalanced `)`, but never before `keep`.
+ * trailing punctuation and unbalanced `)`, `]` and `}`, but never before
+ * `keep`. One pass forward, then one back over the end.
  */
 function bareUrlEnd(source: string, start: number, keep: number, to: number): number {
   let end = start;
-  let open = 0;
-  let close = 0;
+  // How many of each bracket the URL holds, opening and closing.
+  const counts = new Map<string, number>();
   while (end < to && !endsBareUrl(source[end]!)) {
+    const character = source[end]!;
     // A backslash before punctuation is an escape, not part of the URL
     // (`safeLinkUrl` refuses every URL with a backslash anyway), so
     // `https://a.example/\<!here>` keeps its `<` plain.
-    if (source[end] === "\\" && end + 1 < to && escapable.has(source[end + 1]!)) {
+    if (character === "\\" && end + 1 < to && escapable.has(source[end + 1]!)) {
       break;
     }
-    if (source[end] === "(") {
-      open += 1;
-    } else if (source[end] === ")") {
-      close += 1;
+    if (balancedBrackets.has(character) || openingBrackets.has(character)) {
+      counts.set(character, (counts.get(character) ?? 0) + 1);
     }
     end += 1;
   }
   while (end > keep) {
     const last = source[end - 1]!;
+    const opening = balancedBrackets.get(last);
     if (trailingPunctuation.has(last)) {
       end -= 1;
-    } else if (last === ")" && close > open) {
-      close -= 1;
+    } else if (opening !== undefined && (counts.get(last) ?? 0) > (counts.get(opening) ?? 0)) {
+      counts.set(last, (counts.get(last) ?? 0) - 1);
       end -= 1;
     } else {
       break;
@@ -174,10 +234,15 @@ function bareUrlEnd(source: string, start: number, keep: number, to: number): nu
 
 /**
  * Whether a bare domain may start at `at`, in a part of the text that
- * starts at `from`: an ASCII letter or digit that follows no letter, digit
- * or {@link beforeNoDomain} character, nor a `_` inside a word
- * (`my_lib.so`; an italics marker such as `_zeke.so_` is fine). The
- * parser stops its plain text there to ask {@link bareLinkAt}.
+ * starts at `from`: an ASCII letter or digit that follows no letter,
+ * digit, combining mark or {@link beforeNoDomain} character, and, past
+ * any formatting markers right before it (`*`, `_`, `~`), no letter,
+ * digit, mark or `@` (`a@**zeke.so**` and `user@_example.com_` are an
+ * address; `my_lib.so` a name; an italics marker such as `_zeke.so_` is
+ * fine). The parser stops its plain text there to ask {@link bareLinkAt}.
+ *
+ * The look back over markers reads only the run of markers right before
+ * `at`, which only `at` follows, so each run is read once.
  */
 export function mayStartBareDomain(source: string, at: number, from: number): boolean {
   if (!isAsciiAlphanumeric(source[at])) {
@@ -187,10 +252,18 @@ export function mayStartBareDomain(source: string, at: number, from: number): bo
     return true;
   }
   const before = source[at - 1]!;
-  if (isWordCharacter(before) || beforeNoDomain.has(before)) {
+  if (isWordOrMark(before) || beforeNoDomain.has(before)) {
     return false;
   }
-  return !(before === "_" && at - 2 >= from && isWordCharacter(source[at - 2]));
+  let past = at - 1;
+  while (past >= from && isFormattingMarker(source[past])) {
+    past -= 1;
+  }
+  if (past === at - 1 || past < from) {
+    return true;
+  }
+  const beforeMarkers = source[past];
+  return !(isWordOrMark(beforeMarkers) || beforeMarkers === "@");
 }
 
 /**
@@ -234,9 +307,9 @@ function readBareDomain(
   // a host with a port (`zeke.so:8080`).
   const after = scanned < to ? source[scanned] : undefined;
   if (
-    isWordCharacter(after) ||
+    isWordOrMark(after) ||
     after === "@" ||
-    (after === "_" && scanned + 1 < to && isWordCharacter(source[scanned + 1])) ||
+    (after === "_" && scanned + 1 < to && isWordOrMark(source[scanned + 1])) ||
     (after === ":" && scanned + 1 < to && /[0-9]/.test(source[scanned + 1]!))
   ) {
     return undefined;

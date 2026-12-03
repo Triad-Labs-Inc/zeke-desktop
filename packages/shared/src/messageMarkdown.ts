@@ -70,8 +70,9 @@ export { isWordCharacter } from "./markdownCharacters.ts";
  *   `[label](url)` as typed. `![alt](url)` is a `!` followed by a link:
  *   there are no images.
  * - A bare `http://` or `https://` URL becomes a link, without trailing
- *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`. It ends
- *   before a backslash that escapes punctuation, so the escape holds.
+ *   punctuation such as `.` `,` `!` `?`, a closing quote, `…` or `。`, or
+ *   an unbalanced `)`, `]` or `}`. It ends before a backslash that
+ *   escapes punctuation, so the escape holds.
  * - A bare domain becomes a link to `https://` and the domain, as
  *   `bareLinks.ts` reads it: `zeke.so` and `docs.zeke.so/billing` are
  *   links, `notes.md`, `v1.2.3` and `e.g.` are not, and none is read in

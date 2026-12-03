@@ -1892,7 +1892,11 @@ explained in the file named:
   `https://` and the domain under that same rule; its top-level domain
   must be on IANA's list and not one that reads as a file name
   (`fileLikeTopLevelDomains`), and it is never one in code, an email
-  address or a path. It goes to Slack as the text typed
+  address (also past formatting markers: `a@**zeke.so**`), a path, or
+  beside a letter or a combining mark (`isWordOrMark`, the bare links'
+  own: emphasis keeps `isWordCharacter`). Bare URLs and paths leave out a
+  sentence's closing quotes, `…`, `。` and unbalanced `)`, `]` and `}`
+  (`bareUrlEnd`). It goes to Slack as the text typed
   (`zekeTextToSlack`), so a post reads back as it was written.
 - Never log a message's text, a parent's excerpt or a link;
   `test/Messages.test.ts` and `test/Threads.test.ts` check the captured

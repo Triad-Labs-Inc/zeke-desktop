@@ -713,6 +713,9 @@ const byPlace = <T extends { readonly start?: number; readonly openStart?: numbe
   list: ReadonlyArray<T>,
 ) => list.toSorted((a, b) => (a.start ?? a.openStart ?? 0) - (b.start ?? b.openStart ?? 0));
 
+/** The url `safeLinkUrl` makes of `typed`, which must pass. */
+const safeUrl = (typed: string) => safeLinkUrl(typed)!;
+
 describe("bare domains", () => {
   it("become links to https://, without a sentence's punctuation", () => {
     expect(inlines("see zeke.so.")).toEqual([
@@ -841,6 +844,95 @@ describe("bare domains", () => {
     ]);
   });
 
+  it("leave a sentence's closing brackets, quotes and ellipsis out, domains and URLs alike", () => {
+    for (const [before, after] of [
+      ["[", "]"],
+      ["{", "}"],
+      ["\u201C", "\u201D"],
+      ["\u2018", "\u2019"],
+      ["\u00AB", "\u00BB"],
+      ["\u300C", "\u300D"],
+      ["", "\u2026"],
+      ["", "\u3002"],
+      ["(", ")."],
+      ["[", "]\u201D"],
+    ] as const) {
+      for (const typed of ["zeke.so/docs", "https://zeke.so/docs"]) {
+        const url = "https://zeke.so/docs";
+        const linked = typed === url ? link(url, text(typed)) : domain(url, typed);
+        expect(inlines(`${before}${typed}${after}`)).toEqual([
+          ...(before === "" ? [] : [text(before)]),
+          linked,
+          text(after),
+        ]);
+      }
+    }
+    expect(inlines("[zeke.so]")).toEqual([
+      text("["),
+      domain("https://zeke.so/", "zeke.so"),
+      text("]"),
+    ]);
+  });
+
+  it("keep brackets they hold balanced, and those inside them", () => {
+    expect(inlines("zeke.so/a[1]")).toEqual([
+      domain(safeUrl("https://zeke.so/a[1]"), "zeke.so/a[1]"),
+    ]);
+    expect(inlines("[zeke.so/a[1]]")).toEqual([
+      text("["),
+      domain(safeUrl("https://zeke.so/a[1]"), "zeke.so/a[1]"),
+      text("]"),
+    ]);
+    expect(inlines("zeke.so/{x}")).toEqual([domain(safeUrl("https://zeke.so/{x}"), "zeke.so/{x}")]);
+    expect(inlines("https://zeke.so/a[1]]")).toEqual([
+      link(safeUrl("https://zeke.so/a[1]"), text("https://zeke.so/a[1]")),
+      text("]"),
+    ]);
+    expect(inlines("zeke.so/don\u2019t")).toEqual([
+      domain(safeUrl("https://zeke.so/don\u2019t"), "zeke.so/don\u2019t"),
+    ]);
+  });
+
+  it("never link a letter a combining mark completes, before or after", () => {
+    for (const typed of [
+      "zeke.so\u0301",
+      "zeke.so\u0301 more",
+      "e\u0301zeke.so",
+      "e\u0301https://zeke.so",
+      "zeke.so_\u0301",
+    ]) {
+      expect(allInlines(parseMessage(typed)).some((piece) => piece.kind === "link")).toBe(false);
+      expect(visibleText(allInlines(parseMessage(typed)))).toBe(typed);
+    }
+    // Emphasis reads as before: a mark does not count as a word's letter there.
+    expect(formattingSpans("*a\u0301*")).toEqual(
+      formattingSpans("*a*").map((span) => ({
+        ...span,
+        contentEnd: span.contentEnd + 1,
+        closeEnd: span.closeEnd + 1,
+      })),
+    );
+  });
+
+  it("are never read in an email address with formatting markers between", () => {
+    for (const typed of [
+      "a@**zeke.so**",
+      "user@_example.com_",
+      "ann@~zeke.so~",
+      "ann@*_zeke.so_*",
+      "a**zeke.so**",
+      "my__zeke.so",
+    ]) {
+      expect(allInlines(parseMessage(typed)).some((piece) => piece.kind === "link")).toBe(false);
+    }
+    expect(inlines("**zeke.so**, (_example.com_)")).toEqual([
+      bold(domain("https://zeke.so/", "zeke.so")),
+      text(", ("),
+      italic(domain("https://example.com/", "example.com")),
+      text(")"),
+    ]);
+  });
+
   it("change no mention and no formatting span", () => {
     // The same text with every `.` a `,` holds no bare domain, and every
     // other character in the same place.
@@ -866,6 +958,39 @@ describe("bare domains", () => {
       "> ",
       "(",
       ")",
+      "[",
+      "]",
+      "{",
+      "}",
+      "\u201D",
+      "\u2026",
+      "\u0301",
+    ];
+    // Paths too, with what they may end with, but no `[`, `(` or emphasis
+    // marker: a path takes a link's start (the test after this one) and a
+    // marker inside it, as a bare URL does.
+    const pathAlphabet = [
+      "zeke.so/x",
+      "https://zeke.so/x",
+      "zeke.so",
+      "a",
+      ".",
+      " ",
+      "`",
+      "\\",
+      "<@u-ada>",
+      "<!here>",
+      "@",
+      "]",
+      ")",
+      "{",
+      "}",
+      "\u201D",
+      "\u2019",
+      "\u2026",
+      "\u3002",
+      "\u0301",
+      "\n",
     ];
     let seed = 4_242;
     const random = () => {
@@ -873,11 +998,12 @@ describe("bare domains", () => {
       return seed / 2_147_483_648;
     };
     const problems: string[] = [];
-    for (let round = 0; round < 2_000; round += 1) {
+    for (let round = 0; round < 4_000; round += 1) {
+      const letters = round % 2 === 0 ? alphabet : pathAlphabet;
       let value = "";
       const length = Math.floor(random() * 30);
       for (let index = 0; index < length; index += 1) {
-        value += alphabet[Math.floor(random() * alphabet.length)];
+        value += letters[Math.floor(random() * letters.length)];
       }
       const withoutDomains = value.replaceAll(".", ",");
       if (
