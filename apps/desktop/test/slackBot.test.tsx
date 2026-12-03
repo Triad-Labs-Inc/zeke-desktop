@@ -598,7 +598,9 @@ describe("Settings › Slack › Channels with Zeke Sync", () => {
     const page = await openSlack(user);
     const table = await within(page).findByRole("table");
     expect(rowNamed(table, "general").textContent).toContain("Zeke Sync is in the channel.");
-    expect(rowNamed(table, "launch").textContent).toContain("Adding Zeke Sync…");
+    expect(rowNamed(table, "launch").textContent).toContain(
+      "Zeke Sync is not in the channel yet. Zeke is trying to add it.",
+    );
     expect(rowNamed(table, "hiring").textContent).toContain(
       "Add @Zeke Sync to #hiring in Slack (/invite @Zeke Sync)",
     );
