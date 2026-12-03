@@ -611,7 +611,9 @@ export const SlackChannel = Schema.Struct({
    * while that link is on ("New from Slack", linked automatically at `at`;
    * `canUndo` while an owner or admin may still remove it: nothing was
    * written in it from Zeke). `at` is ISO 8601. Left out otherwise, and
-   * by a server before auto-sync.
+   * by a server before auto-sync. `canLink` and `canUndo` come only in
+   * {@link SlackAutoSyncList} (each costs a statement), never on the
+   * Channels tab's pages.
    */
   autoSync: Schema.optionalKey(
     Schema.Union([

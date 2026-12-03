@@ -258,46 +258,33 @@ const disconnectOwn = (rawWorkspaceId: string) =>
   });
 
 /**
- * Runs a read of Slack's people or channels after the answer, and tells
- * the room if it changed anything: the read ended, or (channels) a page
- * changed a link.
+ * Runs a read of Slack's people after the answer, and tells the room if
+ * it ended.
  */
-const readInBackground = (
-  workspaceId: string,
-  read: Effect.Effect<{
-    readonly ended: boolean;
-    readonly linksChanged?: boolean;
-    /** Auto-sync held or linked something after the read. */
-    readonly changed?: boolean;
-    readonly notes?: SlackChange["notes"];
-  }>,
-) =>
+const readInBackground = (workspaceId: string, read: Effect.Effect<{ readonly ended: boolean }>) =>
   tellSlackChangedAfter(
     read.pipe(
-      Effect.map(
-        ({ ended, linksChanged = false, changed = false, notes }): ReadonlyArray<SlackChange> =>
-          ended || linksChanged || changed
-            ? [{ workspaceId, linksChanged, ...(notes === undefined ? {} : { notes }) }]
-            : [],
+      Effect.map(({ ended }): ReadonlyArray<SlackChange> =>
+        ended ? [{ workspaceId, linksChanged: false }] : [],
       ),
     ),
   );
 
 /**
- * The people's read, then the channels', one after the other in the
- * background: they share the connected tokens, and a read of each is
- * paced for its own method.
+ * The people's read, then the channels' (with auto-sync after it), one
+ * after the other in the background: they share the connected tokens,
+ * and a read of each is paced for its own method.
  */
 const readBothInBackground = (
   workspaceId: string,
   reads: {
     readonly readPeople: Effect.Effect<{ readonly ended: boolean }>;
-    readonly readChannels: Effect.Effect<{ readonly ended: boolean }>;
+    readonly readChannels: Effect.Effect<ReadonlyArray<SlackChange>>;
   },
 ) =>
   Effect.gen(function* () {
     yield* readInBackground(workspaceId, reads.readPeople);
-    yield* readInBackground(workspaceId, reads.readChannels);
+    yield* tellSlackChangedAfter(reads.readChannels);
   });
 
 /** `POST /api/workspaces/<id>/slack/refresh`. */
@@ -659,24 +646,11 @@ const finishConnect = Effect.gen(function* () {
   // The channels' read, then (Zeke Sync approved, `SLACK_BOT=on`) the bot
   // into the linked channels: the approver's memberships are read first,
   // which say where their token may invite it.
-  const { workspaceId } = finished;
   yield* tellSlackChangedAfter(
     Effect.gen(function* () {
       const read = yield* finished.readChannels;
-      const linksChanged = read.linksChanged;
       const added = yield* finished.addBot;
-      return [
-        ...(read.ended || linksChanged || read.changed === true
-          ? [
-              {
-                workspaceId,
-                linksChanged,
-                ...(read.notes === undefined ? {} : { notes: read.notes }),
-              },
-            ]
-          : []),
-        ...added,
-      ];
+      return [...read, ...added];
     }),
   );
   return yield* encodeFinished(

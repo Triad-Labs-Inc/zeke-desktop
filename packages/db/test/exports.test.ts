@@ -179,6 +179,7 @@ describe("@zeke/db exports", () => {
       "listMessagesChangedAfter",
       "listPublicChannels",
       "listRoutingNotes",
+      "listRoutingNotesInWorkspace",
       "listRoutingNotesOfChannel",
       "listSlackAuthorsDue",
       "listSlackAutoSyncChannels",

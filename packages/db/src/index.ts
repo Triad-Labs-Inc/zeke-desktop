@@ -352,28 +352,31 @@ export {
   type SlackChannelsPageSaved,
   type SlackChannelsPersonPageSaved,
   type SlackChannelsPersonRead,
-  saveSlackChannelSeen,
-  startSlackChannelSeen,
 } from "./slackChannelReads.ts";
+export { saveSlackChannelSeen, startSlackChannelSeen } from "./slackChannelSeen.ts";
 export {
-  continueSlackAutoSyncRemoval,
   findSlackAutoSync,
-  type HeldSlackChannelAction,
-  listSlackAutoSyncChannels,
-  listSlackAutoSyncRemovals,
   listSlackAutoSyncWorkspaces,
   pruneSlackAutoSyncNotes,
-  resolveHeldSlackChannel,
   setSlackAutoSync,
   settleSlackAutoSync,
   SlackAutoSyncKept,
   type SlackAutoSyncMade,
   SlackAutoSyncMissing,
-  type SlackAutoSyncUndone,
   SlackChannelNameNotValid,
   SlackLinkNotPublic,
-  undoSlackAutoSync,
 } from "./slackAutoSync.ts";
+export {
+  type HeldSlackChannelAction,
+  listSlackAutoSyncChannels,
+  resolveHeldSlackChannel,
+} from "./slackAutoSyncHeld.ts";
+export {
+  continueSlackAutoSyncRemoval,
+  listSlackAutoSyncRemovals,
+  type SlackAutoSyncUndone,
+  undoSlackAutoSync,
+} from "./slackAutoSyncRemoval.ts";
 export type { SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
 export {
   emptyChannelBoundary,
@@ -578,6 +581,7 @@ export {
 export {
   findRoutingNote,
   listRoutingNotes,
+  listRoutingNotesInWorkspace,
   listRoutingNotesOfChannel,
   type RoutingNote,
   type RoutingNotesRead,

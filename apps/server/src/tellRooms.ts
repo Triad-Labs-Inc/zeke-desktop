@@ -13,7 +13,7 @@ import { Context, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import type { RoomCommand, RoomSentMessage } from "./live/roomProtocol.ts";
 import { Rooms } from "./Rooms.ts";
-import { RoutingNotes } from "./RoutingNotes.ts";
+import { type NobodysScope, RoutingNotes } from "./RoutingNotes.ts";
 import type { SlackChange } from "./Slack.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -587,7 +587,7 @@ export const tellThreadRead = (access: ChannelAccess, seen: ThreadSeen) =>
  * channel list changed.
  */
 const refreshNotes = (
-  scope: WorkspaceMember | ChannelAccess,
+  scope: WorkspaceMember | ChannelAccess | NobodysScope,
   userIds: ReadonlyArray<string>,
   options: {
     readonly membersChanged: boolean;
@@ -800,11 +800,9 @@ export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<SlackCha
     const routingNotes = yield* RoutingNotes;
     yield* rooms.inBackground(
       work.pipe(
-        Effect.flatMap((changes) =>
-          Effect.forEach(changes, (change) => tellSlackChange(rooms, routingNotes, change), {
-            discard: true,
-          }),
-        ),
+        Effect.flatMap((changes) => Effect.forEach(changes, tellSlackChange, { discard: true })),
+        Effect.provideService(Rooms, rooms),
+        Effect.provideService(RoutingNotes, routingNotes),
         Effect.ignore,
       ),
     );
@@ -813,33 +811,23 @@ export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<SlackCha
 /**
  * One {@link SlackChange}: `SlackChanged` to the workspace's room, and,
  * when it put people in new channels (auto-sync), their notes read again
- * and handed to the room with a reload of their channel lists, as after
- * any write that changes someone's channels. A failed read of the notes
- * still tells them to reload; the room keeps their older notes until the
- * next check. Never fails. The sweep's changes go through it too.
+ * and handed to the room with a reload of their channel lists
+ * (`refreshNotes`, as after any write that changes someone's channels),
+ * for a workspace id read from our rows. Never fails. The hourly sweep's
+ * changes go through it too.
  */
-export const tellSlackChange = (
-  rooms: Rooms["Service"],
-  routingNotes: RoutingNotes["Service"],
-  change: SlackChange,
-) =>
+export const tellSlackChange = (change: SlackChange) =>
   Effect.gen(function* () {
-    yield* rooms.tell(change.workspaceId, {
+    yield* (yield* Rooms).tell(change.workspaceId, {
       kind: "SlackChanged",
       linksChanged: change.linksChanged,
     });
-    const notes = change.notes;
-    if (notes === undefined || notes.userIds.length === 0) {
-      return;
+    const userIds = change.notesFor ?? [];
+    if (userIds.length > 0) {
+      yield* refreshNotes({ actsForNobody: true, workspaceId: change.workspaceId }, userIds, {
+        membersChanged: false,
+        inChannel: null,
+        onFailedRead: "reload",
+      });
     }
-    const read = yield* routingNotes.forUsers(notes.scope, notes.userIds).pipe(Effect.option);
-    yield* rooms.tell(change.workspaceId, {
-      kind: "NotesRefreshed",
-      read: Option.getOrNull(read),
-      channelsChangedFor: notes.userIds,
-      inChannel: null,
-      isPublic: false,
-      membersChanged: false,
-      thenMessage: null,
-    });
   }).pipe(Effect.ignore);

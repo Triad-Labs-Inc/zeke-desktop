@@ -84,7 +84,7 @@ type ReadUserIds = (tx: Transaction) => Effect.Effect<ReadonlyArray<string>, Dat
  * is no later than the snapshot: whatever committed before it is in the
  * notes.
  */
-const readNotes = (scope: WorkspaceMember | ChannelAccess, readUserIds: ReadUserIds) =>
+const readNotes = (scope: { readonly workspaceId: string }, readUserIds: ReadUserIds) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(
@@ -196,6 +196,21 @@ export const listRoutingNotes = (
   userIds: ReadonlyArray<string>,
 ): Effect.Effect<RoutingNotesRead, DatabaseError, Database> =>
   readNotes(scope, () => Effect.succeed(userIds)).pipe(Effect.withSpan("listRoutingNotes"));
+
+/**
+ * {@link listRoutingNotes} for work that acts for nobody: the notes of
+ * those of `userIds` who are active members of the workspace
+ * `workspaceId`, an id read from our rows, never from a request (auto-sync
+ * of new Slack channels, which put them in a new channel: `slackAutoSync.ts`).
+ * Anyone not an active member is left out.
+ */
+export const listRoutingNotesInWorkspace = (input: {
+  readonly workspaceId: string;
+  readonly userIds: ReadonlyArray<string>;
+}): Effect.Effect<RoutingNotesRead, DatabaseError, Database> =>
+  readNotes({ workspaceId: input.workspaceId }, () => Effect.succeed(input.userIds)).pipe(
+    Effect.withSpan("listRoutingNotesInWorkspace"),
+  );
 
 /**
  * The notes of everyone who can reach the channel `access` names now (its

@@ -38,12 +38,7 @@ import {
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
-import {
-  autoSyncOfRow,
-  autoSyncStateOf,
-  type SlackAutoSyncRowState,
-  withAutoSyncFacts,
-} from "./slackAutoSyncRows.ts";
+import { autoSyncOfRow, autoSyncStateOf, type SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
 
 /**
  * The channels of a connected Slack workspace (`slack_channels`), which
@@ -1946,7 +1941,7 @@ const selectChannelRows = (
         ...(autoSync === undefined ? {} : { autoSync }),
       };
     });
-    return yield* withAutoSyncFacts(member, shown);
+    return shown;
   });
 
 /** One listed row as the tab shows it, without auto-sync. */

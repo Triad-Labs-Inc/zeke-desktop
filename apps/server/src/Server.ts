@@ -285,9 +285,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
           sweepFiles(store, messageFiles),
           slack.sweep.pipe(
             Effect.flatMap((changes) =>
-              Effect.forEach(changes, (change) => tellSlackChange(rooms, routingNotes, change), {
-                discard: true,
-              }),
+              Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
+                Effect.provideService(Rooms, rooms),
+                Effect.provideService(RoutingNotes, routingNotes),
+              ),
             ),
           ),
           slack.sweepInbox,

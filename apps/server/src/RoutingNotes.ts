@@ -3,6 +3,7 @@ import {
   type Database,
   findRoutingNote,
   listRoutingNotes,
+  listRoutingNotesInWorkspace,
   listRoutingNotesOfChannel,
   type RoutingNote,
   type WorkspaceMember,
@@ -25,6 +26,16 @@ const toRoomMember = (note: RoutingNote): RoomMember => ({
   conversationIds: note.conversationIds,
   readAtMicros: note.readAtMicros,
 });
+
+/**
+ * A workspace named by work that acts for nobody (auto-sync of new Slack
+ * channels), by an id read from our rows, never from a request: the one
+ * scope of {@link RoutingNotes}' `forUsers` that is not a person's.
+ */
+export interface NobodysScope {
+  readonly actsForNobody: true;
+  readonly workspaceId: string;
+}
 
 /**
  * The routing notes live delivery hands to a workspace's room: each
@@ -50,7 +61,7 @@ export class RoutingNotes extends Context.Service<
      * named in `withoutNote`: their access had ended by `readAtMicros`.
      */
     readonly forUsers: (
-      scope: WorkspaceMember | ChannelAccess,
+      scope: WorkspaceMember | ChannelAccess | NobodysScope,
       userIds: ReadonlyArray<string>,
     ) => Effect.Effect<RoomNotesRead, WorkspacesUnavailable>;
 
@@ -86,7 +97,11 @@ export class RoutingNotes extends Context.Service<
         ),
 
       forUsers: (scope, userIds) =>
-        run(listRoutingNotes(scope, userIds)).pipe(
+        run(
+          "actsForNobody" in scope
+            ? listRoutingNotesInWorkspace({ workspaceId: scope.workspaceId, userIds })
+            : listRoutingNotes(scope, userIds),
+        ).pipe(
           Effect.map((read): RoomNotesRead => {
             const withNote = new Set(read.notes.map((note) => note.userId));
             return {

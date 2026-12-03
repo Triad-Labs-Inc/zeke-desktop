@@ -381,7 +381,8 @@ A pnpm workspace run by Turborepo.
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
   steps; `slackHistoryQueue.ts`, its queue (and the file copy's);
-  `slackWork.ts`, what the bridge hands both queues); `slack/manifest.yaml`, the Slack app's settings file;
+  `slackWork.ts`, what the bridge hands both queues; `slackAutoSync.ts`,
+  auto-sync of new channels); `slack/manifest.yaml`, the Slack app's settings file;
   `test/fakeSlack.ts`, the local stand-in for Slack the tests use, and
   `test/slackTestTeam.ts`, the Slack routes' test harness. See "Slack
   bridge on the server" below. `scripts/devTunnel.ts`, `tunnelConfig.ts`
@@ -463,8 +464,12 @@ A pnpm workspace run by Turborepo.
   (`slackFiles.ts`), and the Zeke Sync bot's membership of linked
   channels (`slackBotMembership.ts`), and the tokens of its posts'
   pictures (`slackIcons.ts`), and auto-sync of new Slack channels
-  (`slackAutoSync.ts`; `slackAutoSyncRows.ts`, what the Channels tab
-  says of it), and messages' positions by time
+  (`slackAutoSync.ts`, the rules and linking; `slackAutoSyncHeld.ts`,
+  held channels and the list; `slackAutoSyncRemoval.ts`, Undo and its
+  removal; `slackAutoSyncRows.ts`, what the Channels tab says of it;
+  `slackChannelSeen.ts`, a channel `channel_created` named;
+  `slackLinkRules.ts`, the one rule of a link to an existing channel),
+  and messages' positions by time
   (`messagePositions.ts`), and link previews (`linkPreviews.ts`, the
   operations and the pages' sweep; `linkPreviewRows.ts`, the stored
   column and its read; `linkPreviewUserReads.ts`, a person's count of
@@ -696,8 +701,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    (`slack_auto_syncs`, `packages/db/src/slackAutoSync.ts` lists the
    steps) links for nobody, on a workspace id read from our rows (a
    channel event's, a read's, the sweep's), only for a workspace
-   connected now with its switch on, under the Slack lock, through the
-   same link writes as a link by hand; a signed `member_joined_channel`
+   connected now with its switch on, under the Slack lock, making the
+   new channel and its link through the step a link by hand to a new
+   channel takes (`createLinkedChannel` in `slackLinks.ts`), and reads
+   routing notes for the people it put in it by that workspace id
+   (`listRoutingNotesInWorkspace`); a signed `member_joined_channel`
    notes the connecting person's join (`joined`) for the event's team,
    and a signed `channel_created` saves the channel as
    `conversations.info` answered it (`saveSlackChannelSeen`; the event's
@@ -4873,9 +4881,13 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   they are in it now. A join comes only from `member_joined_channel`,
   noted as a `joined` row by the channel event, even for a channel Zeke
   has not read yet (`slack_auto_syncs` has no foreign key to
-  `slack_channels`, so `mergeChannelIds` moves its row by hand,
-  `moveAutoSyncRow`); a membership a read finds is never taken for a
-  join, since a read cannot say when it began.
+  `slack_channels`, so a channel id change moves its row by hand:
+  `moveAutoSyncRow` in `slackChannels.ts`, written by
+  `applySlackChannelEvent` after `mergeChannelIds`); a membership a read
+  finds is never taken for a join, since a read cannot say when it
+  began. A `joined` note counts only while its join is after the start
+  too: a switch turned off and on, or a workspace connected again, never
+  syncs a channel joined before.
 - A Slack channel ever in a link (any `slack_links` row) or with any
   row here but `joined` is never taken again: an Undo, a skip and an
   admin's unlink stand. Nothing older is swept up when it is turned on.
@@ -4885,17 +4897,27 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   event alone never makes a row public: the server asks
   `conversations.info` and saves Slack's answer as a page would, stamped
   with the read under way so its end does not mark it gone.
-- A private channel goes only to the active members but guests whose
-  own connected account, or matched Slack person, is in it in Slack, and
-  waits while there is nobody, or nobody (nor, with `SLACK_BOT=on`, the
-  ready bot) who can read it for Zeke; never wider for owners and admins.
-  Who else joins it later is not followed, as for a link by hand.
+- A new channel auto-sync makes goes to the active members but guests
+  whose own connected account is in the Slack channel, or whose Slack
+  person in it is matched to them by their own account or by email
+  (`autoSyncMembersIn` in `slackLinks.ts`). Decided: never by an admin's
+  hand match (`slack_people.match = 'admin'`), public or private: that is
+  an owner's or admin's word, and a private channel's name and messages
+  are never anyone's by role. A link by hand keeps its own rule (the
+  person linking and connected accounts only), so `createLinkedChannel`
+  takes the people as input. A private one waits while there is nobody,
+  or nobody (nor, with `SLACK_BOT=on`, the ready bot) who can read it for
+  Zeke. Who else joins it later is not followed, as for a link by hand.
 - A taken name holds the channel (`held`); nothing is merged or renamed
   by itself. "Link to it" is a link by hand to an existing channel with
-  the same visibility both ways (`SlackLinkNotPublic` is the public side;
-  a link by hand still allows public to private). A private held channel
-  is listed, and decided, only by someone who sees it on the Channels
-  tab.
+  the same visibility both ways (`existingLinkRefusal` with
+  `sameVisibility`: `SlackLinkNotPublic` is the public side; a link by
+  hand still allows public to private); "Create as a new channel" is a
+  link by hand to a new channel under the name typed, of the Slack
+  channel's visibility. A private held channel is listed, and decided,
+  only by someone who sees it on the Channels tab. `canLink` and
+  `canUndo` cost a statement each for the whole list, so only auto-sync's
+  list carries them, never a Channels tab page.
 - An auto-synced channel's line is the band's top row as `slack-linked`
   with `automatic` (a channel made with its link by hand has the plain
   hidden row); the key is optional on the wire and in the row, so an app
@@ -4906,18 +4928,26 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   `removed-<id>` (freeing the name), and the row is `removing`; then
   `continueSlackAutoSyncRemoval`, after the files' bytes are gone (a
   `message_files` row must never cascade away), deletes the messages in
-  batches (plain replies first) and the channel, after the answer and in
-  the hourly sweep. "Written from Zeke", which ends Undo, is any message
+  batches of 200 (plain replies first) and the channel, after the answer
+  and in the hourly sweep. The parent foreign key's lookup per deleted
+  message can scan the whole channel while Postgres' statistics are older
+  than it (a fresh copy of history), and the server's role cannot
+  `analyze` (not the owner, not `pg_maintain`): so a step is bounded in
+  batches, and each step that does not finish sends its row to the back
+  (`updated_at`), so one long removal never holds up the others. "Written from Zeke", which ends Undo, is any message
   above the link's band with no Slack author that the copy did not
   write, looked for among at most `slackAutoSyncUndoWalk` messages; past
   that Undo is refused. A Zeke reaction is not a write.
-- The candidates' query runs after every channel event and every read
-  (one indexed statement when nothing is new): keep it so. At most
+- Settling runs after every channel event and every read: when nothing
+  is new it is two indexed statements (the workspace's row, then the
+  candidates, through `slack_channels_created_idx` and the `joined`
+  rows): keep it so. At most
   `autoSyncPerRun` channels link per go, since each reads its boundary
   from Slack; the sweep takes the rest.
 - With `SLACK_BOT=on` the bot joins a public auto-synced channel and is
   invited to a private one with the connecting person's token, through
-  the link's own steps (`afterLinked` in `Slack.ts`).
+  the link's own steps (`afterLinked` in `Slack.ts`). The server's side
+  is `apps/server/src/slack/slackAutoSync.ts` (`makeSlackAutoSync`).
 
 ### Guests
 
