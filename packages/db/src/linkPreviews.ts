@@ -1,3 +1,4 @@
+import { type RetentionChoice, retentionForever } from "@zeke/shared/messageRetention";
 import { type LinkPreviewPicture, maxLinkPreviewsPerMessage } from "@zeke/shared/linkPreviewRules";
 import {
   canChangeLinkPreviews,
@@ -126,13 +127,19 @@ export const setWorkspaceLinkPreviews = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         const [row] = yield* tx
-          .execute<{ readonly id: string; readonly name: string; readonly changed: boolean }>(
+          .execute<{
+            readonly id: string;
+            readonly name: string;
+            readonly message_retention: RetentionChoice | null;
+            readonly changed: boolean;
+          }>(
             sql`with before as (
                 select link_previews from ${workspaces} where id = ${member.workspaceId}::uuid
               )
               update ${workspaces} set link_previews = ${on}
               where id = ${member.workspaceId}::uuid
-              returning id, name, (select link_previews from before) <> ${on} as changed`,
+              returning id, name, message_retention,
+                (select link_previews from before) <> ${on} as changed`,
             "objects",
           )
           .pipe(Effect.mapError(toDatabaseError));
@@ -141,7 +148,13 @@ export const setWorkspaceLinkPreviews = (
           return yield* Effect.die(new Error("A workspace vanished while setting its previews."));
         }
         return {
-          workspace: { id: row.id, name: row.name, role: actor.role, linkPreviews: on },
+          workspace: {
+            id: row.id,
+            name: row.name,
+            role: actor.role,
+            linkPreviews: on,
+            messageRetention: row.message_retention ?? retentionForever,
+          },
           changed: row.changed,
         };
       }),

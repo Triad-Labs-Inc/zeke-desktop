@@ -26,6 +26,7 @@ import {
 } from "./jsonRoutes.ts";
 import { routeLive } from "./liveRoutes.ts";
 import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
+import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { tellNotesChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -44,6 +45,9 @@ import { Workspaces } from "./Workspaces.ts";
  *   `Workspace` with its switch. A change tells everyone in the workspace
  *   `MembersChanged`, so their apps load the workspaces again, and reads
  *   answer previews, or none, from then on.
+ * - `PUT /api/workspaces/<id>/message-retention` and
+ *   `GET <id>/message-retention/estimate?keep=`: its "Keep messages"
+ *   (`messageRetentionRoutes.ts`).
  * - `GET /api/workspaces/<id>/storage`: how much of its file storage its
  *   files hold, against its pool (`storagePool.ts` in `@zeke/shared`);
  *   owners and admins only (403 `WorkspaceActionNotAllowed` for anyone
@@ -185,6 +189,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "emoji") {
     return routeEmoji(method, workspaceId, underWorkspace.slice(1));
+  }
+  if (collection === "message-retention") {
+    return routeWorkspaceRetention(method, workspaceId, underWorkspace.slice(1));
   }
   if (rest.length > 0) {
     return undefined;

@@ -26,11 +26,13 @@ import {
   copyOldestTs,
   failedCopy,
   historySequenceOf,
+  microsTs,
   releaseHeldEvents,
   tsMicros,
 } from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { copiedPositionWanted, evenPositions, nextLivePositions } from "./messagePositions.ts";
+import { keptAtSlackTs, retentionFloorMicros } from "./messageRetention.ts";
 import { readLatestSequence } from "./messageRows.ts";
 import { resolveMentionsOfMany, slackWriterPeople } from "./mentions.ts";
 import {
@@ -797,7 +799,13 @@ export const startSlackHistoryCopy = (
         if (copy === undefined) {
           return { kind: "stale" } as const;
         }
-        const oldestTs = copyOldestTs(boundaryTs, nowMillis);
+        // Not past the channel's "Keep messages" either: what is older
+        // would only be deleted again (`messageRetention.ts`).
+        const oldestTs = laterThanFloor(
+          copyOldestTs(boundaryTs, nowMillis),
+          boundaryTs,
+          yield* retentionFloorMicros(tx, linked),
+        );
         if (oldestTs !== undefined) {
           yield* tx
             .update(slackHistoryCopies)
@@ -827,6 +835,24 @@ export const startSlackHistoryCopy = (
       }),
     );
   }).pipe(Effect.withSpan("startSlackHistoryCopy"));
+
+/**
+ * A copy's `oldestTs` moved up to the channel's retention cutoff `floor`
+ * (microseconds, `null` for none) when that is later; `undefined` when
+ * nothing is left to read below `boundaryTs`.
+ */
+const laterThanFloor = (
+  oldestTs: string | undefined,
+  boundaryTs: string,
+  floor: bigint | null,
+): string | undefined => {
+  const oldest = oldestTs === undefined ? undefined : tsMicros(oldestTs);
+  const boundary = tsMicros(boundaryTs);
+  if (oldest === undefined || boundary === undefined || floor === null || floor <= oldest) {
+    return oldestTs;
+  }
+  return floor >= boundary ? undefined : microsTs(floor);
+};
 
 /**
  * The `ts`es a running copy covers: its own once started, else the ones
@@ -1536,7 +1562,7 @@ const writeCopied = (
   tx: Transaction,
   linked: LinkedChannel,
   kind: ChannelKind,
-  wanted: ReadonlyArray<CopiedPlace>,
+  read: ReadonlyArray<CopiedPlace>,
   authors: ReadonlyMap<string, string | null>,
   options: {
     /**
@@ -1557,6 +1583,21 @@ const writeCopied = (
       writtenTses: [] as ReadonlyArray<string>,
       filesQueued: [] as ReadonlyArray<string>,
     };
+    if (read.length === 0) {
+      return none;
+    }
+    // Never a message "Keep messages" deletes (`messageRetention.ts`): one
+    // older than the channel's cutoff, or a reply in the thread of one,
+    // is left in Slack, so the sweep never deletes what was just copied.
+    const floor = yield* retentionFloorMicros(tx, linked);
+    const isKept = (ts: string) => floor === null || (tsMicros(ts) ?? 0n) > floor;
+    const wanted =
+      floor === null
+        ? read
+        : read.filter(
+            ({ message }) =>
+              isKept(message.ts) && (message.threadTs === null || isKept(message.threadTs)),
+          );
     if (wanted.length === 0) {
       return none;
     }
@@ -2048,7 +2089,9 @@ export const listStuckSlackHistoryCopies = (input: {
  * (`slack_messages` rows with a `skipped_at` and no `skip_reason`), of
  * links that are active, by link, oldest looked at first, at most `limit`
  * of them: the hourly sweep reads each again from Slack and writes it
- * ({@link saveSlackPickedUp}), with its thread. Through
+ * ({@link saveSlackPickedUp}), with its thread; never one older than its
+ * channel's "Keep messages" (`keptAtSlackTs`), which stays unread until the
+ * channel keeps it. Through
  * `slack_messages_pickup_idx` and the active links' unique index; then one
  * `findLinkedChannelOfLink` per link. `onlyWorkspaceIds` keeps it to those
  * workspaces (tests share one Postgres).
@@ -2086,6 +2129,7 @@ export const listSlackMessagesToPickUp = (input: {
           where skipped.skipped_at is not null and skipped.skip_reason is null
             and skipped.message_id is null and skipped.deleted_at is null
             and ${only}
+            and ${keptAtSlackTs(sql`skipped.slack_ts`, sql`skipped.channel_id`)}
           order by skipped.skipped_at
           limit ${input.limit}`,
         "objects",

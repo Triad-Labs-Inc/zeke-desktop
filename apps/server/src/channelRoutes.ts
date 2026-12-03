@@ -22,6 +22,7 @@ import {
 } from "./jsonRoutes.ts";
 import { routeChannelNotify } from "./channelNotifyRoutes.ts";
 import { routeFiles } from "./fileRoutes.ts";
+import { routeChannelRetention } from "./messageRetentionRoutes.ts";
 import { routeChannelRead, routeChannelSequences, routeMessages } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
@@ -51,6 +52,9 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  *   message routes, in `messageRoutes.ts`.
  * - `PUT channels/<channelId>/notification-setting`: the person's own
  *   notification setting for the channel, in `channelNotifyRoutes.ts`.
+ * - `PUT channels/<channelId>/message-retention` and its
+ *   `GET …/estimate?keep=`: the channel's own "Keep messages", in
+ *   `messageRetentionRoutes.ts`.
  * - Everything under `channels/<channelId>/files`: uploading, reading and
  *   removing message files, in `fileRoutes.ts`.
  *
@@ -216,6 +220,9 @@ export const routeChannels = (
   }
   if (collection === "channels" && rawChannelId !== undefined && item === "files") {
     return routeFiles(method, workspaceId, decodeSegment(rawChannelId), itemPath);
+  }
+  if (collection === "channels" && rawChannelId !== undefined && item === "message-retention") {
+    return routeChannelRetention(method, workspaceId, decodeSegment(rawChannelId), itemPath);
   }
   const [rawUserId, ...rest] = itemPath;
   if (rest.length > 0) {

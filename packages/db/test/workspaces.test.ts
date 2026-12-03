@@ -152,12 +152,36 @@ describe("listWorkspacesOf", () => {
           yield* addWorkspaceMemberForTests({ workspaceId: graces.id, userId: ada, role: "guest" });
 
           assert.deepStrictEqual(yield* listWorkspacesOf(ada), [
-            { id: first.id, name: "First", role: "owner", linkPreviews: true },
-            { id: second.id, name: "Second", role: "owner", linkPreviews: true },
-            { id: graces.id, name: "Grace's", role: "guest", linkPreviews: true },
+            {
+              id: first.id,
+              name: "First",
+              role: "owner",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
+            {
+              id: second.id,
+              name: "Second",
+              role: "owner",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
+            {
+              id: graces.id,
+              name: "Grace's",
+              role: "guest",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
           ]);
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
-            { id: graces.id, name: "Grace's", role: "owner", linkPreviews: true },
+            {
+              id: graces.id,
+              name: "Grace's",
+              role: "owner",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
           ]);
         }),
       ),
@@ -244,7 +268,13 @@ describe("a guest's end date", () => {
           const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: linus });
           assert.strictEqual(member.role, "guest");
           assert.deepStrictEqual(yield* listWorkspacesOf(linus), [
-            { id: created.id, name: "Engines", role: "guest", linkPreviews: true },
+            {
+              id: created.id,
+              name: "Engines",
+              role: "guest",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
           ]);
         }),
       ),
@@ -271,6 +301,7 @@ describe("renameWorkspace", () => {
             name: "New",
             role: "owner",
             linkPreviews: true,
+            messageRetention: "forever",
           });
           assert.strictEqual(yield* storedName(created.id), "New");
           const after = yield* storedUpdatedAt(created.id);
@@ -431,7 +462,13 @@ describe("the workspace tables", () => {
             .where(eq(workspaces.id, created.id));
           assert.deepStrictEqual(rows, [{ createdBy: null }]);
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
-            { id: created.id, name: "Team", role: "admin", linkPreviews: true },
+            {
+              id: created.id,
+              name: "Team",
+              role: "admin",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
           ]);
         }),
       ),

@@ -1,3 +1,4 @@
+import { type RetentionChoice, retentionForever } from "@zeke/shared/messageRetention";
 import { uuidPattern } from "@zeke/shared/uuids";
 import { generalChannelName } from "@zeke/shared/channelNames";
 import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
@@ -59,6 +60,8 @@ export interface WorkspaceOfMember {
   readonly role: WorkspaceRole;
   /** Its "Show link previews" switch (`linkPreviews.ts`). */
   readonly linkPreviews: boolean;
+  /** How long it keeps messages (`messageRetention.ts`). */
+  readonly messageRetention: RetentionChoice;
 }
 
 /**
@@ -160,12 +163,14 @@ export const createWorkspace = (input: {
           .values({ channelId: general.id, workspaceId: workspace.id, userId: input.userId })
           .pipe(Effect.mapError(toDatabaseError));
         yield* restoreConversations(tx, workspace.id, input.userId);
-        return {
+        const created: WorkspaceOfMember = {
           id: workspace.id,
           name: workspace.name,
-          role: "owner" as const,
+          role: "owner",
           linkPreviews: true,
+          messageRetention: retentionForever,
         };
+        return created;
       }),
     );
   }).pipe(Effect.withSpan("createWorkspace"));
@@ -187,6 +192,7 @@ export const listWorkspacesOf = (
           name: workspaces.name,
           role: workspaceMembers.role,
           linkPreviews: workspaces.linkPreviews,
+          messageRetention: sql<RetentionChoice>`coalesce(${workspaces.messageRetention}, 'forever')`,
         })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
@@ -522,6 +528,7 @@ export const renameWorkspace = (
               id: workspaces.id,
               name: workspaces.name,
               linkPreviews: workspaces.linkPreviews,
+              messageRetention: workspaces.messageRetention,
             })
             .pipe(Effect.mapError(toDatabaseError))
         );
@@ -533,6 +540,7 @@ export const renameWorkspace = (
           name: workspace.name,
           role: actor.role,
           linkPreviews: workspace.linkPreviews,
+          messageRetention: workspace.messageRetention ?? retentionForever,
         };
       }),
     );

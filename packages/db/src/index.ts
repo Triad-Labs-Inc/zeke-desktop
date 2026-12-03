@@ -105,6 +105,7 @@ export {
   NoChannelAccess,
   removeChannelMember,
   renameChannel,
+  setChannelMessageRetention,
 } from "./channels.ts";
 export {
   addConversationPeople,
@@ -660,3 +661,14 @@ export {
   StoragePoolFull,
   type WorkspaceStorageUse,
 } from "./workspaceStorage.ts";
+export {
+  deleteExpiredMessages,
+  estimateChannelRetention,
+  estimateWorkspaceRetention,
+  type ExpiredMessagesDeleted,
+  listRetentionDueChannels,
+  type RetentionEstimate,
+  type RetentionPlace,
+  setWorkspaceMessageRetention,
+  type WorkspaceMessageRetentionSet,
+} from "./messageRetention.ts";

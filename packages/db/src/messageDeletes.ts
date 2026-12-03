@@ -218,7 +218,7 @@ export interface DeletedMessage {
  * deleted (each one range of its primary key), and it takes the
  * channel's next change number, under the channel's lock as an edit does.
  * For a reply, its parent's summary is worked out again from the replies
- * left ({@link uncountReply}) and the parent takes the change number after
+ * left ({@link uncountReplies}) and the parent takes the change number after
  * it, since apps hold the summary. So a reply's delete takes two numbers,
  * the parent's the later.
  */
@@ -462,32 +462,33 @@ const alreadyDeletedOf = (tx: Transaction, access: ChannelScope, messageId: stri
   });
 
 /**
- * Takes a reply just deleted out of its parent's thread summary, in one
+ * Takes replies just deleted out of their parent's thread summary, in one
  * statement, and answers the parent's new change number (the channel's
- * latest change plus 1). Call it only in the delete's transaction, after
- * it locked the channel and marked the reply deleted: every send and
+ * latest change plus 1). Call it only in a delete's transaction, after it
+ * locked the channel and marked the replies deleted: every send and
  * delete takes that lock, so the summary stays exact, as `countReply`
- * keeps it.
+ * keeps it. A delete takes out one reply; the retention sweep
+ * (`messageRetention.ts`) every reply of the parent in its batch.
  *
- * - `reply_count` drops by one: it counts the replies not deleted.
+ * - `reply_count` drops by how many: it counts the replies not deleted.
  * - The last reply becomes the newest reply left, read from the end of
- *   `messages_thread_idx`, walking past deleted replies; none when it was
- *   the last.
- * - The recent repliers are worked out again only when the reply's author
- *   is among them: anyone else's reply was older than the newest of each
- *   person named, so the list cannot change. Then they are the first
- *   {@link maxRecentRepliers} different authors of the replies left,
- *   newest first (the rule `countReply` keeps and the backfill migration
- *   used, which leaves out replies whose account was deleted), found by a
- *   walk down the same index that jumps past each person found, at most
- *   one step per replier. Each step passes over the replies of the people
- *   already found, so a long thread between two people walks all of it,
- *   once, and only on such a delete.
+ *   `messages_thread_idx`, walking past deleted replies; none when the
+ *   last went.
+ * - The recent repliers are worked out again only when the author of a
+ *   reply that went is among them: anyone else's reply was older than the
+ *   newest of each person named, so the list cannot change. Then they are
+ *   the first {@link maxRecentRepliers} different authors of the replies
+ *   left, newest first (the rule `countReply` keeps and the backfill
+ *   migration used, which leaves out replies whose account was deleted),
+ *   found by a walk down the same index that jumps past each person found,
+ *   at most one step per replier. Each step passes over the replies of the
+ *   people already found, so a long thread between two people walks all of
+ *   it, once, and only on such a delete.
  */
-const uncountReply = (
+const uncountReplies = (
   tx: Transaction,
   access: ChannelScope,
-  input: { readonly parentMessageId: string; readonly replyId: string },
+  input: { readonly parentMessageId: string; readonly replyIds: ReadonlyArray<string> },
 ) =>
   tx
     .execute<{ readonly change: string | number }>(
@@ -500,13 +501,14 @@ const uncountReply = (
         limit 1
       )
       update ${messages} as parent
-      set reply_count = parent.reply_count - 1,
+      set reply_count = parent.reply_count - ${input.replyIds.length},
         last_reply_at = (select created_at from last_reply),
         last_reply_sequence = (select sequence from last_reply),
         recent_replier_ids = case
-          when parent.reply_count = 1 then '{}'::text[]
-          when (select ${replierKeyOf(sql`deleted_reply`)} from ${messages} as deleted_reply
-            where deleted_reply.id = ${input.replyId}::uuid) = any(parent.recent_replier_ids)
+          when parent.reply_count = ${input.replyIds.length} then '{}'::text[]
+          when exists (select 1 from ${messages} as deleted_reply
+            where deleted_reply.id = any(${uuidArray(input.replyIds)})
+              and ${replierKeyOf(sql`deleted_reply`)} = any(parent.recent_replier_ids))
             then ${recentRepliersLeft(input.parentMessageId, access.channelId)}
           else parent.recent_replier_ids
         end,
@@ -526,6 +528,15 @@ const uncountReply = (
           : Effect.succeed(Number(parent.change)),
       ),
     );
+
+/** `ids` as an SQL `uuid[]`: ids read from our own rows. */
+const uuidArray = (ids: ReadonlyArray<string>) =>
+  ids.length === 0
+    ? sql`'{}'::uuid[]`
+    : sql`array[${sql.join(
+        ids.map((id) => sql`${id}`),
+        sql`, `,
+      )}]::uuid[]`;
 
 /**
  * The recent repliers of a thread from the replies it has left: a
@@ -563,84 +574,138 @@ export interface MessageToDelete {
   readonly alsoInChannel: boolean;
 }
 
+/** What {@link tombstoneRows} did. */
+export interface TombstonedRows {
+  /** The channel's latest change: the last the writes took. */
+  readonly change: number;
+  /** Whether someone's unread or mention count may have dropped (see {@link DeletedMessage}). */
+  readonly countsChanged: boolean;
+  /** Whether any of them counted as a mention for anyone (rows were deleted). */
+  readonly mentionsRemoved: boolean;
+  /**
+   * The largest sequence among the rows that may have been in a count (a
+   * main-list row, or one that counted as a mention), `null` for none: an
+   * app whose read position is at or past it had none of them unread.
+   */
+  readonly countedSequence: number | null;
+}
+
 /**
- * The writes of a delete, inside its transaction after its locks and
- * checks (and, for {@link deleteMessage}, after its files are marked
- * `removing`): the message's mention rows go, its reactions go (members'
- * and Slack people's, in one statement), the row becomes a tombstone with
- * the channel's next change, and a reply is taken out of its parent's
- * summary ({@link uncountReply}). Answers what {@link DeletedMessage} says,
- * without files. {@link deleteMessage} and the Slack writer
- * (`slackMessages.ts`) both delete through it.
+ * The writes of a delete, for `rows` of one channel, inside its
+ * transaction after its locks and checks (and after their files are
+ * marked `removing`): their mention rows go, their reactions go (members'
+ * and Slack people's, in one statement), each row becomes a tombstone with
+ * the channel's next change (in order of sequence, one number each, in
+ * one statement), and each parent of a reply among them is taken out of
+ * its summary once for all of its replies there ({@link uncountReplies}),
+ * taking the change after. A constant number of statements however many
+ * rows, plus one per parent: {@link tombstoneMessage} deletes one row
+ * through it, the retention sweep (`messageRetention.ts`) a batch.
  */
-export const tombstoneMessage = (tx: Transaction, scope: ChannelScope, row: MessageToDelete) =>
+export const tombstoneRows = (
+  tx: Transaction,
+  scope: ChannelScope,
+  rows: ReadonlyArray<MessageToDelete>,
+): Effect.Effect<TombstonedRows, DatabaseError> =>
   Effect.gen(function* () {
+    const ids = rows.map((row) => row.id);
     const mentionRows = yield* tx
       .delete(messageMentions)
       .where(
         and(
-          eq(messageMentions.messageId, row.id),
+          inArray(messageMentions.messageId, ids),
           eq(messageMentions.channelId, scope.channelId),
           eq(messageMentions.workspaceId, scope.workspaceId),
         ),
       )
-      .returning({ userId: messageMentions.userId })
+      .returning({ messageId: messageMentions.messageId })
       .pipe(Effect.mapError(toDatabaseError));
     yield* tx
       .execute(
         sql`with slack_people_reactions as (
-          delete from ${slackReactions} where message_id = ${row.id}::uuid
+          delete from ${slackReactions} where message_id = any(${uuidArray(ids)})
         )
-        delete from ${messageReactions} where message_id = ${row.id}::uuid`,
+        delete from ${messageReactions} where message_id = any(${uuidArray(ids)})`,
       )
       .pipe(Effect.mapError(toDatabaseError));
+    // Their files are `removing` now: a count left above 0 on a deleted
+    // row is what the sweep looks for (`file_count` in `schema.ts`).
     const deleted = yield* tx
-      .update(messages)
-      .set({
-        text: "",
-        mentions: null,
-        editedAt: null,
-        editId: null,
-        // Its files are `removing` now: a count left above 0 on a deleted
-        // row is what the sweep looks for (`file_count` in `schema.ts`).
-        fileCount: 0,
-        filesNotCopied: 0,
-        linkPreviews: null,
-        deletedAt: sql`now()`,
-        change: sql`${latestChangeOf(scope.workspaceId, scope.channelId)} + 1`,
-      })
-      .where(
-        and(
-          eq(messages.workspaceId, scope.workspaceId),
-          eq(messages.channelId, scope.channelId),
-          eq(messages.id, row.id),
-        ),
+      .execute<{ readonly change: string | number }>(
+        sql`with base as (
+            select ${latestChangeOf(scope.workspaceId, scope.channelId)} as change
+          ),
+          numbered as (
+            select id, row_number() over (order by sequence) as step from ${messages}
+            where workspace_id = ${scope.workspaceId}::uuid
+              and channel_id = ${scope.channelId}::uuid
+              and id = any(${uuidArray(ids)})
+          )
+          update ${messages} as message
+          set text = '', mentions = null, edited_at = null, edit_id = null,
+            file_count = 0, files_not_copied = 0, link_previews = null,
+            deleted_at = now(), change = base.change + numbered.step
+          from base, numbered
+          where message.workspace_id = ${scope.workspaceId}::uuid
+            and message.channel_id = ${scope.channelId}::uuid
+            and message.id = numbered.id
+          returning message.change`,
+        "objects",
       )
-      .returning({ change: messages.change })
       .pipe(Effect.mapError(toDatabaseError));
-    let change = deleted[0]?.change ?? null;
-    if (deleted.length !== 1 || change === null) {
-      // The row was read under the channel's lock, and nothing removes a row.
+    if (deleted.length !== rows.length) {
+      // The rows were read under the channel's lock, and nothing removes a row.
       return yield* Effect.die(new Error("A deleted message vanished inside its delete."));
     }
-    if (row.parentMessageId !== null) {
-      change = yield* uncountReply(tx, scope, {
-        parentMessageId: row.parentMessageId,
-        replyId: row.id,
-      });
+    let change = Math.max(...deleted.map((row) => Number(row.change)));
+    const repliesByParent = new Map<string, Array<string>>();
+    for (const row of rows) {
+      if (row.parentMessageId !== null) {
+        const replies = repliesByParent.get(row.parentMessageId) ?? [];
+        replies.push(row.id);
+        repliesByParent.set(row.parentMessageId, replies);
+      }
     }
+    for (const [parentMessageId, replyIds] of [...repliesByParent].toSorted(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    )) {
+      change = yield* uncountReplies(tx, scope, { parentMessageId, replyIds });
+    }
+    const mentioned = new Set(mentionRows.map((row) => row.messageId));
+    const counted = rows.filter(
+      (row) => row.parentMessageId === null || row.alsoInChannel || mentioned.has(row.id),
+    );
+    return {
+      change,
+      countsChanged: counted.length > 0,
+      mentionsRemoved: mentioned.size > 0,
+      countedSequence:
+        counted.length === 0 ? null : Math.max(...counted.map((row) => row.sequence)),
+    };
+  });
+
+/**
+ * The writes of a delete of one message, inside its transaction after its
+ * locks and checks (and, for {@link deleteMessage}, after its files are
+ * marked `removing`): {@link tombstoneRows} for its row, then the rows it
+ * changed read back. Answers what {@link DeletedMessage} says, without
+ * files. {@link deleteMessage} and the Slack writer (`slackMessages.ts`)
+ * both delete through it.
+ */
+export const tombstoneMessage = (tx: Transaction, scope: ChannelScope, row: MessageToDelete) =>
+  Effect.gen(function* () {
+    const done = yield* tombstoneRows(tx, scope, [row]);
     const changedIds = row.parentMessageId === null ? [row.id] : [row.id, row.parentMessageId];
     const changed = yield* selectMessages(tx, scope, inArray(messages.id, changedIds), {
       order: "ascending",
       limit: changedIds.length,
       by: "change",
     }).pipe(Effect.mapError(toDatabaseError));
-    const mentionsRemoved = mentionRows.length > 0;
     return {
       messages: yield* toChannelMessages(tx, scope, changed),
-      change,
-      countsChanged: row.parentMessageId === null || row.alsoInChannel || mentionsRemoved,
-      mentionsRemoved,
+      change: done.change,
+      countsChanged: done.countsChanged,
+      mentionsRemoved: done.mentionsRemoved,
       sequence: row.sequence,
     };
   });

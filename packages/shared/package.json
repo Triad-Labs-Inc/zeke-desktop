@@ -26,6 +26,7 @@
     "./messageFileUrls": "./src/messageFileUrls.ts",
     "./messageLinks": "./src/messageLinks.ts",
     "./messageMarkdown": "./src/messageMarkdown.ts",
+    "./messageRetention": "./src/messageRetention.ts",
     "./messageText": "./src/messageText.ts",
     "./notifySettings": "./src/notifySettings.ts",
     "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",

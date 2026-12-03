@@ -36,6 +36,7 @@ import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slac
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
 import type { PictureCache } from "./pictureCache.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";
+import { makeRetentionSweep, noRetentionSweep } from "./messageRetentionSweep.ts";
 import { dnsOverHttpsResolver } from "./linkPreviews/dnsOverHttps.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
@@ -122,6 +123,7 @@ const makeDatabaseServices = (
     });
     return {
       databaseHealth: DatabaseHealth.fromDatabase(database),
+      retentionSweep: makeRetentionSweep(database),
       linkPreviews,
       auth: authFromBetterAuth(betterAuth),
       workspaces: Workspaces.fromDatabase(database),
@@ -151,6 +153,7 @@ const makeDatabaseServices = (
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
   databaseHealth: DatabaseHealth.none,
+  retentionSweep: noRetentionSweep,
   auth: Auth.unavailable,
   workspaces: Workspaces.unavailable,
   members: Members.unavailable,
@@ -248,6 +251,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       notificationSettings,
       routingNotes,
       linkPreviews,
+      retentionSweep,
       slack,
     } =
       serverDatabase.kind === "none"
@@ -301,6 +305,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
           slack.sweepInbox,
           slack.sweepHistory,
           linkPreviews.sweep,
+          // "Keep messages" (`messageRetentionSweep.ts`): after the files
+          // sweep, so the bytes it leaves wait for the next run's.
+          retentionSweep(store, messageFiles).pipe(Effect.provideService(Rooms, rooms)),
         ]),
       );
     }

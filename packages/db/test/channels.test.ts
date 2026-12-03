@@ -164,6 +164,7 @@ describe("general", () => {
             isCreator: true,
             memberCount: 1,
             slack: null,
+            messageRetention: { own: null, keep: "forever" },
           });
         }),
       ),
@@ -531,6 +532,7 @@ describe("createChannel", () => {
                 isCreator: true,
                 memberCount: 1,
                 slack: null,
+                messageRetention: { own: null, keep: "forever" },
               },
             );
           }

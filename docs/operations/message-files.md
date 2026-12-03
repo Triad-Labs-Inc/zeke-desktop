@@ -126,6 +126,22 @@ last room.
 Raising a workspace's pool is a change to `storagePoolLimit` for now;
 there is no per-workspace override.
 
+## Keep messages
+
+A workspace (or one of its channels) that keeps messages for a set time
+("Keep messages", `AGENTS.md` says the rules) has its older messages
+deleted by the hourly Cron Trigger, after the files sweep, as a delete
+would: their files turn `removing`, which frees the pool at once, and
+their bytes are deleted right after each batch, at most
+`retentionStoreCalls` store calls a run
+(`apps/server/src/messageRetentionSweep.ts`). Bytes left over, and every
+row, are finished by the files sweep's step 3 after the removal grace. A run
+logs "The message retention sweep ran." with its counts, and "stopped
+with work left" when its 20 seconds ran out with channels still due; the
+next hour goes on. To see what a choice would delete before making it,
+an owner or admin asks `GET …/message-retention/estimate?keep=<choice>`
+(counted up to 100,000 messages).
+
 ## Files from Slack
 
 The Slack bridge copies a linked Slack channel's files into the same

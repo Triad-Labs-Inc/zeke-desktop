@@ -147,6 +147,7 @@ describe("the channel routes", () => {
               isCreator: true,
               memberCount: 1,
               slack: null,
+              messageRetention: { own: null, keep: "forever" },
             },
           );
 

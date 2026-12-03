@@ -10,6 +10,7 @@ import {
   giveUpSlackHistoryCopy,
   saveSlackHistoryStep,
   sendMessage,
+  setWorkspaceMessageRetention,
   startSlackHistoryCopy,
 } from "@zeke/db";
 import {
@@ -55,6 +56,8 @@ import {
   workspaceSlackLinksPath,
 } from "@zeke/shared";
 import { Deferred, Effect, Fiber, Predicate } from "effect";
+import { makeRetentionSweep } from "../src/messageRetentionSweep.ts";
+import { Rooms } from "../src/Rooms.ts";
 import { CopyBroken, copyQueryFailure, type HistorySettings } from "../src/slack/slackHistory.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
@@ -3152,5 +3155,127 @@ describe("pages by position of a linked channel", () => {
       undefined,
       { history: smallSteps },
     ),
+  );
+});
+
+/** A Slack `ts` an hour ago plus `n` seconds: young enough for every choice of Keep messages. */
+const recent = (n: number) => `${Math.floor(Date.now() / 1000) - 3_600 + n}.000100`;
+
+/** Sets the workspace's Keep messages, as Ada, its owner. */
+const keepFor = (team: SlackTeam, keep: "7d" | "forever") =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const member = yield* findWorkspaceMember({
+        workspaceId: team.workspaceId,
+        userId: team.ada.user.id,
+      });
+      yield* setWorkspaceMessageRetention(member, keep);
+    }),
+  );
+
+describe("Keep messages in a linked channel", () => {
+  it.live(
+    "the history copy never copies a message older than the cutoff, nor a thread of one",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [
+              text(1, "old"),
+              text(2, "old parent", { thread_ts: at(2), reply_count: 1 }),
+              { type: "message", user: dana, text: "young reply", ts: recent(1), thread_ts: at(2) },
+              { type: "message", user: dana, text: "young", ts: recent(2) },
+            ]);
+            yield* keepFor(team, "7d");
+            const linked = yield* link(team);
+            const steps = yield* team.takeHistory();
+            assert.deepStrictEqual(steps.at(-1), { kind: "ended" });
+            const rows = yield* rowsOf(team, linked);
+            assert.deepStrictEqual(shownTexts(rows), ["young"]);
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the sweep deletes copied messages only in Zeke, and Slack's later events never bring them back",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            const { linus } = team.slack.people;
+            yield* setUp(team, [
+              text(1, "old"),
+              text(2, "old parent", { thread_ts: at(2), reply_count: 1 }),
+              text(3, "old reply", { thread_ts: at(2) }),
+              { type: "message", user: dana, text: "young", ts: recent(1) },
+            ]);
+            const linked = yield* link(team);
+            yield* team.takeHistory();
+            assert.deepStrictEqual(shownTexts(yield* rowsOf(team, linked)), [
+              "old",
+              "old parent",
+              "old reply",
+              "young",
+            ]);
+
+            yield* keepFor(team, "7d");
+            const counts = yield* makeRetentionSweep(team.database, {
+              onlyWorkspaceIds: [team.workspaceId],
+            })(team.files.store, team.messageFiles).pipe(Effect.provideService(Rooms, team.rooms));
+            assert.strictEqual(counts.deleted, 3);
+            assert.deepStrictEqual(shownTexts(yield* rowsOf(team, linked)), ["young"]);
+            // Nothing for Slack: no job, no call.
+            assert.deepStrictEqual(
+              yield* onDatabase(team.database, slackJobsForTests(team.workspaceId)),
+              [],
+            );
+            assert.deepStrictEqual(team.outbound, []);
+
+            // An edit, a reaction and a reply in Slack afterwards change nothing in Zeke.
+            yield* deliver(
+              team,
+              slackEvents.messageChanged(
+                teamId,
+                general,
+                { type: "message", user: dana, text: "edited in Slack", ts: at(1) },
+                recent(10),
+              ),
+            );
+            yield* deliver(
+              team,
+              slackEvents.reaction(teamId, {
+                type: "reaction_added",
+                user: linus.id,
+                reaction: "tada",
+                channel: general,
+                ts: at(1),
+              }),
+            );
+            yield* deliver(
+              team,
+              event(team, { user: dana, text: "late reply", ts: recent(11), thread_ts: at(2) }),
+            );
+            const worked = yield* team.takeQueued();
+            assert.lengthOf(worked, 3);
+            assert.isTrue(worked.every((result) => result.retryInSeconds === null));
+            assert.deepStrictEqual(yield* holdsOf(team), []);
+            const rows = yield* rowsOf(team, linked);
+            assert.deepStrictEqual(shownTexts(rows), ["young"]);
+            assert.isFalse(rows.some((row) => row.text !== "" && row.deletedAt !== null));
+            const page = yield* pageOf(team, linked);
+            assert.deepStrictEqual(
+              page.map((message) => message.text),
+              ["young"],
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
   );
 });

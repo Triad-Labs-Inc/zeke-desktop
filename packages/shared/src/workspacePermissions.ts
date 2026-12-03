@@ -368,6 +368,13 @@ export const canChangeLinkPreviews = (role: WorkspaceRole) => runsWorkspace(role
 export const canSeeStorage = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
+ * Choosing how long messages are kept (`messageRetention.ts`), for the
+ * workspace or one channel's own choice, and reading what a choice would
+ * delete: owners and admins. Everyone sees how long messages are kept.
+ */
+export const canChangeMessageRetention = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
  * What the server answers a refused removal of a preview with
  * ({@link canRemoveLinkPreview}), by why.
  */

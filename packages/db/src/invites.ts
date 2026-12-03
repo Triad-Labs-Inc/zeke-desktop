@@ -1,3 +1,4 @@
+import { retentionForever } from "@zeke/shared/messageRetention";
 import type { GrantableRole } from "@zeke/shared";
 import {
   canCreateInvite,
@@ -323,10 +324,10 @@ interface AcceptedInvite {
 
 /** The answer for a person who is already a member: their row, unchanged. */
 const alreadyAMember = (
-  workspace: { readonly id: string; readonly name: string; readonly linkPreviews: boolean },
+  workspace: Omit<WorkspaceOfMember, "role">,
   role: WorkspaceRole,
 ): AcceptedInvite => ({
-  workspace: { id: workspace.id, name: workspace.name, role, linkPreviews: workspace.linkPreviews },
+  workspace: { ...workspace, role },
   alreadyMember: true,
   slackPersonId: null,
 });
@@ -393,6 +394,7 @@ export const acceptInvite = (input: {
             workspaceId: workspaceInvites.workspaceId,
             workspaceName: workspaces.name,
             linkPreviews: workspaces.linkPreviews,
+            messageRetention: workspaces.messageRetention,
             role: workspaceInvites.role,
             guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
             slackPersonId: workspaceInvites.slackPersonId,
@@ -410,6 +412,7 @@ export const acceptInvite = (input: {
           id: invite.workspaceId,
           name: invite.workspaceName,
           linkPreviews: invite.linkPreviews,
+          messageRetention: invite.messageRetention ?? retentionForever,
         };
 
         const [existing] = yield* lockMemberRows(tx, invite.workspaceId, [input.userId]);
