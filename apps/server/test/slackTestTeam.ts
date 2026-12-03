@@ -139,6 +139,8 @@ export const withSlackTeam = <A, E>(
     readonly authorsPassRows?: number;
     readonly history?: HistorySettings;
     readonly fileCopy?: FileCopyTiming;
+    /** How long one ask of reads from Slack may call Slack. */
+    readonly readsFromSlackBudgetMillis?: number;
     readonly fileDownload?: SlackFileDownloadTiming;
     readonly fileReaderSources?: (
       sources: ReadonlyArray<SlackFileReaderSource>,
@@ -198,6 +200,9 @@ export const withSlackTeam = <A, E>(
           fileStore: files.store,
           ...(options.history === undefined ? {} : { history: options.history }),
           ...(options.fileCopy === undefined ? {} : { fileCopy: options.fileCopy }),
+          ...(options.readsFromSlackBudgetMillis === undefined
+            ? {}
+            : { readsFromSlackBudgetMillis: options.readsFromSlackBudgetMillis }),
           ...(options.fileDownload === undefined ? {} : { fileDownload: options.fileDownload }),
           ...(options.fileReaderSources === undefined
             ? {}

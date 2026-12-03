@@ -125,6 +125,7 @@ import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
 import { makeSlackIpcHandlers, type SlackIpcHandlers } from "./slack/slackIpc.ts";
 import { electronUnreadListener } from "./unread/electronServices.ts";
+import { SlackReads } from "./unread/slackReads.ts";
 import { Unread } from "./unread/Unread.ts";
 import { makeUnreadIpcHandlers, type UnreadIpcHandlers } from "./unread/unreadIpc.ts";
 import { startUpdates } from "./updates/electronServices.ts";
@@ -285,7 +286,8 @@ const startRunner = Effect.sync(() =>
  * unread marks say the person looks at (`Unread.followWatched`), the
  * notification settings follow the accounts, the notifications follow the
  * unread marks (the Dock's badge) and the channel list (a click's
- * channel) and read the settings, and the live connections follow the
+ * channel) and read the settings, the reads from Slack follow the unread
+ * marks (`SlackReads`), and the live connections follow the
  * workspaces and the channel on screen and call the rest, so each is built
  * on top of the ones it follows.
  */
@@ -372,7 +374,8 @@ const servicesLayer = (
   const live = Live.layer({ serverAddress }).pipe(
     Layer.provide([server, LiveSocket.layer, electronLiveListener(appPageUrl())]),
   );
-  return live.pipe(
+  const slackReads = SlackReads.layer.pipe(Layer.provide(server));
+  return Layer.mergeAll(live, slackReads).pipe(
     Layer.provideMerge(
       notifications.pipe(
         Layer.provideMerge(
@@ -583,7 +586,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(
-        yield* Effect.context<Accounts | Join | Unread | Attachments | Slack>(),
+        yield* Effect.context<Accounts | Join | Unread | SlackReads | Attachments | Slack>(),
       );
       const accounts = yield* Accounts;
       const join = yield* Join;
@@ -602,7 +605,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       app.on("before-quit", () => runFork(attachments.removeUnsentUploads));
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
-      followAppWindowFocus((focused) => runFork(unread.windowFocusChanged(focused)));
+      // Focus also asks Slack whether the person read anything there (`SlackReads`).
+      const slackReads = yield* SlackReads;
+      followAppWindowFocus((focused) => {
+        runFork(unread.windowFocusChanged(focused));
+        runFork(slackReads.windowFocusChanged(focused));
+      });
       // Links that arrived earlier wait in `appLinks` until now.
       appLinks.deliverTo({
         signIn: (code) => runFork(accounts.completeSignIn(code)),

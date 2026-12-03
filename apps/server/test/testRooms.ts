@@ -7,6 +7,7 @@ import {
   type LinkPreviewFetch,
   linkPreviewLimits,
   reactionLimit,
+  slackReadsLimit,
   type WindowLimit,
 } from "../src/live/windowLimits.ts";
 import {
@@ -49,6 +50,18 @@ export interface RecordedRooms {
    */
   readonly slackDownloads: Map<string, SlackDownloadLimits>;
   /**
+   * The rooms' windows of asks of reads from Slack, by workspace: a test
+   * clears it to start a new minute, as the room would after its window.
+   */
+  readonly slackReads: Map<string, Map<string, LimitWindow>>;
+  /** The workspace and user of every ask of reads from Slack a route asked a room to count. */
+  readonly slackReadsAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
+  /**
+   * What the rooms answer an ask of reads from Slack with, when a test sets
+   * it (a room that fails or never answers); their own count otherwise.
+   */
+  readonly slackReadsAnswer: { current: Effect.Effect<boolean, unknown> | undefined };
+  /**
    * Background work runs inline unless a test sets `hold`: then it waits in
    * `held` until the test runs it, so the test sees what a request or a
    * queue message did before its background work.
@@ -87,6 +100,10 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     slackDownloads.set(workspaceId, limits);
     return limits;
   };
+  // The rooms' windows of asks of reads from Slack, per workspace, by the wall clock.
+  const slackReads = new Map<string, Map<string, LimitWindow>>();
+  const slackReadsAsks: RecordedRooms["slackReadsAsks"] = [];
+  const slackReadsAnswer: RecordedRooms["slackReadsAnswer"] = { current: undefined };
   const rooms = Rooms.make({
     forward: (workspaceId, request) =>
       Effect.sync(() => {
@@ -112,6 +129,16 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
       }),
     admitSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => admitSlackDownloadOf(slackDownloadsOf(workspaceId), lease, Date.now())),
+    admitSlackReads: (workspaceId, userId) =>
+      Effect.suspend(() => {
+        slackReadsAsks.push({ workspaceId, userId });
+        if (slackReadsAnswer.current !== undefined) {
+          return slackReadsAnswer.current;
+        }
+        const held = slackReads.get(workspaceId) ?? new Map<string, LimitWindow>();
+        slackReads.set(workspaceId, held);
+        return Effect.succeed(admitOf(held, userId, Date.now(), slackReadsLimit));
+      }),
     releaseSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => releaseSlackDownloadOf(slackDownloadsOf(workspaceId), lease)),
     inBackground: (effect) =>
@@ -128,6 +155,9 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     reactionAsks,
     linkPreviewAsks,
     slackDownloads,
+    slackReads,
+    slackReadsAsks,
+    slackReadsAnswer,
     background,
   };
 };

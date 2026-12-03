@@ -197,7 +197,11 @@ import {
 } from "./slack/slackHistory.ts";
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
 import { makeSlackOutbound, type OutboundResult } from "./slack/slackOutbound.ts";
-import { makeSlackReadMarks, type ReadMarkResult } from "./slack/slackReadMarks.ts";
+import {
+  makeSlackReadMarks,
+  type ReadMarkResult,
+  type ReadsFromSlack,
+} from "./slack/slackReadMarks.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 import { type FileCopyTiming, type FileStepResult, makeSlackFiles } from "./slack/slackFiles.ts";
 import {
@@ -989,6 +993,21 @@ export class Slack extends Context.Service<
     readonly markReadInSlack: (key: SlackReadMarkKey) => Effect.Effect<void>;
 
     /**
+     * Reads from Slack for the member (`POST …/slack/account/reads`): reads
+     * their own cursor in at most `slackReadsPerRun` linked channels that
+     * show unread for them, and moves their read positions forward to
+     * match (`slack/slackReadMarks.ts`). Answers how many channels it
+     * checked and where it moved, for the route to tell the person's apps;
+     * nothing on a server without Slack set up. `admit` counts the ask in
+     * the room, run only once there is a channel to ask Slack about: no
+     * means nothing is asked.
+     */
+    readonly readFromSlack: (
+      member: WorkspaceMember,
+      admit: Effect.Effect<boolean>,
+    ) => Effect.Effect<ReadsFromSlack, WorkspacesUnavailable>;
+
+    /**
      * The read marks for Slack of one live queue batch, as its consumer:
      * answers when each one's queue message should come back.
      */
@@ -1138,6 +1157,7 @@ export class Slack extends Context.Service<
       Effect.succeed(jobIds.map((jobId) => ({ jobId, retryInSeconds: null }))),
     sendToSlack: () => Effect.void,
     markReadInSlack: () => Effect.void,
+    readFromSlack: () => Effect.succeed({ checked: 0, moved: [] }),
     takeReadMarks: (keys) => Effect.succeed(keys.map((key) => ({ key, retryInSeconds: null }))),
     sweepInbox: Effect.void,
     rewriteAuthors: () => Effect.void,
@@ -1180,6 +1200,8 @@ export class Slack extends Context.Service<
       readonly history?: HistorySettings;
       /** How long a Slack file's copy may stall, and take in all (tests make them short). */
       readonly fileCopy?: FileCopyTiming;
+      /** How long one ask of reads from Slack may call Slack (tests make it short). */
+      readonly readsFromSlackBudgetMillis?: number;
       /** How long a download of a Slack file may take before it streams (tests make it short). */
       readonly fileDownload?: SlackFileDownloadTiming;
       /**
@@ -1831,6 +1853,9 @@ export class Slack extends Context.Service<
             ),
       tellChanged: (workspaceId) => tellChanged(workspaceId, false),
       ...(options.sweepOnly === undefined ? {} : { sweepOnly: options.sweepOnly }),
+      ...(options.readsFromSlackBudgetMillis === undefined
+        ? {}
+        : { readsFromSlackBudgetMillis: options.readsFromSlackBudgetMillis }),
     });
 
     const inbox = makeSlackInbox({
@@ -2872,6 +2897,11 @@ export class Slack extends Context.Service<
       sendToSlack: (jobIds) => options.work.enqueueOutbound(jobIds),
 
       markReadInSlack: readMarks.markSoon,
+
+      readFromSlack: (member, admit) =>
+        setUp === undefined
+          ? Effect.succeed({ checked: 0, moved: [] })
+          : readMarks.readFromSlack(member, admit).pipe(Effect.catchTags(databaseFailures)),
 
       takeReadMarks: readMarks.take,
 

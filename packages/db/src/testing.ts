@@ -1370,9 +1370,12 @@ export const insertSlackMessagesForTests = (input: {
   readonly slackChannelId: string;
   readonly authorUserId: string;
   readonly tses: ReadonlyArray<string>;
+  /** Marks them as the Slack history copy's rows (`copied_from_slack`). */
+  readonly copiedFromSlack?: boolean;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    const copied = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
         sql`with given as (
@@ -1383,9 +1386,9 @@ export const insertSlackMessagesForTests = (input: {
           ),
           ${latestForTests(input.channelId)},
           written as (
-            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, position)
+            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, copied_from_slack, position)
             select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
-              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts,
+              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts, ${copied}::boolean,
               latest.first_position + 2 * (given.n - 1)
             from given, latest
             returning id, text
@@ -1394,6 +1397,56 @@ export const insertSlackMessagesForTests = (input: {
           select ${input.workspaceId}::uuid, ${input.slackChannelId}, ${input.channelId}::uuid,
             substr(written.text, 6), written.id, 'slack'
           from written`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Sets the state of a workspace's post jobs to Slack for `messageId`, as
+ * the consumer would at their end (`done` with no map row: a files share
+ * Slack answered with no message). For tests only.
+ */
+export const setSlackPostStateForTests = (input: {
+  readonly workspaceId: string;
+  readonly messageId: string;
+  readonly state: "queued" | "done" | "skipped" | "failed";
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackOutbound)
+      .set({
+        state: input.state,
+        failure: input.state === "failed" ? "unavailable" : null,
+        doneAt: input.state === "done" || input.state === "skipped" ? sql`now()` : null,
+      })
+      .where(
+        and(
+          eq(slackOutbound.workspaceId, input.workspaceId),
+          eq(slackOutbound.messageId, input.messageId),
+          eq(slackOutbound.kind, "post"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Forgets that a Slack user is in a Slack channel, as Zeke's next read of
+ * their channels would once they left it there. For tests only.
+ */
+export const forgetSlackChannelMemberForTests = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+  readonly slackUserId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`delete from slack_channel_members
+          where workspace_id = ${input.workspaceId}::uuid
+            and slack_channel_id = ${input.slackChannelId}
+            and slack_user_id = ${input.slackUserId}`,
       )
       .pipe(Effect.mapError(toDatabaseError));
   });

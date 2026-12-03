@@ -4,13 +4,14 @@ import {
   slackDownloadStartLimit,
   slackDownloadWindowSeconds,
 } from "@zeke/shared";
+import { slackReadsRoomWindowSeconds } from "@zeke/shared/slackReadMarks";
 
 /**
  * The rooms' fixed-window limits, as pure functions: at most `limit`
  * requests of one person per window of `windowSeconds`, the window
  * starting at their first request. The Worker asks the room before the
  * work (`Rooms.admitReaction`, `Rooms.admitLinkPreview`,
- * `Rooms.admitSlackDownload`), since a Worker keeps nothing between
+ * `Rooms.admitSlackDownload`, `Rooms.admitSlackReads`), since a Worker keeps nothing between
  * requests and the room is the one place of a workspace that does.
  * `Room.ts` keeps the windows in memory only, as it does the connections'
  * rate limits: hibernation starts fresh windows, letting a few more
@@ -55,6 +56,17 @@ export const linkPreviewLimits: Readonly<Record<LinkPreviewFetch, WindowLimit>> 
 export const slackDownloadStartWindow: WindowLimit = {
   limit: slackDownloadStartLimit,
   windowSeconds: slackDownloadWindowSeconds,
+};
+
+/**
+ * A person's asks for reads from Slack (`POST …/slack/account/reads`):
+ * one per `slackReadsRoomWindowSeconds`, a little shorter than the
+ * desktop app's own spacing (`slackReadsFocusSpacingSeconds`, beside it),
+ * so an app that asks more often (or a script) costs no Slack call.
+ */
+export const slackReadsLimit: WindowLimit = {
+  limit: 1,
+  windowSeconds: slackReadsRoomWindowSeconds,
 };
 
 /** One person's window: when it started, and how many requests it took. */

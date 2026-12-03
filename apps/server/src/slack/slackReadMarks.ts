@@ -1,12 +1,16 @@
 import {
+  type ChannelAccess,
   claimSlackReadMark,
   type Database,
   type DatabaseError,
   type EncryptedSlackToken,
+  findChannelAccess,
   holdSlackReadMark,
   isSlackTs,
   isSlackTsAfter,
   listLostSlackReadMarks,
+  listSlackReadCandidates,
+  markChannelReadFromSlack,
   pauseSlackMethod,
   postponeSlackReadMark,
   readSlackReadMarkFacts,
@@ -14,13 +18,14 @@ import {
   saveSlackReadMark,
   slackPauseLeft,
   type SlackReadMarkKey,
+  type WorkspaceMember,
 } from "@zeke/db";
 import {
   grantsReadMarks,
   slackReadMarkDelaySeconds,
   slackReadMarkSpacingSeconds,
 } from "@zeke/shared/slackReadMarks";
-import { Effect, Predicate, type Redacted, Result } from "effect";
+import { Clock, Effect, Predicate, type Redacted, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
 import type { SlackWork } from "./slackWork.ts";
@@ -59,7 +64,13 @@ import type { SlackWork } from "./slackWork.ts";
  * read tries again.
  *
  * Slack sends nothing back when someone reads in Slack (its `*_marked`
- * events are RTM only), so reading in Slack does not clear Zeke's unread.
+ * events are RTM only), so the other direction is asked for: the desktop
+ * app calls `POST …/slack/account/reads` now and then, and
+ * {@link SlackReadMarks.readFromSlack} reads the person's own cursor in
+ * the linked channels that show unread for them and moves their Zeke read
+ * position forward to match (`slackReadsFromSlack.ts` in `@zeke/db` says
+ * the rules). It queues no read mark, so the two never loop: both only
+ * move forward, and a read mark reads Slack's cursor first.
  *
  * Logs are fixed sentences: never a name, a `ts`, a token or an id.
  */
@@ -91,6 +102,8 @@ export interface SlackReadMarksDeps {
   readonly tellChanged: (workspaceId: string) => Effect.Effect<void>;
   /** The workspaces the sweep acts on; every one when left out (tests name theirs). */
   readonly sweepOnly?: ReadonlyArray<string>;
+  /** How long one ask of reads from Slack may call Slack (tests make it short). */
+  readonly readsFromSlackBudgetMillis?: number;
 }
 
 /** How long a mark waits when Slack is out of reach. */
@@ -103,6 +116,24 @@ const unavailableWaitSeconds = 60;
  * runs while nobody reads, and no read spends a Tier 3 call on a refusal.
  */
 const notInChannelWaitSeconds = 60 * 60;
+
+/**
+ * How long one ask of reads from Slack may spend calling Slack: inside a
+ * request, so a slow Slack never holds the desktop's call long. The
+ * channels left are asked again at the next ask.
+ */
+const defaultReadsFromSlackBudgetMillis = 8_000;
+
+/** What one ask of reads from Slack did. */
+export interface ReadsFromSlack {
+  /** How many channels Slack was asked about. */
+  readonly checked: number;
+  /** The channels whose read position moved, for the route to tell the person's apps. */
+  readonly moved: ReadonlyArray<{
+    readonly access: ChannelAccess;
+    readonly lastReadSequence: number;
+  }>;
+}
 
 /** The most lost marks one hourly sweep sends again. */
 const sweepReadMarks = 200;
@@ -289,7 +320,98 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       ),
     );
 
+  /**
+   * Reads from Slack for `member` (`slackReadsFromSlack.ts` in `@zeke/db`
+   * says which channels and where to). Once there is a channel to ask
+   * about, `admit` counts the ask (the room's limit); refused, nothing is
+   * asked. Then, for each candidate in turn, within
+   * {@link defaultReadsFromSlackBudgetMillis}, reads the person's own cursor
+   * (`conversations.info`) with their own token and moves the read
+   * position forward to it. A pause of `conversations.info`, a 429
+   * (saved for every consumer) or Slack out of reach ends the ask; a
+   * refusal, a person not in the Slack channel, an answer with no cursor
+   * (or one that does not read), or a channel whose access is gone skips
+   * that channel quietly; a dead token marks the account
+   * (`withMarkToken`) and is skipped.
+   */
+  const readFromSlack = (
+    member: WorkspaceMember,
+    admit: Effect.Effect<boolean>,
+  ): Effect.Effect<ReadsFromSlack, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      const candidates = yield* run(listSlackReadCandidates(member));
+      const moved: Array<ReadsFromSlack["moved"][number]> = [];
+      let checked = 0;
+      // Nothing to ask Slack about: the room is not woken to count it.
+      if (candidates.length === 0 || !(yield* admit)) {
+        return { checked, moved };
+      }
+      const deadline =
+        (yield* Clock.currentTimeMillis) +
+        (deps.readsFromSlackBudgetMillis ?? defaultReadsFromSlackBudgetMillis);
+      for (const candidate of candidates) {
+        if ((yield* Clock.currentTimeMillis) >= deadline) {
+          break;
+        }
+        if ((yield* run(slackPauseLeft(member.workspaceId, "conversations.info"))) > 0) {
+          break;
+        }
+        const key = {
+          workspaceId: member.workspaceId,
+          channelId: candidate.channelId,
+          userId: member.userId,
+        };
+        checked += 1;
+        const info = yield* callAs(key, candidate.token, (token) =>
+          slackApi.channelInfo(token, candidate.slackChannelId),
+        );
+        if (Result.isFailure(info)) {
+          if (Predicate.isTagged(info.failure, "SlackRateLimited")) {
+            yield* run(
+              pauseSlackMethod(
+                member.workspaceId,
+                "conversations.info",
+                info.failure.retryAfterSeconds,
+              ),
+            );
+            yield* Effect.logWarning("Reading reads from Slack was rate limited; it waits.");
+            break;
+          }
+          if (Predicate.isTagged(info.failure, "SlackUnavailable")) {
+            // Slack out of reach for one call is likely out for the next.
+            break;
+          }
+          continue;
+        }
+        const lastRead = info.success.lastRead;
+        if (info.success.isMember === false || lastRead === null || !isSlackTs(lastRead)) {
+          continue;
+        }
+        const access = yield* run(findChannelAccess(member, candidate.channelId)).pipe(
+          Effect.catchTags({
+            NotAWorkspaceMember: () => Effect.undefined,
+            NoChannelAccess: () => Effect.undefined,
+          }),
+        );
+        if (access === undefined) {
+          continue;
+        }
+        const read = yield* run(
+          markChannelReadFromSlack(access, {
+            slackChannelId: candidate.slackChannelId,
+            lastReadTs: lastRead,
+          }),
+        );
+        if (read?.moved === true) {
+          moved.push({ access, lastReadSequence: read.lastReadSequence });
+        }
+      }
+      return { checked, moved };
+    });
+
   return {
+    readFromSlack,
+
     /**
      * The read marks of one batch, each key once: answers when each key's
      * queue messages should come back (`null` to drop them).
