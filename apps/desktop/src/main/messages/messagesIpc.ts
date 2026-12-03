@@ -1,3 +1,4 @@
+import { maxLinkPreviewsPerMessage } from "@zeke/shared/linkPreviewRules";
 import {
   AccountId,
   ChannelId,
@@ -94,11 +95,13 @@ const decodeReaction = Schema.decodeUnknownOption(
 /** A one-shot target of the channel on screen the window acted on, by its number. */
 // A preview names its link as the message's text links it; the main
 // process acts only on a preview of the person's own message with that link.
-const decodeRemovePreview = Schema.decodeUnknownOption(
+const decodeRemovePreviews = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onChannel,
     messageId: MessageId,
-    url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(linkUrlMaxLength)),
+    urls: Schema.Array(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(linkUrlMaxLength)),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(maxLinkPreviewsPerMessage)),
   }),
 );
 
@@ -349,16 +352,16 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.emoji,
         ),
     ),
-    [IpcChannel.removeLinkPreview]: withRequest(
-      decodeRemovePreview,
-      "a link preview to remove",
+    [IpcChannel.removeLinkPreviews]: withRequest(
+      decodeRemovePreviews,
+      "link previews to remove",
       (request) =>
-        messages.removeLinkPreview(
+        messages.removeLinkPreviews(
           request.accountId,
           request.workspaceId,
           request.channelId,
           request.messageId,
-          request.url,
+          request.urls,
         ),
     ),
     [IpcChannel.showLinkPreviews]: withRequest(

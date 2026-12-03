@@ -210,7 +210,7 @@ export interface MessageActions {
   /** Dismiss on a press of a reaction that did not take: the pill stays as the server has it. */
   readonly dismissReactionFailure: (messageId: string, emoji: string) => Promise<unknown>;
   /** The author's ×: removes the preview of link `url` of their message `messageId`. */
-  readonly removeLinkPreview: (messageId: string, url: string) => Promise<unknown>;
+  readonly removeLinkPreviews: (messageId: string, urls: ReadonlyArray<string>) => Promise<unknown>;
   /** More › Show previews: brings back every preview the author removed of `messageId`. */
   readonly showLinkPreviews: (messageId: string) => Promise<unknown>;
   /** Try again on a Remove preview or Show previews that did not take. */
@@ -277,8 +277,10 @@ export function useMessageActions(
         act(() =>
           window.zeke.dismissReactionFailure(accountId, workspaceId, channelId, messageId, emoji),
         ),
-      removeLinkPreview: (messageId: string, url: string) =>
-        act(() => window.zeke.removeLinkPreview(accountId, workspaceId, channelId, messageId, url)),
+      removeLinkPreviews: (messageId: string, urls: ReadonlyArray<string>) =>
+        act(() =>
+          window.zeke.removeLinkPreviews(accountId, workspaceId, channelId, messageId, urls),
+        ),
       showLinkPreviews: (messageId: string) =>
         act(() => window.zeke.showLinkPreviews(accountId, workspaceId, channelId, messageId)),
       retryLinkPreviewChange: (messageId: string) =>

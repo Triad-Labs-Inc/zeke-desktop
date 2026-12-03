@@ -904,6 +904,22 @@ describe("layout 19: link previews", () => {
       [1, [ledger], true],
       [3, null, null],
     ]);
+    // A preview's page texts written over leave the files as an edit's text does.
+    database.takeTextOverwritten();
+    database.saveChanges(
+      engine,
+      generalId,
+      [{ ...written(3), change: 3, linkPreviews: [loading] }],
+      { from: 2, reached: 3 },
+    );
+    assert.isFalse(database.takeTextOverwritten());
+    database.saveChanges(
+      engine,
+      generalId,
+      [{ ...written(1), change: 4, linkPreviewsRemoved: true }],
+      { from: 3, reached: 4 },
+    );
+    assert.isTrue(database.takeTextOverwritten());
     database.close();
   });
 

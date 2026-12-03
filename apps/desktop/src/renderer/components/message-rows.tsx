@@ -87,12 +87,13 @@ import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
 import { useFilesHeight, useLinkPreviewsHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
-import { LinkPreviews, type ListPreviewing } from "./link-preview.tsx";
+import { LinkPreviews, type ListPreviewing, type PreviewActions } from "./link-preview.tsx";
 import {
-  linkPreviewsKeyOf,
-  linkPreviewsOfKey,
   previewChangeLine,
   previewChangeOfKey,
+  rowPreviewsKeyOf,
+  type RowPreviews,
+  rowPreviewsOfKey,
 } from "../lib/linkPreviews.ts";
 import {
   OpenInSlack,
@@ -346,15 +347,9 @@ export function MessageRows({
         onReact={reacting.onReact}
         onRetryReaction={reacting.onRetry}
         onDismissReaction={reacting.onDismiss}
-        linkPreviewsKey={previewing.off ? null : linkPreviewsKeyOf(message.linkPreviews)}
-        linkPreviewsRemoved={!previewing.off && message.linkPreviewsRemoved === true}
-        canRemovePreviews={!previewing.off && previewing.canPost && message.isOwn && !fromSlack}
+        previewsKey={rowPreviewsKeyOf(message, previewing.canPost)}
         previewChangeKey={previewing.changes.get(message.id) ?? null}
-        onRemovePreview={previewing.onRemove}
-        onRemovePreviews={previewing.onRemoveAll}
-        onShowPreviews={previewing.onShow}
-        onRetryPreviewChange={previewing.onRetry}
-        onDismissPreviewFailure={previewing.onDismiss}
+        previewActions={previewing.actions}
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
@@ -693,15 +688,9 @@ const MessageRow = memo(function MessageRow({
   onReact,
   onRetryReaction,
   onDismissReaction,
-  linkPreviewsKey,
-  linkPreviewsRemoved,
-  canRemovePreviews,
+  previewsKey,
   previewChangeKey,
-  onRemovePreview,
-  onRemovePreviews,
-  onShowPreviews,
-  onRetryPreviewChange,
-  onDismissPreviewFailure,
+  previewActions,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -805,19 +794,15 @@ const MessageRow = memo(function MessageRow({
   onReact: (messageId: string, emoji: string, on: boolean) => void;
   onRetryReaction: (messageId: string, emoji: string) => Promise<unknown>;
   onDismissReaction: (messageId: string, emoji: string) => Promise<unknown>;
-  /** Its link previews, as `linkPreviewsKeyOf` writes them; `null` for none or while they are off. */
-  linkPreviewsKey: string | null;
-  /** Its author removed some of its previews: their More offers "Show previews". */
-  linkPreviewsRemoved: boolean;
-  /** Whether the person may remove and show its previews: its author, from Zeke, who may post. */
-  canRemovePreviews: boolean;
+  /**
+   * Its link previews and whether the person may remove and show them, as
+   * `rowPreviewsKeyOf` writes them; `null` when it draws nothing of them.
+   */
+  previewsKey: string | null;
   /** The person's change of its previews not answered or not done, as `previewChangesByMessage` writes it. */
   previewChangeKey: string | null;
-  onRemovePreview: (messageId: string, url: string) => Promise<unknown>;
-  onRemovePreviews: (messageId: string, urls: ReadonlyArray<string>) => void;
-  onShowPreviews: (messageId: string) => void;
-  onRetryPreviewChange: (messageId: string) => Promise<unknown>;
-  onDismissPreviewFailure: (messageId: string) => Promise<unknown>;
+  /** The list's calls for previews, the same object for the list's life. */
+  previewActions: PreviewActions;
 }) {
   const time = formatTime(sentAt);
   const deleting = deleteStatus === "deleting";
@@ -848,9 +833,9 @@ const MessageRow = memo(function MessageRow({
   const previewChange = useMemo(() => previewChangeOfKey(previewChangeKey), [previewChangeKey]);
   const previewFailedShown = previewChange?.status === "failed" && !deleting;
   const announcePreviewFailed = useAnnouncedLine(previewFailedShown);
-  const linkPreviews = useMemo(() => linkPreviewsOfKey(linkPreviewsKey), [linkPreviewsKey]);
+  const rowPreviews = useMemo(() => rowPreviewsOfKey(previewsKey), [previewsKey]);
   // In the list's column: renders the row only when the cards' height changes.
-  const linkPreviewsHeight = useLinkPreviewsHeight(linkPreviews);
+  const linkPreviewsHeight = useLinkPreviewsHeight(rowPreviews.previews);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   // Nothing about reactions while it is being deleted: it is on its way out.
@@ -1008,23 +993,21 @@ const MessageRow = memo(function MessageRow({
             onOpenSlackFile={onOpenSlackFile}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
-          {linkPreviewsKey === null ? null : (
-            <LinkPreviews
-              messageId={messageId}
-              previewsKey={linkPreviewsKey}
-              canRemove={canRemovePreviews && !deleting}
-              onRemove={onRemovePreview}
-              onOpenLink={onOpenLink}
-            />
-          )}
+          <LinkPreviews
+            messageId={messageId}
+            previews={rowPreviews.previews}
+            canRemove={rowPreviews.mayChange && !deleting}
+            onRemove={previewActions.onRemove}
+            onOpenLink={onOpenLink}
+          />
           {previewFailedShown ? (
             <FailedChangeLine
               messageId={messageId}
               line={previewChangeLine(previewChange.action, previewChange.problem)}
               announce={announcePreviewFailed}
               retrying={previewChange.action === "remove" ? "Removing" : "Showing"}
-              onRetry={onRetryPreviewChange}
-              onCancel={onDismissPreviewFailure}
+              onRetry={previewActions.onRetry}
+              onCancel={previewActions.onDismiss}
               cancelLabel="Dismiss"
               cancelling="Dismissing"
             />
@@ -1146,12 +1129,9 @@ const MessageRow = memo(function MessageRow({
             canReact={canReact}
             onAddReaction={onAddReaction}
             onReact={onReact}
-            linkPreviewsKey={linkPreviewsKey}
-            linkPreviewsRemoved={linkPreviewsRemoved}
-            canRemovePreviews={canRemovePreviews}
+            previews={rowPreviews}
             previewChangeOut={previewChange?.status === "out"}
-            onRemovePreviews={onRemovePreviews}
-            onShowPreviews={onShowPreviews}
+            previewActions={previewActions}
           />
         ) : (
           <MessageBarStandIn />
@@ -1201,12 +1181,9 @@ function RowBar({
   canReact,
   onAddReaction,
   onReact,
-  linkPreviewsKey,
-  linkPreviewsRemoved,
-  canRemovePreviews,
+  previews,
   previewChangeOut,
-  onRemovePreviews,
-  onShowPreviews,
+  previewActions,
 }: {
   messageId: string;
   /** Mounted but out of sight: it holds the focus while another row shows its bar. */
@@ -1228,13 +1205,11 @@ function RowBar({
   canReact: boolean;
   onAddReaction: (messageId: string, fromBar: boolean, opener: HTMLElement) => void;
   onReact: (messageId: string, emoji: string, on: boolean) => void;
-  linkPreviewsKey: string | null;
-  linkPreviewsRemoved: boolean;
-  canRemovePreviews: boolean;
+  /** Its previews and whether the person may remove and show them (`rowPreviewsOfKey`). */
+  previews: RowPreviews;
   /** A change of its previews is on its way: "Show previews" waits for it. */
   previewChangeOut: boolean;
-  onRemovePreviews: (messageId: string, urls: ReadonlyArray<string>) => void;
-  onShowPreviews: (messageId: string) => void;
+  previewActions: PreviewActions;
 }) {
   const { people, inChannel } = useMentionPeople();
   const blocked = useRowsBlocked();
@@ -1287,25 +1262,25 @@ function RowBar({
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
-        {canRemovePreviews && linkPreviewsKey !== null ? (
+        {previews.mayChange && previews.previews.length > 0 ? (
           <DropdownMenuItem
             disabled={blocked.edit !== null}
             description={blocked.edit}
             onSelect={() =>
-              onRemovePreviews(
+              void previewActions.onRemove(
                 messageId,
-                linkPreviewsOfKey(linkPreviewsKey).map((preview) => preview.url),
+                previews.previews.map((preview) => preview.url),
               )
             }
           >
             Remove previews
           </DropdownMenuItem>
         ) : null}
-        {canRemovePreviews && linkPreviewsRemoved ? (
+        {previews.mayChange && previews.removed ? (
           <DropdownMenuItem
             disabled={blocked.edit !== null || previewChangeOut}
             description={blocked.edit}
-            onSelect={() => onShowPreviews(messageId)}
+            onSelect={() => previewActions.onShow(messageId)}
           >
             Show previews
           </DropdownMenuItem>

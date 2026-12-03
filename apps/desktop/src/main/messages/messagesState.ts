@@ -381,9 +381,10 @@ export const heldSlackFileIn = (
  * `messageId` with a `picture` the server may serve (`hasImage`,
  * `hasIcon`), in the main list or the open thread of `key`, the channel on
  * screen: the main process fetches a preview's picture only for a card the
- * window draws. Answers the preview's link, which names what the picture
- * belongs to (an edit can give the position another link), or
- * `undefined`. No request.
+ * window draws. Answers the preview's link and the message's change,
+ * which together name the picture (an edit can give the position another
+ * link, and a page read again stamps the message), or `undefined`. No
+ * request.
  */
 export const heldLinkPreviewIn = (
   state: MessagesState,
@@ -391,7 +392,7 @@ export const heldLinkPreviewIn = (
   messageId: string,
   position: number,
   picture: "image" | "icon",
-): string | undefined => {
+): { readonly url: string; readonly change: number } | undefined => {
   if (state.channel === undefined || !isOnScreen(state, key)) {
     return undefined;
   }
@@ -403,7 +404,7 @@ export const heldLinkPreviewIn = (
   return preview !== undefined &&
     preview.state === "ready" &&
     (picture === "image" ? preview.hasImage : preview.hasIcon)
-    ? preview.url
+    ? { url: preview.url, change: message.change }
     : undefined;
 };
 

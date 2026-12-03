@@ -26,6 +26,12 @@ export interface SettingsSectionEntry {
   readonly group?: "workspace";
   /** `wide` for a section whose content needs 760 pixels, not 600. */
   readonly width?: "wide";
+  /**
+   * For a workspace section only some may change: whether someone of
+   * that role in the selected workspace sees it listed (the rule of
+   * `workspacePermissions.ts`). Missing lists it for everyone.
+   */
+  readonly listedFor?: (role: WorkspaceRole) => boolean;
 }
 
 /**
@@ -54,6 +60,8 @@ const settingsSections = {
     icon: MessageSquareIcon,
     description: "For everyone in this workspace.",
     group: "workspace",
+    // Its one setting, "Show link previews", is owners' and admins'.
+    listedFor: canChangeLinkPreviews,
   },
 } satisfies Record<string, SettingsSectionEntry>;
 
@@ -73,11 +81,10 @@ export const settingsSectionOf = (id: SettingsSection): SettingsSectionEntry =>
 
 /**
  * Whether the selected workspace's section `id` is listed for someone of
- * `role` there: Messages (its link previews switch) only for owners and
- * admins (`canChangeLinkPreviews`); Slack for everyone.
+ * `role` there, as its entry's `listedFor` says (everyone without one).
  */
 export const isWorkspaceSectionListed = (id: SettingsSection, role: WorkspaceRole): boolean =>
-  id === "messages" ? canChangeLinkPreviews(role) : true;
+  (settingsSectionOf(id).listedFor ?? (() => true))(role);
 
 /**
  * A page inside a section, shown in its place with a back row to the

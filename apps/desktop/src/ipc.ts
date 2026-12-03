@@ -139,7 +139,7 @@ export const IpcChannel = {
   setReaction: "messages:set-reaction",
   retryReaction: "messages:retry-reaction",
   dismissReactionFailure: "messages:dismiss-reaction-failure",
-  removeLinkPreview: "messages:remove-link-preview",
+  removeLinkPreviews: "messages:remove-link-previews",
   showLinkPreviews: "messages:show-link-previews",
   retryLinkPreviewChange: "messages:retry-link-preview-change",
   dismissLinkPreviewFailure: "messages:dismiss-link-preview-failure",
@@ -354,7 +354,7 @@ export const messagesChannels = [
   IpcChannel.setReaction,
   IpcChannel.retryReaction,
   IpcChannel.dismissReactionFailure,
-  IpcChannel.removeLinkPreview,
+  IpcChannel.removeLinkPreviews,
   IpcChannel.showLinkPreviews,
   IpcChannel.retryLinkPreviewChange,
   IpcChannel.dismissLinkPreviewFailure,
@@ -1080,22 +1080,24 @@ export interface ZekeApi {
     emoji: string,
   ): Promise<MessagesViewEncoded>;
   /**
-   * The author's Remove preview: hides the preview of link `url` (as the
-   * preview names it) of their message `messageId` for everyone. It shows
-   * at once (the card leaves the message's `linkPreviews`), goes to the
-   * server apart from this call, and a failure shows in
+   * The author's Remove preview (one link, the card's ×) or Remove
+   * previews (every card, More): hides the previews of the links `urls`
+   * (as the previews name them, at most three) of their message
+   * `messageId` for everyone. It shows at once (the cards leave the
+   * message's `linkPreviews`), goes to the server apart from this call,
+   * one link after another, and a failure shows in
    * `channel.linkPreviewChanges`. It needs the server: never queued.
-   * Nothing for a channel no longer on screen or a message that is not the
-   * person's own message from Zeke.
+   * Nothing for a channel no longer on screen or a message whose previews
+   * the person may not change (`mayChangeLinkPreviews`).
    */
-  removeLinkPreview(
+  removeLinkPreviews(
     accountId: string,
     workspaceId: string,
     channelId: string,
     messageId: string,
-    url: string,
+    urls: ReadonlyArray<string>,
   ): Promise<MessagesViewEncoded>;
-  /** The author's Show previews: brings back every preview they removed of `messageId`. As {@link removeLinkPreview}. */
+  /** The author's Show previews: brings back every preview they removed of `messageId`. As {@link removeLinkPreviews}. */
   showLinkPreviews(
     accountId: string,
     workspaceId: string,

@@ -1889,6 +1889,41 @@ describe("Link preview pictures through the app's scheme", () => {
       }),
   );
 
+  it.effect(
+    "asks again once the message changed (its page read again), never from the older picture",
+    () =>
+      Effect.gen(function* () {
+        const { setup, message, pictures, asked, pictureAddressOf } = previewWorld();
+        const answers = yield* run(setup, () =>
+          Effect.gen(function* () {
+            const first = yield* askScheme(pictureAddressOf(0, "image"));
+            pictures.set(`${message.id}/0/image`, {
+              bytes: pngBytes(5000, 1200, 630),
+              type: "image/png",
+            });
+            // The server read the page again: the message takes the next change.
+            message.change = setup.messageRoutes.latestChangeOf(message.channelId) + 1;
+            const key = {
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              channelId: setup.general.id,
+            };
+            yield* (yield* Messages).messagesChanged(key, message.change);
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.messages.find((candidate) => candidate.id === message.id)?.change ===
+                message.change,
+            );
+            const second = yield* askScheme(pictureAddressOf(0, "image"));
+            return [first, second] as const;
+          }),
+        );
+        assert.deepStrictEqual(bytesOf(answers[0]), Array.from(pngBytes(4000, 1200, 630)));
+        assert.deepStrictEqual(bytesOf(answers[1]), Array.from(pngBytes(5000, 1200, 630)));
+        assert.deepStrictEqual(asked(), ["0/image", "0/image"]);
+      }),
+  );
+
   it.effect("waits for the connection: a picture the server could not answer is not kept", () =>
     Effect.gen(function* () {
       const { setup, asked, pictureAddressOf } = previewWorld();

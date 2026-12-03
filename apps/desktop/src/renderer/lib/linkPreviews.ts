@@ -1,5 +1,10 @@
-import type { LinkPreviewChangeView, LinkPreviewProblem, LinkPreviewView } from "@zeke/shared";
-import { maxLinkPreviewsPerMessage } from "@zeke/shared/linkPreviewRules";
+import type {
+  LinkPreviewChangeView,
+  LinkPreviewProblem,
+  LinkPreviewView,
+  MessageViewEncoded,
+} from "@zeke/shared";
+import { mayChangeLinkPreviews, maxLinkPreviewsPerMessage } from "@zeke/shared/linkPreviewRules";
 
 /**
  * Link previews in the window, as pure functions: how a row carries a
@@ -70,6 +75,63 @@ export const linkPreviewsOfKey = (key: string | null): ReadonlyArray<ShownLinkPr
   return Array.isArray(value)
     ? value.filter(isShownPreview).slice(0, maxLinkPreviewsPerMessage)
     : [];
+};
+
+/** What a row draws of its message's previews: the cards, and whether its author's items show. */
+export interface RowPreviews {
+  readonly previews: ReadonlyArray<ShownLinkPreview>;
+  /** Its author removed some (`MessageView.linkPreviewsRemoved`): "Show previews". */
+  readonly removed: boolean;
+  /** The person may remove and show them (`mayChangeLinkPreviews`, while they may post). */
+  readonly mayChange: boolean;
+}
+
+const noRowPreviews: RowPreviews = { previews: [], removed: false, mayChange: false };
+
+/**
+ * A message's previews and the person's rights over them as one string,
+ * for a memoised row's props (`mayChangeLinkPreviews`, the main process's
+ * rule too, and `canPost`); `null` when the row draws nothing of them (no
+ * card, and no "Show previews" to offer). {@link rowPreviewsOfKey} reads
+ * it back.
+ */
+export const rowPreviewsKeyOf = (
+  message: Pick<
+    MessageViewEncoded,
+    "linkPreviews" | "linkPreviewsRemoved" | "isOwn" | "fromSlack" | "deleted" | "event"
+  >,
+  canPost: boolean,
+): string | null => {
+  const previews = (message.linkPreviews ?? []).slice(0, maxLinkPreviewsPerMessage);
+  const removed = message.linkPreviewsRemoved === true;
+  const mayChange = canPost && mayChangeLinkPreviews(message);
+  return previews.length === 0 && !(removed && mayChange)
+    ? null
+    : JSON.stringify({ previews, removed, mayChange });
+};
+
+/** {@link rowPreviewsKeyOf}'s string read back, defensively as {@link linkPreviewsOfKey}. */
+export const rowPreviewsOfKey = (key: string | null): RowPreviews => {
+  if (key === null) {
+    return noRowPreviews;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(key);
+  } catch {
+    return noRowPreviews;
+  }
+  if (typeof value !== "object" || value === null) {
+    return noRowPreviews;
+  }
+  const previews = "previews" in value ? value.previews : undefined;
+  return {
+    previews: Array.isArray(previews)
+      ? previews.filter(isShownPreview).slice(0, maxLinkPreviewsPerMessage)
+      : [],
+    removed: "removed" in value && value.removed === true,
+    mayChange: "mayChange" in value && value.mayChange === true,
+  };
 };
 
 /**

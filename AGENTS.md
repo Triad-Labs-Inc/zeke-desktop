@@ -136,6 +136,7 @@ A pnpm workspace run by Turborepo.
   `messageEdits.ts` editing the person's messages; `messageDeletes.ts`
   deleting messages; `messageReactions.ts` the person's reactions;
   `messageLinkPreviews.ts` the author's Remove preview and Show previews;
+  `linkPreviewSwitches.ts` the workspaces' "Show link previews" switches;
   `changeCatchUp.ts` catching up changes to messages;
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
@@ -208,8 +209,9 @@ A pnpm workspace run by Turborepo.
   `src/main/slackPictures` is the Slack pictures of people only in
   Slack, served through the same scheme (`SlackPictures.ts`), and
   `src/main/linkPreviewPictures` the pictures of link previews, likewise
-  (`LinkPreviewPictures.ts`); see "Link previews in the desktop app"
-  below.
+  (`LinkPreviewPictures.ts`), both kept by the one picture memory of
+  `src/main/pictureMemory/pictureMemory.ts` (the bounds, the memory, one
+  request per picture); see "Link previews in the desktop app" below.
   `src/main/messageFiles` is the files of saved messages: their pictures
   through the app's own scheme and their downloads
   (`messageFileLists.ts`, the rules and the download's name;
@@ -304,9 +306,9 @@ A pnpm workspace run by Turborepo.
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
   draw it; `updates-settings.tsx` is its Updates section,
   `notification-settings.tsx` its Notifications section (one part per
-  account not signed out, since those settings are the account's), the
-  workspace's Messages section ("Show link previews", listed only for
-  owners and admins: `isWorkspaceSectionListed`) is in `settings-page.tsx`, and
+  account not signed out, since those settings are the account's),
+  `messages-settings.tsx` the workspace's Messages section ("Show link
+  previews", listed only for owners and admins: a section's `listedFor`), and
   `restart-to-update.tsx` the one Restart to update (the Updates card,
   the sidebar's `update-ready.tsx` and the account menu use it). The
   workspace's sidebar and main column stay mounted, `hidden`,
@@ -2806,7 +2808,8 @@ Each file's header has the details; the traps:
   `link_previews` (the JSON of its previews and whether its author
   removed some, moving with `change`) and a workspace's `link_previews`
   (its switch, NULL for not said), keeping every run and the queue: no
-  released server sent previews.
+  released server sent previews. Previews written over count as text
+  written over for the log's truncation (`previewsOverwritten`).
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -3295,33 +3298,42 @@ shows what a read by position answers (`Message.linkPreviews`,
   each stamp the message and tell a quiet `MessagesChanged`
   (`reactionOnly`), so nothing new reads them.
 - The workspace's switch is `WorkspaceView.linkPreviews` (kept in the
-  cache, so a start offline hides the cards too); off, the view says
-  `linkPreviewsOff` and the window draws no card and no preview item,
-  cached ones included, with nothing deleted. While it is off the
-  server sends none, so messages read or changed meanwhile hold none:
-  when it turns back on, `Messages` (`reloadWhereLinkPreviewsTurnedOn`)
-  drops every cached run of that workspace's channels and reads the
-  channel on screen with a fresh newest page. Rare by design; do not
-  try to patch rows in place.
+  cache, so a start offline hides the cards too); off, the view is built
+  with every message's previews left out (`withoutLinkPreviews` in
+  `messagesForView`), cached ones included, with nothing deleted, so the
+  window has no switch to read. While it is off the server sends none,
+  so messages read or changed meanwhile hold none: when it turns back on
+  (`followLinkPreviewSwitches`, pure, in `linkPreviewSwitches.ts`),
+  `Messages` drops every cached run of that workspace's channels and
+  reads the channel on screen with a fresh newest page. Rare by design;
+  do not try to patch rows in place. Accepted: a load already out when
+  it turns on can save a run read while off, whose messages show no
+  preview until they next change.
 - Remove preview and Show previews (`messageLinkPreviews.ts` says the
   rules) are a reaction's kin: never queued, one request out per
   message with the next press waiting, a removed card gone at once
   (`withRemovalsShown`, applied when the view is built, never stored),
-  a failure with Try again and Dismiss (`FailedChangeLine`). The main
-  process acts only on the person's own message from Zeke holding that
-  link; the server decides.
+  a failure with Try again and Dismiss (`FailedChangeLine`). Who may is
+  one rule, `mayChangeLinkPreviews` in `@zeke/shared/linkPreviewRules`
+  (the person's own written message from Zeke), for the main process
+  and the window (which adds "while they may post"); the server decides.
+  Several links go as one call (`removeLinkPreviews`), ordered by the
+  main process.
 - Pictures go through the app's scheme
   (`zeke-file://link-preview/<account>/<workspace>/<channel>/<message>/<position>/<image|icon>`,
   `@zeke/shared/linkPreviewPictures`), read back strictly, served only
   for a `ready` card on screen that says it has that picture
   (`Messages.heldLinkPreview`), bounded by the server's sizes and by
   their own header before the window decodes them (4 megapixels for an
-  image, 512 pixels a side for an icon), kept in memory only and never
-  a refusal, so Try again (`?attempt=`) asks again. The window never
-  holds a page's or a picture's address.
-- Rows stay memoised plain values: a row takes its previews as one
-  string (`linkPreviewsKeyOf`) and its change as another, and only a
-  card keeps state (its picture failed, its attempt). The card's height
+  image, 512 pixels a side for an icon), kept in memory only (the picture
+  memory, keyed by the place, the preview's link and the message's
+  `change`, so a page read again is never answered from an older
+  picture) and never a refusal, so Try again (`?attempt=`) asks again.
+  The window never holds a page's or a picture's address.
+- Rows stay memoised plain values: a row takes its previews and the
+  person's rights over them as one string (`rowPreviewsKeyOf`), its
+  change as another, and the list's calls as one object that never
+  changes (`PreviewActions`); only a card keeps state (its picture failed, its attempt). The card's height
   is reserved from the claimed image size, never from the loaded image,
   and counts in the row's estimate in the list's measured column
   (`useLinkPreviewsHeight`).

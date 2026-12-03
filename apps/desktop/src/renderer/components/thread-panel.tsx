@@ -565,7 +565,6 @@ function ThreadReplies({
     actions,
   });
   const listPreviewing = useListPreviewing({
-    off: messages.view?.channel?.linkPreviewsOff === true,
     canPost,
     blocked: editBlocked,
     changes: messages.view?.channel?.linkPreviewChanges,

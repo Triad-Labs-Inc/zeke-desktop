@@ -3,7 +3,6 @@ import { linkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { ImageOffIcon, XIcon } from "lucide-react";
 import {
   type MouseEvent,
-  useCallback,
   useContext,
   useId,
   useLayoutEffect,
@@ -15,7 +14,6 @@ import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import {
   hostOf,
-  linkPreviewsOfKey,
   type PreviewLayout,
   previewCardName,
   previewChangesByMessage,
@@ -50,103 +48,81 @@ import { SlackMark } from "./slack-mark.tsx";
  * focus.
  */
 
-/** What a list hands its rows about link previews. */
-export interface ListPreviewing {
-  /** The workspace has "Show link previews" off: no card, no menu item. */
-  readonly off: boolean;
-  /** Whether the person may post here: only then may the author remove or show previews. */
-  readonly canPost: boolean;
-  /** The changes not answered yet or not done, each message's as one string (`previewChangesByMessage`). */
-  readonly changes: ReadonlyMap<string, string>;
-  /** The author's ×: removes the preview of `url`; nothing while editing is blocked. */
-  readonly onRemove: (messageId: string, url: string) => Promise<unknown>;
-  /** More › Remove previews: removes each of `urls`, one after another. */
-  readonly onRemoveAll: (messageId: string, urls: ReadonlyArray<string>) => void;
+/**
+ * The calls a row's previews make, the same object for the list's life,
+ * so a row's props stay equal. Each reads whether editing is blocked at
+ * the moment of a press.
+ */
+export interface PreviewActions {
+  /** The author's ×, or More › Remove previews: removes the previews of `urls`. */
+  readonly onRemove: (messageId: string, urls: ReadonlyArray<string>) => Promise<unknown>;
   /** More › Show previews: brings back every preview the author removed. */
   readonly onShow: (messageId: string) => void;
   readonly onRetry: (messageId: string) => Promise<unknown>;
   readonly onDismiss: (messageId: string) => Promise<unknown>;
 }
 
+/** What a list hands its rows about link previews. */
+export interface ListPreviewing {
+  /** Whether the person may post here: only then may the author remove or show previews. */
+  readonly canPost: boolean;
+  /** The changes not answered yet or not done, each message's as one string (`previewChangesByMessage`). */
+  readonly changes: ReadonlyMap<string, string>;
+  readonly actions: PreviewActions;
+}
+
 /**
  * The list's {@link ListPreviewing}: its calls keep their identity, and
  * read whether editing is blocked at the moment of a press, so a
  * connection that drops or returns renders no row (the × hides through
- * the list's `data-reacting-blocked`, by CSS).
+ * the list's `data-reacting-blocked`, by CSS). The main process orders
+ * the presses of a message: several links go as one call.
  */
 export function useListPreviewing({
-  off,
   canPost,
   blocked,
   changes,
   actions,
 }: {
-  off: boolean;
   canPost: boolean;
   blocked: string | null;
   changes: ReadonlyArray<LinkPreviewChangeView> | undefined;
   actions: Pick<
     MessageActions,
-    | "removeLinkPreview"
+    | "removeLinkPreviews"
     | "showLinkPreviews"
     | "retryLinkPreviewChange"
     | "dismissLinkPreviewFailure"
   >;
 }): ListPreviewing {
-  const { removeLinkPreview, showLinkPreviews, retryLinkPreviewChange, dismissLinkPreviewFailure } =
-    actions;
+  const {
+    removeLinkPreviews,
+    showLinkPreviews,
+    retryLinkPreviewChange,
+    dismissLinkPreviewFailure,
+  } = actions;
   const blockedNow = useRef(blocked);
   useLayoutEffect(() => {
     blockedNow.current = blocked;
   }, [blocked]);
-  const onRemove = useCallback(
-    (messageId: string, url: string) =>
-      blockedNow.current === null ? removeLinkPreview(messageId, url) : Promise.resolve(),
-    [removeLinkPreview],
-  );
-  const onRemoveAll = useCallback(
-    (messageId: string, urls: ReadonlyArray<string>) => {
-      if (blockedNow.current !== null) {
-        return;
-      }
-      // One after another: each answer is the view after that removal.
-      void urls.reduce<Promise<unknown>>(
-        (previous, url) => previous.then(() => removeLinkPreview(messageId, url)),
-        Promise.resolve(),
-      );
-    },
-    [removeLinkPreview],
-  );
-  const onShow = useCallback(
-    (messageId: string) => {
-      if (blockedNow.current === null) {
-        void showLinkPreviews(messageId);
-      }
-    },
-    [showLinkPreviews],
-  );
-  const changesByMessage = useMemo(() => previewChangesByMessage(changes), [changes]);
-  return useMemo(
+  const previewActions = useMemo<PreviewActions>(
     () => ({
-      off,
-      canPost,
-      changes: changesByMessage,
-      onRemove,
-      onRemoveAll,
-      onShow,
+      onRemove: (messageId, urls) =>
+        blockedNow.current === null ? removeLinkPreviews(messageId, urls) : Promise.resolve(),
+      onShow: (messageId) => {
+        if (blockedNow.current === null) {
+          void showLinkPreviews(messageId);
+        }
+      },
       onRetry: retryLinkPreviewChange,
       onDismiss: dismissLinkPreviewFailure,
     }),
-    [
-      off,
-      canPost,
-      changesByMessage,
-      onRemove,
-      onRemoveAll,
-      onShow,
-      retryLinkPreviewChange,
-      dismissLinkPreviewFailure,
-    ],
+    [removeLinkPreviews, showLinkPreviews, retryLinkPreviewChange, dismissLinkPreviewFailure],
+  );
+  const changesByMessage = useMemo(() => previewChangesByMessage(changes), [changes]);
+  return useMemo(
+    () => ({ canPost, changes: changesByMessage, actions: previewActions }),
+    [canPost, changesByMessage, previewActions],
   );
 }
 
@@ -158,18 +134,17 @@ export function useListPreviewing({
  */
 export function LinkPreviews({
   messageId,
-  previewsKey,
+  previews,
   canRemove,
   onRemove,
   onOpenLink,
 }: {
   messageId: string;
-  previewsKey: string;
+  previews: ReadonlyArray<ShownLinkPreview>;
   canRemove: boolean;
-  onRemove: (messageId: string, url: string) => Promise<unknown>;
+  onRemove: PreviewActions["onRemove"];
   onOpenLink: (url: string) => void;
 }) {
-  const previews = useMemo(() => linkPreviewsOfKey(previewsKey), [previewsKey]);
   const place = useContext(MessagePlaceContext);
   if (previews.length === 0) {
     return null;
@@ -263,7 +238,7 @@ function PreviewCard({
   layout: PreviewLayout;
   place: MessagePlace | null;
   canRemove: boolean;
-  onRemove: (messageId: string, url: string) => Promise<unknown>;
+  onRemove: PreviewActions["onRemove"];
   onOpenLink: (url: string) => void;
 }) {
   const descriptionId = useId();
@@ -278,7 +253,7 @@ function PreviewCard({
     const cards = [...(row?.querySelectorAll("[data-link-preview]") ?? [])];
     const at = card === null ? -1 : cards.indexOf(card);
     const neighbour = cards[at + 1] ?? cards[at - 1];
-    void onRemove(messageId, preview.url).then(() => {
+    void onRemove(messageId, [preview.url]).then(() => {
       const active = document.activeElement;
       if (active !== null && active !== document.body && active.isConnected) {
         return;

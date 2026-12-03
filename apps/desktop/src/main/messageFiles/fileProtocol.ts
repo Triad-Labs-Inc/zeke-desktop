@@ -4,6 +4,7 @@ import { fileContentTypes, type FileKind } from "@zeke/shared/messageFileRules";
 import { Effect } from "effect";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
+import type { PictureAnswer } from "../pictureMemory/pictureMemory.ts";
 import { type FileAnswer, MessageFiles } from "./MessageFiles.ts";
 
 /**
@@ -47,6 +48,15 @@ export const pictureHeaders = (kind: FileKind, size: number) => ({
 const statusOf = (answer: Exclude<FileAnswer, { readonly status: "ok" }>) =>
   answer.status === "not-found" ? 404 : 503;
 
+/** The response to a picture a picture memory answered (`pictureMemory.ts`). */
+const pictureResponse = (answer: PictureAnswer) =>
+  answer.status === "ok"
+    ? new Response(answer.bytes as ConstructorParameters<typeof Response>[0], {
+        status: 200,
+        headers: pictureHeaders(answer.kind, answer.bytes.length),
+      })
+    : new Response(null, { status: answer.status === "not-found" ? 404 : 503 });
+
 /**
  * The response to one request of the scheme from the window: a message's
  * picture, a Slack author's (`slack-picture`, served by `SlackPictures`
@@ -57,31 +67,15 @@ export const answerFileRequest = (request: { readonly method: string; readonly u
   Effect.gen(function* () {
     const slackPicture = readSlackPictureUrl(request.url);
     if (slackPicture !== undefined) {
-      if (request.method !== "GET") {
-        return new Response(null, { status: 404 });
-      }
-      const answer = yield* (yield* SlackPictures).serve(slackPicture);
-      if (answer.status !== "ok") {
-        return new Response(null, { status: answer.status === "not-found" ? 404 : 503 });
-      }
-      return new Response(answer.bytes as ConstructorParameters<typeof Response>[0], {
-        status: 200,
-        headers: pictureHeaders(answer.kind, answer.bytes.length),
-      });
+      return request.method === "GET"
+        ? pictureResponse(yield* (yield* SlackPictures).serve(slackPicture))
+        : new Response(null, { status: 404 });
     }
     const previewPicture = readLinkPreviewPictureUrl(request.url);
     if (previewPicture !== undefined) {
-      if (request.method !== "GET") {
-        return new Response(null, { status: 404 });
-      }
-      const answer = yield* (yield* LinkPreviewPictures).serve(previewPicture);
-      if (answer.status !== "ok") {
-        return new Response(null, { status: answer.status === "not-found" ? 404 : 503 });
-      }
-      return new Response(answer.bytes as ConstructorParameters<typeof Response>[0], {
-        status: 200,
-        headers: pictureHeaders(answer.kind, answer.bytes.length),
-      });
+      return request.method === "GET"
+        ? pictureResponse(yield* (yield* LinkPreviewPictures).serve(previewPicture))
+        : new Response(null, { status: 404 });
     }
     const read = readMessageFileUrl(request.url);
     if (request.method !== "GET" || read === undefined) {

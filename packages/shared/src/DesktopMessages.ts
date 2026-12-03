@@ -403,9 +403,9 @@ export const MessageView = Schema.Struct({
    * Its link previews, in the order of its links, at most three
    * ({@link LinkPreviewView}); missing for none (a deleted message has
    * none). A row takes them as one string (`linkPreviewsKeyOf` in the
-   * window's `lib/linkPreviews.ts`). The window draws none while the
-   * channel's workspace has its switch off
-   * (`ChannelMessagesView.linkPreviewsOff`).
+   * window's `lib/linkPreviews.ts`). Left out of every message while the
+   * channel's workspace has "Show link previews" off
+   * (`WorkspaceView.linkPreviews`), cached ones included.
    */
   linkPreviews: Schema.optionalKey(Schema.Array(LinkPreviewView)),
   /**
@@ -1057,12 +1057,6 @@ export const ChannelMessagesView = Schema.Struct({
    * while `editAvailability` is `available`.
    */
   reactionFailures: Schema.Array(ReactionFailureView),
-  /**
-   * `true` while the channel's workspace has "Show link previews" off
-   * (`WorkspaceView.linkPreviews`): no card shows, cached ones included,
-   * and the More menu offers neither preview item. Missing means on.
-   */
-  linkPreviewsOff: Schema.optionalKey(Schema.Literal(true)),
   /**
    * The person's Remove preview and Show previews not answered yet or not
    * done, one per message ({@link LinkPreviewChangeView}); missing for none.

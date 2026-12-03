@@ -252,7 +252,7 @@ type MessagesCall =
   | "setReaction"
   | "retryReaction"
   | "dismissReactionFailure"
-  | "removeLinkPreview"
+  | "removeLinkPreviews"
   | "showLinkPreviews"
   | "retryLinkPreviewChange"
   | "dismissLinkPreviewFailure"
@@ -937,8 +937,15 @@ export function stubZeke(
         messageId,
         emoji,
       ),
-    removeLinkPreview: (accountId, workspaceId, channelId, messageId, url) =>
-      respondMessages("removeLinkPreview", accountId, workspaceId, channelId, messageId, url),
+    removeLinkPreviews: (accountId, workspaceId, channelId, messageId, urls) =>
+      respondMessages(
+        "removeLinkPreviews",
+        accountId,
+        workspaceId,
+        channelId,
+        messageId,
+        urls.join(" "),
+      ),
     showLinkPreviews: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("showLinkPreviews", accountId, workspaceId, channelId, messageId),
     retryLinkPreviewChange: (accountId, workspaceId, channelId, messageId) =>

@@ -251,7 +251,6 @@ function MessageList({
     actions,
   });
   const listPreviewing = useListPreviewing({
-    off: view.linkPreviewsOff === true,
     canPost,
     blocked: editBlocked,
     changes: view.linkPreviewChanges,

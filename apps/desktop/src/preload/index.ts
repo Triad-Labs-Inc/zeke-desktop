@@ -307,13 +307,13 @@ const api: ZekeApi = {
       messageId,
       emoji,
     }),
-  removeLinkPreview: (accountId, workspaceId, channelId, messageId, url) =>
-    ipcRenderer.invoke(IpcChannel.removeLinkPreview, {
+  removeLinkPreviews: (accountId, workspaceId, channelId, messageId, urls) =>
+    ipcRenderer.invoke(IpcChannel.removeLinkPreviews, {
       accountId,
       workspaceId,
       channelId,
       messageId,
-      url,
+      urls,
     }),
   showLinkPreviews: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.showLinkPreviews, {

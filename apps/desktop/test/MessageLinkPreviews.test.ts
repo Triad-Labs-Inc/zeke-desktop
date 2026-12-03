@@ -238,7 +238,6 @@ describe("Link previews in the view and the cache", () => {
           const view = yield* (yield* Messages).view;
           assert.deepStrictEqual(rowOf(view, adas)?.linkPreviews, [ledger, fernhill]);
           assert.deepStrictEqual(cardsOf(view, graces), [ledger.url]);
-          assert.isUndefined(view.channel?.linkPreviewsOff);
           const cached = yield* (yield* Cache).newestMessages(
             { accountId: ada.id, workspaceId: setup.engine, channelId: general.id },
             50,
@@ -262,7 +261,9 @@ describe("Remove preview and Show previews", () => {
         liveWorld,
         Effect.gen(function* () {
           const messages = yield* Messages;
-          yield* messages.removeLinkPreview(ada.id, setup.engine, general.id, adas.id, ledger.url);
+          yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, adas.id, [
+            ledger.url,
+          ]);
           // At once, before the server answers.
           const now = yield* messages.view;
           assert.deepStrictEqual(cardsOf(now, adas), [fernhill.url]);
@@ -317,15 +318,13 @@ describe("Remove preview and Show previews", () => {
         liveWorld,
         Effect.gen(function* () {
           const messages = yield* Messages;
-          yield* messages.removeLinkPreview(ada.id, setup.engine, general.id, adas.id, ledger.url);
+          yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, adas.id, [
+            ledger.url,
+          ]);
           yield* waitUntil("the remove sent", () => held.held() === 1);
-          yield* messages.removeLinkPreview(
-            ada.id,
-            setup.engine,
-            general.id,
-            adas.id,
+          yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, adas.id, [
             fernhill.url,
-          );
+          ]);
           assert.deepStrictEqual(cardsOf(yield* messages.view, adas), []);
           assert.deepStrictEqual(changesSent(world), [`remove ${ledger.url}`]);
           held.release();
@@ -366,27 +365,15 @@ describe("Remove preview and Show previews", () => {
           liveWorld,
           Effect.gen(function* () {
             const messages = yield* Messages;
-            yield* messages.removeLinkPreview(
-              ada.id,
-              setup.engine,
-              general.id,
-              graces.id,
+            yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, graces.id, [
               ledger.url,
-            );
-            yield* messages.removeLinkPreview(
-              ada.id,
-              setup.engine,
-              general.id,
-              slackOne.id,
+            ]);
+            yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, slackOne.id, [
               ledger.url,
-            );
-            yield* messages.removeLinkPreview(
-              ada.id,
-              setup.engine,
-              general.id,
-              adas.id,
+            ]);
+            yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, adas.id, [
               "https://elsewhere.example/",
-            );
+            ]);
             // Nothing was removed, so nothing comes back.
             yield* messages.showLinkPreviews(ada.id, setup.engine, general.id, adas.id);
             yield* settleALot;
@@ -409,7 +396,9 @@ describe("Remove preview and Show previews", () => {
         Effect.gen(function* () {
           const messages = yield* Messages;
           world.server.mode = "down";
-          yield* messages.removeLinkPreview(ada.id, setup.engine, general.id, adas.id, ledger.url);
+          yield* messages.removeLinkPreviews(ada.id, setup.engine, general.id, adas.id, [
+            ledger.url,
+          ]);
           const failed = yield* waitForMessages(
             (view) => view.channel?.linkPreviewChanges?.[0]?.status === "failed",
           );
@@ -466,7 +455,8 @@ describe("The workspace's switch", () => {
             const off = yield* waitForMessages(
               (view) => view.channel?.channelId === general.id && view.channel.status === "loaded",
             );
-            assert.isTrue(off.channel?.linkPreviewsOff);
+            // The cards are left out of the view, though the messages hold them.
+            assert.deepStrictEqual(cardsOf(off, adas), []);
             const plansKey = { accountId: ada.id, workspaceId: setup.engine, channelId: plans.id };
             assert.isDefined(yield* cache.newestMessages(plansKey, 50));
             const before = newestReads(setup, general.id);
@@ -475,10 +465,9 @@ describe("The workspace's switch", () => {
             yield* (yield* Workspaces).reload(ada.id);
             const on = yield* waitForMessages(
               (view) =>
-                view.channel !== null &&
-                view.channel.linkPreviewsOff === undefined &&
-                newestReads(setup, general.id) > before &&
-                view.channel.status === "loaded",
+                view.channel?.status === "loaded" &&
+                cardsOf(view, adas).length === 2 &&
+                newestReads(setup, general.id) > before,
             );
             assert.deepStrictEqual(cardsOf(on, adas), [ledger.url, fernhill.url]);
             yield* settleALot;
@@ -504,10 +493,8 @@ describe("The workspace's switch", () => {
             (candidate) => candidate.id === setup.engine,
           );
           assert.isFalse(shown?.linkPreviews);
-          assert.isTrue(
-            (yield* waitForMessages((view) => view.channel?.linkPreviewsOff === true)).channel
-              ?.linkPreviewsOff,
-          );
+          // The cards leave the view at once.
+          yield* waitForMessages((view) => cardsOf(view, setup.adas).length === 0);
           workspace.roles.set(ada.id, "member");
           yield* workspaces.setLinkPreviews(ada.id, setup.engine, true);
           assert.isFalse(workspace.linkPreviews);

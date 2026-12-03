@@ -338,12 +338,6 @@ describe("The cards under a message", () => {
     await user.click(within(row).getByRole("button", { name: /^fernhill\.example: Fernhill/ }));
     expect(callsNamed(zeke, "openMessageLink")).toEqual([[fernhill.url]]);
   });
-
-  it("draws no card while the workspace has link previews off", async () => {
-    renderPreviews([own(), others()], { linkPreviewsOff: true });
-    const list = await mainList();
-    expect(list.querySelector("[data-link-preview]")).toBeNull();
-  });
 });
 
 describe("The author's Remove preview", () => {
@@ -373,7 +367,7 @@ describe("The author's Remove preview", () => {
     const row = rowOf(await mainList(), "Good read");
     const user = userEvent.setup();
     await user.click(within(row).getByRole("button", { name: "Remove preview" }));
-    expect(callsNamed(zeke, "removeLinkPreview")).toEqual([[...at, ownId, ledger.url]]);
+    expect(callsNamed(zeke, "removeLinkPreviews")).toEqual([[...at, ownId, ledger.url]]);
     expect(callsNamed(zeke, "openMessageLink")).toEqual([]);
   });
 
@@ -395,9 +389,9 @@ describe("The author's Remove preview", () => {
     expect(menuItems(menu)).toContain("Show previews");
     await user.click(within(menu).getByRole("menuitem", { name: "Remove previews" }));
     await waitFor(() =>
-      expect(callsNamed(zeke, "removeLinkPreview")).toEqual([
-        [...at, ownId, ledger.url],
-        [...at, ownId, fernhill.url],
+      // One call: the main process orders the links.
+      expect(callsNamed(zeke, "removeLinkPreviews")).toEqual([
+        [...at, ownId, `${ledger.url} ${fernhill.url}`],
       ]),
     );
     menu = await openMore(user, rowOf(list, "Good read"));
@@ -419,14 +413,6 @@ describe("The author's Remove preview", () => {
       within(menu).getByRole("menuitem", { name: "Show previews" }).getAttribute("aria-disabled"),
     ).toBe("true");
     expect(menuItems(menu)).not.toContain("Remove previews");
-  });
-
-  it("offers neither item while the workspace has link previews off", async () => {
-    renderPreviews([own({ linkPreviewsRemoved: true })], { linkPreviewsOff: true });
-    const user = userEvent.setup();
-    const menu = await openMore(user, rowOf(await mainList(), "Good read"));
-    expect(menuItems(menu)).not.toContain("Remove previews");
-    expect(menuItems(menu)).not.toContain("Show previews");
   });
 
   it("says a change did not take, with Try again and Dismiss", async () => {

@@ -322,6 +322,43 @@ export const withRemovalsShown = <
   };
 };
 
+/** `message` without its previews; `message` itself when it has none. */
+const messageWithoutPreviews = (message: MessageViewEncoded): MessageViewEncoded => {
+  if (message.linkPreviews === undefined && message.linkPreviewsRemoved === undefined) {
+    return message;
+  }
+  const { linkPreviews: _previews, linkPreviewsRemoved: _removed, ...rest } = message;
+  return rest;
+};
+
+/**
+ * The messages (the main list, the open thread's parent and replies)
+ * with no previews, for a workspace whose "Show link previews" is off:
+ * the window draws no card and offers no preview item, cached ones
+ * included, and nothing is deleted. A list is copied only when one of
+ * its messages has previews.
+ */
+export const withoutLinkPreviews = <
+  Shown extends {
+    readonly messages: ReadonlyArray<MessageViewEncoded>;
+    readonly parent: MessageViewEncoded | undefined;
+    readonly replies: ReadonlyArray<MessageViewEncoded>;
+  },
+>(
+  shown: Shown,
+): Shown => {
+  const strip = (list: ReadonlyArray<MessageViewEncoded>) =>
+    list.some((message) => messageWithoutPreviews(message) !== message)
+      ? list.map(messageWithoutPreviews)
+      : list;
+  return {
+    ...shown,
+    messages: strip(shown.messages),
+    parent: shown.parent === undefined ? undefined : messageWithoutPreviews(shown.parent),
+    replies: strip(shown.replies),
+  };
+};
+
 /**
  * What a failed change means, as for a reaction (`classifyReactionFailure`):
  * `failed` with the problem, `sign-in` (the token goes to `Accounts`),

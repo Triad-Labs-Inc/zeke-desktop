@@ -30,7 +30,11 @@ import { latestKnownOf, raiseLatestChange, raiseLatestKnown } from "./latestKnow
 import { deletesForView } from "./messageDeletes.ts";
 import { editsForView } from "./messageEdits.ts";
 import { reactionFailuresForView, withReactionWishesShown } from "./messageReactions.ts";
-import { linkPreviewChangesForView, withRemovalsShown } from "./messageLinkPreviews.ts";
+import {
+  linkPreviewChangesForView,
+  withoutLinkPreviews,
+  withRemovalsShown,
+} from "./messageLinkPreviews.ts";
 import {
   confirmToken,
   isOnScreen,
@@ -1005,8 +1009,9 @@ export const messagesForView = (
      */
     readonly sendingPaused?: boolean;
     /**
-     * Whether the channel's workspace has "Show link previews" off
-     * (`ChannelMessagesView.linkPreviewsOff`); missing counts as no.
+     * Whether the channel's workspace has "Show link previews" off: every
+     * message is shown without its previews (`withoutLinkPreviews`), the
+     * cached ones included, and nothing is deleted. Missing counts as no.
      */
     readonly linkPreviewsOff?: boolean;
   },
@@ -1035,12 +1040,13 @@ export const messagesForView = (
       replies: thread?.replies ?? [],
     }),
   );
+  const visible = linkPreviewsOff === true ? withoutLinkPreviews(wished) : wished;
   const shown = slackWritable
-    ? wished
+    ? visible
     : {
-        messages: withSlackEditsOff(wished.messages),
-        parent: wished.parent === undefined ? undefined : withSlackEditsOff([wished.parent])[0],
-        replies: withSlackEditsOff(wished.replies),
+        messages: withSlackEditsOff(visible.messages),
+        parent: visible.parent === undefined ? undefined : withSlackEditsOff([visible.parent])[0],
+        replies: withSlackEditsOff(visible.replies),
       };
   return {
     accountId: channel.target.accountId,
@@ -1080,7 +1086,6 @@ export const messagesForView = (
     moderates,
     ...(slackModerated === true ? { slackModerated: true as const } : {}),
     reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
-    ...(linkPreviewsOff === true ? { linkPreviewsOff: true as const } : {}),
     ...linkPreviewChangesForView(state.linkPreviewChanges, channel.target),
   };
 };

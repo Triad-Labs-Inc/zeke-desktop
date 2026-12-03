@@ -205,6 +205,16 @@ const linkPreviewsColumnOf = (message: Message) => {
       });
 };
 
+/**
+ * Whether writing `next` over a row's `held` link previews leaves older
+ * page texts in the files (a preview removed, or read again with other
+ * words), which the write-ahead log's truncation must then clear, as for
+ * an overwritten text. Previews added to a row that had none overwrite
+ * nothing.
+ */
+const previewsOverwritten = (held: string | null, next: string | null) =>
+  held !== null && held !== next;
+
 /** The `link_previews` column read back as the message's fields, none for NULL. */
 const linkPreviewFields = (column: SQLOutputValue | undefined) => {
   if (column === null || column === undefined) {
@@ -215,7 +225,8 @@ const linkPreviewFields = (column: SQLOutputValue | undefined) => {
     // Not what the column holds: the message's decoder refuses it, as any other.
     return { linkPreviews: held };
   }
-  const { previews, removed } = held as { readonly previews?: unknown; readonly removed?: unknown };
+  const previews = "previews" in held ? held.previews : undefined;
+  const removed = "removed" in held ? held.removed : undefined;
   return {
     ...(previews === undefined ? {} : { linkPreviews: previews }),
     ...(removed === true ? { linkPreviewsRemoved: true } : {}),
@@ -348,7 +359,7 @@ export const messageRowStatements = {
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)
     ON CONFLICT DO NOTHING`,
   // What a row of the run holds now, for a copy about to be written over it.
-  rowState: `SELECT parent_message_id, change, last_reply_sequence, text FROM messages
+  rowState: `SELECT parent_message_id, change, last_reply_sequence, text, link_previews FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // Whether the row at a sequence is a tombstone: a summary that names it
   // as its last reply is out of date.
@@ -415,7 +426,8 @@ export const messageRowStatements = {
   // What a row holds that a newer copy may write over (`insert`), so the
   // write-ahead log is truncated after it (see `makeMessageRows`), and
   // what decides whether the copy's summary comes whole.
-  heldText: `SELECT text, mentions, parent_excerpt, change, last_reply_sequence FROM messages
+  heldText: `SELECT text, mentions, parent_excerpt, change, last_reply_sequence, link_previews
+    FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // A row edited or deleted in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
@@ -657,7 +669,12 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       const held = statements.heldText.get(runId, message.sequence, message.id);
       if (
         held !== undefined &&
-        ((change > numberOf(held["change"]) && held["text"] !== message.text) ||
+        ((change > numberOf(held["change"]) &&
+          (held["text"] !== message.text ||
+            previewsOverwritten(
+              textOrNull(held["link_previews"]),
+              linkPreviewsColumnOf(message),
+            ))) ||
           (held["parent_excerpt"] !== null &&
             held["parent_excerpt"] !== "" &&
             held["parent_excerpt"] !== excerpt))
@@ -715,9 +732,10 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   /**
    * Writes a newer copy's columns over the row of message `messageId` at
    * `sequence` in the run `runId`, if `change` is larger than the row's
-   * own. Returns whether it did. `heldText` is the row's text before, when
-   * known: a write that leaves the text as it was (a reaction) does not
-   * call `noteTextOverwritten`; with no `heldText`, any write does.
+   * own. Returns whether it did. `held` is the row's text and link
+   * previews before, when known: a write that leaves both as they were (a
+   * reaction) does not call `noteTextOverwritten`; with no `held`, any
+   * write does. A preview's page texts leave the files as the text does.
    */
   const writeChange = (
     runId: string,
@@ -741,7 +759,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly slackFiles: string | null;
       readonly linkPreviews: string | null;
     },
-    heldText?: string,
+    held?: { readonly text: string; readonly linkPreviews: string | null },
   ) => {
     const { changes } = statements.applyChange.run(
       columns.text,
@@ -766,7 +784,12 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.change,
     );
     const wrote = Number(changes) > 0;
-    if (wrote && heldText !== columns.text) {
+    if (
+      wrote &&
+      (held === undefined ||
+        held.text !== columns.text ||
+        previewsOverwritten(held.linkPreviews, columns.linkPreviews))
+    ) {
       noteTextOverwritten();
     }
     return wrote;
@@ -871,7 +894,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           slackFiles: slackFilesColumnOf(message),
           linkPreviews: linkPreviewsColumnOf(message),
         },
-        textOf(held["text"]),
+        { text: textOf(held["text"]), linkPreviews: textOrNull(held["link_previews"]) },
       );
       if (summaryWhole) {
         statements.summaryOutright.run(
