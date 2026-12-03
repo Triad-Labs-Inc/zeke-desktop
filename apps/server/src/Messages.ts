@@ -525,14 +525,7 @@ export class Messages extends Context.Service<
             LinkPreviewMessageNotFound: () => Effect.fail(messageNotFound),
             LinkPreviewNotRemovable: (refusal) =>
               Effect.fail(
-                new WorkspaceActionNotAllowed({
-                  message:
-                    refusal.reason === "not-author"
-                      ? linkPreviewRefusals.notAuthor
-                      : refusal.reason === "from-slack"
-                        ? linkPreviewRefusals.fromSlack
-                        : linkPreviewRefusals.notText,
-                }),
+                new WorkspaceActionNotAllowed({ message: linkPreviewRefusals[refusal.reason] }),
               ),
           }),
         ),

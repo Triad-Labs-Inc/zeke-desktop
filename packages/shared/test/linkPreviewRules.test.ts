@@ -1,12 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  cutToCodePoints,
   linkPreviewPicturePath,
-  linkPreviewUrlsOf,
   removeLinkPreviewPath,
   showLinkPreviewsPath,
   workspaceLinkPreviewsPath,
-} from "../src/linkPreviewRules.ts";
+} from "../src/index.ts";
+import { cutToCodePoints, linkPreviewUrlsOf, previewImageSize } from "../src/linkPreviewRules.ts";
 
 describe("linkPreviewUrlsOf", () => {
   it("takes the first three different links, in the text's order", () => {
@@ -46,6 +45,22 @@ describe("cutToCodePoints", () => {
     assert.strictEqual(cutToCodePoints("abc", 2), "ab");
     assert.strictEqual(cutToCodePoints("😀😀😀", 2), "😀😀");
     assert.strictEqual(cutToCodePoints("ab", 5), "ab");
+  });
+});
+
+describe("previewImageSize", () => {
+  it("takes both sides or neither", () => {
+    assert.deepStrictEqual(previewImageSize(1200, 630), { width: 1200, height: 630 });
+    for (const [width, height] of [
+      [1200, undefined],
+      [0, 10],
+      [10, 65_536],
+      [1.5, 10],
+      ["10", 10],
+      [Number.NaN, 10],
+    ]) {
+      assert.isUndefined(previewImageSize(width, height), `${String(width)} ${String(height)}`);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import {
   applySlackChannelEvent,
   type ChannelMessage,
@@ -1794,6 +1795,7 @@ describe("Slack pictures", () => {
                 openInSlackUrl: null,
                 onlineUserIds: [],
                 files: [],
+                linkPreviews: null,
               });
               assert.strictEqual(sent.kind, "sent");
             }),
@@ -2323,6 +2325,7 @@ describe("live sync's safe side: privacy, order and failures", () => {
               channelMadePrivate: () => Effect.void,
               enqueueFiles: () => Effect.void,
               removeFiles: () => Effect.void,
+              linkPreviews: LinkPreviews.none,
             });
           };
           const logs: Array<string> = [];
@@ -2763,6 +2766,7 @@ describe("a reaction's message read from Slack, and the people behind writes", (
                   openInSlackUrl: null,
                   onlineUserIds: [],
                   files: [],
+                  linkPreviews: null,
                 }).pipe(Effect.flip),
                 yield* setSlackReaction(linkedChannel, {
                   slackTs: live(1),

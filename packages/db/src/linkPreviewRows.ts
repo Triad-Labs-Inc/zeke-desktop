@@ -1,24 +1,59 @@
 import {
-  linkPreviewDescriptionMaxLength,
-  linkPreviewImageMaxSide,
-  linkPreviewSiteNameMaxLength,
-  linkPreviewTitleMaxLength,
+  linkPreviewDescriptionMaxUnits,
+  linkPreviewSiteNameMaxUnits,
+  linkPreviewTitleMaxUnits,
   maxLinkPreviewsPerMessage,
+  previewImageSize,
 } from "@zeke/shared/linkPreviewRules";
-import { previewAddressMaxLength } from "@zeke/shared/linkPreviewAddresses";
-import { type SQLWrapper, sql } from "drizzle-orm";
-import { Schema } from "effect";
-import { linkPreviewPages, type StoredLinkPreview, workspaces } from "./schema.ts";
+import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
+import { and, eq, type SQL, type SQLWrapper, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { type Transaction, toDatabaseError } from "./Database.ts";
+import { latestChangeOf } from "./latestSequence.ts";
+import {
+  type LinkPreviewContent,
+  linkPreviewPages,
+  messages,
+  type StoredLinkPreview,
+  workspaces,
+} from "./schema.ts";
 
 /**
- * Reading a message's link previews (`linkPreviews.ts` says the rules):
- * the stored column checked, and the part of a page's one statement that
- * reads them (`selectMessages` in `messageRows.ts`).
+ * A message's link previews as rows (`linkPreviews.ts` says the rules):
+ * the stored column checked, what an edit keeps, the change stamp, the
+ * freshness of a page's read, and the part of a page's one statement
+ * that reads them (`selectMessages` in `messageRows.ts`).
  */
 
 /** How long a read of a page is waited for, and a new message's preview shows as loading. */
 export const loadingSeconds = 60;
-export const loadingInterval = sql.raw(`interval '${String(loadingSeconds)} seconds'`);
+const loadingInterval = sql.raw(`interval '${String(loadingSeconds)} seconds'`);
+
+/**
+ * The freshness of a page's read, as SQL over its row's columns, the one
+ * rule every statement here repeats: a read is out while `fetching_since`
+ * is within {@link loadingSeconds}, lost once it is older, and a settled
+ * read may be read again once `expires_at` has passed.
+ */
+export const readIsOut = (fetchingSince: SQLWrapper) =>
+  sql`(${fetchingSince} is not null and ${fetchingSince} > now() - ${loadingInterval})`;
+export const readIsLost = (fetchingSince: SQLWrapper) =>
+  sql`(${fetchingSince} is not null and ${fetchingSince} <= now() - ${loadingInterval})`;
+export const readHasExpired = (expiresAt: SQLWrapper) =>
+  sql`(${expiresAt} is not null and ${expiresAt} <= now())`;
+/** Whether a message was written or edited within {@link loadingSeconds}. */
+const writtenJustNow = (editedAt: SQLWrapper, createdAt: SQLWrapper) =>
+  sql`(coalesce(${editedAt}, ${createdAt}) > now() - ${loadingInterval})`;
+
+const LinkPreviewContentRow = {
+  siteName: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  imageUrl: Schema.optionalKey(Schema.String),
+  iconUrl: Schema.optionalKey(Schema.String),
+  imageWidth: Schema.optionalKey(Schema.Number),
+  imageHeight: Schema.optionalKey(Schema.Number),
+};
 
 export const StoredLinkPreviewRow = Schema.Union([
   Schema.Struct({
@@ -31,13 +66,7 @@ export const StoredLinkPreviewRow = Schema.Union([
     source: Schema.Literal("slack"),
     url: Schema.String,
     removed: Schema.optionalKey(Schema.Literal(true)),
-    siteName: Schema.optionalKey(Schema.String),
-    title: Schema.optionalKey(Schema.String),
-    description: Schema.optionalKey(Schema.String),
-    imageUrl: Schema.optionalKey(Schema.String),
-    iconUrl: Schema.optionalKey(Schema.String),
-    imageWidth: Schema.optionalKey(Schema.Number),
-    imageHeight: Schema.optionalKey(Schema.Number),
+    ...LinkPreviewContentRow,
   }),
 ]);
 
@@ -48,6 +77,38 @@ const decodeStoredLinkPreviews = Schema.decodeUnknownSync(
 /** A row's stored previews, read raw: checked, a row that does not match is a defect. */
 export const storedLinkPreviewsOfRow = (raw: unknown): ReadonlyArray<StoredLinkPreview> | null =>
   decodeStoredLinkPreviews(raw ?? null);
+
+/** The parts of a preview's content, in the one order equality reads them. */
+const contentParts = [
+  "siteName",
+  "title",
+  "description",
+  "imageUrl",
+  "iconUrl",
+  "imageWidth",
+  "imageHeight",
+] as const satisfies ReadonlyArray<keyof LinkPreviewContent>;
+
+/** Whether two stored previews say the same, part by part. */
+const samePreview = (left: StoredLinkPreview, right: StoredLinkPreview) => {
+  if (left.url !== right.url || left.removed !== right.removed) {
+    return false;
+  }
+  if (left.source === "page") {
+    return right.source === "page" && left.skipped === right.skipped;
+  }
+  return right.source === "slack" && contentParts.every((part) => left[part] === right[part]);
+};
+
+/** Whether two lists of stored previews (`null` for none) say the same, preview by preview. */
+export const sameLinkPreviews = (
+  left: ReadonlyArray<StoredLinkPreview> | null,
+  right: ReadonlyArray<StoredLinkPreview> | null,
+): boolean => {
+  const a = left ?? [];
+  const b = right ?? [];
+  return a.length === b.length && a.every((preview, index) => samePreview(preview, b[index]!));
+};
 
 /** One preview as a read shows it: see `LinkPreview` in `@zeke/shared`. */
 export interface LinkPreviewDetails {
@@ -67,12 +128,12 @@ export interface LinkPreviewDetails {
 /**
  * A page row's previews as JSON, for the page's one statement: each
  * stored preview with its position, and for a `page` preview the
- * workspace's row of the link (one lookup by its primary key) with
- * whether its read is still fresh, and whether the message was written or
- * edited within the minute. `null` for a row with none, a deleted one, or
- * when the workspace's switch is off (one lookup of the workspace by its
- * primary key, which Postgres runs once per statement). Only a row with
- * previews runs any of it (the `case`).
+ * workspace's row of the link (one lookup by its primary key) as its
+ * state, whether its read is out, and its content; and whether the
+ * message was written or edited within the minute. `null` for a row with
+ * none, a deleted one, or when the workspace's switch is off (one lookup
+ * of the workspace by its primary key, which Postgres runs once per
+ * statement). Only a row with previews runs any of it (the `case`).
  */
 export const linkPreviewsOf = (
   page: {
@@ -92,15 +153,16 @@ export const linkPreviewsOf = (
         'position', item.position - 1,
         'item', item.value,
         'pageState', fetched.state,
-        'readFresh', coalesce(fetched.fetching_since > now() - ${loadingInterval}, false),
-        'messageFresh', coalesce(${page.editedAt}, ${page.createdAt}) > now() - ${loadingInterval},
-        'siteName', fetched.site_name,
-        'title', fetched.title,
-        'description', fetched.description,
-        'hasImage', fetched.image_url is not null,
-        'hasIcon', fetched.icon_url is not null,
-        'imageWidth', fetched.image_width,
-        'imageHeight', fetched.image_height)
+        'readOut', coalesce(${readIsOut(sql`fetched.fetching_since`)}, false),
+        'writtenJustNow', ${writtenJustNow(page.editedAt, page.createdAt)},
+        'content', json_strip_nulls(json_build_object(
+          'siteName', fetched.site_name,
+          'title', fetched.title,
+          'description', fetched.description,
+          'imageUrl', fetched.image_url,
+          'iconUrl', fetched.icon_url,
+          'imageWidth', fetched.image_width,
+          'imageHeight', fetched.image_height)))
       order by item.position)
     from jsonb_array_elements(${page.linkPreviews}) with ordinality as item(value, position)
     left join ${linkPreviewPages} as fetched
@@ -113,34 +175,40 @@ const ReadPreviewRow = Schema.Struct({
   position: Schema.Int,
   item: StoredLinkPreviewRow,
   pageState: Schema.NullOr(Schema.Literals(["loading", "ready", "none"])),
-  readFresh: Schema.Boolean,
-  messageFresh: Schema.Boolean,
-  siteName: Schema.NullOr(Schema.String),
-  title: Schema.NullOr(Schema.String),
-  description: Schema.NullOr(Schema.String),
-  hasImage: Schema.Boolean,
-  hasIcon: Schema.Boolean,
-  imageWidth: Schema.NullOr(Schema.Number),
-  imageHeight: Schema.NullOr(Schema.Number),
+  readOut: Schema.Boolean,
+  writtenJustNow: Schema.Boolean,
+  content: Schema.Struct(LinkPreviewContentRow),
 });
 
 const decodeReadPreviews = Schema.decodeUnknownSync(Schema.NullOr(Schema.Array(ReadPreviewRow)));
 
-/** `text` when it is a non-empty string within `maxLength` UTF-16 units, else nothing. */
-const shownText = (key: string, text: string | null | undefined, maxLength: number) =>
-  text === null || text === undefined || text === "" || text.length > maxLength
-    ? {}
-    : { [key]: text };
+/** `text` when it is a non-empty string within `maxUnits` UTF-16 units, else `undefined`. */
+const shownText = (text: string | undefined, maxUnits: number) =>
+  text === undefined || text === "" || text.length > maxUnits ? undefined : text;
 
-/** A claimed image size within the files' bound, else nothing. */
-const shownSize = (key: string, size: number | null | undefined) =>
-  size === null ||
-  size === undefined ||
-  !Number.isSafeInteger(size) ||
-  size < 1 ||
-  size > linkPreviewImageMaxSide
-    ? {}
-    : { [key]: size };
+/** The one shape of a ready preview, from its content (a page's read or Slack's unfurl). */
+const readyPreview = (
+  base: { readonly position: number; readonly url: string },
+  source: "page" | "slack",
+  content: LinkPreviewContent,
+): LinkPreviewDetails => {
+  const siteName = shownText(content.siteName, linkPreviewSiteNameMaxUnits);
+  const title = shownText(content.title, linkPreviewTitleMaxUnits);
+  const description = shownText(content.description, linkPreviewDescriptionMaxUnits);
+  const hasImage = content.imageUrl !== undefined;
+  const size = hasImage ? previewImageSize(content.imageWidth, content.imageHeight) : undefined;
+  return {
+    ...base,
+    state: "ready",
+    source,
+    ...(siteName === undefined ? {} : { siteName }),
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+    hasImage,
+    hasIcon: content.iconUrl !== undefined,
+    ...(size === undefined ? {} : { imageWidth: size.width, imageHeight: size.height }),
+  };
+};
 
 /**
  * The previews a read shows, from {@link linkPreviewsOf}'s JSON: in order,
@@ -152,51 +220,22 @@ const shownSize = (key: string, size: number | null | undefined) =>
 export const decodeLinkPreviews = (raw: unknown): ReadonlyArray<LinkPreviewDetails> =>
   (decodeReadPreviews(raw ?? null) ?? []).flatMap((row): ReadonlyArray<LinkPreviewDetails> => {
     const { item } = row;
-    if (item.removed === true || item.url.length > previewAddressMaxLength) {
+    if (item.removed === true || item.url.length > linkUrlMaxLength) {
       return [];
     }
     const base = { position: row.position, url: item.url };
     if (item.source === "slack") {
-      return [
-        {
-          ...base,
-          state: "ready",
-          source: "slack",
-          ...shownText("siteName", item.siteName, linkPreviewSiteNameMaxLength * 2),
-          ...shownText("title", item.title, linkPreviewTitleMaxLength * 2),
-          ...shownText("description", item.description, linkPreviewDescriptionMaxLength * 2),
-          hasImage: item.imageUrl !== undefined,
-          hasIcon: item.iconUrl !== undefined,
-          ...(item.imageUrl === undefined ? {} : shownSize("imageWidth", item.imageWidth)),
-          ...(item.imageUrl === undefined ? {} : shownSize("imageHeight", item.imageHeight)),
-        },
-      ];
+      return [readyPreview(base, "slack", item)];
     }
     if (item.skipped === true) {
       return [];
     }
     const loading =
-      row.pageState === "loading" ? row.readFresh : row.pageState === null && row.messageFresh;
+      row.pageState === "loading" ? row.readOut : row.pageState === null && row.writtenJustNow;
     if (loading) {
       return [{ ...base, state: "loading", source: "page", hasImage: false, hasIcon: false }];
     }
-    if (row.pageState !== "ready") {
-      return [];
-    }
-    return [
-      {
-        ...base,
-        state: "ready",
-        source: "page",
-        ...shownText("siteName", row.siteName, linkPreviewSiteNameMaxLength * 2),
-        ...shownText("title", row.title, linkPreviewTitleMaxLength * 2),
-        ...shownText("description", row.description, linkPreviewDescriptionMaxLength * 2),
-        hasImage: row.hasImage,
-        hasIcon: row.hasIcon,
-        ...(row.hasImage ? shownSize("imageWidth", row.imageWidth) : {}),
-        ...(row.hasImage ? shownSize("imageHeight", row.imageHeight) : {}),
-      },
-    ];
+    return row.pageState === "ready" ? [readyPreview(base, "page", row.content)] : [];
   });
 
 /** A message's previews as stored for its text's links: one `page` preview per link, `null` for none. */
@@ -233,3 +272,38 @@ export const editedLinkPreviews = (
     return kept;
   });
 };
+
+/**
+ * Gives message `place.messageId` the previews `linkPreviews` (a list, or
+ * an SQL expression over the row's own column) and the channel's next
+ * change, nothing else (no text, `edited_at` or `edit_id`), inside a
+ * write that holds the channel's lock. Only while `onlyIf` (when given)
+ * holds of the row; answers the change, `null` when the row did not
+ * match. The one stamp of a change of previews: the author's Remove and
+ * Show, the end of the server's reads, a change of Slack's unfurls.
+ */
+export const stampLinkPreviews = (
+  tx: Transaction,
+  place: { readonly workspaceId: string; readonly channelId: string; readonly messageId: string },
+  linkPreviews: ReadonlyArray<StoredLinkPreview> | null | SQL,
+  onlyIf?: SQL,
+) =>
+  tx
+    .update(messages)
+    .set({
+      linkPreviews,
+      change: sql`${latestChangeOf(place.workspaceId, place.channelId)} + 1`,
+    })
+    .where(
+      and(
+        eq(messages.workspaceId, place.workspaceId),
+        eq(messages.channelId, place.channelId),
+        eq(messages.id, place.messageId),
+        onlyIf,
+      ),
+    )
+    .returning({ change: messages.change })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.change ?? null),
+    );

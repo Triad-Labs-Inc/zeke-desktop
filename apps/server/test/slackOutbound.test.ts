@@ -55,7 +55,12 @@ import {
 } from "@zeke/shared";
 import { emojiOfSlackName } from "@zeke/shared/slackText";
 import { Effect } from "effect";
-import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
+import {
+  type FakeSlackMessage,
+  fakeSlackSetUp,
+  signedEventRequest,
+  slackEvents,
+} from "./fakeSlack.ts";
 import {
   connectUntilCode,
   connectWorkspace,
@@ -210,6 +215,78 @@ const slackTsOf = (team: SlackTeam, messageId: string) =>
 /** Slack's writes of one method, as Zeke made them. */
 const writesOf = (team: SlackTeam, method: string) =>
   team.slack.written.filter((entry) => entry.method === method);
+
+describe("link previews of a message written in Zeke and edited in Slack", () => {
+  it.live(
+    "keeps Zeke's own previews of the new text's links, read by the server, never Slack's unfurls",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* linkGeneral(team);
+            const saved = yield* sent(team, linked, team.linus, "First words");
+            yield* team.takeOutbound();
+            const ts = (yield* slackTsOf(team, saved.id))?.slackTs ?? "";
+            const text = "See <https://news.example.com/a>";
+            yield* deliverAndTake(
+              team,
+              slackEvents.messageChanged(
+                team.slack.teams.test.id,
+                general,
+                {
+                  user: team.slack.people.linus.id,
+                  text,
+                  ts,
+                  attachments: [{ from_url: "https://news.example.com/a", title: "Slack's title" }],
+                },
+                nowTs(),
+                { user: team.slack.people.linus.id, text: "First words", ts },
+              ),
+            );
+            const [edited] = written(yield* mainList(team, linked));
+            assert.strictEqual(edited?.text, "See https://news.example.com/a");
+            assert.deepStrictEqual(
+              edited?.linkPreviews.map((preview) => [preview.source, preview.title]),
+              [["page", "Zeke's read"]],
+            );
+
+            // Slack's later change of its unfurl alone leaves Zeke's preview.
+            yield* deliverAndTake(
+              team,
+              slackEvents.messageChanged(
+                team.slack.teams.test.id,
+                general,
+                {
+                  user: team.slack.people.linus.id,
+                  text,
+                  ts,
+                  attachments: [{ from_url: "https://news.example.com/a", title: "Another" }],
+                },
+                nowTs(1),
+                { user: team.slack.people.linus.id, text, ts },
+              ),
+            );
+            const [after] = written(yield* mainList(team, linked));
+            assert.strictEqual(after?.change, edited?.change);
+            assert.strictEqual(after?.linkPreviews[0]?.title, "Zeke's read");
+          }),
+        fakeSlackSetUp,
+        {
+          pagesFetch: (input) =>
+            Promise.resolve(
+              (input instanceof Request ? input.url : input.toString()) ===
+                "https://news.example.com/a"
+                ? new Response(
+                    `<html><head><meta property="og:title" content="Zeke's read"></head></html>`,
+                    { headers: { "content-type": "text/html" } },
+                  )
+                : new Response(null, { status: 404 }),
+            ),
+        },
+      ),
+    timeout,
+  );
+});
 
 describe("what members write in a channel synced with Slack", () => {
   it.live(

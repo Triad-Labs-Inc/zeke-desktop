@@ -1,9 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { onDatabase } from "./testRoutes.ts";
-import { readLinkPreviewPagesForTests } from "@zeke/db/testing";
+import { readLinkPreviewPagesForTests, setLinkPreviewPageForTests } from "@zeke/db/testing";
 import {
   ChannelList,
   FileNotFound,
+  linkPreviewPicturePath,
+  removeLinkPreviewPath,
+  showLinkPreviewsPath,
+  workspaceLinkPreviewsPath,
   type LinkPreview,
   MessageChanges,
   MessageEdited,
@@ -21,19 +25,14 @@ import {
   workspaceChannelsPath,
   workspacesPath,
 } from "@zeke/shared";
-import {
-  linkPreviewPicturePath,
-  removeLinkPreviewPath,
-  showLinkPreviewsPath,
-  workspaceLinkPreviewsPath,
-} from "@zeke/shared/linkPreviewRules";
 import { Effect, Logger } from "effect";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
-import { linkPreviewFetchLimit } from "../src/live/linkPreviewLimits.ts";
+import { linkPreviewPageLimit } from "../src/live/windowLimits.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
+import type { Rooms } from "../src/Rooms.ts";
 import {
   bearer,
   bodyText,
@@ -108,7 +107,11 @@ const image =
     new Response(bytes.slice(), { status: 200, headers: { "content-type": type } });
 
 /** The team's routes with a `LinkPreviews` over `site`. */
-const previewsFetch = (team: Team, site: FakeSite) =>
+const previewsFetch = (
+  team: Team,
+  site: FakeSite,
+  rooms: Rooms["Service"] = team.recordedRooms.rooms,
+) =>
   makeTestFetch(authFromBetterAuth(team.betterAuth), {
     workspaces: team.workspaces,
     members: team.members,
@@ -116,7 +119,7 @@ const previewsFetch = (team: Team, site: FakeSite) =>
     conversations: team.conversations,
     messages: team.messages,
     routingNotes: team.routingNotes,
-    rooms: team.recordedRooms.rooms,
+    rooms,
     linkPreviews: LinkPreviews.fromDatabase(team.database, {
       fetch: site.fetch,
       resolve: site.resolve,
@@ -666,17 +669,17 @@ describe("link previews", () => {
           const site = makeSite();
           const fetch = previewsFetch(team, site);
           const general = yield* generalOf(team, fetch);
-          for (let index = 0; index <= linkPreviewFetchLimit; index += 1) {
+          for (let index = 0; index <= linkPreviewPageLimit.limit; index += 1) {
             site.answers.set(
               `https://p${String(index)}.example.com/`,
               html(page(`<meta property="og:title" content="p${String(index)}">`)),
             );
           }
           const texts: Array<string> = [];
-          for (let index = 0; index < linkPreviewFetchLimit; index += 3) {
+          for (let index = 0; index < linkPreviewPageLimit.limit; index += 3) {
             texts.push(
               [index, index + 1, index + 2]
-                .filter((n) => n < linkPreviewFetchLimit)
+                .filter((n) => n < linkPreviewPageLimit.limit)
                 .map((n) => `p${String(n)}.example.com`)
                 .join(" "),
             );
@@ -684,15 +687,15 @@ describe("link previews", () => {
           for (const text of texts) {
             yield* send(fetch, team, team.linus, general, text);
           }
-          assert.strictEqual(site.fetched.length, linkPreviewFetchLimit);
+          assert.strictEqual(site.fetched.length, linkPreviewPageLimit.limit);
           const over = yield* send(
             fetch,
             team,
             team.linus,
             general,
-            `p${String(linkPreviewFetchLimit)}.example.com`,
+            `p${String(linkPreviewPageLimit.limit)}.example.com`,
           );
-          assert.strictEqual(site.fetched.length, linkPreviewFetchLimit);
+          assert.strictEqual(site.fetched.length, linkPreviewPageLimit.limit);
           assert.deepStrictEqual(
             previewsOf(yield* shown(fetch, team, team.linus, general, over.message.id)),
             [],
@@ -708,11 +711,11 @@ describe("link previews", () => {
             team,
             team.ada,
             general,
-            `p${String(linkPreviewFetchLimit)}.example.com`,
+            `p${String(linkPreviewPageLimit.limit)}.example.com`,
           );
           assert.strictEqual(
             previewsOf(yield* shown(fetch, team, team.ada, general, other.message.id))[0]?.title,
-            `p${String(linkPreviewFetchLimit)}`,
+            `p${String(linkPreviewPageLimit.limit)}`,
           );
         }),
       ),
@@ -837,6 +840,135 @@ describe("link previews", () => {
           for (const secret of ["zq-secret", "zq-path", "zq-fails", sent.message.id]) {
             assert.notInclude(everything, secret);
           }
+        }),
+      ),
+    timeout,
+  );
+  it.effect(
+    "reads a page again for a new message once its read expired, was lost, or gave none an hour ago",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          const titled = (title: string) =>
+            html(page(`<meta property="og:title" content="${title}">`));
+          site.answers.set("https://old.example.com/", titled("v1"));
+          site.answers.set("https://lost.example.com/", titled("found"));
+          // Nothing to show at first.
+          site.answers.set("https://later.example.com/", html("<html><head></head></html>"));
+          const fetch = previewsFetch(team, site);
+          const general = yield* generalOf(team, fetch);
+          const reads = (url: string) => site.fetched.filter((fetched) => fetched === url).length;
+          const titleOf = (id: string) =>
+            Effect.map(
+              shown(fetch, team, team.linus, general, id),
+              (message) => previewsOf(message)[0]?.title,
+            );
+
+          // Expired: the next message reads it again, and every message of it shows the new read.
+          const first = yield* send(fetch, team, team.linus, general, "old.example.com");
+          site.answers.set("https://old.example.com/", titled("v2"));
+          yield* send(fetch, team, team.linus, general, "again old.example.com");
+          assert.strictEqual(reads("https://old.example.com/"), 1);
+          yield* onDatabase(
+            team.database,
+            setLinkPreviewPageForTests(team.workspaceId, "https://old.example.com/", {
+              expiresAt: new Date(Date.now() - 1000),
+            }),
+          );
+          const third = yield* send(fetch, team, team.linus, general, "and old.example.com");
+          assert.strictEqual(reads("https://old.example.com/"), 2);
+          assert.strictEqual(yield* titleOf(third.message.id), "v2");
+          assert.strictEqual(yield* titleOf(first.message.id), "v2");
+          // A message already written is not read again when it is viewed.
+          yield* titleOf(first.message.id);
+          assert.strictEqual(reads("https://old.example.com/"), 2);
+
+          // Lost: a read that never ended (the Worker stopped) is taken again.
+          yield* send(fetch, team, team.linus, general, "lost.example.com");
+          yield* onDatabase(
+            team.database,
+            setLinkPreviewPageForTests(team.workspaceId, "https://lost.example.com/", {
+              state: "loading",
+              fetchingSince: new Date(Date.now() - 120_000),
+              expiresAt: null,
+            }),
+          );
+          const lost = yield* send(fetch, team, team.linus, general, "lost.example.com again");
+          assert.strictEqual(reads("https://lost.example.com/"), 2);
+          assert.strictEqual(yield* titleOf(lost.message.id), "found");
+
+          // None: not read again within its hour, then read again.
+          const empty = yield* send(fetch, team, team.linus, general, "later.example.com");
+          assert.deepStrictEqual(
+            previewsOf(yield* shown(fetch, team, team.linus, general, empty.message.id)),
+            [],
+          );
+          site.answers.set("https://later.example.com/", titled("now"));
+          yield* send(fetch, team, team.linus, general, "later.example.com still");
+          assert.strictEqual(reads("https://later.example.com/"), 1);
+          yield* onDatabase(
+            team.database,
+            setLinkPreviewPageForTests(team.workspaceId, "https://later.example.com/", {
+              expiresAt: new Date(Date.now() - 1000),
+            }),
+          );
+          const retried = yield* send(fetch, team, team.linus, general, "later.example.com now");
+          assert.strictEqual(reads("https://later.example.com/"), 2);
+          assert.strictEqual(yield* titleOf(retried.message.id), "now");
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "counts a picture the cache misses against the reader, and serves none past the limit",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(
+            "https://pic.example.com/",
+            html(
+              page(
+                '<meta property="og:title" content="p"><meta property="og:image" content="/p.png">' +
+                  '<link rel="icon" href="/favicon.ico"><link rel="icon" type="image/svg+xml" href="/i">',
+              ),
+            ),
+          );
+          site.answers.set("https://pic.example.com/p.png", image(png()));
+          const fetch = previewsFetch(team, site);
+          const general = yield* generalOf(team, fetch);
+          const sent = yield* send(fetch, team, team.linus, general, "pic.example.com");
+          const message = yield* shown(fetch, team, team.ada, general, sent.message.id);
+          // An ICO or SVG icon is never served, so none is offered.
+          assert.isFalse(previewsOf(message)[0]?.hasIcon);
+          const path = linkPreviewPicturePath(
+            team.workspaceId,
+            general,
+            sent.message.id,
+            0,
+            "image",
+          );
+          assert.strictEqual((yield* fetch(path, { headers: bearer(team.ada.token) })).status, 200);
+          assert.deepInclude(team.recordedRooms.linkPreviewAsks, {
+            workspaceId: team.workspaceId,
+            userId: team.ada.user.id,
+            kind: "picture",
+          });
+
+          // A room that refuses Ada's pictures: nothing fetched, the one 404.
+          const refusing = makeRecordingRooms({
+            admitLinkPreview: (_workspaceId, _userId, kind) => Effect.succeed(kind === "page"),
+          }).rooms;
+          const limited = previewsFetch(team, site, refusing);
+          const before = site.fetched.length;
+          yield* expectJson(
+            yield* limited(path, { headers: bearer(team.ada.token) }),
+            404,
+            FileNotFound,
+          );
+          assert.strictEqual(site.fetched.length, before);
         }),
       ),
     timeout,

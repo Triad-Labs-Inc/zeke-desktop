@@ -30,7 +30,8 @@ import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts"
 import type { SlackFileDownloadTiming } from "../src/slack/slackFileDownloads.ts";
 import type { SlackFileReaderSource } from "../src/slack/slackFileReaders.ts";
 import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
-import type { SlackIconCache } from "../src/slack/slackIcons.ts";
+import type { PictureCache } from "../src/pictureCache.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
 import type { OutboundResult } from "../src/slack/slackOutbound.ts";
 import type { ReadMarkResult } from "../src/slack/slackReadMarks.ts";
@@ -133,7 +134,12 @@ export const withSlackTeam = <A, E>(
       sources: ReadonlyArray<SlackFileReaderSource>,
     ) => ReadonlyArray<SlackFileReaderSource>;
     /** The cache in front of Google for the bot posts' icons. */
-    readonly iconCache?: SlackIconCache;
+    readonly iconCache?: PictureCache;
+    /**
+     * The web link previews read pages from; with none, no page is read
+     * (`LinkPreviews.none`). Every name resolves to a public address.
+     */
+    readonly pagesFetch?: typeof globalThis.fetch;
   } = {},
 ) =>
   withTeam((team) =>
@@ -151,6 +157,14 @@ export const withSlackTeam = <A, E>(
       const collectLogs = Logger.make((logOptions) => {
         logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
       });
+      const linkPreviews =
+        options.pagesFetch === undefined
+          ? LinkPreviews.none
+          : LinkPreviews.fromDatabase(team.database, {
+              fetch: options.pagesFetch,
+              resolve: () => Effect.succeed(["93.184.216.34"]),
+              publicOrigin: localServerOrigin,
+            });
       const serviceWith = (withSetUp: SlackSetUp | undefined) =>
         Slack.fromDatabase(team.database, {
           publicOrigin: localServerOrigin,
@@ -176,6 +190,7 @@ export const withSlackTeam = <A, E>(
             ? {}
             : { fileReaderSources: options.fileReaderSources }),
           ...(options.iconCache === undefined ? {} : { iconCache: options.iconCache }),
+          linkPreviews,
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           ...(options.authorsPassRows === undefined
             ? {}
@@ -216,6 +231,7 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Rooms, team.rooms),
             Effect.provideService(Downloads, Downloads.none),
             Effect.provideService(Slack, service),
+            Effect.provideService(LinkPreviews, linkPreviews),
             Effect.provide(Logger.layer([collectLogs])),
           ),
         );

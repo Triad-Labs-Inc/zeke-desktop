@@ -57,8 +57,8 @@ export interface WorkspaceOfMember {
   readonly id: string;
   readonly name: string;
   readonly role: WorkspaceRole;
-  /** Its "Show link previews" switch (`linkPreviews.ts`), where the read had it. */
-  readonly linkPreviews?: boolean;
+  /** Its "Show link previews" switch (`linkPreviews.ts`). */
+  readonly linkPreviews: boolean;
 }
 
 /**

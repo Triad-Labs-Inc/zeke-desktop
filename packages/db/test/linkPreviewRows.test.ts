@@ -11,15 +11,9 @@ const read = (overrides: Record<string, unknown>) => ({
   position: 0,
   item: { source: "page", url: "https://a.example.com/" },
   pageState: null,
-  readFresh: false,
-  messageFresh: false,
-  siteName: null,
-  title: null,
-  description: null,
-  hasImage: false,
-  hasIcon: false,
-  imageWidth: null,
-  imageHeight: null,
+  readOut: false,
+  writtenJustNow: false,
+  content: {},
   ...overrides,
 });
 
@@ -56,9 +50,9 @@ describe("decodeLinkPreviews", () => {
   it("shows loading only within the minute, ready with its texts, and leaves out the rest", () => {
     assert.deepStrictEqual(
       decodeLinkPreviews([
-        read({ position: 0, messageFresh: true }),
-        read({ position: 1, messageFresh: false }),
-        read({ position: 2, pageState: "loading", readFresh: true }),
+        read({ position: 0, writtenJustNow: true }),
+        read({ position: 1, writtenJustNow: false }),
+        read({ position: 2, pageState: "loading", readOut: true }),
       ]).map((preview) => [preview.position, preview.state]),
       [
         [0, "loading"],
@@ -67,16 +61,16 @@ describe("decodeLinkPreviews", () => {
     );
     assert.deepStrictEqual(
       decodeLinkPreviews([
-        read({ pageState: "loading", readFresh: false }),
-        read({ pageState: "none", messageFresh: true }),
+        read({ pageState: "loading", readOut: false }),
+        read({ pageState: "none", writtenJustNow: true }),
         read({
           item: { source: "page", url: "https://a.example.com/", removed: true },
           pageState: "ready",
-          title: "t",
+          content: { title: "t" },
         }),
         read({
           item: { source: "page", url: "https://a.example.com/", skipped: true },
-          messageFresh: true,
+          writtenJustNow: true,
         }),
       ]),
       [],
@@ -86,12 +80,14 @@ describe("decodeLinkPreviews", () => {
         read({
           position: 1,
           pageState: "ready",
-          title: "T",
-          description: "",
-          siteName: "S",
-          hasImage: true,
-          imageWidth: 800,
-          imageHeight: 70_000,
+          content: {
+            title: "T",
+            description: "",
+            siteName: "S",
+            imageUrl: "https://a.example.com/p.png",
+            imageWidth: 800,
+            imageHeight: 70_000,
+          },
         }),
       ]),
       [
@@ -104,7 +100,6 @@ describe("decodeLinkPreviews", () => {
           title: "T",
           hasImage: true,
           hasIcon: false,
-          imageWidth: 800,
         },
       ],
     );

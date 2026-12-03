@@ -16,6 +16,13 @@ export const workspacesPath = "/api/workspaces";
  */
 export const workspacePath = (id: string) => `${workspacesPath}/${encodeURIComponent(id)}`;
 
+/**
+ * `PUT` with `{ "on": <boolean> }` (`SetWorkspaceLinkPreviewsRequest`): the
+ * workspace's "Show link previews", for owners and admins, answered with
+ * the {@link Workspace}.
+ */
+export const workspaceLinkPreviewsPath = (id: string) => `${workspacePath(id)}/link-previews`;
+
 /** A workspace id: a UUID, in lower or upper case hex. */
 export const WorkspaceId = Schema.String.check(Schema.isUUID());
 

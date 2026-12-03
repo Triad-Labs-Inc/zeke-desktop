@@ -187,14 +187,13 @@ export {
   type LinkPreviewsSet,
   type LinkPreviewWork,
   linkPreviewPagesBeingRead,
-  type ReadLinkPreviewPage,
   saveLinkPreviewPage,
   setLinkPreviewRemoved,
   setWorkspaceLinkPreviews,
   type WorkspaceLinkPreviewsSet,
 } from "./linkPreviews.ts";
 export { type LinkPreviewDetails } from "./linkPreviewRows.ts";
-export { type StoredLinkPreview } from "./schema.ts";
+export { type LinkPreviewContent, type StoredLinkPreview } from "./schema.ts";
 export {
   FileWritesUsedUp,
   findOwnFileState,

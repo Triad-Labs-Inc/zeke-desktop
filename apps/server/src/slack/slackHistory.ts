@@ -549,6 +549,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
             hasReplies,
             reactions: [],
             files: [],
+            linkPreviews: null,
           });
           continue;
         }

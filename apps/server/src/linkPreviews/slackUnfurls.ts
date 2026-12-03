@@ -2,10 +2,10 @@ import type { StoredLinkPreview } from "@zeke/db";
 import { publicWebAddress } from "@zeke/shared/linkPreviewAddresses";
 import {
   linkPreviewDescriptionMaxLength,
-  linkPreviewImageMaxSide,
   linkPreviewSiteNameMaxLength,
   linkPreviewTitleMaxLength,
   maxLinkPreviewsPerMessage,
+  previewImageSize,
 } from "@zeke/shared/linkPreviewRules";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { Option, Schema } from "effect";
@@ -67,16 +67,6 @@ const slackText = (text: string | null | undefined, maxLength: number) =>
     ? null
     : plainPreviewText(withoutSlackLinks(text.slice(0, maxLength * 16)), maxLength);
 
-/** A claimed size within the files' bound, else nothing. */
-const sizeOf = (size: number | null | undefined) =>
-  size !== null &&
-  size !== undefined &&
-  Number.isSafeInteger(size) &&
-  size >= 1 &&
-  size <= linkPreviewImageMaxSide
-    ? size
-    : undefined;
-
 /** A picture's address when the rule allows it, else nothing. */
 const pictureOf = (address: string | null | undefined) =>
   address === null || address === undefined ? undefined : publicWebAddress(address);
@@ -108,10 +98,12 @@ export const slackLinkPreviewsOf = (
     const siteName = slackText(attachment.service_name, linkPreviewSiteNameMaxLength);
     const fullImage = pictureOf(attachment.image_url);
     const imageUrl = fullImage ?? pictureOf(attachment.thumb_url);
-    const width = sizeOf(fullImage === undefined ? attachment.thumb_width : attachment.image_width);
-    const height = sizeOf(
-      fullImage === undefined ? attachment.thumb_height : attachment.image_height,
-    );
+    const size =
+      imageUrl === undefined
+        ? undefined
+        : fullImage === undefined
+          ? previewImageSize(attachment.thumb_width, attachment.thumb_height)
+          : previewImageSize(attachment.image_width, attachment.image_height);
     const iconUrl = pictureOf(attachment.service_icon);
     previews.push({
       source: "slack",
@@ -121,9 +113,7 @@ export const slackLinkPreviewsOf = (
       ...(description === null ? {} : { description }),
       ...(imageUrl === undefined ? {} : { imageUrl }),
       ...(iconUrl === undefined ? {} : { iconUrl }),
-      ...(imageUrl === undefined || width === undefined || height === undefined
-        ? {}
-        : { imageWidth: width, imageHeight: height }),
+      ...(size === undefined ? {} : { imageWidth: size.width, imageHeight: size.height }),
     });
   }
   return previews.length === 0 ? null : previews;

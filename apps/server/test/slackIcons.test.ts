@@ -10,7 +10,7 @@ import { localServerOrigin, WorkspacesUnavailable, workspaceMemberPath } from "@
 import { slackIconPath, slackIconTokenShape } from "@zeke/shared/slackIcons";
 import { Effect, Option } from "effect";
 import { Slack } from "../src/Slack.ts";
-import type { SlackIconCache } from "../src/slack/slackIcons.ts";
+import type { PictureCache } from "../src/pictureCache.ts";
 import { noSlackWork } from "../src/slack/slackWork.ts";
 import { fakeSlackSetUp } from "./fakeSlack.ts";
 import { makeTestDatabase } from "./testBetterAuth.ts";
@@ -56,7 +56,7 @@ const answer =
 const memoryCache = () => {
   const entries = new Map<string, { bytes: Uint8Array<ArrayBuffer>; headers: Headers }>();
   const matched: Array<string> = [];
-  const cache: SlackIconCache = {
+  const cache: PictureCache = {
     match: (key) => {
       matched.push(key);
       const entry = entries.get(key);

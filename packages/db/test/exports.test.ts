@@ -365,6 +365,7 @@ describe("@zeke/db exports", () => {
       "refuseDevelopmentDatabase",
       "removeConversationReachForTests",
       "sequencesByPositionForTests",
+      "setLinkPreviewPageForTests",
       "setMessagePositionForTests",
       "setSlackAccountTeamForTests",
       "setSlackFileStateForTests",

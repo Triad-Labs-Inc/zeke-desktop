@@ -1,4 +1,6 @@
 import { Effect, Option, Schema } from "effect";
+import { readAtMost } from "../files/fileBodies.ts";
+import { cancelBody } from "../pictureFetch.ts";
 
 /**
  * Resolving a host name before a link preview's fetch, so the address rule
@@ -43,6 +45,15 @@ const DnsAnswer = Schema.Struct({
 
 const decodeDnsAnswer = Schema.decodeUnknownOption(DnsAnswer);
 
+/** The resolver's answer in `bytes`, checked, or none for an answer that is not one. */
+const answerOf = (bytes: Uint8Array) => {
+  try {
+    return decodeDnsAnswer(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch {
+    return Option.none();
+  }
+};
+
 /** The record types asked: IPv4 and IPv6 addresses. */
 const addressTypes = { A: 1, AAAA: 28 } as const;
 
@@ -57,27 +68,26 @@ export const dnsOverHttpsResolver =
       ["A", "AAAA"] as const,
       (type) =>
         Effect.tryPromise({
-          try: async (signal) => {
+          try: (signal) => {
             const query = new URLSearchParams({ name: host, type });
-            const response = await fetch(`${dnsOverHttpsUrl}?${query.toString()}`, {
+            return fetch(`${dnsOverHttpsUrl}?${query.toString()}`, {
               method: "GET",
               headers: { accept: "application/dns-json" },
               credentials: "omit",
               redirect: "manual",
               signal,
             });
-            if (response.status !== 200) {
-              await response.body?.cancel();
-              return undefined;
-            }
-            const text = await response.text();
-            if (text.length > answerMaxBytes) {
-              return undefined;
-            }
-            return decodeDnsAnswer(JSON.parse(text));
           },
           catch: () => new HostUnresolved(),
         }).pipe(
+          // The answer is read up to its bound, never whole.
+          Effect.flatMap((response) =>
+            response.status !== 200 || response.body === null
+              ? cancelBody(response).pipe(Effect.as(undefined))
+              : readAtMost(response.body, answerMaxBytes).pipe(
+                  Effect.map((read) => (Option.isNone(read) ? undefined : answerOf(read.value))),
+                ),
+          ),
           Effect.flatMap((answer) => {
             if (answer === undefined || Option.isNone(answer) || answer.value.Status !== 0) {
               return Effect.fail(new HostUnresolved());

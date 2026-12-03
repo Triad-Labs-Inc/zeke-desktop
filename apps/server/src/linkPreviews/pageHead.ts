@@ -12,7 +12,9 @@
  * `og:image:width` and `og:image:height`; the Twitter card's
  * `twitter:title`, `twitter:description` and `twitter:image` (or
  * `twitter:image:src`); `<meta name="description">`; the `<title>`; and
- * `<link rel="icon">` (or `apple-touch-icon`). The first of each wins.
+ * `<link rel="icon">` (or `apple-touch-icon`) of a kind the server can
+ * serve ({@link mayServeIcon}: not one its `type` or its address's
+ * extension says is ICO or SVG). The first of each wins.
  * The scan stops at `</head>`, at `<body`, or at the end of what was read.
  * Comments, `<script>`, `<style>`, `<noscript>`, `<template>` and
  * `<textarea>` are skipped whole. Values are returned as written (raw);
@@ -49,6 +51,24 @@ const isNameCharacter = (code: number) =>
 
 const isSpace = (code: number) =>
   code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+
+/** Icon types the picture route never serves (only PNG, JPEG, GIF and WebP by their bytes). */
+const unservedIconTypes = new Set(["image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml"]);
+
+/**
+ * Whether an icon may be one the picture route serves: not one its
+ * `type` or its address's extension says is ICO or SVG. An address that
+ * says nothing (`/icon?v=2`) is tried: when its bytes are of no served
+ * kind, the picture route answers the one 404 and the window falls back
+ * to the site's initial.
+ */
+export const mayServeIcon = (href: string, type: string | undefined) => {
+  if (type !== undefined && unservedIconTypes.has(type.trim().toLowerCase())) {
+    return false;
+  }
+  const path = href.split(/[?#]/, 1)[0]!.toLowerCase();
+  return !path.endsWith(".ico") && !path.endsWith(".svg");
+};
 
 /** Elements whose content is skipped whole: never metadata, possibly a script. */
 const skippedElements = new Set(["script", "style", "noscript", "template", "textarea"]);
@@ -222,7 +242,13 @@ export const readPageHead = (html: string): PageHead => {
       const rel = (attributes.get("rel") ?? "").toLowerCase().split(/[ \t\n\f\r]+/);
       const href = attributes.get("href");
       const rank = rel.includes("icon") ? 0 : rel.includes("apple-touch-icon") ? 1 : undefined;
-      if (rank !== undefined && href !== undefined && href.trim() !== "" && rank < iconRank) {
+      if (
+        rank !== undefined &&
+        href !== undefined &&
+        href.trim() !== "" &&
+        rank < iconRank &&
+        mayServeIcon(href.trim(), attributes.get("type"))
+      ) {
         head.icon = href;
         iconRank = rank;
       }
@@ -236,13 +262,18 @@ export const readPageHead = (html: string): PageHead => {
  * decoded as UTF-8, and stops (cancelling the rest) once `</head` or
  * `<body` has been read: everything a preview needs is before it. Never
  * holds more than `maxBytes` bytes' worth of text; a page cut off at the
- * bound is read as far as it got.
+ * bound is read as far as it got. `signal`, aborted, cancels the read.
  */
 export const readHeadText = async (
   body: ReadableStream<Uint8Array>,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<string> => {
   const reader = body.getReader();
+  // A time limit that runs out cancels the read, and the fetch's body.
+  signal?.addEventListener("abort", () => void reader.cancel().catch(() => undefined), {
+    once: true,
+  });
   const decoder = new TextDecoder("utf-8");
   let text = "";
   let received = 0;

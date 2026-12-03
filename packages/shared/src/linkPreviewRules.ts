@@ -2,9 +2,10 @@ import { publicWebAddress } from "./linkPreviewAddresses.ts";
 import { type MessageInline, parseMessage } from "./messageMarkdown.ts";
 
 /**
- * Link previews: which links of a message get one, their limits, and the
- * paths of their routes, in a file that imports no Effect, so the window
- * uses it as it is. The server fetches the pages and pictures
+ * Link previews: which links of a message get one and their limits, in a
+ * file that imports no Effect, so the window uses it as it is (the paths
+ * of their routes are beside their Schemas, in `Messages.ts` and
+ * `Workspaces.ts`). The server fetches the pages and pictures
  * (`apps/server/src/linkPreviews`); the desktop app never does.
  */
 
@@ -20,6 +21,22 @@ export const linkPreviewDescriptionMaxLength = 300;
 /** The longest site name a preview keeps, in characters (code points). */
 export const linkPreviewSiteNameMaxLength = 100;
 
+/**
+ * The most UTF-16 code units a text of {@link maxLength} code points can
+ * take: each code point is one or two units. What the wire and a read
+ * check a kept text against.
+ */
+export const utf16UnitsOf = (maxLength: number) => maxLength * 2;
+
+/** {@link linkPreviewTitleMaxLength} in UTF-16 units. */
+export const linkPreviewTitleMaxUnits = utf16UnitsOf(linkPreviewTitleMaxLength);
+
+/** {@link linkPreviewDescriptionMaxLength} in UTF-16 units. */
+export const linkPreviewDescriptionMaxUnits = utf16UnitsOf(linkPreviewDescriptionMaxLength);
+
+/** {@link linkPreviewSiteNameMaxLength} in UTF-16 units. */
+export const linkPreviewSiteNameMaxUnits = utf16UnitsOf(linkPreviewSiteNameMaxLength);
+
 /** The largest picture of a preview the server serves, in bytes. */
 export const linkPreviewImageMaxBytes = 2 * 1024 * 1024;
 
@@ -34,6 +51,25 @@ export const linkPreviewImageMaxPixels = 40_000_000;
 
 /** The largest side a preview's claimed image size may give, as the files' rule. */
 export const linkPreviewImageMaxSide = 65_535;
+
+/**
+ * A preview image's claimed size: both sides whole numbers of 1 to
+ * {@link linkPreviewImageMaxSide}, else `undefined` (the window then
+ * draws the unknown box). The one rule for a page's `og:image:width` and
+ * `height`, Slack's `image_width` and `height`, and a read of either.
+ */
+export const previewImageSize = (
+  width: unknown,
+  height: unknown,
+): { readonly width: number; readonly height: number } | undefined =>
+  isImageSide(width) && isImageSide(height) ? { width, height } : undefined;
+
+/** One side of {@link previewImageSize}. */
+const isImageSide = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isSafeInteger(value) &&
+  value >= 1 &&
+  value <= linkPreviewImageMaxSide;
 
 /** The rendition of a preview's picture: its page's image, or its site's icon. */
 export type LinkPreviewPicture = "image" | "icon";
@@ -113,55 +149,3 @@ export const cutToCodePoints = (text: string, maxLength: number) => {
   }
   return text;
 };
-
-/** The base of a message's routes, as `messageReactionPath` writes it. */
-const messagePath = (workspaceId: string, channelId: string, messageId: string) =>
-  `/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(
-    channelId,
-  )}/messages/${encodeURIComponent(messageId)}`;
-
-/**
- * `POST`: hides the preview of one link of the author's message for
- * everyone (`RemoveLinkPreviewRequest`), answering
- * `MessageLinkPreviewsChanged`. With `positions`, the answer's message
- * carries its position and its previews.
- */
-export const removeLinkPreviewPath = (
-  workspaceId: string,
-  channelId: string,
-  messageId: string,
-  options: { readonly positions?: boolean } = {},
-) =>
-  `${messagePath(workspaceId, channelId, messageId)}/link-previews/remove${
-    options.positions === true ? "?positions=1" : ""
-  }`;
-
-/** `POST` with `{}`: brings back every preview the author removed; see {@link removeLinkPreviewPath}. */
-export const showLinkPreviewsPath = (
-  workspaceId: string,
-  channelId: string,
-  messageId: string,
-  options: { readonly positions?: boolean } = {},
-) =>
-  `${messagePath(workspaceId, channelId, messageId)}/link-previews/show${
-    options.positions === true ? "?positions=1" : ""
-  }`;
-
-/**
- * `GET`: the picture of the message's preview at `position` (its
- * `LinkPreview.position`), its page's image or its site's icon, fetched by
- * the server and answered as PNG, JPEG, GIF or WebP, or the one 404
- * `FileNotFound`.
- */
-export const linkPreviewPicturePath = (
-  workspaceId: string,
-  channelId: string,
-  messageId: string,
-  position: number,
-  picture: LinkPreviewPicture,
-) =>
-  `${messagePath(workspaceId, channelId, messageId)}/link-previews/${String(position)}/${picture}`;
-
-/** `PUT` with `{ "on": <boolean> }`: the workspace's "Show link previews", for owners and admins. */
-export const workspaceLinkPreviewsPath = (workspaceId: string) =>
-  `/api/workspaces/${encodeURIComponent(workspaceId)}/link-previews`;

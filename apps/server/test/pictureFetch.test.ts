@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { isMemberPictureAddress } from "@zeke/shared/slackIcons";
 import { Duration, Effect, Exit } from "effect";
-import { fetchPicture, type PictureRules } from "../src/pictureFetch.ts";
+import { allowedBy, fetchPicture, type PictureRules } from "../src/pictureFetch.ts";
 
 /**
  * The one picture fetch (`pictureFetch.ts`) with a stand-in `fetch`: the
@@ -21,7 +21,7 @@ const hops = [
 ] as const;
 
 const rules: PictureRules = {
-  isAllowed: isMemberPictureAddress,
+  isAllowed: allowedBy(isMemberPictureAddress),
   kinds: ["png", "jpeg", "gif"],
   maxBytes: 1024,
   redirects: 2,

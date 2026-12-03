@@ -4,8 +4,13 @@ import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
-import { admitReactionOf, type ReactionWindow } from "./reactionLimits.ts";
-import { admitLinkPreviewOf, type LinkPreviewWindow } from "./linkPreviewLimits.ts";
+import {
+  admitOf,
+  type LimitWindow,
+  type LinkPreviewFetch,
+  linkPreviewLimits,
+  reactionLimit,
+} from "./windowLimits.ts";
 import {
   admitSlackDownloadOf,
   noSlackDownloads,
@@ -62,9 +67,9 @@ import {
  *   construction (`rebuildRoom`).
  *
  * The rate limits live in memory only, the connections', each person's
- * reaction requests' (`reactionLimits.ts`), link preview reads'
- * (`linkPreviewLimits.ts`) and Slack file downloads'
- * (`slackDownloadLimits.ts`); hibernation just resets them. So
+ * reaction requests' and link preview fetches' (`windowLimits.ts`) and
+ * Slack file downloads' (`slackDownloadLimits.ts`); hibernation just
+ * resets them. So
  * does `sweptAt`, the time of the last sweep for silent connections: each
  * wake sweeps first.
  *
@@ -109,8 +114,11 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
     return Effect.gen(function* () {
       const sockets = new Map<string, Cloudflare.WebSocket>();
       const limiters = new Map<string, MessageLimiter>();
-      const reactionWindows = new Map<string, ReactionWindow>();
-      const linkPreviewWindows = new Map<string, LinkPreviewWindow>();
+      const reactionWindows = new Map<string, LimitWindow>();
+      const linkPreviewWindows: Record<LinkPreviewFetch, Map<string, LimitWindow>> = {
+        page: new Map(),
+        picture: new Map(),
+      };
       const slackDownloads = noSlackDownloads();
 
       // `ping` is answered by the runtime itself, without waking the room.
@@ -297,12 +305,29 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
 
         /**
          * Whether one more reaction request of `userId` is within their
-         * limit (`reactionLimits.ts`); counts it. Asked by the Worker
+         * limit (`windowLimits.ts`); counts it. Asked by the Worker
          * before the write, with a user id read from the session.
          */
         admitReaction: (userId: string) =>
           Effect.gen(function* () {
-            return admitReactionOf(reactionWindows, userId, yield* Clock.currentTimeMillis);
+            return admitOf(reactionWindows, userId, yield* Clock.currentTimeMillis, reactionLimit);
+          }),
+
+        /**
+         * Whether one more link preview fetch of `kind` for `userId` is
+         * within their limit (`windowLimits.ts`); counts it. Asked by the
+         * Worker before a page read (the message's author, read from our
+         * rows) or a picture's fetch the cache missed (the reader, from
+         * the session).
+         */
+        admitLinkPreview: (userId: string, kind: LinkPreviewFetch) =>
+          Effect.gen(function* () {
+            return admitOf(
+              linkPreviewWindows[kind],
+              userId,
+              yield* Clock.currentTimeMillis,
+              linkPreviewLimits[kind],
+            );
           }),
 
         /**
@@ -311,17 +336,6 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
          * the lease when it may. Asked by the Worker before reading Slack,
          * with a user id read from the session.
          */
-        /**
-         * Whether one more page read for `userId`'s link previews is
-         * within their limit (`linkPreviewLimits.ts`); counts it. Asked by
-         * the Worker before a read, with the message's author read from
-         * our rows.
-         */
-        admitLinkPreview: (userId: string) =>
-          Effect.gen(function* () {
-            return admitLinkPreviewOf(linkPreviewWindows, userId, yield* Clock.currentTimeMillis);
-          }),
-
         admitSlackDownload: (lease: SlackDownloadLease) =>
           Effect.gen(function* () {
             return admitSlackDownloadOf(slackDownloads, lease, yield* Clock.currentTimeMillis);

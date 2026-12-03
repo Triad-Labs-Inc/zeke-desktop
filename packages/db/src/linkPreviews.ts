@@ -1,8 +1,8 @@
 import { type LinkPreviewPicture, maxLinkPreviewsPerMessage } from "@zeke/shared/linkPreviewRules";
 import {
   canChangeLinkPreviews,
-  canPostInChannel,
   canRemoveLinkPreview,
+  type LinkPreviewRefusal,
 } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -16,15 +16,26 @@ import {
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { lockChannelRow } from "./channelRowLock.ts";
-import { latestChangeOf } from "./latestSequence.ts";
 import {
   type ChannelMessage,
   checkCanRead,
   selectMessages,
   toChannelMessage,
 } from "./messageRows.ts";
-import { linkPreviewPages, messages, type StoredLinkPreview, workspaces } from "./schema.ts";
-import { loadingInterval, storedLinkPreviewsOfRow } from "./linkPreviewRows.ts";
+import {
+  type LinkPreviewContent,
+  linkPreviewPages,
+  messages,
+  type StoredLinkPreview,
+  workspaces,
+} from "./schema.ts";
+import {
+  readHasExpired,
+  readIsLost,
+  readIsOut,
+  stampLinkPreviews,
+  storedLinkPreviewsOfRow,
+} from "./linkPreviewRows.ts";
 import {
   lockActor,
   type NotAWorkspaceMember,
@@ -155,7 +166,11 @@ export class LinkPreviewNotRemovable extends Schema.TaggedError<
   LinkPreviewNotRemovable,
   { readonly brand: unique symbol }
 >()("LinkPreviewNotRemovable", {
-  reason: Schema.Literals(["not-author", "from-slack", "not-text"]),
+  reason: Schema.Literals([
+    "not-author",
+    "from-slack",
+    "not-text",
+  ] satisfies ReadonlyArray<LinkPreviewRefusal>),
 }) {}
 
 /** What {@link setLinkPreviewRemoved} answers. */
@@ -225,12 +240,14 @@ export const setLinkPreviewRemoved = (
         }
         const isAuthor = row.authorUserId === actor.userId;
         const fromSlack = row.slackAuthorId !== null;
-        if (!canRemoveLinkPreview({ isAuthor, isInChannel: true, fromSlack })) {
-          return yield* new LinkPreviewNotRemovable({
-            reason: fromSlack ? "from-slack" : "not-author",
-          });
-        }
-        if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
+        if (!canRemoveLinkPreview({ isAuthor, isInChannel: actor.isInChannel, fromSlack })) {
+          // Why, in the order the rule reads it: Slack's, someone else's, or
+          // an author who may no longer post there.
+          if (fromSlack || !isAuthor) {
+            return yield* new LinkPreviewNotRemovable({
+              reason: fromSlack ? "from-slack" : "not-author",
+            });
+          }
           return yield* new WorkspaceRoleNotAllowed();
         }
         const before = storedLinkPreviewsOfRow(row.linkPreviews) ?? [];
@@ -249,22 +266,15 @@ export const setLinkPreviewRemoved = (
         if (after.every((preview, index) => preview === before[index])) {
           return null;
         }
-        const [stamped] = yield* tx
-          .update(messages)
-          .set({
-            linkPreviews: after,
-            change: sql`${latestChangeOf(access.workspaceId, access.channelId)} + 1`,
-          })
-          .where(
-            and(
-              eq(messages.workspaceId, access.workspaceId),
-              eq(messages.channelId, access.channelId),
-              eq(messages.id, input.messageId),
-            ),
-          )
-          .returning({ change: messages.change })
-          .pipe(Effect.mapError(toDatabaseError));
-        return stamped?.change ?? null;
+        return yield* stampLinkPreviews(
+          tx,
+          {
+            workspaceId: access.workspaceId,
+            channelId: access.channelId,
+            messageId: input.messageId,
+          },
+          after,
+        );
       }),
     );
     const [saved] = yield* selectMessages(drizzle, access, eq(messages.id, input.messageId)).pipe(
@@ -349,9 +359,9 @@ export const findLinkPreviewWork = (
         readonly expired: boolean;
       }>(
         sql`select url, state,
-            fetching_since is not null and fetching_since > now() - ${loadingInterval} as reading,
-            fetching_since is not null and fetching_since <= now() - ${loadingInterval} as lost,
-            expires_at is not null and expires_at <= now() as expired
+            ${readIsOut(linkPreviewPages.fetchingSince)} as reading,
+            ${readIsLost(linkPreviewPages.fetchingSince)} as lost,
+            ${readHasExpired(linkPreviewPages.expiresAt)} as expired
           from ${linkPreviewPages}
           where workspace_id = ${place.workspaceId}::uuid and url = any(${textArray(urls)})`,
         "objects",
@@ -397,25 +407,14 @@ export const claimLinkPreviewPages = (
           select ${workspaceId}::uuid, claimed.url, 'loading', now()
           from unnest(${textArray(urls)}) as claimed(url)
           on conflict (workspace_id, url) do update set fetching_since = now()
-          where page.fetching_since <= now() - ${loadingInterval}
-            or (page.fetching_since is null and page.expires_at <= now())
+          where ${readIsLost(sql`page.fetching_since`)}
+            or (page.fetching_since is null and ${readHasExpired(sql`page.expires_at`)})
           returning page.url`,
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
     return rows.map((row) => row.url);
   }).pipe(Effect.withSpan("claimLinkPreviewPages"));
-
-/** What the server read of a page, already plain text and addresses the rule allows. */
-export interface ReadLinkPreviewPage {
-  readonly siteName: string | null;
-  readonly title: string | null;
-  readonly description: string | null;
-  readonly imageUrl: string | null;
-  readonly iconUrl: string | null;
-  readonly imageWidth: number | null;
-  readonly imageHeight: number | null;
-}
 
 /** How long a read is kept before a new message may read the page again. */
 const readyLifetime = sql.raw("interval '1 day'");
@@ -431,7 +430,7 @@ const noneLifetime = sql.raw("interval '1 hour'");
 export const saveLinkPreviewPage = (
   workspaceId: string,
   url: string,
-  page: ReadLinkPreviewPage | null,
+  page: LinkPreviewContent | null,
 ): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -444,10 +443,10 @@ export const saveLinkPreviewPage = (
         : sql`update ${linkPreviewPages} set
             state = 'ready', fetching_since = null, fetched_at = now(),
             expires_at = now() + ${readyLifetime},
-            site_name = ${page.siteName}, title = ${page.title},
-            description = ${page.description}, image_url = ${page.imageUrl},
-            icon_url = ${page.iconUrl}, image_width = ${page.imageWidth},
-            image_height = ${page.imageHeight}
+            site_name = ${page.siteName ?? null}, title = ${page.title ?? null},
+            description = ${page.description ?? null}, image_url = ${page.imageUrl ?? null},
+            icon_url = ${page.iconUrl ?? null}, image_width = ${page.imageWidth ?? null},
+            image_height = ${page.imageHeight ?? null}
           where workspace_id = ${workspaceId}::uuid and url = ${url}`;
     yield* drizzle.execute(statement).pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("saveLinkPreviewPage"));
@@ -470,7 +469,7 @@ export const linkPreviewPagesBeingRead = (
       .execute<{ readonly url: string }>(
         sql`select url from ${linkPreviewPages}
           where workspace_id = ${workspaceId}::uuid and url = any(${textArray(urls)})
-            and state = 'loading' and fetching_since > now() - ${loadingInterval}`,
+            and state = 'loading' and ${readIsOut(linkPreviewPages.fetchingSince)}`,
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -506,33 +505,26 @@ export const finishLinkPreviews = (
           return null;
         }
         const skipped = textArray(input.skipped);
-        const [row] = yield* tx
-          .execute<{ readonly change: string | number }>(
-            sql`update ${messages} set
-                link_previews = (
-                  select jsonb_agg(case
-                      when item.value ->> 'source' = 'page' and item.value ->> 'url' = any(${skipped})
-                        then item.value || '{"skipped": true}'::jsonb
-                      else item.value end
-                    order by item.position)
-                  from jsonb_array_elements(${messages.linkPreviews}) with ordinality as item(value, position)
-                ),
-                change = ${latestChangeOf(place.workspaceId, place.channelId)} + 1
-              where ${messages.workspaceId} = ${place.workspaceId}::uuid
-                and ${messages.channelId} = ${place.channelId}::uuid
-                and ${messages.id} = ${place.messageId}::uuid
-                and ${messages.deletedAt} is null
-                and ${messages.linkPreviews} is not null
-                and exists (
-                  select 1 from jsonb_array_elements(${messages.linkPreviews}) as kept(value)
-                  where kept.value ->> 'source' = 'page'
-                    and kept.value ->> 'url' = any(${textArray(input.urls)})
-                )
-              returning ${messages.change} as change`,
-            "objects",
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        return row === undefined ? null : { change: Number(row.change), visibility };
+        const change = yield* stampLinkPreviews(
+          tx,
+          place,
+          sql`(
+            select jsonb_agg(case
+                when item.value ->> 'source' = 'page' and item.value ->> 'url' = any(${skipped})
+                  then item.value || '{"skipped": true}'::jsonb
+                else item.value end
+              order by item.position)
+            from jsonb_array_elements(${messages.linkPreviews}) with ordinality as item(value, position)
+          )`,
+          sql`${messages.deletedAt} is null
+            and ${messages.linkPreviews} is not null
+            and exists (
+              select 1 from jsonb_array_elements(${messages.linkPreviews}) as kept(value)
+              where kept.value ->> 'source' = 'page'
+                and kept.value ->> 'url' = any(${textArray(input.urls)})
+            )`,
+        );
+        return change === null ? null : { change, visibility };
       }),
     );
   }).pipe(Effect.withSpan("finishLinkPreviews"));
@@ -623,5 +615,27 @@ export const readLinkPreviewPagesForTests = (workspaceId: string, urls: Readonly
           inArray(linkPreviewPages.url, [...urls]),
         ),
       )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * For tests: moves the workspace's row of `url` back in time, as a read
+ * that expired, was lost, or (`state`) ended some way.
+ */
+export const setLinkPreviewPageForTests = (
+  workspaceId: string,
+  url: string,
+  row: {
+    readonly state?: "loading" | "ready" | "none";
+    readonly expiresAt?: Date | null;
+    readonly fetchingSince?: Date | null;
+  },
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(linkPreviewPages)
+      .set(row)
+      .where(and(eq(linkPreviewPages.workspaceId, workspaceId), eq(linkPreviewPages.url, url)))
       .pipe(Effect.mapError(toDatabaseError));
   });

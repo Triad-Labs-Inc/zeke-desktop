@@ -2,19 +2,12 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { previewOfHead } from "../src/LinkPreviews.ts";
 import { dnsOverHttpsResolver, dnsOverHttpsUrl } from "../src/linkPreviews/dnsOverHttps.ts";
-import { readHeadText, readPageHead } from "../src/linkPreviews/pageHead.ts";
+import { mayServeIcon, readHeadText, readPageHead } from "../src/linkPreviews/pageHead.ts";
 import { decodeEntities, plainPreviewText, stripTags } from "../src/linkPreviews/previewText.ts";
 import { fetchPublic, previewRedirects } from "../src/linkPreviews/publicFetch.ts";
 import { slackLinkPreviewsOf } from "../src/linkPreviews/slackUnfurls.ts";
-import {
-  admitLinkPreview,
-  admitLinkPreviewOf,
-  linkPreviewFetchLimit,
-  linkPreviewFetchWindowSeconds,
-  type LinkPreviewWindow,
-} from "../src/live/linkPreviewLimits.ts";
 
-/** The parts of link previews that need no database: text, the head, fetching, Slack's unfurls, the limit. */
+/** The parts of link previews that need no database: text, the head, fetching, Slack's unfurls. */
 
 const streamOf = (chunks: ReadonlyArray<string>) => {
   let pulled = 0;
@@ -129,6 +122,24 @@ describe("readPageHead", () => {
   });
 });
 
+describe("the icon a head offers", () => {
+  it("passes over ICO and SVG icons, by their type or their address", () => {
+    assert.isFalse(mayServeIcon("/favicon.ico", undefined));
+    assert.isFalse(mayServeIcon("/logo.SVG?v=2", undefined));
+    assert.isFalse(mayServeIcon("/i", "image/svg+xml"));
+    assert.isFalse(mayServeIcon("/i", " image/x-icon "));
+    assert.isTrue(mayServeIcon("/icon-192.png", "image/png"));
+    assert.isTrue(mayServeIcon("/icon?v=2", undefined));
+    assert.deepStrictEqual(
+      readPageHead(
+        '<head><link rel="icon" href="/favicon.ico"><link rel="icon" type="image/svg+xml" href="/a">' +
+          '<link rel="icon" href="/icon.png"></head>',
+      ),
+      { icon: "/icon.png" },
+    );
+  });
+});
+
 describe("readHeadText", () => {
   it("stops at the end of the head, even split across chunks", async () => {
     const source = streamOf(["<head><title>x</title></he", "ad><body>", "never read", "never"]);
@@ -136,6 +147,21 @@ describe("readHeadText", () => {
     assert.include(text, "</he");
     assert.notInclude(text, "never");
     assert.isTrue(source.cancelled());
+  });
+
+  it("cancels the read when its signal aborts", async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new TextEncoder().encode("<head>")),
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const abort = new AbortController();
+    const reading = readHeadText(stream, 1024, abort.signal);
+    abort.abort();
+    await reading.catch(() => undefined);
+    assert.isTrue(cancelled);
   });
 
   it("stops at the byte bound", async () => {
@@ -154,7 +180,7 @@ describe("previewOfHead", () => {
           title: " A <b>title</b> ",
           description: "d",
           siteName: "S",
-          image: "/pic.png",
+          image: "/pic.png?a=1&amp;b=2",
           imageWidth: "1200",
           imageHeight: "630",
           icon: "http://127.0.0.1/icon.png",
@@ -165,18 +191,25 @@ describe("previewOfHead", () => {
         title: "A title",
         description: "d",
         siteName: "S",
-        imageUrl: "https://site.example.com/pic.png",
-        iconUrl: null,
+        // The address's references are decoded, as a browser reads it.
+        imageUrl: "https://site.example.com/pic.png?a=1&b=2",
         imageWidth: 1200,
         imageHeight: 630,
       },
     );
     assert.isNull(previewOfHead({ image: "/x.png" }, "https://site.example.com/"));
-    const noSize = previewOfHead(
-      { title: "t", image: "javascript:alert(1)", imageWidth: "99999999" },
-      "https://site.example.com/",
+    assert.deepStrictEqual(
+      previewOfHead(
+        { title: "t", image: "javascript:alert(1)", imageWidth: "99999999" },
+        "https://site.example.com/",
+      ),
+      { title: "t" },
     );
-    assert.deepInclude(noSize, { imageUrl: null, imageWidth: null, imageHeight: null });
+    // A size needs both sides.
+    assert.deepStrictEqual(
+      previewOfHead({ title: "t", image: "/a.png", imageWidth: "10" }, "https://site.example.com/"),
+      { title: "t", imageUrl: "https://site.example.com/a.png" },
+    );
   });
 });
 
@@ -280,6 +313,11 @@ describe("dnsOverHttpsResolver", () => {
         { A: { Status: 0 }, AAAA: { Status: 0 } },
         { A: { Status: 0, Answer: [{ type: 1, data: "1.1.1.1" }] } },
         { A: "not json shape", AAAA: { Status: 0 } },
+        // An answer past its bound is never read whole.
+        {
+          A: { Status: 0, Answer: [{ type: 1, data: "1.1.1.1" }], padding: "x".repeat(70_000) },
+          AAAA: { Status: 0 },
+        },
       ]) {
         const exit = yield* Effect.exit(dnsOverHttpsResolver(answerOf(records))("a.example.com"));
         assert.isTrue(Exit.isFailure(exit), JSON.stringify(records));
@@ -344,28 +382,5 @@ describe("slackLinkPreviewsOf", () => {
     ]);
     assert.isNull(slackLinkPreviewsOf(undefined));
     assert.isNull(slackLinkPreviewsOf([{ from_url: "https://e.example.com/" }]));
-  });
-});
-
-describe("the room's limit of page reads", () => {
-  it("lets a person start the limit's reads in a window, and counts the refused ones", () => {
-    let window: LinkPreviewWindow | undefined;
-    for (let read = 0; read < linkPreviewFetchLimit; read += 1) {
-      const admitted = admitLinkPreview(window, 1_000 + read);
-      assert.isTrue(admitted.allowed);
-      window = admitted.window;
-    }
-    const refused = admitLinkPreview(window, 5_000);
-    assert.isFalse(refused.allowed);
-    assert.isTrue(
-      admitLinkPreview(refused.window, 1_000 + linkPreviewFetchWindowSeconds * 1000).allowed,
-    );
-    const windows = new Map<string, LinkPreviewWindow>();
-    for (let read = 0; read < linkPreviewFetchLimit; read += 1) {
-      assert.isTrue(admitLinkPreviewOf(windows, "ada", 0));
-    }
-    assert.isFalse(admitLinkPreviewOf(windows, "ada", 1));
-    assert.isTrue(admitLinkPreviewOf(windows, "linus", 1));
-    assert.isTrue(admitLinkPreviewOf(windows, "ada", linkPreviewFetchWindowSeconds * 1000));
   });
 });

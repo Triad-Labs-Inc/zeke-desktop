@@ -1,10 +1,4 @@
-import type {
-  ChannelAccess,
-  ChannelMessage,
-  ChannelMessagePage,
-  PageBy,
-  ThreadSummaryDetails,
-} from "@zeke/db";
+import type { ChannelMessagePage, PageBy } from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -12,17 +6,13 @@ import {
   InvalidWorkspaceRequest,
   MarkChannelReadRequest,
   MarkThreadReadRequest,
-  type Message,
   MessageChanges,
   messageChangesMaxLimit,
   MessageDeleted,
   MessageEdited,
   MessagePage,
-  MessageLinkPreviewsChanged,
   MessageReactionChanged,
   ReactingTooFast,
-  RemoveLinkPreviewRequest,
-  ShowLinkPreviewsRequest,
   formatCharacterCount,
   maxFilesPerMessage,
   messageMaxLength,
@@ -33,19 +23,15 @@ import {
   SlackSyncRetried,
   ThreadPage,
   ThreadReadPosition,
-  type ThreadSummary,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
-import { fileContentTypes } from "@zeke/shared/messageFileRules";
-import { ByteSize, DateTime, Effect, Option } from "effect";
+import { ByteSize, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
-import { downloadHeaders } from "./files/fileBodies.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
-import { LinkPreviews } from "./LinkPreviews.ts";
-import { fileNotFound, toMessageFile } from "./MessageFiles.ts";
+import { readLinkPreviewsLater, routeLinkPreviews } from "./linkPreviewRoutes.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -54,11 +40,11 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
+import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
   tellChannelRead,
-  tellLinkPreviewsChanged,
   tellMessageDeleted,
   tellMessageEdited,
   tellMessageSent,
@@ -224,7 +210,6 @@ const encodeMessageDeleted = HttpServerResponse.schemaJson(MessageDeleted);
 const encodeMessageChanges = HttpServerResponse.schemaJson(MessageChanges);
 const encodeMessageReactionChanged = HttpServerResponse.schemaJson(MessageReactionChanged);
 const encodeSlackSyncRetried = HttpServerResponse.schemaJson(SlackSyncRetried);
-const encodeMessageLinkPreviewsChanged = HttpServerResponse.schemaJson(MessageLinkPreviewsChanged);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -303,22 +288,6 @@ const readWholeNumber = (value: string) => {
   }
   const number = Number(value);
   return Number.isSafeInteger(number) ? number : undefined;
-};
-
-/**
- * The names `query` holds, each once and each one of `allowed`, and its
- * `positions`, which may only say `1`: `undefined` when it breaks a rule.
- */
-const readQueryNames = (query: URLSearchParams, allowed: ReadonlyArray<string>) => {
-  const names = [...query.keys()];
-  if (names.some((name) => !allowed.includes(name)) || new Set(names).size !== names.length) {
-    return undefined;
-  }
-  const positions = query.get("positions");
-  if (positions !== null && positions !== "1") {
-    return undefined;
-  }
-  return { positions: positions !== null };
 };
 
 /** A `limit` of 1 to `maximum`, `fallback` when missing; `undefined` when it breaks a rule. */
@@ -438,130 +407,6 @@ const readThreadQuery = (query: URLSearchParams) => {
  */
 const asksByPosition = (query: URLSearchParams) => query.get("positions") === "1";
 
-const invalidAnswerQuery = new InvalidWorkspaceRequest({
-  message: "Ask with no query, or with positions=1 alone for the message by position.",
-});
-
-/**
- * Whether an edit, a delete or a reaction asks its answer by position:
- * `positions=1` alone in its query, so an app that replaces its row with
- * the answer keeps the row's place. With no query the answer is by
- * sequence, exactly as before positions; anything else is refused, as a
- * page refuses it.
- */
-const readAnswerByPosition = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-  const names = readQueryNames(new URL(request.originalUrl).searchParams, ["positions"]);
-  if (names === undefined) {
-    return yield* invalidAnswerQuery;
-  }
-  return names.positions;
-});
-
-const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
-  replyCount: summary.replyCount,
-  lastReplyAt: DateTime.fromDateUnsafe(summary.lastReplyAt),
-  lastReplySequence: summary.lastReplySequence,
-  recentRepliers: summary.recentRepliers,
-  following: summary.following,
-  lastSeenSequence: summary.lastSeenSequence,
-});
-
-/**
- * A message as the wire carries it. By sequence (`byPosition` false, the
- * answers every app reads, the desktop 0.1.6's among them) it is exactly
- * what it was before positions: no `position`, no `parentPosition`, and
- * the line of a Slack link (which no page by sequence holds, nor any
- * change) reads as the hidden row it is there, a deleted message with no
- * event. By position it carries both positions, and the link's line is
- * the `SlackLinked` event, not deleted.
- */
-const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
-  const isLinkLine = message.event?.kind === "slack-linked";
-  const deletedAt = byPosition && isLinkLine ? null : message.deletedAt;
-  return {
-    _tag: "Message",
-    id: message.id,
-    channelId: message.channelId,
-    sequence: message.sequence,
-    ...(byPosition ? { position: message.position } : {}),
-    clientMessageId: message.clientMessageId,
-    author: message.author === null ? null : { _tag: "Person", ...message.author },
-    text: message.text,
-    createdAt: DateTime.fromDateUnsafe(message.createdAt),
-    event: toEvent(message, byPosition),
-    thread: message.thread === null ? null : toThreadSummary(message.thread),
-    reply:
-      message.reply === null
-        ? null
-        : {
-            parentMessageId: message.reply.parentMessageId,
-            parentSequence: message.reply.parentSequence,
-            ...(byPosition ? { parentPosition: message.reply.parentPosition } : {}),
-            parentExcerpt: message.reply.parentExcerpt,
-            parentExcerptCut: message.reply.parentExcerptCut,
-            alsoInChannel: message.reply.alsoInChannel,
-            thread: toThreadSummary(message.reply.thread),
-          },
-    mentions: toMentions(message.mentions, byPosition),
-    mentionsReader: message.mentionsReader,
-    mentionChange: message.mentionChange,
-    editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
-    change: message.change,
-    deletedAt: deletedAt === null ? null : DateTime.fromDateUnsafe(deletedAt),
-    reactions: message.reactions,
-    files: message.files.map(toMessageFile),
-    ...(message.filesNotCopied > 0 ? { filesNotCopied: message.filesNotCopied } : {}),
-    ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
-    ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
-    ...(message.fromSlack ? { fromSlack: true } : {}),
-    ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
-    ...(message.slackHistory ? { slackHistory: true } : {}),
-    ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
-    // What the reader wrote about it that did not reach Slack, a tombstone's
-    // failed delete included.
-    ...(message.slackNotSent ? { slackNotSent: true } : {}),
-    ...(message.slackNotSentReason === null
-      ? {}
-      : { slackNotSentReason: message.slackNotSentReason }),
-    ...(message.slackPending ? { slackPending: true } : {}),
-    // Only by position: an answer by sequence stays exactly as it was.
-    ...(byPosition && message.linkPreviews.length > 0
-      ? { linkPreviews: message.linkPreviews }
-      : {}),
-  };
-};
-
-/**
- * A message's mentions on the wire. Someone only in Slack it names is a
- * person like any other by sequence, exactly the shape it always had (an
- * app from before shows them by name); only by position do they say
- * `slack`, which the window draws as a chip with the Slack mark.
- */
-const toMentions = (
-  mentions: ChannelMessage["mentions"],
-  byPosition: boolean,
-): Message["mentions"] =>
-  mentions === null || byPosition
-    ? mentions
-    : {
-        ...mentions,
-        people: mentions.people.map((person) => ({ userId: person.userId, name: person.name })),
-      };
-
-/** A message's event on the wire; see {@link toMessage} for the link's line. */
-const toEvent = (message: ChannelMessage, byPosition: boolean): Message["event"] => {
-  const event = message.event;
-  if (event === null) {
-    return null;
-  }
-  if (event.kind === "slack-linked") {
-    // An app from before it refuses an event it does not know.
-    return byPosition ? { _tag: "SlackLinked", slackChannelName: event.slackChannelName } : null;
-  }
-  return { _tag: "PeopleAdded", people: event.people, sharedHistory: event.sharedHistory };
-};
-
 const messagePageResponse = (page: ChannelMessagePage, byPosition: boolean) =>
   encodeMessagePage(
     {
@@ -588,36 +433,6 @@ const sendToSlack = (jobId: string | undefined) =>
     : Effect.gen(function* () {
         yield* (yield* Slack).sendToSlack([jobId]);
       });
-
-/**
- * After a send or an edit: when the message has a preview still loading,
- * reads its pages in the background (`LinkPreviews.readPages`), so the
- * answer never waits for them. A server without the service (a stage
- * without a database, or a test that gives none) reads nothing.
- */
-const readLinkPreviewsLater = (access: ChannelAccess, message: ChannelMessage) =>
-  Effect.gen(function* () {
-    if (!message.linkPreviews.some((preview) => preview.state === "loading")) {
-      return;
-    }
-    const previews = yield* Effect.serviceOption(LinkPreviews);
-    if (Option.isNone(previews)) {
-      return;
-    }
-    const rooms = yield* Rooms;
-    yield* rooms.inBackground(
-      previews.value.readPages(
-        {
-          workspaceId: access.workspaceId,
-          channelId: access.channelId,
-          messageId: message.id,
-          authorUserId: message.author?.userId ?? null,
-          visibility: access.visibility,
-        },
-        rooms,
-      ),
-    );
-  });
 
 /** `POST /api/workspaces/<id>/channels/<channelId>/messages`. */
 const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
@@ -745,83 +560,6 @@ const setReaction = (
       { _tag: "MessageReactionChanged", message: toMessage(set.message, byPosition) },
       privateResponse,
     );
-  });
-
-const invalidRemovePreviewRequest = new InvalidWorkspaceRequest({
-  message:
-    'Send JSON like { "url": "…" } naming the link whose preview goes, as the preview names it.',
-});
-
-const invalidShowPreviewsRequest = new InvalidWorkspaceRequest({
-  message: "Send an empty JSON object, {}.",
-});
-
-/**
- * `POST …/messages/<messageId>/link-previews/remove` with `{ "url": "…" }`,
- * and `POST …/link-previews/show` with `{}` (`url` `null`), optionally
- * `?positions=1`: the author's "Remove preview" and "Show previews".
- * Answers `MessageLinkPreviewsChanged`; a change tells the room a quiet
- * `MessagesChanged`, as a reaction does. Nothing goes to Slack.
- */
-const setLinkPreviewRemoved = (
-  rawWorkspaceId: string,
-  rawChannelId: string,
-  rawMessageId: string,
-  remove: boolean,
-) =>
-  Effect.gen(function* () {
-    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
-    const byPosition = yield* readAnswerByPosition;
-    const url = remove
-      ? (yield* decodeJsonBody(RemoveLinkPreviewRequest, invalidRemovePreviewRequest)).url
-      : (yield* decodeJsonBody(ShowLinkPreviewsRequest, invalidShowPreviewsRequest), null);
-    const set = yield* (yield* Messages).setLinkPreviewRemoved(access, {
-      messageId: rawMessageId,
-      url,
-    });
-    if (set.change !== null) {
-      yield* tellLinkPreviewsChanged(access, set.change);
-    }
-    return yield* encodeMessageLinkPreviewsChanged(
-      { _tag: "MessageLinkPreviewsChanged", message: toMessage(set.message, byPosition) },
-      privateResponse,
-    );
-  });
-
-/**
- * `GET …/messages/<messageId>/link-previews/<position>/image` (or `icon`):
- * the picture, fetched by the server (`LinkPreviews.picture`), answered
- * with its kind read from its bytes and the downloads' headers (`nosniff`,
- * a sandboxing policy, kept by no cache: access can end), or the one 404
- * `FileNotFound` for anything not shown or that cannot be served.
- */
-const linkPreviewPicture = (
-  rawWorkspaceId: string,
-  rawChannelId: string,
-  rawMessageId: string,
-  rawPosition: string,
-  picture: "image" | "icon",
-) =>
-  Effect.gen(function* () {
-    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
-    const previews = yield* Effect.serviceOption(LinkPreviews);
-    const position = /^[0-9]$/.test(rawPosition) ? Number(rawPosition) : undefined;
-    if (Option.isNone(previews) || position === undefined) {
-      return yield* fileNotFound;
-    }
-    const found = yield* previews.value.picture(access, {
-      messageId: rawMessageId,
-      position,
-      picture,
-    });
-    if (Option.isNone(found)) {
-      return yield* fileNotFound;
-    }
-    return HttpServerResponse.uint8Array(found.value.bytes, {
-      status: 200,
-      contentType: fileContentTypes[found.value.kind],
-      headers: downloadHeaders,
-    });
   });
 
 /**
@@ -1073,34 +811,13 @@ export const routeMessages = (
     return routeSlackFiles(method, rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId), rest);
   }
   if (item === "link-previews") {
-    const [first, second, ...beyond] = rest;
-    if ((first === "remove" || first === "show") && second === undefined && method === "POST") {
-      return answerFailures(
-        setLinkPreviewRemoved(
-          rawWorkspaceId,
-          rawChannelId,
-          decodeSegment(rawMessageId),
-          first === "remove",
-        ),
-      );
-    }
-    if (
-      first !== undefined &&
-      (second === "image" || second === "icon") &&
-      beyond.length === 0 &&
-      method === "GET"
-    ) {
-      return answerFailures(
-        linkPreviewPicture(
-          rawWorkspaceId,
-          rawChannelId,
-          decodeSegment(rawMessageId),
-          first,
-          second,
-        ),
-      );
-    }
-    return undefined;
+    return routeLinkPreviews(
+      method,
+      rawWorkspaceId,
+      rawChannelId,
+      decodeSegment(rawMessageId),
+      rest,
+    );
   }
   if (item === "slack-retry" && rest.length === 0 && method === "POST") {
     return answerFailures(retrySlack(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));

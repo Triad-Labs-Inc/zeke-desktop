@@ -365,10 +365,13 @@ export const canChangeLinkPreviews = (role: WorkspaceRole) => runsWorkspace(role
  * ({@link canRemoveLinkPreview}), by why.
  */
 export const linkPreviewRefusals = {
-  notAuthor: "Only the person who wrote a message can remove its previews.",
-  fromSlack: "This message came from Slack. Its previews are Slack's.",
-  notText: "This message has no previews.",
+  "not-author": "Only the person who wrote a message can remove its previews.",
+  "from-slack": "This message came from Slack. Its previews are Slack's.",
+  "not-text": "This message has no previews.",
 } as const;
+
+/** Why a removal of a preview was refused: a key of {@link linkPreviewRefusals}. */
+export type LinkPreviewRefusal = keyof typeof linkPreviewRefusals;
 
 /**
  * The refusal of an edit or a delete of a message that came from a linked

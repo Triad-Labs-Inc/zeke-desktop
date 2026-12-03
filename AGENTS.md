@@ -328,14 +328,18 @@ A pnpm workspace run by Turborepo.
   `src/MessageFiles.ts`, their rows; `src/FileStore.ts`, the bytes'
   service; `src/files` its R2 bucket (`messageFilesBucket.ts`), the
   removal and the sweep (`fileRemoval.ts`) and the bodies' limits
-  (`fileBodies.ts`). See "Message files on the server" below. Link
-  previews: `src/LinkPreviews.ts`, the service (reading pages after a
-  write, serving pictures); `src/linkPreviews` its parts
-  (`publicFetch.ts`, the one fetch, every hop checked;
-  `dnsOverHttps.ts`, resolving a name; `pageHead.ts`, reading a page's
-  head; `previewText.ts`, plain text; `slackUnfurls.ts`, Slack's unfurls);
-  `src/live/linkPreviewLimits.ts`, the room's count. See "Link previews on
-  the server" below. The Slack
+  (`fileBodies.ts`). See "Message files on the server" below.
+  `src/messageWire.ts` is a message as the routes answer it
+  (`toMessage`). Link previews: `src/LinkPreviews.ts`, the service
+  (reading pages after a write, serving pictures);
+  `src/linkPreviewRoutes.ts`, its routes and the hook a send and an edit
+  call; `src/linkPreviews` its parts (`publicFetch.ts`, its fetch, every
+  hop checked; `dnsOverHttps.ts`, resolving a name; `pageHead.ts`,
+  reading a page's head; `previewText.ts`, plain text;
+  `slackUnfurls.ts`, Slack's unfurls). `src/live/windowLimits.ts` holds
+  the rooms' one fixed-window limit, which reactions, link preview
+  fetches and Slack download starts are configurations of. See "Link
+  previews on the server" below. The Slack
   bridge: `src/Slack.ts`, the service; `src/slack` its parts
   (`slackApi.ts`, the one Slack Web API module; `slackSignature.ts`,
   Slack's request signatures; `slackTokens.ts`, the tokens' encryption;
@@ -357,8 +361,10 @@ A pnpm workspace run by Turborepo.
   and reading where it is; `slackBotReads.ts`, its reads for Zeke in
   linked channels it is in (`readAsBot`); `slackIcons.ts`, the pictures
   of its posts (`GET /api/slack/icons/<token>`), fetched through
-  `src/pictureFetch.ts`, the one fetch of another site's picture (Slack
-  people's too);
+  `src/pictureFetch.ts`, the one loop of every fetch of another site
+  (`followRedirects`, each hop checked) and on it the one fetch of a
+  picture (Slack people's and link previews' too), and kept in
+  `src/pictureCache.ts`, the one cache of other sites' pictures;
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
@@ -399,9 +405,12 @@ A pnpm workspace run by Turborepo.
   the name rule, and what the desktop app decodes for a preview),
   `imageSizes.ts` (an image's size from its header, without decoding
   it), `linkPreviewAddresses.ts` (the one rule of what address a link
-  preview may fetch) and `linkPreviewRules.ts` (which links get a
-  preview, the limits and the paths), `LinkPreviews.ts` (their Schemas), `draftKeys.ts` (the one key of a message box's draft, for the
-  main process and the window), `fileSizes.ts` (a file's size in words),
+  preview may fetch), `linkPreviewRules.ts` (which links get a preview,
+  their limits and one rule of an image's claimed size),
+  `LinkPreviews.ts` (their Schemas; their paths are beside the
+  messages' and workspaces'), `draftKeys.ts` (the one key of a message
+  box's draft, for the main process and the window), `fileSizes.ts` (a
+  file's size in words),
   `uuids.ts` (the one UUID pattern), `unsentMessages.ts` and
   `releaseNotes.ts` (the
   release notes' format and parser), are for the window to use
@@ -1306,8 +1315,8 @@ of `apps/server/src/LinkPreviews.ts`, the limits
   credentials, no local or single-label name, no private, loopback,
   link-local, CGNAT, unique-local, multicast or reserved address), and a
   name resolves (DNS over HTTPS, `dnsOverHttps.ts`) to public addresses
-  only, at every hop, through `publicFetch.ts` alone. Never fetch a
-  preview's address another way.
+  only, at every hop, through `publicFetch.ts` (on `followRedirects`)
+  alone. Never fetch a preview's address another way.
 - A message's previews are `messages.link_previews`, set by the send's
   insert, an edit's update and the Slack writer, so a message without
   links costs nothing; a page's read is the workspace's
@@ -1318,21 +1327,42 @@ of `apps/server/src/LinkPreviews.ts`, the limits
   answer by sequence stays byte for byte. A `LinkPreview.state` an app
   does not know breaks its page: a new state needs a new key.
 - A send or an edit never waits: the reads run in the request's
-  background (`Rooms.inBackground`, ten seconds; a page has five), each
-  page counted first against the message's author in the room
-  (`Rooms.admitLinkPreview`, memory only, refusing when the room cannot
-  answer). A page over the limit shows no preview, never a refusal. The
-  message then takes the channel's next change, and the room hears a
-  quiet `MessagesChanged` (`reactionOnly`: no count, no notification);
-  so do the author's Remove preview and Show previews and a change of
-  Slack's unfurls.
+  background (`Rooms.inBackground`, ten seconds; a page has five, a wait
+  for another message's read four), for every message whose text has a
+  link that may get a preview. Whether a page is read is the stored
+  state's (`findLinkPreviewWork`), never what a read shows: a page never
+  read, a read lost (out over a minute), or one expired (a day after
+  ready, an hour after none) is read again, for a new message linking
+  it; a message is never read again when someone views it.
+- Each page is counted first against the message's author, and each
+  picture the cache misses against its reader, in the room
+  (`Rooms.admitLinkPreview`, `linkPreviewLimits` in
+  `live/windowLimits.ts`, memory only, refusing when the room cannot
+  answer). Over the limit a page shows no preview and a picture is not
+  served, never a refusal of the message. Accepted: the limit is per
+  person per workspace, like every room limit; someone in many
+  workspaces gets a window in each (one across workspaces needs a store
+  of its own).
+- The message then takes the channel's next change, and the room hears
+  a quiet `MessagesChanged` (`quietChange` in `tellRooms.ts`:
+  `reactionOnly`, no count, no notification); so do the author's Remove
+  preview and Show previews and a change of Slack's unfurls, every one
+  through `stampLinkPreviews`.
 - `loading` lasts a minute at most (a read out, or a message written
   within the minute with no read yet), so a lost background read never
   leaves a placeholder.
+- An icon is offered only when the page's `<link>` does not say, by its
+  `type` or extension, that it is ICO or SVG, which the picture route
+  never serves (`mayServeIcon`); any other that fails is the one 404,
+  and the window falls back to the site's initial.
 - A message from Slack has Slack's unfurls (its `attachments`,
   `slackUnfurls.ts`), never a fetch, and keeps them through a Zeke edit;
   its author cannot remove them (`canRemoveLinkPreview`). A Zeke message
-  posted to Slack keeps Zeke's previews, whatever Slack unfurls there.
+  posted to Slack keeps Zeke's previews, whatever Slack unfurls there:
+  edited in Slack, it gets its new text's links' previews, whose pages
+  the live consumer reads inline (`previewsAfterSlackChange` in
+  `slackMessages.ts`, the one rule of what Slack may write there).
+  Slack's unfurl changes carry no version: the last one worked wins.
 - The switch off answers no preview, reads nothing and serves no picture;
   a change tells everyone `MembersChanged`, so apps load the workspaces
   again. Turned on again, messages sent while it was off have no read
@@ -1509,7 +1539,7 @@ touching either side.
   hears, with `reactionOnly` (no mention, no `countsChanged`, no
   `deletedSequence`, never an emoji or an id); one that changed nothing
   tells nothing. The room also counts each member's reaction requests for
-  the Worker (`admitReaction`, `live/reactionLimits.ts`), in memory, as
+  the Worker (`admitReaction`, `live/windowLimits.ts`), in memory, as
   its rate limits are; a request it refuses writes and tells nothing. It
   counts each member's Slack file downloads the same way
   (`admitSlackDownload`, `releaseSlackDownload`,

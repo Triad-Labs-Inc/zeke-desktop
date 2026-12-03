@@ -1,3 +1,5 @@
+import { linkUrlMaxLength } from "./messageLinks.ts";
+
 /**
  * The one rule for which address the server may fetch for a link preview
  * (`apps/server/src/linkPreviews`): a page, each redirect it answers with,
@@ -33,9 +35,6 @@
  * {@link isPublicIpAddress} (`dnsOverHttps.ts` in the server), at every
  * redirect.
  */
-
-/** The longest address the rule accepts: the longest link a message may hold. */
-export const previewAddressMaxLength = 2000;
 
 /**
  * Names that never lead to a public site: `localhost` and the special-use
@@ -269,7 +268,7 @@ export const isIpAddressHost = (host: string) =>
  * checks before each fetch.
  */
 export const publicWebAddress = (text: string): string | undefined => {
-  if (text.length === 0 || text.length > previewAddressMaxLength) {
+  if (text.length === 0 || text.length > linkUrlMaxLength) {
     return undefined;
   }
   let url: URL;
@@ -286,7 +285,7 @@ export const publicWebAddress = (text: string): string | undefined => {
   }
   const host = url.hostname;
   const allowed = isIpAddressHost(host) ? isPublicIpAddress(host) : isPublicHostName(host);
-  if (!allowed || url.href.length > previewAddressMaxLength) {
+  if (!allowed || url.href.length > linkUrlMaxLength) {
     return undefined;
   }
   return url.href;

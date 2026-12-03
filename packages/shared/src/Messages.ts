@@ -13,6 +13,7 @@ import { fileNameMaxLength, maxFilesPerMessage } from "./messageFileRules.ts";
 import { slackFileLinkMaxLength, slackFilesPerMessage, slackFileStates } from "./slackFiles.ts";
 import { FileId, MessageFile } from "./MessageFiles.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";
+import type { LinkPreviewPicture } from "./linkPreviewRules.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
@@ -165,6 +166,54 @@ export const messagePath = (
   withQuery(`${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`, {
     positions: options.positions === true ? 1 : undefined,
   });
+
+/**
+ * `POST` with `{ "url": "…" }` (`RemoveLinkPreviewRequest`): the author
+ * hides the preview of one link of their message for everyone; `POST` to
+ * {@link showLinkPreviewsPath} with `{}` brings back every one they
+ * removed. Both answer {@link MessageLinkPreviewsChanged}; with
+ * `positions`, its message carries its position and its previews.
+ */
+export const removeLinkPreviewPath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  options: { readonly positions?: boolean } = {},
+) => linkPreviewsPathOf(workspaceId, channelId, messageId, "remove", options);
+
+/** See {@link removeLinkPreviewPath}. */
+export const showLinkPreviewsPath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  options: { readonly positions?: boolean } = {},
+) => linkPreviewsPathOf(workspaceId, channelId, messageId, "show", options);
+
+const linkPreviewsPathOf = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  action: "remove" | "show",
+  options: { readonly positions?: boolean },
+) =>
+  withQuery(`${messagePath(workspaceId, channelId, messageId)}/link-previews/${action}`, {
+    positions: options.positions === true ? 1 : undefined,
+  });
+
+/**
+ * `GET`: the picture of the message's preview at `position` (its
+ * `LinkPreview.position`), its page's image or its site's icon, fetched
+ * by the server and answered as PNG, JPEG, GIF or WebP, or the one 404
+ * `FileNotFound`.
+ */
+export const linkPreviewPicturePath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  position: number,
+  picture: LinkPreviewPicture,
+) =>
+  `${messagePath(workspaceId, channelId, messageId)}/link-previews/${String(position)}/${picture}`;
 
 /**
  * The server path of the reader's reaction `emoji` on one message: `PUT`

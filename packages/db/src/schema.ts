@@ -805,18 +805,28 @@ export type StoredLinkPreview =
       readonly removed?: true;
       readonly skipped?: true;
     }
-  | {
+  | ({
       readonly source: "slack";
       readonly url: string;
       readonly removed?: true;
-      readonly siteName?: string;
-      readonly title?: string;
-      readonly description?: string;
-      readonly imageUrl?: string;
-      readonly iconUrl?: string;
-      readonly imageWidth?: number;
-      readonly imageHeight?: number;
-    };
+    } & LinkPreviewContent);
+
+/**
+ * What a preview shows, already plain text and addresses the rule allows,
+ * each part missing when there is none: a Slack unfurl's, kept on the
+ * message, and a page's read, kept on its {@link linkPreviewPages} row.
+ * The pictures' addresses are never answered: the server fetches them for
+ * the picture route.
+ */
+export interface LinkPreviewContent {
+  readonly siteName?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly imageUrl?: string;
+  readonly iconUrl?: string;
+  readonly imageWidth?: number;
+  readonly imageHeight?: number;
+}
 
 /**
  * Whether a `messages` row shows in its channel's main list: every row but

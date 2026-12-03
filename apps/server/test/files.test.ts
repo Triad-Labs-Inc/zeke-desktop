@@ -68,6 +68,7 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Slack } from "../src/Slack.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { Workspaces, workspacesUnavailable } from "../src/Workspaces.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
@@ -1932,6 +1933,7 @@ describe("the logs", () => {
               Effect.provideService(Rooms, team.rooms),
               Effect.provideService(Downloads, Downloads.none),
               Effect.provideService(Slack, Slack.unavailable),
+              Effect.provideService(LinkPreviews, LinkPreviews.none),
               Effect.provide(Logger.layer([collectLogs])),
             ),
           );

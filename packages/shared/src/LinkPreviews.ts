@@ -1,10 +1,10 @@
 import { Schema } from "effect";
-import { previewAddressMaxLength } from "./linkPreviewAddresses.ts";
+import { linkUrlMaxLength } from "./messageLinks.ts";
 import {
-  linkPreviewDescriptionMaxLength,
+  linkPreviewDescriptionMaxUnits,
   linkPreviewImageMaxSide,
-  linkPreviewSiteNameMaxLength,
-  linkPreviewTitleMaxLength,
+  linkPreviewSiteNameMaxUnits,
+  linkPreviewTitleMaxUnits,
   maxLinkPreviewsPerMessage,
 } from "./linkPreviewRules.ts";
 
@@ -20,7 +20,7 @@ import {
  * message's links.
  *
  * - `position` names the preview for its picture
- *   (`linkPreviewPicturePath`) and stays its own when another of the
+ *   (`linkPreviewPicturePath` in `Messages.ts`) and stays its own when another of the
  *   message's previews is removed: positions can have gaps.
  * - `url` is the link the preview is of, as the message's text links it
  *   (a bare domain as `https://`); the card opens it through `safeLinkUrl`
@@ -48,15 +48,15 @@ export const LinkPreview = Schema.Struct({
     Schema.isGreaterThanOrEqualTo(0),
     Schema.isLessThan(maxLinkPreviewsPerMessage),
   ),
-  url: Schema.String.check(Schema.isMaxLength(previewAddressMaxLength)),
+  url: Schema.String.check(Schema.isMaxLength(linkUrlMaxLength)),
   state: Schema.Literals(["loading", "ready"]),
   source: Schema.Literals(["page", "slack"]),
   siteName: Schema.optionalKey(
-    Schema.String.check(Schema.isMaxLength(linkPreviewSiteNameMaxLength * 2)),
+    Schema.String.check(Schema.isMaxLength(linkPreviewSiteNameMaxUnits)),
   ),
-  title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(linkPreviewTitleMaxLength * 2))),
+  title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(linkPreviewTitleMaxUnits))),
   description: Schema.optionalKey(
-    Schema.String.check(Schema.isMaxLength(linkPreviewDescriptionMaxLength * 2)),
+    Schema.String.check(Schema.isMaxLength(linkPreviewDescriptionMaxUnits)),
   ),
   hasImage: Schema.Boolean,
   hasIcon: Schema.Boolean,
@@ -83,7 +83,7 @@ export const LinkPreviews = Schema.Array(LinkPreview).check(
 
 /** The JSON body of `removeLinkPreviewPath`: the link whose preview goes, as the preview names it. */
 export const RemoveLinkPreviewRequest = Schema.Struct({
-  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(previewAddressMaxLength)),
+  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(linkUrlMaxLength)),
 });
 
 export type RemoveLinkPreviewRequest = typeof RemoveLinkPreviewRequest.Type;
