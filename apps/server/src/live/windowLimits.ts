@@ -4,7 +4,7 @@ import {
   slackDownloadStartLimit,
   slackDownloadWindowSeconds,
 } from "@zeke/shared";
-import { slackReadsFocusSpacingSeconds } from "@zeke/shared/slackReadMarks";
+import { slackReadsRoomWindowSeconds } from "@zeke/shared/slackReadMarks";
 
 /**
  * The rooms' fixed-window limits, as pure functions: at most `limit`
@@ -60,12 +60,13 @@ export const slackDownloadStartWindow: WindowLimit = {
 
 /**
  * A person's asks for reads from Slack (`POST …/slack/account/reads`):
- * one per `slackReadsFocusSpacingSeconds`, the desktop app's own spacing,
+ * one per `slackReadsRoomWindowSeconds`, a little shorter than the
+ * desktop app's own spacing (`slackReadsFocusSpacingSeconds`, beside it),
  * so an app that asks more often (or a script) costs no Slack call.
  */
 export const slackReadsLimit: WindowLimit = {
   limit: 1,
-  windowSeconds: slackReadsFocusSpacingSeconds,
+  windowSeconds: slackReadsRoomWindowSeconds,
 };
 
 /** One person's window: when it started, and how many requests it took. */

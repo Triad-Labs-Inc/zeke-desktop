@@ -1784,7 +1784,8 @@ touching either side.
   its rate limits are; a request it refuses writes and tells nothing. It
   counts each member's Slack file downloads the same way
   (`admitSlackDownload`, `releaseSlackDownload`,
-  `live/slackDownloadLimits.ts`).
+  `live/slackDownloadLimits.ts`), and their asks of reads from Slack
+  (`admitSlackReads`, only once an ask has a channel to read).
   Messages the Slack history copy wrote tell the same notice with
   `copied`, `countsChanged` and the lowest sequence written as
   `deletedSequence`, never a mention.
@@ -5132,21 +5133,22 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   `POST …/slack/account/reads` (`SlackReads` in `src/main/unread`) at
   start, on focus (a minute apart per workspace) and every
   `slackReadsIntervalMinutes`, only for workspaces with something unread;
-  the room takes one ask a minute per member (`Rooms.admitSlackReads`,
-  memory only; refused, or a room that cannot answer, is 200 with nothing
-  checked and no Slack call; a room on older code lets it through); the
-  server picks the channels (`listSlackReadCandidates` in
+  the server picks the channels (`listSlackReadCandidates` in
   `packages/db/src/slackReadsFromSlack.ts`: the person's own synced
   channels that show unread for them (`isUnreadMessageFor`, the count's
   rule), with their own connected account in the Slack channel
-  (`slack_channel_members`), at most `slackReadsPerRun`, one statement),
-  reads each `last_read` with the person's own token within an 8-second
+  (`slack_channel_members`), at most `slackReadsPerRun`, one statement);
+  only when there is one does the room count the ask
+  (`Rooms.admitSlackReads`, one per `slackReadsRoomWindowSeconds`, a few
+  seconds under the app's spacing, memory only; refused, or a room that
+  cannot answer, is 200 with nothing checked and no Slack call; a room on
+  older code lets it through); then it reads each `last_read` with the person's own token within an 8-second
   budget (a pause, a 429 or Slack out of reach ends the ask, anything else
   skips the channel), and moves the position forward
   (`markChannelReadFromSlack`, one statement over `messages_unread_idx`,
   by the mapped-messages rule of a mark, mirrored: never past a mapped
-  message Slack has after `last_read`, nor past a Zeke message whose post
-  job to Slack is still to do or failed), then tells `ChannelRead`. It
+  message Slack has after `last_read`, nor past someone else's Zeke
+  message whose post job to Slack is still to do or failed), then tells `ChannelRead`. It
   queues no read mark: both directions only move forward, and a mark
   reads Slack's cursor first, so they never loop. Never call Slack from
   the desktop for it.

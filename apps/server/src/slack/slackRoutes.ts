@@ -266,22 +266,21 @@ const disconnectOwn = (rawWorkspaceId: string) =>
  * `POST /api/workspaces/<id>/slack/account/reads`: reads from Slack for
  * the member (`Slack.readFromSlack`), then tells their apps `ChannelRead`
  * for each channel whose read position moved, as a read in Zeke does. It
- * queues no read mark for Slack: the position came from there. The room
- * counts the ask first (`Rooms.admitSlackReads`, one a minute per
- * member): an ask past it, or one the room could not count, answers that
- * nothing was checked, with no Slack call.
+ * queues no read mark for Slack: the position came from there. Once
+ * there is a channel to ask Slack about, and only then, the room counts
+ * the ask (`Rooms.admitSlackReads`, one per `slackReadsRoomWindowSeconds`
+ * per member): an ask past it, or one the room could not count, answers
+ * that nothing was checked, with no Slack call.
  */
 const readsFromSlack = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
-    if (!(yield* (yield* Rooms).admitSlackReads(member.workspaceId, member.userId))) {
-      return yield* encodeReadsChecked(
-        { _tag: "SlackReadsChecked", checked: 0, moved: 0 },
-        privateResponse,
-      );
-    }
-    const read = yield* (yield* Slack).readFromSlack(member);
+    const rooms = yield* Rooms;
+    const read = yield* (yield* Slack).readFromSlack(
+      member,
+      rooms.admitSlackReads(member.workspaceId, member.userId),
+    );
     for (const { access, lastReadSequence } of read.moved) {
       yield* tellChannelRead(access, lastReadSequence);
     }

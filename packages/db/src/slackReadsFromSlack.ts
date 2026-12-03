@@ -51,10 +51,11 @@ import { activeMember, type WorkspaceMember } from "./workspaces.ts";
  *   - a mapped message whose `ts` is after `last_read`: one Slack has at
  *     an earlier `ts` but Zeke numbered later (it arrived late) stays
  *     unread, with the messages after it;
- *   - a Zeke message on its way to Slack, or that failed to reach it (no
- *     map row, no Slack author, a post job of the active link not `done`
- *     or `skipped`, through `slack_outbound_message_idx`): the person
- *     cannot have read it there.
+ *   - someone else's Zeke message on its way to Slack, or that failed to
+ *     reach it (no map row, no Slack author, a post job of the active
+ *     link not `done` or `skipped`, through `slack_outbound_message_idx`):
+ *     the person cannot have read it there. Their own is passed over,
+ *     whatever its job: they wrote it, and it is never unread for them.
  *   Passed over: messages with no Slack copy and no post job (a history
  *   line, a message from before the link), a files share Slack answered
  *   with no message (its job `done`, no map row), and rows mapped to an
@@ -179,7 +180,8 @@ export const markReadFromSlackStatement = (
     past as (
       select ${messages.id} as id, ${messages.sequence} as sequence,
         ${messages.parentMessageId} is null as top_level,
-        ${messages.slackAuthorId} is null and ${messages.kind} = 'text' as from_zeke
+        ${messages.slackAuthorId} is null and ${messages.kind} = 'text'
+          and ${messages.authorUserId} is distinct from ${access.userId} as from_zeke
       from ${messages}, person
       where ${messages.channelId} = ${access.channelId}::uuid
         and ${isUnreadCandidateRow}

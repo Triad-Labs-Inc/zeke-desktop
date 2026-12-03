@@ -322,7 +322,9 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
 
   /**
    * Reads from Slack for `member` (`slackReadsFromSlack.ts` in `@zeke/db`
-   * says which channels and where to): for each candidate in turn, within
+   * says which channels and where to). Once there is a channel to ask
+   * about, `admit` counts the ask (the room's limit); refused, nothing is
+   * asked. Then, for each candidate in turn, within
    * {@link defaultReadsFromSlackBudgetMillis}, reads the person's own cursor
    * (`conversations.info`) with their own token and moves the read
    * position forward to it. A pause of `conversations.info`, a 429
@@ -334,12 +336,14 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
    */
   const readFromSlack = (
     member: WorkspaceMember,
+    admit: Effect.Effect<boolean>,
   ): Effect.Effect<ReadsFromSlack, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       const candidates = yield* run(listSlackReadCandidates(member));
       const moved: Array<ReadsFromSlack["moved"][number]> = [];
       let checked = 0;
-      if (candidates.length === 0) {
+      // Nothing to ask Slack about: the room is not woken to count it.
+      if (candidates.length === 0 || !(yield* admit)) {
         return { checked, moved };
       }
       const deadline =

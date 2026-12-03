@@ -998,10 +998,13 @@ export class Slack extends Context.Service<
      * show unread for them, and moves their read positions forward to
      * match (`slack/slackReadMarks.ts`). Answers how many channels it
      * checked and where it moved, for the route to tell the person's apps;
-     * nothing on a server without Slack set up.
+     * nothing on a server without Slack set up. `admit` counts the ask in
+     * the room, run only once there is a channel to ask Slack about: no
+     * means nothing is asked.
      */
     readonly readFromSlack: (
       member: WorkspaceMember,
+      admit: Effect.Effect<boolean>,
     ) => Effect.Effect<ReadsFromSlack, WorkspacesUnavailable>;
 
     /**
@@ -2895,10 +2898,10 @@ export class Slack extends Context.Service<
 
       markReadInSlack: readMarks.markSoon,
 
-      readFromSlack: (member) =>
+      readFromSlack: (member, admit) =>
         setUp === undefined
           ? Effect.succeed({ checked: 0, moved: [] })
-          : readMarks.readFromSlack(member).pipe(Effect.catchTags(databaseFailures)),
+          : readMarks.readFromSlack(member, admit).pipe(Effect.catchTags(databaseFailures)),
 
       takeReadMarks: readMarks.take,
 

@@ -472,11 +472,15 @@ describe("reads from Slack, Slack to Zeke", () => {
           yield* danaWrites(team, tsA);
           const linus = team.slack.people.linus.id;
           team.slack.readInSlack(linus, general, tsA);
-          // Grace has no Slack account: nothing is asked, nothing checked.
+          // Grace has no Slack account: nothing is asked, nothing checked,
+          // and the room is not woken to count it.
           const calls = infoCalls(team);
           const grace = yield* readsFromSlack(team, team.grace);
           assert.strictEqual(grace.checked, 0);
           assert.strictEqual(infoCalls(team), calls);
+          assert.isFalse(
+            team.recordedRooms.slackReadsAsks.some((ask) => ask.userId === team.grace.user.id),
+          );
           // Linus: general is unread, room-1 has nothing unread. Slack
           // says first that he is not in general (no cursor): checked,
           // nothing moves.
@@ -749,6 +753,84 @@ describe("reads from Slack, Slack to Zeke", () => {
   );
 
   it.live(
+    "a room that fails or never answers counts as a refusal: nothing checked, no Slack call",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          team.slack.readInSlack(team.slack.people.linus.id, general, tsA);
+          const calls = infoCalls(team);
+          team.recordedRooms.slackReadsAnswer.current = Effect.die(
+            new Error(`room ${team.workspaceId} exploded`),
+          );
+          const died = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: died.checked, moved: died.moved },
+            { checked: 0, moved: 0 },
+          );
+          team.recordedRooms.slackReadsAnswer.current = Effect.never;
+          const started = Date.now();
+          const hung = yield* readsFromSlack(team);
+          assert.isBelow(Date.now() - started, 2_500);
+          assert.deepStrictEqual(
+            { checked: hung.checked, moved: hung.moved },
+            { checked: 0, moved: 0 },
+          );
+          assert.strictEqual(infoCalls(team), calls);
+          assert.strictEqual((yield* readStateOf(team, linked.channelId)).unread, 1);
+          const logs = team.logLines.join("\n");
+          assert.include(logs, "Asking a room to count an ask of reads from Slack failed.");
+          assert.include(
+            logs,
+            "Asking a room to count an ask of reads from Slack failed: it timed out.",
+          );
+          assert.notInclude(logs, "exploded");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the person's own post that failed to reach Slack does not stop the move",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const own = yield* expectJson(
+            yield* team.fetchSlack(
+              channelMessagesPath(team.workspaceId, linked.channelId),
+              jsonRequest("POST", team.linus.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "Mine, from Zeke",
+              }),
+            ),
+            200,
+            MessageSent,
+          );
+          yield* onDatabase(
+            team.database,
+            setSlackPostStateForTests({
+              workspaceId: team.workspaceId,
+              messageId: own.message.id,
+              state: "failed",
+            }),
+          );
+          yield* danaWrites(team, tsB, tsC);
+          const shown = yield* mainList(team, linked);
+          team.slack.readInSlack(team.slack.people.linus.id, general, tsB);
+          yield* readsFromSlack(team);
+          const after = yield* readStateOf(team, linked.channelId);
+          assert.strictEqual(after.position, sequenceOf(shown, tsB));
+          assert.isAbove(after.position, own.message.sequence);
+          assert.strictEqual(after.unread, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "the route takes sign-in, then membership, and the JSON content type",
     () =>
       withSlackTeam((team) =>
@@ -774,6 +856,8 @@ describe("reads from Slack, Slack to Zeke", () => {
           // Before Slack is connected at all, nothing is checked either.
           const linus = yield* readsFromSlack(team);
           assert.strictEqual(linus.checked, 0);
+          // With nothing to ask Slack about, the room is never asked to count.
+          assert.lengthOf(team.recordedRooms.slackReadsAsks, 0);
         }),
       ),
     timeout,

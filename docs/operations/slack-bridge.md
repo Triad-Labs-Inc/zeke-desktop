@@ -482,9 +482,10 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
   live reads) in at most 20 linked channels that show unread for them
   and that they are in on Slack, and moves their read position forward.
   It never moves it back, never past a message Slack has later than
-  `last_read` or a Zeke message still on its way to Slack (or that failed
-  to reach it), and queues no read mark. The workspace's room takes one
-  ask a minute per person (memory only); another answers that nothing was
+  `last_read` or someone else's Zeke message still on its way to Slack
+  (or that failed to reach it), and queues no read mark. When there is a
+  channel to ask about, the workspace's room counts the ask, one per 50
+  seconds per person (memory only); another answers that nothing was
   checked. A rate limit, a pause or Slack out of reach ends that ask; the
   next one goes on.
 - Settings › Slack's own-account row says "Read marks sync to Slack" or

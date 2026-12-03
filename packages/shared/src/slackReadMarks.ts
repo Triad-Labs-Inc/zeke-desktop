@@ -76,6 +76,16 @@ export const slackReadsIntervalMinutes = 5;
 export const slackReadsFocusSpacingSeconds = 60;
 
 /**
+ * The server's own limit on those asks: the workspace's room takes one
+ * per person per this many seconds (`slackReadsLimit` in the server's
+ * `live/windowLimits.ts`). A few seconds shorter than
+ * {@link slackReadsFocusSpacingSeconds}, so an app asking exactly at its
+ * spacing, a little early by the room's clock or after a slow answer, is
+ * never refused; an app or a script that asks faster still is.
+ */
+export const slackReadsRoomWindowSeconds = 50;
+
+/**
  * The most channels one ask reads from Slack for one person: one
  * `conversations.info` each, Tier 3 (50+ a minute) for the whole app in a
  * Slack workspace, which live events and read marks share.

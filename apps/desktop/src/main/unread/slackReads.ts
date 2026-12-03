@@ -33,9 +33,9 @@ import { workspaceKey } from "./unreadLists.ts";
  * 401 asks `Accounts` to check the account. A server from before the
  * route (a 404 with no tag of ours, `RouteMissing`) stops the asks for the
  * rest of the run, since every account of a run is on one server; any
- * other failure waits for the next trigger. When the answer says a position moved, `Unread` asks for the
- * workspace's read state again, which covers a live connection that is
- * down.
+ * other failure waits for the next trigger. When the answer says a
+ * position moved, `Unread` asks for the workspace's read state again,
+ * which covers a live connection that is down.
  *
  * Nothing here logs a token or an id.
  */
