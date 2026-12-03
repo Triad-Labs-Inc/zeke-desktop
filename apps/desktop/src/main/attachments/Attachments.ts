@@ -45,7 +45,6 @@ import {
   attachmentsViewOf,
   type AttachmentsState,
   canSendChosen,
-  classifyUploadFailure,
   withBlocked,
   draftKeyOf,
   draftOf,
@@ -80,6 +79,7 @@ import {
   withUploadAgain,
   serverTakesPreview,
 } from "./attachmentLists.ts";
+import { classifyUploadFailure } from "./uploadFailures.ts";
 import {
   checkPasted,
   checkPath,

@@ -58,8 +58,21 @@ export const storagePoolContactLink = `mailto:${storagePoolContactAddress}`;
  * link): "Fernhill has used its file storage. Delete old files or ask an
  * admin to contact Zeke."
  */
-export const storagePoolFullSentence = (workspaceName: string) =>
-  `${workspaceName} has used its file storage. Delete old files or ask an admin to contact Zeke.`;
+export const storagePoolFullSentence = (workspaceName: string) => {
+  const parts = storagePoolFullParts(workspaceName);
+  return `${parts.before}${parts.link}${parts.after}`;
+};
+
+/**
+ * {@link storagePoolFullSentence} in its three parts, so the window draws
+ * `link` ("contact Zeke") as the button that opens the mail: the words
+ * live once, here, and the sentence is these parts joined.
+ */
+export const storagePoolFullParts = (workspaceName: string) => ({
+  before: `${workspaceName} has used its file storage. Delete old files or ask an admin to `,
+  link: "contact Zeke",
+  after: ".",
+});
 
 /**
  * A storage total as people read it: below 1 GB as a file's size

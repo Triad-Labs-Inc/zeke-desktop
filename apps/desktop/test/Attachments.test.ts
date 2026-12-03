@@ -20,14 +20,16 @@ import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import {
   lostStartRemovalGapMillis,
-  needsAddingAgainSentence,
   previewWaitMillis,
   tooManyUploadsPause,
   unsentRemovalMaxCalls,
-  uploadFailedSentence,
   uploadRefreshAgeMillis,
   uploadRefreshCheckMillis,
 } from "../src/main/attachments/attachmentLists.ts";
+import {
+  needsAddingAgainSentence,
+  uploadFailedSentence,
+} from "../src/main/attachments/uploadFailures.ts";
 import { Attachments } from "../src/main/attachments/Attachments.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import type { Channels } from "../src/main/channels/Channels.ts";

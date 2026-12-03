@@ -202,6 +202,7 @@ A pnpm workspace run by Turborepo.
   `electronServices.ts` (`screen` and the window's moves). `src/main/attachments`
   is the files attached in the message boxes, uploaded as they are
   attached and sent with the message (`attachmentLists.ts`, the rules;
+  `uploadFailures.ts`, what a failed upload means and the tray's words;
   `Attachments.ts`, the state, the uploads and the send;
   `uploadSweep.ts`, removing what nothing will send and the record's
   sweep; `unsentRemoval.ts`, the installation-wide removal;

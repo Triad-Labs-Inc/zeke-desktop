@@ -25,15 +25,12 @@ import {
   canRetryAttachment,
   canSendChosen,
   canSendDraft,
-  classifyUploadFailure,
   draftKeyOf,
   draftOf,
   isUploadAging,
   isUsableStart,
-  needsAddingAgainSentence,
   type NewAttachment,
   noAttachments,
-  problemSentence,
   removalOutcome,
   sendableIds,
   sendReadiness,
@@ -51,6 +48,11 @@ import {
   withSendEnded,
   withUploadAgain,
 } from "../src/main/attachments/attachmentLists.ts";
+import {
+  classifyUploadFailure,
+  needsAddingAgainSentence,
+  problemSentence,
+} from "../src/main/attachments/uploadFailures.ts";
 import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
 
 /** The rules of attachments (`attachmentLists.ts`), as pure functions. */

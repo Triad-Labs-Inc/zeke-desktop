@@ -1,7 +1,7 @@
 import type { DraftPlace } from "@zeke/shared";
 import { ClockIcon, ImageIcon, PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { storagePoolFullSentence } from "@zeke/shared/storagePool";
+import { storagePoolFullParts } from "@zeke/shared/storagePool";
 import { attachmentLabel, fileDetail, percentOf } from "../lib/fileWords.ts";
 import { type AttachmentEncoded, useAttachmentActions } from "../lib/useAttachments.ts";
 import type { ComposerFiles } from "../lib/useComposerFiles.ts";
@@ -263,9 +263,6 @@ function useProblemAnnouncement(attachments: ReadonlyArray<AttachmentEncoded>): 
 const offlineFilesLine =
   "You are offline. Files are added once you are back; text still sends later.";
 
-/** The words of "contact Zeke" in the storage-full line, which is its link. */
-const contactZekeWords = "contact Zeke";
-
 const contactZekeAboutStorage = () => {
   window.zeke.contactZekeAboutStorage().catch((error: unknown) => {
     console.error("Could not open a mail to Zeke", error);
@@ -281,25 +278,18 @@ const contactZekeAboutStorage = () => {
  * until it is removed.
  */
 export function StorageFullLine({ workspaceName }: { workspaceName: string }) {
-  const sentence = storagePoolFullSentence(workspaceName);
-  const at = sentence.lastIndexOf(contactZekeWords);
+  const parts = storagePoolFullParts(workspaceName);
   return (
     <p role="alert" className="text-[13px]/5 text-destructive">
-      {at < 0 ? (
-        sentence
-      ) : (
-        <>
-          {sentence.slice(0, at)}
-          <button
-            type="button"
-            onClick={contactZekeAboutStorage}
-            className="rounded-sm font-semibold underline decoration-1 underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            {contactZekeWords}
-          </button>
-          {sentence.slice(at + contactZekeWords.length)}
-        </>
-      )}
+      {parts.before}
+      <button
+        type="button"
+        onClick={contactZekeAboutStorage}
+        className="rounded-sm font-semibold underline decoration-1 underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        {parts.link}
+      </button>
+      {parts.after}
     </p>
   );
 }
