@@ -1,10 +1,4 @@
 import type { ChannelNotify, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
-import {
-  isRetentionChoice,
-  type RetentionChoice,
-  retentionChoices,
-  retentionForever,
-} from "@zeke/shared/messageRetention";
 import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySettings";
 import {
   canAddPeopleToConversation,
@@ -18,7 +12,15 @@ import {
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
 import { EllipsisIcon } from "lucide-react";
-import { type ReactNode, type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  type Ref,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -48,7 +50,6 @@ import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
-import { isShorterRetention, retentionChoiceWords } from "../lib/messageRetention.ts";
 import {
   isSlackLocked,
   postsThroughSlackBot,
@@ -100,12 +101,10 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { KeepMessagesDialog, type KeepMessagesRequest } from "./keep-messages-dialog.tsx";
+import { KeepMessagesMenu } from "./keep-messages-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
@@ -759,12 +758,54 @@ function ChannelActions({
     (choice) => kind === "channel" || choice !== "mentions",
   );
 
+  // The menu's sections, each only when something in it applies, with a
+  // separator between neighbours.
+  const sections: Array<{ key: string; items: ReactNode }> = [];
+  if (notifiable !== undefined) {
+    sections.push({
+      key: "notify",
+      items: (
+        <DropdownMenuRadioGroup<ChannelNotify>
+          value={notifySettingIn(unread, workspace, notifiable.id)}
+          onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
+        >
+          <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
+          {choices.map((choice) => (
+            <DropdownMenuRadioItem key={choice} value={choice}>
+              {channelNotifyLabels[choice]}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      ),
+    });
+  }
+  if (retainable !== undefined) {
+    sections.push({
+      key: "keep",
+      items: <KeepMessagesMenu entry={entry} channel={retainable} onAsk={setAsking} />,
+    });
+  }
+  if (renamable !== undefined || leavable !== undefined) {
+    sections.push({
+      key: "channel",
+      items: (
+        <>
+          {renamable === undefined ? null : (
+            <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
+          )}
+          {leavable === undefined ? null : (
+            <DropdownMenuItem onSelect={() => leave.current?.open()}>
+              Leave channel
+            </DropdownMenuItem>
+          )}
+        </>
+      ),
+    });
+  }
+
   return (
     <>
-      {renamable === undefined &&
-      leavable === undefined &&
-      notifiable === undefined &&
-      retainable === undefined ? null : (
+      {sections.length === 0 ? null : (
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -779,40 +820,12 @@ function ChannelActions({
             <TooltipContent side="bottom">{label}</TooltipContent>
           </Tooltip>
           <DropdownMenuContent>
-            {notifiable === undefined ? null : (
-              <DropdownMenuRadioGroup<ChannelNotify>
-                value={notifySettingIn(unread, workspace, notifiable.id)}
-                onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
-              >
-                <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
-                {choices.map((choice) => (
-                  <DropdownMenuRadioItem key={choice} value={choice}>
-                    {channelNotifyLabels[choice]}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            )}
-            {notifiable === undefined ||
-            (renamable === undefined &&
-              leavable === undefined &&
-              retainable === undefined) ? null : (
-              <DropdownMenuSeparator />
-            )}
-            {retainable === undefined ? null : (
-              <KeepMessagesMenu entry={entry} channel={retainable} onAsk={setAsking} />
-            )}
-            {retainable === undefined ||
-            (renamable === undefined && leavable === undefined) ? null : (
-              <DropdownMenuSeparator />
-            )}
-            {renamable === undefined ? null : (
-              <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
-            )}
-            {leavable === undefined ? null : (
-              <DropdownMenuItem onSelect={() => leave.current?.open()}>
-                Leave channel
-              </DropdownMenuItem>
-            )}
+            {sections.map((section, index) => (
+              <Fragment key={section.key}>
+                {index === 0 ? null : <DropdownMenuSeparator />}
+                {section.items}
+              </Fragment>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -833,81 +846,6 @@ function ChannelActions({
       />
       <KeepMessagesDialog request={asking} onClose={() => setAsking(null)} />
     </>
-  );
-}
-
-/**
- * The "Keep messages" submenu of a channel's "…" menu (owners and admins:
- * `canChangeMessageRetention`; the server decides): "Workspace setting"
- * (the channel follows the workspace, which it names), then the seven
- * choices, the current one checked. A choice that keeps messages for less
- * time than the channel does now asks first (`onAsk`, the confirmation
- * outside the menu); a longer one saves at once. The check moves with the
- * channels' view the main process sends after the server's answer, and a
- * refusal shows as the channels' notice.
- */
-function KeepMessagesMenu({
-  entry,
-  channel,
-  onAsk,
-}: {
-  entry: AccountWorkspace;
-  channel: ChannelEntry;
-  onAsk: (request: KeepMessagesRequest) => void;
-}) {
-  const own = channel.messageRetention?.own ?? null;
-  const keep = channel.messageRetention?.keep ?? retentionForever;
-  const workspaceKeep = entry.workspace.messageRetention ?? retentionForever;
-  const following = "workspace";
-  const save = (choice: RetentionChoice | null) =>
-    window.zeke.setChannelMessageRetention(entry.accountId, entry.workspace.id, channel.id, choice);
-  const choose = (value: string) => {
-    const choice = value === following ? null : isRetentionChoice(value) ? value : undefined;
-    if (choice === undefined || choice === own) {
-      return;
-    }
-    const next = choice ?? workspaceKeep;
-    if (isShorterRetention(keep, next)) {
-      onAsk({
-        accountId: entry.accountId,
-        workspaceId: entry.workspace.id,
-        channelId: channel.id,
-        place: { workspaceName: entry.workspace.name, channelName: channel.name },
-        keep: next,
-        note: channel.slack?.channelName === undefined ? null : "Slack keeps its own copies.",
-        save: () => save(choice),
-      });
-      return;
-    }
-    void save(choice).catch(() => undefined);
-  };
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        Keep messages
-        <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
-          {retentionChoiceWords(keep)}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-56">
-        <DropdownMenuRadioGroup value={own ?? following} onValueChange={choose}>
-          <DropdownMenuRadioItem value={following} closeOnSelect>
-            Workspace setting
-            <span className="text-muted-foreground">· {retentionChoiceWords(workspaceKeep)}</span>
-          </DropdownMenuRadioItem>
-          <DropdownMenuSeparator />
-          {retentionChoices.map((choice) => (
-            <DropdownMenuRadioItem key={choice} value={choice} closeOnSelect>
-              {retentionChoiceWords(choice)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <p className="px-2 py-1.5 text-xs/4 text-muted-foreground">
-          Owners and admins only. Shortening asks first.
-        </p>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   );
 }
 
