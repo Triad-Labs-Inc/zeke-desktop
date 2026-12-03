@@ -206,7 +206,13 @@ export function ImageViewer({
  * says so and the button tries again. Nothing for a file no longer
  * available.
  */
-function ViewerDownload({ request, file }: { request: LargeViewRequest; file: MessageFileValues }) {
+export function ViewerDownload({
+  request,
+  file,
+}: {
+  request: Pick<LargeViewRequest, "place" | "messageId">;
+  file: MessageFileValues;
+}) {
   const actions = useMessageFileActions();
   const state = useFileState(request.place.accountId, file.id);
   const download = state.download;

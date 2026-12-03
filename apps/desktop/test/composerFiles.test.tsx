@@ -965,6 +965,66 @@ describe("Image previews", () => {
     expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
   });
 
+  it("give a dropped PDF its first page and page count, made from its own bytes", async () => {
+    const preview = { bytes: new ArrayBuffer(8), width: 384, height: 497 };
+    const makePdfPreview = vi
+      .spyOn(imageWork, "makePdfPreview")
+      .mockResolvedValue({ preview, pages: 12 });
+    const makePreview = vi.spyOn(imageWork, "makePreview");
+    const notes = new File(["%PDF-"], "notes.pdf", { type: "application/pdf" });
+    const zeke = show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "notes.pdf", {
+            media: "pdf",
+            size: notes.size,
+            status: "waiting",
+            uploadedBytes: 0,
+            wantsPreview: true,
+          }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([notes]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([notes]));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(makePdfPreview).toHaveBeenCalledWith(notes, expect.any(AbortSignal));
+    expect(makePreview).not.toHaveBeenCalled();
+    expect(callsOf(zeke, "setAttachmentPreview")[0]?.args).toEqual([
+      "a-1",
+      preview.bytes,
+      384,
+      497,
+      null,
+      12,
+    ]);
+    expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
+  });
+
+  it("give a locked PDF neither a page nor a count", async () => {
+    vi.spyOn(imageWork, "makePdfPreview").mockResolvedValue(null);
+    const notes = new File(["%PDF-"], "locked.pdf", { type: "application/pdf" });
+    const zeke = show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "locked.pdf", {
+            media: "pdf",
+            size: notes.size,
+            status: "waiting",
+            uploadedBytes: 0,
+            wantsPreview: true,
+          }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([notes]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([notes]));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(callsOf(zeke, "setAttachmentPreview")[0]?.args).toEqual(["a-1", null, null, null]);
+  });
+
   it("read nothing of a sound whose upload does not wait for its length", async () => {
     const readSoundLength = vi.spyOn(imageWork, "readSoundLength");
     const zeke = show({

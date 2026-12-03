@@ -8,8 +8,10 @@ import {
   type MessageFileActions,
   MessageFileActionsContext,
   MessageFilesStoreContext,
+  type PdfReaderRequest,
 } from "../lib/useMessageFiles.ts";
 import { ImageViewer } from "./image-viewer.tsx";
+import { PdfReader } from "./pdf-reader.tsx";
 
 /**
  * `useMainProcessView` follows views with a `_tag`; the files' view has
@@ -30,15 +32,17 @@ const onMessageFilesChanged = (listener: (view: TaggedFilesView) => void) =>
 /**
  * Follows the main process's view of the files of saved messages for the
  * whole window and hands it out (see `lib/useMessageFiles.ts`), and holds
- * the window's one large view of a picture ({@link ImageViewer}): opening
- * it renders this provider and the viewer, never a message row.
+ * the window's one large view of a picture ({@link ImageViewer}) and its
+ * one PDF reader ({@link PdfReader}): opening either renders this
+ * provider and it, never a message row.
  *
  * Its children are created by the app shell, so a new view (a download's
  * progress) renders only the parts whose file it changed (the store's).
  *
  * It takes the messages view the app shell already holds, only to close
  * the large view once its message is no longer on screen
- * (`isLargeViewGone`): deleted, another channel shown, its thread closed,
+ * and the reader (`isLargeViewGone`): deleted, another channel shown, its
+ * thread closed,
  * its account signed out. That renders this provider and the viewer, and
  * no row: the rows are the app shell's children, memoised on their own.
  */
@@ -54,6 +58,7 @@ export function MessageFilesProvider({
   // Before paint, so a file's new state never shows a frame late.
   useLayoutEffect(() => store.setView(view), [store, view]);
   const [large, setLarge] = useState<LargeViewRequest | null>(null);
+  const [pdf, setPdf] = useState<PdfReaderRequest | null>(null);
 
   const actions = useMemo(
     (): MessageFileActions => ({
@@ -68,10 +73,15 @@ export function MessageFilesProvider({
       showSlackFileInFinder: (accountId, messageId, position) =>
         act(() => window.zeke.showDownloadedSlackFile(accountId, messageId, position).then(tagged)),
       openLarge: setLarge,
+      openPdf: setPdf,
+      readPdf: (place) => window.zeke.readMessagePdf(place),
+      pdfOpenFailed: (accountId, fileId, reason) =>
+        act(() => window.zeke.pdfOpenFailed(accountId, fileId, reason).then(tagged)),
     }),
     [act],
   );
   const close = useCallback(() => setLarge(null), []);
+  const closePdf = useCallback(() => setPdf(null), []);
 
   return (
     <MessageFileActionsContext value={actions}>
@@ -84,6 +94,16 @@ export function MessageFilesProvider({
             request={large}
             gone={isLargeViewGone(messagesView, large.place, large.messageId)}
             onClose={close}
+          />
+        )}
+        {pdf === null ? null : (
+          // Keyed by the file, so another PDF starts afresh: its bytes and
+          // its document go with the reader that held them.
+          <PdfReader
+            key={`${pdf.messageId} ${pdf.file.id}`}
+            request={pdf}
+            gone={isLargeViewGone(messagesView, pdf.place, pdf.messageId)}
+            onClose={closePdf}
           />
         )}
       </MessageFilesStoreContext>

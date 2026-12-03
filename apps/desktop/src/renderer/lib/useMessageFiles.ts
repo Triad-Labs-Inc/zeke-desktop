@@ -1,8 +1,10 @@
 import type {
   MessageFilePlaceView,
   MessageFilesViewEncoded,
+  PdfUnopenableReason,
   SlackFilePlaceView,
 } from "@zeke/shared";
+import type { MessagePdfAnswer } from "../../ipc.ts";
 import {
   createContext,
   useCallback,
@@ -161,6 +163,18 @@ export interface LargeViewRequest {
   readonly opener: HTMLElement | null;
 }
 
+/** One message's PDF to open in the reader. */
+export interface PdfReaderRequest {
+  readonly place: MessagePlace;
+  readonly messageId: string;
+  readonly file: MessageFileValues;
+  /** `null` for an account that no longer exists. */
+  readonly authorName: string | null;
+  readonly sentAt: string;
+  /** What the focus goes back to once the reader closes: the tile pressed. */
+  readonly opener: HTMLElement | null;
+}
+
 export interface MessageFileActions {
   /** Saves the file to the Downloads folder and shows it in Finder. */
   readonly download: (place: MessageFilePlaceView) => Promise<unknown>;
@@ -178,6 +192,16 @@ export interface MessageFileActions {
   ) => Promise<unknown>;
   /** Opens the window's one large view. */
   readonly openLarge: (request: LargeViewRequest) => void;
+  /** Opens the window's one PDF reader. */
+  readonly openPdf: (request: PdfReaderRequest) => void;
+  /** A held PDF's bytes, read by the main process with the account's token, for the reader alone. */
+  readonly readPdf: (place: MessageFilePlaceView) => Promise<MessagePdfAnswer>;
+  /** The reader could not open a PDF it was handed whole: its tile turns a card for the run. */
+  readonly pdfOpenFailed: (
+    accountId: string,
+    fileId: string,
+    reason: PdfUnopenableReason,
+  ) => Promise<unknown>;
 }
 
 const noActions: MessageFileActions = {
@@ -188,6 +212,9 @@ const noActions: MessageFileActions = {
   downloadSlackFile: () => Promise.resolve(),
   showSlackFileInFinder: () => Promise.resolve(),
   openLarge: () => undefined,
+  openPdf: () => undefined,
+  readPdf: () => Promise.resolve({ status: "unavailable" }),
+  pdfOpenFailed: () => Promise.resolve(),
 };
 
 export const MessageFileActionsContext = createContext<MessageFileActions>(noActions);

@@ -7,6 +7,7 @@ import {
   maxFilesPerMessage,
   maxImageSide,
   maxMediaDurationMillis,
+  maxPdfPages,
   mediaKinds,
 } from "./messageFileRules.ts";
 import { WorkspaceId } from "./Workspaces.ts";
@@ -226,6 +227,12 @@ export type AttachmentsSendRequest = typeof AttachmentsSendRequest.Type;
 export const MediaDuration = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
   Schema.isLessThanOrEqualTo(maxMediaDurationMillis),
+);
+
+/** A PDF's number of pages as the window's reader counted it. */
+export const PdfPageCount = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxPdfPages),
 );
 
 /** An image's width or height as the window decoded it, for layout only. */

@@ -528,7 +528,7 @@ const api: ZekeApi = {
       webUtils.getPathForFile(file),
     ).then((handed) => ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed })),
   fileHasPath: (file) => webUtils.getPathForFile(file) !== "",
-  setAttachmentPreview: (draft, attachmentId, preview, width, height, durationMillis) =>
+  setAttachmentPreview: (draft, attachmentId, preview, width, height, durationMillis, pages) =>
     ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
       draft,
       attachmentId,
@@ -536,6 +536,7 @@ const api: ZekeApi = {
       width,
       height,
       durationMillis: durationMillis ?? null,
+      pages: pages ?? null,
     }),
   readAttachmentImage: (draft, attachmentId) =>
     ipcRenderer.invoke(IpcChannel.readAttachmentImage, { draft, attachmentId }),
@@ -569,6 +570,9 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.retryMessageFile, { accountId, fileId }),
   mediaPlayFailed: (accountId, fileId) =>
     ipcRenderer.invoke(IpcChannel.mediaPlayFailed, { accountId, fileId }),
+  readMessagePdf: (place) => ipcRenderer.invoke(IpcChannel.readMessagePdf, { place }),
+  pdfOpenFailed: (accountId, fileId, reason) =>
+    ipcRenderer.invoke(IpcChannel.pdfOpenFailed, { accountId, fileId, reason }),
   downloadSlackFile: (place) => ipcRenderer.invoke(IpcChannel.downloadSlackFile, { place }),
   showDownloadedSlackFile: (accountId, messageId, position) =>
     ipcRenderer.invoke(IpcChannel.showDownloadedSlackFile, { accountId, messageId, position }),

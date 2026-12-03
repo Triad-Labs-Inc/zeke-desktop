@@ -12,7 +12,13 @@ import {
 } from "@zeke/shared/messageFileRules";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { followInsideDrags, isOutsideFileDrag } from "../lib/fileDrags.ts";
-import { type MadePreview, previewOf, soundLengthOf, videoPosterOf } from "../lib/imagePreviews.ts";
+import {
+  type MadePreview,
+  pdfPreviewOf,
+  previewOf,
+  soundLengthOf,
+  videoPosterOf,
+} from "../lib/imagePreviews.ts";
 import {
   type AttachmentActions,
   AttachmentActionsContext,
@@ -58,8 +64,9 @@ const getAttachments = () => window.zeke.getAttachments();
  */
 /**
  * The type the window reads an attachment's bytes as, to draw its preview:
- * an image's, a video's for its poster and length, or a sound's for its
- * length alone; `undefined` for any other file, which has none.
+ * an image's, a video's for its poster and length, a sound's for its
+ * length alone, or a PDF's for its first page and page count; `undefined`
+ * for any other file, which has none.
  */
 const contentTypeToPreview = (attachment: {
   readonly kind: keyof typeof fileContentTypes | null;
@@ -69,15 +76,16 @@ const contentTypeToPreview = (attachment: {
     return fileContentTypes[attachment.kind];
   }
   const family = mediaFamilyOf(attachment.media);
-  return attachment.media !== null && (family === "video" || family === "audio")
+  return attachment.media !== null && family !== null
     ? mediaContentTypes[attachment.media]
     : undefined;
 };
 
 /**
  * What the window makes of an attachment's bytes for the main process: an
- * image's preview, a video's poster and length (`videoPosterOf`), or a
- * sound's length alone (`soundLengthOf`, no picture).
+ * image's preview, a video's poster and length (`videoPosterOf`), a
+ * sound's length alone (`soundLengthOf`, no picture), or a PDF's first page
+ * and page count (`pdfPreviewOf`; neither for one locked or broken).
  */
 const madeOf = (
   image: Blob,
@@ -85,16 +93,33 @@ const madeOf = (
     readonly kind: keyof typeof fileContentTypes | null;
     readonly media: keyof typeof mediaContentTypes | null;
   },
-): Promise<{ readonly preview: MadePreview | null; readonly durationMillis: number | null }> => {
+): Promise<{
+  readonly preview: MadePreview | null;
+  readonly durationMillis: number | null;
+  readonly pages: number | null;
+}> => {
   if (attachment.kind !== null) {
-    return previewOf(image).then((preview) => ({ preview, durationMillis: null }));
+    return previewOf(image).then((preview) => ({ preview, durationMillis: null, pages: null }));
   }
-  if (mediaFamilyOf(attachment.media) === "audio") {
-    return soundLengthOf(image).then((durationMillis) => ({ preview: null, durationMillis }));
+  const family = mediaFamilyOf(attachment.media);
+  if (family === "audio") {
+    return soundLengthOf(image).then((durationMillis) => ({
+      preview: null,
+      durationMillis,
+      pages: null,
+    }));
+  }
+  if (family === "pdf") {
+    return pdfPreviewOf(image).then((pdf) => ({
+      preview: pdf?.preview ?? null,
+      durationMillis: null,
+      pages: pdf?.pages ?? null,
+    }));
   }
   return videoPosterOf(image).then((video) => ({
     preview: video?.poster ?? null,
     durationMillis: video?.durationMillis ?? null,
+    pages: null,
   }));
 };
 
@@ -418,8 +443,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           continue;
         }
         current.previewed.add(id);
-        // A video's poster and length, and a sound's length, come from a player of its own.
-        void madeOf(image, attachment).then(async ({ preview, durationMillis }) => {
+        // A video's poster and length, and a sound's length, come from a
+        // player of its own; a PDF's first page and page count from pdf.js.
+        void madeOf(image, attachment).then(async ({ preview, durationMillis, pages }) => {
           keeper.release(id);
           if (preview !== null) {
             keeper.draw(id, preview.bytes);
@@ -433,6 +459,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
                 preview?.width ?? null,
                 preview?.height ?? null,
                 durationMillis,
+                pages,
               ),
             );
           }

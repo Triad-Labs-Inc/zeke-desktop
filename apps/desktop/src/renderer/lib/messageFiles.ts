@@ -2,6 +2,7 @@ import type {
   MessageFilePlaceView,
   MessageFilesViewEncoded,
   MessagesViewEncoded,
+  PdfUnopenableReason,
   SlackFilePlaceView,
 } from "@zeke/shared";
 import {
@@ -138,29 +139,35 @@ export const mediaFamilyOfFile = (file: MessageFileValues): MediaFamily | null =
 
 /**
  * How one file of a message shows: a picture's tile, a video's tile, a
- * sound's row (a card's size, that plays), or a card (every other file: a
- * download). A file shows as media only when a read by position said its
- * `media`.
+ * PDF's tile (its first page, that opens the reader), a sound's row (a
+ * card's size, that plays), or a card (every other file: a download). A
+ * file shows as media only when a read by position said its `media`.
  */
-export type FileShape = "image" | "video" | "audio" | "card";
+export type FileShape = "image" | "video" | "pdf" | "audio" | "card";
 
 export const shapeOf = (file: MessageFileValues): FileShape => {
   if (isShownAsImage(file)) {
     return "image";
   }
   const family = mediaFamilyOfFile(file);
-  return family === "video" ? "video" : family === "audio" ? "audio" : "card";
+  return family === "video"
+    ? "video"
+    : family === "audio"
+      ? "audio"
+      : family === "pdf"
+        ? "pdf"
+        : "card";
 };
 
-/** Whether `file` shows as a tile: a picture or a video. */
+/** Whether `file` shows as a tile: a picture, a video or a PDF. */
 const isTile = (file: MessageFileValues) => {
   const shape = shapeOf(file);
-  return shape === "image" || shape === "video";
+  return shape === "image" || shape === "video" || shape === "pdf";
 };
 
 /**
- * A message's files split as they show: its tiles first (pictures and
- * videos, in the message's order, in one wrapping row), then its rows
+ * A message's files split as they show: its tiles first (pictures, videos
+ * and PDFs, in the message's order, in one wrapping row), then its rows
  * (sounds and cards, stacked in the message's order, each
  * {@link fileCardHeight} high); `images` is its pictures alone, in order,
  * for the large view, which shows only pictures.
@@ -170,6 +177,24 @@ export const splitFiles = (files: ReadonlyArray<MessageFileValues>) => ({
   images: files.filter(isShownAsImage),
   others: files.filter((file) => !isTile(file)),
 });
+
+/**
+ * The name of a message's list of tiles, by what it holds: "Pictures",
+ * "Pictures and videos", "Videos and PDFs", "Pictures, videos and PDFs".
+ */
+export const tilesLabel = (tiles: ReadonlyArray<MessageFileValues>): string => {
+  const shapes = new Set(tiles.map(shapeOf));
+  const words = [
+    shapes.has("image") ? "pictures" : null,
+    shapes.has("video") ? "videos" : null,
+    shapes.has("pdf") ? "PDFs" : null,
+  ].filter((word) => word !== null);
+  const sentence =
+    words.length <= 1
+      ? (words[0] ?? "pictures")
+      : `${words.slice(0, -1).join(", ")} and ${words.at(-1)!}`;
+  return sentence[0]!.toUpperCase() + sentence.slice(1);
+};
 
 /**
  * Whether `file` may move: an animated GIF (a GIF is the one image kind
@@ -286,20 +311,59 @@ export const videoBox = (
   };
 };
 
+/** A PDF's tile's width: 260 alone, 240 sharing a row. */
+export const pdfTileWidth = { alone: 260, shared: 240 } as const;
+
+/** The top of a PDF's tile, where its first page shows: 180 high. */
+export const pdfTileTopHeight = 180;
+
 /**
- * The box `file` takes among a message's tiles, its caption included for
+ * The footer of a PDF's tile (its icon, name and detail line): 55 high,
+ * its 1-pixel border above included (the box is `border-box`).
+ */
+export const pdfTileFooterHeight = 55;
+
+/**
+ * A PDF's tile's whole height, whatever its page's shape: its border (1
+ * above and 1 below, `border-box`), its top and its footer, which fill
+ * it exactly. Fixed, so a row's estimate counts it exactly.
+ */
+export const pdfTileHeight = 2 + pdfTileTopHeight + pdfTileFooterHeight;
+
+/**
+ * The box `file` takes among a message's tiles, its caption excluded for
  * a video: its own box when it is the message's only tile (a picture's
- * {@link singleImageBox}, a video's {@link videoBox} at 440), else a
- * picture's {@link imageTile} or a video's box at 320.
+ * {@link singleImageBox}, a video's {@link videoBox} at 440, a PDF's 260
+ * by {@link pdfTileHeight}), else a picture's {@link imageTile}, a video's
+ * box at 320 or a PDF's 240 wide.
  */
 export const tileBoxOf = (
   file: MessageFileValues,
   alone: boolean,
 ): { readonly width: number; readonly height: number } => {
-  if (shapeOf(file) === "video") {
+  const shape = shapeOf(file);
+  if (shape === "video") {
     return videoBox(file.width, file.height, alone ? videoMaxWidth.alone : videoMaxWidth.shared);
   }
+  if (shape === "pdf") {
+    return { width: alone ? pdfTileWidth.alone : pdfTileWidth.shared, height: pdfTileHeight };
+  }
   return alone ? singleImageBox(file.width, file.height) : imageTile;
+};
+
+/**
+ * The height a tile takes in a column `width` wide, a video's caption
+ * included: a picture or a video scaled down whole when the column is
+ * narrower than its box ({@link singleImageHeight}); a PDF's tile only
+ * narrows, its height fixed.
+ */
+const tileHeightIn = (file: MessageFileValues, alone: boolean, width: number): number => {
+  const shape = shapeOf(file);
+  const box = tileBoxOf(file, alone);
+  if (shape === "pdf") {
+    return box.height;
+  }
+  return singleImageHeight(box, width) + (shape === "video" ? videoCaptionHeight : 0);
 };
 
 /** The gap between a message's tiles and cards, and above its files. */
@@ -346,9 +410,7 @@ export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: nu
   const { tiles, others } = splitFiles(files);
   const parts: Array<number> = [];
   if (tiles.length === 1) {
-    const only = tiles[0]!;
-    const caption = shapeOf(only) === "video" ? videoCaptionHeight : 0;
-    parts.push(singleImageHeight(tileBoxOf(only, true), width) + caption);
+    parts.push(tileHeightIn(tiles[0]!, true, width));
   } else if (tiles.length > 1 && tiles.every((file) => shapeOf(file) === "image")) {
     const rows = Math.ceil(tiles.length / tilesPerRow(width));
     parts.push(rows * imageTile.height + (rows - 1) * filesGap);
@@ -362,11 +424,11 @@ export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: nu
 };
 
 /**
- * The height of tiles of several shapes (pictures and videos) in rows
- * that wrap at `width`, as the browser's flex wrap lays them out: each row
- * as tall as its tallest tile (a video's caption included), the rows
- * `filesGap` apart. A tile wider than the column takes a row of its own,
- * scaled down whole.
+ * The height of tiles of several shapes (pictures, videos and PDFs) in
+ * rows that wrap at `width`, as the browser's flex wrap lays them out:
+ * each row as tall as its tallest tile (a video's caption included), the
+ * rows `filesGap` apart. A tile wider than the column takes a row of its
+ * own, scaled down whole (a PDF's narrowed).
  */
 const wrappedTilesHeight = (tiles: ReadonlyArray<MessageFileValues>, width: number): number => {
   const rows: Array<number> = [];
@@ -374,8 +436,7 @@ const wrappedTilesHeight = (tiles: ReadonlyArray<MessageFileValues>, width: numb
   let rowHeight = 0;
   for (const tile of tiles) {
     const box = tileBoxOf(tile, false);
-    const caption = shapeOf(tile) === "video" ? videoCaptionHeight : 0;
-    const height = singleImageHeight(box, width) + caption;
+    const height = tileHeightIn(tile, false, width);
     const tileWidth = Math.min(box.width, width);
     if (rowWidth > 0 && rowWidth + filesGap + tileWidth > width) {
       rows.push(rowHeight);
@@ -562,6 +623,12 @@ export interface FileState {
    * whole (`unplayable`): a card that says so and downloads, for the run.
    */
   readonly unplayable: boolean;
+  /**
+   * The reader could not open its PDF though the main process handed it
+   * the bytes whole (`unopenable`), and why: a card that says so and
+   * downloads, for the run; `null` while nothing says so.
+   */
+  readonly unopenable: PdfUnopenableReason | null;
 }
 
 const isFile =
@@ -592,6 +659,7 @@ export const fileStateOf = (
     wholeRefused:
       view?.refused.some((entry) => matches(entry) && entry.rendition === "image") ?? false,
     unplayable: view?.unplayable.some(matches) ?? false,
+    unopenable: view?.unopenable.find(matches)?.reason ?? null,
   };
 };
 
@@ -624,6 +692,7 @@ export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.tileRefused === right.tileRefused &&
   left.wholeRefused === right.wholeRefused &&
   left.unplayable === right.unplayable &&
+  left.unopenable === right.unopenable &&
   sameDownload(left.download, right.download) &&
   sameDownload(left.slackDownload, right.slackDownload);
 
@@ -668,6 +737,26 @@ export const showInFinderLabel = (savedName: string) => `Show in Finder: ${saved
 export const downloadFailedWords = (name: string, gone: boolean) =>
   gone ? `${name} is no longer available.` : `${name} could not be downloaded.`;
 
+/**
+ * The line under a PDF's name on its tile: "PDF · 3 pages · 412 KB", with
+ * no pages part when its uploader's app read none.
+ */
+export const pdfDetail = (pages: number | null, size: number): string =>
+  pages === null
+    ? `PDF · ${formatFileSize(size)}`
+    : `PDF · ${pages === 1 ? "1 page" : `${pages.toLocaleString("en-US")} pages`} · ${formatFileSize(size)}`;
+
+/** The line of a PDF's card once the reader could not open it: "PDF · 1.1 MB · locked with a password". */
+export const pdfUnopenableDetail = (reason: PdfUnopenableReason, size: number): string =>
+  `PDF · ${formatFileSize(size)} · ${reason === "locked" ? "locked with a password" : "can't open this here"}`;
+
+/** What the reader says when the PDF's bytes could not be read, above its Try again. */
+export const pdfNotLoadedSentence = "This PDF could not be loaded.";
+
+/** The reader's "Page 2 of 3". */
+export const pdfPageWords = (page: number, count: number) =>
+  `Page ${page.toLocaleString("en-US")} of ${count.toLocaleString("en-US")}`;
+
 /** What a picture's tile says when it did not load, above its Try again. */
 export const tileNotLoadedSentence = "Could not load.";
 
@@ -678,6 +767,24 @@ export const tileNotLoadedSentence = "Could not load.";
  */
 export const pictureAddress = (base: string, failedOnce: boolean, attempt: number): string =>
   failedOnce ? `${base}?attempt=${attempt}` : base;
+
+/**
+ * Where a message's file comes from, as a viewer's top bar says it:
+ * "Ada Lovelace in #general · today at 10:12".
+ */
+export const fileOriginLine = (input: {
+  readonly authorName: string;
+  readonly placeName: string;
+  readonly sentAt: string;
+  readonly now: Date;
+}): string => {
+  const when = dayAndTime(input.sentAt, input.now);
+  // Mid-sentence, "Today" and "Yesterday" read in lower case.
+  const inSentence = /^(Today|Yesterday) /.test(when)
+    ? when[0]!.toLowerCase() + when.slice(1)
+    : when;
+  return `${input.authorName} in ${input.placeName} · ${inSentence}`;
+};
 
 /**
  * The line under the large view's name: "Ada Lovelace in #general ·
@@ -691,18 +798,10 @@ export const largeViewLine = (input: {
   readonly index: number;
   readonly count: number;
   readonly now: Date;
-}): string => {
-  const when = dayAndTime(input.sentAt, input.now);
-  // Mid-sentence, "Today" and "Yesterday" read in lower case.
-  const inSentence = /^(Today|Yesterday) /.test(when)
-    ? when[0]!.toLowerCase() + when.slice(1)
-    : when;
-  const parts = [`${input.authorName} in ${input.placeName}`, inSentence];
-  if (input.count > 1) {
-    parts.push(`${input.index + 1} of ${input.count}`);
-  }
-  return parts.join(" · ");
-};
+}): string =>
+  input.count > 1
+    ? `${fileOriginLine(input)} · ${input.index + 1} of ${input.count}`
+    : fileOriginLine(input);
 
 /**
  * Whether the large view of `messageId`'s pictures, opened from the list

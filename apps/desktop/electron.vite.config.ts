@@ -13,9 +13,11 @@ import type { Plugin } from "vite";
 // page never reaches the server. Videos and sounds play from the same scheme
 // (`zeke-file://media/…`), the only `media-src` besides `blob:`, which the
 // message box uses to read a video's poster and length from the person's own
-// file before it is sent; nothing else may play.
+// file before it is sent; nothing else may play. Workers may start only
+// from `blob:`: the PDF worker (`lib/pdf.ts`), built inline so it takes this
+// policy, whose `script-src 'self'` then holds inside it.
 const contentSecurityPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: zeke-file:; media-src blob: zeke-file:";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: zeke-file:; media-src blob: zeke-file:; worker-src blob:";
 
 /**
  * Adds the Content Security Policy to the built window only. In development,
@@ -63,6 +65,13 @@ export default defineConfig({
   },
   renderer: {
     plugins: [react(), tailwindcss(), contentSecurityPolicyForBuild()],
+    optimizeDeps: {
+      // pdf.js is imported only when the first PDF opens (`lib/pdf.ts`, and
+      // its worker's entry `lib/pdfWorker.ts`). Found then, Vite would
+      // optimize it mid-session and reload the page, which then loads a
+      // second copy of React ("Invalid hook call"): optimize it up front.
+      include: ["pdfjs-dist", "pdfjs-dist/build/pdf.worker.mjs"],
+    },
     build: {
       // Vite inlines small files as data: URLs, which the policy blocks for
       // fonts. The window loads from disk, so separate files cost nothing.

@@ -2583,3 +2583,165 @@ describe("Videos and sounds through the app's scheme", () => {
     }),
   );
 });
+
+/** The first bytes of a PDF (its `%PDF-1.7` header), then `size` bytes in all. */
+const pdfBytes = (size: number) => {
+  const bytes = patternBytes(size);
+  bytes.set(new TextEncoder().encode("%PDF-1.7\n"));
+  return bytes;
+};
+
+/** Grace's message with a PDF of three pages (and a picture of its first page), besides Ada's world. */
+const withPdf = () => {
+  const setup = adaWorld();
+  const message = setup.messageRoutes.post(setup.general, grace, "The quarterly report");
+  const bytes = pdfBytes(300_000);
+  const pdf = setup.files.sendFile(message, {
+    name: "q3-report.pdf",
+    bytes,
+    preview: pngBytes(400),
+    width: 816,
+    height: 1056,
+    pages: 3,
+  });
+  return { setup, pdf, bytes, place: setup.placeOf(message, pdf.id), message };
+};
+
+describe("A PDF's bytes for the reader", () => {
+  it.effect("hands over a held PDF's bytes whole, read as media, and nothing else", () =>
+    Effect.gen(function* () {
+      const { setup, pdf, bytes, place } = withPdf();
+      const [answer, notPdf, notHeld, messageNotHeld] = yield* run(setup, (files) =>
+        Effect.all(
+          [
+            files.readPdf(place),
+            files.readPdf(setup.reportPlace),
+            files.readPdf({ ...place, fileId: crypto.randomUUID() }),
+            files.readPdf({ ...place, messageId: crypto.randomUUID() }),
+          ],
+          { concurrency: 1 },
+        ),
+      );
+      assert.strictEqual(answer.status, "ok");
+      assert.deepStrictEqual(
+        answer.status === "ok" ? Array.from(answer.bytes) : [],
+        Array.from(bytes),
+      );
+      // A file that is no PDF, or one no message on screen holds, is never
+      // asked for; only the server's 404 says gone.
+      assert.strictEqual(notPdf.status, "unavailable");
+      assert.strictEqual(notHeld.status, "unavailable");
+      assert.strictEqual(messageNotHeld.status, "unavailable");
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${setup.report.id}`).length, 0);
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${pdf.id}`).length, 1);
+      assertQuietLogs(setup);
+      assert.notInclude(logged.join("\n"), pdf.name);
+      assert.notInclude(logged.join("\n"), pdf.id);
+    }),
+  );
+
+  it.effect("answers a PDF the server no longer has as gone, and remembers it for the run", () =>
+    Effect.gen(function* () {
+      const { setup, pdf, place } = withPdf();
+      setup.files.faults.push({
+        method: "GET",
+        pathEnd: pdf.id,
+        answer: { status: 404, body: { _tag: "FileNotFound", message: "No such file." } },
+      });
+      const [first, again] = yield* run(setup, (files) =>
+        Effect.all([files.readPdf(place), files.readPdf(place)], { concurrency: 1 }),
+      );
+      assert.strictEqual(first.status, "gone");
+      assert.strictEqual(again.status, "gone");
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${pdf.id}`).length, 1);
+      assert.deepStrictEqual(setup.views.at(-1)?.unavailable, [
+        { accountId: ada.id, fileId: pdf.id },
+      ]);
+    }),
+  );
+
+  it.effect("answers a failed connection or a short answer as unavailable, marking nothing", () =>
+    Effect.gen(function* () {
+      const { setup, pdf, place } = withPdf();
+      setup.files.faults.push(
+        { method: "GET", pathEnd: pdf.id, answer: "network" },
+        { method: "GET", pathEnd: pdf.id, answer: "cut" },
+      );
+      const answers = yield* run(setup, (files) =>
+        Effect.all([files.readPdf(place), files.readPdf(place), files.readPdf(place)], {
+          concurrency: 1,
+        }),
+      );
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        ["unavailable", "unavailable", "ok"],
+      );
+      assert.deepStrictEqual(setup.views.at(-1)?.unavailable ?? [], []);
+      assert.deepStrictEqual(setup.views.at(-1)?.unopenable ?? [], []);
+    }),
+  );
+
+  it.effect("refuses the token for files on a 401, by the rule of token doubts", () =>
+    Effect.gen(function* () {
+      const { setup, pdf, place } = withPdf();
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          const checks = holdChecks(setup);
+          setup.files.faults.push({ method: "GET", pathEnd: pdf.id, answer: refusedForFiles });
+          assert.strictEqual((yield* files.readPdf(place)).status, "unavailable");
+          yield* waitUntil(() => checks.asked() === 1, "the token was checked");
+          // Not used again by itself while it is checked.
+          assert.strictEqual((yield* files.readPdf(place)).status, "unavailable");
+          assert.strictEqual(fileRequests(setup, "GET", `/files/${pdf.id}`).length, 1);
+          yield* confirm(checks, 0);
+          assert.strictEqual((yield* files.readPdf(place)).status, "ok");
+        }),
+      );
+    }),
+  );
+
+  it.effect("marks a PDF unopenable only once it handed the reader its bytes whole", () =>
+    Effect.gen(function* () {
+      const { setup, pdf, place } = withPdf();
+      const [before, after, other] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeMessageFilesIpcHandlers;
+          const failed = (fileId: string, reason: "locked" | "broken") =>
+            handlers[IpcChannel.pdfOpenFailed]({ accountId: ada.id, fileId, reason });
+          // Never handed: the reader failing says nothing of the file.
+          const unhanded = yield* failed(pdf.id, "locked");
+          const read = yield* handlers[IpcChannel.readMessagePdf]({ place });
+          assert.strictEqual(read.status, "ok");
+          const handed = yield* failed(pdf.id, "locked");
+          // A bad reason or id changes nothing.
+          const bad = yield* handlers[IpcChannel.pdfOpenFailed]({
+            accountId: ada.id,
+            fileId: pdf.id,
+            reason: "sad",
+          });
+          return [unhanded, handed, bad] as const;
+        }),
+      );
+      assert.deepStrictEqual(before.unopenable, []);
+      assert.deepStrictEqual(after.unopenable, [
+        { accountId: ada.id, fileId: pdf.id, reason: "locked" },
+      ]);
+      assert.deepStrictEqual(other.unopenable, after.unopenable);
+      assert.strictEqual(fileStateOf(setup.views.at(-1), ada.id, pdf.id).unopenable, "locked");
+    }),
+  );
+
+  it.effect("answers a place the window made up as unavailable, asking nothing", () =>
+    Effect.gen(function* () {
+      const { setup, pdf } = withPdf();
+      const answer = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeMessageFilesIpcHandlers;
+          return yield* handlers[IpcChannel.readMessagePdf]({ place: { fileId: "nope" } });
+        }),
+      );
+      assert.strictEqual(answer.status, "unavailable");
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${pdf.id}`).length, 0);
+    }),
+  );
+});

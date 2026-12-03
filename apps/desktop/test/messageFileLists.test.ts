@@ -15,8 +15,11 @@ import {
   withRefused,
   withRetried,
   withUnavailable,
+  withUnopenable,
+  withoutAccounts,
   withWaiting,
   mediaSpanOf,
+  filesViewOf,
 } from "../src/main/messageFiles/messageFileLists.ts";
 
 /** Which paths `rm` refuses, to make the tidying after a placed download fail. */
@@ -165,6 +168,21 @@ describe("what is remembered of a file", () => {
     // Refusing a rendition stops that rendition's wait alone.
     const refused = withRefused(other, { accountId: "ada", fileId: "photo", rendition: "image" });
     expect(refused.waiting.size).toBe(2);
+  });
+  it("remembers why a PDF did not open, per account, and forgets it with its account", () => {
+    const locked = withUnopenable(noFiles, { accountId: "ada", fileId: "pdf", reason: "locked" });
+    expect(withUnopenable(locked, { accountId: "ada", fileId: "pdf", reason: "locked" })).toBe(
+      locked,
+    );
+    const broken = withUnopenable(locked, { accountId: "ada", fileId: "pdf", reason: "broken" });
+    const both = withUnopenable(broken, { accountId: "lin", fileId: "pdf", reason: "locked" });
+    expect(filesViewOf(both).unopenable).toEqual([
+      { accountId: "ada", fileId: "pdf", reason: "broken" },
+      { accountId: "lin", fileId: "pdf", reason: "locked" },
+    ]);
+    expect(
+      filesViewOf(withoutAccounts(both, (accountId) => accountId === "ada")).unopenable,
+    ).toEqual([{ accountId: "lin", fileId: "pdf", reason: "locked" }]);
   });
 });
 

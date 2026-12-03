@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { filePreviewMaxSize, maxFilesPerMessage } from "@zeke/shared";
+import { maxPdfPages } from "@zeke/shared/messageFileRules";
 import { Effect, Layer } from "effect";
 import { handedFilesMaxCount, IpcChannel } from "../src/ipc.ts";
 import { Attachments, type HandedFile } from "../src/main/attachments/Attachments.ts";
@@ -29,9 +30,18 @@ const recordingAttachments = () => {
       chooseFiles: (place) => Effect.sync(() => void calls.push(["chooseFiles", place])),
       addFiles: (place, files: ReadonlyArray<HandedFile>) =>
         Effect.sync(() => void calls.push(["addFiles", place, files])),
-      setPreview: (_place, id, preview, width, height) =>
+      setPreview: (_place, id, preview, width, height, durationMillis, pages) =>
         Effect.sync(
-          () => void calls.push(["setPreview", id, preview?.length ?? null, width, height]),
+          () =>
+            void calls.push([
+              "setPreview",
+              id,
+              preview?.length ?? null,
+              width,
+              height,
+              durationMillis ?? null,
+              pages ?? null,
+            ]),
         ),
       remove: (_place, id) => Effect.sync(() => void calls.push(["remove", id])),
       retry: (_place, id) => Effect.sync(() => void calls.push(["retry", id])),
@@ -64,6 +74,17 @@ const withHandlers = <A>(
     Effect.provide(recording.layer),
   );
 };
+
+/** A PDF's preview request with `pages`, valid or not. */
+const pdfPreview = (pages: unknown) => ({
+  draft,
+  attachmentId: "p",
+  preview: new Uint8Array(10),
+  width: 816,
+  height: 1056,
+  durationMillis: null,
+  pages,
+});
 
 describe("the window's attachment calls", () => {
   it.effect("pass decoded requests on, and answer with the view", () =>
@@ -173,6 +194,23 @@ describe("the window's attachment calls", () => {
       assert.deepInclude(result[5], { outcome: "not-valid", clientMessageId: null });
       assert.isNull(result[6]);
       assert.deepInclude(result[7], { outcome: "not-valid", clientMessageId: null });
+    }),
+  );
+  it.effect("pass a PDF's page count on, and refuse one no PDF can have", () =>
+    Effect.gen(function* () {
+      const { calls } = yield* withHandlers((handlers) =>
+        Effect.all([
+          handlers[IpcChannel.setAttachmentPreview](pdfPreview(3)),
+          handlers[IpcChannel.setAttachmentPreview](pdfPreview(null)),
+          handlers[IpcChannel.setAttachmentPreview](pdfPreview(0)),
+          handlers[IpcChannel.setAttachmentPreview](pdfPreview(maxPdfPages + 1)),
+          handlers[IpcChannel.setAttachmentPreview](pdfPreview(2.5)),
+        ]),
+      );
+      assert.deepStrictEqual(calls, [
+        ["setPreview", "p", 10, 816, 1056, null, 3],
+        ["setPreview", "p", 10, 816, 1056, null, null],
+      ]);
     }),
   );
 });

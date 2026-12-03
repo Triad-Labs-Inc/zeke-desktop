@@ -530,7 +530,7 @@ const makeAttachments = Effect.gen(function* () {
         return;
       }
       if (attachment.fileId === null) {
-        const { name, size, width, height, durationMillis } = attachment;
+        const { name, size, width, height, durationMillis, pages } = attachment;
         // Started and recorded in one step: a removal waits for it, so it
         // always knows the upload to remove.
         yield* Semaphore.withPermit(startsLock)(
@@ -548,6 +548,7 @@ const makeAttachments = Effect.gen(function* () {
                   size,
                   ...(width !== null && height !== null ? { width, height } : {}),
                   ...(durationMillis === null ? {} : { durationMillis }),
+                  ...(pages === null ? {} : { pages }),
                 },
               );
               if (!isUsableStart(size, started)) {
@@ -1163,6 +1164,7 @@ const makeAttachments = Effect.gen(function* () {
     width: number | null,
     height: number | null,
     durationMillis: number | null = null,
+    pages: number | null = null,
   ) =>
     Effect.gen(function* () {
       const usable =
@@ -1189,6 +1191,7 @@ const makeAttachments = Effect.gen(function* () {
                 ...(held.fileId === null && durationMillis !== null && held.media !== null
                   ? { durationMillis }
                   : {}),
+                ...(held.fileId === null && pages !== null && held.media !== null ? { pages } : {}),
               },
         ),
       );
@@ -1205,11 +1208,10 @@ const makeAttachments = Effect.gen(function* () {
         return null;
       }
       if (held.kind === null) {
-        // A video's poster and length, and a sound's length, are read from
-        // the whole file, as the window's player reads it; never another
-        // file's.
-        const family = mediaFamilyOf(held.media);
-        return family === "video" || family === "audio"
+        // A video's poster and length, a sound's length, and a PDF's first
+        // page and number of pages, are read from the whole file, as the
+        // window's player or reader reads it; never another file's.
+        return mediaFamilyOf(held.media) !== null
           ? ((yield* readWhole(held.source, maxFileSize)) ?? null)
           : null;
       }
@@ -1285,6 +1287,8 @@ export class Attachments extends Context.Service<
       height: number | null,
       /** A video's or a sound's length, as the window's player read it; ignored for an image. */
       durationMillis?: number | null,
+      /** A PDF's number of pages, as the window's reader counted it; ignored for an image. */
+      pages?: number | null,
     ): Effect.Effect<void>;
     /** Removes an attachment: its upload stops, and the server's copy is removed. */
     remove(place: DraftPlace, id: string): Effect.Effect<void>;
@@ -1308,10 +1312,11 @@ export class Attachments extends Context.Service<
      * The bytes of the image attachment `id`, for the window to make its
      * preview from: at most `previewSourceMaxSize`, and only when its
      * header says a size it may decode (`canDecodeForPreview`); `null`
-     * otherwise. For a video or a sound, the whole file (at most
+     * otherwise. For a video, a sound or a PDF, the whole file (at most
      * `maxFileSize`), for the window's player to read its poster and length
-     * (a sound: its length) from, when the window has no `File` of it (one
-     * added with the chooser).
+     * (a sound: its length; a PDF: its first page and number of pages)
+     * from, when the window has no `File` of it (one added with the
+     * chooser).
      */
     readImage(place: DraftPlace, id: string): Effect.Effect<Uint8Array | null>;
     /**

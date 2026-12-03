@@ -6,6 +6,7 @@ import {
   imageWork,
   mayDecodeForPreview,
   oneAtATime,
+  pdfPreviewOf,
   previewAttempts,
   previewDecodeMaxPixels,
   previewLongestSide,
@@ -25,6 +26,7 @@ import {
   playbackWords,
   playerDurationMillis,
 } from "../src/renderer/lib/mediaPlayback.ts";
+import { type PdfDocument, pdfWork } from "../src/renderer/lib/pdf.ts";
 
 /** The preview the window makes of an attached image (`lib/imagePreviews.ts`). */
 
@@ -55,6 +57,74 @@ describe("the encodings tried for a preview", () => {
     expect(previewAttempts(0, 10)).toEqual([]);
     expect(previewAttempts(70_000, 10)).toEqual([]);
     expect(previewAttempts(10.5, 10)).toEqual([]);
+  });
+});
+
+/** A document whose first page's drawing is `done`, recording what was asked of it. */
+const documentDrawing = (done: Promise<"drawn" | "cancelled">) => {
+  const asked: Array<string> = [];
+  const canvases: Array<HTMLCanvasElement> = [];
+  const document: PdfDocument = {
+    pageCount: 4,
+    pageSize: () => Promise.resolve({ width: 816, height: 1056 }),
+    draw: (_page, canvas) => {
+      canvases.push(canvas);
+      canvas.width = 540;
+      canvas.height = 720;
+      return { done, cancel: () => void asked.push("cancel drawing") };
+    },
+    drawText: () => ({ done: Promise.resolve("drawn"), cancel: () => undefined }),
+    release: () => undefined,
+    close: () => Promise.resolve(void asked.push("close")),
+  };
+  return { document, asked, canvases };
+};
+
+describe("A PDF's preview at send time", () => {
+  it("destroys the document and lets the canvas go when encoding throws", async () => {
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        getContext(): never {
+          throw new Error("no canvas");
+        }
+      },
+    );
+    const { document, asked, canvases } = documentDrawing(Promise.resolve("drawn"));
+    vi.spyOn(pdfWork, "open").mockReturnValue({
+      document: Promise.resolve(document),
+      cancel: () => undefined,
+    });
+    expect(await pdfPreviewOf(new Blob(["%PDF-"]))).toBeNull();
+    expect(asked).toEqual(["close"]);
+    expect([canvases[0]!.width, canvases[0]!.height]).toEqual([0, 0]);
+  });
+  it("cancels an open that passes the time limit", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn<() => void>();
+    vi.spyOn(pdfWork, "open").mockReturnValue({ document: new Promise(() => {}), cancel });
+    const late = pdfPreviewOf(new Blob(["%PDF-"]));
+    await vi.advanceTimersByTimeAsync(previewTimeLimitMillis + 1);
+    expect(await late).toBeNull();
+    expect(cancel).toHaveBeenCalled();
+    // The previews' queue is the whole window's: free it for the tests after.
+    await vi.advanceTimersByTimeAsync(previewQueueHoldMillis);
+  });
+
+  it("stops a drawing that passes the time limit, destroys the document and lets the canvas go", async () => {
+    vi.useFakeTimers();
+    const { document, asked, canvases } = documentDrawing(new Promise(() => {}));
+    vi.spyOn(pdfWork, "open").mockReturnValue({
+      document: Promise.resolve(document),
+      cancel: () => undefined,
+    });
+    const late = pdfPreviewOf(new Blob(["%PDF-"]));
+    await vi.advanceTimersByTimeAsync(previewTimeLimitMillis + 1);
+    expect(await late).toBeNull();
+    expect(asked).toEqual(["cancel drawing"]);
+    // The drawing never ends here, so the document waits for it: no bitmap is held meanwhile.
+    expect(canvases).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(previewQueueHoldMillis);
   });
 });
 

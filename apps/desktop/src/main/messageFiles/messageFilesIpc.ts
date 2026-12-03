@@ -5,10 +5,11 @@ import {
   MessageFilesView,
   type MessageFilesViewEncoded,
   MessageId,
+  pdfUnopenableReasons,
   SlackFilePlaceView,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
-import { IpcChannel, type MessageFilesChannel } from "../../ipc.ts";
+import { IpcChannel, type MessageFilesChannel, type MessagePdfAnswer } from "../../ipc.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 
 /**
@@ -31,6 +32,13 @@ const decodePlace = Schema.decodeUnknownOption(Schema.Struct({ place: MessageFil
 const decodeFile = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, fileId: FileId }),
 );
+const decodePdfFailure = Schema.decodeUnknownOption(
+  Schema.Struct({
+    accountId: AccountId,
+    fileId: FileId,
+    reason: Schema.Literals(pdfUnopenableReasons),
+  }),
+);
 const decodeSlackPlace = Schema.decodeUnknownOption(Schema.Struct({ place: SlackFilePlaceView }));
 const decodeSlackFile = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -44,9 +52,10 @@ const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
 export type MessageFilesIpcHandlers = Record<
-  MessageFilesChannel,
+  Exclude<MessageFilesChannel, typeof IpcChannel.readMessagePdf>,
   (input: unknown) => Effect.Effect<MessageFilesViewEncoded>
->;
+> &
+  Record<typeof IpcChannel.readMessagePdf, (input: unknown) => Effect.Effect<MessagePdfAnswer>>;
 
 export const makeMessageFilesIpcHandlers = Effect.gen(function* () {
   const files = yield* MessageFiles;
@@ -108,6 +117,20 @@ export const makeMessageFilesIpcHandlers = Effect.gen(function* () {
         Option.isSome(request)
           ? files.mediaPlayFailed(request.value.accountId, request.value.fileId)
           : refused("a file that did not play"),
+      );
+    },
+    [IpcChannel.readMessagePdf]: (input) => {
+      const request = decodePlace(input);
+      return Option.isSome(request)
+        ? files.readPdf(request.value.place)
+        : Effect.as(refused("a PDF to read"), { status: "unavailable" as const });
+    },
+    [IpcChannel.pdfOpenFailed]: (input) => {
+      const request = decodePdfFailure(input);
+      return answer(
+        Option.isSome(request)
+          ? files.pdfOpenFailed(request.value.accountId, request.value.fileId, request.value.reason)
+          : refused("a PDF that did not open"),
       );
     },
   };

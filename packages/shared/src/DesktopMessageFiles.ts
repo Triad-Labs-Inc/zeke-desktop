@@ -136,6 +136,14 @@ export const SlackFileDownloadView = Schema.Struct({
 export type SlackFileDownloadView = typeof SlackFileDownloadView.Type;
 
 /**
+ * Why the window's reader could not open a PDF, as pdf.js said it of the
+ * bytes: `locked` with a password, or `broken` (not a PDF it can read).
+ */
+export const pdfUnopenableReasons = ["locked", "broken"] as const;
+
+export type PdfUnopenableReason = (typeof pdfUnopenableReasons)[number];
+
+/**
  * What the main process knows of the files of saved messages.
  *
  * - `unavailable`: files the server answered it no longer has for the
@@ -163,6 +171,10 @@ export type SlackFileDownloadView = typeof SlackFileDownloadView.Type;
  * - `unplayable`: videos and sounds whose play failed though the main
  *   process served their bytes whole (`mediaPlayFailed`), this run: the
  *   window shows each as a card that says it can't be played here.
+ * - `unopenable`: PDFs the window's reader could not open though the main
+ *   process handed it their bytes whole (`pdfOpenFailed`), this run, and
+ *   why ({@link PdfUnopenableReason}). The
+ *   window shows each as a card that says so and downloads.
  */
 export const MessageFilesView = Schema.Struct({
   unavailable: Schema.Array(FileOfAccount),
@@ -190,6 +202,13 @@ export const MessageFilesView = Schema.Struct({
     }),
   ),
   unplayable: Schema.Array(FileOfAccount),
+  unopenable: Schema.Array(
+    Schema.Struct({
+      accountId: AccountId,
+      fileId: FileId,
+      reason: Schema.Literals(pdfUnopenableReasons),
+    }),
+  ),
 });
 
 export type MessageFilesView = typeof MessageFilesView.Type;

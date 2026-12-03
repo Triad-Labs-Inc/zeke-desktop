@@ -223,6 +223,8 @@ export interface Attachment {
   readonly height: number | null;
   /** A video's or a sound's length as the window's player read it, for the start; `null` when not known. */
   readonly durationMillis: number | null;
+  /** A PDF's number of pages as the window's reader counted it, for the start; `null` when not known. */
+  readonly pages: number | null;
 }
 
 /**
@@ -346,8 +348,9 @@ export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
 /**
  * Whether the upload of a new attachment waits for the window's preview:
  * an image's (its preview and size), a video's (its poster, size and
- * length, read by the window's player), and a sound's (its length alone,
- * read by the window's player: no picture).
+ * length, read by the window's player), a sound's (its length alone,
+ * read by the window's player: no picture), and a PDF's (its first page
+ * and its number of pages, read by the window's reader).
  */
 const wantsWindowPreview = (added: {
   readonly kind: FileKind | null;
@@ -357,7 +360,7 @@ const wantsWindowPreview = (added: {
     return true;
   }
   const family = mediaFamilyOf(added.media);
-  return family === "video" || family === "audio";
+  return family !== null;
 };
 
 /**
@@ -395,6 +398,7 @@ const attachmentOf = (added: NewAttachment): Attachment => {
     width: null,
     height: null,
     durationMillis: null,
+    pages: null,
   };
 };
 

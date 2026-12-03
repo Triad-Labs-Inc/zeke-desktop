@@ -305,6 +305,7 @@ export {
   DraftPlace,
   ImageSide,
   MediaDuration,
+  PdfPageCount,
 } from "./DesktopAttachments.ts";
 export {
   FileDownloadStatus,
@@ -313,6 +314,8 @@ export {
   MessageFilePlaceView,
   MessageFilesView,
   type MessageFilesViewEncoded,
+  type PdfUnopenableReason,
+  pdfUnopenableReasons,
   SlackFileDownloadStatus,
   SlackFileDownloadView,
   SlackFilePlaceView,

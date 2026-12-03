@@ -250,3 +250,27 @@ export function DownloadMark() {
     </span>
   );
 }
+
+/**
+ * Download over a picture-like tile (a video's, a PDF's): a small dark
+ * button at its top right, on the tiles' scrim colour so it reads over a
+ * poster or a page, shown while the tile (a `group/tile`) is hovered or
+ * the button has the keyboard's focus.
+ */
+export function TileDownload({ name, onDownload }: { name: string; onDownload: () => void }) {
+  return (
+    <PlainButton
+      variant="ghost"
+      size="icon-sm"
+      aria-label={`Download ${name}`}
+      title={`Download ${name}`}
+      className={cn(
+        "absolute top-2 right-2 rounded-md bg-video-scrim text-white opacity-0 hover:bg-video-scrim-hover hover:text-white",
+        "group-hover/tile:opacity-100 focus-visible:opacity-100",
+      )}
+      onClick={onDownload}
+    >
+      <DownloadIcon />
+    </PlainButton>
+  );
+}

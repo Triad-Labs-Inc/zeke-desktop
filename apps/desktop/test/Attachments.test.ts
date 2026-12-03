@@ -1014,6 +1014,60 @@ describe("an attachment's upload", () => {
   );
 
   it.effect(
+    "waits for a PDF's first page and page count, and starts with them; one locked starts with neither",
+    () => {
+      const world = adaWorld();
+      const pdfBytes = patternBytes(filePieceSize + 90);
+      pdfBytes.set(new TextEncoder().encode("%PDF-1.7\n"));
+      const report = writeTestFile(world.folder, "report.pdf", pdfBytes);
+      const locked = writeTestFile(world.folder, "locked.pdf", pdfBytes);
+      const page = pngBytes(300);
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [
+            { kind: "path", path: report },
+            { kind: "path", path: locked },
+          ]);
+          yield* settleALot;
+          const [first, second] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          assert.deepInclude(first, { kind: null, media: "pdf", wantsPreview: true });
+          assert.deepInclude(second, { kind: null, media: "pdf", wantsPreview: true });
+          // Nothing starts before the window has drawn its first page.
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 0);
+          // pdf.js in the window reads the whole PDF.
+          assert.strictEqual(
+            (yield* attachments.readImage(world.draft, first?.id ?? ""))?.length,
+            filePieceSize + 90,
+          );
+          yield* attachments.setPreview(world.draft, first?.id ?? "", page, 816, 1056, null, 3);
+          // Locked with a password: no picture and no page count.
+          yield* attachments.setPreview(
+            world.draft,
+            second?.id ?? "",
+            null,
+            null,
+            null,
+            null,
+            null,
+          );
+          yield* waitForAll(world.draft, "ready", 2);
+          const reportUpload = world.files.uploads.find((upload) => upload.name === "report.pdf");
+          assert.deepInclude(reportUpload, {
+            media: "pdf",
+            width: 816,
+            height: 1056,
+            pages: 3,
+            durationMillis: null,
+          });
+          assert.deepStrictEqual(reportUpload?.preview, page);
+          const lockedUpload = world.files.uploads.find((upload) => upload.name === "locked.pdf");
+          assert.deepInclude(lockedUpload, { media: "pdf", preview: null, pages: null });
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "hands the window no bytes of an image whose header says too many pixels to decode",
     () => {
       const world = adaWorld();
