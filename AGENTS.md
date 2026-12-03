@@ -157,7 +157,8 @@ A pnpm workspace run by Turborepo.
   the removals not done yet, `previewFiles.ts` the image previews kept
   beside the account's file), `src/main/invites` joining with an invite,
   `src/main/unread` the unread marks (`unreadLists.ts`, the rules;
-  `Unread.ts`, the state and the calls), `src/main/notifications` the
+  `Unread.ts`, the state and the calls; `slackReads.ts`, asking the
+  server to read the person's cursors in Slack), `src/main/notifications` the
   desktop notifications and the Dock's badge (`notificationRules.ts`,
   the rules; `Notifications.ts`, the facts and the calls;
   `electronServices.ts`, Electron's `Notification` and the Dock),
@@ -387,7 +388,8 @@ A pnpm workspace run by Turborepo.
   `slackFileDownloads.ts` and `slackFileReaders.ts`, downloading a file
   left in Slack, and whose token reads it (its route is
   `src/slackFileRoutes.ts`);
-  `slackReadMarks.ts`, its consumer of read marks;
+  `slackReadMarks.ts`, its consumer of read marks, and the reads from
+  Slack the desktop app asks for (`readFromSlack`);
   `slackBotMembership.ts`, putting the Zeke Sync bot in linked channels
   and reading where it is; `slackBotReads.ts`, its reads for Zeke in
   linked channels it is in (`readAsBot`); `slackIcons.ts`, the pictures
@@ -485,7 +487,8 @@ A pnpm workspace run by Turborepo.
   each link's history copy (`slackHistory.ts`, with the band of sequences
   it writes into in `historyBand.ts`), what Zeke writes to Slack as a
   member (`slackOutbound.ts`) and the read marks it sets there
-  (`slackReadMarks.ts`), and the Slack files of messages from Slack
+  (`slackReadMarks.ts`), and its reads of a person's cursor in Slack
+  back into Zeke (`slackReadsFromSlack.ts`), and the Slack files of messages from Slack
   (`slackFiles.ts`), and the Zeke Sync bot's membership of linked
   channels (`slackBotMembership.ts`), and the tokens of its posts'
   pictures (`slackIcons.ts`), and auto-sync of new Slack channels
@@ -3152,6 +3155,13 @@ The rules and their reasons are at the top of `unreadLists.ts`. The traps:
 
 - It is memory only, never the local cache: the first `channel-sequences`
   answer after a start brings the server's read state back.
+- A read in Slack reaches it as any read elsewhere does (`ChannelRead`):
+  `SlackReads` (`slackReads.ts`) asks the server, never Slack, follows
+  `Unread`'s view (only workspaces with something unread) and never the
+  other way, asks one request per workspace at a time, quietly, and asks
+  `Unread.reloadCounts` after a move, for a live connection that is down.
+  A server without the route answers 404 with no tag, which stops the
+  asks for the run.
 - `Live` feeds it and it depends on neither `Live` nor `Messages`: the
   `channel-sequences` answer the catch-up already fetches
   (`Messages.catchUpWorkspace` returns it), and the `ChannelMessage` and
@@ -5116,7 +5126,21 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   a finish clears; the view's `account.readMarks` says why marks are off
   (`readMarkStateOf` in `Slack.ts`).
 - Slack sends no event for a read in Slack (`channel_marked` is RTM only),
-  so Zeke's unread never follows Slack's. Do not fake it.
+  so Zeke asks (issue #120): the desktop app calls
+  `POST …/slack/account/reads` (`SlackReads` in `src/main/unread`) at
+  start, on focus (a minute apart per workspace) and every
+  `slackReadsIntervalMinutes`, only for workspaces with something unread;
+  the server picks the channels (`listSlackReadCandidates` in
+  `packages/db/src/slackReadsFromSlack.ts`: the person's own synced
+  channels that show unread for them, with their own connected account, at
+  most `slackReadsPerRun`, one statement), reads each `last_read` with the
+  person's own token within an 8-second budget (a pause or a 429 ends the
+  ask, anything else skips the channel), and moves the position forward
+  (`markChannelReadFromSlack`, one statement, by the same mapped-messages
+  rule as a mark, mirrored: never past a mapped message Slack has after
+  `last_read`), then tells `ChannelRead`. It queues no read mark: both
+  directions only move forward, and a mark reads Slack's cursor first, so
+  they never loop. Never call Slack from the desktop for it.
 - Lock order: a claim locks the person's `channel_members` row (key share)
   before its `slack_read_marks` row, the order leaving the channel takes
   through the foreign key's cascade.
@@ -5867,8 +5891,11 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
 - Read marks: whether `conversations.info` answers `last_read` for a
   user token (without it Zeke falls back to the `ts` it set itself,
   stops asking that workspace for the Worker's life, and a read further
-  on in Slack can be moved back), and that
-  `conversations.mark` clears Slack's unread dot for that person.
+  on in Slack can be moved back, and reads from Slack never move
+  anything), and that `conversations.mark` clears Slack's unread dot for
+  that person. Reads from Slack (desktop 0.1.13) have run only in tests
+  and with fakes: a real cursor read back into Zeke, and Slack's Tier 3
+  limit under many people's asks, are for a maintainer to confirm.
 - Every Slack screen (Settings › Slack and its tabs, the link dialog,
   the tags and profile cards, "Copying history", the locked message box,
   "Not sent to Slack", "Copying from Slack…" and "In Slack" cards, the

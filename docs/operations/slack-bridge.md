@@ -471,10 +471,18 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
 - Slack's `missing_scope` turns read marks off for that account until the
   person connects again. A rate limit pauses the method for everyone
   (`slack_pauses`); Slack out of reach waits a minute.
-- **Reads in Slack do not clear Zeke's unread.** Slack sends no event
-  when someone reads a channel (its `channel_marked` and `group_marked`
-  are for its old RTM API only), so Zeke cannot follow them, and does not
-  pretend to.
+- **Reads in Slack clear Zeke's unread within a few minutes, for people
+  with their own Slack connected.** Slack sends no event when someone
+  reads a channel (its `channel_marked` and `group_marked` are for its
+  old RTM API only), so the desktop app (0.1.13 and later) asks the
+  server (`POST …/slack/account/reads`) when it opens, when it gets focus
+  (a minute apart per workspace) and every 5 minutes, only for
+  workspaces with something unread. The server reads the person's
+  `last_read` (`conversations.info`, Tier 3, shared with read marks and
+  live reads) in at most 20 linked channels that show unread for them,
+  and moves their read position forward. It never moves it back, never
+  past a message Slack has later than `last_read`, and queues no read
+  mark. A rate limit or a pause ends that ask; the next one goes on.
 - Settings › Slack's own-account row says "Read marks sync to Slack" or
   "Read marks are off:" with the reason: this server does not ask for
   them, the person declined them, or Slack refused them.
