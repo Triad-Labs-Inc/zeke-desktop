@@ -12,7 +12,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { customEmoji, customEmojiNames } from "./schema.ts";
+import { customEmoji, customEmojiNames, slackEmojiNames } from "./schema.ts";
 import {
   lockActor,
   type NotAWorkspaceMember,
@@ -200,6 +200,54 @@ export const findCustomEmoji = (
     return row ?? (yield* new CustomEmojiGone());
   }).pipe(Effect.withSpan("findCustomEmoji"));
 
+/**
+ * How many emoji the workspace has, being stored included, through
+ * `custom_emoji_workspace_idx`: what the limit counts.
+ */
+export const countCustomEmoji = (tx: Transaction, workspaceId: string) =>
+  tx
+    .execute<{ readonly count: string | number }>(
+      sql`select count(*) as count from custom_emoji
+        where workspace_id = ${workspaceId}::uuid and status <> 'removing'`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => Number(row?.count ?? 0)),
+    );
+
+/**
+ * Notes `names` as names the connected Slack workspace knows an emoji by
+ * (`slack_emoji_names`, kept when the emoji is removed in Zeke): a custom
+ * reaction of one goes to Slack.
+ */
+export const noteSlackEmojiNames = (
+  tx: Transaction,
+  workspaceId: string,
+  names: ReadonlyArray<string>,
+) =>
+  names.length === 0
+    ? Effect.void
+    : tx
+        .insert(slackEmojiNames)
+        .values(names.map((name) => ({ workspaceId, name })))
+        .onConflictDoNothing()
+        .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * A test's workspaces only, for a sweep (`onlyWorkspaceIds`), as a
+ * condition on `workspace_id`; every workspace when left out.
+ */
+export const onlyWorkspacesOf = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
+  onlyWorkspaceIds === undefined
+    ? sql`true`
+    : onlyWorkspaceIds.length === 0
+      ? sql`false`
+      : sql`workspace_id in (${sql.join(
+          onlyWorkspaceIds.map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )})`;
+
 /** What {@link insertCustomEmojiRow} adds. */
 export interface CustomEmojiInsert {
   readonly name: string;
@@ -213,7 +261,8 @@ export interface CustomEmojiInsert {
 /**
  * Inserts an emoji's row, `storing`, and its names, in `tx`, which holds
  * the workspace's emoji lock: refused when the main name is taken or the
- * workspace is full. Names Slack knows (`slack`) for an imported emoji.
+ * workspace is full. An imported emoji's names are noted as names Slack
+ * knows ({@link noteSlackEmojiNames}).
  */
 export const insertCustomEmojiRow = (
   tx: Transaction,
@@ -237,14 +286,7 @@ export const insertCustomEmojiRow = (
     if (taken.has(input.name)) {
       return yield* new CustomEmojiNameInUse();
     }
-    const [count] = yield* tx
-      .execute<{ readonly count: string | number }>(
-        sql`select count(*) as count from custom_emoji
-          where workspace_id = ${workspaceId}::uuid and status <> 'removing'`,
-        "objects",
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    if (Number(count?.count ?? 0) >= maxCustomEmoji) {
+    if ((yield* countCustomEmoji(tx, workspaceId)) >= maxCustomEmoji) {
       return yield* new CustomEmojiLimit();
     }
     const [row] = yield* tx
@@ -273,10 +315,12 @@ export const insertCustomEmojiRow = (
           name,
           emojiId: row.id,
           alias: name !== input.name,
-          slack: input.source === "slack",
         })),
       )
       .pipe(Effect.mapError(toDatabaseError));
+    if (input.source === "slack") {
+      yield* noteSlackEmojiNames(tx, workspaceId, names);
+    }
     return row.id;
   });
 
@@ -319,27 +363,34 @@ export const startCustomEmoji = (
   }).pipe(Effect.withSpan("startCustomEmoji"));
 
 /**
- * The emoji's bytes are stored: `storing` turns `ready`. Answers `false`
- * when the row moved on meanwhile (the sweep took it for one that
- * stopped): no row then names the bytes, and the caller deletes them. By
- * the id the caller's own insert answered.
+ * In `tx`: the emoji's bytes are stored, `storing` turns `ready`. Answers
+ * `false` when the row moved on meanwhile (the sweep took it for one that
+ * stopped): no row then names the bytes, and the caller deletes them.
  */
+export const markEmojiReady = (tx: Transaction | ReturnType<typeof drizzleOf>, emojiId: string) =>
+  tx
+    .update(customEmoji)
+    .set({ status: "ready" })
+    .where(and(eq(customEmoji.id, emojiId), eq(customEmoji.status, "storing")))
+    .returning({ id: customEmoji.id })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows.length > 0),
+    );
+
+/** {@link markEmojiReady} on its own, for a hand add. By the id the caller's own insert answered. */
 export const markCustomEmojiStored = (
   emojiId: string,
 ): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const rows = yield* drizzle
-      .update(customEmoji)
-      .set({ status: "ready" })
-      .where(and(eq(customEmoji.id, emojiId), eq(customEmoji.status, "storing")))
-      .returning({ id: customEmoji.id })
-      .pipe(Effect.mapError(toDatabaseError));
-    return rows.length > 0;
+    return yield* markEmojiReady(drizzleOf(yield* Database), emojiId);
   }).pipe(Effect.withSpan("markCustomEmojiStored"));
 
-/** Marks `tx`'s emoji rows `removing` and frees their names, in one transaction's statements. */
-const markRemoving = (tx: Transaction, ids: ReadonlyArray<string>) =>
+/**
+ * In `tx`: marks emoji rows `removing` and frees their names at once; their
+ * bytes are deleted next, then the rows ({@link forgetCustomEmoji}).
+ */
+export const markEmojiRemoving = (tx: Transaction, ids: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     if (ids.length === 0) {
       return;
@@ -373,7 +424,7 @@ export const failCustomEmojiStore = (
           .where(and(eq(customEmoji.id, emojiId), eq(customEmoji.status, "storing")))
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
-        yield* markRemoving(
+        yield* markEmojiRemoving(
           tx,
           rows.map((row) => row.id),
         );
@@ -428,7 +479,7 @@ export const startRemovingCustomEmoji = (
         ) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        yield* markRemoving(tx, [row.id]);
+        yield* markEmojiRemoving(tx, [row.id]);
         return row.id;
       }),
     );
@@ -472,17 +523,6 @@ export const findCustomEmojiImage = (
 /** How long a row may stay `storing` before the sweep takes it for one that stopped. */
 export const customEmojiStoringMinutes = 15;
 
-/** A test's workspaces only, for the sweep (`onlyWorkspaceIds`); every workspace otherwise. */
-const onlyOf = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
-  onlyWorkspaceIds === undefined
-    ? sql`true`
-    : onlyWorkspaceIds.length === 0
-      ? sql`false`
-      : sql`workspace_id in (${sql.join(
-          onlyWorkspaceIds.map((id) => sql`${id}::uuid`),
-          sql`, `,
-        )})`;
-
 /**
  * The sweep: marks at most `limit` rows left `storing` for
  * {@link customEmojiStoringMinutes} `removing`, freeing their names, for
@@ -501,14 +541,14 @@ export const markStaleCustomEmojiRemoving = (input: {
             sql`select id from custom_emoji
               where status = 'storing'
                 and created_at < now() - make_interval(mins => ${customEmojiStoringMinutes})
-                and ${onlyOf(input.onlyWorkspaceIds)}
+                and ${onlyWorkspacesOf(input.onlyWorkspaceIds)}
               order by created_at
               limit ${input.limit}
               for update skip locked`,
             "objects",
           )
           .pipe(Effect.mapError(toDatabaseError));
-        yield* markRemoving(
+        yield* markEmojiRemoving(
           tx,
           rows.map((row) => row.id),
         );
@@ -531,7 +571,7 @@ export const listRemovingCustomEmoji = (input: {
     return yield* drizzle
       .execute<{ readonly id: string; readonly workspace_id: string }>(
         sql`select id, workspace_id from custom_emoji
-          where status = 'removing' and ${onlyOf(input.onlyWorkspaceIds)}
+          where status = 'removing' and ${onlyWorkspacesOf(input.onlyWorkspaceIds)}
           order by removing_at
           limit ${input.limit}`,
         "objects",

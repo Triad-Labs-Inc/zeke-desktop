@@ -1,8 +1,17 @@
-import { slackEmojiLeftOutNamed } from "@zeke/shared/customEmojiNames";
+import { slackEmojiLeftOutNamed, type SlackEmojiSkipReason } from "@zeke/shared/customEmojiNames";
 import { canImportSlackEmoji } from "@zeke/shared/workspacePermissions";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { type CustomEmojiImageFacts, insertCustomEmojiRow, lockEmojiOf } from "./customEmoji.ts";
+import {
+  countCustomEmoji,
+  type CustomEmojiImageFacts,
+  insertCustomEmojiRow,
+  lockEmojiOf,
+  markEmojiReady,
+  markEmojiRemoving,
+  noteSlackEmojiNames,
+  onlyWorkspacesOf,
+} from "./customEmoji.ts";
 import {
   Database,
   type DatabaseError,
@@ -21,7 +30,6 @@ import {
   type ExistingEmojiName,
   planSlackEmojiImport,
   type SlackEmojiEntry,
-  type SlackEmojiSkip,
 } from "./slackEmojiPlan.ts";
 import {
   lockActor,
@@ -84,7 +92,7 @@ export interface SlackEmojiImportRow {
     readonly limit: number;
     readonly failed: number;
   };
-  readonly leftOut: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
+  readonly leftOut: ReadonlyArray<{ readonly name: string; readonly reason: SlackEmojiSkipReason }>;
   readonly startedAt: Date;
   readonly finishedAt: Date | null;
 }
@@ -97,7 +105,7 @@ const skipColumns = {
   unsupported: "skipped_unsupported",
   limit: "skipped_limit",
   failed: "skipped_failed",
-} as const satisfies Record<SlackEmojiSkip, string>;
+} as const satisfies Record<SlackEmojiSkipReason, string>;
 
 const importRowOf = (row: typeof slackEmojiImports.$inferSelect): SlackEmojiImportRow => ({
   state: row.state,
@@ -138,8 +146,6 @@ export interface SlackEmojiImportStarted {
   readonly started: boolean;
   /** Whether it changed the workspace's emoji at once (aliases of emoji imported before). */
   readonly emojiChanged: boolean;
-  /** Whether it has emoji to add, so its steps are to be sent. */
-  readonly hasItems: boolean;
 }
 
 /** The items' inserts, a few hundred rows a statement. */
@@ -180,38 +186,34 @@ export const startSlackEmojiImport = (
           )
           .pipe(Effect.mapError(toDatabaseError));
         if (running !== undefined) {
-          return { importId: running.id, started: false, emojiChanged: false, hasItems: true };
+          return { importId: running.id, started: false, emojiChanged: false };
         }
+        // A name of an emoji imported from Slack is already there; any other
+        // name of the workspace's own is a clash.
         const names = yield* tx
           .select({
             name: customEmojiNames.name,
             emojiId: customEmojiNames.emojiId,
-            slack: customEmojiNames.slack,
+            source: customEmoji.source,
           })
           .from(customEmojiNames)
+          .innerJoin(customEmoji, eq(customEmoji.id, customEmojiNames.emojiId))
           .where(eq(customEmojiNames.workspaceId, member.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
         const existing = new Map<string, ExistingEmojiName>(
-          names.map((row) => [row.name, { emojiId: row.emojiId, slack: row.slack }]),
+          names.map((row) => [row.name, { emojiId: row.emojiId, slack: row.source === "slack" }]),
         );
-        const [count] = yield* tx
-          .execute<{ readonly count: string | number }>(
-            sql`select count(*) as count from custom_emoji
-              where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'`,
-            "objects",
-          )
-          .pipe(Effect.mapError(toDatabaseError));
         const plan = planSlackEmojiImport({
           entries: input.entries,
           existing,
-          count: Number(count?.count ?? 0),
+          count: yield* countCustomEmoji(tx, member.workspaceId),
           isAllowedAddress: input.isAllowedAddress,
         });
         yield* tx
           .delete(slackEmojiImports)
           .where(eq(slackEmojiImports.workspaceId, member.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
-        const countOf = (reason: SlackEmojiSkip) =>
+        const countOf = (reason: SlackEmojiSkipReason) =>
           plan.skipped.filter((skip) => skip.reason === reason).length;
         const done = plan.items.length === 0;
         const [created] = yield* tx
@@ -255,17 +257,20 @@ export const startSlackEmojiImport = (
                 name: alias.name,
                 emojiId: alias.emojiId,
                 alias: true,
-                slack: true,
               })),
             )
             .onConflictDoNothing()
             .pipe(Effect.mapError(toDatabaseError));
+          yield* noteSlackEmojiNames(
+            tx,
+            member.workspaceId,
+            plan.aliasesOfExisting.map((alias) => alias.name),
+          );
         }
         return {
           importId: created.id,
           started: true,
           emojiChanged: plan.aliasesOfExisting.length > 0,
-          hasItems: !done,
         };
       }),
     );
@@ -294,7 +299,7 @@ const countItem = (
   tx: Transaction,
   importId: string,
   name: string,
-  outcome: { readonly added: true } | { readonly skipped: SlackEmojiSkip },
+  outcome: { readonly added: true } | { readonly skipped: SlackEmojiSkipReason },
 ) =>
   Effect.gen(function* () {
     const deleted = yield* tx
@@ -387,15 +392,7 @@ export const claimSlackEmojiItems = (
               continue;
             }
             if (emoji?.status === "storing") {
-              yield* tx
-                .delete(customEmojiNames)
-                .where(eq(customEmojiNames.emojiId, row.emoji_id))
-                .pipe(Effect.mapError(toDatabaseError));
-              yield* tx
-                .update(customEmoji)
-                .set({ status: "removing", removingAt: sql`now()` })
-                .where(eq(customEmoji.id, row.emoji_id))
-                .pipe(Effect.mapError(toDatabaseError));
+              yield* markEmojiRemoving(tx, [row.emoji_id]);
             }
             yield* tx
               .update(slackEmojiImportItems)
@@ -416,19 +413,18 @@ export const claimSlackEmojiItems = (
             url: row.url,
           });
         }
+        // Items left that another step's lease holds: those this claim did
+        // not take.
+        const taken = rows.map((row) => row.name);
         const [held] = yield* tx
           .execute<{ readonly held: boolean }>(
             sql`select exists (
                 select 1 from slack_emoji_import_items
                 where import_id = ${importId}::uuid and claimed_until >= now()
-                  and name not in (${
-                    rows.length === 0
-                      ? sql`''`
-                      : sql.join(
-                          rows.map((row) => sql`${row.name}`),
-                          sql`, `,
-                        )
-                  })
+                  and not (name = any(array[${sql.join(
+                    taken.map((name) => sql`${name}`),
+                    sql`, `,
+                  )}]::text[]))
               ) as held`,
             "objects",
           )
@@ -523,7 +519,7 @@ export const startSlackEmojiItem = (
  */
 export const settleSlackEmojiItem = (
   item: SlackEmojiItem,
-  outcome: { readonly addedEmojiId: string } | { readonly skipped: SlackEmojiSkip },
+  outcome: { readonly addedEmojiId: string } | { readonly skipped: SlackEmojiSkipReason },
 ): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -533,19 +529,14 @@ export const settleSlackEmojiItem = (
           yield* countItem(tx, item.importId, item.name, { skipped: outcome.skipped });
           return true;
         }
-        const stored = yield* tx
-          .update(customEmoji)
-          .set({ status: "ready" })
-          .where(and(eq(customEmoji.id, outcome.addedEmojiId), eq(customEmoji.status, "storing")))
-          .returning({ id: customEmoji.id })
-          .pipe(Effect.mapError(toDatabaseError));
+        const ready = yield* markEmojiReady(tx, outcome.addedEmojiId);
         yield* countItem(
           tx,
           item.importId,
           item.name,
-          stored.length > 0 ? { added: true } : { skipped: "failed" },
+          ready ? { added: true } : { skipped: "failed" },
         );
-        return stored.length > 0;
+        return ready;
       }),
     );
   }).pipe(Effect.withSpan("settleSlackEmojiItem"));
@@ -608,15 +599,7 @@ export const listStuckSlackEmojiImports = (input: {
 }): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const only =
-      input.onlyWorkspaceIds === undefined
-        ? sql`true`
-        : input.onlyWorkspaceIds.length === 0
-          ? sql`false`
-          : sql`workspace_id in (${sql.join(
-              input.onlyWorkspaceIds.map((id) => sql`${id}::uuid`),
-              sql`, `,
-            )})`;
+    const only = onlyWorkspacesOf(input.onlyWorkspaceIds);
     const rows = yield* drizzle
       .execute<{ readonly id: string }>(
         sql`update slack_emoji_imports set moved_at = now()

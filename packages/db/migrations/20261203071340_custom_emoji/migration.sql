@@ -25,7 +25,6 @@ CREATE TABLE "custom_emoji_names" (
 	"name" text,
 	"emoji_id" uuid NOT NULL,
 	"alias" boolean NOT NULL,
-	"slack" boolean NOT NULL,
 	CONSTRAINT "custom_emoji_names_pkey" PRIMARY KEY("workspace_id","name"),
 	CONSTRAINT "custom_emoji_names_name_check" CHECK ("name" ~ '^[a-z0-9_-]{1,30}$')
 );
@@ -61,6 +60,13 @@ CREATE TABLE "slack_emoji_imports" (
 	CONSTRAINT "slack_emoji_imports_finished_check" CHECK (("state" = 'done') = ("finished_at" is not null))
 );
 --> statement-breakpoint
+CREATE TABLE "slack_emoji_names" (
+	"workspace_id" uuid,
+	"name" text,
+	CONSTRAINT "slack_emoji_names_pkey" PRIMARY KEY("workspace_id","name"),
+	CONSTRAINT "slack_emoji_names_name_check" CHECK ("name" ~ '^[a-z0-9_-]{1,30}$')
+);
+--> statement-breakpoint
 CREATE INDEX "custom_emoji_workspace_idx" ON "custom_emoji" ("workspace_id","created_at") WHERE "status" <> 'removing';--> statement-breakpoint
 CREATE INDEX "custom_emoji_storing_idx" ON "custom_emoji" ("created_at") WHERE "status" = 'storing';--> statement-breakpoint
 CREATE INDEX "custom_emoji_removing_idx" ON "custom_emoji" ("removing_at") WHERE "status" = 'removing';--> statement-breakpoint
@@ -74,4 +80,5 @@ ALTER TABLE "custom_emoji" ADD CONSTRAINT "custom_emoji_added_by_user_id_users_i
 ALTER TABLE "custom_emoji_names" ADD CONSTRAINT "custom_emoji_names_emoji_id_custom_emoji_id_fkey" FOREIGN KEY ("emoji_id") REFERENCES "custom_emoji"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_emoji_import_items" ADD CONSTRAINT "slack_emoji_import_items_import_id_slack_emoji_imports_id_fkey" FOREIGN KEY ("import_id") REFERENCES "slack_emoji_imports"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_emoji_imports" ADD CONSTRAINT "slack_emoji_imports_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "slack_emoji_imports" ADD CONSTRAINT "slack_emoji_imports_started_by_user_id_users_id_fkey" FOREIGN KEY ("started_by_user_id") REFERENCES "users"("id") ON DELETE SET NULL;
+ALTER TABLE "slack_emoji_imports" ADD CONSTRAINT "slack_emoji_imports_started_by_user_id_users_id_fkey" FOREIGN KEY ("started_by_user_id") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "slack_emoji_names" ADD CONSTRAINT "slack_emoji_names_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;

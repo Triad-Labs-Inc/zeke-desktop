@@ -644,5 +644,4 @@ export {
   planSlackEmojiImport,
   type SlackEmojiEntry,
   type SlackEmojiPlan,
-  type SlackEmojiSkip,
 } from "./slackEmojiPlan.ts";

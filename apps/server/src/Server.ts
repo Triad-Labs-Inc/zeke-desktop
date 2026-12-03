@@ -263,16 +263,15 @@ export default class Server extends Cloudflare.Worker<Server>()(
       );
     }
     if (slackHistory !== undefined) {
-      yield* consumeSlackHistoryQueue(
-        slackHistory.queue,
-        slack.takeHistoryStep,
-        slackHistory.sendHistory,
-        slack.takeFileStep,
-        slackHistory.enqueueSlackFiles,
-        slack.takeUploadStep,
-        slack.takeEmojiImportStep,
-        slackHistory.enqueueEmojiImport,
-      );
+      yield* consumeSlackHistoryQueue(slackHistory.queue, {
+        history: slack.takeHistoryStep,
+        sendHistory: slackHistory.sendHistory,
+        files: slack.takeFileStep,
+        enqueueSlackFiles: slackHistory.enqueueSlackFiles,
+        uploads: slack.takeUploadStep,
+        emojiImport: slack.takeEmojiImportStep,
+        enqueueEmojiImport: slackHistory.enqueueEmojiImport,
+      });
     }
 
     // The message files' hourly sweep (`files/fileRemoval.ts`), for exactly

@@ -741,6 +741,8 @@ export const findSlackAccountToken = (
   | {
       readonly slackTeamId: string;
       readonly slackUserId: string;
+      /** The scopes the person granted, Slack's comma-separated list. */
+      readonly scopes: string;
       readonly token: EncryptedSlackToken;
     }
   | undefined,
@@ -753,6 +755,7 @@ export const findSlackAccountToken = (
       .select({
         slackTeamId: slackAccounts.slackTeamId,
         slackUserId: slackAccounts.slackUserId,
+        scopes: slackAccounts.scopes,
         ciphertext: slackAccounts.tokenCiphertext,
         iv: slackAccounts.tokenIv,
         keyVersion: slackAccounts.tokenKeyVersion,
@@ -769,7 +772,7 @@ export const findSlackAccountToken = (
     const token = row === undefined ? undefined : tokenOf(row);
     return row === undefined || token === undefined
       ? undefined
-      : { slackTeamId: row.slackTeamId, slackUserId: row.slackUserId, token };
+      : { slackTeamId: row.slackTeamId, slackUserId: row.slackUserId, scopes: row.scopes, token };
   }).pipe(Effect.withSpan("findSlackAccountToken"));
 
 /**
@@ -803,27 +806,13 @@ export const findSlackEmojiReader = (
     if (workspace === undefined) {
       return { workspaceConnected: false, account: undefined };
     }
-    const [row] = yield* drizzle
-      .select({
-        scopes: slackAccounts.scopes,
-        ciphertext: slackAccounts.tokenCiphertext,
-        iv: slackAccounts.tokenIv,
-        keyVersion: slackAccounts.tokenKeyVersion,
-      })
-      .from(slackAccounts)
-      .where(
-        and(
-          eq(slackAccounts.workspaceId, member.workspaceId),
-          eq(slackAccounts.userId, member.userId),
-          eq(slackAccounts.status, "connected"),
-          eq(slackAccounts.slackTeamId, workspace.slackTeamId),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    const token = row === undefined ? undefined : tokenOf(row);
+    const account = yield* findSlackAccountToken(member);
     return {
       workspaceConnected: true,
-      account: row === undefined || token === undefined ? undefined : { scopes: row.scopes, token },
+      account:
+        account === undefined || account.slackTeamId !== workspace.slackTeamId
+          ? undefined
+          : { scopes: account.scopes, token: account.token },
     };
   }).pipe(Effect.withSpan("findSlackEmojiReader"));
 

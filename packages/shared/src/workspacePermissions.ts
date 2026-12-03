@@ -462,10 +462,6 @@ export const deleteAsOf = (
 };
 
 /**
- * Whether this role may add agents to the workspace: guests may not. It is
- * recorded ahead of use on purpose, before agents exist.
- */
-/**
  * Adding a custom emoji of the workspace (Settings › Emoji): everyone but
  * guests, as in Slack. Everyone, guests included, sees and uses them.
  */
@@ -485,6 +481,10 @@ export const canRemoveCustomEmoji = (input: {
 /** Importing the connected Slack workspace's custom emoji: the owner and admins. */
 export const canImportSlackEmoji = (role: WorkspaceRole) => runsWorkspace(role);
 
+/**
+ * Whether this role may add agents to the workspace: guests may not. It is
+ * recorded ahead of use on purpose, before agents exist.
+ */
 export const canAddAgents = (role: WorkspaceRole) => role !== "guest";
 
 /** The most people a conversation holds, the person who starts it included. */

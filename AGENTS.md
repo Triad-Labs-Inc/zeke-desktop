@@ -1401,11 +1401,16 @@ and `slackEmojiPlan.ts`, the import's steps the header of
   with the others; taking one back is always allowed. It counts toward
   `maxReactionsPerMessage` and the room's toggle limit like any. In a
   synced channel a custom reaction goes to Slack only by a name Slack
-  knows (`custom_emoji_names.slack`, set by the import), with the
-  person's account; a Zeke-only one stays in Zeke and needs no account.
+  knows (`slack_emoji_names`, written by the import and kept when the
+  emoji is removed in Zeke, so taking back a reaction that went to Slack
+  takes it back there too), with the person's account; a Zeke-only one
+  stays in Zeke and needs no account. After connecting another Slack
+  workspace a kept name may be unknown there: Slack's refusal shows as
+  "Not sent to Slack".
   From Slack, a custom reaction is kept by name (`reactionOfSlackName`).
 - Bytes: the message files' store under `emoji/<workspace>/<emoji id>`
-  (`customEmojiKey`), with a file's order: the row (`storing`) before any
+  (`customEmojiKey`), stored for a hand add and an import alike by
+  `storeEmojiBytes` in `CustomEmoji.ts`, with a file's order: the row (`storing`) before any
   byte, `ready` after, a removal turning it `removing` (its names freed
   at once), the bytes deleted, then the row; the hourly sweep
   (`CustomEmoji.sweep`) takes a row left `storing` for 15 minutes and

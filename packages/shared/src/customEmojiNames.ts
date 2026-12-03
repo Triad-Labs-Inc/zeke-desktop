@@ -35,6 +35,22 @@ export const customEmojiMaxSide = 512;
  */
 export const customEmojiNameMaxLength = 30;
 
+/**
+ * Why an emoji of Slack's is left out of an import (`SlackEmojiSkipReason`
+ * in `CustomEmoji.ts` says each), for the database, the server and the
+ * window alike.
+ */
+export const slackEmojiSkipReasons = [
+  "clash",
+  "name",
+  "too-large",
+  "unsupported",
+  "limit",
+  "failed",
+] as const;
+
+export type SlackEmojiSkipReason = (typeof slackEmojiSkipReasons)[number];
+
 /** The most emoji left out that an import of Slack's names (`SlackEmojiImportRun`'s `leftOut`). */
 export const slackEmojiLeftOutNamed = 50;
 

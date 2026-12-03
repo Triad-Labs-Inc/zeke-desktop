@@ -19,6 +19,7 @@ import {
   customEmojiMaxBytes,
   customEmojiMaxSide,
   customEmojiNameMaxLength,
+  type SlackEmojiSkipReason,
 } from "@zeke/shared/customEmojiNames";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
 import {
@@ -3408,10 +3409,8 @@ export const customEmoji = pgTable(
 /**
  * The names of a workspace's custom emoji, its main name and its aliases
  * (`alias`), one row each, so a name is unique in the workspace whatever
- * it names (the primary key). `slack` says Slack knows the emoji by this
- * name (it was imported from Slack under it): a reaction of that name goes
- * to Slack, any other stays in Zeke. A removal deletes the emoji's names
- * at once, so the name is free while its bytes go.
+ * it names (the primary key). A removal deletes the emoji's names at
+ * once, so the name is free while its bytes go.
  */
 export const customEmojiNames = pgTable(
   "custom_emoji_names",
@@ -3422,7 +3421,6 @@ export const customEmojiNames = pgTable(
       .notNull()
       .references(() => customEmoji.id, { onDelete: "cascade" }),
     alias: boolean("alias").notNull(),
-    slack: boolean("slack").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.name] }),
@@ -3430,6 +3428,32 @@ export const customEmojiNames = pgTable(
     index("custom_emoji_names_emoji_idx").on(table.emojiId),
     check(
       "custom_emoji_names_name_check",
+      sql`${table.name} ~ '^[a-z0-9_-]{1,${sql.raw(String(customEmojiNameMaxLength))}}$'`,
+    ),
+  ],
+);
+
+/**
+ * The custom emoji names the connected Slack workspace knows, as imports
+ * found them (`slackEmojiImports.ts`): a reaction of one of these names
+ * goes to Slack by it, any other custom reaction stays in Zeke. Kept when
+ * the emoji is removed in Zeke (Slack still has it), so taking back a
+ * reaction that went to Slack takes it back there too. Never deleted but
+ * with the workspace: after connecting another Slack workspace a name may
+ * be unknown there, and Slack's refusal shows as "Not sent to Slack".
+ */
+export const slackEmojiNames = pgTable(
+  "slack_emoji_names",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.name] }),
+    check(
+      "slack_emoji_names_name_check",
       sql`${table.name} ~ '^[a-z0-9_-]{1,${sql.raw(String(customEmojiNameMaxLength))}}$'`,
     ),
   ],
@@ -3466,7 +3490,7 @@ export const slackEmojiImports = pgTable(
     skippedLimit: integer("skipped_limit").default(0).notNull(),
     skippedFailed: integer("skipped_failed").default(0).notNull(),
     leftOut: jsonb("left_out")
-      .$type<ReadonlyArray<{ readonly name: string; readonly reason: string }>>()
+      .$type<ReadonlyArray<{ readonly name: string; readonly reason: SlackEmojiSkipReason }>>()
       .default(sql`'[]'::jsonb`)
       .notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),

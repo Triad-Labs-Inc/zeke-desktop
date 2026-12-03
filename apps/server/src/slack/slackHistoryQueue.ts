@@ -135,77 +135,102 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
   };
 });
 
+/** What one step of any kind answers: the same three outcomes for every kind. */
+type StepResult = HistoryStepResult | FileStepResult | EmojiImportStepResult;
+
 /**
- * Consumes the queue with `step` (the Slack service's `takeHistoryStep`):
- * each message's step, then the next step sent (`enqueueHistory`) or the
- * message retried after the step's delay.
+ * The steps the queue carries, each by the id its message names: a history
+ * copy's (`copyId`), a message's Slack files (`slackFilesOf`), a post's
+ * uploads (`slackUploadsFor`) and an import of Slack's emoji
+ * (`slackEmojiImportOf`).
+ */
+export interface SlackHistoryQueueSteps {
+  readonly history: (copyId: string) => Effect.Effect<HistoryStepResult>;
+  /** Sends history steps; answers whether the queue took them. */
+  readonly sendHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<boolean>;
+  readonly files: (messageId: string) => Effect.Effect<FileStepResult>;
+  readonly enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly uploads: (jobId: string) => Effect.Effect<FileStepResult>;
+  readonly emojiImport: (importId: string) => Effect.Effect<EmojiImportStepResult>;
+  readonly enqueueEmojiImport: (importIds: ReadonlyArray<string>) => Effect.Effect<void>;
+}
+
+/** One kind of message: how its id is read, its step, and how its next step is sent. */
+interface StepKind {
+  readonly idOf: (body: unknown) => Option.Option<string>;
+  readonly step: (id: string) => Effect.Effect<StepResult>;
+  /**
+   * Sends the next step of `id`, answering whether the queue took it;
+   * `undefined` for a kind whose step sends its next itself.
+   */
+  readonly sendNext: ((id: string) => Effect.Effect<boolean>) | undefined;
+}
+
+const takenAlways = (send: (ids: ReadonlyArray<string>) => Effect.Effect<void>) => (id: string) =>
+  send([id]).pipe(Effect.as(true));
+
+/** The kinds, in the order a message's body is tried; a body none reads is acked. */
+const stepKindsOf = (steps: SlackHistoryQueueSteps): ReadonlyArray<StepKind> => [
+  {
+    idOf: (body) => Option.map(decodeFileStepMessage(body), (message) => message.slackFilesOf),
+    step: steps.files,
+    sendNext: takenAlways(steps.enqueueSlackFiles),
+  },
+  {
+    idOf: (body) => Option.map(decodeUploadStepMessage(body), (message) => message.slackUploadsFor),
+    step: steps.uploads,
+    // The next upload, or the share, is sent by the step itself.
+    sendNext: undefined,
+  },
+  {
+    idOf: (body) =>
+      Option.map(decodeEmojiImportStepMessage(body), (message) => message.slackEmojiImportOf),
+    step: steps.emojiImport,
+    sendNext: takenAlways(steps.enqueueEmojiImport),
+  },
+  {
+    idOf: (body) => Option.map(decodeHistoryStepMessage(body), (message) => message.copyId),
+    step: steps.history,
+    sendNext: (copyId) => steps.sendHistory([copyId]),
+  },
+];
+
+/**
+ * Consumes the queue with `steps`: each message's step, then its next step
+ * sent or the message retried after the step's delay. A next step the
+ * queue does not take retries the message instead, after 30 seconds.
  */
 export const consumeSlackHistoryQueue = (
   queue: Cloudflare.Queues.Queue,
-  step: (copyId: string) => Effect.Effect<HistoryStepResult>,
-  sendHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<boolean>,
-  fileStep: (messageId: string) => Effect.Effect<FileStepResult>,
-  enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>,
-  uploadStep: (jobId: string) => Effect.Effect<FileStepResult>,
-  emojiImportStep: (importId: string) => Effect.Effect<EmojiImportStepResult>,
-  enqueueEmojiImport: (importIds: ReadonlyArray<string>) => Effect.Effect<void>,
-) =>
-  Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
+  steps: SlackHistoryQueueSteps,
+) => {
+  const kinds = stepKindsOf(steps);
+  return Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
     Stream.runForEach(stream, (message) =>
       Effect.gen(function* () {
-        const files = decodeFileStepMessage(message.body);
-        if (Option.isSome(files)) {
-          const result = yield* fileStep(files.value.slackFilesOf);
+        for (const kind of kinds) {
+          const id = kind.idOf(message.body);
+          if (Option.isNone(id)) {
+            continue;
+          }
+          const result = yield* kind.step(id.value);
           if (result.kind === "retry") {
             message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
             return;
           }
-          if (result.kind === "next") {
-            yield* enqueueSlackFiles([files.value.slackFilesOf]);
-          }
-          message.ack();
-          return;
-        }
-        const uploads = decodeUploadStepMessage(message.body);
-        if (Option.isSome(uploads)) {
-          // The next upload, or the share, is sent by the step itself.
-          const result = yield* uploadStep(uploads.value.slackUploadsFor);
-          if (result.kind === "retry") {
-            message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
+          if (
+            result.kind === "next" &&
+            kind.sendNext !== undefined &&
+            !(yield* kind.sendNext(id.value))
+          ) {
+            message.retry({ delaySeconds: nextStepRetrySeconds });
             return;
           }
           message.ack();
-          return;
-        }
-        const emoji = decodeEmojiImportStepMessage(message.body);
-        if (Option.isSome(emoji)) {
-          const result = yield* emojiImportStep(emoji.value.slackEmojiImportOf);
-          if (result.kind === "retry") {
-            message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
-            return;
-          }
-          if (result.kind === "next") {
-            yield* enqueueEmojiImport([emoji.value.slackEmojiImportOf]);
-          }
-          message.ack();
-          return;
-        }
-        const decoded = decodeHistoryStepMessage(message.body);
-        if (Option.isNone(decoded)) {
-          message.ack();
-          return;
-        }
-        const result = yield* step(decoded.value.copyId);
-        if (result.kind === "retry") {
-          message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
-          return;
-        }
-        if (result.kind === "next" && !(yield* sendHistory([decoded.value.copyId]))) {
-          // The next step was not taken: this message comes back instead.
-          message.retry({ delaySeconds: nextStepRetrySeconds });
           return;
         }
         message.ack();
       }),
     ),
   );
+};

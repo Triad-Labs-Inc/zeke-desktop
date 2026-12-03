@@ -2,6 +2,7 @@ import {
   customEmojiNameProblem,
   maxCustomEmoji,
   maxCustomEmojiAliases,
+  type SlackEmojiSkipReason,
 } from "@zeke/shared/customEmojiNames";
 
 /**
@@ -42,9 +43,6 @@ export interface ExistingEmojiName {
   readonly slack: boolean;
 }
 
-/** Why an emoji is left out (`SlackEmojiSkipReason`). */
-export type SlackEmojiSkip = "clash" | "name" | "too-large" | "unsupported" | "limit" | "failed";
-
 /** What an import does. */
 export interface SlackEmojiPlan {
   readonly items: ReadonlyArray<{
@@ -52,7 +50,7 @@ export interface SlackEmojiPlan {
     readonly url: string;
     readonly aliases: ReadonlyArray<string>;
   }>;
-  readonly skipped: ReadonlyArray<{ readonly name: string; readonly reason: SlackEmojiSkip }>;
+  readonly skipped: ReadonlyArray<{ readonly name: string; readonly reason: SlackEmojiSkipReason }>;
   /** Aliases Slack added to emoji imported before. */
   readonly aliasesOfExisting: ReadonlyArray<{ readonly emojiId: string; readonly name: string }>;
 }
@@ -70,7 +68,7 @@ export const planSlackEmojiImport = (input: {
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
   const candidates: Array<{ name: string; url: string; aliases: Array<string> }> = [];
-  const skipped: Array<{ name: string; reason: SlackEmojiSkip }> = [];
+  const skipped: Array<{ name: string; reason: SlackEmojiSkipReason }> = [];
   for (const entry of entries) {
     if (entry.value.startsWith(aliasPrefix)) {
       continue;

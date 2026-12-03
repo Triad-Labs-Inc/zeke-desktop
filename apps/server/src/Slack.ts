@@ -215,6 +215,7 @@ import { makeSlackIcons } from "./slack/slackIcons.ts";
 import { noPictureCache, type PictureCache } from "./pictureCache.ts";
 import type { LinkPreviews } from "./LinkPreviews.ts";
 import { type EmojiImportStepResult, makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
+import { tellCustomEmojiChanged } from "./tellRooms.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -1563,16 +1564,15 @@ export class Slack extends Context.Service<
 
     const emojiImports = makeSlackEmojiImport({
       run,
-      setUp: setUp !== undefined,
       slackApi,
       store: options.fileStore,
-      withMemberToken: (member, token, call) =>
+      withMemberToken:
         setUp === undefined
-          ? Effect.fail(new SlackTokenRevoked())
-          : withStoredToken(setUp.tokenKeyBytes, member, token, call),
+          ? undefined
+          : (member, token, call) => withStoredToken(setUp.tokenKeyBytes, member, token, call),
       enqueue: options.work.enqueueEmojiImport,
       tellChanged: (workspaceId) =>
-        inBackground(rooms.tell(workspaceId, { kind: "CustomEmojiChanged" })),
+        tellCustomEmojiChanged(workspaceId).pipe(Effect.provideService(Rooms, rooms)),
     });
 
     const withAccountToken = <A>(

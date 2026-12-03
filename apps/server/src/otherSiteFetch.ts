@@ -33,11 +33,31 @@ export class PictureRefused extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("PictureRefused", {}) {}
 
-/** An answer refused by {@link followRedirects}: an address not allowed, too many redirects, or no `200`. */
+/**
+ * An answer refused by {@link followRedirects}, and why: `not-allowed`, an
+ * address (the first or a redirect's) the caller's check refused, or too
+ * many redirects; `too-large`, a `200` whose `content-length` says more
+ * than `maxBytes`; `rate-limited`, a `429`, with its `Retry-After` in
+ * seconds; `failed`, no answer, a redirect with no usable `location`, or
+ * any other status. Most callers answer every reason alike.
+ */
 export class OtherSiteRefused extends Schema.TaggedError<
   OtherSiteRefused,
   { readonly brand: unique symbol }
->()("OtherSiteRefused", {}) {}
+>()("OtherSiteRefused", {
+  reason: Schema.Literals(["not-allowed", "too-large", "rate-limited", "failed"]),
+  retryAfterSeconds: Schema.optionalKey(Schema.Number),
+}) {}
+
+/** A refusal of `reason` with no wait. */
+const refused = (reason: "not-allowed" | "too-large" | "failed") =>
+  new OtherSiteRefused({ reason });
+
+/** A `Retry-After` in whole seconds, kept between 1 and an hour; a minute when missing or not a number. */
+const retryAfterSecondsOf = (header: string | null) => {
+  const seconds = header === null ? Number.NaN : Number(header.trim());
+  return Number.isInteger(seconds) ? Math.min(Math.max(seconds, 1), 3600) : 60;
+};
 
 /** A picture's bytes, and its kind read from them. */
 export interface Picture {
@@ -79,7 +99,7 @@ export const allowedBy =
 export const cancelBody = (response: Response) =>
   Effect.tryPromise({
     try: () => response.body?.cancel() ?? Promise.resolve(),
-    catch: () => new OtherSiteRefused(),
+    catch: () => refused("failed"),
   }).pipe(Effect.ignore);
 
 /** A redirect's `location`, resolved against the address that answered it; `undefined` when it is no URL. */
@@ -111,7 +131,7 @@ export const followRedirects = (
     let url = address;
     for (let hop = 0; hop <= rules.redirects; hop += 1) {
       if (!(yield* rules.isAllowed(url))) {
-        return yield* new OtherSiteRefused();
+        return yield* refused("not-allowed");
       }
       const current = url;
       const response = yield* Effect.tryPromise({
@@ -123,26 +143,37 @@ export const followRedirects = (
             redirect: "manual",
             signal,
           }),
-        catch: () => new OtherSiteRefused(),
+        catch: () => refused("failed"),
       });
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get("location");
         yield* cancelBody(response);
         const next = location === null ? undefined : resolvedLocation(location, current);
         if (next === undefined) {
-          return yield* new OtherSiteRefused();
+          return yield* refused("failed");
         }
         url = next;
         continue;
       }
-      const length = Number(response.headers.get("content-length") ?? "0");
-      if (response.status !== 200 || (rules.maxBytes !== undefined && length > rules.maxBytes)) {
+      if (response.status === 429) {
         yield* cancelBody(response);
-        return yield* new OtherSiteRefused();
+        return yield* new OtherSiteRefused({
+          reason: "rate-limited",
+          retryAfterSeconds: retryAfterSecondsOf(response.headers.get("retry-after")),
+        });
+      }
+      if (response.status !== 200) {
+        yield* cancelBody(response);
+        return yield* refused("failed");
+      }
+      const length = Number(response.headers.get("content-length") ?? "0");
+      if (rules.maxBytes !== undefined && length > rules.maxBytes) {
+        yield* cancelBody(response);
+        return yield* refused("too-large");
       }
       return { response, url: current };
     }
-    return yield* new OtherSiteRefused();
+    return yield* refused("not-allowed");
   });
 
 /**

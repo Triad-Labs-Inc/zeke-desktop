@@ -11,7 +11,7 @@ import {
   maxCustomEmoji,
 } from "@zeke/shared/customEmojiNames";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { CustomEmoji, imageRefusalOf } from "./CustomEmoji.ts";
@@ -19,6 +19,7 @@ import { declaredLength, requestBody, requireOctetStream } from "./fileRoutes.ts
 import { readAtMost } from "./files/fileBodies.ts";
 import {
   answerFailures,
+  decodeJsonBody,
   decodeSegment,
   privateResponse,
   requireJsonContentType,
@@ -74,7 +75,12 @@ const bytesMissing = new InvalidWorkspaceRequest({
   message: "Send the emoji's image as the body, with content-type: application/octet-stream.",
 });
 
-const emptyBody = new InvalidWorkspaceRequest({ message: "Send an empty JSON body: {}." });
+const emptyBody = new InvalidWorkspaceRequest({
+  message: "Send an empty JSON body, {}, with content-type: application/json.",
+});
+
+/** The body of `POST …/emoji/import`: `{}`; any key is ignored. */
+const EmptyBody = Schema.Struct({});
 
 /** `GET …/emoji`. */
 const listEmoji = (rawWorkspaceId: string) =>
@@ -155,12 +161,9 @@ const importStatus = (rawWorkspaceId: string) =>
 const startImport = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    yield* requireJsonContentType;
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const text = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
-    if (text.length > 64) {
-      return yield* emptyBody;
-    }
+    // An empty JSON object, read through the usual body cap: a larger body
+    // is refused before it is parsed.
+    yield* decodeJsonBody(EmptyBody, emptyBody);
     const status = yield* (yield* Slack).startEmojiImport(member);
     return yield* encodeImport(status, privateResponse);
   });

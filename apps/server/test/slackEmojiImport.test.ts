@@ -8,6 +8,7 @@ import {
   CustomEmojiAdded,
   customEmojiImagePath,
   CustomEmojiList,
+  InvalidWorkspaceRequest,
   maxCustomEmoji,
   SlackConnectStarted,
   SlackEmojiImport,
@@ -99,6 +100,14 @@ describe("importing Slack's custom emoji", () => {
           yield* connectWorkspace(team, team.ada);
           assert.strictEqual((yield* status(team, team.ada)).readiness, "scope-needed");
           assert.strictEqual((yield* status(team, team.grace)).readiness, "account-needed");
+          // A body past the usual cap is refused before it is read whole or
+          // anything reaches Slack.
+          const large = yield* team.fetchSlack(workspaceEmojiImportPath(team.workspaceId), {
+            method: "POST",
+            headers: { ...bearer(team.ada.token), "content-type": "application/json" },
+            body: JSON.stringify({ padding: "x".repeat(64 * 1024) }),
+          });
+          yield* expectJson(large, 400, InvalidWorkspaceRequest);
           const refused = yield* expectJson(
             yield* startRaw(team, team.ada),
             409,

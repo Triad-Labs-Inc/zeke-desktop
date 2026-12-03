@@ -1647,8 +1647,8 @@ export const fillCustomEmojiForTests = (workspaceId: string, count: number) =>
           ), numbered as (
             select id, row_number() over () as n from made
           )
-          insert into custom_emoji_names (workspace_id, name, emoji_id, alias, slack)
-          select ${workspaceId}::uuid, 'filler-' || n, id, false, true from numbered`,
+          insert into custom_emoji_names (workspace_id, name, emoji_id, alias)
+          select ${workspaceId}::uuid, 'filler-' || n, id, false from numbered`,
       )
       .pipe(Effect.mapError(toDatabaseError));
   });

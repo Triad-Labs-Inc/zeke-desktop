@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "cc5f3ffb-7161-4777-bdaa-93fdc924bee3",
+  "id": "8cfced67-8abe-4a27-bfe9-ebb79f96112c",
   "prevIds": [
     "9b8c490e-ecfd-4c19-9e3f-592f709f3a6e"
   ],
@@ -78,6 +78,25 @@
         "n|rel|public.slack_emoji_imports",
         "n|type|public.slack_emoji_imports",
         "n|rel|public.slack_emoji_imports_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_emoji_names"
+      ],
+      "writes": [
+        "s|tbl|public.slack_emoji_names",
+        "n|tbl|public.slack_emoji_names",
+        "e|tbl|public.slack_emoji_names",
+        "n|rel|public.slack_emoji_names",
+        "n|type|public.slack_emoji_names",
+        "n|rel|public.slack_emoji_names_pkey"
       ],
       "reads": [
         "n|sch|public"
@@ -379,6 +398,29 @@
         "n|col|public.users.id",
         "e|uniqueness|public.users.id"
       ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_emoji_names"
+      ],
+      "writes": [
+        "s|fk|public.slack_emoji_names.slack_emoji_names_workspace_id_workspaces_id_fkey",
+        "n|fk|public.slack_emoji_names.slack_emoji_names_workspace_id_workspaces_id_fkey",
+        "e|fk|public.slack_emoji_names.slack_emoji_names_workspace_id_workspaces_id_fkey",
+        "n|con|public.slack_emoji_names.slack_emoji_names_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_emoji_names",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.slack_emoji_names.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
     }
   ],
   "deltas": [
@@ -414,6 +456,15 @@
       "row": {
         "schema": "public",
         "name": "slack_emoji_imports",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_emoji_names",
         "isRlsEnabled": false,
         "entityType": "tables"
       }
@@ -664,22 +715,6 @@
         "schema": "public",
         "table": "custom_emoji_names",
         "name": "alias",
-        "type": "boolean",
-        "typeSchema": null,
-        "notNull": true,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "custom_emoji_names",
-        "name": "slack",
         "type": "boolean",
         "typeSchema": null,
         "notNull": true,
@@ -1046,6 +1081,38 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "slack_emoji_names",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_emoji_names",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "custom_emoji",
         "name": "custom_emoji_workspace_idx",
         "nameExplicit": true,
@@ -1376,6 +1443,26 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "slack_emoji_names",
+        "name": "slack_emoji_names_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "custom_emoji_names",
         "name": "custom_emoji_names_pkey",
         "columns": [
@@ -1394,6 +1481,20 @@
         "name": "slack_emoji_import_items_pkey",
         "columns": [
           "import_id",
+          "name"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_emoji_names",
+        "name": "slack_emoji_names_pkey",
+        "columns": [
+          "workspace_id",
           "name"
         ],
         "nameExplicit": false,
@@ -1523,6 +1624,16 @@
         "table": "slack_emoji_imports",
         "name": "slack_emoji_imports_finished_check",
         "value": "(\"state\" = 'done') = (\"finished_at\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_emoji_names",
+        "name": "slack_emoji_names_name_check",
+        "value": "\"name\" ~ '^[a-z0-9_-]{1,30}$'",
         "entityType": "checks"
       }
     }

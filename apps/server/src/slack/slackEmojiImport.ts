@@ -1,18 +1,15 @@
 import {
   claimSlackEmojiItems,
   type EncryptedSlackToken,
-  failCustomEmojiStore,
   findSlackEmojiImport,
   findSlackEmojiReader,
   finishSlackEmojiImport,
-  forgetCustomEmoji,
   listStuckSlackEmojiImports,
   pauseSlackMethod,
   releaseSlackEmojiItems,
   settleSlackEmojiItem,
   type SlackEmojiImportRow,
   type SlackEmojiItem,
-  type SlackEmojiSkip,
   slackEmojiItemLeaseSeconds,
   slackPauseLeft,
   startSlackEmojiImport,
@@ -24,6 +21,7 @@ import {
   type SlackEmojiImport,
   type SlackEmojiImportReadiness,
   SlackEmojiScopeMissing,
+  SlackEmojiSkipReason,
   SlackEmojiTryLater,
   type SlackNotConnected,
   type SlackNotSetUp,
@@ -33,8 +31,9 @@ import {
 } from "@zeke/shared";
 import { customEmojiImageOf } from "@zeke/shared/customEmojiImages";
 import { canImportSlackEmoji } from "@zeke/shared/workspacePermissions";
-import { DateTime, Duration, Effect, type Redacted, Result } from "effect";
-import { customEmojiKey, type FileStore } from "../FileStore.ts";
+import { DateTime, Duration, Effect, type Redacted, Result, Schema } from "effect";
+import { storeEmojiBytes } from "../CustomEmoji.ts";
+import type { FileStore } from "../FileStore.ts";
 import {
   databaseFailures,
   runOn,
@@ -123,47 +122,32 @@ const toRun = (row: SlackEmojiImportRow): NonNullable<SlackEmojiImport["run"]> =
   state: row.state,
   total: row.total,
   added: row.added,
-  settled:
-    row.added +
-    row.skipped.clash +
-    row.skipped.name +
-    row.skipped.tooLarge +
-    row.skipped.unsupported +
-    row.skipped.limit +
-    row.skipped.failed,
+  settled: Object.values(row.skipped).reduce((sum, count) => sum + count, row.added),
   skipped: row.skipped,
-  leftOut: row.leftOut.flatMap((entry) =>
-    isSkipReason(entry.reason) ? [{ name: entry.name, reason: entry.reason }] : [],
-  ),
+  // Typed by the column, and checked again: what a row holds is data.
+  leftOut: row.leftOut.filter((entry) => isSkipReason(entry.reason)),
   startedAt: DateTime.fromDateUnsafe(row.startedAt),
   finishedAt: row.finishedAt === null ? null : DateTime.fromDateUnsafe(row.finishedAt),
 });
 
-const skipReasons: ReadonlyArray<SlackEmojiSkip> = [
-  "clash",
-  "name",
-  "too-large",
-  "unsupported",
-  "limit",
-  "failed",
-];
-
-const isSkipReason = (value: string): value is SlackEmojiSkip =>
-  skipReasons.some((reason) => reason === value);
+const isSkipReason = Schema.is(SlackEmojiSkipReason);
 
 export interface SlackEmojiImportDeps {
   readonly run: ReturnType<typeof runOn>;
-  /** Whether the server has the Slack app set up. */
-  readonly setUp: boolean;
   readonly slackApi: SlackApi;
   /** Where the images go; without it no import runs. */
   readonly store: FileStore["Service"] | undefined;
-  /** Runs `call` with the member's stored token, marking it dead as every call does. */
-  readonly withMemberToken: <A>(
-    member: WorkspaceMember,
-    token: EncryptedSlackToken,
-    call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-  ) => Effect.Effect<A, SlackCallFailure | TokenRevoked>;
+  /**
+   * Runs `call` with the member's stored token, marking it dead as every
+   * call does; `undefined` on a server without the Slack app set up.
+   */
+  readonly withMemberToken:
+    | (<A>(
+        member: WorkspaceMember,
+        token: EncryptedSlackToken,
+        call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+      ) => Effect.Effect<A, SlackCallFailure | TokenRevoked>)
+    | undefined;
   /** Sends the imports' next steps to the history queue. Never fails. */
   readonly enqueue: (importIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Tells the workspace's room `CustomEmojiChanged`, in the background. */
@@ -181,7 +165,7 @@ export const makeSlackEmojiImport = (deps: SlackEmojiImportDeps) => {
       const canImport = canImportSlackEmoji(member.role);
       let readiness: SlackEmojiImportReadiness | null = null;
       if (canImport) {
-        if (!deps.setUp) {
+        if (deps.withMemberToken === undefined) {
           readiness = "not-set-up";
         } else {
           const reader = yield* run(findSlackEmojiReader(member)).pipe(
@@ -222,7 +206,8 @@ export const makeSlackEmojiImport = (deps: SlackEmojiImportDeps) => {
       if (!canImportSlackEmoji(member.role)) {
         return yield* workspaceActionNotAllowed;
       }
-      if (!deps.setUp) {
+      const withMemberToken = deps.withMemberToken;
+      if (withMemberToken === undefined) {
         return yield* notSetUp;
       }
       if (store === undefined) {
@@ -252,37 +237,36 @@ export const makeSlackEmojiImport = (deps: SlackEmojiImportDeps) => {
       if (paused > 0) {
         return yield* tryLater(paused);
       }
-      const entries = yield* deps
-        .withMemberToken(member, reader.account.token, (token) => slackApi.listEmoji(token))
-        .pipe(
-          Effect.catch(
-            (failure): Effect.Effect<never, SlackEmojiScopeMissing | SlackEmojiTryLater> => {
-              if (failure instanceof SlackMissingScope) {
-                return Effect.fail(scopeMissing);
-              }
-              if (failure instanceof SlackTokenRevoked) {
-                // `withMemberToken` marked the account: it is to connect again.
-                return Effect.fail(accountMissing);
-              }
-              if (failure instanceof SlackRateLimited) {
-                return run(
-                  pauseSlackMethod(member.workspaceId, listMethod, failure.retryAfterSeconds),
-                ).pipe(
-                  Effect.ignore,
-                  Effect.andThen(Effect.fail(tryLater(failure.retryAfterSeconds))),
-                );
-              }
-              return Effect.fail(tryLater(waitSeconds));
-            },
-          ),
-        );
+      const entries = yield* withMemberToken(member, reader.account.token, (token) =>
+        slackApi.listEmoji(token),
+      ).pipe(
+        Effect.catch(
+          (failure): Effect.Effect<never, SlackEmojiScopeMissing | SlackEmojiTryLater> => {
+            if (failure instanceof SlackMissingScope) {
+              return Effect.fail(scopeMissing);
+            }
+            if (failure instanceof SlackTokenRevoked) {
+              // `withMemberToken` marked the account: it is to connect again.
+              return Effect.fail(accountMissing);
+            }
+            if (failure instanceof SlackRateLimited) {
+              return run(
+                pauseSlackMethod(member.workspaceId, listMethod, failure.retryAfterSeconds),
+              ).pipe(
+                Effect.ignore,
+                Effect.andThen(Effect.fail(tryLater(failure.retryAfterSeconds))),
+              );
+            }
+            return Effect.fail(tryLater(waitSeconds));
+          },
+        ),
+      );
       const started = yield* run(
         startSlackEmojiImport(member, { entries, isAllowedAddress: isSlackEmojiAddress }),
       ).pipe(Effect.catchTags(writeFailures));
-      if (started.started && started.hasItems) {
-        yield* deps.enqueue([started.importId]);
-      }
       if (started.started) {
+        // One with nothing to add ends at its first step.
+        yield* deps.enqueue([started.importId]);
         yield* deps.tellChanged(member.workspaceId);
       }
       return yield* status(member);
@@ -295,7 +279,7 @@ export const makeSlackEmojiImport = (deps: SlackEmojiImportDeps) => {
    */
   const addItem = (item: SlackEmojiItem, files: FileStore["Service"]) =>
     Effect.gen(function* () {
-      const skip = (reason: SlackEmojiSkip) =>
+      const skip = (reason: SlackEmojiSkipReason) =>
         run(settleSlackEmojiItem(item, { skipped: reason })).pipe(
           Effect.as({ kind: "settled" } as const),
         );
@@ -315,27 +299,21 @@ export const makeSlackEmojiImport = (deps: SlackEmojiImportDeps) => {
       if (begun.kind !== "storing") {
         return { kind: "settled" } as const;
       }
-      const key = customEmojiKey(item.workspaceId, begun.emojiId);
-      const stored = yield* files.put(key, fetched.success).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+      const stored = yield* storeEmojiBytes(
+        { store: files, run },
+        {
+          workspaceId: item.workspaceId,
+          emojiId: begun.emojiId,
+          data: fetched.success,
+          // Ready and counted in one transaction.
+          markReady: run(settleSlackEmojiItem(item, { addedEmojiId: begun.emojiId })),
+        },
       );
-      if (!stored) {
-        // The row turns `removing`; its bytes (if any) and the row go now,
-        // or with the sweep. The item counts as failed: Import again tries it.
-        yield* run(failCustomEmojiStore(begun.emojiId));
-        const removed = yield* files.remove([key]).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-        if (removed) {
-          yield* run(forgetCustomEmoji([begun.emojiId]));
-        }
+      if (stored === "failed") {
+        // Import again tries it.
         return yield* skip("failed");
       }
-      const ready = yield* run(settleSlackEmojiItem(item, { addedEmojiId: begun.emojiId }));
-      if (!ready) {
-        yield* files.remove([key]).pipe(Effect.ignore);
+      if (stored === "moved") {
         return { kind: "settled" } as const;
       }
       return { kind: "added" } as const;

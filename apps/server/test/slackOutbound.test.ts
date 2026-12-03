@@ -33,9 +33,12 @@ import {
   ChannelList,
   channelMessagesPath,
   CustomEmojiAdded,
+  CustomEmojiList,
   SlackEmojiImport,
   workspaceEmojiAddPath,
   workspaceEmojiImportPath,
+  workspaceEmojiItemPath,
+  workspaceEmojiPath,
   MessageChanges,
   MessagePage,
   MessageSent,
@@ -648,6 +651,39 @@ describe("what members write in a channel synced with Slack", () => {
               [":partyparrot:", 2],
               [":fern:", 2],
             ],
+          );
+          // Removed in Zeke, the emoji is still Slack's: taking the reaction
+          // back takes it back there too.
+          const listed = yield* expectJson(
+            yield* team.fetchSlack(workspaceEmojiPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            CustomEmojiList,
+          );
+          const parrotId = listed.emoji.find((emoji) => emoji.name === "partyparrot")?.id ?? "";
+          const removed = yield* team.fetchSlack(
+            workspaceEmojiItemPath(team.workspaceId, parrotId),
+            {
+              method: "DELETE",
+              headers: { ...bearer(team.ada.token), "content-type": "application/json" },
+            },
+          );
+          assert.strictEqual(removed.status, 200);
+          const takeBack = yield* team.fetchSlack(
+            messageReactionPath(
+              team.workspaceId,
+              linked.channelId,
+              saved?.id ?? "",
+              ":partyparrot:",
+            ),
+            jsonRequest("DELETE", team.linus.token, {}),
+          );
+          assert.strictEqual(takeBack.status, 200);
+          yield* team.takeOutbound();
+          assert.deepStrictEqual(
+            writesOf(team, "reactions.remove").map((entry) => entry.form.name),
+            ["partyparrot"],
           );
         }),
       ),

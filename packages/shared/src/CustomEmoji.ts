@@ -4,6 +4,7 @@ import {
   customEmojiMaxSide,
   maxCustomEmoji,
   slackEmojiLeftOutNamed,
+  slackEmojiSkipReasons,
 } from "./customEmojiNames.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -133,14 +134,7 @@ export type CustomEmojiRemoved = typeof CustomEmojiRemoved.Type;
  * `maxCustomEmoji`; `failed`, Slack's image could not be read (pressing
  * Import again tries it again).
  */
-export const SlackEmojiSkipReason = Schema.Literals([
-  "clash",
-  "name",
-  "too-large",
-  "unsupported",
-  "limit",
-  "failed",
-]);
+export const SlackEmojiSkipReason = Schema.Literals(slackEmojiSkipReasons);
 
 export type SlackEmojiSkipReason = typeof SlackEmojiSkipReason.Type;
 
