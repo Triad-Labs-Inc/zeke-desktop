@@ -148,6 +148,7 @@ import {
   type SlackNotSetUp,
   type SlackOtherTeam,
   SlackPeoplePage,
+  type SlackPeopleShow,
   type SlackPersonNotFound,
   SlackPersonMatched,
   type SlackTeamTaken,
@@ -372,7 +373,7 @@ export class RequestNotEncoded extends Schema.TaggedError<
  * request the app could not encode.
  */
 export type MembersCallFailure =
-  WorkspaceCallFailure | MemberNotFound | InviteNotFound | RequestNotEncoded;
+  WorkspaceCallFailure | MemberNotFound | InviteNotFound | SlackPersonNotFound | RequestNotEncoded;
 
 /**
  * Every way a Slack call can fail: a workspace call's failures, Slack not
@@ -540,6 +541,8 @@ export type AcceptInviteFailure = NotSignedIn | InviteNotFound | ServerUnreachab
 export interface NewInvite {
   readonly role: GrantableRole;
   readonly guestAccessEndsAt: DateTime.Utc | null;
+  /** The Slack person of Settings › Slack › Members it is made for, if any. */
+  readonly slackPersonId?: string | null;
 }
 
 /** How long one request may take before the server counts as unreachable. */
@@ -1169,6 +1172,8 @@ export class ServerApi extends Context.Service<
         readonly cursor: string | null;
         /** How many people the page holds, when more than a page (a reload of the rows shown). */
         readonly limit?: number;
+        /** The tab (`?tab=`), and for `members` its filter. */
+        readonly show: SlackPeopleShow;
       },
     ): Effect.Effect<SlackPeoplePage, SlackCallFailure>;
 
@@ -1783,6 +1788,10 @@ const makeServerApi = ({
       if (page.limit !== undefined) {
         search.set("limit", String(page.limit));
       }
+      search.set("tab", page.show.tab);
+      if (page.show.tab === "members") {
+        search.set("filter", page.show.filter);
+      }
       return sendReadingRefusals(
         `${workspaceSlackPeoplePath(workspaceId)}?${search.toString()}`,
         { method: "GET", headers: bearer(token) },
@@ -1901,16 +1910,19 @@ const makeServerApi = ({
       Effect.gen(function* () {
         // The end date's key is left out of a link that has none.
         const body = yield* encodeBody(
-          encodeCreateInvite(
-            invite.guestAccessEndsAt === null
-              ? { role: invite.role }
-              : { role: invite.role, guestAccessEndsAt: invite.guestAccessEndsAt },
-          ),
+          encodeCreateInvite({
+            role: invite.role,
+            ...(invite.guestAccessEndsAt === null
+              ? {}
+              : { guestAccessEndsAt: invite.guestAccessEndsAt }),
+            ...(invite.slackPersonId == null ? {} : { slackPersonId: invite.slackPersonId }),
+          }),
         );
         return yield* sendReadingRefusals(
           workspaceInvitesPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace],
+          // A link for a Slack person no longer of the Members tab.
+          [noSuchWorkspace, slackPersonNotFound],
           decodeCreatedInvite,
         );
       }),

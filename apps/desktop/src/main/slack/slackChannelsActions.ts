@@ -184,7 +184,8 @@ export const makeChannelsActions = (
 
   return {
     /** Loads the Channels tab's first page for `query` (empty for everyone). */
-    searchChannels: loads.search,
+    searchChannels: (accountId: string, workspaceId: string, query: string) =>
+      loads.search(accountId, workspaceId, query, null),
     /** Loads the Channels tab's next page. */
     moreChannels: loads.more,
     /** Starts the search the window asked for, if it could not start then and can now. */

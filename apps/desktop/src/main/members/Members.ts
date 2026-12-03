@@ -10,6 +10,7 @@ import {
   MemberNotFound,
   type MembersView,
   NotSignedIn,
+  SlackPersonNotFound,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -77,6 +78,8 @@ export const notices = {
   notAllowed: "Your role in this workspace does not allow that.",
   memberGone: "That person is no longer in this workspace.",
   inviteGone: "That invite link is no longer valid.",
+  slackPersonGone:
+    "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
   dateHasPassed: "Pick an end date that has not passed yet.",
   dateOutOfRange: `Pick an end date between the years ${pickableEndYears.first} and ${pickableEndYears.last}.`,
   notDone: "Zeke could not do that. Try again.",
@@ -104,6 +107,9 @@ const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   }
   if (failure instanceof InviteNotFound) {
     return notices.inviteGone;
+  }
+  if (failure instanceof SlackPersonNotFound) {
+    return notices.slackPersonGone;
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
     return notices.notAllowed;
@@ -442,6 +448,7 @@ const makeMembers = ({ build }: MembersSettings) =>
       workspaceId: string,
       role: GrantableRole,
       guestAccessEndDay: CalendarDate | null,
+      slackPersonId: string | null = null,
     ) =>
       Effect.gen(function* () {
         const guestAccessEndsAt = yield* accessEnd(guestAccessEndDay);
@@ -451,7 +458,8 @@ const makeMembers = ({ build }: MembersSettings) =>
         yield* act(
           accountId,
           workspaceId,
-          (token) => server.createInvite(token, workspaceId, { role, guestAccessEndsAt }),
+          (token) =>
+            server.createInvite(token, workspaceId, { role, guestAccessEndsAt, slackPersonId }),
           applyAnswer(workspaceId, addCreatedInvite),
           badRequestNotice(guestAccessEndsAt !== null),
         );
@@ -531,12 +539,16 @@ export class Members extends Context.Service<
     remove(accountId: string, workspaceId: string, userId: string): Effect.Effect<void>;
     /** The person leaves the workspace; it leaves the rail. */
     leave(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /** Creates an invite link and keeps it to show once. */
+    /**
+     * Creates an invite link and keeps it to show once; `slackPersonId`
+     * names the Slack person of Settings › Slack › Members it is made for.
+     */
     createInvite(
       accountId: string,
       workspaceId: string,
       role: GrantableRole,
       guestAccessEndDay: CalendarDate | null,
+      slackPersonId?: string | null,
     ): Effect.Effect<void>;
     revokeInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     /** Copies the link just created to the clipboard. */

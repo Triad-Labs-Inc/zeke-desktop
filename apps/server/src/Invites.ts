@@ -14,6 +14,7 @@ import {
   InviteNotFound,
   invitePageLink,
   type InvalidWorkspaceRequest,
+  SlackPersonNotFound,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
@@ -29,6 +30,13 @@ import {
   workspaceActionNotAllowed,
   writeFailures,
 } from "./Workspaces.ts";
+
+/**
+ * The one answer for a link asked for a Slack person who is not one of the
+ * workspace's Members tab: unknown, another workspace's, off the roster or
+ * not an id. The same as the match route's, and never told apart.
+ */
+const slackPersonNotFound = new SlackPersonNotFound({ message: "No such person from Slack." });
 
 /**
  * The one answer for a code that is unknown, expired, revoked or used up,
@@ -66,12 +74,18 @@ export class Invites extends Context.Service<
      */
     readonly create: (
       member: WorkspaceMember,
-      input: { readonly role: GrantableRole; readonly guestAccessEndsAt: Date | null },
+      input: {
+        readonly role: GrantableRole;
+        readonly guestAccessEndsAt: Date | null;
+        /** The Slack person of the Members tab it is made for (`createWorkspaceInvite`). */
+        readonly slackPersonId?: string | null;
+      },
     ) => Effect.Effect<
       { readonly invite: WorkspaceInviteDetails; readonly link: string },
       | WorkspaceNotFound
       | WorkspaceActionNotAllowed
       | InvalidWorkspaceRequest
+      | SlackPersonNotFound
       | WorkspacesUnavailable
     >;
 
@@ -83,12 +97,12 @@ export class Invites extends Context.Service<
       WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
-    /** Revokes one live link of the workspace. */
+    /** Revokes one live link of the workspace; answers the Slack person it was made for, if any. */
     readonly revoke: (
       member: WorkspaceMember,
       rawInviteId: string,
     ) => Effect.Effect<
-      void,
+      { readonly slackPersonId: string | null },
       WorkspaceNotFound | WorkspaceActionNotAllowed | InviteNotFound | WorkspacesUnavailable
     >;
 
@@ -109,7 +123,12 @@ export class Invites extends Context.Service<
       user: SignedInUser,
       code: string,
     ) => Effect.Effect<
-      { readonly workspace: WorkspaceOfMember; readonly alreadyMember: boolean },
+      {
+        readonly workspace: WorkspaceOfMember;
+        readonly alreadyMember: boolean;
+        /** The Slack person a link spent now was made for, else `null`. */
+        readonly slackPersonId: string | null;
+      },
       InviteNotFound | WorkspacesUnavailable
     >;
   }
@@ -144,6 +163,8 @@ export class Invites extends Context.Service<
           Effect.catchTags({
             ...writeFailures,
             InvalidGuestAccessEnd: () => Effect.fail(invalidGuestAccessEnd),
+            // One answer for any person not of this workspace's roster.
+            SlackPersonMissing: () => Effect.fail(slackPersonNotFound),
           }),
         ),
 

@@ -814,6 +814,9 @@ const connectedWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
   return world;
 };
 
+/** The Members tab with every person on it, as the window asks for it first. */
+const members = { tab: "members", filter: "all" } as const;
+
 const slackPerson = (id: string, name: string, fields: Partial<FakeSlackPerson> = {}) => ({
   id,
   name,
@@ -881,33 +884,43 @@ describe("The People tab", () => {
         slackPerson("p3", "Grace Example"),
         slackPerson("p4", "Linus Example"),
         slackPerson("p5", "Partner Example", { external: true, company: "Example Partner" }),
+        slackPerson("p7", "Mia Example"),
+        slackPerson("p8", "Gus Example", { guest: true }),
       ]);
       yield* run(world, (slack) =>
         Effect.gen(function* () {
           const first = yield* slack.view;
           assert.isNull(first.workspace?.people);
-          assert.strictEqual(first.workspace?.connection?.people?.count, 5);
+          assert.strictEqual(first.workspace?.connection?.people?.count, 7);
+          assert.strictEqual(first.workspace?.connection?.people?.members, 4);
+          assert.strictEqual(first.workspace?.connection?.people?.apps, 1);
           assert.deepStrictEqual(
             requestsTo(world, "GET", `/api/workspaces/${engine}/slack/people`),
             [],
           );
 
-          yield* slack.searchPeople(grace.id, engine, "");
+          yield* slack.searchPeople(grace.id, engine, "", members);
+          assert.deepStrictEqual(routes.peopleTabs.at(-1), { tab: "members", filter: "all" });
           const page = (yield* slack.view).workspace?.people;
           assert.strictEqual(page?.status, "loaded");
+          assert.deepStrictEqual(page?.show, { tab: "members", filter: "all" });
+          // No app, no one of another company, no guest.
           assert.deepStrictEqual(
             page?.people.map((person) => person.name),
-            ["Ada Example", "Alerts Example", "Grace Example"],
+            ["Ada Example", "Grace Example", "Linus Example"],
           );
           assert.isTrue(page?.hasMore);
           assert.deepStrictEqual(page?.matchedUserIds, [ada.id]);
+          assert.deepStrictEqual(page?.counts, { all: 4, inZeke: 1, invited: 0, notInZeke: 3 });
 
           yield* slack.morePeople(grace.id, engine);
           const more = (yield* slack.view).workspace?.people;
-          assert.strictEqual(more?.people.length, 5);
+          assert.strictEqual(more?.people.length, 4);
           assert.isFalse(more?.hasMore);
+          // A next page says no counts: the first page's stay.
+          assert.deepStrictEqual(more?.counts, { all: 4, inZeke: 1, invited: 0, notInZeke: 3 });
 
-          yield* slack.searchPeople(grace.id, engine, "lin");
+          yield* slack.searchPeople(grace.id, engine, "lin", members);
           assert.deepStrictEqual(
             (yield* slack.view).workspace?.people?.people.map((person) => person.name),
             ["Linus Example"],
@@ -922,10 +935,82 @@ describe("The People tab", () => {
           );
 
           world.server.mode = "down";
-          yield* slack.searchPeople(grace.id, engine, "lin");
+          yield* slack.searchPeople(grace.id, engine, "lin", members);
           const offline = (yield* slack.view).workspace?.people;
           assert.strictEqual(offline?.status, "unreachable");
           assert.strictEqual(offline?.people.length, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("the Members filter and the Apps tab are new searches, each in its own tab", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.people.set(engine, [
+        slackPerson("p1", "Ada Example", {
+          match: { userId: ada.id, name: "Ada", how: "email" },
+        }),
+        slackPerson("p2", "Alerts Example", { kind: "app" }),
+        slackPerson("p3", "Grace Example", { invited: true }),
+        slackPerson("p4", "Linus Example"),
+      ]);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchPeople(grace.id, engine, "", { tab: "members", filter: "invited" });
+          assert.deepStrictEqual(routes.peopleTabs.at(-1), { tab: "members", filter: "invited" });
+          const invited = (yield* slack.view).workspace?.people;
+          assert.deepStrictEqual(invited?.show, { tab: "members", filter: "invited" });
+          assert.deepStrictEqual(
+            invited?.people.map((person) => [person.name, person.invited]),
+            [["Grace Example", true]],
+          );
+          assert.deepStrictEqual(invited?.counts, { all: 3, inZeke: 1, invited: 1, notInZeke: 1 });
+
+          yield* slack.searchPeople(grace.id, engine, "", { tab: "members", filter: "notInZeke" });
+          assert.deepStrictEqual(
+            (yield* slack.view).workspace?.people?.people.map((person) => person.name),
+            ["Linus Example"],
+          );
+
+          // The Apps tab: its own search, its search within it, and no counts.
+          yield* slack.searchPeople(grace.id, engine, "ex", { tab: "apps" });
+          assert.deepStrictEqual(routes.peopleTabs.at(-1), { tab: "apps", filter: null });
+          const apps = (yield* slack.view).workspace?.people;
+          assert.deepStrictEqual(apps?.show, { tab: "apps" });
+          assert.isNull(apps?.counts);
+          assert.deepStrictEqual(
+            apps?.people.map((person) => person.name),
+            ["Alerts Example"],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("against a server before tabs, holds its pages as they come, with no counts", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.peopleByTabs = false;
+      routes.people.set(engine, [
+        slackPerson("p1", "Ada Example", {
+          match: { userId: ada.id, name: "Ada", how: "email" },
+        }),
+        slackPerson("p2", "Alerts Example", { kind: "app" }),
+        slackPerson("p3", "Partner Example", { external: true, company: "Example Partner" }),
+      ]);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          assert.isUndefined((yield* slack.view).workspace?.connection?.people?.members);
+          yield* slack.searchPeople(grace.id, engine, "", members);
+          const page = (yield* slack.view).workspace?.people;
+          // Everyone, as 0.1.10 showed them: the window shows them as Members.
+          assert.deepStrictEqual(
+            page?.people.map((person) => person.name),
+            ["Ada Example", "Alerts Example", "Partner Example"],
+          );
+          assert.isNull(page?.counts);
+          assert.isFalse(page?.hasMore);
         }),
       );
     }),
@@ -944,7 +1029,7 @@ describe("The People tab", () => {
       routes.people.set(engine, many);
       yield* run(world, (slack) =>
         Effect.gen(function* () {
-          yield* slack.searchPeople(grace.id, engine, "");
+          yield* slack.searchPeople(grace.id, engine, "", members);
           yield* slack.morePeople(grace.id, engine);
           assert.strictEqual((yield* slack.view).workspace?.people?.people.length, 100);
 
@@ -954,7 +1039,7 @@ describe("The People tab", () => {
           assert.strictEqual(after?.people.length, 100);
           assert.isTrue(after?.hasMore);
           // A first page alone asks for no more than a page.
-          yield* slack.searchPeople(grace.id, engine, "Person 0");
+          yield* slack.searchPeople(grace.id, engine, "Person 0", members);
           assert.isNull(routes.peopleLimits.at(-1));
         }),
       );
@@ -974,7 +1059,7 @@ describe("The People tab", () => {
         ]);
         yield* run(world, (slack) =>
           Effect.gen(function* () {
-            yield* slack.searchPeople(ada.id, engine, "");
+            yield* slack.searchPeople(ada.id, engine, "", members);
             yield* slack.matchPerson(ada.id, engine, "p3", { kind: "member", userId: grace.id });
             const matched = (yield* slack.view).workspace?.people;
             assert.deepStrictEqual(
@@ -1024,7 +1109,7 @@ describe("The People tab", () => {
         member.routes.people.set(member.engine, [slackPerson("p3", "Grace Example")]);
         yield* run(member.world, (slack) =>
           Effect.gen(function* () {
-            yield* slack.searchPeople(grace.id, member.engine, "");
+            yield* slack.searchPeople(grace.id, member.engine, "", members);
             yield* slack.matchPerson(grace.id, member.engine, "p3", {
               kind: "member",
               userId: grace.id,
@@ -1059,7 +1144,7 @@ describe("The People tab", () => {
       };
       yield* run(world, (slack) =>
         Effect.gen(function* () {
-          yield* slack.searchPeople(ada.id, engine, "");
+          yield* slack.searchPeople(ada.id, engine, "", members);
           assert.deepStrictEqual((yield* slack.view).workspace?.people?.matchedUserIds, []);
           // The server matched someone meanwhile (a displaced member, by email):
           // the answer says so, though the list was not loaded again.
@@ -1116,6 +1201,31 @@ describe("The People tab", () => {
             personId: "00000000-0000-4000-8000-0000000000a3",
             userId: null,
           });
+          // A tab or filter the window does not name, or none.
+          yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+          });
+          yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+            show: { tab: "people" },
+          });
+          yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+            show: { tab: "members", filter: "everyone" },
+          });
+          // Apps has no filter: the search is its text alone.
+          yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+            show: { tab: "members" },
+          });
           assert.deepStrictEqual(
             world.server.requests.filter((request) => request.path.includes("/slack/people")),
             [],
@@ -1124,6 +1234,7 @@ describe("The People tab", () => {
             accountId: ada.id,
             workspaceId: engine,
             query: "",
+            show: { tab: "members", filter: "all" },
           });
           assert.strictEqual(view.workspace?.people?.people[0]?.name, "Grace Example");
         }),
@@ -1149,7 +1260,7 @@ describe("The People tab, while it is shown", () => {
       yield* run(world, (slack) =>
         Effect.gen(function* () {
           yield* slack.setPeopleShown(grace.id, engine, true);
-          yield* slack.searchPeople(grace.id, engine, "");
+          yield* slack.searchPeople(grace.id, engine, "", members);
           assert.strictEqual((yield* slack.view).workspace?.people?.people.length, 3);
           yield* slack.setPeopleShown(grace.id, engine, false);
           assert.isNull((yield* slack.view).workspace?.people);
@@ -1177,7 +1288,7 @@ describe("The People tab, while it is shown", () => {
               yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
               // The window shows the tab and asks, as on mount: no session yet.
               yield* slack.setPeopleShown(grace.id, engine, true);
-              yield* slack.searchPeople(grace.id, engine, "lin");
+              yield* slack.searchPeople(grace.id, engine, "lin", members);
               assert.deepStrictEqual(requestsTo(world, "GET", peoplePath(engine)), []);
               assert.isNull((yield* slack.view).workspace?.people ?? null);
 
@@ -1196,7 +1307,7 @@ describe("The People tab, while it is shown", () => {
               world.server.mode = "down";
               yield* slack.setPeopleShown(grace.id, engine, false);
               yield* slack.setPeopleShown(grace.id, engine, true);
-              yield* slack.searchPeople(grace.id, engine, "lin");
+              yield* slack.searchPeople(grace.id, engine, "lin", members);
               assert.strictEqual((yield* slack.view).workspace?.people?.status, "unreachable");
               assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 2);
               // A change of the selection runs the kept ask's check: it starts nothing.
@@ -1222,7 +1333,7 @@ describe("The People tab, while it is shown", () => {
           Effect.gen(function* () {
             yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
             yield* slack.setPeopleShown(grace.id, engine, true);
-            yield* slack.searchPeople(grace.id, engine, "");
+            yield* slack.searchPeople(grace.id, engine, "", members);
             yield* slack.setPeopleShown(grace.id, engine, false);
             check.release();
             yield* waitForSlack((view) => view.workspace?.status === "loaded");
@@ -1251,7 +1362,7 @@ describe("The People tab, while it is shown", () => {
       );
       yield* run(world, (slack) =>
         Effect.gen(function* () {
-          yield* slack.searchPeople(grace.id, engine, "");
+          yield* slack.searchPeople(grace.id, engine, "", members);
           const held = holdRequests(world, peoplePath(engine), { count: 1 });
           const more = yield* Effect.forkChild(slack.morePeople(grace.id, engine));
           yield* waitForSlack((view) => view.workspace?.people?.loadingMore === true);
@@ -1282,9 +1393,9 @@ describe("The People tab, while it is shown", () => {
       yield* run(world, (slack) =>
         Effect.gen(function* () {
           const held = holdRequests(world, peoplePath(engine), { count: 1 });
-          const older = yield* Effect.forkChild(slack.searchPeople(grace.id, engine, "a"));
+          const older = yield* Effect.forkChild(slack.searchPeople(grace.id, engine, "a", members));
           yield* waitForSlack((view) => view.workspace?.people?.query === "a");
-          yield* slack.searchPeople(grace.id, engine, "lin");
+          yield* slack.searchPeople(grace.id, engine, "lin", members);
           held.release();
           yield* Fiber.join(older);
           const people = (yield* slack.view).workspace?.people;
@@ -1306,7 +1417,7 @@ describe("The People tab, while it is shown", () => {
       yield* run(world, (slack) =>
         Effect.gen(function* () {
           const held = holdRequests(world, peoplePath(engine), { count: 1 });
-          const load = yield* Effect.forkChild(slack.searchPeople(ada.id, engine, ""));
+          const load = yield* Effect.forkChild(slack.searchPeople(ada.id, engine, "", members));
           yield* waitForSlack((view) => view.workspace?.people?.status === "loading");
           yield* (yield* Workspaces).select(ada.id, other);
           yield* waitForSlack(

@@ -5,7 +5,7 @@ import {
   isAlwaysInGeneral,
   isSingleUseInvite,
 } from "@zeke/shared/workspacePermissions";
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -18,13 +18,16 @@ import {
 } from "./Database.ts";
 import {
   channelMembers,
+  isLiveInvite,
+  isSlackRosterMember,
+  slackPeople,
   type WorkspaceRole,
   users,
   workspaceInvites,
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
-import { endSlackMatchesOf } from "./slackPeople.ts";
+import { endSlackMatchesOf, SlackPersonMissing } from "./slackPeople.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -63,6 +66,11 @@ export interface WorkspaceInviteDetails {
   readonly guestAccessEndsAt: Date | null;
   /** The name of who created it, or `null` once that user is deleted. */
   readonly createdByName: string | null;
+  /**
+   * The Slack person it was made for, from their row in Settings › Slack ›
+   * Members, or `null`. Kept only for one of this workspace's roster.
+   */
+  readonly slackPersonId: string | null;
 }
 
 /**
@@ -87,21 +95,6 @@ export class WorkspaceInviteNotFound extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("WorkspaceInviteNotFound", {}) {}
 
-/**
- * The one condition for "this invite can still be used", by Postgres' clock:
- * not revoked, not expired, not used up (only single-use links are ever
- * marked used), and for a guest link, an end date still ahead.
- */
-const liveInvite = and(
-  isNull(workspaceInvites.revokedAt),
-  gt(workspaceInvites.expiresAt, sql`now()`),
-  isNull(workspaceInvites.usedAt),
-  or(
-    isNull(workspaceInvites.guestAccessEndsAt),
-    gt(workspaceInvites.guestAccessEndsAt, sql`now()`),
-  ),
-);
-
 const inviteDetailsColumns = {
   id: workspaceInvites.id,
   role: workspaceInvites.role,
@@ -109,6 +102,7 @@ const inviteDetailsColumns = {
   expiresAt: workspaceInvites.expiresAt,
   guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
   createdByName: users.name,
+  slackPersonId: workspaceInvites.slackPersonId,
 };
 
 /** Invites with their creator's name, on the database or inside a transaction. */
@@ -125,7 +119,15 @@ const selectInviteDetails = (db: EffectPgDatabase | Transaction) =>
  * stores only the hash. Who may create which link: `canCreateInvite`,
  * checked against the person's row inside the write. A `guestAccessEndsAt`
  * is for guest links only and must be in the future (else
- * {@link InvalidGuestAccessEnd}).
+ * {@link InvalidGuestAccessEnd}). `slackPersonId` names the Slack person an
+ * owner or admin made it for from the Members tab, so their row says
+ * "Invited" while it is live, and the link works once
+ * (`isSingleUseInvite`). It must be one of this workspace's roster
+ * (`isSlackRosterMember`): anything else (an id of another shape, unknown,
+ * another workspace's, off the roster) is the one {@link SlackPersonMissing}
+ * and nothing is made, so a link meant for one person never becomes a
+ * link for anyone. Reading that row takes no lock: nothing here writes
+ * `slack_people`, and the id is a plain one (see `workspace_invites`).
  */
 export const createWorkspaceInvite = (
   member: WorkspaceMember,
@@ -133,10 +135,15 @@ export const createWorkspaceInvite = (
     readonly role: GrantableRole;
     readonly codeHash: string;
     readonly guestAccessEndsAt: Date | null;
+    readonly slackPersonId?: string | null;
   },
 ): Effect.Effect<
   WorkspaceInviteDetails,
-  NotAWorkspaceMember | WorkspaceRoleNotAllowed | InvalidGuestAccessEnd | DatabaseError,
+  | NotAWorkspaceMember
+  | WorkspaceRoleNotAllowed
+  | InvalidGuestAccessEnd
+  | SlackPersonMissing
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -152,6 +159,25 @@ export const createWorkspaceInvite = (
             return yield* new InvalidGuestAccessEnd();
           }
         }
+        const slackPersonId = input.slackPersonId ?? null;
+        if (slackPersonId !== null) {
+          const [person] = uuidShape.test(slackPersonId)
+            ? yield* tx
+                .select({ id: slackPeople.id })
+                .from(slackPeople)
+                .where(
+                  and(
+                    eq(slackPeople.id, slackPersonId),
+                    eq(slackPeople.workspaceId, member.workspaceId),
+                    isSlackRosterMember,
+                  ),
+                )
+                .pipe(Effect.mapError(toDatabaseError))
+            : [];
+          if (person === undefined) {
+            return yield* new SlackPersonMissing();
+          }
+        }
         const [created] = yield* tx
           .insert(workspaceInvites)
           .values({
@@ -160,6 +186,7 @@ export const createWorkspaceInvite = (
             codeHash: input.codeHash,
             createdBy: actor.userId,
             guestAccessEndsAt: input.guestAccessEndsAt,
+            slackPersonId,
           })
           .returning({ id: workspaceInvites.id })
           .pipe(Effect.mapError(toDatabaseError));
@@ -196,7 +223,7 @@ export const listLiveWorkspaceInvites = (
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* selectInviteDetails(drizzle)
-      .where(and(eq(workspaceInvites.workspaceId, member.workspaceId), liveInvite))
+      .where(and(eq(workspaceInvites.workspaceId, member.workspaceId), isLiveInvite))
       .orderBy(desc(workspaceInvites.createdAt), desc(workspaceInvites.id))
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("listLiveWorkspaceInvites"));
@@ -205,13 +232,14 @@ export const listLiveWorkspaceInvites = (
  * Revokes one live link of the member's workspace. The owner and admins may
  * revoke any of the workspace's links (`canManageInvites`), an admin link
  * the owner made included: a link is a key to the workspace, and anyone who
- * runs it may change the locks.
+ * runs it may change the locks. Answers the Slack person it was made for,
+ * if any, whose Members row no longer says Invited.
  */
 export const revokeWorkspaceInvite = (
   member: WorkspaceMember,
   inviteId: string,
 ): Effect.Effect<
-  void,
+  { readonly slackPersonId: string | null },
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceInviteNotFound | DatabaseError,
   Database
 > =>
@@ -224,7 +252,7 @@ export const revokeWorkspaceInvite = (
       eq(workspaceInvites.workspaceId, member.workspaceId),
     );
     const drizzle = drizzleOf(yield* Database);
-    yield* inTransaction(drizzle, (tx) =>
+    return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         // The invite row first, then the actor's: the lock order in
         // `workspaces.ts`. The person accepting this link at the same moment
@@ -247,12 +275,14 @@ export const revokeWorkspaceInvite = (
         const revoked = yield* tx
           .update(workspaceInvites)
           .set({ revokedAt: sql`now()` })
-          .where(and(thisInvite, liveInvite))
-          .returning({ id: workspaceInvites.id })
+          .where(and(thisInvite, isLiveInvite))
+          .returning({ slackPersonId: workspaceInvites.slackPersonId })
           .pipe(Effect.mapError(toDatabaseError));
-        return yield* revoked.length === 0
-          ? Effect.fail(new WorkspaceInviteNotFound())
-          : Effect.void;
+        const [row] = revoked;
+        if (row === undefined) {
+          return yield* new WorkspaceInviteNotFound();
+        }
+        return { slackPersonId: row.slackPersonId };
       }),
     );
   }).pipe(Effect.withSpan("revokeWorkspaceInvite"));
@@ -275,7 +305,7 @@ export const findInviteByCodeHash = (
       .select({ workspaceName: workspaces.name, role: workspaceInvites.role })
       .from(workspaceInvites)
       .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
-      .where(and(eq(workspaceInvites.codeHash, codeHash), liveInvite))
+      .where(and(eq(workspaceInvites.codeHash, codeHash), isLiveInvite))
       .pipe(Effect.mapError(toDatabaseError));
     if (invite === undefined) {
       return yield* new InviteNotValid();
@@ -287,6 +317,8 @@ export const findInviteByCodeHash = (
 interface AcceptedInvite {
   readonly workspace: WorkspaceOfMember;
   readonly alreadyMember: boolean;
+  /** The Slack person a link spent now was made for, whose Members row changes; else `null`. */
+  readonly slackPersonId: string | null;
 }
 
 /** The answer for a person who is already a member: their row, unchanged. */
@@ -296,6 +328,7 @@ const alreadyAMember = (
 ): AcceptedInvite => ({
   workspace: { id: workspace.id, name: workspace.name, role },
   alreadyMember: true,
+  slackPersonId: null,
 });
 
 /**
@@ -331,8 +364,9 @@ const alreadyAMember = (
  * old channels were deleted above: a conversation is not a channel someone
  * added them to, and its people are fixed.
  *
- * A single-use link (`isSingleUseInvite`) is marked used in the same
- * transaction as the row it wrote, so it lets in exactly one person.
+ * A single-use link (`isSingleUseInvite`: an admin or guest link, or one
+ * made for a Slack person) is marked used in the same transaction as the
+ * row it wrote, so it lets in exactly one person.
  */
 export const acceptInvite = (input: {
   readonly codeHash: string;
@@ -360,7 +394,8 @@ export const acceptInvite = (input: {
             workspaceName: workspaces.name,
             role: workspaceInvites.role,
             guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
-            isLive: sql<boolean>`${liveInvite}`,
+            slackPersonId: workspaceInvites.slackPersonId,
+            isLive: sql<boolean>`${isLiveInvite}`,
           })
           .from(workspaceInvites)
           .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
@@ -439,7 +474,7 @@ export const acceptInvite = (input: {
         // write holds no Slack row while it waits for a channel.
         yield* endSlackMatchesOf(tx, invite.workspaceId, input.userId);
 
-        if (isSingleUseInvite(invite.role)) {
+        if (isSingleUseInvite(invite.role, invite.slackPersonId !== null)) {
           yield* tx
             .update(workspaceInvites)
             .set({ usedAt: sql`now()` })
@@ -450,6 +485,7 @@ export const acceptInvite = (input: {
         return {
           workspace: { ...workspace, role: invite.role },
           alreadyMember: false,
+          slackPersonId: invite.slackPersonId,
         };
       }),
     );

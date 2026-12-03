@@ -28,6 +28,7 @@ import type {
   MatchSlackPersonRequest,
   SlackConnectPurpose,
   SlackLinkChoicesView,
+  SlackPeopleShow,
   SlackViewEncoded,
   ThemeChoice,
   UnreadViewEncoded,
@@ -556,12 +557,15 @@ export interface ZekeApi {
    * Creates an invite link that gives `role`. `guestAccessEndDay` is for a
    * guest link only (`YYYY-MM-DD`, as for `setGuestAccessEnd`); pass `null`
    * otherwise. The new link shows once, in `workspace.createdInvite`.
+   * `slackPersonId` names the person of Settings › Slack › Members it is
+   * made for, whose row then says "Invited" while it is live.
    */
   createInvite(
     accountId: string,
     workspaceId: string,
     role: GrantableRole,
     guestAccessEndDay: string | null,
+    slackPersonId?: string,
   ): Promise<MembersViewEncoded>;
   revokeInvite(
     accountId: string,
@@ -602,18 +606,22 @@ export interface ZekeApi {
   disconnectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
   /** Reads the people from Slack again. Owners and admins. */
   refreshSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
-  /** Loads the People tab's first page for a search (empty for everyone). */
+  /**
+   * Loads the first page of the Members tab with its filter, or of the
+   * Apps tab (`show`), for a search (empty for everyone).
+   */
   searchSlackPeople(
     accountId: string,
     workspaceId: string,
     query: string,
+    show: SlackPeopleShow,
   ): Promise<SlackViewEncoded>;
-  /** Loads the People tab's next page. */
+  /** Loads the Members or Apps tab's next page. */
   moreSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
   /**
-   * The window shows the People tab of the workspace on screen, or no
-   * longer does: hidden, the main process drops its people and reloads
-   * none.
+   * The window shows the Members or Apps tab of the workspace on screen,
+   * or no longer does: hidden, the main process drops its people and
+   * reloads none.
    */
   reportSlackPeopleShown(
     accountId: string,

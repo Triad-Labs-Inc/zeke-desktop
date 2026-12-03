@@ -49,6 +49,11 @@ export const inviteFields = {
   guestAccessEndsAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   /** The name of who created it, or `null` once that user is deleted. */
   createdByName: Schema.NullOr(Schema.String),
+  /**
+   * Made for one person of Settings › Slack › Members, so it works once
+   * (`isSingleUseInvite`). Left out otherwise, and by a server before it.
+   */
+  forSlackPerson: Schema.optionalKey(Schema.Literal(true)),
 };
 
 /**
@@ -88,6 +93,12 @@ export type InviteList = typeof InviteList.Type;
 export const CreateInviteRequest = Schema.Struct({
   role: GrantableRole,
   guestAccessEndsAt: Schema.optionalKey(Schema.NullOr(GuestAccessEndsAt)),
+  /**
+   * The Slack person (Settings › Slack › Members, their row's `id`) the
+   * link is made for, so their row says "Invited" while it is live. Kept
+   * only for one of the workspace's roster; a server before it ignores it.
+   */
+  slackPersonId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
 }).check(
   Schema.makeFilter((body) =>
     body.role !== "guest" && body.guestAccessEndsAt != null

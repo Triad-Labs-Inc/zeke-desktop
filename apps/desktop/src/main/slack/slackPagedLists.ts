@@ -2,7 +2,7 @@ import type { SlackStatus } from "@zeke/shared";
 import { isOnScreen, type SlackState } from "./slackLists.ts";
 
 /**
- * A paged tab of Settings › Slack (People, Channels) as the main process
+ * A paged tab of Settings › Slack (Members and Apps, Channels) as the main process
  * holds it: the pages loaded for one search, the rows whose action is
  * being saved and those whose action failed. Plain values and pure
  * functions over `SlackState` (`slackLists.ts`), told which tab by a
@@ -24,7 +24,11 @@ import { isOnScreen, type SlackState } from "./slackLists.ts";
  *   every change of the target). A failure is held as `unreachable`, with
  *   Try again, so it never starts again by itself.
  * - One search at a time, page after page; a new search starts again from
- *   the first page, and only the latest load counts.
+ *   the first page, and only the latest load counts. A search is its text
+ *   and its `filter` (what the tab reads besides the text, typed by its
+ *   kind and compared with the kind's `sameFilter`: the people tab's tab
+ *   and filter, `null` for Channels); either
+ *   changed is a new search.
  * - A reload of the search shown (after an action, `SlackChanged`, a live
  *   open or a passed check) keeps what is shown until its answer and asks
  *   for as many rows as are shown, so the pages loaded with Show more
@@ -41,8 +45,10 @@ import { isOnScreen, type SlackState } from "./slackLists.ts";
  */
 
 /** One tab's pages for one search, with its rows' actions. */
-export interface PagedList<Row, Failure, Extra> {
+export interface PagedList<Row, Failure, Extra, Filter> {
   readonly query: string;
+  /** What the search names besides its text, as the tab's kind reads it. */
+  readonly filter: Filter;
   readonly status: SlackStatus;
   readonly rows: ReadonlyArray<Row>;
   readonly nextCursor: string | null;
@@ -67,34 +73,44 @@ export interface PagedList<Row, Failure, Extra> {
 }
 
 /** The tab the window shows, and the search in its box, as it last asked. */
-export interface TabWish {
+export interface TabWish<Filter> {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly query: string;
+  readonly filter: Filter;
 }
 
 /** A paged tab: whether the window shows it, its ask, its pages, and its loads' numbers. */
-export interface PagedTab<Row, Failure, Extra> {
+export interface PagedTab<Row, Failure, Extra, Filter> {
   readonly shown: boolean;
   /**
    * The tab the window shows and the search in its box, as it last asked,
    * whether or not that workspace was on screen with a session then.
    */
-  readonly wanted: TabWish | undefined;
-  readonly list: PagedList<Row, Failure, Extra> | undefined;
+  readonly wanted: TabWish<Filter> | undefined;
+  readonly list: PagedList<Row, Failure, Extra, Filter> | undefined;
   readonly lastLoad: number;
 }
 
 /** How one tab sits in `SlackState`, and how its pages read. */
-export interface TabKind<Row extends { readonly id: string }, Failure, Extra, Page> {
-  readonly get: (state: SlackState) => PagedTab<Row, Failure, Extra>;
-  readonly set: (state: SlackState, tab: PagedTab<Row, Failure, Extra>) => SlackState;
+export interface TabKind<Row extends { readonly id: string }, Failure, Extra, Page, Filter> {
+  readonly get: (state: SlackState) => PagedTab<Row, Failure, Extra, Filter>;
+  readonly set: (state: SlackState, tab: PagedTab<Row, Failure, Extra, Filter>) => SlackState;
+  /** Whether two searches' filters are the same: a new filter is a new search. */
+  readonly sameFilter: (one: Filter, other: Filter) => boolean;
   /** The most rows a page holds. */
   readonly pageSize: number;
   /** The most rows a reload asks for. */
   readonly reloadMaxSize: number;
   readonly emptyExtra: Extra;
-  readonly readPage: (page: Page) => {
+  /**
+   * A page's rows and what else it says. `previous` is what the list held
+   * besides its rows, for a next page (Show more) only.
+   */
+  readonly readPage: (
+    page: Page,
+    previous: Extra | undefined,
+  ) => {
     readonly rows: ReadonlyArray<Row>;
     readonly nextCursor: string | null;
     readonly extra: Extra;
@@ -104,26 +120,27 @@ export interface TabKind<Row extends { readonly id: string }, Failure, Extra, Pa
 }
 
 /** A load of a tab to run. */
-export interface StartedTabLoad {
+export interface StartedTabLoad<Filter> {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly token: string;
   readonly number: number;
   readonly query: string;
+  readonly filter: Filter;
   readonly cursor: string | null;
   /** More than a page: a reload of the rows shown. */
   readonly limit: number | undefined;
 }
 
-export type TabRequest =
-  | { readonly kind: "search"; readonly query: string }
+export type TabRequest<Filter> =
+  | { readonly kind: "search"; readonly query: string; readonly filter: Filter }
   | { readonly kind: "reload" }
   | { readonly kind: "more" };
 
-const withList = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+const withList = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
-  list: PagedList<Row, Failure, Extra> | undefined,
+  list: PagedList<Row, Failure, Extra, Filter> | undefined,
 ) => kind.set(state, { ...kind.get(state), list });
 
 /**
@@ -131,8 +148,8 @@ const withList = <Row extends { readonly id: string }, Failure, Extra, Page>(
  * then its rows are dropped, a load out is forgotten, and so is its ask
  * (`wanted`), on screen or not.
  */
-export const withTabShown = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withTabShown = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
@@ -155,23 +172,31 @@ export const withTabShown = <Row extends { readonly id: string }, Failure, Extra
 };
 
 /** The window asks for the first page of `query` in the tab of `workspaceId` through `accountId`. */
-export const withTabWanted = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withTabWanted = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
   query: string,
-): SlackState => kind.set(state, { ...kind.get(state), wanted: { accountId, workspaceId, query } });
+  filter: Filter,
+): SlackState =>
+  kind.set(state, { ...kind.get(state), wanted: { accountId, workspaceId, query, filter } });
 
 /**
  * Starts the search the window asked for (`wanted`), if it names the
  * target, which has a token, and nothing is held for the tab (no page, no
  * load out, no failure): see the rules at the top.
  */
-export const startWantedTabLoad = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const startWantedTabLoad = <
+  Row extends { readonly id: string },
+  Failure,
+  Extra,
+  Page,
+  Filter,
+>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
-): readonly [StartedTabLoad | undefined, SlackState] => {
+): readonly [StartedTabLoad<Filter> | undefined, SlackState] => {
   const tab = kind.get(state);
   const wish = tab.wanted;
   if (
@@ -185,6 +210,7 @@ export const startWantedTabLoad = <Row extends { readonly id: string }, Failure,
   return startTabLoad(kind, kind.set(state, { ...tab, shown: true }), {
     kind: "search",
     query: wish.query,
+    filter: wish.filter,
   });
 };
 
@@ -201,11 +227,11 @@ export const startWantedTabLoad = <Row extends { readonly id: string }, Failure,
  * - `more`: the next page of the search shown, if there is one and no
  *   load is out.
  */
-export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
-  request: TabRequest,
-): readonly [StartedTabLoad | undefined, SlackState] => {
+  request: TabRequest<Filter>,
+): readonly [StartedTabLoad<Filter> | undefined, SlackState] => {
   const { target } = state;
   const tab = kind.get(state);
   const { list } = tab;
@@ -214,12 +240,13 @@ export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra
   }
   const token = target.token;
   const number = tab.lastLoad + 1;
-  const started = (query: string, cursor: string | null, limit?: number) => ({
+  const started = (query: string, filter: Filter, cursor: string | null, limit?: number) => ({
     accountId: target.accountId,
     workspaceId: target.workspaceId,
     token,
     number,
     query,
+    filter,
     cursor,
     limit,
   });
@@ -228,7 +255,7 @@ export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra
       return [undefined, state];
     }
     return [
-      started(list.query, list.nextCursor),
+      started(list.query, list.filter, list.nextCursor),
       kind.set(state, {
         ...tab,
         lastLoad: number,
@@ -236,22 +263,30 @@ export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra
       }),
     ];
   }
-  if (request.kind === "reload" && list === undefined) {
+  // A search names its own; a reload the one shown.
+  const asked = request.kind === "search" ? request : list === undefined ? undefined : list;
+  if (asked === undefined) {
     return [undefined, state];
   }
-  const query = request.kind === "search" ? request.query : (list?.query ?? "");
-  const same = list !== undefined && list.query === query;
+  const { query, filter } = asked;
+  const same = list !== undefined && list.query === query && kind.sameFilter(list.filter, filter);
   if (same && list.load?.more === true) {
     return [undefined, withList(kind, state, { ...list, reloadWanted: true })];
   }
   const shown = same ? list.rows.length : 0;
   return [
-    started(query, null, shown > kind.pageSize ? Math.min(shown, kind.reloadMaxSize) : undefined),
+    started(
+      query,
+      filter,
+      null,
+      shown > kind.pageSize ? Math.min(shown, kind.reloadMaxSize) : undefined,
+    ),
     kind.set(state, {
       ...tab,
       lastLoad: number,
       list: {
         query,
+        filter,
         status: same ? list.status : "loading",
         rows: same ? list.rows : [],
         nextCursor: same ? list.nextCursor : null,
@@ -273,8 +308,8 @@ export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra
  * rows and says `unreachable`, or `refused` for the person's role.
  * Answers whether a reload waited for this page and should run now.
  */
-export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   number: number,
   answer:
@@ -298,7 +333,7 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
       }),
     ];
   }
-  const page = kind.readPage(answer.page);
+  const page = kind.readPage(answer.page, list.load.more ? list.extra : undefined);
   const known = new Set(list.load.more ? list.rows.map((row) => row.id) : []);
   const inPage = new Set(page.rows.map((row) => row.id));
   const more = list.load.more;
@@ -328,12 +363,12 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
  * Changes the tab's list on the target `workspaceId` through `accountId`,
  * if it holds one; nothing otherwise.
  */
-export const withTabList = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withTabList = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
-  change: (list: PagedList<Row, Failure, Extra>) => PagedList<Row, Failure, Extra>,
+  change: (list: PagedList<Row, Failure, Extra, Filter>) => PagedList<Row, Failure, Extra, Filter>,
 ): SlackState => {
   const { list } = kind.get(state);
   if (list === undefined || !isOnScreen(state, accountId, workspaceId)) {
@@ -346,8 +381,8 @@ export const withTabList = <Row extends { readonly id: string }, Failure, Extra,
  * Marks row `rowId`'s action as being saved (its earlier failure goes), or
  * saved (`saving` false), on the target `workspaceId` through `accountId`.
  */
-export const withRowSaving = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withRowSaving = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
@@ -371,8 +406,8 @@ export const withRowSaving = <Row extends { readonly id: string }, Failure, Extr
  * no longer being saved, and it is `outdated` until a load started after
  * this brings it (the rules at the top).
  */
-export const withRowOutdated = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withRowOutdated = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
@@ -387,8 +422,8 @@ export const withRowOutdated = <Row extends { readonly id: string }, Failure, Ex
 };
 
 /** A row's action failed: its row says why. */
-export const withRowFailed = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withRowFailed = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
@@ -407,8 +442,8 @@ export const withRowFailed = <Row extends { readonly id: string }, Failure, Extr
  * longer lists it for the person, so it goes), on the target
  * `workspaceId` through `accountId`.
  */
-export const withRowReplaced = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
+export const withRowReplaced = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
   state: SlackState,
   accountId: string,
   workspaceId: string,
@@ -425,7 +460,9 @@ export const withRowReplaced = <Row extends { readonly id: string }, Failure, Ex
   }));
 
 /** What every tab's view says of its list. */
-export const listForView = <Row, Failure, Extra>(list: PagedList<Row, Failure, Extra>) => ({
+export const listForView = <Row, Failure, Extra, Filter>(
+  list: PagedList<Row, Failure, Extra, Filter>,
+) => ({
   query: list.query,
   status: list.status,
   hasMore: list.nextCursor !== null,

@@ -41,15 +41,15 @@ export interface TabDeps {
  * shows the tab. `fetchPage` asks the server for one page; `what` names
  * the tab's rows in the log ("Slack's people").
  */
-export const makeTabLoads = <Row extends { readonly id: string }, Failure, Extra, Page>(
-  kind: TabKind<Row, Failure, Extra, Page>,
-  fetchPage: (load: StartedTabLoad) => Effect.Effect<Page, SlackCallFailure>,
+export const makeTabLoads = <Row extends { readonly id: string }, Failure, Extra, Page, Filter>(
+  kind: TabKind<Row, Failure, Extra, Page, Filter>,
+  fetchPage: (load: StartedTabLoad<Filter>) => Effect.Effect<Page, SlackCallFailure>,
   what: string,
   deps: TabDeps,
 ) => {
   const { getState, modifyState, updateState, sessionFor, afterRefusal } = deps;
 
-  const runLoad = (load: StartedTabLoad): Effect.Effect<void> =>
+  const runLoad = (load: StartedTabLoad<Filter>): Effect.Effect<void> =>
     Effect.gen(function* () {
       const answer = yield* fetchPage(load).pipe(Effect.result);
       if (Result.isSuccess(answer)) {
@@ -81,7 +81,7 @@ export const makeTabLoads = <Row extends { readonly id: string }, Failure, Extra
       }
     });
 
-  const loadTab = (request: TabRequest): Effect.Effect<void> =>
+  const loadTab = (request: TabRequest<Filter>): Effect.Effect<void> =>
     Effect.gen(function* () {
       const started = yield* modifyState((current) => startTabLoad(kind, current, request));
       if (started !== undefined) {
@@ -90,7 +90,7 @@ export const makeTabLoads = <Row extends { readonly id: string }, Failure, Extra
     });
 
   /** Runs `request` for the workspace on screen through `accountId` only. */
-  const onScreen = (accountId: string, workspaceId: string, request: TabRequest) =>
+  const onScreen = (accountId: string, workspaceId: string, request: TabRequest<Filter>) =>
     Effect.gen(function* () {
       if ((yield* sessionFor(accountId, workspaceId)) !== undefined) {
         yield* loadTab(request);
@@ -98,20 +98,20 @@ export const makeTabLoads = <Row extends { readonly id: string }, Failure, Extra
     });
 
   return {
-    /** Loads the tab's first page for `query` (empty for everyone). */
-    search: (accountId: string, workspaceId: string, query: string) =>
+    /** Loads the tab's first page for `query` (empty for everyone) and `filter`. */
+    search: (accountId: string, workspaceId: string, query: string, filter: Filter) =>
       // A search comes from the tab on screen, whatever order its report
       // and the search reached this process in.
       // The ask is kept, so it starts once it can if it cannot now.
       updateState((current) =>
         withTabShown(
           kind,
-          withTabWanted(kind, current, accountId, workspaceId, query),
+          withTabWanted(kind, current, accountId, workspaceId, query, filter),
           accountId,
           workspaceId,
           true,
         ),
-      ).pipe(Effect.andThen(onScreen(accountId, workspaceId, { kind: "search", query }))),
+      ).pipe(Effect.andThen(onScreen(accountId, workspaceId, { kind: "search", query, filter }))),
     /** Loads the tab's next page. */
     more: (accountId: string, workspaceId: string) =>
       onScreen(accountId, workspaceId, { kind: "more" }),

@@ -5,6 +5,7 @@ import {
   MembersView,
   type MembersViewEncoded,
   WorkspaceId,
+  SlackPersonId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MembersChannel } from "../../ipc.ts";
@@ -42,6 +43,7 @@ const decodeCreateInvite = Schema.decodeUnknownOption(
     ...onWorkspace,
     role: GrantableRole,
     guestAccessEndDay: Schema.NullOr(CalendarDate),
+    slackPersonId: Schema.optionalKey(SlackPersonId),
   }).check(
     Schema.makeFilter((request) =>
       request.role !== "guest" && request.guestAccessEndDay !== null
@@ -111,6 +113,7 @@ export const makeMembersIpcHandlers = Effect.gen(function* () {
         request.workspaceId,
         request.role,
         request.guestAccessEndDay,
+        request.slackPersonId ?? null,
       ),
     ),
     [IpcChannel.revokeInvite]: withRequest(decodeRevokeInvite, "a revoke request", (request) =>

@@ -5,6 +5,7 @@ import {
   SlackConnectPurpose,
   slackChannelsQueryMaxLength,
   type SlackLinkChoicesView,
+  SlackPeopleShow,
   slackPeopleQueryMaxLength,
   SlackPersonId,
   SlackView,
@@ -41,6 +42,7 @@ const decodeSearch = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onWorkspace.fields,
     query: Schema.String.check(Schema.isMaxLength(slackPeopleQueryMaxLength)),
+    show: SlackPeopleShow,
   }),
 );
 /**
@@ -139,6 +141,7 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
               request.value.accountId,
               request.value.workspaceId,
               request.value.query,
+              request.value.show,
             )
           : refused("a Slack people search"),
       );

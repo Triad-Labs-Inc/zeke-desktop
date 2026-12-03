@@ -803,7 +803,7 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
       name: "reportSlackChannelsShown",
       arguments: [adaAccount.id, engineId, true],
     });
-    await user.click(within(page).getByRole("tab", { name: /^People/ }));
+    await user.click(within(page).getByRole("tab", { name: /^Members/ }));
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
         name: "reportSlackChannelsShown",

@@ -45,10 +45,37 @@ export interface FakeSlackPerson {
   match: { userId: string; name: string; how: "email" | "account" | "admin" } | null;
   /** An admin said "Not in Zeke" for them; `false` when left out. */
   pinned?: boolean;
+  /** A guest of the Slack workspace: off the Members tab. */
+  readonly guest?: boolean;
+  /** A live invite link was made for them from their row. */
+  invited?: boolean;
 }
 
-/** A fake person as the server answers them. */
-const answerOf = (person: FakeSlackPerson) => ({ ...person, pinned: person.pinned ?? false });
+/** A fake person as the server answers them (with no guest flag: the wire has none). */
+const answerOf = ({ guest: _guest, ...person }: FakeSlackPerson) => ({
+  ...person,
+  pinned: person.pinned ?? false,
+  invited: person.match === null && person.invited === true,
+});
+
+/** Whether the fake person is on the Members tab's roster. */
+const onRoster = (person: FakeSlackPerson) =>
+  person.kind === "person" && !person.external && person.guest !== true;
+
+/** Whether the fake person answers the Members tab's `filter`. */
+const fitsFilter = (person: FakeSlackPerson, filter: string | null) => {
+  const invited = person.match === null && person.invited === true;
+  switch (filter) {
+    case "inZeke":
+      return person.match !== null;
+    case "invited":
+      return invited;
+    case "notInZeke":
+      return person.match === null && !invited;
+    default:
+      return true;
+  }
+};
 
 /** The fake People tab's page size, small so tests page. */
 export const fakePeoplePageSize = 3;
@@ -114,6 +141,10 @@ export const installSlackRoutes = (server: FakeServer) => {
     peoplePageSize: fakePeoplePageSize,
     /** Each People request's `limit`, `null` for none. */
     peopleLimits: [] as Array<string | null>,
+    /** Each People request's `tab` and `filter`, `null` for none. */
+    peopleTabs: [] as Array<{ tab: string | null; filter: string | null }>,
+    /** Whether the server knows the Members and Apps tabs (`false`: one before them). */
+    peopleByTabs: true,
     /** The Slack channels a page holds when the request names no `limit`. */
     channelsPageSize: fakeChannelsPageSize,
     /** Each Channels request's `limit`, `null` for none. */
@@ -173,6 +204,12 @@ export const installSlackRoutes = (server: FakeServer) => {
             people: {
               readAt: connectedAt,
               count: listed.length,
+              ...(routes.peopleByTabs
+                ? {
+                    members: listed.filter(onRoster).length,
+                    apps: listed.filter((person) => person.kind === "app").length,
+                  }
+                : {}),
               ownPersonFound: listed.some((person) => person.match?.userId === userId),
             },
           }),
@@ -249,12 +286,22 @@ export const installSlackRoutes = (server: FakeServer) => {
       if (role === "guest") return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
       const query = (url.searchParams.get("query") ?? "").toLowerCase();
       const start = Number(url.searchParams.get("cursor") ?? "0");
-      const matching = peopleOf(workspaceId).filter((person) =>
-        person.name.toLowerCase().includes(query),
+      const tab = url.searchParams.get("tab");
+      const filter = url.searchParams.get("filter");
+      routes.peopleTabs.push({ tab, filter });
+      const byTabs = routes.peopleByTabs && tab !== null;
+      const inTab = (person: FakeSlackPerson) =>
+        !byTabs ||
+        (tab === "apps" ? person.kind === "app" : onRoster(person) && fitsFilter(person, filter));
+      const matching = peopleOf(workspaceId).filter(
+        (person) => inTab(person) && person.name.toLowerCase().includes(query),
       );
       routes.peopleLimits.push(url.searchParams.get("limit"));
       const size = Number(url.searchParams.get("limit") ?? routes.peoplePageSize);
       const page = matching.slice(start, start + size);
+      const roster = peopleOf(workspaceId).filter(onRoster);
+      const count = (choice: string) =>
+        roster.filter((person) => fitsFilter(person, choice)).length;
       return json(200, {
         _tag: "SlackPeoplePage",
         people: page.map(answerOf),
@@ -262,6 +309,17 @@ export const installSlackRoutes = (server: FakeServer) => {
         matchedUserIds: peopleOf(workspaceId).flatMap((person) =>
           person.match === null ? [] : [person.match.userId],
         ),
+        ...(byTabs ? { tab } : {}),
+        ...(byTabs && tab === "members" && start === 0
+          ? {
+              counts: {
+                all: roster.length,
+                inZeke: count("inZeke"),
+                invited: count("invited"),
+                notInZeke: count("notInZeke"),
+              },
+            }
+          : {}),
       });
     }
     if (action === "channels") {

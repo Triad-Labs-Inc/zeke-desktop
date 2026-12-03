@@ -46,6 +46,7 @@ import {
 import { makeChannelsActions } from "./slackChannelsActions.ts";
 import { noticeFor, slackNotices } from "./slackNotices.ts";
 import { makePeopleActions } from "./slackPeopleActions.ts";
+import type { PeopleShow } from "./slackPeopleLists.ts";
 
 export { slackNotices } from "./slackNotices.ts";
 
@@ -753,8 +754,16 @@ export class Slack extends Context.Service<
     disconnectOwn(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Reads the people from Slack again (owners and admins). */
     refreshFromSlack(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /** Loads the People tab's first page for `query` (empty for everyone). */
-    searchPeople(accountId: string, workspaceId: string, query: string): Effect.Effect<void>;
+    /**
+     * Loads the first page of the Members tab with a filter, or the Apps
+     * tab (`show`), for `query` (empty for everyone).
+     */
+    searchPeople(
+      accountId: string,
+      workspaceId: string,
+      query: string,
+      show: PeopleShow,
+    ): Effect.Effect<void>;
     /** Loads the People tab's next page. */
     morePeople(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** The window shows the People tab of the workspace on screen, or no longer does. */

@@ -1,0 +1,16 @@
+-- Makes the read of every workspace's people from Slack due again, from
+-- the first page, so the next hourly sweep (or a Refresh) reads
+-- `slack_people.full_member` for the rows saved before the column: until
+-- a read tells it, a person is off the Members tab, which would leave it
+-- empty after the deploy. It sets what `markSlackPeopleReadDue` in
+-- `src/slackPeopleReads.ts` sets; the sweep takes only the reads of
+-- connected workspaces, and gives a connected workspace with no row one
+-- of its own.
+--
+-- It is safe to run twice: it only touches a read that is not due, and
+-- leaves it due. A read already under way keeps its cursor and goes on
+-- where it is, so the pages it read before this migration wait for the
+-- next daily read (an accepted edge). A Worker from before this
+-- migration (a rollback) finds nothing new: it reads the people as
+-- before.
+UPDATE "slack_people_reads" SET "due" = true, "cursor" = NULL, "started_at" = now() WHERE NOT "due";

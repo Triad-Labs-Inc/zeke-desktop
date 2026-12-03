@@ -128,7 +128,7 @@ function SlackAvatar({
 }) {
   const isApp = author.kind === "app";
   const picture = useSlackPicture(author.slackPersonId, author.hasPicture);
-  // Tinted from their Slack person's id, as the People tab tints them,
+  // Tinted from their Slack person's id, as the Members tab tints them,
   // and on the neutral colour for an app, as there.
   return (
     <InitialAvatar

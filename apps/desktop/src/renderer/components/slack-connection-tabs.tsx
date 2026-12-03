@@ -1,16 +1,19 @@
+import type { SlackMembersFilter } from "@zeke/shared";
 import { slackChannelsQueryMaxLength } from "@zeke/shared/slackChannelLimits";
-import { slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
+import { slackMembersFilters, slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
 import { useState } from "react";
 import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { SlackChannels } from "./slack-channels.tsx";
-import { SlackPeople } from "./slack-people.tsx";
+import { SlackApps } from "./slack-apps.tsx";
+import { membersFilterWords, SlackMembers } from "./slack-people.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 
 /** The connection's tabs. */
-type ConnectionTab = "channels" | "people";
+type ConnectionTab = "channels" | "members" | "apps";
 
 /** A tab's count beside its name, read once by screen readers as "(29)". */
 function TabCount({ count }: { count: number | null }) {
@@ -27,11 +30,31 @@ function TabCount({ count }: { count: number | null }) {
   );
 }
 
+/** A count after a filter's name, read once by screen readers as "(3)". */
+function ChoiceCount({ count }: { count: number | undefined }) {
+  if (count === undefined) {
+    return null;
+  }
+  return (
+    <>
+      <span aria-hidden="true" className="ml-auto pl-3 text-muted-foreground tabular-nums">
+        {count}
+      </span>
+      <span className="sr-only"> ({count})</span>
+    </>
+  );
+}
+
 /**
  * The connection's tabs, each with its count (Channels first, then
- * People), and the active tab's search box at the end of their row. Only
- * the active tab is mounted, so the main process holds only its rows.
- * Settings keys it by the workspace, so another one starts afresh.
+ * Members and Apps), and the active tab's search box at the end of their
+ * row, each tab's search its own; on Members, its filter before the box
+ * (All, In Zeke, Invited, Not in Zeke, each with how many it holds once
+ * the first page said). A server before tabs has no Apps tab and no
+ * filter here: Members shows its pages as they come, as 0.1.10 did. Only
+ * the active tab is mounted, so the main process
+ * holds only its rows. Settings keys it by the workspace, so another one
+ * starts afresh.
  */
 export function ConnectionTabs({
   view,
@@ -40,6 +63,7 @@ export function ConnectionTabs({
   zekeChannels,
   canManage,
   canMatch,
+  canInvite,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
@@ -48,13 +72,32 @@ export function ConnectionTabs({
   zekeChannels: WorkspaceChannels | undefined;
   canManage: boolean;
   canMatch: boolean;
+  /** Whether the person may make a member invite link (owners and admins). */
+  canInvite: boolean;
 }) {
   const [tab, setTab] = useState<ConnectionTab>("channels");
   const [channelsQuery, setChannelsQuery] = useState(view.channels?.query ?? "");
-  const [peopleQuery, setPeopleQuery] = useState(view.people?.query ?? "");
+  const [membersQuery, setMembersQuery] = useState(
+    view.people?.show.tab === "members" ? view.people.query : "",
+  );
+  const [appsQuery, setAppsQuery] = useState(
+    view.people?.show.tab === "apps" ? view.people.query : "",
+  );
+  const [membersFilter, setMembersFilter] = useState<SlackMembersFilter>(
+    view.people?.show.tab === "members" ? view.people.show.filter : "all",
+  );
+  const peopleSummary = view.connection?.people;
+  // A server that lists by tab says how many each holds (`null` for a
+  // guest, who has no tabs here); one before tabs says neither, and then
+  // Members shows its pages as they come, with no filter, and no Apps tab.
+  const byTabs = peopleSummary?.members !== undefined;
+  // The counts of the Members tab's first page, while it is the one held:
+  // the tab's own count follows them, so the two never disagree.
+  const counts = view.people?.show.tab === "members" ? view.people.counts : null;
+  const shownTab = tab === "apps" && !byTabs ? "members" : tab;
   return (
     <Tabs<ConnectionTab>
-      value={tab}
+      value={shownTab}
       onValueChange={(value) => {
         if (value !== null) setTab(value);
       }}
@@ -65,12 +108,21 @@ export function ConnectionTabs({
             Channels
             <TabCount count={view.connection?.channels?.count ?? null} />
           </TabsTrigger>
-          <TabsTrigger value="people">
-            People
-            <TabCount count={view.connection?.people?.count ?? null} />
+          <TabsTrigger value="members">
+            Members
+            {/* A server before tabs counts everyone, whom Members then shows. */}
+            <TabCount
+              count={counts?.all ?? peopleSummary?.members ?? peopleSummary?.count ?? null}
+            />
           </TabsTrigger>
+          {byTabs ? (
+            <TabsTrigger value="apps">
+              Apps
+              <TabCount count={peopleSummary?.apps ?? null} />
+            </TabsTrigger>
+          ) : null}
         </TabsList>
-        {tab === "channels" ? (
+        {shownTab === "channels" ? (
           <SearchInput
             key="channels"
             label="Search channels"
@@ -79,20 +131,52 @@ export function ConnectionTabs({
             onValueChange={setChannelsQuery}
             maxLength={slackChannelsQueryMaxLength}
           />
+        ) : shownTab === "members" ? (
+          <div className="flex shrink-0 items-center gap-2">
+            {byTabs ? (
+              <Select
+                value={membersFilter}
+                onValueChange={(value) => {
+                  const chosen = slackMembersFilters.find((choice) => choice === value);
+                  if (chosen !== undefined) setMembersFilter(chosen);
+                }}
+              >
+                <SelectTrigger aria-label="Show members" className="min-w-[110px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {slackMembersFilters.map((choice) => (
+                    <SelectItem key={choice} value={choice} label={membersFilterWords[choice]}>
+                      {membersFilterWords[choice]}
+                      <ChoiceCount count={counts?.[choice]} />
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+            <SearchInput
+              key="members"
+              label="Search members"
+              className="w-[220px]"
+              value={membersQuery}
+              onValueChange={setMembersQuery}
+              maxLength={slackPeopleQueryMaxLength}
+            />
+          </div>
         ) : (
           <SearchInput
-            key="people"
-            label="Search people"
+            key="apps"
+            label="Search apps"
             className="w-[220px] shrink-0"
-            value={peopleQuery}
-            onValueChange={setPeopleQuery}
+            value={appsQuery}
+            onValueChange={setAppsQuery}
             maxLength={slackPeopleQueryMaxLength}
           />
         )}
       </div>
       {/* Each tab's content is drawn only while it is active: it tells the main process. */}
       <TabsContent value="channels">
-        {tab === "channels" ? (
+        {shownTab === "channels" ? (
           <SlackChannels
             view={view}
             slack={slack}
@@ -102,16 +186,23 @@ export function ConnectionTabs({
           />
         ) : null}
       </TabsContent>
-      <TabsContent value="people">
-        {tab === "people" ? (
-          <SlackPeople
+      <TabsContent value="members">
+        {shownTab === "members" ? (
+          <SlackMembers
             view={view}
             slack={slack}
             members={members}
             canMatch={canMatch}
-            query={peopleQuery}
+            // A server before tabs would make such a link for anyone: it
+            // knows no person on it, so the link would not work once.
+            canInvite={canInvite && byTabs}
+            query={membersQuery}
+            filter={byTabs ? membersFilter : "all"}
           />
         ) : null}
+      </TabsContent>
+      <TabsContent value="apps">
+        {shownTab === "apps" ? <SlackApps view={view} slack={slack} query={appsQuery} /> : null}
       </TabsContent>
     </Tabs>
   );

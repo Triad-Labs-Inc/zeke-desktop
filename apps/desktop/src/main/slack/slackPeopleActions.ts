@@ -27,6 +27,7 @@ export const makePeopleActions = (deps: TabDeps & { readonly server: ServerApi["
         query: load.query,
         cursor: load.cursor,
         ...(load.limit === undefined ? {} : { limit: load.limit }),
+        show: load.filter,
       }),
     "Slack's people",
     deps,
@@ -96,7 +97,7 @@ export const makePeopleActions = (deps: TabDeps & { readonly server: ServerApi["
     });
 
   return {
-    /** Loads the People tab's first page for `query` (empty for everyone). */
+    /** Loads the first page of a show (Members with a filter, or Apps) for `query` (empty for everyone). */
     searchPeople: loads.search,
     /** Loads the People tab's next page. */
     morePeople: loads.more,

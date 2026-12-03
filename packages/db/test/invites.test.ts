@@ -224,6 +224,7 @@ describe("acceptInvite", () => {
             assert.deepStrictEqual(result, {
               workspace: { id: team.workspaceId, name: "Team", role: "member" },
               alreadyMember: false,
+              slackPersonId: null,
             });
             assert.deepStrictEqual(yield* listWorkspacesOf(userId), [result.workspace]);
           }
@@ -258,7 +259,11 @@ describe("acceptInvite", () => {
 
           // Ada again, as after a lost answer: she is in, and nothing changes.
           const retry = yield* acceptInvite({ codeHash, userId: ada });
-          assert.deepStrictEqual(retry, { workspace: joined.workspace, alreadyMember: true });
+          assert.deepStrictEqual(retry, {
+            workspace: joined.workspace,
+            alreadyMember: true,
+            slackPersonId: null,
+          });
           assert.deepStrictEqual(yield* memberRows(team.workspaceId, ada), rows);
         }),
       ),
@@ -276,6 +281,7 @@ describe("acceptInvite", () => {
           assert.deepStrictEqual(result, {
             workspace: { id: team.workspaceId, name: "Team", role: "guest" },
             alreadyMember: true,
+            slackPersonId: null,
           });
           assert.strictEqual((yield* memberRows(team.workspaceId, team.guest))[0]?.role, "guest");
           // The link still works for the person it was meant for.
@@ -306,6 +312,7 @@ describe("acceptInvite", () => {
           assert.deepStrictEqual(result, {
             workspace: { id: team.workspaceId, name: "Team", role: "member" },
             alreadyMember: false,
+            slackPersonId: null,
           });
           assert.deepStrictEqual(yield* memberRows(team.workspaceId, ada), [
             { role: "member", accessEndsAt: null },
@@ -378,6 +385,7 @@ describe("acceptInvite", () => {
             assert.deepStrictEqual(yield* acceptInvite({ codeHash, userId: team.member }), {
               workspace: { id: team.workspaceId, name: "Team", role: "member" },
               alreadyMember: true,
+              slackPersonId: null,
             });
           }
           assert.deepStrictEqual(yield* memberRows(team.workspaceId, team.member), [
@@ -596,7 +604,11 @@ describe("revokeWorkspaceInvite and acceptInvite at the same moment", () => {
                   );
 
             // Neither fails, so neither was aborted as a deadlock.
-            assert.deepStrictEqual(revoked, Exit.void, `round ${round}`);
+            assert.deepStrictEqual(
+              revoked,
+              Exit.succeed({ slackPersonId: null }),
+              `round ${round}`,
+            );
             assert.deepStrictEqual(accepted, Exit.succeed(alreadyAdmin(team.workspaceId)));
             const newcomer = yield* insertUser("Newcomer");
             const refused = yield* Effect.flip(
@@ -616,6 +628,7 @@ describe("revokeWorkspaceInvite and acceptInvite at the same moment", () => {
 const alreadyAdmin = (workspaceId: string) => ({
   workspace: { id: workspaceId, name: "Team", role: "admin" as const },
   alreadyMember: true,
+  slackPersonId: null,
 });
 
 describe("the workspace_invites table", () => {

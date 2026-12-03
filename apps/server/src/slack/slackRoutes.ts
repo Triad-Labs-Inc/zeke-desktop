@@ -1,5 +1,5 @@
 import type { TokensRevokedEvent } from "@slack/types";
-import type { SlackChannelEvent } from "@zeke/db";
+import type { SlackChannelEvent, SlackPeopleListing } from "@zeke/db";
 import {
   FinishSlackConnectRequest,
   InvalidWorkspaceRequest,
@@ -20,6 +20,9 @@ import {
   slackEventsPath,
   slackOAuthCallbackPath,
   SlackPeoplePage,
+  SlackMembersFilter,
+  slackMembersFilters,
+  SlackPeopleTab,
   slackPeoplePageSize,
   slackPeopleQueryMaxLength,
   slackPeopleReloadMaxSize,
@@ -145,6 +148,40 @@ const peopleLimitOf = (raw: string | null) => {
   return limit >= 1 && limit <= slackPeopleReloadMaxSize ? limit : undefined;
 };
 
+const invalidPeopleTab = new InvalidWorkspaceRequest({
+  message: `Ask for the tab "members", with a filter (${slackMembersFilters.join(", ")}), or "apps".`,
+});
+
+/** The people's `tab` and `filter`, each left out or one the Schemas name. */
+const decodePeopleTab = Schema.decodeUnknownOption(
+  Schema.Struct({
+    tab: Schema.optionalKey(SlackPeopleTab),
+    filter: Schema.optionalKey(SlackMembersFilter),
+  }),
+);
+
+/**
+ * The listing and filter of a people page: no tab (every person, as
+ * desktop 0.1.10 and earlier ask), `members` with or without a filter, or
+ * `apps`. `undefined` for anything else, a filter off the Members tab
+ * included.
+ */
+const peopleListingOf = (search: URLSearchParams): SlackPeopleListing | undefined => {
+  const named: Record<string, string> = {};
+  for (const key of ["tab", "filter"]) {
+    const value = search.get(key);
+    if (value !== null) named[key] = value;
+  }
+  const decoded = Option.getOrUndefined(decodePeopleTab(named));
+  if (decoded === undefined || (decoded.filter !== undefined && decoded.tab !== "members")) {
+    return undefined;
+  }
+  if (decoded.tab === undefined) return { kind: "everyone" };
+  return decoded.tab === "members"
+    ? { kind: "members", filter: decoded.filter ?? "all" }
+    : { kind: "apps" };
+};
+
 const invalidChannelsLimit = new InvalidWorkspaceRequest({
   message: `Ask for 1 to ${slackChannelsReloadMaxSize} channels.`,
 });
@@ -244,7 +281,7 @@ const refreshPeople = (rawWorkspaceId: string) =>
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
-/** `GET /api/workspaces/<id>/slack/people?query&cursor&limit`. */
+/** `GET /api/workspaces/<id>/slack/people?query&cursor&limit&tab&filter`. */
 const listPeople = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
@@ -258,10 +295,15 @@ const listPeople = (rawWorkspaceId: string) =>
     if (limit === undefined) {
       return yield* invalidPeopleLimit;
     }
+    const listing = peopleListingOf(search);
+    if (listing === undefined) {
+      return yield* invalidPeopleTab;
+    }
     const page = yield* (yield* Slack).people(member, {
       query,
       cursor: search.get("cursor"),
       limit,
+      listing,
     });
     return yield* encodePeoplePage(page, privateResponse);
   });
