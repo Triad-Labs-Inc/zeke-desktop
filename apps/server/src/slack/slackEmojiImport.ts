@@ -264,9 +264,10 @@ export const makeSlackEmojiImport = (deps: SlackEmojiImportDeps) => {
       const started = yield* run(
         startSlackEmojiImport(member, { entries, isAllowedAddress: isSlackEmojiAddress }),
       ).pipe(Effect.catchTags(writeFailures));
-      if (started.started) {
-        // One with nothing to add ends at its first step.
+      if (started.started && started.running) {
         yield* deps.enqueue([started.importId]);
+      }
+      if (started.started) {
         yield* deps.tellChanged(member.workspaceId);
       }
       return yield* status(member);

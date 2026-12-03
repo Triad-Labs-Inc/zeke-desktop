@@ -1404,7 +1404,10 @@ and `slackEmojiPlan.ts`, the import's steps the header of
   knows (`slack_emoji_names`, written by the import and kept when the
   emoji is removed in Zeke, so taking back a reaction that went to Slack
   takes it back there too), with the person's account; a Zeke-only one
-  stays in Zeke and needs no account. After connecting another Slack
+  stays in Zeke and needs no account. The rule is by name alone: a Zeke
+  emoji added by hand under the name of a removed Slack-imported one
+  reacts in Slack by that name (Slack shows its own picture). After
+  connecting another Slack
   workspace a kept name may be unknown there: Slack's refusal shows as
   "Not sent to Slack".
   From Slack, a custom reaction is kept by name (`reactionOfSlackName`).

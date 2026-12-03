@@ -53,8 +53,12 @@ export class OtherSiteRefused extends Schema.TaggedError<
 const refused = (reason: "not-allowed" | "too-large" | "failed") =>
   new OtherSiteRefused({ reason });
 
-/** A `Retry-After` in whole seconds, kept between 1 and an hour; a minute when missing or not a number. */
-const retryAfterSecondsOf = (header: string | null) => {
+/**
+ * A `Retry-After` in whole seconds, kept between 1 and an hour; a minute
+ * when missing or not a number. The one reading of it, for another site's
+ * answer and Slack's alike.
+ */
+export const retryAfterSecondsOf = (header: string | null) => {
   const seconds = header === null ? Number.NaN : Number(header.trim());
   return Number.isInteger(seconds) ? Math.min(Math.max(seconds, 1), 3600) : 60;
 };

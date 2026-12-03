@@ -146,6 +146,8 @@ export interface SlackEmojiImportStarted {
   readonly started: boolean;
   /** Whether it changed the workspace's emoji at once (aliases of emoji imported before). */
   readonly emojiChanged: boolean;
+  /** Whether it runs: it has emoji to add, so its steps are to be sent. One with none is done at once. */
+  readonly running: boolean;
 }
 
 /** The items' inserts, a few hundred rows a statement. */
@@ -186,7 +188,7 @@ export const startSlackEmojiImport = (
           )
           .pipe(Effect.mapError(toDatabaseError));
         if (running !== undefined) {
-          return { importId: running.id, started: false, emojiChanged: false };
+          return { importId: running.id, started: false, emojiChanged: false, running: true };
         }
         // A name of an emoji imported from Slack is already there; any other
         // name of the workspace's own is a clash.
@@ -271,6 +273,7 @@ export const startSlackEmojiImport = (
           importId: created.id,
           started: true,
           emojiChanged: plan.aliasesOfExisting.length > 0,
+          running: !done,
         };
       }),
     );

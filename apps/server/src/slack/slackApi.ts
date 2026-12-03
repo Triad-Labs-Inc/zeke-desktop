@@ -10,6 +10,7 @@ import {
   fetchPicture,
   followRedirects,
   type Picture,
+  retryAfterSecondsOf,
   type PictureRules,
 } from "../otherSiteFetch.ts";
 
@@ -290,7 +291,9 @@ const fetchSlackFile = (
       case "body":
         return { body: answer.body, length: answer.length };
       case "rate-limited":
-        return yield* new SlackRateLimited({ retryAfterSeconds: retryAfterOf(answer.retryAfter) });
+        return yield* new SlackRateLimited({
+          retryAfterSeconds: retryAfterSecondsOf(answer.retryAfter),
+        });
       case "unavailable":
         return yield* new SlackUnavailable();
       default:
@@ -442,19 +445,13 @@ const unavailableCodes = new Set([
   "update_failed",
 ]);
 
-/** Slack's `Retry-After`, in seconds, kept between 1 and an hour; a minute when missing. */
-export const retryAfterOf = (header: string | null) => {
-  const seconds = header === null ? Number.NaN : Number(header.trim());
-  return Number.isInteger(seconds) ? Math.min(Math.max(seconds, 1), 3600) : 60;
-};
-
 /** The failure an `ok: false` answer's `error` code stands for. */
 const failureOfCode = (code: string, retryAfter: string | null): SlackCallFailure => {
   if (revokedCodes.has(code)) return new SlackTokenRevoked();
   if (code === "missing_scope") return new SlackMissingScope();
   if (notInChannelCodes.has(code)) return new SlackNotInChannel();
   if (code === "ratelimited")
-    return new SlackRateLimited({ retryAfterSeconds: retryAfterOf(retryAfter) });
+    return new SlackRateLimited({ retryAfterSeconds: retryAfterSecondsOf(retryAfter) });
   if (unavailableCodes.has(code)) return new SlackUnavailable();
   // Slack's codes are short lowercase words; anything else is not one.
   return new SlackRefused({ code: /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unknown" });
@@ -526,7 +523,9 @@ export const callSlack = <A>(
       }),
     );
     if (response.status === 429) {
-      return yield* new SlackRateLimited({ retryAfterSeconds: retryAfterOf(response.retryAfter) });
+      return yield* new SlackRateLimited({
+        retryAfterSeconds: retryAfterSecondsOf(response.retryAfter),
+      });
     }
     if (response.status !== 200 || response.body === undefined) {
       return yield* new SlackUnavailable();
