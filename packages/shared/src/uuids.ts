@@ -5,6 +5,3 @@
  * an id the same way without bundling Effect.
  */
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Whether `value` is a whole UUID. */
-export const isUuid = (value: string) => uuidPattern.test(value);

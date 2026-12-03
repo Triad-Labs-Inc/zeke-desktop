@@ -1,7 +1,7 @@
 import { slackLengthOf, slackTextMaxLength } from "@zeke/shared/slackText";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -1031,8 +1031,8 @@ export const readSlackJobFacts = (
         deleted: row.deleted === true,
         parentMessageId: row.parent_message_id,
         alsoInChannel: row.also_in_channel === true,
-        mentionedUserIds: mentionedIdsOf(row.mentions, "userIds"),
-        mentionedSlackPeople: mentionedIdsOf(row.mentions, "slackPeople"),
+        mentionedUserIds: mentionedUserIdsOf(row.mentions),
+        mentionedSlackPeople: mentionedSlackPeopleOf(row.mentions),
         fileCount: row.file_count ?? 0,
         files: jobFilesOf(row.files),
       },
@@ -1061,24 +1061,29 @@ const jobFilesOf = (files: unknown): ReadonlyArray<SlackJobFile> =>
     : [];
 
 /**
- * The ids a stored `mentions` names under `key` (its members, or its
- * people only in Slack), read loosely: nothing for anything else.
+ * The ids a stored `mentions` names (`StoredMentions`), read loosely: none
+ * for a value of another shape.
  */
-const mentionedIdsOf = (
-  mentions: unknown,
-  key: "userIds" | "slackPeople",
-): ReadonlyArray<string> => {
-  if (typeof mentions !== "object" || mentions === null) {
-    return [];
-  }
-  let ids: unknown = undefined;
-  if (key === "userIds" && "userIds" in mentions) {
-    ids = mentions.userIds;
-  } else if (key === "slackPeople" && "slackPeople" in mentions) {
-    ids = mentions.slackPeople;
-  }
-  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
-};
+const StoredMentionIds = Schema.Struct({
+  userIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  slackPeople: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+const decodeMentionIds = Schema.decodeUnknownOption(StoredMentionIds);
+
+/** The Zeke users a stored `mentions` names. */
+const mentionedUserIdsOf = (mentions: unknown): ReadonlyArray<string> =>
+  Option.match(decodeMentionIds(mentions), {
+    onNone: () => [],
+    onSome: (ids) => ids.userIds ?? [],
+  });
+
+/** The people only in Slack a stored `mentions` names, by their Slack person's id. */
+const mentionedSlackPeopleOf = (mentions: unknown): ReadonlyArray<string> =>
+  Option.match(decodeMentionIds(mentions), {
+    onNone: () => [],
+    onSome: (ids) => ids.slackPeople ?? [],
+  });
 
 /** A member a Zeke text mentions, as Slack will name them. */
 export interface SlackMentionPerson {

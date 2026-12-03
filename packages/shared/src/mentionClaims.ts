@@ -4,6 +4,7 @@ import {
   type MessageBlock,
   type MessageInline,
 } from "./messageMarkdown.ts";
+import { excerptOf } from "./messageText.ts";
 
 /**
  * What a message's text claims to mention, and its tokens written as
@@ -133,7 +134,28 @@ export const plainMessageText = (
     .join("\n");
 };
 
-/** The people of a message's mentions, as far as {@link withSlackNamesWritten} reads them. */
+/**
+ * The characters that can start Zeke formatting or a token inside a line,
+ * or end one (a trailing `\` escapes what follows).
+ */
+const markdownCharacters = /[\\`*_~[\]<>]/g;
+
+/**
+ * `text` as words that read as themselves wherever they are written: each
+ * character that could format it, start or end a token, or escape its
+ * neighbour after a backslash. The one escape of a name written into a
+ * message's Markdown (Slack's converter, {@link writtenExcerptOf}).
+ */
+export const plainWords = (text: string) =>
+  text.replace(markdownCharacters, (character) => `\\${character}`);
+
+/** The Slack names of the people only in Slack a message mentions, by their Slack person's id. */
+export type SlackNames = ReadonlyMap<string, string>;
+
+/** No one only in Slack. */
+export const noSlackNames: SlackNames = new Map();
+
+/** The people of a message's mentions, as far as {@link slackNamesOf} reads them. */
 interface MentionedPeople {
   readonly people: ReadonlyArray<{
     readonly userId: string;
@@ -142,34 +164,73 @@ interface MentionedPeople {
   }>;
 }
 
+/** The Slack names of the people only in Slack (`slack`) that `mentions` names. */
+export const slackNamesOf = (mentions: MentionedPeople | null): SlackNames => {
+  const inSlack = (mentions?.people ?? []).filter((person) => person.slack === true);
+  return inSlack.length === 0
+    ? noSlackNames
+    : new Map(inSlack.map((person) => [person.userId, person.name] as const));
+};
+
+/** A token cut off by the excerpt's end (`<@0a1b` with no `>`). */
+const halfToken = /<[@!][A-Za-z0-9_-]*$/;
+
 /**
- * `text` with each token that counts of someone only in Slack whom
- * `mentions` names (`slack`) written as `@` and their Slack name, for the
- * one place that shows a message's text without its mentions: a reply's
- * excerpt of its parent, which the window reads with the people at hand
- * only. A `<` in the name is written `‹`, so a name can never make a
- * token there. Every other token stays as it is. `text` itself when
- * `mentions` names nobody only in Slack.
+ * A reply's excerpt of its parent's `text`, the one way every place builds
+ * it (the server's read, and the desktop app's run, thread and send
+ * queue): first cut as the server cuts it (`excerptOf`, Postgres'
+ * `left()`; `cut` says whether the parent's own text was longer), then
+ * each token that counts of someone only in Slack (`slackNames`) written
+ * as `@` and their name: the window reads an excerpt with the people at
+ * hand only, which never hold them. The name is written as
+ * {@link plainWords} writes it, and its `@` after a backslash where the
+ * text has a `<` just before it, so it can never make a token or change
+ * how its neighbours read; a token the cut left half written is dropped,
+ * so no part of an id shows. With no Slack name, the excerpt is
+ * `excerptOf`'s exactly, so excerpts the server answered before stay as
+ * they were.
+ *
+ * The server's read passes the excerpt Postgres already cut, which
+ * `excerptOf` keeps whole, and takes `cut` from Postgres.
  */
-export const withSlackNamesWritten = (text: string, mentions: MentionedPeople | null): string => {
-  const names = new Map(
-    (mentions?.people ?? [])
-      .filter((person) => person.slack === true)
-      .map((person) => [person.userId, person.name] as const),
-  );
-  if (names.size === 0) {
-    return text;
+export const writtenExcerptOf = (
+  text: string,
+  slackNames: SlackNames,
+): { readonly excerpt: string; readonly cut: boolean } => {
+  const { excerpt, cut } = excerptOf(text);
+  if (slackNames.size === 0) {
+    return { excerpt, cut };
   }
   // Line breaks read as `\n`, as `countedMentions` counts them.
-  const source = text.replace(/\r\n?/g, "\n");
+  const source = excerpt.replace(/\r\n?/g, "\n");
   let written = "";
   let from = 0;
   for (const { token, start, end } of countedMentions(source)) {
-    const name = token.kind === "person" ? names.get(token.userId) : undefined;
+    const name = token.kind === "person" ? slackNames.get(token.userId) : undefined;
     if (name !== undefined) {
-      written += `${source.slice(from, start)}@${name.replaceAll("<", "‹")}`;
+      const at = source[start - 1] === "<" ? "\\@" : "@";
+      written += `${source.slice(from, start)}${at}${plainWords(name)}`;
       from = end;
     }
   }
-  return written + source.slice(from);
+  return { excerpt: written + source.slice(from).replace(halfToken, ""), cut };
 };
+
+/** What a reply's excerpt of its parent is built from ({@link writtenExcerptOf}). */
+export interface ParentText {
+  readonly text: string;
+  readonly slackNames: SlackNames;
+}
+
+/** A parent with no text (deleted, or not on this computer): an empty excerpt. */
+export const noParentText: ParentText = { text: "", slackNames: noSlackNames };
+
+/** What a reply's excerpt is built from, of a parent message: its text and Slack names. */
+export const parentTextOf = (message: {
+  readonly text: string;
+  readonly mentions: MentionedPeople | null;
+}): ParentText => ({ text: message.text, slackNames: slackNamesOf(message.mentions) });
+
+/** {@link writtenExcerptOf} of a {@link ParentText}. */
+export const excerptOfParent = (parent: ParentText) =>
+  writtenExcerptOf(parent.text, parent.slackNames);

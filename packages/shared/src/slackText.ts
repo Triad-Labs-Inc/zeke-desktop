@@ -1,11 +1,16 @@
-import { type MentionClaims, mentionClaimsOf, plainMessageText } from "./mentionClaims.ts";
+import {
+  type MentionClaims,
+  mentionClaimsOf,
+  plainMessageText,
+  plainWords,
+} from "./mentionClaims.ts";
 import { blocksWithSpacing, type MessageBlock, type MessageInline } from "./messageMarkdown.ts";
 import { safeLinkUrl } from "./messageLinks.ts";
 import { channelToken, hereToken, maxMentionedPeople, personToken } from "./mentionTokens.ts";
 import { messageMaxLength } from "./messageText.ts";
 import { reactionEmojiOf } from "./reactionEmoji.ts";
 import { slackEmojiNames } from "./slackEmojiNames.ts";
-import { isUuid } from "./uuids.ts";
+import { uuidPattern } from "./uuids.ts";
 
 /**
  * Slack's message text (its `mrkdwn`) read into Zeke's Markdown subset
@@ -97,12 +102,6 @@ export const slackUserIdsIn = (text: string): ReadonlyArray<string> => {
 
 const decodeEntities = (text: string) =>
   text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-
-/** The characters that can start Zeke formatting or a token inside a line. */
-const markdownCharacters = /[\\`*_~[\]<>]/g;
-
-/** `text` with every character that could format it made plain: for names and labels. */
-const plain = (text: string) => text.replace(markdownCharacters, (character) => `\\${character}`);
 
 const skinTones: Readonly<Record<string, string>> = {
   "skin-tone-2": "\u{1F3FB}",
@@ -206,7 +205,7 @@ class Converter {
     }
     if (target.startsWith("#")) {
       const name = label ?? "channel";
-      return `#${plain(name.startsWith("#") ? name.slice(1) : name)}`;
+      return `#${plainWords(name.startsWith("#") ? name.slice(1) : name)}`;
     }
     if (target.startsWith("!")) {
       return this.special(target.slice(1), label);
@@ -214,12 +213,12 @@ class Converter {
     const url = decodeEntities(target);
     const safe = safeLinkUrl(url);
     if (safe === undefined) {
-      return plain(label ?? url);
+      return plainWords(label ?? url);
     }
     if (label === undefined || label === "" || label === url) {
       return linkTarget(safe);
     }
-    return `[${plain(label)}](${linkTarget(safe)})`;
+    return `[${plainWords(label)}](${linkTarget(safe)})`;
   }
 
   private person(slackUserId: string, label: string | undefined) {
@@ -227,7 +226,7 @@ class Converter {
     const tokenId =
       found?.kind === "member"
         ? found.userId
-        : found?.kind === "slack-person" && isUuid(found.id)
+        : found?.kind === "slack-person" && uuidPattern.test(found.id)
           ? found.id
           : undefined;
     if (tokenId !== undefined) {
@@ -237,7 +236,7 @@ class Converter {
       }
     }
     const name = found !== undefined && found.kind !== "member" ? found.name : (label ?? "someone");
-    return `@${plain(name.startsWith("@") ? name.slice(1) : name)}`;
+    return `@${plainWords(name.startsWith("@") ? name.slice(1) : name)}`;
   }
 
   private special(command: string, label: string | undefined) {
@@ -252,12 +251,12 @@ class Converter {
         return hereToken;
       case "subteam": {
         const shown = label ?? "@group";
-        return `@${plain(shown.startsWith("@") ? shown.slice(1) : shown)}`;
+        return `@${plainWords(shown.startsWith("@") ? shown.slice(1) : shown)}`;
       }
       case "date":
-        return plain(label ?? parts[1] ?? "");
+        return plainWords(label ?? parts[1] ?? "");
       default:
-        return label === undefined ? "" : plain(label);
+        return label === undefined ? "" : plainWords(label);
     }
   }
 

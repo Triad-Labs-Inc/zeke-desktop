@@ -1,6 +1,5 @@
-import { withSlackNamesWritten } from "@zeke/shared/mentionClaims";
+import { excerptOfParent, type ParentText, parentTextOf } from "@zeke/shared/mentionClaims";
 import {
-  excerptOf,
   isDroppedMessage,
   type Message,
   type MessageFile,
@@ -410,11 +409,12 @@ const withExcerptOf = (
       };
 
 /**
- * A reply's mark with its parent's excerpt taken from `parentText`, the
- * parent's newer text after an edit; `message` itself when nothing changes.
+ * A reply's mark with its parent's excerpt taken from `parent`, the
+ * parent's newer text after an edit (`writtenExcerptOf`); `message` itself
+ * when nothing changes.
  */
-const withParentText = (message: MessageViewEncoded, parentText: string): MessageViewEncoded => {
-  const { excerpt, cut } = excerptOf(parentText);
+const withParentText = (message: MessageViewEncoded, parent: ParentText): MessageViewEncoded => {
+  const { excerpt, cut } = excerptOfParent(parent);
   return withExcerptOf(message, { parentExcerpt: excerpt, parentExcerptCut: cut });
 };
 
@@ -442,7 +442,7 @@ export const withChangedMessages = (
   let next: Array<MessageViewEncoded> | undefined;
   // The text each changed parent has now: the newer copy's, held or not
   // (empty for a deleted one).
-  const texts = new Map<string, string>();
+  const texts = new Map<string, ParentText>();
   for (const incoming of changed.values()) {
     const index =
       incoming.position > 0
@@ -452,9 +452,7 @@ export const withChangedMessages = (
     const held = known?.id === incoming.id ? known : undefined;
     const newer = held === undefined ? incoming : newerMessage(held, incoming, accountId, dropped);
     if (incoming.reply === null && incoming.event === null) {
-      // Someone only in Slack it names by name: the excerpt is read with
-      // the people at hand only (`withSlackNamesWritten`).
-      texts.set(incoming.id, withSlackNamesWritten(newer.text, newer.mentions));
+      texts.set(incoming.id, parentTextOf(newer));
     }
     if (held !== undefined && newer !== held) {
       next ??= [...messages];

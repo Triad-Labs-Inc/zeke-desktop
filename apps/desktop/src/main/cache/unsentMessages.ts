@@ -1,4 +1,5 @@
-import { excerptOf, type Message, type MessageFile } from "@zeke/shared";
+import { type Message, type MessageFile } from "@zeke/shared";
+import { excerptOfParent, noParentText, type ParentText } from "@zeke/shared/mentionClaims";
 import type { ChannelKey } from "../channelKey.ts";
 
 /**
@@ -190,7 +191,7 @@ export const withStatus = (
 export const hasOlderExcerpt = (
   entry: UnsentMessage,
   key: ChannelKey,
-  texts: ReadonlyMap<string, string>,
+  texts: ReadonlyMap<string, ParentText>,
 ): boolean => {
   if (
     entry.reply === null ||
@@ -199,31 +200,34 @@ export const hasOlderExcerpt = (
   ) {
     return false;
   }
-  const text = texts.get(entry.reply.parentMessageId);
-  if (text === undefined) {
+  const parent = texts.get(entry.reply.parentMessageId);
+  if (parent === undefined) {
     return false;
   }
-  const { excerpt, cut } = excerptOf(text);
+  const { excerpt, cut } = excerptOfParent(parent);
   return entry.reply.parentExcerpt !== excerpt || entry.reply.parentExcerptCut !== cut;
 };
 
 /**
  * `queue` after parents of the channel `key` were edited or deleted
- * (`texts`, each parent's text now by its id, empty for a deleted one):
+ * (`texts`, each parent's text now and its Slack names by its id, empty
+ * for a deleted one):
  * each queued reply to one of them shows the excerpt of that text, so a
  * parent's earlier text stays nowhere. The same list when nothing changes.
  */
 export const withParentTexts = (
   queue: ReadonlyArray<UnsentMessage>,
   key: ChannelKey,
-  texts: ReadonlyMap<string, string>,
+  texts: ReadonlyMap<string, ParentText>,
 ): ReadonlyArray<UnsentMessage> =>
   queue.some((entry) => hasOlderExcerpt(entry, key, texts))
     ? queue.map((entry) => {
         if (entry.reply === null || !hasOlderExcerpt(entry, key, texts)) {
           return entry;
         }
-        const { excerpt, cut } = excerptOf(texts.get(entry.reply.parentMessageId) ?? "");
+        const { excerpt, cut } = excerptOfParent(
+          texts.get(entry.reply.parentMessageId) ?? noParentText,
+        );
         return {
           ...entry,
           reply: { ...entry.reply, parentExcerpt: excerpt, parentExcerptCut: cut },
@@ -241,14 +245,19 @@ export const withParentTexts = (
 export const queuedParentTexts = (
   queue: ReadonlyArray<UnsentMessage>,
   key: ChannelKey,
-  known: ReadonlyMap<string, string>,
-): ReadonlyMap<string, string> =>
+  known: ReadonlyMap<string, ParentText>,
+): ReadonlyMap<string, ParentText> =>
   new Map(
     queue.flatMap((entry) =>
       entry.reply !== null &&
       entry.accountId === key.accountId &&
       isUnsentIn(entry, key.workspaceId, key.channelId)
-        ? [[entry.reply.parentMessageId, known.get(entry.reply.parentMessageId) ?? ""] as const]
+        ? [
+            [
+              entry.reply.parentMessageId,
+              known.get(entry.reply.parentMessageId) ?? noParentText,
+            ] as const,
+          ]
         : [],
     ),
   );

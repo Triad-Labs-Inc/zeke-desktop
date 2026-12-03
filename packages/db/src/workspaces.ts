@@ -1,3 +1,4 @@
+import { uuidPattern } from "@zeke/shared/uuids";
 import { generalChannelName } from "@zeke/shared/channelNames";
 import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -105,10 +106,11 @@ export class WorkspaceRoleNotAllowed extends Schema.TaggedError<
 >()("WorkspaceRoleNotAllowed", {}) {}
 
 /**
- * The shape of a Postgres `uuid`. A value of another shape is not sent to
- * Postgres, which would fail the query with an error in place of an answer.
+ * The shape of a Postgres `uuid` (`uuidPattern` of `@zeke/shared/uuids`).
+ * A value of another shape is not sent to Postgres, which would fail the
+ * query with an error in place of an answer.
  */
-export const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const uuidShape = uuidPattern;
 
 /**
  * Creates a workspace and makes `userId` its owner, with its "general"

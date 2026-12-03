@@ -78,7 +78,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
 
 /** A box naming nobody only in Slack: every box but an edit box of a message from Slack. */
-const noSlackPeople: ReadonlySet<string> = new Set();
+const noSlackChipIds: ReadonlySet<string> = new Set();
 
 /** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
 const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
@@ -795,7 +795,7 @@ function ComposerBox({
                 chips={chips}
                 selected={selectedChip}
                 readerId={entry.accountId}
-                slackPeople={edit?.slackPeople ?? noSlackPeople}
+                slackPeople={edit?.slackPeople ?? noSlackChipIds}
                 textarea={textarea}
               />
             )}

@@ -1,6 +1,12 @@
-import { withSlackNamesWritten } from "@zeke/shared/mentionClaims";
 import {
-  excerptOf,
+  excerptOfParent,
+  noSlackNames,
+  type ParentText,
+  parentTextOf,
+  type SlackNames,
+  slackNamesOf,
+} from "@zeke/shared/mentionClaims";
+import {
   isDroppedMessage,
   Message,
   MessageEvent,
@@ -117,6 +123,17 @@ const deletedAtOf = (message: Message) =>
     : DateTime.formatIso(message.deletedAt);
 const encodeEvent = Schema.encodeSync(Schema.Union([MessageEvent, SlackLinkedEvent]));
 const encodeMentions = Schema.encodeSync(MessageMentions);
+const decodeMentionsColumn = Schema.decodeUnknownSync(Schema.NullOr(MessageMentions));
+
+/**
+ * The Slack names of a `mentions` column (`slackNamesOf`), for a reply's
+ * excerpt of a parent held: a value that does not read back makes the
+ * file unusable, as on any read of the row.
+ */
+const slackNamesOfColumn = (column: SQLOutputValue | undefined): SlackNames =>
+  column === null || column === undefined
+    ? noSlackNames
+    : slackNamesOf(decodeMentionsColumn(jsonColumn(column)));
 const encodeReactions = Schema.encodeSync(Schema.Array(MessageReaction));
 const encodeSlackAuthor = Schema.encodeSync(SlackAuthor);
 
@@ -354,7 +371,7 @@ export const messageRowStatements = {
   // What a row holds that a newer copy may write over (`insert`), so the
   // write-ahead log is truncated after it (see `makeMessageRows`), and
   // what decides whether the copy's summary comes whole.
-  heldText: `SELECT text, parent_excerpt, change, last_reply_sequence FROM messages
+  heldText: `SELECT text, mentions, parent_excerpt, change, last_reply_sequence FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // A row edited or deleted in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
@@ -708,10 +725,10 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
 
   /**
    * Every reply of `parentId` in the main list of the run `runId` takes the
-   * excerpt of `parentText` (empty for a deleted parent).
+   * excerpt of `parent` (`writtenExcerptOf`; empty for a deleted parent).
    */
-  const rewriteExcerpts = (runId: string, parentId: string, parentText: string) => {
-    const { excerpt, cut } = excerptOf(parentText);
+  const rewriteExcerpts = (runId: string, parentId: string, parent: ParentText) => {
+    const { excerpt, cut } = excerptOfParent(parent);
     const cutColumn = cut ? 1 : 0;
     const { changes } = statements.replyExcerpts.run(
       excerpt,
@@ -818,7 +835,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     // The row held, if newer still (a race), keeps its text for the excerpt.
     const heldIsNewer = held !== undefined && numberOf(held["change"]) > change;
     if (message.reply === null && message.event === null && !heldIsNewer) {
-      rewriteExcerpts(runId, message.id, withSlackNamesWritten(message.text, message.mentions));
+      rewriteExcerpts(runId, message.id, parentTextOf(message));
     }
     return !heldIsNewer;
   };
@@ -965,12 +982,15 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     textsHeld: (
       runId: string,
       messages: ReadonlyArray<Pick<Message, "id" | "sequence">>,
-    ): ReadonlyMap<string, string> => {
-      const texts = new Map<string, string>();
+    ): ReadonlyMap<string, ParentText> => {
+      const texts = new Map<string, ParentText>();
       for (const message of messages) {
         const held = statements.heldText.get(runId, message.sequence, message.id);
         if (held !== undefined) {
-          texts.set(message.id, textOf(held["text"]));
+          texts.set(message.id, {
+            text: textOf(held["text"]),
+            slackNames: slackNamesOfColumn(held["mentions"]),
+          });
         }
       }
       return texts;
@@ -1055,7 +1075,10 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           // the kept text (none for a deleted one).
           const keptNewer = numberOf(edited["change"]) > (message.change ?? 0);
           if (keptNewer && message.reply === null && message.event === null) {
-            rewriteExcerpts(newRunId, message.id, text);
+            rewriteExcerpts(newRunId, message.id, {
+              text,
+              slackNames: slackNamesOfColumn(edited["mentions"]),
+            });
           }
         }
         const row = statements.summaryIn.get(oldRunId, message.sequence, message.id);

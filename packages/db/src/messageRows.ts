@@ -1,5 +1,5 @@
 import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
-import { withSlackNamesWritten } from "@zeke/shared/mentionClaims";
+import { writtenExcerptOf } from "@zeke/shared/mentionClaims";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds } from "@zeke/shared/messageFileRules";
 import { slackFileDownloadReasons } from "@zeke/shared/slackFiles";
@@ -491,7 +491,7 @@ export interface MessageRow {
    * their Slack names now, unchecked; `null` for a row naming none.
    */
   readonly slackMentionPeople: unknown;
-  /** The same of the parent of a reply, for its excerpt; `null` for none. */
+  /** The same of the parent of a reply also in the main list, for its excerpt; `null` for none. */
   readonly parentSlackMentionPeople: unknown;
   readonly mentionsReader: boolean;
   readonly mentionChange: number | null;
@@ -723,17 +723,19 @@ const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null 
     parentMessageId: row.parentMessageId,
     parentSequence: row.parentSequence,
     parentPosition: row.parentPosition,
-    // The excerpt is read with the people at hand only: someone only in
-    // Slack the parent names is written by name, as before their chip.
+    // Postgres cut it (`left()`); someone only in Slack the parent names
+    // is written by name (`writtenExcerptOf`), the one rule of an excerpt.
     parentExcerpt:
       row.parentSlackMentionPeople === null
         ? row.parentExcerpt
-        : withSlackNamesWritten(row.parentExcerpt, {
-            people: decodeMentionPeople(row.parentSlackMentionPeople).map((person) => ({
-              ...person,
-              slack: true as const,
-            })),
-          }),
+        : writtenExcerptOf(
+            row.parentExcerpt,
+            new Map(
+              decodeMentionPeople(row.parentSlackMentionPeople).map(
+                (person) => [person.userId, person.name] as const,
+              ),
+            ),
+          ).excerpt,
     parentExcerptCut: row.parentExcerptCut,
     alsoInChannel: row.alsoInChannel,
     thread,
@@ -1095,8 +1097,9 @@ export const selectMessages = (
         join ${users} as mentioned on mentioned.id = named.user_id
       ) end`,
       slackMentionPeople: slackMentionPeopleOf(page.mentions, access.workspaceId),
-      // For a reply's excerpt, its parent's (`withSlackNamesWritten`).
-      parentSlackMentionPeople: slackMentionPeopleOf(parents.mentions, access.workspaceId),
+      // For the excerpt of a reply also in the main list, the only one drawn:
+      // its parent's (`writtenExcerptOf`).
+      parentSlackMentionPeople: sql<unknown>`case when ${page.alsoInChannel} then ${slackMentionPeopleOf(parents.mentions, access.workspaceId)} end`,
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,
       reactions: reactionsOf(page.id, access.userId),

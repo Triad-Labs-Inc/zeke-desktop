@@ -1,7 +1,7 @@
+import { excerptOfParent, type ParentText } from "@zeke/shared/mentionClaims";
 import {
   ChannelView,
   ConversationView,
-  excerptOf,
   type Message,
   MessageFile,
   WorkspaceView,
@@ -862,8 +862,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
-     * The text each of `messages` of the channel has in its cached run, by
-     * id (`textsHeld` in `cacheMessages.ts`: the newer copy by `change`);
+     * The text (with its Slack names) each of `messages` of the channel
+     * has in its cached run, by id (`textsHeld` in `cacheMessages.ts`: the
+     * newer copy by `change`);
      * `undefined` when the channel has no run, so the caller knows the
      * file said nothing. For the send queue's replies (`Cache.ts`).
      */
@@ -871,7 +872,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       workspaceId: string,
       channelId: string,
       messages: ReadonlyArray<Message>,
-    ): ReadonlyMap<string, string> | undefined => {
+    ): ReadonlyMap<string, ParentText> | undefined => {
       const run = runOf(workspaceId, channelId);
       return run === undefined
         ? undefined
@@ -1139,12 +1140,12 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     setUnsentExcerpts: (
       workspaceId: string,
       channelId: string,
-      parents: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+      parents: ReadonlyArray<{ readonly id: string } & ParentText>,
     ): void =>
       durably(database, () =>
         inTransaction(database, () => {
           for (const parent of parents) {
-            const { excerpt, cut } = excerptOf(parent.text);
+            const { excerpt, cut } = excerptOfParent(parent);
             const cutColumn = cut ? 1 : 0;
             const { changes } = statements.setUnsentExcerpts.run(
               excerpt,
@@ -1172,7 +1173,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     resetUnsentExcerpts: (
       workspaceId: string,
       channelId: string,
-      known: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+      known: ReadonlyArray<{ readonly id: string } & ParentText>,
     ): void =>
       durably(database, () =>
         inTransaction(database, () => {
@@ -1181,7 +1182,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             textOverwritten = true;
           }
           for (const parent of known) {
-            const { excerpt, cut } = excerptOf(parent.text);
+            const { excerpt, cut } = excerptOfParent(parent);
             const cutColumn = cut ? 1 : 0;
             statements.setUnsentExcerpts.run(
               excerpt,

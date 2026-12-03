@@ -2964,9 +2964,13 @@ still written, and in a channel `@channel` and `@here`, into tokens
   Slack people are forgotten and such mentions show `@unknown`. In the
   edit box their chip is the neutral one, with no mark (it would take
   width the text area's words do not have). A reply's excerpt, read with
-  the people at hand only, gets them written by name
-  (`withSlackNamesWritten`: by the server's read, and by the main
-  process when a parent edited since gives its replies a new excerpt).
+  the people at hand only, gets them written by name: every place that
+  builds an excerpt (the server's read, the desktop app's run, open
+  thread and send queue) goes through the one `writtenExcerptOf` in
+  `@zeke/shared/mentionClaims`, which cuts first as the server cuts
+  (`excerptOf`), then writes the names (`plainWords`, the one escape of
+  a name written into Markdown), and drops a token the cut left half
+  written; a parent's text travels with its Slack names (`ParentText`).
   After a rollback, an older Worker that rewrites such a message (an
   edit) drops its `slackPeople`, so the chip shows `@unknown`, and that
   Worker's consumer would send the edit to Slack with `@someone`.

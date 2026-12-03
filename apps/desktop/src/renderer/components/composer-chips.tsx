@@ -6,7 +6,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import type { ComposerChip } from "../lib/mentions.ts";
+import type { ComposerChip, MentionChip } from "../lib/mentions.ts";
 import { cn } from "../lib/utils.ts";
 import { mentionChipClass } from "./mention-chip.tsx";
 
@@ -77,14 +77,7 @@ export function ComposerChips({
   let from = 0;
   for (const chip of chips) {
     pieces.push(text.slice(from, chip.start));
-    const look =
-      chip === selected
-        ? "selected"
-        : slackPeople.has(chip.userId)
-          ? "slack"
-          : chip.userId === readerId
-            ? "you"
-            : "other";
+    const look = chip === selected ? "selected" : chipLook(chip, readerId, slackPeople);
     pieces.push(
       <span key={chip.start} data-chip={look} className={mentionChipClass(look, true)}>
         {text.slice(chip.start, chip.end)}
@@ -111,6 +104,21 @@ export function ComposerChips({
     </div>
   );
 }
+
+/**
+ * How a chip the selection does not hold is drawn: the neutral one for
+ * someone only in Slack, solid for the person writing, tinted otherwise.
+ */
+const chipLook = (
+  chip: ComposerChip,
+  readerId: string,
+  slackPeople: ReadonlySet<string>,
+): MentionChip => {
+  if (slackPeople.has(chip.userId)) {
+    return "slack";
+  }
+  return chip.userId === readerId ? "you" : "other";
+};
 
 /**
  * The padding and type of the message box's text, which the text area and
