@@ -1,6 +1,7 @@
 import {
   type AccountsView,
   InvalidWorkspaceRequest,
+  type MessageRetentionEstimate,
   NotSignedIn,
   type Workspace,
   WorkspaceActionNotAllowed,
@@ -10,6 +11,7 @@ import {
   type WorkspacesView,
   type WorkspaceView,
 } from "@zeke/shared";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import {
@@ -66,6 +68,7 @@ export const notices = {
   ...sessionNotices,
   notAllowed: "Only the owner of this workspace can rename it.",
   linkPreviewsNotAllowed: "Only owners and admins can change link previews for this workspace.",
+  retentionNotAllowed: "Only owners and admins can change how long messages are kept.",
   gone: "That workspace no longer exists, or you are no longer in it.",
   invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with at least one letter, number or symbol, and no tabs, line breaks or invisible control characters.`,
 } as const;
@@ -87,11 +90,12 @@ const noticeFor = (failure: WorkspaceCallFailure) => {
   return notices.unreachable;
 };
 
-const toView = ({ id, name, role, linkPreviews }: Workspace): WorkspaceView => ({
+const toView = ({ id, name, role, linkPreviews, messageRetention }: Workspace): WorkspaceView => ({
   id,
   name,
   role,
   ...(linkPreviews === undefined ? {} : { linkPreviews }),
+  ...(messageRetention === undefined ? {} : { messageRetention }),
 });
 
 /** The notice for a failed change of "Show link previews". */
@@ -99,6 +103,10 @@ const linkPreviewsNoticeFor = (failure: WorkspaceCallFailure) =>
   failure instanceof WorkspaceActionNotAllowed
     ? notices.linkPreviewsNotAllowed
     : noticeFor(failure);
+
+/** The notice for a failed change of "Keep messages". */
+const retentionNoticeFor = (failure: WorkspaceCallFailure) =>
+  failure instanceof WorkspaceActionNotAllowed ? notices.retentionNotAllowed : noticeFor(failure);
 
 /** Whether `Accounts` still says the account is signed in with this token. */
 const stillSignedIn = (sessions: ReadonlyArray<SignedInSession>, session: SignedInSession) =>
@@ -425,6 +433,64 @@ const makeWorkspaces = Effect.gen(function* () {
       yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
     });
 
+  /**
+   * Sets how long the workspace keeps its messages ("Keep messages"). The
+   * server decides who may (owners and admins); its answer goes into the
+   * list as a rename's does, and every app hears `MembersChanged`. Never
+   * queued: offline, it fails with the notice. Answers whether the server
+   * saved it, for the confirmation that asked (`messageRetentionIpc.ts`).
+   */
+  const setMessageRetention = (accountId: string, workspaceId: string, keep: RetentionChoice) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId);
+      if (session === undefined) {
+        return false;
+      }
+      const answer = yield* server
+        .setWorkspaceMessageRetention(session.token, workspaceId, keep)
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* actionFailed(session, answer.failure, workspaceId, retentionNoticeFor);
+        return false;
+      }
+      yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
+      return true;
+    });
+
+  /**
+   * What `keep` would delete now in the workspace, or in its channel
+   * `channelId` when it is given, for the confirmation of a shorter choice
+   * (`messageRetentionIpc.ts`), or `undefined` when it could not be read.
+   * Kept nowhere and shown in no notice: the confirmation says it could
+   * not count. A 401 has the accounts checked again, as every call does.
+   */
+  const estimateMessageRetention = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string | null,
+    keep: RetentionChoice,
+  ) =>
+    Effect.gen(function* () {
+      const lookup = yield* findSession(accounts, accountId);
+      if (!lookup.found) {
+        return undefined;
+      }
+      const answer = yield* server
+        .estimateMessageRetention(lookup.session.token, workspaceId, channelId, keep)
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* Effect.logWarning(
+          `Reading what a shorter choice of how long messages are kept would delete failed: ${describeFailure(answer.failure)}`,
+        );
+        if (answer.failure instanceof NotSignedIn) {
+          yield* checkAccountsLater;
+        }
+        return undefined;
+      }
+      return answer.success;
+    });
+
   const select = (accountId: string, workspaceId: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -483,6 +549,8 @@ const makeWorkspaces = Effect.gen(function* () {
     create,
     rename,
     setLinkPreviews,
+    setMessageRetention,
+    estimateMessageRetention,
     select,
     showNotice: setNotice,
     joined,
@@ -514,6 +582,26 @@ export class Workspaces extends Context.Service<
     rename(accountId: string, workspaceId: string, name: string): Effect.Effect<void>;
     /** Turns the workspace's "Show link previews" on or off (owners and admins; the server decides). */
     setLinkPreviews(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
+    /**
+     * Sets how long the workspace keeps its messages (owners and admins;
+     * the server decides). Answers whether the server saved it; a refusal
+     * or a failure shows as the view's notice.
+     */
+    setMessageRetention(
+      accountId: string,
+      workspaceId: string,
+      keep: RetentionChoice,
+    ): Effect.Effect<boolean>;
+    /**
+     * What `keep` would delete now in the workspace, or in its channel
+     * `channelId`, or `undefined` when it could not be read.
+     */
+    estimateMessageRetention(
+      accountId: string,
+      workspaceId: string,
+      channelId: string | null,
+      keep: RetentionChoice,
+    ): Effect.Effect<MessageRetentionEstimate | undefined>;
     /** Shows the workspace and remembers it. A pair not in the lists changes nothing. */
     select(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a name that is not valid. */

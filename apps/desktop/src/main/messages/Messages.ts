@@ -123,6 +123,11 @@ import {
 } from "./messageLinkPreviews.ts";
 import { followLinkPreviewSwitches, type LinkPreviewSwitches } from "./linkPreviewSwitches.ts";
 import {
+  dueRetentionChecks,
+  type RetentionChecks,
+  retentionCandidates,
+} from "./retentionChecks.ts";
+import {
   cancelEdit,
   classifyEditFailure,
   classifyMessageChangeFailure,
@@ -1468,6 +1473,7 @@ const makeMessages = Effect.gen(function* () {
     if (started !== undefined) {
       yield* Effect.forkIn(runCheck(started), scope);
     }
+    yield* checkRetention;
   }).pipe(Semaphore.withPermit(followLock));
 
   /**
@@ -3738,6 +3744,7 @@ const makeMessages = Effect.gen(function* () {
         if (rightsChanged || switchesChanged) {
           yield* settleAndPublish;
         }
+        yield* checkRetention;
       }),
       scope,
     ).pipe(Effect.asVoid),
@@ -3786,6 +3793,46 @@ const makeMessages = Effect.gen(function* () {
     }
     return changed;
   });
+
+  /**
+   * "Keep messages": the workspaces due a check (`retentionChecks.ts`)
+   * have every cached run that still holds a message past what its
+   * channel keeps dropped (`Cache.dropRunsPastRetention`), so that text
+   * leaves the disk although the catch-up of changes has not reached it
+   * (offline, or closed since the server deleted it). The channel on
+   * screen, when its run went, reads a fresh newest page, which replaces
+   * its run in the state too, as for a link preview switch turned back on.
+   * Coalesced: the triggers are every change of the workspaces and of the
+   * channels.
+   */
+  let retentionChecks: RetentionChecks = new Map();
+  const holdToRetention = Effect.gen(function* () {
+    const { accounts: listed } = yield* workspaces.view;
+    const channelsShown = (yield* channels.view).workspace;
+    const now = yield* Clock.currentTimeMillis;
+    const { due, checks } = dueRetentionChecks(
+      retentionChecks,
+      retentionCandidates(listed, channelsShown),
+      now,
+    );
+    retentionChecks = checks;
+    for (const { accountId, workspaceId } of due) {
+      const dropped = yield* cache.dropRunsPastRetention(accountId, workspaceId, now);
+      const target = (yield* Ref.get(state)).channel?.target;
+      if (
+        target !== undefined &&
+        target.accountId === accountId &&
+        target.workspaceId === workspaceId &&
+        dropped.includes(target.channelId)
+      ) {
+        const load = yield* modifyState(startNewestLoad);
+        if (load !== undefined) {
+          yield* Effect.forkIn(runCheck({ kind: "newest", ...load, fresh: true }), scope);
+        }
+      }
+    }
+  });
+  const checkRetention = coalesced("retention", holdToRetention);
 
   // What the switches are now, from the workspaces read so far (the cache's).
   yield* followSwitches;

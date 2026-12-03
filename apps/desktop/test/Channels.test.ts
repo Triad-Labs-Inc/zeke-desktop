@@ -4,7 +4,9 @@ import { Effect, Fiber, Ref } from "effect";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices } from "../src/main/channels/Channels.ts";
 import type { Members } from "../src/main/members/Members.ts";
-import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import { IpcChannel } from "../src/ipc.ts";
+import { makeMessageRetentionIpcHandlers } from "../src/main/messageRetention/messageRetentionIpc.ts";
+import { notices as workspaceNotices, Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
   grace,
@@ -953,6 +955,112 @@ describe("Following the channel on screen", () => {
         }),
       );
       assert.strictEqual(view.notice, notices.noLongerIn("Analytical Engine"));
+    }),
+  );
+});
+
+describe('"Keep messages" for a channel', () => {
+  it.effect("saves an owner's choice, and following the workspace again", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const retentionOf = (view: ChannelsView) =>
+        view.workspace?.channels.find((channel) => channel.id === design.id)?.messageRetention;
+      yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          assert.isTrue(yield* channels.setMessageRetention(ada.id, engine, design.id, "30d"));
+          assert.deepStrictEqual(retentionOf(yield* channels.view), { own: "30d", keep: "30d" });
+          assert.isTrue(yield* channels.setMessageRetention(ada.id, engine, design.id, null));
+          assert.deepStrictEqual(retentionOf(yield* channels.view), {
+            own: null,
+            keep: "forever",
+          });
+          const puts = requestsTo(
+            world,
+            "PUT",
+            `/api/workspaces/${engine}/channels/${design.id}/message-retention`,
+          );
+          assert.deepStrictEqual(
+            puts.map((request) => request.body),
+            [JSON.stringify({ keep: "30d" }), JSON.stringify({ keep: null })],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("is refused for a member, with the notice that says why", () =>
+    Effect.gen(function* () {
+      const { world, compilers, routes } = adaWorld();
+      const core = routes.addChannel(compilers, "core", "public", [ada, grace], grace);
+      const view = yield* run(world, (channels, workspaces) =>
+        Effect.gen(function* () {
+          yield* workspaces.select(ada.id, compilers);
+          yield* waitForChannels(
+            (current) => current.workspace?.workspaceId === compilers && channelsSettled(current),
+          );
+          assert.isFalse(yield* channels.setMessageRetention(ada.id, compilers, core.id, "7d"));
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.notAllowed);
+    }),
+  );
+});
+
+describe('"Keep messages" IPC handlers', () => {
+  it.effect("decode what the window sends, and answer whether it was saved", () =>
+    Effect.gen(function* () {
+      const { world, engine, design, compilers } = adaWorld();
+      yield* run(world, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeMessageRetentionIpcHandlers;
+          const saved = yield* handlers[IpcChannel.setChannelMessageRetention]({
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: design.id,
+            keep: "90d",
+          });
+          assert.deepStrictEqual(saved, {
+            _tag: "MessageRetentionSaveAnswer",
+            saved: true,
+            problem: null,
+          });
+          // A choice that is not one changes nothing.
+          const bad = yield* handlers[IpcChannel.setWorkspaceMessageRetention]({
+            accountId: ada.id,
+            workspaceId: engine,
+            keep: "3d",
+          });
+          assert.deepStrictEqual(bad, {
+            _tag: "MessageRetentionSaveAnswer",
+            saved: false,
+            problem: null,
+          });
+          // Refused: the notice's sentence comes with the answer.
+          const refused = yield* handlers[IpcChannel.setWorkspaceMessageRetention]({
+            accountId: ada.id,
+            workspaceId: compilers,
+            keep: "7d",
+          });
+          assert.deepStrictEqual(refused, {
+            _tag: "MessageRetentionSaveAnswer",
+            saved: false,
+            problem: workspaceNotices.retentionNotAllowed,
+          });
+          const estimate = yield* handlers[IpcChannel.estimateMessageRetention]({
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: design.id,
+            keep: "7d",
+          });
+          // The fake server has no channel estimate: what cannot be read is unknown.
+          assert.deepStrictEqual(estimate, { _tag: "EstimateUnknown" });
+          assert.lengthOf(
+            requestsTo(world, "PUT", `/api/workspaces/${engine}/message-retention`),
+            0,
+          );
+        }),
+      );
     }),
   );
 });

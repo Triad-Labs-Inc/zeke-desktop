@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { ChannelVisibility, SlackHistory } from "./Channels.ts";
 import { ConversationHistory } from "./Conversations.ts";
-import { WorkspaceRole } from "./Workspaces.ts";
+import { RetentionChoice, WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * What the desktop window may know about the channels of the selected
@@ -104,6 +104,18 @@ export const ChannelView = Schema.Struct({
         botPosts: Schema.optionalKey(Schema.Boolean),
       }),
     ),
+  ),
+  /**
+   * How long it keeps messages (`Channel.messageRetention`): `own` is its
+   * own choice, or `null` while it follows the workspace; `keep` is what it
+   * keeps. Left out for a conversation, which follows its workspace's
+   * `WorkspaceView.messageRetention`, and by a server from before it.
+   */
+  messageRetention: Schema.optionalKey(
+    Schema.Struct({
+      own: Schema.NullOr(RetentionChoice),
+      keep: RetentionChoice,
+    }),
   ),
 });
 

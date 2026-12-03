@@ -41,6 +41,7 @@ import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
+import { retentionPositionBelow } from "./retentionRuns.ts";
 import {
   hasOlderExcerpt,
   isSavedIn,
@@ -1492,6 +1493,21 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           });
           yield* resetQueuedExcerpts(key, new Map());
         }),
+      dropRunsPastRetention: (accountId, workspaceId, nowMillis) =>
+        Effect.gen(function* () {
+          let dropped: ReadonlyArray<string> = [];
+          yield* write(accountId, false, (database) => {
+            dropped = database.dropRunsPastRetention(workspaceId, (keep) =>
+              retentionPositionBelow(keep, nowMillis),
+            );
+            // Their rows are deleted with the dropped runs, which truncates after.
+            return false;
+          });
+          for (const channelId of dropped) {
+            yield* resetQueuedExcerpts({ accountId, workspaceId, channelId }, new Map());
+          }
+          return dropped;
+        }),
       parentGone: (key, parentMessageId) =>
         updateQueuedExcerpts(key, [{ id: parentMessageId, ...noParentText }]),
       saveThreadSeen: (key, parentMessageId, sequence) =>
@@ -1965,6 +1981,19 @@ export class Cache extends Context.Service<
      */
     emptyRun(key: ChannelKey): Effect.Effect<void>;
     /**
+     * Drops, as {@link emptyRun} does, the saved run of every channel of
+     * the workspace that still holds a message with its text older than
+     * what the channel keeps ("Keep messages", by the rules of
+     * `retentionRuns.ts`, seen from `nowMillis`), so its text leaves the
+     * disk although the catch-up has not reached it. Answers the channels
+     * whose runs it dropped (none when the file cannot be used).
+     */
+    dropRunsPastRetention(
+      accountId: string,
+      workspaceId: string,
+      nowMillis: number,
+    ): Effect.Effect<ReadonlyArray<string>>;
+    /**
      * Message `parentMessageId` of `key` is gone (its thread answered
      * `MessageNotFound`): the queued replies to it keep no excerpt of it,
      * as for a deleted parent (`updateQueuedExcerpts`).
@@ -2143,6 +2172,7 @@ export class Cache extends Context.Service<
         changesKnownOfRuns: () => Effect.succeed(new Map<string, number>()),
         runSpanOf: () => Effect.succeed(undefined),
         emptyRun: () => Effect.void,
+        dropRunsPastRetention: () => Effect.succeed([]),
         parentGone: (key, parentMessageId) =>
           change(key.accountId, (queue) =>
             withParentTexts(queue, key, new Map([[parentMessageId, noParentText]])),

@@ -472,6 +472,23 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE workspaces ADD COLUMN link_previews INTEGER;
     `);
   },
+  (database) => {
+    // Keep messages (0.1.15). `message_retention`, on a workspace's row, is
+    // how long it keeps messages (`WorkspaceView.messageRetention`, one of
+    // `retentionChoices`), NULL not said; on a channel's row, the JSON of
+    // `ChannelView.messageRetention` (`{ own, keep }`), NULL for a
+    // conversation, which follows its workspace, or not said. Kept so a
+    // start offline still shows how long a channel keeps its messages, and
+    // still drops a run that holds messages past it (`retentionRuns.ts`).
+    //
+    // Runs and the send queue are kept: no released server deleted by age
+    // before this layout, so NULL (forever) is right for every row of
+    // layout 19.
+    database.exec(`
+      ALTER TABLE workspaces ADD COLUMN message_retention TEXT;
+      ALTER TABLE channels ADD COLUMN message_retention TEXT;
+    `);
+  },
 ];
 
 /**

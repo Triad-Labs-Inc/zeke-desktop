@@ -76,6 +76,8 @@ export interface FakeChannel {
   readonly hiddenAfter: Map<string, number>;
   /** When it was made, on the fake server's clock of writes (`ChannelMessageHooks.tick`). */
   readonly createdAt: number;
+  /** Its own "Keep messages", answered only once set; `null` follows the workspace. */
+  messageRetention?: string | null;
 }
 
 /**
@@ -321,6 +323,14 @@ export const installChannelRoutes = (server: FakeServer) => {
     isInChannel: channel.members.has(userId),
     isCreator: channel.createdBy === userId,
     memberCount: [...channel.members].filter((member) => isActiveMember(workspace, member)).length,
+    ...(channel.messageRetention === undefined
+      ? {}
+      : {
+          messageRetention: {
+            own: channel.messageRetention,
+            keep: channel.messageRetention ?? workspace.messageRetention ?? "forever",
+          },
+        }),
   });
 
   /** "general" first, then by name, as `inListOrder` in `channelLists.ts` orders them. */
@@ -571,6 +581,15 @@ export const installChannelRoutes = (server: FakeServer) => {
         return notAllowed();
       if (isNameTaken(workspace, request.value.name, channel)) return nameTaken();
       channel.name = request.value.name;
+      return json(200, channelView(workspace, channel, actor.id));
+    }
+    if (item === "message-retention" && method === "PUT") {
+      const parsed: unknown = saysJson ? JSON.parse(body ?? "{}") : undefined;
+      const keep =
+        typeof parsed === "object" && parsed !== null && "keep" in parsed ? parsed.keep : undefined;
+      if (keep !== null && typeof keep !== "string") return badRequest();
+      if (role !== "owner" && role !== "admin") return notAllowed();
+      channel.messageRetention = keep;
       return json(200, channelView(workspace, channel, actor.id));
     }
     if ((item === "join" || item === "leave") && method === "POST") {

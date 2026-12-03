@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { WorkspaceRole } from "./Workspaces.ts";
+import { RetentionChoice, WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * What the desktop window may know about the workspaces of the accounts
@@ -29,12 +29,17 @@ export type WorkspaceListStatus = typeof WorkspaceListStatus.Type;
  * `linkPreviews` is its "Show link previews" switch (`Workspace.linkPreviews`):
  * `false` when an owner or admin turned it off; missing means on (a server
  * from before link previews, which sends none anyway).
+ * `messageRetention` is how long it keeps messages ("Keep messages",
+ * `Workspace.messageRetention`), which its conversations and the channels
+ * without a choice of their own follow; missing means forever (a server
+ * from before it, which deletes nothing).
  */
 export const WorkspaceView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   role: WorkspaceRole,
   linkPreviews: Schema.optionalKey(Schema.Boolean),
+  messageRetention: Schema.optionalKey(RetentionChoice),
 });
 
 export type WorkspaceView = typeof WorkspaceView.Type;

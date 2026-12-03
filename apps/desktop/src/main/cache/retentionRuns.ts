@@ -1,0 +1,85 @@
+import {
+  type RetentionChoice,
+  retentionCutoff,
+  retentionForever,
+} from "@zeke/shared/messageRetention";
+
+/**
+ * Keeping a cached run within "Keep messages" (`@zeke/shared/messageRetention`),
+ * as pure rules, for `Cache.dropRunsPastRetention`.
+ *
+ * The server deletes a message once it is older than its channel's cutoff,
+ * in its hourly sweep, and the app learns it through the catch-up of
+ * changes, which turns the cached row into a tombstone with no text, for
+ * the channel on screen and, by the cached pass, for every channel with a
+ * cached run. This is the second way, for what the catch-up has not
+ * reached yet (the app offline, or closed since): a run that still holds a
+ * message older than the cutoff, with its text, is dropped whole
+ * (`emptyRun`, its rows deleted in the background and the write-ahead log
+ * truncated after), and the next open reads the channel from the server,
+ * which no longer shows those messages.
+ *
+ * Why the whole run, and why by position:
+ *
+ * - Deleting some rows of a run would make it claim it holds every
+ *   main-list message of its span while it does not (`messageRuns.ts`);
+ *   moving its start up past them would need a delete of a run's rows in
+ *   place, which nothing else does (rows go only with a dropped run).
+ *   Dropping it costs one newest page at the next open, and it happens
+ *   only for what the catch-up missed.
+ * - A message's `position` is its time (twice its microseconds since 1970,
+ *   `messagePositions.ts` in `@zeke/db`) and the cache indexes it
+ *   (`messages_position_key`), while `created_at` has no index, and one
+ *   would be built over every row of every file. The two differ only by
+ *   the clamp against a clock that went back (a position later than its
+ *   time: kept longer here, never dropped early) and by a copied Slack
+ *   message stepped down a few microseconds; the grace below covers both.
+ * - The cutoff here is {@link retentionGraceDays} older than the one the
+ *   server goes by, so the server has deleted those messages before a run
+ *   is dropped for them: otherwise a run dropped for a message the sweep
+ *   has not reached yet (it runs hourly, and a first shortening of a long
+ *   history takes a few hours), or that Postgres' calendar keeps a few days
+ *   longer near a month's end (`retentionCutoff` says why), would come back
+ *   with the next page and be dropped again.
+ * - Only a row not deleted counts: a tombstone holds no text, and a
+ *   deleted parent that still has replies is shown by the server, so a run
+ *   that holds it must stay. The look is bounded
+ *   ({@link retentionLookRows} rows below the cutoff, newest first): the
+ *   server deletes the oldest first, so when the newest rows past the
+ *   cutoff are all tombstones, the older ones are too.
+ */
+
+/** Days added to a choice's period before a cached run is dropped for it: see the top. */
+export const retentionGraceDays = 4;
+
+/** How many rows below the cutoff the look for one not deleted reads at most: see the top. */
+export const retentionLookRows = 200;
+
+const dayMillis = 24 * 60 * 60 * 1000;
+
+/**
+ * The position below which a cached run must hold no message with its
+ * text, for a channel that keeps `keep`, seen from `nowMillis`: twice the
+ * microseconds of the cutoff less the grace. `undefined` for
+ * `forever`, which keeps everything.
+ */
+export const retentionPositionBelow = (
+  keep: RetentionChoice,
+  nowMillis: number,
+): number | undefined => {
+  const cutoff = retentionCutoff(keep, new Date(nowMillis));
+  if (cutoff === null) {
+    return undefined;
+  }
+  return 2 * (cutoff.getTime() - retentionGraceDays * dayMillis) * 1000;
+};
+
+/**
+ * What a cached channel keeps: its own row's `keep` when it says one (a
+ * channel), else its workspace's (a conversation, or a row from a server
+ * before it), else forever.
+ */
+export const keepOfCachedChannel = (
+  channelKeep: RetentionChoice | undefined,
+  workspaceKeep: RetentionChoice | undefined,
+): RetentionChoice => channelKeep ?? workspaceKeep ?? retentionForever;

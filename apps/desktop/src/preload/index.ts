@@ -512,6 +512,22 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.customEmojiChanged, handler);
     };
   },
+  setWorkspaceMessageRetention: (accountId, workspaceId, keep) =>
+    ipcRenderer.invoke(IpcChannel.setWorkspaceMessageRetention, { accountId, workspaceId, keep }),
+  setChannelMessageRetention: (accountId, workspaceId, channelId, keep) =>
+    ipcRenderer.invoke(IpcChannel.setChannelMessageRetention, {
+      accountId,
+      workspaceId,
+      channelId,
+      keep,
+    }),
+  estimateMessageRetention: (accountId, workspaceId, channelId, keep) =>
+    ipcRenderer.invoke(IpcChannel.estimateMessageRetention, {
+      accountId,
+      workspaceId,
+      channelId,
+      keep,
+    }),
   getWorkspaceStorage: () => ipcRenderer.invoke(IpcChannel.getWorkspaceStorage),
   refreshWorkspaceStorage: () => ipcRenderer.invoke(IpcChannel.refreshWorkspaceStorage),
   showWorkspaceStorage: (shown) => ipcRenderer.invoke(IpcChannel.showWorkspaceStorage, { shown }),
