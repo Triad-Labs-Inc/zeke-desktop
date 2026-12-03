@@ -75,8 +75,9 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   anyone's once connected); `POST slack/disconnect`, an owner's or
  *   admin's, and `POST slack/account/disconnect`, anyone's own account,
  *   both answering the connection after it; `POST slack/account/reads`,
- *   anyone's, which reads their own cursors in Slack (`SlackReadsChecked`); `GET slack/people?query&cursor`,
- *   a `SlackPeoplePage` for everyone but guests (`limit`, up to
+ *   anyone's, which reads their own cursors in Slack, at most one ask a
+ *   minute (`SlackReadsChecked`); `GET slack/people?query&cursor`, a
+ *   `SlackPeoplePage` for everyone but guests (`limit`, up to
  *   `slackPeopleReloadMaxSize`, for a reload of the rows shown); `PUT
  *   slack/people/<personId>/match` with `MatchSlackPersonRequest` and
  *   `POST slack/refresh`, an owner's or admin's; `GET
@@ -265,12 +266,21 @@ const disconnectOwn = (rawWorkspaceId: string) =>
  * `POST /api/workspaces/<id>/slack/account/reads`: reads from Slack for
  * the member (`Slack.readFromSlack`), then tells their apps `ChannelRead`
  * for each channel whose read position moved, as a read in Zeke does. It
- * queues no read mark for Slack: the position came from there.
+ * queues no read mark for Slack: the position came from there. The room
+ * counts the ask first (`Rooms.admitSlackReads`, one a minute per
+ * member): an ask past it, or one the room could not count, answers that
+ * nothing was checked, with no Slack call.
  */
 const readsFromSlack = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
+    if (!(yield* (yield* Rooms).admitSlackReads(member.workspaceId, member.userId))) {
+      return yield* encodeReadsChecked(
+        { _tag: "SlackReadsChecked", checked: 0, moved: 0 },
+        privateResponse,
+      );
+    }
     const read = yield* (yield* Slack).readFromSlack(member);
     for (const { access, lastReadSequence } of read.moved) {
       yield* tellChannelRead(access, lastReadSequence);

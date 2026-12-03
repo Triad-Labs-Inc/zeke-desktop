@@ -88,6 +88,15 @@ export interface RoomTransport {
     workspaceId: string,
     lease: SlackDownloadLease,
   ) => Effect.Effect<boolean, unknown>;
+  /**
+   * Counts one ask of reads from Slack of `userId`; whether it is within
+   * their limit. A room still on code from before the limit answers yes,
+   * as for `admitReaction`.
+   */
+  readonly admitSlackReads: (
+    workspaceId: string,
+    userId: string,
+  ) => Effect.Effect<boolean, unknown>;
   /** Ends a Slack file download's lease. */
   readonly releaseSlackDownload: (
     workspaceId: string,
@@ -224,6 +233,18 @@ export class Rooms extends Context.Service<
     ) => Effect.Effect<boolean>;
 
     /**
+     * Counts one ask of reads from Slack of `userId` (read from the
+     * session) in the workspace's room, before anything is read, and
+     * answers whether it is within `slackReadsLimit`
+     * (`live/windowLimits.ts`). It never fails: a room that cannot be
+     * asked, or takes more than a second, answers no, and the route
+     * answers that nothing was checked, calling Slack for nobody. Only a
+     * room on code from before the limit (a deploy in progress) lets the
+     * ask through, as for reactions.
+     */
+    readonly admitSlackReads: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
+
+    /**
      * Ends an admitted download's lease, when its stream ended or was
      * cancelled, or when it failed before streaming. It needs no service
      * and never fails, so a stream's end can run it outside the request's
@@ -259,6 +280,7 @@ export class Rooms extends Context.Service<
     admitReaction: () => Effect.succeed(true),
     admitLinkPreview: () => Effect.succeed(false),
     admitSlackDownload: () => Effect.succeed(true),
+    admitSlackReads: () => Effect.succeed(true),
     releaseSlackDownload: () => Effect.void,
     inBackground: () => Effect.void,
   });
@@ -371,6 +393,23 @@ export class Rooms extends Context.Service<
           ),
           Effect.catchCause(() =>
             Effect.logWarning("Asking a room to count a Slack file download failed.").pipe(
+              Effect.as(false),
+            ),
+          ),
+        ),
+
+      admitSlackReads: (workspaceId, userId) =>
+        transport.admitSlackReads(workspaceId, userId).pipe(
+          Effect.timeoutOption(admitTimeout),
+          Effect.flatMap((answer) =>
+            Option.isNone(answer)
+              ? Effect.logWarning(
+                  "Asking a room to count an ask of reads from Slack failed: it timed out.",
+                ).pipe(Effect.as(false))
+              : Effect.succeed(answer.value),
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Asking a room to count an ask of reads from Slack failed.").pipe(
               Effect.as(false),
             ),
           ),

@@ -1,6 +1,6 @@
 import { slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
-import { and, type AnyColumn, eq, exists, sql } from "drizzle-orm";
+import { and, type AnyColumn, eq, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
@@ -61,23 +61,51 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * however far behind the person is; copied rows are not in the index at
  * all, so someone behind a copied band never walks it.
  */
-export const unreadCountOf = (row: {
-  readonly workspaceId: AnyColumn;
-  readonly channelId: AnyColumn;
-  readonly userId: AnyColumn;
-  readonly lastReadSequence: AnyColumn;
-}) =>
+export const unreadCountOf = (row: UnreadRowOf) =>
   sql<number>`(select count(*) from (
     select 1 from ${messages}
-    where ${messages.workspaceId} = ${row.workspaceId}
+    where ${isUnreadMessageFor(row)}
+    limit ${sql.raw(String(unreadCountCap))}
+  ) as unread)`.mapWith(Number);
+
+/** The `channel_members` row (or its columns) a test of unread is for. */
+export interface UnreadRowOf {
+  readonly workspaceId: AnyColumn | SQL;
+  readonly channelId: AnyColumn | SQL;
+  readonly userId: AnyColumn | SQL;
+  readonly lastReadSequence: AnyColumn | SQL;
+}
+
+/**
+ * The one rule of a message that is unread for the person of `row`, as a
+ * condition on `messages` (see {@link unreadCountOf}): repeats
+ * {@link isUnreadCandidateRow}, so `messages_unread_idx` serves every
+ * query that uses it (the count, and the channels reads from Slack ask
+ * about, `slackReadsFromSlack.ts`).
+ */
+export const isUnreadMessageFor = (row: UnreadRowOf) =>
+  sql`${messages.workspaceId} = ${row.workspaceId}
       and ${messages.channelId} = ${row.channelId}
       and ${isUnreadCandidateRow}
       and ${messages.sequence} > ${row.lastReadSequence}
       and ${messages.kind} = 'text'
       and ${isNotDeleted}
-      and ${messages.authorUserId} is distinct from ${row.userId}
-    limit ${sql.raw(String(unreadCountCap))}
-  ) as unread)`.mapWith(Number);
+      and ${messages.authorUserId} is distinct from ${row.userId}`;
+
+/**
+ * Whether the person is still an active member of the workspace (a guest's
+ * end date not passed), checked again inside a statement that moves their
+ * read position, so someone removed since their access was read moves
+ * nothing ({@link markChannelRead}, `markChannelReadFromSlack`).
+ */
+export const isStillActiveMember = (who: {
+  readonly workspaceId: string;
+  readonly userId: string;
+}) =>
+  sql`exists (select 1 from ${workspaceMembers}
+    where ${workspaceMembers.workspaceId} = ${who.workspaceId}::uuid
+      and ${workspaceMembers.userId} = ${who.userId}
+      and ${activeMember})`;
 
 /**
  * Moves the person's read position in the channel `access` names forward to
@@ -126,18 +154,6 @@ export const markChannelRead = (
       return yield* new WorkspaceRoleNotAllowed();
     }
     const drizzle = drizzleOf(yield* Database);
-    const isStillMember = exists(
-      drizzle
-        .select({ userId: workspaceMembers.userId })
-        .from(workspaceMembers)
-        .where(
-          and(
-            eq(workspaceMembers.workspaceId, access.workspaceId),
-            eq(workspaceMembers.userId, access.userId),
-            activeMember,
-          ),
-        ),
-    );
     const [row] = yield* drizzle
       .update(channelMembers)
       .set({
@@ -151,7 +167,7 @@ export const markChannelRead = (
           eq(channelMembers.userId, access.userId),
           eq(before.channelId, channelMembers.channelId),
           eq(before.userId, channelMembers.userId),
-          isStillMember,
+          isStillActiveMember(access),
         ),
       )
       .returning({

@@ -102,6 +102,8 @@ export interface SlackReadMarksDeps {
   readonly tellChanged: (workspaceId: string) => Effect.Effect<void>;
   /** The workspaces the sweep acts on; every one when left out (tests name theirs). */
   readonly sweepOnly?: ReadonlyArray<string>;
+  /** How long one ask of reads from Slack may call Slack (tests make it short). */
+  readonly readsFromSlackBudgetMillis?: number;
 }
 
 /** How long a mark waits when Slack is out of reach. */
@@ -120,7 +122,7 @@ const notInChannelWaitSeconds = 60 * 60;
  * request, so a slow Slack never holds the desktop's call long. The
  * channels left are asked again at the next ask.
  */
-const readsFromSlackBudgetMillis = 8_000;
+const defaultReadsFromSlackBudgetMillis = 8_000;
 
 /** What one ask of reads from Slack did. */
 export interface ReadsFromSlack {
@@ -321,13 +323,14 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
   /**
    * Reads from Slack for `member` (`slackReadsFromSlack.ts` in `@zeke/db`
    * says which channels and where to): for each candidate in turn, within
-   * {@link readsFromSlackBudgetMillis}, reads the person's own cursor
+   * {@link defaultReadsFromSlackBudgetMillis}, reads the person's own cursor
    * (`conversations.info`) with their own token and moves the read
-   * position forward to it. A pause of `conversations.info`, or a 429
-   * (saved for every consumer), ends the ask; Slack out of reach, a
-   * refusal, a person not in the Slack channel, or an answer with no
-   * cursor (or one that does not read) skips that channel quietly; a dead
-   * token marks the account (`withMarkToken`) and is skipped.
+   * position forward to it. A pause of `conversations.info`, a 429
+   * (saved for every consumer) or Slack out of reach ends the ask; a
+   * refusal, a person not in the Slack channel, an answer with no cursor
+   * (or one that does not read), or a channel whose access is gone skips
+   * that channel quietly; a dead token marks the account
+   * (`withMarkToken`) and is skipped.
    */
   const readFromSlack = (
     member: WorkspaceMember,
@@ -339,7 +342,9 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       if (candidates.length === 0) {
         return { checked, moved };
       }
-      const deadline = (yield* Clock.currentTimeMillis) + readsFromSlackBudgetMillis;
+      const deadline =
+        (yield* Clock.currentTimeMillis) +
+        (deps.readsFromSlackBudgetMillis ?? defaultReadsFromSlackBudgetMillis);
       for (const candidate of candidates) {
         if ((yield* Clock.currentTimeMillis) >= deadline) {
           break;
@@ -368,6 +373,10 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
             yield* Effect.logWarning("Reading reads from Slack was rate limited; it waits.");
             break;
           }
+          if (Predicate.isTagged(info.failure, "SlackUnavailable")) {
+            // Slack out of reach for one call is likely out for the next.
+            break;
+          }
           continue;
         }
         const lastRead = info.success.lastRead;
@@ -376,8 +385,8 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
         }
         const access = yield* run(findChannelAccess(member, candidate.channelId)).pipe(
           Effect.catchTags({
-            NotAWorkspaceMember: () => Effect.succeed(undefined),
-            NoChannelAccess: () => Effect.succeed(undefined),
+            NotAWorkspaceMember: () => Effect.undefined,
+            NoChannelAccess: () => Effect.undefined,
           }),
         );
         if (access === undefined) {

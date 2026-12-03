@@ -10,6 +10,7 @@ import {
   type LinkPreviewFetch,
   linkPreviewLimits,
   reactionLimit,
+  slackReadsLimit,
 } from "./windowLimits.ts";
 import {
   admitSlackDownloadOf,
@@ -67,16 +68,17 @@ import {
  *   construction (`rebuildRoom`).
  *
  * The rate limits live in memory only, the connections', each person's
- * reaction requests' and link preview fetches' (`windowLimits.ts`) and
+ * reaction requests', link preview fetches' and asks of reads from Slack
+ * (`windowLimits.ts`) and
  * Slack file downloads' (`slackDownloadLimits.ts`); hibernation just
  * resets them. So
  * does `sweptAt`, the time of the last sweep for silent connections: each
  * wake sweeps first.
  *
  * Only the Worker reaches a room: the upgrade it forwards, and the `tell`,
- * `check`, `onlineUsers`, `admitReaction`, `admitLinkPreview`, `admitSlackDownload` and
- * `releaseSlackDownload` RPC methods. Nothing here logs a message's text, an id or a
- * notice.
+ * `check`, `onlineUsers`, `admitReaction`, `admitLinkPreview`,
+ * `admitSlackDownload`, `admitSlackReads` and `releaseSlackDownload` RPC
+ * methods. Nothing here logs a message's text, an id or a notice.
  */
 
 /** A close code a WebSocket's `close` accepts, for echoing a close the client started. */
@@ -120,6 +122,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         picture: new Map(),
       };
       const slackDownloads = noSlackDownloads();
+      const slackReadsWindows = new Map<string, LimitWindow>();
 
       // `ping` is answered by the runtime itself, without waking the room.
       yield* roomState.setWebSocketAutoResponse(
@@ -339,6 +342,21 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         admitSlackDownload: (lease: SlackDownloadLease) =>
           Effect.gen(function* () {
             return admitSlackDownloadOf(slackDownloads, lease, yield* Clock.currentTimeMillis);
+          }),
+
+        /**
+         * Whether one more ask of reads from Slack of `userId` is within
+         * their limit (`windowLimits.ts`); counts it. Asked by the Worker
+         * before anything is read, with a user id read from the session.
+         */
+        admitSlackReads: (userId: string) =>
+          Effect.gen(function* () {
+            return admitOf(
+              slackReadsWindows,
+              userId,
+              yield* Clock.currentTimeMillis,
+              slackReadsLimit,
+            );
           }),
 
         /** Ends a download's lease: its stream ended or was cancelled. */

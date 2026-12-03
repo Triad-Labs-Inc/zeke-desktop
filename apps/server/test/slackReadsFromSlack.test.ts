@@ -4,12 +4,16 @@ import {
   findChannelAccess,
   findWorkspaceMember,
   listMessagesBefore,
+  slackReadMarkWindow,
 } from "@zeke/db";
 import {
   closeSlackChannelForTests,
+  forgetSlackChannelMemberForTests,
   insertSlackMessagesForTests,
   makeSlackEventsDueForTests,
   makeSlackReadMarksDueForTests,
+  setSlackPostStateForTests,
+  slackJobsForTests,
 } from "@zeke/db/testing";
 import {
   ChannelList,
@@ -23,6 +27,7 @@ import {
   slackEventsPath,
   SlackReadsChecked,
   workspaceChannelsPath,
+  workspaceMemberPath,
   workspaceSlackAccountReadsPath,
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
@@ -30,7 +35,7 @@ import {
 } from "@zeke/shared";
 import { slackReadsPerRun } from "@zeke/shared/slackReadMarks";
 import { Effect } from "effect";
-import { signedEventRequest, slackEvents } from "./fakeSlack.ts";
+import { fakeSlackSetUp, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
   connectUntilCode,
   connectWorkspace,
@@ -173,9 +178,20 @@ const sequenceOf = (messages: ReadonlyArray<ChannelMessage>, ts: string) => {
   return found?.sequence ?? -1;
 };
 
-/** Asks for reads from Slack as `session`, through the route. */
-const readsFromSlack = (team: SlackTeam, session: TestSession = team.linus) =>
+/**
+ * Asks for reads from Slack as `session`, through the route. The room
+ * takes one ask a minute; unless `sameMinute`, the ask starts a new
+ * minute, as an app asking a minute later would.
+ */
+const readsFromSlack = (
+  team: SlackTeam,
+  session: TestSession = team.linus,
+  sameMinute: boolean = false,
+) =>
   Effect.gen(function* () {
+    if (!sameMinute) {
+      team.recordedRooms.slackReads.clear();
+    }
     return yield* expectJson(
       yield* team.fetchSlack(workspaceSlackAccountReadsPath(team.workspaceId), {
         method: "POST",
@@ -329,17 +345,7 @@ describe("reads from Slack, Slack to Zeke", () => {
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
           const linus = team.slack.people.linus.id;
-          yield* danaWrites(team, tsA);
-          // Ada posts from Zeke; it has not reached Slack yet, so it has no Slack copy.
-          const posted = yield* team.fetchSlack(
-            channelMessagesPath(team.workspaceId, linked.channelId),
-            jsonRequest("POST", team.ada.token, {
-              clientMessageId: crypto.randomUUID(),
-              text: "From Zeke",
-            }),
-          );
-          const sent = yield* expectJson(posted, 200, MessageSent);
-          yield* danaWrites(team, tsB, tsC);
+          yield* danaWrites(team, tsA, tsB, tsC);
           const shown = yield* mainList(team, linked);
           // On A exactly: A.
           team.slack.readInSlack(linus, general, tsA);
@@ -348,16 +354,109 @@ describe("reads from Slack, Slack to Zeke", () => {
             (yield* readStateOf(team, linked.channelId)).position,
             sequenceOf(shown, tsA),
           );
-          // Between B and C (a message Zeke never copied, or none): B, past Ada's post.
+          // Between B and C (a message Zeke never copied, or none): B.
           team.slack.readInSlack(linus, general, "1800000000.000250");
           yield* readsFromSlack(team);
           const between = yield* readStateOf(team, linked.channelId);
           assert.strictEqual(between.position, sequenceOf(shown, tsB));
-          assert.isAbove(between.position, sent.message.sequence);
           assert.strictEqual(between.unread, 1);
           // Slack's empty cursor (nothing read) moves nothing.
           yield* readsFromSlack(team, team.ada);
           assert.strictEqual((yield* readStateOf(team, linked.channelId, team.ada)).unread, 3);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a Zeke message on its way to Slack, or that failed to reach it, stops the move; one Slack took with no message does not",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const linus = team.slack.people.linus.id;
+          yield* danaWrites(team, tsA);
+          // Ada posts from Zeke; its job to Slack is still to do.
+          const sent = yield* expectJson(
+            yield* team.fetchSlack(
+              channelMessagesPath(team.workspaceId, linked.channelId),
+              jsonRequest("POST", team.ada.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "From Zeke",
+              }),
+            ),
+            200,
+            MessageSent,
+          );
+          const setPost = (state: "queued" | "done" | "skipped" | "failed") =>
+            onDatabase(
+              team.database,
+              setSlackPostStateForTests({
+                workspaceId: team.workspaceId,
+                messageId: sent.message.id,
+                state,
+              }),
+            );
+          yield* setPost("queued");
+          yield* danaWrites(team, tsB, tsC);
+          const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          const post = jobs.find((job) => job.messageId === sent.message.id);
+          assert.strictEqual(post?.state, "queued");
+          const shown = yield* mainList(team, linked);
+          team.slack.readInSlack(linus, general, tsB);
+          // On its way: Linus cannot have read it in Slack, so only A.
+          yield* readsFromSlack(team);
+          const waiting = yield* readStateOf(team, linked.channelId);
+          assert.strictEqual(waiting.position, sequenceOf(shown, tsA));
+          assert.isBelow(waiting.position, sent.message.sequence);
+          // Failed to reach Slack: still not read there.
+          yield* setPost("failed");
+          yield* readsFromSlack(team);
+          assert.strictEqual(
+            (yield* readStateOf(team, linked.channelId)).position,
+            sequenceOf(shown, tsA),
+          );
+          // Done with no message mapped (a files share Slack answered with none): passed over.
+          yield* setPost("done");
+          yield* readsFromSlack(team);
+          const after = yield* readStateOf(team, linked.channelId);
+          assert.strictEqual(after.position, sequenceOf(shown, tsB));
+          assert.strictEqual(after.unread, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "someone behind a band of copied history moves past it in one ask",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const linus = team.slack.people.linus.id;
+          // More copied rows than the walk looks at, past Linus's position.
+          yield* onDatabase(
+            team.database,
+            insertSlackMessagesForTests({
+              workspaceId: team.workspaceId,
+              channelId: linked.channelId,
+              slackChannelId: general,
+              authorUserId: team.ada.user.id,
+              tses: Array.from(
+                { length: slackReadMarkWindow + 50 },
+                (_, index) => `1750000000.${String(index + 1).padStart(6, "0")}`,
+              ),
+              copiedFromSlack: true,
+            }),
+          );
+          yield* danaWrites(team, tsA, tsB);
+          const shown = yield* mainList(team, linked);
+          team.slack.readInSlack(linus, general, tsA);
+          const answer = yield* readsFromSlack(team);
+          assert.strictEqual(answer.moved, 1);
+          const after = yield* readStateOf(team, linked.channelId);
+          assert.strictEqual(after.position, sequenceOf(shown, tsA));
+          assert.strictEqual(after.unread, 1);
         }),
       ),
     timeout,
@@ -378,10 +477,26 @@ describe("reads from Slack, Slack to Zeke", () => {
           const grace = yield* readsFromSlack(team, team.grace);
           assert.strictEqual(grace.checked, 0);
           assert.strictEqual(infoCalls(team), calls);
-          // Linus: general is unread, room-1 has nothing unread.
+          // Linus: general is unread, room-1 has nothing unread. Slack
+          // says first that he is not in general (no cursor): checked,
+          // nothing moves.
+          const members = team.slack.membersOf(general);
+          team.slack.changeChannel(general, {
+            members: members.filter((member) => member !== linus),
+          });
+          const outOfIt = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: outOfIt.checked, moved: outOfIt.moved },
+            { checked: 1, moved: 0 },
+          );
+          assert.strictEqual((yield* readStateOf(team, linked.channelId)).unread, 1);
+          team.slack.changeChannel(general, { members: [...members] });
           const answer = yield* readsFromSlack(team);
-          assert.strictEqual(answer.checked, 1);
-          assert.strictEqual(infoCalls(team), calls + 1);
+          assert.deepStrictEqual(
+            { checked: answer.checked, moved: answer.moved },
+            { checked: 1, moved: 1 },
+          );
+          const calls2 = calls + 2;
           // A Slack channel no longer synced (archived) is not asked about.
           yield* danaWritesIn(team, "C0000OTH01", tsB);
           assert.strictEqual((yield* readStateOf(team, other.channelId)).unread, 1);
@@ -396,8 +511,21 @@ describe("reads from Slack, Slack to Zeke", () => {
           // general is read now, room-1 is not synced: nothing to ask.
           const none = yield* readsFromSlack(team);
           assert.strictEqual(none.checked, 0);
-          assert.strictEqual(infoCalls(team), calls + 1);
-          assert.isDefined(linked);
+          assert.strictEqual(infoCalls(team), calls2);
+          // Unread in general again. Zeke last read Linus out of the Slack
+          // channel: it is not asked about.
+          yield* danaWrites(team, tsC);
+          yield* onDatabase(
+            team.database,
+            forgetSlackChannelMemberForTests({
+              workspaceId: team.workspaceId,
+              slackChannelId: general,
+              slackUserId: linus,
+            }),
+          );
+          assert.strictEqual((yield* readsFromSlack(team)).checked, 0);
+          assert.strictEqual(infoCalls(team), calls2);
+          assert.strictEqual((yield* readStateOf(team, linked.channelId)).unread, 1);
         }),
       ),
     timeout,
@@ -414,8 +542,10 @@ describe("reads from Slack, Slack to Zeke", () => {
           );
           yield* linkGeneral(team, slackIds);
           const linus = team.slack.people.linus.id;
+          const rooms: Array<string> = [];
           for (const [index, slackId] of slackIds.entries()) {
             const linked = yield* link(team, `room-${index + 1}`, { kind: "new" });
+            rooms.push(linked.channelId);
             // Unread for Linus: written by Ada, at once.
             yield* onDatabase(
               team.database,
@@ -434,6 +564,14 @@ describe("reads from Slack, Slack to Zeke", () => {
           assert.strictEqual(first.checked, slackReadsPerRun);
           assert.strictEqual(first.moved, slackReadsPerRun);
           assert.strictEqual(infoCalls(team), calls + slackReadsPerRun);
+          // The newest written first: the five written first are left.
+          const unread = yield* Effect.forEach(rooms, (channelId) =>
+            Effect.map(readStateOf(team, channelId), (state) => state.unread),
+          );
+          assert.deepStrictEqual(unread, [
+            ...Array.from({ length: 5 }, () => 1),
+            ...Array.from({ length: slackReadsPerRun }, () => 0),
+          ]);
           // The next ask takes the rest: only those still unread.
           const second = yield* readsFromSlack(team);
           assert.strictEqual(second.checked, 5);
@@ -444,7 +582,7 @@ describe("reads from Slack, Slack to Zeke", () => {
   );
 
   it.live(
-    "a 429 saves the pause and ends the ask, a pause skips every call, and Slack out of reach skips one channel",
+    "Slack out of reach or a 429 ends the ask, a 429 saves the pause, and a pause skips every call",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -455,16 +593,15 @@ describe("reads from Slack, Slack to Zeke", () => {
           const linus = team.slack.people.linus.id;
           team.slack.readInSlack(linus, general, tsA);
           team.slack.readInSlack(linus, "C0000OTH01", tsB);
-          // Out of reach for the first call: that channel is skipped, the other moves.
+          // Out of reach for the first call: the ask ends there.
+          const before = infoCalls(team);
           team.slack.failNext("conversations.info");
-          const skipped = yield* readsFromSlack(team);
-          assert.strictEqual(skipped.checked, 2);
-          assert.strictEqual(skipped.moved, 1);
-          // Make both unread again.
-          yield* danaWrites(team, tsC);
-          yield* danaWritesIn(team, "C0000OTH01", tsC);
-          team.slack.readInSlack(linus, general, tsC);
-          team.slack.readInSlack(linus, "C0000OTH01", tsC);
+          const unreachable = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: unreachable.checked, moved: unreachable.moved },
+            { checked: 1, moved: 0 },
+          );
+          assert.strictEqual(infoCalls(team), before + 1);
           // A 429 on the first call ends the ask.
           const calls = infoCalls(team);
           team.slack.rateLimitNext("conversations.info", 30);
@@ -483,6 +620,102 @@ describe("reads from Slack, Slack to Zeke", () => {
           assert.strictEqual((yield* readStateOf(team, linked.channelId)).unread, 0);
           assert.strictEqual((yield* readStateOf(team, other.channelId)).unread, 0);
           assert.notInclude(team.logLines.join("\n"), linus);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an ask spends at most its budget calling Slack; the channels left wait for the next",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* linkGeneral(team, ["C0000OTH01"]);
+            yield* link(team, "room-1", { kind: "new" });
+            yield* danaWrites(team, tsA);
+            yield* danaWritesIn(team, "C0000OTH01", tsB);
+            const linus = team.slack.people.linus.id;
+            team.slack.readInSlack(linus, general, tsA);
+            team.slack.readInSlack(linus, "C0000OTH01", tsB);
+            // The first call takes longer than the whole budget.
+            team.slack.afterCall(
+              "conversations.info",
+              infoCalls(team) + 1,
+              () => new Promise((resolve) => setTimeout(resolve, 400)),
+            );
+            const slow = yield* readsFromSlack(team);
+            assert.deepStrictEqual(
+              { checked: slow.checked, moved: slow.moved },
+              { checked: 1, moved: 1 },
+            );
+            const next = yield* readsFromSlack(team);
+            assert.deepStrictEqual(
+              { checked: next.checked, moved: next.moved },
+              { checked: 1, moved: 1 },
+            );
+          }),
+        fakeSlackSetUp,
+        { readsFromSlackBudgetMillis: 200 },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a channel whose access is gone by the time Slack answers is skipped",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          team.slack.readInSlack(team.slack.people.linus.id, general, tsA);
+          // Ada removes Linus from the workspace while Slack answers.
+          team.slack.afterCall("conversations.info", infoCalls(team) + 1, () =>
+            Effect.runPromise(
+              team.fetchSlack(workspaceMemberPath(team.workspaceId, team.linus.user.id), {
+                method: "DELETE",
+                headers: jsonHeaders(team.ada.token),
+              }),
+            ),
+          );
+          team.recordedRooms.told.splice(0);
+          const answer = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: answer.checked, moved: answer.moved },
+            { checked: 1, moved: 0 },
+          );
+          assert.lengthOf(channelReadsTold(team), 0);
+          assert.isDefined(linked);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the room takes one ask a minute per person: another answers that nothing was checked, with no Slack call",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA, tsB);
+          const linus = team.slack.people.linus.id;
+          team.slack.readInSlack(linus, general, tsA);
+          const first = yield* readsFromSlack(team);
+          assert.strictEqual(first.moved, 1);
+          team.slack.readInSlack(linus, general, tsB);
+          const calls = infoCalls(team);
+          const again = yield* readsFromSlack(team, team.linus, true);
+          assert.deepStrictEqual(
+            { checked: again.checked, moved: again.moved },
+            { checked: 0, moved: 0 },
+          );
+          assert.strictEqual(infoCalls(team), calls);
+          assert.strictEqual((yield* readStateOf(team, linked.channelId)).unread, 1);
+          // Someone else's ask is their own.
+          yield* readsFromSlack(team, team.ada, true);
+          // A minute on, it goes.
+          const later = yield* readsFromSlack(team);
+          assert.strictEqual(later.moved, 1);
         }),
       ),
     timeout,

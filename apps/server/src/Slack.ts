@@ -1197,6 +1197,8 @@ export class Slack extends Context.Service<
       readonly history?: HistorySettings;
       /** How long a Slack file's copy may stall, and take in all (tests make them short). */
       readonly fileCopy?: FileCopyTiming;
+      /** How long one ask of reads from Slack may call Slack (tests make it short). */
+      readonly readsFromSlackBudgetMillis?: number;
       /** How long a download of a Slack file may take before it streams (tests make it short). */
       readonly fileDownload?: SlackFileDownloadTiming;
       /**
@@ -1848,6 +1850,9 @@ export class Slack extends Context.Service<
             ),
       tellChanged: (workspaceId) => tellChanged(workspaceId, false),
       ...(options.sweepOnly === undefined ? {} : { sweepOnly: options.sweepOnly }),
+      ...(options.readsFromSlackBudgetMillis === undefined
+        ? {}
+        : { readsFromSlackBudgetMillis: options.readsFromSlackBudgetMillis }),
     });
 
     const inbox = makeSlackInbox({

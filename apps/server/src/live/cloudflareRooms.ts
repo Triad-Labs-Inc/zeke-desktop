@@ -51,11 +51,12 @@ export const isMissingRoomMethod =
  * Background work goes to the request's `waitUntil`, so the Worker answers
  * at once and is not cut off before the room has been told.
  *
- * A room still on code from before `admitReaction` or `admitSlackDownload`
- * (a deploy in progress) admits the reaction or the download: that one failure, told apart by
+ * A room still on code from before `admitReaction`, `admitSlackDownload`
+ * or `admitSlackReads` (a deploy in progress) admits the reaction, the
+ * download or the ask: that one failure, told apart by
  * {@link isMissingRoomMethod}, lets them through uncounted for those
  * few minutes; every other failure refuses them (`Rooms.admitReaction`,
- * `Rooms.admitSlackDownload`).
+ * `Rooms.admitSlackDownload`, `Rooms.admitSlackReads`).
  */
 export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
   Rooms.make({
@@ -93,6 +94,20 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
             () =>
               Effect.logWarning(
                 "A room cannot count Slack file downloads yet: it runs older code.",
+              ).pipe(Effect.as(true)),
+          ),
+        ),
+    admitSlackReads: (workspaceId, userId) =>
+      rooms
+        .getByName(workspaceId)
+        .admitSlackReads(userId)
+        .pipe(
+          inWorker,
+          Effect.catchCauseIf(
+            (cause) => isMissingRoomMethod("admitSlackReads")(Cause.squash(cause)),
+            () =>
+              Effect.logWarning(
+                "A room cannot count asks of reads from Slack yet: it runs older code.",
               ).pipe(Effect.as(true)),
           ),
         ),
