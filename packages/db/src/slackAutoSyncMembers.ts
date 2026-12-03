@@ -17,8 +17,6 @@ import {
   slackAutoSyncs,
   slackChannelDepartures,
   slackChannelMembers,
-  slackChannelPersonReads,
-  slackChannelReads,
   slackChannels,
   slackLinks,
 } from "./schema.ts";
@@ -35,18 +33,19 @@ import { lockMemberRows, uuidShape } from "./workspaces.ts";
  * channel linked by hand, or a held one linked by an owner or admin, keeps
  * who it has, as before.
  *
- * - Out: someone in the channel whose own connected account of the
- *   workspace's Slack is not in the Slack channel now, only on positive
- *   evidence ({@link leavingOf}): Slack said they left it (a leave in
- *   doubt counts: the safe side), or a finished read of their own
- *   channels no longer lists it. A membership not read yet is never taken
- *   for a leave. A member event judges only its own person; a read judges
- *   everyone in the channel. Zeke knows who is in a Slack channel only for
- *   connected accounts, so someone with none (who disconnected) stays.
- * - Someone an owner or admin added by hand in Zeke stays while Slack
- *   says nothing of them leaving: with an account connected and the
- *   finished read of their channels not listing it, they are taken out
- *   at the next read (the channel follows Slack), and without one never.
+ * - Out: only when Slack said they left it: someone in the channel whose
+ *   own connected account of the workspace's Slack has a departure of
+ *   that Slack channel (`slack_channel_departures`, written by the leave
+ *   event under the doubt rule: a leave in doubt counts, the safe side)
+ *   newer than their join of the Zeke channel, and is not in it again.
+ *   A read never takes anyone out ({@link leavingOf}). A member event
+ *   judges only its own person; a read or the sweep applies any departure
+ *   not applied yet, before a read of the workspace could prune it (the
+ *   server follows before each read). Accepted gap, on the safe side: a
+ *   leave Zeke never hears (no connected person nor ready Zeke Sync bot in
+ *   the channel to deliver the event) removes nobody; an owner or admin
+ *   can still take them out by hand. Someone added by hand in Zeke after
+ *   a departure stays, and so does someone with no connected account.
  * - In: only on Slack's join of that one Slack person
  *   (`joinedSlackUserId`, a `member_joined_channel` the event wrote as a
  *   membership): the active member, not a guest, whose own connected
@@ -80,18 +79,13 @@ interface Target {
 }
 
 /**
- * The people of the channel to take out, on positive evidence only: in it,
- * with their own connected account of the channel's Slack workspace
- * ({@link connectedSlackUserOf}), not in the Slack channel now, and either
- * Slack said they left it (`slack_channel_departures`), or a finished read
- * of their own channels no longer lists it: no read of theirs is due
- * (`slack_channel_person_reads`), no whole read is in its `members`
- * phase short of them (people are read in the order of their Slack ids),
- * and the last whole read skipped nobody (`skipped`, which says nothing of
- * whom: until a whole read goes through everyone, only a departure
- * counts). A membership not read yet (after connecting again,
- * which forgets them; a read cut short by its budget or a `Retry-After`;
- * a person's read of several pages) is never taken for a leave. With
+ * The people of the channel to take out: in it, with their own connected
+ * account of the channel's Slack workspace ({@link connectedSlackUserOf}),
+ * whom Slack said left the Slack channel (a `slack_channel_departures`
+ * row, written by the leave event under the doubt rule) after they joined
+ * the Zeke channel (its `created_at`), and not in it again since (no
+ * `slack_channel_members` row: a later join puts one back). A read never
+ * takes anyone out: what it does not list may only not be read yet. With
  * `judgedSlackUserId` (a member event), only that Slack person is judged.
  * One statement.
  */
@@ -104,36 +98,26 @@ const leavingOf = (
   tx
     .execute<{ user_id: string }>(
       sql`select person.user_id from (
-          select ${channelMembers.userId} as user_id, ${connectedSlackUserOf({
-            workspaceId: sql`${workspaceId}::uuid`,
-            teamId: sql`${target.teamId}`,
-            userId: channelMembers.userId,
-          })} as slack_user_id
+          select ${channelMembers.userId} as user_id, ${channelMembers.createdAt} as joined_at,
+            ${connectedSlackUserOf({
+              workspaceId: sql`${workspaceId}::uuid`,
+              teamId: sql`${target.teamId}`,
+              userId: channelMembers.userId,
+            })} as slack_user_id
           from ${channelMembers}
           where ${channelMembers.workspaceId} = ${workspaceId}::uuid
             and ${channelMembers.channelId} = ${target.channelId}::uuid) as person
         where person.slack_user_id is not null
           ${judgedSlackUserId === undefined ? sql`` : sql`and person.slack_user_id = ${judgedSlackUserId}`}
+          and exists (select 1 from ${slackChannelDepartures}
+            where ${slackChannelDepartures.workspaceId} = ${workspaceId}::uuid
+              and ${slackChannelDepartures.slackChannelId} = ${target.slackChannelId}
+              and ${slackChannelDepartures.slackUserId} = person.slack_user_id
+              and ${slackChannelDepartures.leftAt} > person.joined_at)
           and not exists (select 1 from ${slackChannelMembers}
             where ${slackChannelMembers.workspaceId} = ${workspaceId}::uuid
               and ${slackChannelMembers.slackChannelId} = ${target.slackChannelId}
-              and ${slackChannelMembers.slackUserId} = person.slack_user_id)
-          and (exists (select 1 from ${slackChannelDepartures}
-              where ${slackChannelDepartures.workspaceId} = ${workspaceId}::uuid
-                and ${slackChannelDepartures.slackChannelId} = ${target.slackChannelId}
-                and ${slackChannelDepartures.slackUserId} = person.slack_user_id)
-            or (not exists (select 1 from ${slackChannelPersonReads}
-                where ${slackChannelPersonReads.workspaceId} = ${workspaceId}::uuid
-                  and ${slackChannelPersonReads.slackUserId} = person.slack_user_id)
-              and not exists (select 1 from ${slackChannelReads}
-                where ${slackChannelReads.workspaceId} = ${workspaceId}::uuid
-                  and (${slackChannelReads.skipped}
-                    or (${slackChannelReads.due}
-                      and ${slackChannelReads.phase} = 'members'
-                      and (${slackChannelReads.memberSlackUserId} is null
-                        or ${slackChannelReads.memberSlackUserId} < person.slack_user_id
-                        or (${slackChannelReads.memberSlackUserId} = person.slack_user_id
-                          and ${slackChannelReads.cursor} is not null)))))))`,
+              and ${slackChannelMembers.slackUserId} = person.slack_user_id)`,
     )
     .pipe(
       Effect.mapError(toDatabaseError),
@@ -327,14 +311,7 @@ export const followSlackAutoSyncMembers = (input: {
     const targets = yield* targetsOf(drizzle, input.workspaceId, input.slackChannelId);
     const followed: Array<SlackAutoSyncMembersFollowed> = [];
     for (const target of targets) {
-      const changed = yield* followOne(input.workspaceId, target, {
-        ...(input.judgedSlackUserId === undefined
-          ? {}
-          : { judgedSlackUserId: input.judgedSlackUserId }),
-        ...(input.joinedSlackUserId === undefined
-          ? {}
-          : { joinedSlackUserId: input.joinedSlackUserId }),
-      });
+      const changed = yield* followOne(input.workspaceId, target, input);
       if (changed !== undefined) {
         followed.push(changed);
       }

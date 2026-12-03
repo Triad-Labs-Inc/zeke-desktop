@@ -1285,9 +1285,9 @@ const endPauses = (team: SlackTeam) =>
     }),
   );
 
-describe("a private channel auto-sync made takes people out only on evidence", () => {
+describe("a private channel auto-sync made takes people out only on a departure", () => {
   it.live(
-    "a membership not read yet (connecting again, a read stopped early) takes nobody out; a member event judges only its person; a finished read does",
+    "reads never take anyone out (connecting again, a read stopped in its list phase, a refused read); a leave does; a departure older than the join does not",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -1324,21 +1324,38 @@ describe("a private channel auto-sync made takes people out only on evidence", (
           // A member event of someone else judges only that person.
           yield* memberEvent(team, "member_joined_channel", ada.id, ids.ops, nowSeconds() + 2);
           assert.isTrue(yield* isIn(team, team.linus, opsId));
-          // A Refresh stopped early too.
+          // Grace connects the workspace as a new Slack user: the read stops in its list phase.
           yield* endPauses(team);
-          team.slack.rateLimitNext("users.conversations", 60);
+          team.slack.rateLimitNext("conversations.list", 60);
+          yield* connectWorkspace(team, team.grace, {
+            id: "U0000GRC01",
+            teamId: team.slack.teams.test.id,
+          });
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // A read whose person reads Slack refuses.
+          yield* endPauses(team);
+          team.slack.refuseCalls("users.conversations", "fatal_error");
           yield* refresh(team);
           assert.isTrue(yield* isIn(team, team.linus, opsId));
-          // Read through: he is in it in Slack, so he stays.
-          yield* endPauses(team);
-          yield* refresh(team);
-          assert.isTrue(yield* isIn(team, team.linus, opsId));
-          // He left in Slack with no event Zeke heard: the finished read says so.
+          team.slack.refuseCalls("users.conversations", null);
+          // He leaves in Slack with no event Zeke hears: a read through says nothing of it.
           team.slack.changeChannel(ids.ops, { members: [ada.id] });
           yield* endPauses(team);
           yield* refresh(team);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
+          // The leave Slack sends takes him out.
+          yield* memberEvent(team, "member_left_channel", linus.id, ids.ops, nowSeconds() + 4);
           assert.isFalse(yield* isIn(team, team.linus, opsId));
-          assert.isTrue(yield* isIn(team, team.ada, opsId));
+          // Ada adds him back by hand: his departure is older than that join.
+          const added = yield* team.fetchSlack(
+            `${workspaceChannelsPath(team.workspaceId)}/${opsId}/members`,
+            jsonRequest("POST", team.ada.token, { userId: team.linus.user.id }),
+          );
+          assert.strictEqual(added.status, 200);
+          yield* endPauses(team);
+          yield* refresh(team);
+          yield* memberEvent(team, "member_joined_channel", ada.id, ids.ops, nowSeconds() + 6);
+          assert.isTrue(yield* isIn(team, team.linus, opsId));
         }),
       ),
     timeout * 2,

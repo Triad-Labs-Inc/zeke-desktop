@@ -1906,19 +1906,23 @@ export class Slack extends Context.Service<
     /**
      * A read of the workspace's channels after a request, within the
      * background's time, then auto-sync (`autoSync.settle`), which may
-     * link what the read found: answers the changes to tell.
+     * link what the read found, the private channels it made following
+     * any departure not applied yet first (`autoSync.follow`): answers the
+     * changes to tell.
      */
     const readChannelsSoon = (workspaceId: string): Effect.Effect<ReadonlyArray<SlackChange>> =>
       setUp === undefined
         ? Effect.succeed([])
         : Effect.gen(function* () {
+            // Departures not applied yet go first: the read's end may prune them.
+            const followed = yield* autoSync.follow(workspaceId);
             const read = yield* channelsReader.read(workspaceId, backgroundReadBudget);
             return mergeChanges([
+              ...followed,
               ...(read.ended || read.linksChanged
                 ? [{ workspaceId, linksChanged: read.linksChanged }]
                 : []),
               ...(yield* autoSync.settle(workspaceId)),
-              ...(yield* autoSync.follow(workspaceId)),
             ]);
           });
 
@@ -2918,7 +2922,10 @@ export class Slack extends Context.Service<
           Effect.catchTags(databaseFailures),
           Effect.orElseSucceed((): ReadonlyArray<string> => []),
         );
+        // Departures not applied yet go before each read, whose end may prune them.
+        const followed: Array<SlackChange> = [];
         for (const workspaceId of channelsDue) {
+          followed.push(...(yield* autoSync.follow(workspaceId)));
           const outcome = yield* channelsReader.read(workspaceId, sweepReadBudget);
           if (outcome.ended || outcome.linksChanged) {
             note(workspaceId, outcome.linksChanged);
@@ -2977,6 +2984,7 @@ export class Slack extends Context.Service<
         }
         return mergeChanges([
           ...[...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged })),
+          ...followed,
           ...synced,
         ]);
       }),

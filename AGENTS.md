@@ -4921,20 +4921,23 @@ of `packages/db/src/slackAutoSync.ts`; the owner's steps are
   takes the people as input. A private one waits while there is nobody,
   or nobody (nor, with `SLACK_BOT=on`, the ready bot) who can read it for
   Zeke. Once made, a private one follows Slack's members both ways
-  (`slackAutoSyncMembers.ts`). Out only on positive evidence about
-  someone's own connected account: a departure of that channel (a leave in
-  doubt counts: the safe side), or a finished read of their channels that
-  no longer lists it (no person read of theirs due, no whole read in its
-  `members` phase short of them, and the last whole read `skipped`
-  nobody). A membership not read yet (after connecting again, which
-  forgets them; a read cut short by its budget, a due read or a
-  `Retry-After`; a person read of several pages) never counts as a leave.
-  A member event judges only its own person; a read judges everyone in
-  the channel. In: someone whose account Slack says joined, by the join's
-  event only. So someone an owner or admin added by hand stays unless
-  Slack says they are not in it (a leave, or their finished read), and
-  someone with no connected account always stays. A go follows at most 50
-  channels, in random order, so all get their turn over the runs.
+  (`slackAutoSyncMembers.ts`). Out only on a departure: Slack said that
+  person's own connected account left that channel (a
+  `slack_channel_departures` row the leave event wrote under the doubt
+  rule; a leave in doubt counts, the safe side), after they joined the
+  Zeke channel (`channel_members.created_at`), and they are not in it
+  again. A read never takes anyone out: what it does not list may only
+  not be read yet (connecting again forgets memberships; reads stop for
+  budgets, due reads and `Retry-After`). A member event judges only its
+  own person, in its own background work; before every read of the
+  workspace (a request's and the sweep's) the server applies departures
+  not applied yet, since the read's end prunes day-old ones. In: someone
+  whose account Slack says joined, by the join's event only. Accepted
+  gap, on the safe side: a leave Zeke never hears (no connected person
+  nor ready Zeke Sync bot in the channel to deliver it) removes nobody;
+  an owner or admin still takes them out by hand. Someone added by hand
+  after their departure, or with no connected account, stays. A go
+  follows at most 50 channels, in random order, so all get their turn.
   Accepted gap: a channel linked by hand, or a held one an owner or admin
   linked, keeps who it has.
 - A taken name holds the channel (`held`, the clashing channel in

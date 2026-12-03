@@ -344,7 +344,10 @@ such channels wait ("1 held private channel you aren't in"). Someone in
 it in Slack becomes an owner or admin, or an owner or admin who is in it
 connects their own account, and it shows to them. A private channel
 auto-sync made follows who is in it in Slack: someone whose own
-connected account leaves it in Slack leaves it in Zeke.
+connected account leaves it in Slack leaves it in Zeke, when Zeke hears
+the leave. A leave Zeke never hears (nobody connected, and no Zeke Sync
+bot, left in the channel to deliver it) removes nobody: take them out of
+the Zeke channel by hand.
 
 ## Scopes
 
