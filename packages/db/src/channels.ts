@@ -1,7 +1,6 @@
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   canAddToChannel,
-  canChangeMessageRetention,
   canBrowseChannels,
   canCreateChannels,
   canJoinChannel,
@@ -425,7 +424,7 @@ const selectChannels = (
   );
 
 /** One channel as the acting person sees it, read inside the write that just changed it. */
-const readChannel = (
+export const readChannel = (
   tx: Transaction,
   workspaceId: string,
   userId: string,
@@ -774,62 +773,6 @@ export const renameChannel = (
       }),
     );
   }).pipe(Effect.withSpan("renameChannel"));
-
-/**
- * Sets the channel's own "Keep messages" (`messageRetention.ts`), or
- * `null` to follow its workspace again, for an owner or admin
- * (`canChangeMessageRetention`, asked of the actor's row locked and read
- * again), and answers the channel and whether it changed. A conversation
- * has no choice of its own: {@link WorkspaceRoleNotAllowed} for someone in
- * it, before anything else, as for every channel action. Nothing is
- * deleted here: the retention sweep deletes what is older than the new
- * cutoff within the hour.
- */
-export const setChannelMessageRetention = (
-  access: ChannelAccess,
-  keep: RetentionChoice | null,
-  options: ChannelListOptions = {},
-): Effect.Effect<
-  { readonly channel: ChannelOfMember; readonly changed: boolean },
-  NotAWorkspaceMember | NoChannelAccess | WorkspaceRoleNotAllowed | DatabaseError,
-  Database
-> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        const { actor, channel } = yield* lockChannel(tx, access, []);
-        if (channel.kind !== "channel" || !canChangeMessageRetention(actor.role)) {
-          return yield* new WorkspaceRoleNotAllowed();
-        }
-        const [before] = yield* tx
-          .select({ messageRetention: channels.messageRetention })
-          .from(channels)
-          .where(
-            and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        const changed = (before?.messageRetention ?? null) !== keep;
-        if (changed) {
-          yield* tx
-            .update(channels)
-            .set({ messageRetention: keep })
-            .where(
-              and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        const read = yield* readChannel(
-          tx,
-          access.workspaceId,
-          actor.userId,
-          access.channelId,
-          options,
-        );
-        return { channel: read, changed };
-      }),
-    );
-  }).pipe(Effect.withSpan("setChannelMessageRetention"));
 
 /**
  * The person joins the channel by themselves, if `canJoinChannel` allows

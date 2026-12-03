@@ -18,9 +18,8 @@
  * with Slack keeps everything in Slack.
  *
  * The server decides every cutoff by Postgres' clock, from the interval
- * `@zeke/db` maps each choice to (`messageRetention.ts` there);
- * {@link retentionCutoff} is the same rule in JavaScript, for words and
- * tests, never for deleting.
+ * `@zeke/db` maps each choice to (`messageRetention.ts` there). Nothing
+ * here computes a date: one a sentence needs comes from those intervals.
  *
  * The list is read strictly by installed apps (`RetentionChoice` in
  * `Workspaces.ts`): a choice added later needs a key of its own on the
@@ -63,40 +62,6 @@ export const effectiveRetention = (
   own: RetentionChoice | null,
   workspace: RetentionChoice,
 ): RetentionChoice => own ?? workspace;
-
-/** Each period as a calendar step back: days, or whole months. */
-const periodSteps: Readonly<
-  Record<RetentionPeriod, { readonly days: number } | { readonly months: number }>
-> = {
-  "2y": { months: 24 },
-  "1y": { months: 12 },
-  "6m": { months: 6 },
-  "90d": { days: 90 },
-  "30d": { days: 30 },
-  "7d": { days: 7 },
-};
-
-/**
- * The moment before which `choice` deletes messages, seen from `now`, or
- * `null` for {@link retentionForever}. Months and years step back on the
- * calendar in UTC (`setUTCMonth`). Near a month's end it can differ from
- * Postgres' `now() - interval` by a few days (six months before 31 August
- * is 3 March here, 29 February there): good for words only, since the
- * server decides by Postgres' clock alone.
- */
-export const retentionCutoff = (choice: RetentionChoice, now: Date): Date | null => {
-  if (choice === retentionForever) {
-    return null;
-  }
-  const step = periodSteps[choice];
-  const cutoff = new Date(now.getTime());
-  if ("days" in step) {
-    cutoff.setUTCDate(cutoff.getUTCDate() - step.days);
-  } else {
-    cutoff.setUTCMonth(cutoff.getUTCMonth() - step.months);
-  }
-  return cutoff;
-};
 
 /**
  * How many messages an estimate counts at most (`MessageRetentionEstimate`):

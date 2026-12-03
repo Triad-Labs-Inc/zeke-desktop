@@ -105,7 +105,6 @@ export {
   NoChannelAccess,
   removeChannelMember,
   renameChannel,
-  setChannelMessageRetention,
 } from "./channels.ts";
 export {
   addConversationPeople,
@@ -669,6 +668,7 @@ export {
   listRetentionDueChannels,
   type RetentionEstimate,
   type RetentionPlace,
+  setChannelMessageRetention,
   setWorkspaceMessageRetention,
   type WorkspaceMessageRetentionSet,
 } from "./messageRetention.ts";

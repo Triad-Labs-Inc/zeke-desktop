@@ -17,7 +17,15 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import type { ChannelAccess, ChannelScope } from "./channels.ts";
+import {
+  type ChannelAccess,
+  type ChannelListOptions,
+  type ChannelOfMember,
+  type ChannelScope,
+  lockChannel,
+  type NoChannelAccess,
+  readChannel,
+} from "./channels.ts";
 import { lockChannelRow } from "./channelRowLock.ts";
 import { tombstoneRows } from "./messageDeletes.ts";
 import { fileObjectColumns, type FileObjects, markedRemoving } from "./messageFileRows.ts";
@@ -51,8 +59,8 @@ import {
  * follow the workspace. What a channel keeps is its own choice, else its
  * workspace's ({@link keepOf}). Owners and admins choose
  * (`canChangeMessageRetention`, asked of the actor's row locked and read
- * again): {@link setWorkspaceMessageRetention} here,
- * `setChannelMessageRetention` in `channels.ts`. A choice deletes
+ * again): {@link setWorkspaceMessageRetention} and
+ * {@link setChannelMessageRetention}. A choice deletes
  * nothing by itself.
  *
  * **Cutoffs.** Postgres decides, by its own clock: a message is due once
@@ -257,6 +265,62 @@ export const setWorkspaceMessageRetention = (
       }),
     );
   }).pipe(Effect.withSpan("setWorkspaceMessageRetention"));
+
+/**
+ * Sets the channel's own "Keep messages" ({@link keepOf}), or
+ * `null` to follow its workspace again, for an owner or admin
+ * (`canChangeMessageRetention`, asked of the actor's row locked and read
+ * again), and answers the channel and whether it changed. A conversation
+ * has no choice of its own: {@link WorkspaceRoleNotAllowed} for someone in
+ * it, before anything else, as for every channel action. Nothing is
+ * deleted here: the retention sweep deletes what is older than the new
+ * cutoff within the hour.
+ */
+export const setChannelMessageRetention = (
+  access: ChannelAccess,
+  keep: RetentionChoice | null,
+  options: ChannelListOptions = {},
+): Effect.Effect<
+  { readonly channel: ChannelOfMember; readonly changed: boolean },
+  NotAWorkspaceMember | NoChannelAccess | WorkspaceRoleNotAllowed | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const { actor, channel } = yield* lockChannel(tx, access, []);
+        if (channel.kind !== "channel" || !canChangeMessageRetention(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        const [before] = yield* tx
+          .select({ messageRetention: channels.messageRetention })
+          .from(channels)
+          .where(
+            and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        const changed = (before?.messageRetention ?? null) !== keep;
+        if (changed) {
+          yield* tx
+            .update(channels)
+            .set({ messageRetention: keep })
+            .where(
+              and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        const read = yield* readChannel(
+          tx,
+          access.workspaceId,
+          actor.userId,
+          access.channelId,
+          options,
+        );
+        return { channel: read, changed };
+      }),
+    );
+  }).pipe(Effect.withSpan("setChannelMessageRetention"));
 
 // ---------------------------------------------------------------------------
 // The estimate.
@@ -527,6 +591,10 @@ export const deleteExpiredMessages = (
                     eq(messages.workspaceId, place.workspaceId),
                     isRetentionCandidateRow,
                     lt(messages.createdAt, cutoff),
+                    // Read again in this statement: the workspace's choice is
+                    // not on the locked row, and a change committed since
+                    // `keepUnderLock` must decide this batch.
+                    lt(messages.createdAt, keptNowCutoff(place)),
                   ),
                 )
                 .orderBy(asc(messages.createdAt))
@@ -579,6 +647,17 @@ export const deleteExpiredMessages = (
       }),
     );
   }).pipe(Effect.withSpan("deleteExpiredMessages"));
+
+/**
+ * The channel's cutoff as one subquery, read in the statement that uses
+ * it: null (nothing below it) when it keeps everything now.
+ */
+const keptNowCutoff = (place: RetentionPlace) =>
+  sql`(select ${cutoffOfColumn(keepOf(sql`channel`, sql`workspace`))}
+    from ${channels} as channel
+    join ${workspaces} as workspace on workspace.id = channel.workspace_id
+    where channel.id = ${place.channelId}::uuid
+      and channel.workspace_id = ${place.workspaceId}::uuid)`;
 
 /** What the locked channel keeps now: its own choice, else its workspace's. */
 const keepUnderLock = (tx: Transaction, place: RetentionPlace) =>

@@ -4,7 +4,6 @@ import {
   effectiveRetention,
   isRetentionChoice,
   retentionChoices,
-  retentionCutoff,
   retentionWords,
 } from "../src/messageRetention.ts";
 import { Channel, MessageRetentionEstimate, Workspace } from "../src/index.ts";
@@ -32,16 +31,6 @@ describe("how long messages are kept", () => {
     expect(effectiveRetention(null, "30d")).toBe("30d");
     expect(effectiveRetention("forever", "30d")).toBe("forever");
     expect(effectiveRetention("7d", "forever")).toBe("7d");
-  });
-
-  it("steps back by days, or by calendar months, from now", () => {
-    const now = new Date("2026-12-04T10:00:00.000Z");
-    expect(retentionCutoff("forever", now)).toBeNull();
-    expect(retentionCutoff("7d", now)?.toISOString()).toBe("2026-11-27T10:00:00.000Z");
-    expect(retentionCutoff("90d", now)?.toISOString()).toBe("2026-09-05T10:00:00.000Z");
-    expect(retentionCutoff("6m", now)?.toISOString()).toBe("2026-06-04T10:00:00.000Z");
-    expect(retentionCutoff("1y", now)?.toISOString()).toBe("2025-12-04T10:00:00.000Z");
-    expect(retentionCutoff("2y", now)?.toISOString()).toBe("2024-12-04T10:00:00.000Z");
   });
 });
 
