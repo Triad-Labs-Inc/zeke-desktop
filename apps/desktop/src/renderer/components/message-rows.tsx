@@ -76,7 +76,7 @@ import {
   filesKeyOf,
   filesNotCarriedOverHeight,
   filesOfKey,
-  mediaFamilyOfFile,
+  shapeOf,
   slackFilesHeightOf,
   slackFilesKeyOf,
   slackFilesOfKey,
@@ -1213,10 +1213,11 @@ function RowBar({
   const { people, inChannel } = useMentionPeople();
   const filePlace = useContext(MessagePlaceContext);
   const fileActions = useMessageFileActions();
-  const downloadable =
-    filePlace === null
-      ? []
-      : filesOfKey(filesKey).filter((file) => mediaFamilyOfFile(file) !== null);
+  // A video's tile has no card to press, so its download is here too.
+  const downloadable = useMemo(
+    () => filesOfKey(filesKey).filter((file) => shapeOf(file) === "video"),
+    [filesKey],
+  );
   const blocked = useRowsBlocked();
   const editBlocked = canEdit ? blocked.edit : null;
   const deleteBlocked = canDelete ? blocked.delete : null;
@@ -1272,6 +1273,7 @@ function RowBar({
           : downloadable.map((file) => (
               <DropdownMenuItem
                 key={file.id}
+                label={`Download ${file.name}`}
                 onSelect={() =>
                   void fileActions.download(filePlaceOf(filePlace, messageId, file.id))
                 }

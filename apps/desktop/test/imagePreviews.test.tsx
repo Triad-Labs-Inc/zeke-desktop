@@ -3,7 +3,6 @@ import { previewSourceMaxSize } from "@zeke/shared/messageFileRules";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canDecodeForPreview,
-  durationMillisOf,
   imageWork,
   mayDecodeForPreview,
   oneAtATime,
@@ -16,6 +15,12 @@ import {
   posterFrameSeconds,
   videoPosterOf,
 } from "../src/renderer/lib/imagePreviews.ts";
+import {
+  formatPlaybackTime,
+  playbackLine,
+  playbackWords,
+  playerDurationMillis,
+} from "../src/renderer/lib/mediaPlayback.ts";
 
 /** The preview the window makes of an attached image (`lib/imagePreviews.ts`). */
 
@@ -161,12 +166,22 @@ describe("A video's poster and length", () => {
   });
 
   it("reads a player's length in whole milliseconds, and none it cannot say", () => {
-    expect(durationMillisOf(12.3456)).toBe(12_346);
-    expect(durationMillisOf(0.0001)).toBe(1);
-    expect(durationMillisOf(Number.POSITIVE_INFINITY)).toBeNull();
-    expect(durationMillisOf(Number.NaN)).toBeNull();
-    expect(durationMillisOf(0)).toBeNull();
-    expect(durationMillisOf(8 * 24 * 60 * 60)).toBeNull();
+    expect(playerDurationMillis(12.3456)).toBe(12_346);
+    expect(playerDurationMillis(0.0001)).toBe(1);
+    expect(playerDurationMillis(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(playerDurationMillis(Number.NaN)).toBeNull();
+    expect(playerDurationMillis(0)).toBeNull();
+    expect(playerDurationMillis(8 * 24 * 60 * 60)).toBeNull();
+  });
+
+  it("reads a time as a player shows it, with hours past an hour and never below zero", () => {
+    expect(formatPlaybackTime(42_900)).toBe("0:42");
+    expect(formatPlaybackTime(724_000)).toBe("12:04");
+    expect(formatPlaybackTime(3_724_000)).toBe("1:02:04");
+    expect(formatPlaybackTime(-5)).toBe("0:00");
+    expect(playbackLine(42_000, 124_000)).toBe("0:42 / 2:04");
+    expect(playbackLine(42_000, null)).toBe("0:42");
+    expect(playbackWords(42_000, 124_000)).toBe("0:42 of 2:04");
   });
 
   it("gives none when the player fails or takes too long", async () => {

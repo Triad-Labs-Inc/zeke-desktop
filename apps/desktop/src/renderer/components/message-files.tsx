@@ -34,7 +34,6 @@ import {
   tileNotLoadedSentence,
   tileSourceOf,
 } from "../lib/messageFiles.ts";
-import { useUnplayable } from "../lib/mediaPlayback.ts";
 import { MessageVideo } from "./message-video.tsx";
 import {
   downloadingTooFastSentence,
@@ -159,13 +158,7 @@ function OwnFiles({
   const picture = { place, messageId, images, authorName, sentAt };
   const tileOf = (file: MessageFileValues, alone: boolean) =>
     shapeOf(file) === "video" ? (
-      <PlayableVideo
-        place={place}
-        messageId={messageId}
-        file={file}
-        box={tileBoxOf(file, alone)}
-        scales={alone}
-      />
+      <PlayableVideo place={place} messageId={messageId} file={file} box={tileBoxOf(file, alone)} />
     ) : (
       <MessageImage
         {...picture}
@@ -641,24 +634,22 @@ function MessageImage({
 }
 
 /**
- * A video as its tile ({@link MessageVideo}), or, once a play of it failed
- * this run (`useUnplayable`), as a card that says so and downloads: "Video
- * · 64.0 MB · can't play this here".
+ * A video as its tile ({@link MessageVideo}), or, once the main process
+ * judged this run that it cannot be played here (`unplayable`), as a card
+ * that says so and downloads: "Video · 64 MB · can't play this here".
  */
 function PlayableVideo({
   place,
   messageId,
   file,
   box,
-  scales,
 }: {
   place: MessagePlace;
   messageId: string;
   file: MessageFileValues;
   box: { readonly width: number; readonly height: number };
-  scales: boolean;
 }) {
-  const unplayable = useUnplayable(place.accountId, file.id);
+  const { unplayable } = useFileState(place.accountId, file.id);
   return unplayable ? (
     <MessageFileCard
       place={place}
@@ -668,7 +659,7 @@ function PlayableVideo({
       detail={`Video · ${formatFileSize(file.size)} · can't play this here`}
     />
   ) : (
-    <MessageVideo place={place} messageId={messageId} file={file} box={box} scales={scales} />
+    <MessageVideo place={place} messageId={messageId} file={file} box={box} />
   );
 }
 

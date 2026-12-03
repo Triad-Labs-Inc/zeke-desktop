@@ -287,8 +287,7 @@ A pnpm workspace run by Turborepo.
   message's files are `message-files.tsx` (its pictures and file
   cards), `message-video.tsx` (a video's tile and its player, with
   `components/ui/seek-bar.tsx` and `lib/mediaPlayback.ts`, the rules every
-  player shares: one plays at a time, a file that would not play is a
-  card for the run), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
+  player shares: how a time reads, one plays at a time), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
   (the main process's files view and the window's one large view) and
   `lib/useMessageFiles.ts` (the files view's store, read per file, and
   their contexts), with `lib/filesWidth.ts` (each list's measured column
@@ -836,7 +835,9 @@ ui-sdk.dev) as the behaviour layer underneath.
   the dot of a link that works, such as Slack's "Connected"
   (`--connected`; `components/ui/status-dot.tsx` draws the three status
   dots, `connected`, `working` in clay and `attention` in
-  `--destructive`), and the small grey Slack mark after a linked
+  `--destructive`), and a message video's scrims and control bar
+  (`--video-scrim`, `--video-scrim-hover`, `--video-bar`, dark in both
+  themes), and the small grey Slack mark after a linked
   channel's name (`--slack-mark`), and the blue of links in a message
   (`--link`, also the focus ring of the message box alone, at 65%;
   every other focus ring stays `--ring`), the grey of a
@@ -2693,6 +2694,12 @@ messages and downloads their files; the rules are at the top of
   unmounting the player cancels it. The tile mounts the `<video>` only on
   a press, with `preload="none"`, so nothing of a video is fetched before
   play; its poster is the file's preview (a `preview` address).
+- A failed play is judged by the main process, never the window: the
+  player's `error` reads the same for a codec Chromium lacks and for a
+  503 while offline, so the window calls `mediaPlayFailed`, and only a
+  file whose last request was served as asked, its stream not cut since,
+  turns `unplayable` (a card for the run, in the files view). Anything
+  else shows the poster again, saying it could not play.
 - Only the server's previews are kept on the disk (at most
   `previewCacheMaxBytes`, 200 MiB per account, least recently used out),
   never a whole image or a download: `cache/previewFiles.ts`, beside the

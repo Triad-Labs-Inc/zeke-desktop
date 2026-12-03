@@ -3,10 +3,10 @@ import {
   canDecodeForPreview,
   filePreviewMaxSize,
   maxImageSide,
-  maxMediaDurationMillis,
   previewDecodeMaxPixels,
   previewSourceMaxSize,
 } from "@zeke/shared/messageFileRules";
+import { playerDurationMillis } from "./mediaPlayback.ts";
 
 /**
  * The preview the window makes of an image it attaches (the main process
@@ -173,15 +173,6 @@ export interface MadeVideoPoster {
 export const posterFrameSeconds = (durationSeconds: number | null) =>
   durationSeconds === null ? 0 : Math.min(1, durationSeconds / 10);
 
-/** A player's `duration` in whole milliseconds, or `null` for none it can say. */
-export const durationMillisOf = (seconds: number): number | null => {
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    return null;
-  }
-  const millis = Math.max(1, Math.round(seconds * 1000));
-  return millis <= maxMediaDurationMillis ? millis : null;
-};
-
 /** Resolves once `video` fires `event`, rejects on `error`. */
 const videoEvent = (video: HTMLVideoElement, event: "loadeddata" | "seeked") =>
   new Promise<void>((resolve, reject) => {
@@ -215,7 +206,7 @@ async function makeVideoPosterInBrowser(video: Blob): Promise<MadeVideoPoster | 
     const loaded = videoEvent(player, "loadeddata");
     player.src = url;
     await loaded;
-    const durationMillis = durationMillisOf(player.duration);
+    const durationMillis = playerDurationMillis(player.duration);
     const at = posterFrameSeconds(durationMillis === null ? null : durationMillis / 1000);
     if (at > 0) {
       const seeked = videoEvent(player, "seeked");

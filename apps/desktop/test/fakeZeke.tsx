@@ -410,6 +410,7 @@ export const noMessageFilesView: MessageFilesViewEncoded = {
   downloads: [],
   slackDownloads: [],
   refused: [],
+  unplayable: [],
 };
 
 /** One call about the files of saved messages, as the window made it. */
@@ -423,7 +424,7 @@ export type MessageFileCallRecord =
       readonly position: number;
     }
   | {
-      readonly name: "showDownloadedFile" | "retryMessageFile";
+      readonly name: "showDownloadedFile" | "retryMessageFile" | "mediaPlayFailed";
       readonly accountId: string;
       readonly fileId: string;
     };
@@ -1205,6 +1206,10 @@ export function stubZeke(
     },
     retryMessageFile: (accountId, fileId) => {
       messageFileCalls.push({ name: "retryMessageFile", accountId, fileId });
+      return Promise.resolve(currentMessageFiles);
+    },
+    mediaPlayFailed: (accountId, fileId) => {
+      messageFileCalls.push({ name: "mediaPlayFailed", accountId, fileId });
       return Promise.resolve(currentMessageFiles);
     },
     downloadSlackFile: (place) => {

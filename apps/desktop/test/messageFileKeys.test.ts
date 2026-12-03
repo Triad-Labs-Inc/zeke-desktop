@@ -169,6 +169,7 @@ describe("what the window knows of a file", () => {
         { accountId: "a-1", fileId: "f-3", rendition: "preview" as const },
         { accountId: "a-2", fileId: "f-3", rendition: "image" as const },
       ],
+      unplayable: [{ accountId: "a-1", fileId: "f-5" }],
     };
     expect(fileStateOf(view, "a-1", "f-1")).toMatchObject({
       unavailable: true,
@@ -187,6 +188,8 @@ describe("what the window knows of a file", () => {
       tileRefused: false,
       wholeRefused: true,
     });
+    expect(fileStateOf(view, "a-1", "f-5").unplayable).toBe(true);
+    expect(fileStateOf(view, "a-2", "f-5").unplayable).toBe(false);
     expect(fileStateOf(undefined, "a-1", "f-1")).toEqual({
       unavailable: false,
       waiting: false,
@@ -194,6 +197,7 @@ describe("what the window knows of a file", () => {
       download: undefined,
       tileRefused: false,
       wholeRefused: false,
+      unplayable: false,
     });
   });
 });
@@ -350,5 +354,7 @@ describe("videos among a message's files", () => {
     expect(filesHeightOf([clip, photo], 720)).toBe(6 + 180 + 20);
     // Too narrow for both side by side: two rows.
     expect(filesHeightOf([clip, photo], 400)).toBe(6 + 180 + 20 + 6 + 110);
+    // Narrower than a shared video: it scales down whole, as the tile does.
+    expect(filesHeightOf([clip, photo], 160)).toBe(6 + 90 + 20 + 6 + 110);
   });
 });

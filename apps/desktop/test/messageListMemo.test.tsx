@@ -298,6 +298,7 @@ const downloading = (received: number) => ({
   ],
   slackDownloads: [],
   refused: [],
+  unplayable: [],
 });
 
 /** A download's progress alone: no picture's state changes with it. */

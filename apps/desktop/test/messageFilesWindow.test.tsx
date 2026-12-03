@@ -6,7 +6,7 @@ import { messageFileUrl, messageMediaUrl } from "@zeke/shared/messageFileUrls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
-import { forgetUnplayableForTests } from "../src/renderer/lib/mediaPlayback.ts";
+import { forgetPlaybackForTests } from "../src/renderer/lib/mediaPlayback.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -1044,7 +1044,7 @@ const clip = (id: string, name: string, extra: Partial<FileEncoded> = {}): FileE
 
 describe("videos in a saved message", () => {
   afterEach(() => {
-    forgetUnplayableForTests();
+    forgetPlaybackForTests();
   });
 
   it("shows its poster, its length and a play button, and loads nothing of it before play", async () => {
@@ -1144,21 +1144,74 @@ describe("videos in a saved message", () => {
     expect(paused.mock.contexts[0]).toBe(list.querySelector("[data-message-id='m-1'] video"));
   });
 
-  it("turns into a card that downloads once a play failed, for the rest of the run", async () => {
+  it("goes back to its poster when a play fails, and asks the main process to judge it", async () => {
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
     const user = userEvent.setup();
-    const zeke = renderFiles([message("m-1", "Fake.", { files: [clip("f-1", "fake.mp4")] })]);
+    const zeke = renderFiles([message("m-1", "Offline.", { files: [clip("f-1", "far.mp4")] })]);
     const list = await mainList();
-    await user.click(within(list).getByRole("button", { name: "Play fake.mp4" }));
+    await user.click(within(list).getByRole("button", { name: "Play far.mp4" }));
     act(() => {
       fireEvent.error(list.querySelector("video")!);
     });
     expect(list.querySelector("video")).toBeNull();
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "mediaPlayFailed", accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" },
+    ]);
+    // The main process did not mark it (the connection failed it): a press plays it again.
+    expect(
+      await within(list).findByText("far.mp4 · 64 MB · couldn't play, try again"),
+    ).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Play far.mp4" }));
+    expect(list.querySelector("video")).not.toBeNull();
+    expect(within(list).getByText("far.mp4 · 64 MB")).toBeTruthy();
+  });
+
+  it("turns into a card that downloads once the main process says it cannot play here", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Fake.", { files: [clip("f-1", "fake.mp4")] })]);
+    const list = await mainList();
+    act(() => {
+      zeke.pushMessageFiles({
+        ...noMessageFilesView,
+        unplayable: [{ accountId: placeOf("m-1", "f-1").accountId, fileId: "f-1" }],
+      });
+    });
+    expect(list.querySelector("[data-video-tile]")).toBeNull();
     expect(within(list).getByText("Video · 64 MB · can't play this here")).toBeTruthy();
     await user.click(within(list).getByRole("button", { name: "Download fake.mp4" }));
     expect(zeke.messageFileCalls).toEqual([
       { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
     ]);
+  });
+
+  it("hands the focus to its pause button once pressed, and keeps the bar while the keyboard is in it", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    renderFiles([message("m-1", "Run.", { files: [clip("f-1", "engine.mp4")] })]);
+    const list = await mainList();
+    const play = within(list).getByRole("button", { name: "Play engine.mp4" });
+    play.focus();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(play);
+      const controls = list.querySelector<HTMLElement>("[data-video-controls]")!;
+      // The play button went with the press: the focus is not left on the page.
+      expect(document.activeElement).toBe(
+        within(controls).getByRole("button", { name: "Play engine.mp4" }),
+      );
+      act(() => {
+        fireEvent.play(list.querySelector("video")!);
+      });
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(controls.className).toContain("opacity-0");
+      // Shown again by a key, and kept while the keyboard's focus is in the bar.
+      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+      expect(controls.className).not.toContain(" opacity-0");
+      expect(controls.className).toMatch(/opacity-100/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers the video's download in the message's More menu", async () => {

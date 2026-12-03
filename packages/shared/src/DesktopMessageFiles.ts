@@ -160,6 +160,9 @@ export type SlackFileDownloadView = typeof SlackFileDownloadView.Type;
  *   preview may have): nothing asks for them again. A tile's (`preview`)
  *   shows a placeholder; the large view's (`image`) says the picture is
  *   too large to show, with Download.
+ * - `unplayable`: videos and sounds whose play failed though the main
+ *   process served their bytes whole (`mediaPlayFailed`), this run: the
+ *   window shows each as a card that says it can't be played here.
  */
 export const MessageFilesView = Schema.Struct({
   unavailable: Schema.Array(FileOfAccount),
@@ -186,6 +189,7 @@ export const MessageFilesView = Schema.Struct({
       rendition: Schema.Literals(fileRenditions),
     }),
   ),
+  unplayable: Schema.Array(FileOfAccount),
 });
 
 export type MessageFilesView = typeof MessageFilesView.Type;

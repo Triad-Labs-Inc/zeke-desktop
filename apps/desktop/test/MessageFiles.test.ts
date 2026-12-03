@@ -339,10 +339,19 @@ const previewsFolderOf = (setup: AdaWorld) =>
 /** The preview files kept for the account, as `run/message/file.kind` paths. */
 const keptPreviews = (setup: AdaWorld): ReadonlyArray<string> => {
   const root = previewsFolderOf(setup);
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)));
+  // The sweep may delete a run's folder while this walks it: read again.
+  for (let attempt = 0; ; attempt += 1) {
+    if (!existsSync(root)) return [];
+    try {
+      return readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)));
+    } catch (error) {
+      if (attempt >= 5 || !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
+    }
+  }
 };
 
 /** The bytes a scheme request answers, with its status and headers. */
@@ -2520,6 +2529,45 @@ describe("Videos and sounds through the app's scheme", () => {
       assert.strictEqual(fileRequests(setup, "GET", `/files/${setup.report.id}`).length, 0);
       assert.strictEqual(fileRequests(setup, "GET", `/files/${media.clip.id}`).length, 0);
     }),
+  );
+
+  it.effect(
+    "marks a video it served whole unplayable when the player fails, never one the connection failed",
+    () =>
+      Effect.gen(function* () {
+        const media = withMedia();
+        const { setup } = media;
+        const [afterUnreachable, afterServed] = yield* run(setup, () =>
+          Effect.gen(function* () {
+            const handlers = yield* makeMessageFilesIpcHandlers;
+            const failed = (fileId: string) =>
+              handlers[IpcChannel.mediaPlayFailed]({ accountId: ada.id, fileId });
+            // Never asked of the server: the player failing says nothing of the file.
+            const unasked = yield* failed(media.sound.id);
+            assert.deepStrictEqual(unasked.unplayable, []);
+            // The connection failed the play.
+            setup.files.faults.push({
+              method: "GET",
+              pathEnd: media.clip.id,
+              answer: { status: 503, body: { _tag: "Unavailable", message: "Not now." } },
+            });
+            assert.strictEqual((yield* askScheme(messageMediaUrl(media.clipPlace))).status, 503);
+            const unreachable = yield* failed(media.clip.id);
+            // Served whole: Chromium could not play what it got.
+            const served = yield* askScheme(messageMediaUrl(media.clipPlace));
+            assert.strictEqual(served.status, 200);
+            bytesOf(served);
+            // A bad id changes nothing.
+            yield* handlers[IpcChannel.mediaPlayFailed]({ accountId: ada.id, fileId: "nope" });
+            return [unreachable, yield* failed(media.clip.id)] as const;
+          }),
+        );
+        assert.deepStrictEqual(afterUnreachable.unplayable, []);
+        assert.deepStrictEqual(afterServed.unplayable, [
+          { accountId: ada.id, fileId: media.clip.id },
+        ]);
+        assert.deepStrictEqual(setup.views.at(-1)?.unplayable, afterServed.unplayable);
+      }),
   );
 
   it.effect("refuses an answer of another kind than the message says", () =>

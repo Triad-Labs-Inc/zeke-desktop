@@ -33,6 +33,13 @@ import { cleanFileName } from "@zeke/shared/messageFileRules";
  *   again, and nothing is logged for it, since a retry would read the
  *   same bytes. A tile shows a placeholder, the large view says the
  *   picture is too large to show.
+ * - A video or a sound whose play failed in the window after the main
+ *   process served its bytes whole (the server answered the range asked,
+ *   of the kind the message says, and the stream was not cut) is
+ *   `unplayable` for the rest of the run: Chromium could not decode it, so
+ *   the window shows it as a card that says so and downloads. A play that
+ *   failed for want of the connection (no session, a failed read, a
+ *   stream cut short) marks nothing: the tile shows its poster again.
  * - A download is one per file at a time; its progress reaches the window
  *   at most every {@link downloadProgressInterval}.
  * - A Slack file left in Slack is downloaded the same way, named by its
@@ -147,6 +154,8 @@ export interface FilesState {
   readonly slackDownloads: ReadonlyMap<string, SlackDownload>;
   /** By {@link renditionKeyOf}. */
   readonly refused: ReadonlyMap<string, Refused>;
+  /** By {@link fileKeyOf}. */
+  readonly unplayable: ReadonlyMap<string, { readonly accountId: string; readonly fileId: string }>;
 }
 
 export const noFiles: FilesState = {
@@ -156,6 +165,7 @@ export const noFiles: FilesState = {
   downloads: new Map(),
   slackDownloads: new Map(),
   refused: new Map(),
+  unplayable: new Map(),
 };
 
 /** A rendition of a file of an account, as `FilesState.refused` and `waiting` key it. */
@@ -174,6 +184,7 @@ export const filesViewOf = (state: FilesState): MessageFilesView => ({
   downloads: [...state.downloads.values()],
   slackDownloads: [...state.slackDownloads.values()],
   refused: [...state.refused.values()],
+  unplayable: [...state.unplayable.values()],
 });
 
 /**
@@ -210,6 +221,18 @@ export const withUnavailable = (
     unavailable: new Map(state.unavailable).set(key, { accountId, fileId }),
     waiting,
   };
+};
+
+/** The file's video or sound could not be played though its bytes were served: a card for the run. */
+export const withUnplayable = (
+  state: FilesState,
+  accountId: string,
+  fileId: string,
+): FilesState => {
+  const key = fileKeyOf(accountId, fileId);
+  return state.unplayable.has(key)
+    ? state
+    : { ...state, unplayable: new Map(state.unplayable).set(key, { accountId, fileId }) };
 };
 
 /** The file's `rendition` failed for the connection at `now`. */
@@ -303,13 +326,15 @@ export const withoutAccounts = (
     downloads: keep(state.downloads),
     slackDownloads: keep(state.slackDownloads),
     refused: keep(state.refused),
+    unplayable: keep(state.unplayable),
   };
   return next.unavailable.size === state.unavailable.size &&
     next.waiting.size === state.waiting.size &&
     next.attempts.size === state.attempts.size &&
     next.downloads.size === state.downloads.size &&
     next.slackDownloads.size === state.slackDownloads.size &&
-    next.refused.size === state.refused.size
+    next.refused.size === state.refused.size &&
+    next.unplayable.size === state.unplayable.size
     ? state
     : next;
 };

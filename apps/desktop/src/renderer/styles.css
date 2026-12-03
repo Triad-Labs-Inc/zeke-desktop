@@ -163,6 +163,15 @@
    */
   --pressed: #e9e9e7;
   /*
+   * A message's video (message-video.tsx): the scrim behind its play
+   * button, its length and its Download (and that Download hovered), and
+   * the bar of its controls while it plays. The same in both themes: a
+   * video's controls stay dark over the picture, so .dark keeps these.
+   */
+  --video-scrim: rgb(25 24 22 / 0.72);
+  --video-scrim-hover: rgb(25 24 22 / 0.86);
+  --video-bar: rgb(25 24 22 / 0.82);
+  /*
    * Both clays are the design's own values. White 11px text on them is
    * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
    * every mark also says itself in words to screen readers.
@@ -240,6 +249,9 @@
   --color-message-meta: var(--message-meta);
   --color-message-hover: var(--message-hover);
   --color-pressed: var(--pressed);
+  --color-video-scrim: var(--video-scrim);
+  --color-video-scrim-hover: var(--video-scrim-hover);
+  --color-video-bar: var(--video-bar);
   /*
    * The size of a message's text, in the message list, the thread panel
    * and the message box: 15 on 22. The rest of the window keeps the

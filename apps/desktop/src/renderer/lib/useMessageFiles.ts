@@ -163,6 +163,8 @@ export interface MessageFileActions {
   readonly showInFinder: (accountId: string, fileId: string) => Promise<unknown>;
   /** Try again: a picture that waited for the connection loads again now. */
   readonly retry: (accountId: string, fileId: string) => Promise<unknown>;
+  /** A video or a sound did not play: the main process judges whether it ever can (`unplayable`). */
+  readonly playFailed: (accountId: string, fileId: string) => Promise<unknown>;
   /** Saves a Slack file left in Slack to the Downloads folder, through the server. */
   readonly downloadSlackFile: (place: SlackFilePlaceView) => Promise<unknown>;
   readonly showSlackFileInFinder: (
@@ -178,6 +180,7 @@ const noActions: MessageFileActions = {
   download: () => Promise.resolve(),
   showInFinder: () => Promise.resolve(),
   retry: () => Promise.resolve(),
+  playFailed: () => Promise.resolve(),
   downloadSlackFile: () => Promise.resolve(),
   showSlackFileInFinder: () => Promise.resolve(),
   openLarge: () => undefined,

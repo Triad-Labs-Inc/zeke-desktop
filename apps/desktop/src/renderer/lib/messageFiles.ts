@@ -242,8 +242,11 @@ export const videoMaxWidth = { alone: 440, shared: 320 } as const;
 /** The tallest a video's tile shows. */
 export const videoMaxHeight = 280;
 
-/** The line under a video's tile ("name · size"): 16 high, 4 above it. */
-export const videoCaptionHeight = 20;
+/** The line under a video's tile ("name · size"), 12 on 16. */
+export const videoCaptionLineHeight = 16;
+
+/** That line with the gap of 4 above it, as a row's estimate counts it. */
+export const videoCaptionHeight = 4 + videoCaptionLineHeight;
 
 /**
  * The box a video's tile shows in, from the size its uploader's app read:
@@ -540,6 +543,11 @@ export interface FileState {
    * (`refused`, `image`): the large view says it is too large to show.
    */
   readonly wholeRefused: boolean;
+  /**
+   * Its video or sound would not play though the main process served it
+   * whole (`unplayable`): a card that says so and downloads, for the run.
+   */
+  readonly unplayable: boolean;
 }
 
 const isFile =
@@ -569,6 +577,7 @@ export const fileStateOf = (
       view?.refused.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,
     wholeRefused:
       view?.refused.some((entry) => matches(entry) && entry.rendition === "image") ?? false,
+    unplayable: view?.unplayable.some(matches) ?? false,
   };
 };
 
@@ -600,6 +609,7 @@ export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.attempt === right.attempt &&
   left.tileRefused === right.tileRefused &&
   left.wholeRefused === right.wholeRefused &&
+  left.unplayable === right.unplayable &&
   sameDownload(left.download, right.download) &&
   sameDownload(left.slackDownload, right.slackDownload);
 

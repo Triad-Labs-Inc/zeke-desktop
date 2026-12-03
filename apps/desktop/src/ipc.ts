@@ -221,6 +221,7 @@ export const IpcChannel = {
   downloadMessageFile: "message-files:download",
   showDownloadedFile: "message-files:show-downloaded",
   retryMessageFile: "message-files:retry",
+  mediaPlayFailed: "message-files:media-play-failed",
   downloadSlackFile: "message-files:download-slack-file",
   showDownloadedSlackFile: "message-files:show-downloaded-slack-file",
   /** Main to window: a file turned out gone, its picture waits or loads again, a download moved on. */
@@ -511,6 +512,7 @@ export const messageFilesChannels = [
   IpcChannel.downloadMessageFile,
   IpcChannel.showDownloadedFile,
   IpcChannel.retryMessageFile,
+  IpcChannel.mediaPlayFailed,
   IpcChannel.downloadSlackFile,
   IpcChannel.showDownloadedSlackFile,
 ] as const;
@@ -1514,6 +1516,12 @@ export interface ZekeApi {
   showDownloadedFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
   /** Try again on a picture that waits for the connection: it loads again now. */
   retryMessageFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
+  /**
+   * The window's player could not play the file (its `error`): the main
+   * process marks it `unplayable` for the run only if it served the bytes
+   * whole; a play the connection failed marks nothing.
+   */
+  mediaPlayFailed(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
   /**
    * Saves the Slack file left in Slack at `place` (one the window shows
    * with Download, named by its message and its position) to the

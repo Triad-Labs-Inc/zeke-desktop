@@ -230,9 +230,15 @@ export const resumedBody = (body: FileBody, head: ImageHead): FileBody => ({
  * else it breaks, as {@link exactBody} does. Unlike a picture's, it waits
  * as long as the window does: a paused player stops reading, and the
  * player itself drops the request when it no longer wants the bytes,
- * which cancels the server's read. No slot is held for it.
+ * which cancels the server's read. No slot is held for it. `onCut` hears
+ * a body that broke (shorter or longer than said, or the read failed), not
+ * one the player cancelled.
  */
-export const mediaBody = (body: FileBody, length: number): ReadableStream<Uint8Array> => {
+export const mediaBody = (
+  body: FileBody,
+  length: number,
+  onCut: () => void = () => {},
+): ReadableStream<Uint8Array> => {
   const reader = body.body.getReader();
   let received = 0;
   const stop = () => {
@@ -257,6 +263,7 @@ export const mediaBody = (body: FileBody, length: number): ReadableStream<Uint8A
         controller.enqueue(chunk.value);
       } catch {
         stop();
+        onCut();
         controller.error(new Error("The file did not arrive whole."));
       }
     },

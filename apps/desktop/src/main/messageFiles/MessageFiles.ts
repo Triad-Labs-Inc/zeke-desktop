@@ -73,6 +73,7 @@ import {
   withRefused,
   withRetried,
   withUnavailable,
+  withUnplayable,
   withWaiting,
   wholeImagesAtOnce,
 } from "./messageFileLists.ts";
@@ -278,6 +279,12 @@ const makeMessageFiles = Effect.gen(function* () {
   // rule is `tokenDoubts.ts`). The person's own download uses them.
   const refusedTokens = new Set<string>();
   const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
+  // How the last request of each video or sound for the window's player
+  // went, by `fileKeyOf`: `served` once its bytes were answered as asked,
+  // `unreachable` when the connection failed it (or cut its stream). A
+  // failed play is the file's own fault only after `served`
+  // (`mediaPlayFailed`). Memory only.
+  const mediaOutcomes = new Map<string, "served" | "unreachable">();
 
   const publish = Effect.flatMap(Ref.get(state), (current) =>
     listener.changed(filesViewOf(current)),
@@ -601,8 +608,10 @@ const makeMessageFiles = Effect.gen(function* () {
       if (asked === "unsatisfiable") {
         return { status: "unsatisfiable", total };
       }
+      const outcomeKey = fileKeyOf(place.accountId, place.fileId);
       const session = yield* sessionFor(place.accountId, false);
       if (session === undefined) {
+        mediaOutcomes.set(outcomeKey, "unreachable");
         return unavailable;
       }
       const opened = yield* server
@@ -627,6 +636,7 @@ const makeMessageFiles = Effect.gen(function* () {
         if (kind === "refused") {
           yield* refuse(session, false);
         }
+        mediaOutcomes.set(outcomeKey, "unreachable");
         return unavailable;
       }
       yield* worked(session);
@@ -647,12 +657,17 @@ const makeMessageFiles = Effect.gen(function* () {
         body.cancel();
         return notFound;
       }
+      mediaOutcomes.set(outcomeKey, "served");
       return {
         status: "ok",
         kind: media,
         total,
         span: answered === undefined ? undefined : { start: answered.start, end: answered.end },
-        body: mediaBody(body, answered === undefined ? total : answered.end - answered.start + 1),
+        body: mediaBody(
+          body,
+          answered === undefined ? total : answered.end - answered.start + 1,
+          () => mediaOutcomes.set(outcomeKey, "unreachable"),
+        ),
       };
     });
 
@@ -1077,6 +1092,13 @@ const makeMessageFiles = Effect.gen(function* () {
       update((current) =>
         withRetried(current, (entry) => entry.accountId === accountId && entry.fileId === fileId),
       ),
+    mediaPlayFailed: (accountId, fileId) =>
+      // Only a file whose bytes this run served as asked, with no cut
+      // stream since: anything else failed for the connection, or was
+      // never asked of the server at all.
+      mediaOutcomes.get(fileKeyOf(accountId, fileId)) === "served"
+        ? update((current) => withUnplayable(current, accountId, fileId))
+        : Effect.void,
   });
 });
 
@@ -1112,6 +1134,12 @@ export class MessageFiles extends Context.Service<
     ): Effect.Effect<void>;
     /** Try again: the file's picture that waited for the connection loads again now. */
     retryFile(accountId: string, fileId: string): Effect.Effect<void>;
+    /**
+     * The window's player failed to play the file: `unplayable` for the
+     * run when its bytes were served whole, else nothing (see the top of
+     * `messageFileLists.ts`).
+     */
+    mediaPlayFailed(accountId: string, fileId: string): Effect.Effect<void>;
   }
 >()("@zeke/desktop/MessageFiles") {
   static readonly layer = Layer.effect(MessageFiles, makeMessageFiles);

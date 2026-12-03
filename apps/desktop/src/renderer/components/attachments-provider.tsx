@@ -75,6 +75,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
   // The ids whose bytes the window holds to make a preview from (`images`).
   const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dragging, setDragging] = useState(false);
+
   // Drafts with an add of dropped or pasted files still out, by
   // `draftKeyOf`: their new ids wait for its answer, which brings the
   // `File`s.
@@ -89,6 +90,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     asked: new Set<string>(),
     /** Ids whose preview was handed over or is being made (once). */
     previewed: new Set<string>(),
+    /**
+     * The one video whose whole bytes the window asked of the main process
+     * and has not yet made a poster of: one read through IPC can be
+     * 100 MiB, held several times over on its way, so the next is asked
+     * only once this one is done (its bytes let go: `release`) or gone
+     * from the drafts.
+     */
+    videoRead: null as string | null,
     /** What each box typed for a send waiting for its files, by the send's id. */
     waiting: new Map<string, WaitingText>(),
     /** What each box typed for a send whose call is still out, by `draftKeyOf`. */
@@ -107,6 +116,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       /** Keeps an image attachment's bytes, to make its preview from. */
       hold: (id: string, image: Blob) => {
         current.images.set(id, image);
+        setHeldIds(new Set(current.images.keys()));
+      },
+      /** Lets an attachment's bytes go once its preview is made, or none could be. */
+      release: (id: string) => {
+        current.images.delete(id);
+        if (current.videoRead === id) {
+          current.videoRead = null;
+        }
         setHeldIds(new Set(current.images.keys()));
       },
       /** Draws the preview made of an attachment still shown. */
@@ -144,6 +161,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           if (!shown.has(id)) {
             current.images.delete(id);
           }
+        }
+        if (current.videoRead !== null && !shown.has(current.videoRead)) {
+          current.videoRead = null;
         }
         for (const asks of [current.asked, current.previewed]) {
           for (const id of asks) {
@@ -305,6 +325,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     const { current } = work;
     keeper.follow(view);
     const handOverNoPreview = (place: DraftPlace, id: string, wantsPreview: boolean) => {
+      keeper.release(id);
       if (wantsPreview && !current.previewed.has(id)) {
         current.previewed.add(id);
         void act(() => window.zeke.setAttachmentPreview(place, id, null, null, null));
@@ -328,6 +349,12 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           // `File`, and the main process may have no bytes to give for it.
           if (addsOut.has(draftKeyOf(place)) || current.asked.has(id)) {
             continue;
+          }
+          if (kind === null) {
+            if (current.videoRead !== null) {
+              continue;
+            }
+            current.videoRead = id;
           }
           current.asked.add(id);
           window.zeke.readAttachmentImage(place, id).then(
@@ -356,7 +383,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
               }))
             : previewOf(image).then((preview) => ({ preview, durationMillis: null }));
         void made.then(async ({ preview, durationMillis }) => {
-          current.images.delete(id);
+          keeper.release(id);
           if (preview !== null) {
             keeper.draw(id, preview.bytes);
           }

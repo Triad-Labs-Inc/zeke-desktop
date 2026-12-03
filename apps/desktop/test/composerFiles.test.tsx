@@ -183,6 +183,10 @@ const attachment = (
 });
 
 /** The attachments view with one draft, the channel's box by default. */
+/** A video the file chooser added: the window has no `File` for it. */
+const chosenVideo = (id: string, name: string) =>
+  attachment(id, name, { media: "mp4", status: "waiting", uploadedBytes: 0, wantsPreview: true });
+
 const draftWith = (
   attachments: ReadonlyArray<AttachmentEncoded>,
   extra: Partial<DraftEncoded> = {},
@@ -899,6 +903,28 @@ describe("Image previews", () => {
       args: ["a-1", poster.bytes, 1280, 720, 12_345],
     });
     expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
+  });
+
+  it("read the whole bytes of chosen videos one at a time, the next once the first has its poster", async () => {
+    const posters: Array<(made: { poster: null; durationMillis: number }) => void> = [];
+    vi.spyOn(imageWork, "makeVideoPoster").mockImplementation(
+      () => new Promise((resolve) => posters.push(resolve)),
+    );
+    const zeke = show({
+      attachments: draftWith([chosenVideo("a-1", "one.mp4"), chosenVideo("a-2", "two.mp4")]),
+      attachmentImage: new Uint8Array([7, 7, 7]),
+    });
+    await waitFor(() => expect(posters).toHaveLength(1));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([["a-1"]]);
+    act(() => posters[0]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(posters).toHaveLength(2));
+    expect(callsOf(zeke, "readAttachmentImage").map((call) => call.args)).toEqual([
+      ["a-1"],
+      ["a-2"],
+    ]);
+    // The previews' queue is the whole window's: free it for the tests after.
+    act(() => posters[1]!({ poster: null, durationMillis: 1000 }));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(2));
   });
 
   it("hand over a video's length alone when no frame could be drawn", async () => {

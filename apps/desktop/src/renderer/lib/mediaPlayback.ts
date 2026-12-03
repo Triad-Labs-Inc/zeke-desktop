@@ -1,20 +1,18 @@
-import { useSyncExternalStore } from "react";
+import { maxMediaDurationMillis } from "@zeke/shared/messageFileRules";
 
 /**
- * The rules every player in the window shares (a message's video, and
- * its sounds): how a time reads, that one plays at a time across the app,
- * and which files could not be played this run.
+ * The rules every player in the window shares: how a time reads, and that
+ * one plays at a time across the app.
  *
  * - One at a time: a player that starts claims playback
  *   ({@link claimPlayback}), which pauses the one playing before it,
  *   wherever it is (the main list, the thread panel). Scrolling keeps it
  *   playing: rows are never unmounted for being out of view. Another
  *   channel unmounts its rows, and a player that unmounts stops.
- * - A file whose first play failed (a kind Chromium cannot decode, such
- *   as a MOV in a codec it lacks, or a file that lies about its kind) is
- *   remembered for the run ({@link markUnplayable}): its tile turns into
- *   a card that says so and downloads, and stays one until Zeke starts
- *   again. Memory only, per account and file.
+ * - A play that fails is judged by the main process, which alone knows
+ *   whether it served the bytes (`mediaPlayFailed`, and `unplayable` in
+ *   the files view): a file Chromium could not decode turns into a card
+ *   for the run; a play the connection failed shows the poster again.
  */
 
 /** "0:42", "12:04", "1:02:04": a time in whole seconds, as a player shows it. */
@@ -32,9 +30,24 @@ export const playbackLine = (currentMillis: number, durationMillis: number | nul
     ? formatPlaybackTime(currentMillis)
     : `${formatPlaybackTime(currentMillis)} / ${formatPlaybackTime(durationMillis)}`;
 
-/** A player's `duration` (seconds) in milliseconds, or `null` while it says none. */
-export const playerDurationMillis = (seconds: number): number | null =>
-  Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : null;
+/** The same in words, for a seek bar's value: "0:42 of 2:04". */
+export const playbackWords = (currentMillis: number, durationMillis: number | null): string =>
+  durationMillis === null
+    ? formatPlaybackTime(currentMillis)
+    : `${formatPlaybackTime(currentMillis)} of ${formatPlaybackTime(durationMillis)}`;
+
+/**
+ * A player's `duration` (seconds) in whole milliseconds, or `null` while
+ * it says none it can (not yet known, a stream's infinity, or past
+ * `maxMediaDurationMillis`, the most an upload may claim).
+ */
+export const playerDurationMillis = (seconds: number): number | null => {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return null;
+  }
+  const millis = Math.max(1, Math.round(seconds * 1000));
+  return millis <= maxMediaDurationMillis ? millis : null;
+};
 
 /** How far the arrow keys move a player: 5 seconds. */
 export const seekStepMillis = 5000;
@@ -59,37 +72,7 @@ export const releasePlayback = (player: HTMLMediaElement) => {
   }
 };
 
-const unplayable = new Set<string>();
-const listeners = new Set<() => void>();
-
-const keyOf = (accountId: string, fileId: string) => `${accountId} ${fileId}`;
-
-/** The file `fileId` read through `accountId` could not be played: a card for the rest of the run. */
-export const markUnplayable = (accountId: string, fileId: string) => {
-  const key = keyOf(accountId, fileId);
-  if (unplayable.has(key)) {
-    return;
-  }
-  unplayable.add(key);
-  for (const listener of listeners) {
-    listener();
-  }
-};
-
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
-/** Whether the file could not be played this run; renders only when that changes. */
-export const useUnplayable = (accountId: string, fileId: string): boolean =>
-  // The answer itself is the snapshot: a change elsewhere renders no tile whose answer stays.
-  useSyncExternalStore(subscribe, () => unplayable.has(keyOf(accountId, fileId)));
-
-/** For tests: forgets every file marked, as a new run would. */
-export const forgetUnplayableForTests = () => {
-  unplayable.clear();
+/** For tests: no player holds playback, as in a new run. */
+export const forgetPlaybackForTests = () => {
   playing = null;
 };

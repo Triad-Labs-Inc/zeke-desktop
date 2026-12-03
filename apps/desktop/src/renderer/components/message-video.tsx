@@ -10,13 +10,13 @@ import {
   Volume2Icon,
   VolumeXIcon,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import {
   claimPlayback,
   controlsHideMillis,
   formatPlaybackTime,
-  markUnplayable,
   playbackLine,
+  playbackWords,
   playerDurationMillis,
   releasePlayback,
   seekStepMillis,
@@ -26,17 +26,21 @@ import {
   filePlaceOf,
   type MessageFileValues,
   type MessagePlace,
-  videoCaptionHeight,
+  videoCaptionLineHeight,
 } from "../lib/messageFiles.ts";
 import { useFileState, useMessageFileActions, usePictureTries } from "../lib/useMessageFiles.ts";
 import { cn } from "../lib/utils.ts";
 import { PlainButton } from "./ui/button.tsx";
 import { SeekBar } from "./ui/seek-bar.tsx";
 
+/** What a tile's caption adds after a play that failed for the connection. */
+export const videoNotPlayedWords = "couldn't play, try again";
+
 /**
  * A message's video, as a tile in `box` (its own shape: 440 wide alone,
- * 320 sharing a row, at most 280 high; reserved before anything loads),
- * radius 10, with "name · size" under it.
+ * 320 sharing a row, at most 280 high; reserved before anything loads, and
+ * scaled down whole in a narrower column), radius 10, with "name · size"
+ * under it.
  *
  * Before play it shows its poster (the uploader's app drew it at send
  * time: the file's `preview`), or with none a quiet grey card with a film
@@ -44,70 +48,65 @@ import { SeekBar } from "./ui/seek-bar.tsx";
  * right. Nothing of the video loads until the person presses play: the
  * player mounts then (`preload="none"` until it does), from the main
  * process's `zeke-file://media/…` address, which passes the player's
- * ranges to the server. Playing, a 44-pixel bar along its bottom holds
- * pause, the time, the seek bar, the sound and full screen; it hides
- * after {@link controlsHideMillis} without the pointer, and stays dark in
- * both themes. One plays at a time across the app (`claimPlayback`).
+ * ranges to the server, and takes the focus on its pause button. Playing,
+ * a 44-pixel bar along its bottom holds pause, the time, the seek bar, the
+ * sound and full screen; it hides after {@link controlsHideMillis} without
+ * the pointer, unless the keyboard is in it, and stays dark in both
+ * themes. One plays at a time across the app (`claimPlayback`).
  *
- * A play that fails (`error`) marks the file for the run
- * (`markUnplayable`), and the message then shows it as a card that says
- * so and downloads. Download is also on the tile, at its top right, on
- * hover or focus.
+ * A play that fails (`error`) goes back to the poster and asks the main
+ * process to judge it (`playFailed`): a file it served whole that Chromium
+ * could not play turns `unplayable`, and the message shows it as a card
+ * that says so ({@link PlayableVideo}); one the connection failed says
+ * {@link videoNotPlayedWords} in its caption, and plays again on a press.
+ * Download is also on the tile, at its top right, on hover or focus.
  */
 export function MessageVideo({
   place,
   messageId,
   file,
   box,
-  scales = false,
 }: {
   place: MessagePlace;
   messageId: string;
   file: MessageFileValues;
   box: { readonly width: number; readonly height: number };
-  /** A message's only tile: scales down whole in a narrower column. */
-  scales?: boolean;
 }) {
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
   const [started, setStarted] = useState(false);
+  const [notPlayed, setNotPlayed] = useState(false);
   const posterTries = usePictureTries(state.attempt);
   const filePlace = filePlaceOf(place, messageId, file.id);
-  const size: CSSProperties = scales
-    ? { width: box.width, aspectRatio: `${box.width} / ${box.height}` }
-    : { width: box.width, height: box.height };
   const claimedLength = file.media?.durationMillis ?? null;
   const posterUrl =
     file.hasPreview && !posterTries.failed && !state.tileRefused
       ? posterTries.addressOf(messageFileUrl(filePlace, "preview"))
       : null;
 
-  if (state.unavailable) {
-    return (
-      <div
-        style={size}
-        className="flex max-w-full items-center justify-center rounded-[10px] border bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
-      >
-        {fileGoneSentence}
-      </div>
-    );
-  }
+  const failed = () => {
+    setStarted(false);
+    void actions.playFailed(place.accountId, file.id).then(() => setNotPlayed(true));
+  };
 
   return (
     <figure className="m-0 flex max-w-full flex-col gap-1" style={{ width: box.width }}>
       <div
-        style={size}
+        style={{ width: box.width, aspectRatio: `${box.width} / ${box.height}` }}
         data-video-tile=""
         className="group/video relative max-w-full overflow-hidden rounded-[10px] bg-secondary"
       >
-        {started ? (
+        {state.unavailable ? (
+          <div className="absolute inset-0 flex items-center justify-center rounded-[10px] border px-3 text-center text-xs/4 text-muted-foreground">
+            {fileGoneSentence}
+          </div>
+        ) : started ? (
           <VideoPlayer
-            accountId={place.accountId}
-            fileId={file.id}
             name={file.name}
             src={messageMediaUrl(filePlace)}
             poster={posterUrl}
             claimedLength={claimedLength}
+            onFailed={failed}
           />
         ) : (
           <PlainButton
@@ -115,7 +114,10 @@ export function MessageVideo({
             aria-label={`Play ${file.name}`}
             title={file.name}
             className="absolute inset-0 size-full rounded-[10px] p-0 hover:bg-transparent focus-visible:-outline-offset-2"
-            onClick={() => setStarted(true)}
+            onClick={() => {
+              setNotPlayed(false);
+              setStarted(true);
+            }}
           >
             {posterUrl !== null ? (
               <img
@@ -135,40 +137,43 @@ export function MessageVideo({
             )}
             <span
               aria-hidden="true"
-              className="relative flex size-14 items-center justify-center rounded-full bg-[rgba(25,24,22,0.72)] text-white [&_svg]:size-6!"
+              className="relative flex size-14 items-center justify-center rounded-full bg-video-scrim text-white [&_svg]:size-6!"
             >
               <PlayIcon className="translate-x-px fill-current" />
             </span>
             {claimedLength === null ? null : (
               <span
                 aria-hidden="true"
-                className="absolute right-2.5 bottom-2.5 rounded-[5px] bg-[rgba(25,24,22,0.72)] px-1.5 py-0.5 text-xs/4 font-medium text-white tabular-nums"
+                className="absolute right-2.5 bottom-2.5 rounded-[5px] bg-video-scrim px-1.5 py-0.5 text-xs/4 font-medium text-white tabular-nums"
               >
                 {formatPlaybackTime(claimedLength)}
               </span>
             )}
           </PlainButton>
         )}
-        <PlainButton
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Download ${file.name}`}
-          title={`Download ${file.name}`}
-          className={cn(
-            "absolute top-2 right-2 rounded-md bg-[rgba(25,24,22,0.72)] text-white opacity-0 hover:bg-[rgba(25,24,22,0.86)] hover:text-white",
-            "group-hover/video:opacity-100 focus-visible:opacity-100",
-          )}
-          onClick={() => void actions.download(filePlace)}
-        >
-          <DownloadIcon />
-        </PlainButton>
+        {state.unavailable ? null : (
+          <PlainButton
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Download ${file.name}`}
+            title={`Download ${file.name}`}
+            className={cn(
+              "absolute top-2 right-2 rounded-md bg-video-scrim text-white opacity-0 hover:bg-video-scrim-hover hover:text-white",
+              "group-hover/video:opacity-100 focus-visible:opacity-100",
+            )}
+            onClick={() => void actions.download(filePlace)}
+          >
+            <DownloadIcon />
+          </PlainButton>
+        )}
       </div>
       <figcaption
         className="truncate text-xs/4 text-muted-foreground"
-        style={{ height: videoCaptionHeight - 4 }}
+        style={{ height: videoCaptionLineHeight }}
         title={file.name}
       >
         {file.name} · {formatFileSize(file.size)}
+        {notPlayed ? ` · ${videoNotPlayedWords}` : null}
       </figcaption>
     </figure>
   );
@@ -177,25 +182,25 @@ export function MessageVideo({
 /**
  * The video playing in its tile: the `<video>` (no native controls) and
  * its dark bar. Mounted only once the person pressed play, which it does
- * at once; unmounting it (another channel, the thread closed) stops it.
+ * at once, taking the focus from the play button that went with the
+ * press; unmounting it (another channel, the thread closed) stops it.
  */
 function VideoPlayer({
-  accountId,
-  fileId,
   name,
   src,
   poster,
   claimedLength,
+  onFailed,
 }: {
-  accountId: string;
-  fileId: string;
   name: string;
   src: string;
   poster: string | null;
   claimedLength: number | null;
+  onFailed: () => void;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLVideoElement>(null);
+  const toggleButton = useRef<HTMLButtonElement>(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [length, setLength] = useState<number | null>(claimedLength);
@@ -212,6 +217,8 @@ function VideoPlayer({
   };
 
   useEffect(() => {
+    // The play button that was pressed is gone: its place in the page is this.
+    toggleButton.current?.focus();
     const video = player.current;
     if (video !== null) {
       claimPlayback(video);
@@ -271,6 +278,7 @@ function VideoPlayer({
       data-video-player=""
       className={cn("absolute inset-0 bg-black", !shown && "cursor-none")}
       onPointerMove={showControls}
+      onKeyDown={showControls}
       onPointerLeave={() => {
         clearTimeout(hideTimer.current);
         setControlsShown(false);
@@ -306,25 +314,31 @@ function VideoPlayer({
             setLength(said);
           }
         }}
-        onError={() => markUnplayable(accountId, fileId)}
+        onError={onFailed}
       />
       <div
         data-video-controls=""
         className={cn(
-          "absolute inset-x-0 bottom-0 flex h-11 items-center gap-2.5 bg-[rgba(25,24,22,0.82)] px-2.5 text-white transition-opacity duration-200",
-          shown ? "opacity-100" : "pointer-events-none opacity-0",
+          "absolute inset-x-0 bottom-0 flex h-11 items-center gap-2.5 bg-video-bar px-2.5 text-white transition-opacity duration-200",
+          // The keyboard in the bar keeps it shown: a focus ring never hides with it.
+          shown
+            ? "opacity-100"
+            : "pointer-events-none opacity-0 has-focus-visible:pointer-events-auto has-focus-visible:opacity-100",
         )}
       >
-        <ControlButton label={playing ? `Pause ${name}` : `Play ${name}`} onPress={toggle}>
+        <ControlButton
+          ref={toggleButton}
+          label={playing ? `Pause ${name}` : `Play ${name}`}
+          onPress={toggle}
+        >
           {playing ? <PauseIcon className="fill-current" /> : <PlayIcon className="fill-current" />}
         </ControlButton>
         <span className="shrink-0 text-xs/4 tabular-nums">{playbackLine(current, length)}</span>
         <SeekBar
-          tone="video"
           currentMillis={current}
           durationMillis={length}
           label={`Seek ${name}`}
-          valueText={playbackLine(current, length).replace(" / ", " of ")}
+          valueText={playbackWords(current, length)}
           stepMillis={seekStepMillis}
           onSeek={seek}
         />
@@ -347,16 +361,19 @@ function VideoPlayer({
 
 /** One of a video's controls: white on its dark bar, in both themes. */
 function ControlButton({
+  ref,
   label,
   onPress,
   children,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   label: string;
   onPress: () => void;
   children: ReactNode;
 }) {
   return (
     <PlainButton
+      ref={ref}
       variant="ghost"
       size="icon-sm"
       aria-label={label}

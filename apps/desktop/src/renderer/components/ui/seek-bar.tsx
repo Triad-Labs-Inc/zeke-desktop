@@ -1,54 +1,27 @@
-import { cva } from "class-variance-authority";
 import { type KeyboardEvent, type PointerEvent, useRef } from "react";
 import { cn } from "../../lib/utils.ts";
 
 /**
- * A player's seek bar: a 4-pixel track, the part played filled, a round
+ * A player's seek bar, on a video's dark bar in both themes: a 4-pixel
+ * track (white at 28%), the part played filled white, a 12-pixel white
  * thumb at the play head, and a slider to assistive technology
  * (`role="slider"`, its value the time in words). A press or a drag
  * anywhere on it seeks; the left and right arrows move `stepMillis`, Home
- * and End to either end. Plain elements: a list of messages can mount
- * many players, and UI SDK has no slider.
+ * and End to either end. With no length known (`durationMillis` null) it
+ * shows the track alone and seeks nothing.
  *
- * `tone` is where it sits: `video`, on a video's dark bar in both themes
- * (track white at 28%, the fill and the thumb white); `card`, in a sound's
- * row (the track the selected colour, the fill the mention colour once it
- * plays). With no length known (`durationMillis` null) it shows the track
- * alone and seeks nothing.
+ * Not shadcn's `Slider`: UI SDK has no slider part, and a list of messages
+ * can mount many players, so it is plain elements, named for what it does.
  */
-const trackVariants = cva("relative h-1 w-full rounded-full", {
-  variants: {
-    tone: { video: "bg-white/28", card: "bg-accent" },
-  },
-});
-
-const fillVariants = cva("absolute inset-y-0 left-0 rounded-full", {
-  variants: {
-    tone: { video: "bg-white", card: "bg-[var(--media-played)]" },
-  },
-});
-
-const thumbVariants = cva(
-  "pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full",
-  {
-    variants: {
-      tone: { video: "size-3 bg-white", card: "size-2.5 bg-[var(--media-played)]" },
-    },
-  },
-);
-
 export function SeekBar({
-  tone,
   currentMillis,
   durationMillis,
   label,
   valueText,
   stepMillis,
-  showThumb = true,
   onSeek,
   className,
 }: {
-  tone: "video" | "card";
   currentMillis: number;
   durationMillis: number | null;
   /** The slider's name: "Seek engine.mp4". */
@@ -56,8 +29,6 @@ export function SeekBar({
   /** The value in words: "0:42 of 2:04". */
   valueText: string;
   stepMillis: number;
-  /** Whether the thumb shows (a sound's row shows it only once it plays). */
-  showThumb?: boolean;
   onSeek: (millis: number) => void;
   className?: string;
 }) {
@@ -125,16 +96,21 @@ export function SeekBar({
       className={cn(
         // A taller box than the track, so the bar is easy to hit.
         "flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full outline-none",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        tone === "video" && "focus-visible:outline-white",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white",
         !known && "cursor-default",
         className,
       )}
     >
-      <div ref={track} className={trackVariants({ tone })}>
-        <div className={fillVariants({ tone })} style={{ width: `${fraction * 100}%` }} />
-        {known && showThumb ? (
-          <div className={thumbVariants({ tone })} style={{ left: `${fraction * 100}%` }} />
+      <div ref={track} className="relative h-1 w-full rounded-full bg-white/28">
+        <div
+          className="absolute inset-y-0 left-0 rounded-full bg-white"
+          style={{ width: `${fraction * 100}%` }}
+        />
+        {known ? (
+          <div
+            className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+            style={{ left: `${fraction * 100}%` }}
+          />
         ) : null}
       </div>
     </div>
