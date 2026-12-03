@@ -50,6 +50,12 @@ export const slackNotices = {
   zekeChannelGone: "That channel is no longer in Zeke.",
   noFreeName:
     "Zeke could not find a free name for the new channel. Link an existing channel instead.",
+  notAllowedBot:
+    "Only workspace owners and admins can add Zeke Sync to a channel. Ask one of them to add it.",
+  botLinkGone:
+    "That channel is no longer linked to Slack, or you can no longer see it, so Zeke Sync was not added.",
+  botNotAdded:
+    "Zeke could not add Zeke Sync to this channel. Make sure Zeke Sync is approved for this workspace, then try again.",
 } as const;
 
 /**
@@ -82,4 +88,24 @@ export const noticeFor = (
   }
   if (failure instanceof ServerUnreachable) return slackNotices.unreachable;
   return slackNotices.notDone;
+};
+
+/**
+ * The notice for a failed "Add Zeke Sync" (`POST …/slack/links/<id>/bot`).
+ * The route refuses for the role alone (403, with the server's general
+ * sentence, so the window's own words say who may), for a link that is
+ * gone or not the person's to see (`SlackLinkNotFound`), and, on a server
+ * with the bot off or not approved, with a plain 404 that cannot be told
+ * from a proxy's page: it reads as an unexpected answer, which the notice
+ * covers both ways. What Slack itself answers the try (a refused join, a
+ * rate limit, nobody to invite it) is not a failure: the row's bot state
+ * says it after the answer.
+ */
+export const addBotNoticeFor = (failure: SlackCallFailure) => {
+  if (failure instanceof WorkspaceActionNotAllowed) return slackNotices.notAllowedBot;
+  if (failure instanceof SlackLinkNotFound) return slackNotices.botLinkGone;
+  if (failure instanceof ServerUnreachable && failure.reason === "unexpected-answer") {
+    return slackNotices.botNotAdded;
+  }
+  return noticeFor(failure);
 };

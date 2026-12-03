@@ -4054,8 +4054,10 @@ channel, newest first, through the history queue. Running it is
   `connectSlack`; once approved it says "Approve again"); the Channels
   tab draws a link's optional `bot` (`slackBotStateLine`, the step by
   hand included) and "Add Zeke Sync" only with `canAddBot` (a link
-  request of kind `bot`, `addSlackBot`); the link dialog says "Zeke Sync
-  will be added…" only while the bot is ready, for a private channel
+  request of kind `bot`, `addSlackBot`, whose refusals get the window's
+  own words: `addBotNoticeFor` in `slackNotices.ts`); the link dialog
+  says "Zeke will try to add Zeke Sync…", never a promise (Slack can
+  still refuse), only while the bot is ready, for a private channel
   only when the linker's account invites it (`invitesBot`), else the
   step by hand.
 - The person's own Slack account is its own row, "Your Slack account",

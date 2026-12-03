@@ -344,7 +344,7 @@ export const slackBotStateLine = (state: SlackBotChannelState, channelName: stri
 /** The bot's states that need no channel name to say. */
 const slackBotStateLines: Readonly<Record<Exclude<SlackBotChannelState, "add-by-hand">, string>> = {
   in: "Zeke Sync is in the channel.",
-  adding: "Adding Zeke Sync…",
+  adding: "Zeke Sync is not in the channel yet. Zeke is trying to add it.",
   removed: "Zeke Sync was removed in Slack.",
 };
 

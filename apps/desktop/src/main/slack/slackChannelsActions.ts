@@ -11,7 +11,7 @@ import { Effect, Result } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { type ServerApi, type SlackCallFailure, ServerUnreachable } from "../ServerApi.ts";
 import { channelsTab } from "./slackChannelsLists.ts";
-import { noticeFor, slackNotices } from "./slackNotices.ts";
+import { addBotNoticeFor, noticeFor, slackNotices } from "./slackNotices.ts";
 import { makeTabLoads, type TabDeps } from "./slackPagedActions.ts";
 import {
   withRowFailed,
@@ -139,7 +139,10 @@ export const makeChannelsActions = (
         withRowFailed(channelsTab, current, accountId, workspaceId, {
           slackChannelId,
           channelName,
-          notice: noticeFor(failure, slackNotices.notAllowedLinks),
+          notice:
+            request.kind === "bot"
+              ? addBotNoticeFor(failure)
+              : noticeFor(failure, slackNotices.notAllowedLinks),
           request,
           canRetry,
         }),

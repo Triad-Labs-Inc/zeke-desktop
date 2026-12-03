@@ -134,6 +134,9 @@ export const installSlackRoutes = (server: FakeServer) => {
      * answers it 404 as a plain-text page, as a server with the bot off does.
      */
     botOn: false,
+    /** A refusal "Add Zeke Sync" answers with, by its tag, while set (the bot on). */
+    botRefusal: undefined as
+      undefined | { readonly status: number; readonly tag: string; readonly message?: string },
     /** The link dialog's choices the server answers, for any Slack channel it knows. */
     linkChoices: [] as Array<{
       readonly id: string;
@@ -299,6 +302,12 @@ export const installSlackRoutes = (server: FakeServer) => {
       }
       if (!canManageSlack(role)) {
         return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      if (routes.botRefusal !== undefined) {
+        return json(routes.botRefusal.status, {
+          _tag: routes.botRefusal.tag,
+          message: routes.botRefusal.message ?? "No.",
+        });
       }
       const linkId = decodeURIComponent(botAction[1] ?? "");
       const linked = channelsOf(workspaceId).find((channel) => channel.link?.id === linkId);

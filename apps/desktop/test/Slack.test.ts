@@ -1887,9 +1887,72 @@ describe("The Channels tab", () => {
                 requestsTo(world, "GET", channelsPath(engine)).length > loads,
             );
             assert.lengthOf(off.workspace?.channels?.linkFailures ?? [], 1);
+            // It cannot be told from a proxy's page: the notice covers both, with Try again.
+            assert.strictEqual(
+              off.workspace?.channels?.linkFailures[0]?.notice,
+              slackNotices.botNotAdded,
+            );
+            assert.isTrue(off.workspace?.channels?.linkFailures[0]?.canRetry);
           }),
         );
       }),
+  );
+
+  it.effect.each([
+    [
+      "the role (with the server's general sentence)",
+      {
+        status: 403,
+        tag: "WorkspaceActionNotAllowed",
+        message: "Your role in this workspace does not allow this.",
+      },
+      slackNotices.notAllowedBot,
+    ],
+    [
+      "the role (with no sentence)",
+      { status: 403, tag: "WorkspaceActionNotAllowed", message: "" },
+      slackNotices.notAllowedBot,
+    ],
+    ["a link that is gone", { status: 404, tag: "SlackLinkNotFound" }, slackNotices.botLinkGone],
+    [
+      "a database that cannot answer",
+      { status: 503, tag: "WorkspacesUnavailable" },
+      slackNotices.unreachable,
+    ],
+  ] as const)("Add Zeke Sync refused for %s says why under its row", ([, refusal, notice]) =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      const design = slackChannelId(1);
+      routes.slackChannels.set(engine, [
+        slackChannel(1, "design", {
+          link: {
+            id: `link-${design}`,
+            channel: {
+              id: "00000000-0000-4000-8000-0000000000aa",
+              name: "design",
+              visibility: "public",
+            },
+            attention: null,
+            bot: "removed",
+            canAddBot: true,
+          },
+        }),
+      ]);
+      routes.botOn = true;
+      routes.botRefusal = refusal;
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchChannels(ada.id, engine, "");
+          yield* slack.addBot(ada.id, engine, design, `link-${design}`);
+          const failures = (yield* slack.view).workspace?.channels?.linkFailures ?? [];
+          assert.lengthOf(failures, 1);
+          assert.strictEqual(failures[0]?.slackChannelId, design);
+          assert.strictEqual(failures[0]?.notice, notice);
+          // Try again only when the server could not answer.
+          assert.strictEqual(failures[0]?.canRetry, refusal.status === 503);
+        }),
+      );
+    }),
   );
 
   it.effect("the link dialog's choices come from the server, and a refusal says why", () =>
