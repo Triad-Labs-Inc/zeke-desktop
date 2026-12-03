@@ -287,6 +287,17 @@ export class ServerUnreachable extends Schema.TaggedError<
 }) {}
 
 /**
+ * The server has no such route: a 404 that carries none of our server's
+ * tags. Only a call whose route came later says so (`readFromSlack`), so
+ * the app can stop asking a server from before it; anywhere else such an
+ * answer is an unexpected one.
+ */
+export class RouteMissing extends Schema.TaggedError<
+  RouteMissing,
+  { readonly brand: unique symbol }
+>()("RouteMissing", {}) {}
+
+/**
  * The server refused the sign-in code. `spent-or-expired` (404): the code
  * was used already or is older than five minutes. `mismatch` (400): its
  * state or the PKCE verifier did not match.
@@ -1342,12 +1353,12 @@ export class ServerApi extends Context.Service<
      * Asks the server to read the person's own cursors in Slack for the
      * linked channels that show unread for them, at `POST
      * …/slack/account/reads`; any member. A server before the route
-     * answers 404 with no tag: an unexpected answer.
+     * answers 404 with no tag: `RouteMissing`.
      */
     readFromSlack(
       token: string,
       workspaceId: string,
-    ): Effect.Effect<SlackReadsChecked, WorkspaceCallFailure>;
+    ): Effect.Effect<SlackReadsChecked, WorkspaceCallFailure | RouteMissing>;
 
     /** Reads the people from Slack again, at `POST …/slack/refresh`. Owners and admins. */
     refreshSlackPeople(
@@ -2009,12 +2020,22 @@ const makeServerApi = ({
       ),
 
     readFromSlack: (token, workspaceId) =>
-      sendReadingRefusals(
-        workspaceSlackAccountReadsPath(workspaceId),
-        bodylessJsonRequest("POST", bearer(token)),
-        [noSuchWorkspace],
-        decodeSlackReadsChecked,
-      ),
+      Effect.gen(function* () {
+        const { status, body } = yield* send(workspaceSlackAccountReadsPath(workspaceId), {
+          ...bodylessJsonRequest("POST", bearer(token)),
+          readRefusalBody: true,
+        });
+        if (status === 404 && refusalTagOf(body) === undefined) {
+          return yield* new RouteMissing();
+        }
+        if (status !== 200) {
+          return yield* withSentence(
+            failureFor(status, body, [...notAllowedOrInvalid, noSuchWorkspace]),
+            body,
+          );
+        }
+        return yield* decodeSlackReadsChecked(body).pipe(Effect.mapError(() => unexpectedAnswer));
+      }),
 
     refreshSlackPeople: (token, workspaceId) =>
       sendReadingRefusals(

@@ -1,12 +1,22 @@
 import { assert, describe, it } from "@effect/vitest";
-import { NotSignedIn, type SlackReadsChecked, type UnreadView } from "@zeke/shared";
+import {
+  NotSignedIn,
+  type SlackReadsChecked,
+  type UnreadView,
+  WorkspaceNotFound,
+} from "@zeke/shared";
 import {
   slackReadsFocusSpacingSeconds,
   slackReadsIntervalMinutes,
 } from "@zeke/shared/slackReadMarks";
 import { Deferred, Effect, Ref } from "effect";
 import { TestClock } from "effect/testing";
-import { ServerApi, ServerUnreachable, type WorkspaceCallFailure } from "../src/main/ServerApi.ts";
+import {
+  RouteMissing,
+  ServerApi,
+  ServerUnreachable,
+  type WorkspaceCallFailure,
+} from "../src/main/ServerApi.ts";
 import { makeSlackReads, slackReadsTargets } from "../src/main/unread/slackReads.ts";
 import { workspaceKey } from "../src/main/unread/unreadLists.ts";
 import { scheme, serverAddress, settle } from "./accountsFakes.ts";
@@ -54,7 +64,8 @@ const makeWorld = Effect.gen(function* () {
   const asks: Array<string> = [];
   const reloads: Array<string> = [];
   let checks = 0;
-  let answer: () => Effect.Effect<SlackReadsChecked, WorkspaceCallFailure> = answerNothing;
+  let answer: () => Effect.Effect<SlackReadsChecked, WorkspaceCallFailure | RouteMissing> =
+    answerNothing;
   const tokens = new Map([["ada", "ada-token"]]);
   const reads = yield* makeSlackReads({
     view: Ref.get(view),
@@ -75,8 +86,9 @@ const makeWorld = Effect.gen(function* () {
     reloads,
     tokens,
     checks: () => checks,
-    answerWith: (next: () => Effect.Effect<SlackReadsChecked, WorkspaceCallFailure>) =>
-      void (answer = next),
+    answerWith: (
+      next: () => Effect.Effect<SlackReadsChecked, WorkspaceCallFailure | RouteMissing>,
+    ) => void (answer = next),
   };
 });
 
@@ -188,7 +200,7 @@ describe("reads from Slack: when it asks", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("a 401 asks Accounts to check; a server without the route stops the asks", () =>
+  it.effect("a 401 asks Accounts to check; only a server without the route stops the asks", () =>
     Effect.gen(function* () {
       const world = yield* makeWorld;
       world.answerWith(() => Effect.fail(new NotSignedIn({ message: "Sign in to continue." })));
@@ -201,17 +213,23 @@ describe("reads from Slack: when it asks", () => {
       yield* world.reads.windowFocusChanged(true);
       yield* settleALot;
       assert.lengthOf(world.asks, 2);
-      // A 404 with no tag: nothing more is asked this run.
+      // Another answer that is not our server's: quiet, and it asks again later.
       world.answerWith(() => Effect.fail(new ServerUnreachable({ reason: "unexpected-answer" })));
       yield* TestClock.adjust(slackReadsFocusSpacingSeconds * 1000);
       yield* world.reads.windowFocusChanged(true);
       yield* settleALot;
       assert.lengthOf(world.asks, 3);
+      // A server without the route: nothing more is asked this run.
+      world.answerWith(() => Effect.fail(new RouteMissing()));
+      yield* TestClock.adjust(slackReadsFocusSpacingSeconds * 1000);
+      yield* world.reads.windowFocusChanged(true);
+      yield* settleALot;
+      assert.lengthOf(world.asks, 4);
       yield* TestClock.adjust(slackReadsIntervalMinutes * 60 * 1000);
       yield* world.reads.windowFocusChanged(true);
       yield* world.reads.trigger("interval");
       yield* settleALot;
-      assert.lengthOf(world.asks, 3);
+      assert.lengthOf(world.asks, 4);
     }).pipe(Effect.scoped),
   );
 });
@@ -249,14 +267,23 @@ describe("ServerApi.readFromSlack", () => {
     }),
   );
 
-  it.effect("a server without the route is an unexpected answer", () =>
-    Effect.gen(function* () {
-      const failure = yield* withAnswer(404, "Not found").call.pipe(Effect.flip);
-      assert.instanceOf(failure, ServerUnreachable);
-      assert.strictEqual(
-        failure instanceof ServerUnreachable ? failure.reason : "",
-        "unexpected-answer",
-      );
-    }),
+  it.effect(
+    "a 404 with no tag of ours is a missing route; with our tag, or another status, it is not",
+    () =>
+      Effect.gen(function* () {
+        const missing = yield* withAnswer(404, "Not found").call.pipe(Effect.flip);
+        assert.instanceOf(missing, RouteMissing);
+        const gone = yield* withAnswer(404, {
+          _tag: "WorkspaceNotFound",
+          message: "This workspace does not exist, or you are not a member.",
+        }).call.pipe(Effect.flip);
+        assert.instanceOf(gone, WorkspaceNotFound);
+        const broken = yield* withAnswer(500, "Internal error").call.pipe(Effect.flip);
+        assert.instanceOf(broken, ServerUnreachable);
+        assert.strictEqual(
+          broken instanceof ServerUnreachable ? broken.reason : "",
+          "unexpected-answer",
+        );
+      }),
   );
 });

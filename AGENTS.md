@@ -169,7 +169,7 @@ A pnpm workspace run by Turborepo.
   calls, and `serverRefusals.ts`, what it reads of our server's refusals;
   `channelKey.ts`, the key of a channel through an account;
   `coalesced.ts`, at most one more run of a load while one is out (`Live`,
-  `Unread` and `Attachments` share it); `tokenDoubts.ts`, when calls go
+  `Unread`, `Attachments` and `SlackReads` share it); `tokenDoubts.ts`, when calls go
   on by themselves with a token refused with a 401 (the send queue and
   the uploads follow it);
   `appLinks.ts`, which receives the app's links from the operating system,
@@ -370,7 +370,8 @@ A pnpm workspace run by Turborepo.
   reading a page's head; `previewText.ts`, plain text;
   `slackUnfurls.ts`, Slack's unfurls). `src/live/windowLimits.ts` holds
   the rooms' one fixed-window limit, which reactions, link preview
-  fetches and Slack download starts are configurations of. See "Link
+  fetches, Slack download starts and asks of reads from Slack are
+  configurations of. See "Link
   previews on the server" below. The Slack
   bridge: `src/Slack.ts`, the service; `src/slack` its parts
   (`slackApi.ts`, the one Slack Web API module; `slackSignature.ts`,
@@ -3160,8 +3161,9 @@ The rules and their reasons are at the top of `unreadLists.ts`. The traps:
   `Unread`'s view (only workspaces with something unread) and never the
   other way, asks one request per workspace at a time, quietly, and asks
   `Unread.reloadCounts` after a move, for a live connection that is down.
-  A server without the route answers 404 with no tag, which stops the
-  asks for the run.
+  A server without the route answers 404 with no tag (`RouteMissing` in
+  `ServerApi.ts`), which stops the asks for the run; any other failure
+  waits for the next trigger.
 - `Live` feeds it and it depends on neither `Live` nor `Messages`: the
   `channel-sequences` answer the catch-up already fetches
   (`Messages.catchUpWorkspace` returns it), and the `ChannelMessage` and
@@ -5130,17 +5132,24 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   `POST …/slack/account/reads` (`SlackReads` in `src/main/unread`) at
   start, on focus (a minute apart per workspace) and every
   `slackReadsIntervalMinutes`, only for workspaces with something unread;
-  the server picks the channels (`listSlackReadCandidates` in
+  the room takes one ask a minute per member (`Rooms.admitSlackReads`,
+  memory only; refused, or a room that cannot answer, is 200 with nothing
+  checked and no Slack call; a room on older code lets it through); the
+  server picks the channels (`listSlackReadCandidates` in
   `packages/db/src/slackReadsFromSlack.ts`: the person's own synced
-  channels that show unread for them, with their own connected account, at
-  most `slackReadsPerRun`, one statement), reads each `last_read` with the
-  person's own token within an 8-second budget (a pause or a 429 ends the
-  ask, anything else skips the channel), and moves the position forward
-  (`markChannelReadFromSlack`, one statement, by the same mapped-messages
-  rule as a mark, mirrored: never past a mapped message Slack has after
-  `last_read`), then tells `ChannelRead`. It queues no read mark: both
-  directions only move forward, and a mark reads Slack's cursor first, so
-  they never loop. Never call Slack from the desktop for it.
+  channels that show unread for them (`isUnreadMessageFor`, the count's
+  rule), with their own connected account in the Slack channel
+  (`slack_channel_members`), at most `slackReadsPerRun`, one statement),
+  reads each `last_read` with the person's own token within an 8-second
+  budget (a pause, a 429 or Slack out of reach ends the ask, anything else
+  skips the channel), and moves the position forward
+  (`markChannelReadFromSlack`, one statement over `messages_unread_idx`,
+  by the mapped-messages rule of a mark, mirrored: never past a mapped
+  message Slack has after `last_read`, nor past a Zeke message whose post
+  job to Slack is still to do or failed), then tells `ChannelRead`. It
+  queues no read mark: both directions only move forward, and a mark
+  reads Slack's cursor first, so they never loop. Never call Slack from
+  the desktop for it.
 - Lock order: a claim locks the person's `channel_members` row (key share)
   before its `slack_read_marks` row, the order leaving the channel takes
   through the foreign key's cascade.

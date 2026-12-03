@@ -7,7 +7,7 @@ import { Clock, Context, Duration, Effect, Layer, Result, type Scope } from "eff
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { makeCoalesced } from "../coalesced.ts";
-import { ServerApi, ServerUnreachable, type WorkspaceCallFailure } from "../ServerApi.ts";
+import { RouteMissing, ServerApi, type WorkspaceCallFailure } from "../ServerApi.ts";
 import { Unread } from "./Unread.ts";
 import { workspaceKey } from "./unreadLists.ts";
 
@@ -30,10 +30,10 @@ import { workspaceKey } from "./unreadLists.ts";
  *
  * Only with a `signed-in` token, one request per workspace at a time
  * (`makeCoalesced`). Failures are quiet: no notice, a fixed log line; a
- * 401 asks `Accounts` to check the account. An answer that is not our
- * server's (a server from before the route answers 404 with no tag) stops
- * asking for the rest of the run, since every account of a run is on one
- * server. When the answer says a position moved, `Unread` asks for the
+ * 401 asks `Accounts` to check the account. A server from before the
+ * route (a 404 with no tag of ours, `RouteMissing`) stops the asks for the
+ * rest of the run, since every account of a run is on one server; any
+ * other failure waits for the next trigger. When the answer says a position moved, `Unread` asks for the
  * workspace's read state again, which covers a live connection that is
  * down.
  *
@@ -80,7 +80,7 @@ export interface SlackReadsDeps {
   readonly ask: (
     token: string,
     workspaceId: string,
-  ) => Effect.Effect<SlackReadsChecked, WorkspaceCallFailure>;
+  ) => Effect.Effect<SlackReadsChecked, WorkspaceCallFailure | RouteMissing>;
   /** Asks for the workspace's read state again (`Unread.reloadCounts`). */
   readonly reload: (accountId: string, workspaceId: string) => Effect.Effect<void>;
   /** Asks `Accounts` to check the accounts again, after a 401. */
@@ -94,7 +94,7 @@ export const makeSlackReads = (deps: SlackReadsDeps) =>
     const coalesced = yield* makeCoalesced(scope);
     /** When each workspace was last asked about, by `workspaceKey`, in milliseconds. */
     const asked = new Map<string, number>();
-    /** Set once an answer is not our server's: nothing more is asked this run. */
+    /** Set once the server says it has no such route: nothing more is asked this run. */
     let stopped = false;
 
     const askOne = (target: SlackReadsTarget) =>
@@ -108,17 +108,16 @@ export const makeSlackReads = (deps: SlackReadsDeps) =>
         }
         const answer = yield* deps.ask(token, target.workspaceId).pipe(Effect.result);
         if (Result.isFailure(answer)) {
+          if (answer.failure instanceof RouteMissing) {
+            yield* Effect.logInfo("The server does not read reads from Slack; not asked again.");
+            stopped = true;
+            return;
+          }
           yield* Effect.logInfo(
             `Reading reads from Slack failed: ${describeFailure(answer.failure)}`,
           );
           if (answer.failure instanceof NotSignedIn) {
             yield* deps.checkAccounts;
-          }
-          if (
-            answer.failure instanceof ServerUnreachable &&
-            answer.failure.reason === "unexpected-answer"
-          ) {
-            stopped = true;
           }
           return;
         }
@@ -146,7 +145,11 @@ export const makeSlackReads = (deps: SlackReadsDeps) =>
       trigger,
       /** For `index.ts`: an app window got or lost focus. */
       windowFocusChanged: (focused: boolean) => (focused ? trigger("focus") : Effect.void),
-      /** Asks every {@link slackReadsIntervalMinutes}, in `scope`, until it closes. */
+      /**
+       * Starts the timer: every {@link slackReadsIntervalMinutes} it asks
+       * about each workspace with unread not asked within the spacing,
+       * until the scope `makeSlackReads` ran in closes.
+       */
       startInterval: Effect.forkIn(
         Effect.forever(
           Effect.sleep(Duration.minutes(slackReadsIntervalMinutes)).pipe(
