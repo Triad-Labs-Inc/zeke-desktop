@@ -8,10 +8,11 @@ import type {
   ThreadSeen,
   WorkspaceMember,
 } from "@zeke/db";
+import type { WorkspacesUnavailable } from "@zeke/shared";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { Context, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
-import type { RoomCommand, RoomSentMessage } from "./live/roomProtocol.ts";
+import type { RoomCommand, RoomNotesRead, RoomSentMessage } from "./live/roomProtocol.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
 import type { SlackChange } from "./Slack.ts";
@@ -596,22 +597,61 @@ const refreshNotes = (
   },
 ) =>
   Effect.gen(function* () {
+    const read = (yield* RoutingNotes).forUsers(scope, userIds);
+    yield* tellNotesRead(scope.workspaceId, read, userIds, options);
+  });
+
+/**
+ * {@link refreshNotes} with the read already chosen: hands the room what
+ * it read, or, when it failed, what `onFailedRead` says.
+ */
+const tellNotesRead = (
+  workspaceId: string,
+  notes: Effect.Effect<RoomNotesRead, WorkspacesUnavailable>,
+  userIds: ReadonlyArray<string>,
+  options: {
+    readonly membersChanged: boolean;
+    readonly inChannel: ChannelAccess | null;
+    readonly onFailedRead: "reload" | "close";
+    /**
+     * More private channels whose people list changed: everyone in each
+     * hears it, in one more `NotesRefreshed` each with the same read.
+     */
+    readonly alsoInPrivate?: ReadonlyArray<string>;
+  },
+) =>
+  Effect.gen(function* () {
     const rooms = yield* Rooms;
     // A failed read is logged by the service.
-    const read = yield* (yield* RoutingNotes).forUsers(scope, userIds).pipe(Effect.option);
+    const read = yield* notes.pipe(Effect.option);
     if (Option.isNone(read) && options.onFailedRead === "close") {
-      yield* rooms.tell(scope.workspaceId, { kind: "AccessEnded", userIds });
+      yield* rooms.tell(workspaceId, { kind: "AccessEnded", userIds });
       return;
     }
-    yield* rooms.tell(scope.workspaceId, {
-      kind: "NotesRefreshed",
-      read: Option.getOrNull(read),
-      channelsChangedFor: userIds,
-      inChannel: options.inChannel?.channelId ?? null,
-      isPublic: options.inChannel?.visibility === "public",
-      membersChanged: options.membersChanged,
-      thenMessage: null,
-    });
+    // One `NotesRefreshed` per channel whose people changed, or one for none.
+    const inChannels = [
+      ...(options.inChannel === null
+        ? []
+        : [
+            {
+              channelId: options.inChannel.channelId,
+              isPublic: options.inChannel.visibility === "public",
+            },
+          ]),
+      ...(options.alsoInPrivate ?? []).map((channelId) => ({ channelId, isPublic: false })),
+    ];
+    const targets = inChannels.length === 0 ? [{ channelId: null, isPublic: false }] : inChannels;
+    for (const target of targets) {
+      yield* rooms.tell(workspaceId, {
+        kind: "NotesRefreshed",
+        read: Option.getOrNull(read),
+        channelsChangedFor: userIds,
+        inChannel: target.channelId,
+        isPublic: target.isPublic,
+        membersChanged: options.membersChanged,
+        thenMessage: null,
+      });
+    }
   });
 
 /**
@@ -797,17 +837,40 @@ export const tellSlackChanged = (workspaceId: string, linksChanged: boolean) =>
 export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<SlackChange>, unknown>) =>
   Effect.gen(function* () {
     const rooms = yield* Rooms;
+    const routingNotes = yield* RoutingNotes;
     yield* rooms.inBackground(
       work.pipe(
-        Effect.flatMap((changes) =>
-          Effect.forEach(
-            changes,
-            ({ workspaceId, linksChanged }) =>
-              rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
-            { discard: true },
-          ),
-        ),
+        Effect.flatMap((changes) => Effect.forEach(changes, tellSlackChange, { discard: true })),
+        Effect.provideService(Rooms, rooms),
+        Effect.provideService(RoutingNotes, routingNotes),
         Effect.ignore,
       ),
     );
   });
+
+/**
+ * One {@link SlackChange}: `SlackChanged` to the workspace's room, and,
+ * when it put people in channels or took them out (auto-sync), their notes
+ * read again and handed to the room with a reload of their channel lists
+ * (`refreshNotes`, as after any write that changes someone's channels),
+ * everyone in a private channel whose people changed hearing it too, for
+ * a workspace id read from our rows. Never fails. The hourly sweep's
+ * changes go through it too.
+ */
+export const tellSlackChange = (change: SlackChange) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(change.workspaceId, {
+      kind: "SlackChanged",
+      linksChanged: change.linksChanged,
+    });
+    const userIds = change.notesFor ?? [];
+    if (userIds.length > 0) {
+      const read = (yield* RoutingNotes).forUsersInWorkspace(change.workspaceId, userIds);
+      yield* tellNotesRead(change.workspaceId, read, userIds, {
+        membersChanged: false,
+        inChannel: null,
+        onFailedRead: "reload",
+        alsoInPrivate: change.peopleChangedIn ?? [],
+      });
+    }
+  }).pipe(Effect.ignore);

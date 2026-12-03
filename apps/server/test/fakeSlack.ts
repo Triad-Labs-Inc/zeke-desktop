@@ -341,6 +341,9 @@ export interface FakeSlackChannel {
   readonly members: ReadonlyArray<string>;
   /** Its messages' `ts`, oldest first. */
   readonly messages?: ReadonlyArray<string>;
+  /** Slack's `created` (seconds) and `creator`; an old channel of Ada's when left out. */
+  readonly created?: number;
+  readonly creator?: string;
 }
 
 /**
@@ -359,8 +362,8 @@ const channelObject = (
   is_group: false,
   is_im: false,
   is_mpim: false,
-  created: 1_449_252_889,
-  creator: "U0000ADA01",
+  created: channel.created ?? 1_449_252_889,
+  creator: channel.creator ?? "U0000ADA01",
   is_archived: channel.isArchived ?? false,
   is_general: channel.name === "general",
   unlinked: 0,

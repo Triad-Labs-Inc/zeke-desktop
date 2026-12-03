@@ -2,6 +2,8 @@ import type { SlackReadMarkState } from "@zeke/shared/slackReadMarks";
 import {
   applySlackChannelEvent,
   type ChannelAccess,
+  findSlackAutoSync,
+  endsAutoSyncUndo,
   type ClaimedSlackRevoke,
   claimSlackTokensToRevoke,
   countSlackChannels,
@@ -90,9 +92,12 @@ import {
   SlackConnectNotFound,
   type SlackConnectStarted,
   SlackLinkNotFound,
-  SlackLinkNotPrivate,
-  SlackLinkTaken,
+  type SlackLinkNotPrivate,
+  type SlackLinkNotPublic,
+  type SlackLinkTaken,
   SlackMatchTaken,
+  type SlackAutoSyncAction,
+  type SlackAutoSyncList,
   SlackNotConnected,
   SlackNotSetUp,
   SlackOtherTeam,
@@ -114,13 +119,27 @@ import { Context, DateTime, Duration, Effect, Option, Redacted, Result } from "e
 import type { SignedInUser } from "./Auth.ts";
 import { decodePeopleCursor, encodePeopleCursor } from "./slack/peopleCursor.ts";
 import {
+  linkNotPrivate,
+  linkNotPublic,
+  linkTaken,
+  notConnected,
+  notSetUp,
+  slackChannelNotFound,
+  zekeChannelNotFound,
+} from "./slack/slackRefusals.ts";
+import {
+  type AutoSyncActed,
+  type AutoSyncActFailure,
+  makeSlackAutoSync,
+  mergeChanges,
+} from "./slack/slackAutoSync.ts";
+import {
   defaultPeopleReadSettings,
   makePeopleReader,
   type PeopleReadOutcome,
   type PeopleReadSettings,
 } from "./slack/peopleRead.ts";
 import {
-  type ChannelsReadOutcome,
   type ChannelsReadSettings,
   defaultChannelsReadSettings,
   makeChannelsReader,
@@ -233,8 +252,6 @@ export type SlackCallbackOutcome =
     }
   | { readonly kind: "expired" | "refused" | "unavailable" | "not-set-up" };
 
-const notSetUp = new SlackNotSetUp({ message: "Slack is not set up on this server." });
-
 const connectNotFound = new SlackConnectNotFound({
   message: "This code does not work. Start connecting Slack again.",
 });
@@ -256,10 +273,6 @@ const tooManyAttempts = new SlackTooManyAttempts({
     "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
 });
 
-const notConnected = new SlackNotConnected({
-  message: "Slack is not connected to this workspace yet.",
-});
-
 const otherTeam = new SlackOtherTeam({
   message: "That Slack account is in a different Slack workspace.",
 });
@@ -277,28 +290,11 @@ const matchMemberNotFound = new MemberNotFound({
   message: "That person is not a member of this workspace.",
 });
 
-const slackChannelNotFound = new SlackChannelNotFound({
-  message: "That Slack channel isn't available to link.",
-});
-
-const linkTaken = new SlackLinkTaken({
-  message: "That channel is linked already. Turn that link off first.",
-});
-
-const linkNotPrivate = new SlackLinkNotPrivate({
-  message: "A private Slack channel can only be linked to a private channel.",
-});
-
 const linkNotFound = new SlackLinkNotFound({ message: "That channel is no longer linked." });
-
-const zekeChannelNotFound = new ChannelNotFound({ message: "That channel was not found." });
 
 const channelNameTaken = new ChannelNameTaken({
   message: "Every name Zeke tried for the new channel is taken. Link an existing channel instead.",
 });
-
-/** Nothing read: what a read that could not start answers. */
-const noRead = { ended: false, linksChanged: false } as const;
 
 /**
  * A workspace whose room hears `SlackChanged`, and whether the change
@@ -309,6 +305,30 @@ const noRead = { ended: false, linksChanged: false } as const;
 export interface SlackChange {
   readonly workspaceId: string;
   readonly linksChanged: boolean;
+  /**
+   * People whose channels changed with it (auto-sync put them in a new
+   * channel): their routing notes are read again, for the workspace, as
+   * after any channel write (`tellSlackChange`).
+   */
+  readonly notesFor?: ReadonlyArray<string>;
+  /**
+   * The private channels whose people changed with it (a channel
+   * auto-sync made following Slack's members): everyone in them hears
+   * their people list changed.
+   */
+  readonly peopleChangedIn?: ReadonlyArray<string>;
+}
+
+/**
+ * Slack's `channel_created` (https://docs.slack.dev/reference/events/channel_created):
+ * a public channel was created. Only Slack's answer to `conversations.info`
+ * says what it is.
+ */
+export interface SlackChannelCreated {
+  readonly kind: "created";
+  readonly slackChannelId: string;
+  /** Who the event says created it: their connected account asks first, and is in it. */
+  readonly creatorSlackUserId?: string;
 }
 
 /**
@@ -385,6 +405,8 @@ const toConnection = (
   channelCount: number | null | undefined,
   /** With `SLACK_BOT=on`: whether this member may approve the bot. `null` leaves the bot out. */
   botView: { readonly canApprove: boolean } | null,
+  /** "Auto-sync new channels" while connected, and whether this member may change it; `null` leaves it out. */
+  autoSync: { readonly on: boolean; readonly canChange: boolean } | null,
 ): SlackConnection => ({
   _tag: "SlackConnection",
   available,
@@ -408,6 +430,14 @@ const toConnection = (
           connectedByName: details.workspace.connectedByName,
           connectedAt: DateTime.fromDateUnsafe(details.workspace.connectedAt),
           disconnectedBy: details.workspace.disconnectedBy,
+          ...(autoSync === null
+            ? {}
+            : {
+                autoSync: {
+                  on: autoSync.on,
+                  ...(autoSync.canChange ? { canChange: true as const } : {}),
+                },
+              }),
           // Only with `SLACK_BOT=on`: with it off nothing may promise the bot.
           ...(botView === null
             ? {}
@@ -558,7 +588,7 @@ export class Slack extends Context.Service<
          * channels this account is in), for the route to run in the
          * background.
          */
-        readonly readChannels: Effect.Effect<ChannelsReadOutcome>;
+        readonly readChannels: Effect.Effect<ReadonlyArray<SlackChange>>;
         /**
          * After Zeke Sync was approved (`SLACK_BOT=on`): the bot put in
          * the workspace's linked channels, for the route to run in the
@@ -668,7 +698,7 @@ export class Slack extends Context.Service<
     readonly refreshPeople: (member: WorkspaceMember) => Effect.Effect<
       {
         readonly readPeople: Effect.Effect<PeopleReadOutcome>;
-        readonly readChannels: Effect.Effect<ChannelsReadOutcome>;
+        readonly readChannels: Effect.Effect<ReadonlyArray<SlackChange>>;
       },
       SlackNotConnected | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
@@ -703,6 +733,7 @@ export class Slack extends Context.Service<
       | SlackChannelNotFound
       | SlackLinkTaken
       | SlackLinkNotPrivate
+      | SlackLinkNotPublic
       | ChannelNotFound
       | ChannelNameTaken
       | WorkspaceNotFound
@@ -767,15 +798,61 @@ export class Slack extends Context.Service<
     >;
 
     /**
+     * "Auto-sync new channels" on or off: owners and admins of a
+     * connected workspace. Answers whether it changed.
+     */
+    readonly setAutoSync: (
+      member: WorkspaceMember,
+      on: boolean,
+    ) => Effect.Effect<
+      { readonly changed: boolean },
+      SlackNotConnected | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * The held channels and those auto-sync linked: owners and admins.
+     * Settles the workspace first, answering the change that made.
+     */
+    readonly autoSyncList: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      { readonly list: SlackAutoSyncList; readonly changes: ReadonlyArray<SlackChange> },
+      WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * After a message was sent from Zeke in a channel synced with Slack:
+     * when that ended Undo of a channel auto-sync made, the workspace's
+     * room hears it (the tab's `canUndo`). Never fails; one indexed
+     * statement unless the channel is one auto-sync made.
+     */
+    readonly zekeWroteIn: (access: ChannelAccess) => Effect.Effect<ReadonlyArray<SlackChange>>;
+
+    /**
+     * An owner's or admin's decision for the held or auto-synced Slack
+     * channel `slackChannelRowId` (the tab's row): a held one linked to
+     * the channel of its name or created under another name, as a link
+     * does (its boundary read, the bot added, its history queued), or
+     * dismissed; an auto-synced one removed (Undo: its files' bytes and
+     * then its messages go after the answer, the sweep finishing).
+     */
+    readonly autoSyncAct: (
+      member: WorkspaceMember,
+      slackChannelRowId: string,
+      action: SlackAutoSyncAction,
+    ) => Effect.Effect<AutoSyncActed, AutoSyncActFailure>;
+
+    /**
      * One of Slack's channel events for the workspace connected to
      * `teamId`, then, when it named a channel Zeke does not know, a read
-     * of the channels within the background's time. Answers that
-     * workspace when what its Channels tab or a linked channel shows
-     * changed.
+     * of the channels within the background's time; a `channel_created`
+     * asks Slack about that one channel (`conversations.info`). Then
+     * auto-sync links what it would. Answers that workspace when what its
+     * Channels tab or a linked channel shows changed.
      */
     readonly channelChanged: (
       teamId: string,
-      event: SlackChannelEvent,
+      event: SlackChannelEvent | SlackChannelCreated,
       /** The envelope's `event_time`, in seconds, or `null` when it had none. */
       eventTime: number | null,
     ) => Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable>;
@@ -847,7 +924,8 @@ export class Slack extends Context.Service<
      * holds that is due, at most `revokesPerClaim` a run, and gives up on
      * tokens queued `slackRevokeGiveUpDays` ago; then goes on with the
      * reads of Slack's people still due (each read a day after the last
-     * one too), the reads of Slack's channels still due, and the links
+     * one too), the reads of Slack's channels still due, auto-sync for the
+     * workspaces with it on and the removals an Undo started, and the links
      * whose boundary is not read yet. Answers the workspaces that changed,
      * for their rooms to be told. Logs a failure; never fails.
      */
@@ -1005,6 +1083,10 @@ export class Slack extends Context.Service<
     icon: () => Effect.succeed(Option.none()),
     unlink: () => Effect.fail(workspacesUnavailable),
     linkChoices: () => Effect.fail(workspacesUnavailable),
+    setAutoSync: () => Effect.fail(workspacesUnavailable),
+    autoSyncList: () => Effect.fail(workspacesUnavailable),
+    autoSyncAct: () => Effect.fail(workspacesUnavailable),
+    zekeWroteIn: () => Effect.succeed([]),
     channelChanged: () => Effect.fail(workspacesUnavailable),
     personChanged: () => Effect.fail(workspacesUnavailable),
     withAccountToken: () => Effect.fail(workspacesUnavailable),
@@ -1398,6 +1480,8 @@ export class Slack extends Context.Service<
           details.workspace === null ? null : yield* run(findSlackPeopleSummary(member));
         const channelCount =
           details.workspace === null ? undefined : yield* run(countSlackChannels(member));
+        const autoSyncOn =
+          details.workspace?.status === "connected" ? yield* run(findSlackAutoSync(member)) : null;
         return toConnection(
           setUp !== undefined,
           setUp?.askReadMarks === true,
@@ -1405,6 +1489,7 @@ export class Slack extends Context.Service<
           people,
           channelCount,
           setUp?.botOn === true ? { canApprove: canManageSlack(member.role) } : null,
+          autoSyncOn === null ? null : { on: autoSyncOn, canChange: canManageSlack(member.role) },
         );
       }).pipe(Effect.catchTags(databaseFailures));
 
@@ -1522,18 +1607,18 @@ export class Slack extends Context.Service<
      * rows, after the current work (`Rooms.inBackground`); the files sweep
      * finishes a removal that fails.
      */
-    const removeFiles = (objects: ReadonlyArray<FileObjects>) =>
+    const removeFilesNow = (objects: ReadonlyArray<FileObjects>) =>
       objects.length === 0
         ? Effect.void
-        : inBackground(
-            deleteFileObjects(store, messageFiles, objects).pipe(
-              Effect.flatMap(({ deleted }) => messageFiles.forget(deleted)),
-              Effect.asVoid,
-              Effect.catchCause(() =>
-                Effect.logWarning("Removing Slack files' bytes failed; the sweep will."),
-              ),
+        : deleteFileObjects(store, messageFiles, objects).pipe(
+            Effect.flatMap(({ deleted }) => messageFiles.forget(deleted)),
+            Effect.asVoid,
+            Effect.catchCause(() =>
+              Effect.logWarning("Removing Slack files' bytes failed; the sweep will."),
             ),
           );
+    const removeFiles = (objects: ReadonlyArray<FileObjects>) =>
+      objects.length === 0 ? Effect.void : inBackground(removeFilesNow(objects));
 
     const inbound = makeSlackInbound({
       run,
@@ -1818,35 +1903,69 @@ export class Slack extends Context.Service<
       afterWholeRead: botMembership.readBotChannels,
     });
 
-    /** A read of the workspace's channels after a request, within the background's time. */
-    const readChannelsSoon = (workspaceId: string) =>
+    /**
+     * A read of the workspace's channels after a request, within the
+     * background's time, then auto-sync (`autoSync.settle`), which may
+     * link what the read found, and the private channels it made follow
+     * any departure not applied yet (`autoSync.follow`): answers the
+     * changes to tell.
+     */
+    const readChannelsSoon = (workspaceId: string): Effect.Effect<ReadonlyArray<SlackChange>> =>
       setUp === undefined
-        ? Effect.succeed<ChannelsReadOutcome>(noRead)
-        : channelsReader.read(workspaceId, backgroundReadBudget);
+        ? Effect.succeed([])
+        : Effect.gen(function* () {
+            const read = yield* channelsReader.read(workspaceId, backgroundReadBudget);
+            return mergeChanges([
+              ...(read.ended || read.linksChanged
+                ? [{ workspaceId, linksChanged: read.linksChanged }]
+                : []),
+              ...(yield* autoSync.settle(workspaceId)),
+              ...(yield* autoSync.follow(workspaceId)),
+            ]);
+          });
 
     /** One of Slack's channel events (the service's `channelChanged`). */
     const channelChanged = (
       teamId: string,
-      event: SlackChannelEvent,
+      event: SlackChannelEvent | SlackChannelCreated,
       eventTime: number | null,
     ): Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable> =>
       Effect.gen(function* () {
+        if (event.kind === "created") {
+          return yield* autoSync.channelCreated(
+            teamId,
+            event.slackChannelId,
+            event.creatorSlackUserId,
+          );
+        }
         // With `SLACK_BOT=off` the bot's Slack user is a stranger's, as before the bot.
         const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime, withBot }));
         if (outcome === undefined) {
           return [];
         }
         const { workspaceId } = outcome;
-        if (outcome.readDue) {
-          const read = yield* readChannelsSoon(workspaceId);
-          const linksChanged = read.linksChanged || outcome.linksChanged;
-          return read.ended || outcome.changed || linksChanged
-            ? [{ workspaceId, linksChanged }]
+        const changed =
+          outcome.changed || outcome.linksChanged
+            ? [{ workspaceId, linksChanged: outcome.linksChanged }]
             : [];
-        }
-        return outcome.changed || outcome.linksChanged
-          ? [{ workspaceId, linksChanged: outcome.linksChanged }]
-          : [];
+        // A read when one is due, which settles auto-sync after; else
+        // auto-sync alone (a join of the person who connected).
+        const readOrSettled = outcome.readDue
+          ? yield* readChannelsSoon(workspaceId)
+          : yield* autoSync.settle(workspaceId);
+        // Slack said who is in a channel: the private channels auto-sync
+        // made follow it, after the read a join to a linked channel makes
+        // due (which writes the membership).
+        const membership =
+          event.kind === "memberJoined" || event.kind === "memberLeft"
+            ? yield* autoSync.follow(workspaceId, {
+                slackChannelId: event.slackChannelId,
+                // A member event judges only its own person.
+                judgedSlackUserId: event.slackUserId,
+                ...(event.kind === "memberJoined" ? { joinedSlackUserId: event.slackUserId } : {}),
+              })
+            : [];
+        return mergeChanges([...changed, ...readOrSettled, ...membership]);
       }).pipe(Effect.catchTags(databaseFailures));
 
     /**
@@ -1975,6 +2094,56 @@ export class Slack extends Context.Service<
         Effect.map((row): SlackChannel | null => row ?? null),
         Effect.orElseSucceed(() => undefined),
       );
+
+    /**
+     * What every link does once it has committed: reads the Slack
+     * channel's newest message for its boundary (after the commit, so a
+     * message posted from now on is live's, never lost between the two),
+     * puts the Zeke Sync bot in it (`SLACK_BOT=on`; `inviter`'s token
+     * alone invites it to a private channel), and queues its history
+     * copies, which wait for the boundary.
+     */
+    const afterLinked = (
+      workspaceId: string,
+      made: { readonly linkId: string; readonly historyCopyIds: ReadonlyArray<string> },
+      inviter: WorkspaceMember | null,
+    ) =>
+      Effect.gen(function* () {
+        const toRead = yield* run(findSlackLinkToRead({ workspaceId, linkId: made.linkId })).pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (toRead !== undefined) {
+          yield* readBoundary(toRead).pipe(
+            Effect.catch(() =>
+              Effect.logWarning("Saving a linked Slack channel's newest message failed."),
+            ),
+          );
+        }
+        if (withBot) {
+          const target = yield* run(findSlackBotTarget({ workspaceId, linkId: made.linkId })).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+          if (target !== undefined) {
+            yield* botMembership.ensure(target, inviter);
+          }
+        }
+        if (made.historyCopyIds.length > 0) {
+          yield* options.work.enqueueHistory(made.historyCopyIds);
+        }
+      });
+
+    const autoSync = makeSlackAutoSync({
+      run,
+      setUp: setUp !== undefined,
+      withBot,
+      slackApi,
+      withReadToken,
+      afterLinked,
+      removeFilesNow,
+      inBackground,
+      rowAfterChange,
+      sweepOnly: options.sweepOnly,
+    });
 
     /** A read of the workspace's people after a request, within the background's time. */
     /**
@@ -2481,37 +2650,13 @@ export class Slack extends Context.Service<
               SlackChannelMissing: () => Effect.fail(slackChannelNotFound),
               SlackLinkTaken: () => Effect.fail(linkTaken),
               SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
+              // Only auto-sync's "Link to it" asks for the same visibility.
+              SlackLinkNotPublic: () => Effect.fail(linkNotPublic),
               ChannelNameInUse: () => Effect.fail(channelNameTaken),
             }),
           );
-          // After the commit: a message posted from now on is after the
-          // boundary, so it is live's, never lost between the two.
-          const toRead = yield* run(
-            findSlackLinkToRead({ workspaceId: member.workspaceId, linkId: made.linkId }),
-          ).pipe(Effect.orElseSucceed(() => undefined));
-          if (toRead !== undefined) {
-            yield* readBoundary(toRead).pipe(
-              Effect.catch(() =>
-                Effect.logWarning("Saving a linked Slack channel's newest message failed."),
-              ),
-            );
-          }
-          // The bot, once approved (`SLACK_BOT=on`): put in the channel,
-          // as the person who linked (their token alone invites it to a
-          // private one).
-          if (withBot) {
-            const target = yield* run(
-              findSlackBotTarget({ workspaceId: member.workspaceId, linkId: made.linkId }),
-            ).pipe(Effect.orElseSucceed(() => undefined));
-            if (target !== undefined) {
-              yield* botMembership.ensure(target, member);
-            }
-          }
-          // Queued after the boundary read; a step finds a boundary not
-          // read yet and waits for it (the hourly sweep reads it again).
-          if (made.historyCopyIds.length > 0) {
-            yield* options.work.enqueueHistory(made.historyCopyIds);
-          }
+          // The person who linked invites the bot to a private channel.
+          yield* afterLinked(member.workspaceId, made, member);
           return { ...made, channel: yield* rowAfterChange(member, request.slackChannelId) };
         }),
 
@@ -2576,6 +2721,20 @@ export class Slack extends Context.Service<
             WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
             SlackChannelMissing: () => Effect.fail(slackChannelNotFound),
           }),
+        ),
+
+      setAutoSync: autoSync.setAutoSync,
+
+      autoSyncList: autoSync.list,
+
+      autoSyncAct: autoSync.act,
+
+      zekeWroteIn: (access) =>
+        run(endsAutoSyncUndo(access)).pipe(
+          Effect.map((ended): ReadonlyArray<SlackChange> =>
+            ended ? [{ workspaceId: access.workspaceId, linksChanged: false }] : [],
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<SlackChange> => []),
         ),
 
       channelChanged,
@@ -2767,6 +2926,9 @@ export class Slack extends Context.Service<
             note(workspaceId, outcome.linksChanged);
           }
         }
+        // Auto-sync: what the reads (or events missed) left to link, the
+        // removals Undo started, and the old notes of joins.
+        const synced = yield* autoSync.sweep;
         // Links whose boundary a read could not save at the link.
         const linksToRead = yield* run(
           listSlackLinksToRead(
@@ -2815,7 +2977,10 @@ export class Slack extends Context.Service<
             }
           }
         }
-        return [...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged }));
+        return mergeChanges([
+          ...[...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged })),
+          ...synced,
+        ]);
       }),
     });
   };

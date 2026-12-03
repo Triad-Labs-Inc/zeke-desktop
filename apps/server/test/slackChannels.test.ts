@@ -1365,6 +1365,8 @@ describe("Slack's channel events", () => {
         is_ext_shared: false,
         is_pending_ext_shared: true,
         num_members: 7,
+        created: 1_800_000_000,
+        creator: "U0000ADA01",
       });
       assert.deepStrictEqual(Option.getOrUndefined(input), {
         slackChannelId: "C0000NOR01",
@@ -1373,6 +1375,8 @@ describe("Slack's channel events", () => {
         isShared: true,
         isArchived: false,
         memberCount: 7,
+        createdSeconds: 1_800_000_000,
+        creatorSlackUserId: "U0000ADA01",
       });
     }),
   );

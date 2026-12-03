@@ -250,8 +250,11 @@ export const reserveSlackHistory = (
   input: {
     readonly linkId: string;
     readonly fromTs: string | null;
-    /** For a link to an existing channel: the Slack channel's name, for its line. */
-    readonly line: { readonly slackChannelName: string } | null;
+    /**
+     * For a link to an existing channel, or one auto-sync made: the Slack
+     * channel's name, for its line, and whether auto-sync made it.
+     */
+    readonly line: { readonly slackChannelName: string; readonly automatic?: boolean } | null;
   },
 ): Effect.Effect<
   {
@@ -300,7 +303,10 @@ export const reserveSlackHistory = (
           ? { kind: "text" as const }
           : {
               kind: "slack-linked" as const,
-              event: { slackChannelName: line.slackChannelName },
+              event:
+                line.automatic === true
+                  ? { slackChannelName: line.slackChannelName, automatic: true }
+                  : { slackChannelName: line.slackChannelName },
             }),
         deletedAt: sql`now()`,
         position: topPosition,

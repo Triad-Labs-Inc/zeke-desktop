@@ -301,6 +301,54 @@ delivered through the bot alone, is skipped before Zeke has read their
 membership. Reactions are not part of that skip: the bot has no reaction
 events.
 
+## Auto-sync new channels
+
+Zeke links new Slack channels by itself, on by default once a workspace
+is connected; an owner or admin turns it off in Settings › Slack. What
+counts as new, and what it does, is the header of
+`packages/db/src/slackAutoSync.ts`. It works with the settings file as it
+was before it: new channels are then found by the next read of the
+channels (once a day, at Refresh, or when an event makes a read due),
+and a channel the person who connected Slack joins comes through
+`member_joined_channel`, already subscribed. The settings file adds
+`channel_created`, so a new public channel syncs at once.
+
+### Owner's steps
+
+1. Deploy the server. Its migration (`slack_auto_sync`) turns auto-sync
+   on for every connected workspace from the deploy's time: no channel
+   created before it is synced.
+2. Paste the new settings file into both Slack apps (replace the
+   addresses; keep the dev copy's name): `channel_created` is added to
+   `user_events`, and the long description says new channels sync. Let
+   Slack check the events address again.
+3. Nobody connects again, and do not press **Reinstall**:
+   `channel_created` needs `channels:read`, which every connected person
+   already granted. Slack asks people to install again only for an event
+   whose scope the install lacks (untried with a real Slack: if Slack
+   asks all the same, nothing breaks; until people connect again the
+   event does not arrive and the daily read finds new channels).
+
+Turning it off keeps every link it made. An owner or admin can remove a
+channel it made (Undo) until someone writes in it from Zeke; that Slack
+channel is then never synced by itself again. A channel shared with
+another company (Slack Connect) is never synced by itself: link it by
+hand on the Channels tab.
+
+A channel whose name is taken in Zeke, or whose Slack name Zeke can make
+no channel name of, waits in Settings › Slack for an owner or admin.
+A held private channel is shown, and decided, only to an owner or admin
+who is in it in Slack (through their own connected account): when no
+owner or admin is, nobody can decide it, and the list only says how many
+such channels wait ("1 held private channel you aren't in"). Someone in
+it in Slack becomes an owner or admin, or an owner or admin who is in it
+connects their own account, and it shows to them. A private channel
+auto-sync made follows who is in it in Slack: someone whose own
+connected account leaves it in Slack leaves it in Zeke, when Zeke hears
+the leave. A leave Zeke never hears (nobody connected, and no Zeke Sync
+bot, left in the channel to deliver it) removes nobody: take them out of
+the Zeke channel by hand.
+
 ## Scopes
 
 The people's tokens have user scopes, and the bot has its own. Why each
@@ -334,6 +382,7 @@ holds the settings file to both). Each event's page is
 | `channel_id_changed`                           | none                             | A private channel shared with another company gets a new id.                                                 |
 | `file_deleted`, `file_unshared`                | `files:read`                     | A file deleted in Slack, or no longer shared in a synced channel, leaves the Zeke messages that show it.     |
 | `user_change`, `team_join`                     | `users:read`                     | A Slack person's name, picture or email, for matching people.                                                |
+| `channel_created`                              | `channels:read`                  | Auto-sync: a new public channel is asked about (`conversations.info`) and synced at once.                    |
 | `tokens_revoked`, `app_uninstalled`            | none                             | A connection that ended in Slack; also bot events, for a workspace with no bot.                              |
 
 The bot events:

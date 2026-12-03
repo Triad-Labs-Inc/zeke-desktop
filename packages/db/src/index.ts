@@ -46,7 +46,10 @@
 // and the links
 // (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
 // `LinkedChannel`, built for a signed Slack event from an active link of a
-// workspace connected to its team. The Zeke Sync bot's membership of
+// workspace connected to its team. Auto-sync (`slackAutoSync.ts`) links,
+// lists its workspaces and finishes its removals for nobody, by workspace
+// and row ids read from our rows; its switch, its list and an admin's
+// decisions take the `WorkspaceMember`. The Zeke Sync bot's membership of
 // linked channels (`slackBotMembership.ts`) acts for nobody by ids from
 // our rows, except `canInviteSlackBot`, which takes the inviter's
 // `WorkspaceMember`. A member's icon token for the bot's posts
@@ -350,6 +353,35 @@ export {
   type SlackChannelsPersonPageSaved,
   type SlackChannelsPersonRead,
 } from "./slackChannelReads.ts";
+export { saveSlackChannelSeen, startSlackChannelSeen } from "./slackChannelSeen.ts";
+export {
+  findSlackAutoSync,
+  listSlackAutoSyncWorkspaces,
+  pruneSlackAutoSyncNotes,
+  setSlackAutoSync,
+  settleSlackAutoSync,
+  SlackAutoSyncKept,
+  type SlackAutoSyncMade,
+  SlackAutoSyncMissing,
+  SlackChannelNameNotValid,
+  SlackLinkWidensAccess,
+} from "./slackAutoSync.ts";
+export {
+  type HeldSlackChannelAction,
+  listSlackAutoSyncChannels,
+  resolveHeldSlackChannel,
+} from "./slackAutoSyncHeld.ts";
+export {
+  continueSlackAutoSyncRemoval,
+  listSlackAutoSyncRemovals,
+  type SlackAutoSyncUndone,
+  undoSlackAutoSync,
+} from "./slackAutoSyncRemoval.ts";
+export { endsAutoSyncUndo, type SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
+export {
+  followSlackAutoSyncMembers,
+  type SlackAutoSyncMembersFollowed,
+} from "./slackAutoSyncMembers.ts";
 export {
   emptyChannelBoundary,
   findLinkedChannel,
@@ -367,6 +399,7 @@ export {
   type SlackLinkMade,
   SlackLinkMissing,
   SlackLinkNotPrivate,
+  SlackLinkNotPublic,
   SlackLinkTaken,
   type SlackLinkTarget,
   unlinkSlackChannel,
@@ -553,6 +586,7 @@ export {
 export {
   findRoutingNote,
   listRoutingNotes,
+  listRoutingNotesInWorkspace,
   listRoutingNotesOfChannel,
   type RoutingNote,
   type RoutingNotesRead,

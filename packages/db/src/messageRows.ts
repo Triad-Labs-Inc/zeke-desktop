@@ -97,6 +97,8 @@ export type ChannelMessageEvent =
       readonly kind: "slack-linked";
       /** The Slack channel's name when it was linked. */
       readonly slackChannelName: string;
+      /** Auto-sync made the channel and its link (`slackAutoSync.ts`). */
+      readonly automatic: boolean;
     };
 
 /** One of a thread's recent repliers, with their name now: `null` for an account deleted since. */
@@ -553,7 +555,10 @@ const PeopleAddedEventRow = Schema.Struct({
 const decodePeopleAddedEvent = Schema.decodeUnknownSync(PeopleAddedEventRow);
 
 /** What a `slack-linked` row holds in `event`, checked as a history line's is. */
-const SlackLinkedEventRow = Schema.Struct({ slackChannelName: Schema.String });
+const SlackLinkedEventRow = Schema.Struct({
+  slackChannelName: Schema.String,
+  automatic: Schema.optionalKey(Schema.Literal(true)),
+});
 
 const decodeSlackLinkedEvent = Schema.decodeUnknownSync(SlackLinkedEventRow);
 
@@ -831,7 +836,11 @@ export const toChannelMessages = (
           decoded === null
             ? null
             : decoded.kind === "slack-linked"
-              ? { kind: "slack-linked", slackChannelName: decoded.event.slackChannelName }
+              ? {
+                  kind: "slack-linked",
+                  slackChannelName: decoded.event.slackChannelName,
+                  automatic: decoded.event.automatic === true,
+                }
               : {
                   kind: "people-added",
                   people: decoded.event.addedUserIds.flatMap((userId) => {

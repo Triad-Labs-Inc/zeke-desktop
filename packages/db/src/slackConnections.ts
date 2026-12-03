@@ -32,8 +32,10 @@ import {
   slackTokensToRevoke,
   slackWorkspaces,
   users,
+  workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { connectedSlackUserOf } from "./slackAccountOf.ts";
 import { forgetSlackPeopleOf } from "./slackAuthors.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
@@ -42,6 +44,7 @@ import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
+  activeMember,
   lockActor,
   type NotAWorkspaceMember,
   type WorkspaceMember,
@@ -115,8 +118,8 @@ import {
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
  * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts`,
- * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts` and
- * `slackReadMarks.ts`):
+ * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts`,
+ * `slackReadMarks.ts` and `slackAutoSync.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -158,6 +161,13 @@ import {
  *     person's `channel_members` row (key share) first, then its row, the
  *     order in which leaving the channel deletes it; no other Slack step
  *     is taken in the same transaction.
+ * 19. `slack_auto_syncs` rows (`slackAutoSync.ts`), last: every writer
+ *     holds the Slack lock (a channel event's `joined` note, a link
+ *     auto-sync makes, an admin's decision, an Undo), so their order among
+ *     themselves is the lock's. An Undo takes the member rows, the
+ *     channel row, the Slack lock, the link, its copies, the channel's
+ *     files and people, then its row here; a removal's later steps take
+ *     the channel row alone, then delete its messages and the channel.
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that
@@ -1249,10 +1259,25 @@ export const finishSlackConnect = (
             botCiphertext: slackWorkspaces.botTokenCiphertext,
             botIv: slackWorkspaces.botTokenIv,
             botKeyVersion: slackWorkspaces.botTokenKeyVersion,
+            // Whether the person who connected it is still an active
+            // member with their own account of this Slack connected: a
+            // finish by another owner or admin (Zeke Sync approved, the
+            // workspace connected again) then keeps them as its connecting
+            // person, and its time (auto-sync's start).
+            connectorStays: sql<boolean>`${slackWorkspaces.connectedBy} is not null
+              and exists (select 1 from ${workspaceMembers}
+                where ${workspaceMembers.workspaceId} = ${slackWorkspaces.workspaceId}
+                  and ${workspaceMembers.userId} = ${slackWorkspaces.connectedBy}
+                  and ${activeMember})
+              and ${connectedSlackUserOf({
+                workspaceId: slackWorkspaces.workspaceId,
+                teamId: slackWorkspaces.slackTeamId,
+                userId: slackWorkspaces.connectedBy,
+              })} is not null`,
           })
           .from(slackWorkspaces)
           .where(eq(slackWorkspaces.workspaceId, member.workspaceId))
-          .for(ownOnly ? "share" : "update")
+          .for(ownOnly ? "share" : "update", { of: slackWorkspaces })
           .pipe(Effect.mapError(toDatabaseError));
         let leftOver: ReadonlyArray<ReleasedRow> = [];
         if (ownOnly) {
@@ -1350,20 +1375,29 @@ export const finishSlackConnect = (
               : previousBotGoes
                 ? botRevoked
                 : {};
+          // A connection already standing, to the same Slack workspace,
+          // whose connecting person is still here keeps them and its time.
+          const keepsConnector =
+            current !== undefined &&
+            current.status === "connected" &&
+            current.slackTeamId === teamId &&
+            current.connectorStays;
           const connected = {
             slackTeamId: teamId,
             slackTeamName: attempt.slackTeamName,
             status: "connected" as const,
-            connectedBy: member.userId,
-            connectedAt: sql`now()`,
             disconnectedAt: null,
             disconnectReason: null,
             ...botColumns,
           };
+          const connector = { connectedBy: member.userId, connectedAt: sql`now()` };
           yield* tx
             .insert(slackWorkspaces)
-            .values({ workspaceId: member.workspaceId, ...connected })
-            .onConflictDoUpdate({ target: slackWorkspaces.workspaceId, set: connected })
+            .values({ workspaceId: member.workspaceId, ...connected, ...connector })
+            .onConflictDoUpdate({
+              target: slackWorkspaces.workspaceId,
+              set: keepsConnector ? connected : { ...connected, ...connector },
+            })
             .pipe(
               // Another workspace connected the same team at this moment.
               Effect.mapError(toDatabaseError),

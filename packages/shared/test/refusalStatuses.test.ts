@@ -22,11 +22,15 @@ import {
 import { refusalStatuses } from "../src/refusalStatuses.ts";
 import {
   SlackAlreadyConnected,
+  SlackAutoSyncKept,
+  SlackAutoSyncNotFound,
   SlackChannelNotFound,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
+  SlackLinkNotPublic,
   SlackLinkTaken,
+  SlackLinkWidensAccess,
   SlackMatchTaken,
   SlackNotConnected,
   SlackNotSetUp,
@@ -78,6 +82,10 @@ describe("refusalStatuses", () => {
       new SlackLinkTaken({ message: "" }),
       new SlackLinkNotPrivate({ message: "" }),
       new SlackLinkNotFound({ message: "" }),
+      new SlackLinkNotPublic({ message: "" }),
+      new SlackAutoSyncNotFound({ message: "" }),
+      new SlackAutoSyncKept({ message: "" }),
+      new SlackLinkWidensAccess({ message: "", count: 1 }),
       new SlackAccountNeeded({ message: "" }),
       new SlackTextTooLong({ message: "" }),
     ].map(({ _tag: tag }) => tag);

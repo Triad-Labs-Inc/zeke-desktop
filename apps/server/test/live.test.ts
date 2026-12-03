@@ -989,6 +989,7 @@ describe("the work after a write", () => {
                 RoutingNotes.of({
                   forMember: realNotes.forMember,
                   forUsers,
+                  forUsersInWorkspace: realNotes.forUsersInWorkspace,
                   forChannel: realNotes.forChannel,
                 }),
               );

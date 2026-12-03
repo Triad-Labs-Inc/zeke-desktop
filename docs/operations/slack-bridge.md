@@ -139,6 +139,19 @@ channel stops syncing ("now private"); link it to a private Zeke channel
 to sync it again. Turning a link off keeps the Zeke channel and its
 messages; linking the same pair again resumes and copies what was missed.
 
+Auto-sync links new channels by itself (`slackAutoSync.ts` in
+`packages/db` says the rules; the owner's steps are in
+[slack-app.md](slack-app.md#auto-sync-new-channels)): after every read of
+the channels, every channel event, and for up to 20 workspaces in the
+hourly sweep, at most five channels a go. A channel whose name is taken
+in Zeke waits in Settings › Slack for an owner or admin. What to look at:
+`slack_auto_syncs` holds one row per Slack channel it touched (`joined`,
+`synced`, `held`, `linked`, `skipped`, `removing`, `removed`); a
+`removing` row is an Undo still deleting its channel (a private channel
+named `removed-<id>` with nobody in it): the hourly sweep goes on with
+it once its files' bytes are gone, and only an error in the logs
+("Removing a channel auto-sync made failed") means it is stuck.
+
 With `SLACK_BOT=on` and Zeke Sync approved, the bot goes into each linked
 channel. A public one it joins with its own token (`conversations.join`):
 right after the link (or the same pair linked again), for every link after
@@ -773,6 +786,15 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   only the hourly sweep revokes queued tokens (50 an hour).
 
 ## 5. Rolling back
+
+Auto-sync's migration (`slack_auto_sync`) adds a table, two columns of
+`slack_channels` and two of `slack_workspaces`, all with defaults, which a
+Worker from before it never reads: rolled back, nothing syncs by itself,
+the channels it linked stay linked, held channels wait unseen, and an
+Undo under way stops with its channel hidden (private, nobody in it,
+named `removed-<id>`) until the new Worker is deployed again and its
+sweep finishes it. Such a Worker reads an auto-synced channel's line
+without its `automatic` key.
 
 Every migration works with the Worker before it, but one, accepted while
 production holds only a test workspace: the migrations that give messages

@@ -30,6 +30,7 @@ import {
   unlinkNowPrivateLinks,
   upsertChannels,
 } from "./slackChannels.ts";
+import { departureStillToApply } from "./slackAutoSyncMembers.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import {
   lockActor,
@@ -344,7 +345,7 @@ export interface SlackChannelsPageSaved {
   readonly linksChanged: boolean;
 }
 
-const notSaved: SlackChannelsPageSaved = { saved: false, linksChanged: false };
+export const notSaved: SlackChannelsPageSaved = { saved: false, linksChanged: false };
 
 /** What saving a page of a person's own channels did. */
 export interface SlackChannelsPersonPageSaved extends SlackChannelsPageSaved {
@@ -361,7 +362,7 @@ export interface SlackChannelsPersonPageSaved extends SlackChannelsPageSaved {
  * the page found private ({@link unlinkNowPrivateLinks}), and answers the
  * save.
  */
-const savedPage = (
+export const savedPage = (
   tx: Transaction,
   workspaceId: string,
   upserted: { readonly linkedRenamed: boolean; readonly linkedPrivate: ReadonlyArray<string> },
@@ -747,8 +748,9 @@ export const endSlackChannelsRead = (input: {
             .pipe(Effect.mapError(toDatabaseError));
         }
         // A leave a day old, and older than every person read under way, is
-        // older than any page or late join still to come. Departures before
-        // memberships (the lock order).
+        // older than any page or late join still to come; one a private
+        // channel auto-sync made has still to apply stays until it is.
+        // Departures before memberships (the lock order).
         yield* tx
           .delete(slackChannelDepartures)
           .where(
@@ -757,6 +759,12 @@ export const endSlackChannelsRead = (input: {
               sql`${slackChannelDepartures.leftAt} < least(now() - interval '1 day', (
                 select min(${slackChannelPersonReads.startedAt}) from ${slackChannelPersonReads}
                 where ${slackChannelPersonReads.workspaceId} = ${lease.workspaceId}))`,
+              sql`not ${departureStillToApply({
+                workspaceId: slackChannelDepartures.workspaceId,
+                slackChannelId: slackChannelDepartures.slackChannelId,
+                slackUserId: slackChannelDepartures.slackUserId,
+                leftAt: slackChannelDepartures.leftAt,
+              })}`,
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
