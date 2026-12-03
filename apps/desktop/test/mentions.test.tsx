@@ -732,6 +732,54 @@ describe("Mention chips in the text box", () => {
     await waitFor(() => expect(sentTexts(zeke)).toEqual([`Hi  <@${grace.userId}>`]));
   });
 
+  it("brings a deleted chip back with its person on undo, and takes it away again on redo", async () => {
+    const { zeke, box } = await withGracePicked();
+    const user = userEvent.setup();
+    box.setSelectionRange(box.value.length, box.value.length);
+    await user.keyboard("{Backspace}{Backspace}{Backspace}");
+    expect(box.value).toBe("Hi ");
+    expect(boxChips()).toEqual([]);
+    // The text area's own undo and redo (Cmd+Z, Shift+Cmd+Z), as Chromium reports them.
+    fireEvent.input(box, { target: { value: "Hi @Grace Hopper" }, inputType: "historyUndo" });
+    await waitFor(() => expect(boxChips()).toEqual([["@Grace Hopper", "other"]]));
+    fireEvent.input(box, { target: { value: "Hi " }, inputType: "historyRedo" });
+    await waitFor(() => expect(boxChips()).toEqual([]));
+    fireEvent.input(box, { target: { value: "Hi @Grace Hopper" }, inputType: "historyUndo" });
+    await waitFor(() => expect(boxChips()).toEqual([["@Grace Hopper", "other"]]));
+    box.setSelectionRange(box.value.length, box.value.length);
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual([`Hi <@${grace.userId}>`]));
+  });
+
+  it("brings a cut chip back with its person on undo", async () => {
+    const { zeke, box } = await withGracePicked();
+    box.setSelectionRange(3, 16);
+    fireEvent.cut(box, { clipboardData: fakeClipboard().clipboardData });
+    await waitFor(() => expect(box.value).toBe("Hi  "));
+    fireEvent.input(box, { target: { value: "Hi @Grace Hopper " }, inputType: "historyUndo" });
+    await waitFor(() => expect(boxChips()).toEqual([["@Grace Hopper", "other"]]));
+    fireEvent.input(box, { target: { value: "Hi  " }, inputType: "historyRedo" });
+    await waitFor(() => expect(boxChips()).toEqual([]));
+    fireEvent.input(box, { target: { value: "Hi @Grace Hopper " }, inputType: "historyUndo" });
+    await waitFor(() => expect(boxChips()).toEqual([["@Grace Hopper", "other"]]));
+    box.setSelectionRange(box.value.length, box.value.length);
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual([`Hi <@${grace.userId}> `]));
+  });
+
+  it("keeps a name typed back by hand as words after a chip was deleted", async () => {
+    const { zeke, box } = await withGracePicked();
+    box.setSelectionRange(3, 16);
+    fireEvent.cut(box, { clipboardData: fakeClipboard().clipboardData });
+    await waitFor(() => expect(box.value).toBe("Hi  "));
+    fireEvent.input(box, { target: { value: "Hi @Grace Hopper " }, inputType: "insertText" });
+    await waitFor(() => expect(box.value).toBe("Hi @Grace Hopper "));
+    expect(boxChips()).toEqual([]);
+    box.setSelectionRange(box.value.length, box.value.length);
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["Hi @Grace Hopper "]));
+  });
+
   it("pastes plain words for a copy from elsewhere", async () => {
     const zeke = show();
     render(<App />);
