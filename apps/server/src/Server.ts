@@ -11,6 +11,7 @@ import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
 import { runSweepsApart } from "./hourlySweeps.ts";
+import { hourlyCallBudget, makeSweepBudget } from "./sweepBudget.ts";
 import { connectMessageFiles } from "./files/messageFilesBucket.ts";
 import { FileStore } from "./FileStore.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -290,25 +291,33 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // own: a failure of one never skips the other. Link previews sweep
       // the pages no message links any more, and the counts of fetches
       // whose window ended.
+      //
+      // The files sweep and the "Keep messages" sweep share one budget of
+      // calls a run (`sweepBudget.ts`), made afresh for each run, so their
+      // store calls and the rooms' notices stay inside the invocation's
+      // subrequest limit together.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
-        runSweepsApart([
-          sweepFiles(store, messageFiles),
-          customEmoji.sweep,
-          slack.sweep.pipe(
-            Effect.flatMap((changes) =>
-              Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
-                Effect.provideService(Rooms, rooms),
-                Effect.provideService(RoutingNotes, routingNotes),
+        Effect.suspend(() => {
+          const budget = makeSweepBudget(hourlyCallBudget);
+          return runSweepsApart([
+            sweepFiles(store, messageFiles, undefined, budget),
+            customEmoji.sweep,
+            slack.sweep.pipe(
+              Effect.flatMap((changes) =>
+                Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
+                  Effect.provideService(Rooms, rooms),
+                  Effect.provideService(RoutingNotes, routingNotes),
+                ),
               ),
             ),
-          ),
-          slack.sweepInbox,
-          slack.sweepHistory,
-          linkPreviews.sweep,
-          // "Keep messages" (`messageRetentionSweep.ts`): after the files
-          // sweep, so the bytes it leaves wait for the next run's.
-          retentionSweep(store, messageFiles).pipe(Effect.provideService(Rooms, rooms)),
-        ]),
+            slack.sweepInbox,
+            slack.sweepHistory,
+            linkPreviews.sweep,
+            // "Keep messages" (`messageRetentionSweep.ts`): after the files
+            // sweep, so the bytes it leaves wait for the next run's.
+            retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+          ]);
+        }),
       );
     }
 

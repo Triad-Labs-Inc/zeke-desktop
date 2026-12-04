@@ -25,10 +25,15 @@ import {
   workspaceMessageRetentionPath,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { ageMessagesForTests, messageFileStatusesForTests } from "@zeke/db/testing";
-import { Effect } from "effect";
-import { makeRetentionSweep } from "../src/messageRetentionSweep.ts";
+import {
+  ageMessagesForTests,
+  insertMessagesForTests,
+  messageFileStatusesForTests,
+} from "@zeke/db/testing";
+import { Effect, Logger } from "effect";
+import { makeRetentionSweep, retentionBatchSize } from "../src/messageRetentionSweep.ts";
 import { Rooms } from "../src/Rooms.ts";
+import { makeSweepBudget, type SweepBudget } from "../src/sweepBudget.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -121,6 +126,40 @@ const sweep = (team: Team) =>
   makeRetentionSweep(team.database, { onlyWorkspaceIds: [team.workspaceId] })(
     team.memoryFiles.store,
     team.messageFiles,
+  ).pipe(Effect.provideService(Rooms, team.rooms));
+
+/** General with `count` messages ten days old, and the workspace keeping 7 days. */
+const oldGeneral = (team: Team, count: number) =>
+  Effect.gen(function* () {
+    const generalId = yield* generalOf(team);
+    yield* onDatabase(
+      team.database,
+      Effect.gen(function* () {
+        yield* insertMessagesForTests({
+          workspaceId: team.workspaceId,
+          channelId: generalId,
+          authorUserId: team.linus.user.id,
+          count,
+        });
+        yield* ageMessagesForTests({ channelId: generalId, days: 10 });
+      }),
+    );
+    yield* expectJson(
+      yield* put(team, team.ada, workspaceMessageRetentionPath(team.workspaceId), {
+        keep: "7d",
+      }),
+      200,
+      Workspace,
+    );
+    toldSince(team);
+    return generalId;
+  });
+
+const sweepWithin = (team: Team, budget: SweepBudget) =>
+  makeRetentionSweep(team.database, { onlyWorkspaceIds: [team.workspaceId] })(
+    team.memoryFiles.store,
+    team.messageFiles,
+    budget,
   ).pipe(Effect.provideService(Rooms, team.rooms));
 
 describe("the workspace's Keep messages", () => {
@@ -425,6 +464,72 @@ describe("the sweep", () => {
           // The next run finds nothing.
           assert.strictEqual((yield* sweep(team)).deleted, 0);
           assert.deepStrictEqual(toldSince(team), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "takes a batch only while the run's shared budget holds its notice, and the next run goes on",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          yield* oldGeneral(team, retentionBatchSize + 5);
+          // What the files sweep left the run: one call.
+          const first = yield* sweepWithin(team, makeSweepBudget(1));
+          assert.strictEqual(first.deleted, retentionBatchSize);
+          assert.strictEqual(first.batches, 1);
+          assert.isTrue(first.workLeft);
+          assert.lengthOf(toldSince(team), 1);
+          // Nothing left of the budget: nothing deleted untold.
+          const none = yield* sweepWithin(team, makeSweepBudget(0));
+          assert.strictEqual(none.deleted, 0);
+          assert.isTrue(none.workLeft);
+          assert.deepStrictEqual(toldSince(team), []);
+          const next = yield* sweep(team);
+          assert.strictEqual(next.deleted, 5);
+          assert.isFalse(next.workLeft);
+          assert.lengthOf(toldSince(team), 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "goes on through the hour when a notice fails, and logs a fixed sentence",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          yield* oldGeneral(team, retentionBatchSize + 5);
+          const lines: Array<string> = [];
+          const collect = Logger.make((options) => {
+            lines.push(JSON.stringify(Logger.formatStructured.log(options)));
+          });
+          const failingRooms = {
+            ...team.rooms,
+            tell: () => Effect.die(new Error("The room is down.")),
+          } satisfies Rooms["Service"];
+          const counts = yield* makeRetentionSweep(team.database, {
+            onlyWorkspaceIds: [team.workspaceId],
+          })(team.memoryFiles.store, team.messageFiles).pipe(
+            Effect.provideService(Rooms, failingRooms),
+            Effect.provide(Logger.layer([collect])),
+          );
+          assert.strictEqual(counts.deleted, retentionBatchSize + 5);
+          assert.strictEqual(counts.batches, 2);
+          assert.strictEqual(counts.noticesFailed, 2);
+          assert.isFalse(counts.failed);
+          assert.isFalse(counts.workLeft);
+          assert.strictEqual(
+            lines.filter((line) =>
+              line.includes(
+                "Telling a room about expired messages failed; its apps catch up at their next check.",
+              ),
+            ).length,
+            2,
+          );
+          // Never an id in the logs.
+          assert.isFalse(lines.some((line) => line.includes(team.workspaceId)));
         }),
       ),
     timeout,

@@ -1516,13 +1516,37 @@ and a channel's own choice. The choices and words are
   files sweep). History lines are never deleted
   (`isRetentionCandidateRow`). A parent with replies stays "This message
   was deleted." until its last reply goes by its own age.
+- The sweep's calls come from one budget a cron run shares with the files
+  sweep (`hourlyCallBudget` in `sweepBudget.ts`, made afresh per run in
+  `Server.ts`): the files sweep takes at most `sweepStoreCalls` of it, the
+  retention sweep what is left, at most `retentionNoticesPerRun` notices
+  and `retentionStoreCalls` store calls. It takes a batch only while a
+  notice is left for it, so it never deletes untold and stops with work
+  left instead. A notice that fails is logged and the sweep goes on
+  (`noticesFailed`); apps read the channel's latest change again at their
+  next live check or open. The other sweeps keep their own bounds outside
+  that budget.
 - Only in Zeke: the sweep never writes a `slack_outbound` job nor calls
   Slack. The Slack map keeps pointing at the tombstone, so Slack's later
-  edits, reactions and replies find it deleted and change nothing. The
-  history copy never reads past the channel's cutoff when it starts, and
-  never writes a message older than it nor a reply in the thread of one
-  (`retentionFloorMicros` in `writeCopied`); the pickup never lists one
-  (`keptAtSlackTs`).
+  edits and reactions find it deleted and change nothing. Every Slack
+  writer keeps a message by its own age (`isKeptAtSlackTs` over
+  `retentionFloorMicros`, Postgres' cutoff): the live writer decides in
+  `sendSlackMessage`, under the channel's lock, for every live path (a
+  new message, an edit or reaction of one never stored, a parent read
+  for its reply), answering `expired` (nothing written or notified); the
+  history copy and the pickup in `writeCopied`. A young reply is kept:
+  under a parent the sweep hid, which shows again as "This message was
+  deleted." (`findSlackReplyParent`, the parent stamped with the next
+  change, a quiet `MessagesChanged`); under a parent Zeke never held that
+  is older than the cutoff, written first as a tombstone with no body
+  (no text, author, files, reactions or previews) at its `ts`'s place
+  and mapped (`parent-expired` and `saveSlackExpiredParent` live,
+  `bodilessParentOf` in the copy and the pickup), never read from Slack.
+  So the pickup, which lists a skipped row by its own `ts`
+  (`keptAtSlackTs`), writes a young reply of an old thread once and never
+  reads it again. The history copy never reads past the cutoff when it
+  starts: a thread older than that comes only live, as one older than
+  its 180 days.
 - One quiet `MessagesChanged` per batch (`tellRetentionDeleted`): no
   `mentioned`, so nobody is notified; `countsChanged` with the largest
   sequence the batch took from a count as `deletedSequence`. What it costs
@@ -4181,7 +4205,8 @@ the steps are the header of
   member's attempts holding none and refuses while five wait
   (`SlackTooManyAttempts`).
 - The hourly cron runs the files sweep and the Slack sweep apart
-  (`hourlySweeps.ts`): one failing never skips the other.
+  (`hourlySweeps.ts`): one failing never skips the other. The files and
+  retention sweeps share one budget of calls a run (`sweepBudget.ts`).
 - The Slack sweep acts on every workspace in the database. Test files
   run side by side on one Postgres, each with its own stand-in for
   Slack, so a test's sweep keeps to its own workspaces (`sweepOnly` in

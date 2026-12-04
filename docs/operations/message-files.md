@@ -138,7 +138,22 @@ their bytes are deleted right after each batch, at most
 row, are finished by the files sweep's step 3 after the removal grace. A run
 logs "The message retention sweep ran." with its counts, and "stopped
 with work left" when its 20 seconds ran out with channels still due; the
-next hour goes on. To see what a choice would delete before making it,
+next hour goes on.
+
+The two sweeps share one budget of calls a cron run
+(`apps/server/src/sweepBudget.ts`, 900): the files sweep runs first and
+takes at most its `sweepStoreCalls` (800), the retention sweep the rest,
+one room notice per batch (at most 100 a run) and its store calls. Each
+call to R2 or a room counts toward the Worker invocation's subrequest
+limit (1,000 on the Workers Paid plan, as recalled), and together they
+could pass it. So the retention sweep takes a batch only while a notice
+is left for it, and stops with work left otherwise ("stopped with work
+left"): a long first shortening runs over more hours, never deleting
+without telling. A failed notice logs "Telling a room about expired
+messages failed" and the run goes on; apps catch the channel up at their
+next live check. The Slack, link preview and emoji sweeps keep their own
+bounds outside that budget: if a run's logs show a subrequest error,
+lower `hourlyCallBudget` or the Slack sweeps' per-run limits. To see what a choice would delete before making it,
 an owner or admin asks `GET …/message-retention/estimate?keep=<choice>`
 (counted up to 100,000 messages).
 
