@@ -28,6 +28,7 @@ import {
   releaseNotesChannels,
   slackChannels,
   customEmojiChannels,
+  workspaceStorageChannels,
   unreadChannels,
   updatesChannels,
   windowLayoutChannels,
@@ -105,6 +106,12 @@ import {
   makeCustomEmojiIpcHandlers,
 } from "./customEmoji/customEmojiIpc.ts";
 import { electronCustomEmojiListener } from "./customEmoji/electronServices.ts";
+import { WorkspaceStorage } from "./workspaceStorage/WorkspaceStorage.ts";
+import {
+  makeWorkspaceStorageIpcHandlers,
+  type WorkspaceStorageIpcHandlers,
+} from "./workspaceStorage/workspaceStorageIpc.ts";
+import { electronWorkspaceStorageListener } from "./workspaceStorage/electronServices.ts";
 import {
   makeMessageFilesIpcHandlers,
   type MessageFilesIpcHandlers,
@@ -339,6 +346,9 @@ const servicesLayer = (
   const customEmoji = CustomEmoji.layer.pipe(
     Layer.provide([server, electronCustomEmojiListener(appPageUrl())]),
   );
+  const workspaceStorage = WorkspaceStorage.layer.pipe(
+    Layer.provide([server, electronSystemBrowser, electronWorkspaceStorageListener(appPageUrl())]),
+  );
   const channels = Channels.layer.pipe(
     Layer.provide([
       server,
@@ -383,6 +393,7 @@ const servicesLayer = (
             members,
             slack,
             customEmoji,
+            workspaceStorage,
             Layer.mergeAll(attachments, messageFiles, slackPictures, linkPreviewPictures).pipe(
               Layer.provideMerge(
                 messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
@@ -433,6 +444,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const membersHandlers = Promise.withResolvers<MembersIpcHandlers>();
     const slackHandlers = Promise.withResolvers<SlackIpcHandlers>();
     const customEmojiHandlers = Promise.withResolvers<CustomEmojiIpcHandlers>();
+    const workspaceStorageHandlers = Promise.withResolvers<WorkspaceStorageIpcHandlers>();
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
     const attachmentsHandlers = Promise.withResolvers<AttachmentsIpcHandlers>();
@@ -458,6 +470,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(membersChannels, membersHandlers.promise);
     answerWindowCalls(slackChannels, slackHandlers.promise);
     answerWindowCalls(customEmojiChannels, customEmojiHandlers.promise);
+    answerWindowCalls(workspaceStorageChannels, workspaceStorageHandlers.promise);
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
     answerWindowCalls(attachmentsChannels, attachmentsHandlers.promise);
@@ -568,6 +581,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       membersHandlers.resolve(yield* makeMembersIpcHandlers);
       slackHandlers.resolve(yield* makeSlackIpcHandlers);
       customEmojiHandlers.resolve(yield* makeCustomEmojiIpcHandlers);
+      workspaceStorageHandlers.resolve(yield* makeWorkspaceStorageIpcHandlers);
       channelsHandlers.resolve(yield* makeChannelsIpcHandlers);
       messagesHandlers.resolve(
         yield* makeMessagesIpcHandlers.pipe(

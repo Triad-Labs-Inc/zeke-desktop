@@ -35,6 +35,7 @@ import {
   maxOpenUploads,
   maxPreviewWrites,
   type MessageFile,
+  StoragePoolFull,
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
@@ -42,6 +43,7 @@ import {
   type WorkspacesUnavailable,
 } from "@zeke/shared";
 import type { FileKind, MediaKind, PreviewKind } from "@zeke/shared/messageFileRules";
+import { storagePoolFullSentence } from "@zeke/shared/storagePool";
 import { Context, Effect } from "effect";
 import { channelNotFound } from "./Channels.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
@@ -61,7 +63,10 @@ import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts"
  * `TooManyUploads`, which clears by itself, so the app waits and starts
  * again as for any 429; past `maxOpenUploads` uploads not sent, 409
  * `TooManyOpenUploads`, which only sending or removing files clears (or
- * the sweep, after a day), so the app does not retry by itself.
+ * the sweep, after a day), so the app does not retry by itself. A start
+ * the workspace's file storage cannot take (`workspaceStorage.ts` in
+ * `@zeke/db`) is 409 `StoragePoolFull`, which the app does not retry by
+ * itself either: only deleting files, or more members, clears it.
  */
 
 /**
@@ -167,7 +172,10 @@ const notFoundFailures = {
 export class MessageFiles extends Context.Service<
   MessageFiles,
   {
-    /** Starts an upload's row: 403 for someone who may not post, 429 or 409 past the limits. */
+    /**
+     * Starts an upload's row: 403 for someone who may not post, 429 or 409
+     * past the limits, 409 when the workspace's storage cannot take it.
+     */
     readonly start: (
       access: ChannelAccess,
       input: {
@@ -181,7 +189,11 @@ export class MessageFiles extends Context.Service<
       },
     ) => Effect.Effect<
       { readonly fileId: string },
-      WorkspaceActionNotAllowed | TooManyUploads | TooManyOpenUploads | WorkspacesUnavailable
+      | WorkspaceActionNotAllowed
+      | TooManyUploads
+      | TooManyOpenUploads
+      | StoragePoolFull
+      | WorkspacesUnavailable
     >;
 
     /** Records the store's upload id; `false` when the row was removed meanwhile. */
@@ -373,6 +385,10 @@ export class MessageFiles extends Context.Service<
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToUpload),
             UploadLimitReached: (limit) =>
               Effect.fail(limit.reason === "per-minute" ? tooManyPerMinute : tooManyOpen),
+            StoragePoolFull: (full) =>
+              Effect.fail(
+                new StoragePoolFull({ message: storagePoolFullSentence(full.workspaceName) }),
+              ),
           }),
         ),
       recordUploadId: (access, input) =>

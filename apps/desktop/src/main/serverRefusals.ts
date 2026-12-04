@@ -12,6 +12,7 @@ import {
   FileNotFound,
   FileNotReady,
   FileTypeBlocked,
+  StoragePoolFull,
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
@@ -237,6 +238,13 @@ export const fileNotReady = new FileNotReady({ message: "This file is not at tha
  * bytes) answer it: the file is a program or an installer.
  */
 export const fileTypeBlocked = new FileTypeBlocked({ message: "Programs can't be sent." });
+
+/**
+ * Only starting an upload answers it: the workspace's file storage cannot
+ * take the file. The window says so in its own words, with the
+ * workspace's name (`storagePoolFullSentence`).
+ */
+export const storagePoolFull = new StoragePoolFull({ message: "The file storage is full." });
 
 /** Only starting an upload answers it: too many started in a minute. */
 export const tooManyUploads = new TooManyUploads({ message: "Too many uploads." });

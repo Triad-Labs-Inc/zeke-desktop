@@ -12,7 +12,8 @@ import { maxFilesPerMessage } from "./messageFileRules.ts";
  * copy, one bounded step at a time), or left in Slack and shown as a card
  * with "Open in Slack". A file stays in Slack when it is larger than
  * Zeke's `maxFileSize`, when it is a program or an installer (its name or
- * its first bytes: `isBlockedFileName`, `detectExecutable`), when Slack
+ * its first bytes: `isBlockedFileName`, `detectExecutable`), when the
+ * workspace's file storage is full (`storagePool.ts`), when Slack
  * does not host it (a remote file: its address is another service's), or
  * when its bytes cannot be read from Slack's file host. Until its copy lands, a file shows as a card
  * that says it is on its way. One left in Slack too large to copy, or
@@ -102,7 +103,8 @@ export type SlackFileState = (typeof slackFileStates)[number];
  * Zeke to read (a remote file, a file Slack hides past a plan's limit);
  * `unreadable`, Slack's file host did not give its bytes after every try,
  * or gave other bytes than it said; `unlinked`, the channel stopped
- * syncing before it was copied.
+ * syncing before it was copied; `pool-full`, the workspace's file storage
+ * could not take it when its copy would have started (`storagePool.ts`).
  */
 export const slackFileReasons = [
   "too-large",
@@ -110,6 +112,7 @@ export const slackFileReasons = [
   "not-hosted",
   "unreadable",
   "unlinked",
+  "pool-full",
 ] as const;
 
 export type SlackFileReason = (typeof slackFileReasons)[number];
@@ -117,7 +120,8 @@ export type SlackFileReason = (typeof slackFileReasons)[number];
 /**
  * The reasons a file left in Slack may still be downloaded through Zeke's
  * server (`GET …/messages/<id>/slack-files/<position>/download`): one too
- * large to copy, and one whose copy failed. Slack still hosts its bytes,
+ * large to copy, one the workspace's full storage left in Slack, and one
+ * whose copy failed. Slack still hosts its bytes,
  * so the server streams them from Slack's file host to the person and
  * keeps nothing. A remote file (`not-hosted`) has no bytes on Slack, one
  * of a link that stopped syncing (`unlinked`) has no reader to ask, and a
@@ -126,6 +130,7 @@ export type SlackFileReason = (typeof slackFileReasons)[number];
  */
 export const slackFileDownloadReasons = [
   "too-large",
+  "pool-full",
   "unreadable",
 ] as const satisfies ReadonlyArray<SlackFileReason>;
 
@@ -186,18 +191,18 @@ export const messageSlackFileDownloadPath = (
  * Why a file left in Slack stays there, in the card's words after "in
  * Slack, ", for the reasons that say something to the person; any other
  * reason, a reason this app does not know included, says only "In Slack".
- * The next reason to show (storage full) is one more entry here.
  */
 const slackFileReasonWords: Readonly<Record<string, string>> = {
   "too-large": `over ${maxFileSizeWords}`,
   blocked: "programs aren't copied",
+  "pool-full": "storage is full",
 };
 
 /**
  * What a file card from Slack says under its name: "Copying from Slack…"
  * on its way, and left in Slack "In Slack", or with a reason the server
  * gave (`reason`, only by position) "in Slack, over 1 GB", "in Slack,
- * programs aren't copied".
+ * programs aren't copied", "in Slack, storage is full".
  */
 export const slackFileStateWords = (state: SlackFileState, reason?: string): string => {
   if (state === "copying") {

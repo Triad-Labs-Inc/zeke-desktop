@@ -20,14 +20,16 @@ import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import {
   lostStartRemovalGapMillis,
-  needsAddingAgainSentence,
   previewWaitMillis,
   tooManyUploadsPause,
   unsentRemovalMaxCalls,
-  uploadFailedSentence,
   uploadRefreshAgeMillis,
   uploadRefreshCheckMillis,
 } from "../src/main/attachments/attachmentLists.ts";
+import {
+  needsAddingAgainSentence,
+  uploadFailedSentence,
+} from "../src/main/attachments/uploadFailures.ts";
 import { Attachments } from "../src/main/attachments/Attachments.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import type { Channels } from "../src/main/channels/Channels.ts";
@@ -646,6 +648,35 @@ describe("an attachment's upload", () => {
       }),
     );
   });
+
+  it.effect(
+    "fails when the workspace's storage is full, says so for the box, and Try again goes once there is room",
+    () => {
+      const world = adaWorld();
+      world.files.settings.storageFull = true;
+      const filePath = writeTestFile(world.folder, "big.txt", patternBytes(10));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const failed = yield* waitForAll(world.draft, "failed", 1);
+          const draft = draftIn(failed, world.draft);
+          const [attachment] = draft?.attachments ?? [];
+          assert.strictEqual(attachment?.problem, "Storage is full.");
+          assert.isTrue(attachment?.canRetry);
+          assert.isTrue(draft?.storageFull);
+          assert.isFalse(draft?.canSend);
+          // It does not try again by itself: waiting does not clear it.
+          yield* TestClock.adjust(tooManyUploadsPause);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          world.files.settings.storageFull = false;
+          yield* attachments.retry(world.draft, attachment?.id ?? "");
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          assert.isFalse(draftIn(ready, world.draft)?.storageFull);
+        }),
+      );
+    },
+  );
 
   it.effect(
     "fails with its own sentence when too many uploads are open, and Try again goes once one is gone",
@@ -1652,6 +1683,95 @@ describe("a draft left open near the server's sweep", () => {
             (view.channel?.messages ?? []).some((message) => message.text === "A day later"),
           );
           assert.deepStrictEqual(sendBodies(world).at(-1)?.fileIds, [second?.id ?? ""]);
+        }),
+      );
+    },
+  );
+
+  it.effect("starts the new upload only once the old one's removal is done", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAll(world.draft, "ready", 1);
+        const [first] = world.files.uploads;
+        // The old upload counts toward the storage pool until it is removed.
+        const removal = gateOn(world, "DELETE", first?.id ?? "");
+        yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+        yield* removal.whenReached;
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        removal.open();
+        yield* waitForServer(() => world.files.uploads[1]?.status === "ready");
+        yield* waitForAll(world.draft, "ready", 1);
+        const requests = world.world.server.requests;
+        const removedAt = requests.findIndex(
+          (request) => request.method === "DELETE" && request.path.endsWith(first?.id ?? ""),
+        );
+        const startedAt = requests.findLastIndex(
+          (request) => request.method === "POST" && request.path.endsWith("/files"),
+        );
+        assert.isAbove(removedAt, -1);
+        assert.isAbove(startedAt, removedAt);
+        assert.strictEqual(first?.status, "removing");
+      }),
+    );
+  });
+
+  it.effect(
+    "waits for the connection when the old upload's removal cannot reach the server, then goes",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first] = world.files.uploads;
+          world.files.faults.push({
+            method: "DELETE",
+            pathEnd: first?.id ?? "",
+            answer: "network",
+          });
+          yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+          yield* waitForAll(world.draft, "waiting", 1);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          // The next try removes the old upload first, then starts the new one.
+          yield* TestClock.adjust(60 * 1000);
+          yield* waitForServer(() => world.files.uploads[1]?.status === "ready");
+          assert.strictEqual(first?.status, "removing");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "removes the old upload when the file is taken out while its removal waits, and starts nothing",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first] = world.files.uploads;
+          world.files.faults.push({
+            method: "DELETE",
+            pathEnd: first?.id ?? "",
+            answer: "network",
+          });
+          yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+          yield* waitForAll(world.draft, "waiting", 1);
+          const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          yield* attachments.remove(world.draft, attachment?.id ?? "");
+          yield* settleALot;
+          yield* TestClock.adjust(60 * 1000);
+          yield* settleALot;
+          assert.isUndefined(draftIn(yield* attachments.view, world.draft));
+          assert.strictEqual(first?.status, "removing");
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
         }),
       );
     },

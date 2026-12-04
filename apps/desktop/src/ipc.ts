@@ -13,6 +13,7 @@ import type {
   SlackFilePlaceView,
   ComposerChoicesViewEncoded,
   CustomEmojiViewEncoded,
+  WorkspaceStorageViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -79,6 +80,12 @@ export const IpcChannel = {
   dismissCustomEmojiFailure: "custom-emoji:dismiss-failure",
   /** Main to window: the custom emoji, an action's state or the notice changed. */
   customEmojiChanged: "custom-emoji:changed",
+  getWorkspaceStorage: "workspace-storage:get",
+  refreshWorkspaceStorage: "workspace-storage:refresh",
+  showWorkspaceStorage: "workspace-storage:show",
+  contactZekeAboutStorage: "workspace-storage:contact-zeke",
+  /** Main to window: the selected workspace's storage changed. */
+  workspaceStorageChanged: "workspace-storage:changed",
   getSlack: "slack:get",
   refreshSlack: "slack:refresh",
   reloadSlack: "slack:reload",
@@ -462,6 +469,16 @@ export const customEmojiChannels = [
 ] as const;
 
 export type CustomEmojiChannel = (typeof customEmojiChannels)[number];
+
+/** The channels the window invokes for the workspace's storage; each answers with the whole `WorkspaceStorageView`. */
+export const workspaceStorageChannels = [
+  IpcChannel.getWorkspaceStorage,
+  IpcChannel.refreshWorkspaceStorage,
+  IpcChannel.showWorkspaceStorage,
+  IpcChannel.contactZekeAboutStorage,
+] as const;
+
+export type WorkspaceStorageChannel = (typeof workspaceStorageChannels)[number];
 
 /** The channels the window invokes for the message box's choices on this computer. */
 export const composerChoicesChannels = [
@@ -1419,6 +1436,25 @@ export interface ZekeApi {
   dismissCustomEmojiFailure(which: "add" | "remove" | "import"): Promise<CustomEmojiViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onCustomEmojiChanged(listener: (view: CustomEmojiViewEncoded) => void): () => void;
+
+  /**
+   * The selected workspace's file storage, for Settings › Messages'
+   * "Storage" row (owners and admins: the server decides). It is read only
+   * while the section is on screen.
+   */
+  getWorkspaceStorage(): Promise<WorkspaceStorageViewEncoded>;
+  /** Reads it again, while the section is on screen (the window's focus). */
+  refreshWorkspaceStorage(): Promise<WorkspaceStorageViewEncoded>;
+  /** Whether Settings › Messages is on screen: the storage is read only then. */
+  showWorkspaceStorage(shown: boolean): Promise<WorkspaceStorageViewEncoded>;
+  /**
+   * Opens a mail to Zeke in the system's mail app: the storage-full line's
+   * "contact Zeke". The main process opens its one address; the window
+   * names none.
+   */
+  contactZekeAboutStorage(): Promise<WorkspaceStorageViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onWorkspaceStorageChanged(listener: (view: WorkspaceStorageViewEncoded) => void): () => void;
 
   /** The message box's choices on this computer: the formatting row, and the emoji used last. */
   getComposerChoices(): Promise<ComposerChoicesViewEncoded>;

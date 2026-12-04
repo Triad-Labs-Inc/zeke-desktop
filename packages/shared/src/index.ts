@@ -200,6 +200,7 @@ export {
   FileNotReady,
   FileTypeBlocked,
   fileTypeBlockedSentence,
+  StoragePoolFull,
   SlackFileTryLater,
   SlackFileUnreachable,
   DownloadingTooFast,
@@ -530,6 +531,7 @@ export {
   canConverse,
   canCreateInvite,
   canChangeLinkPreviews,
+  canSeeStorage,
   canDeleteMessage,
   canRemoveLinkPreview,
   linkPreviewRefusals,
@@ -775,3 +777,10 @@ export {
   customEmojiPictureUrl,
   readCustomEmojiPictureUrl,
 } from "./customEmojiPictures.ts";
+export { WorkspaceStorage, workspaceStoragePath } from "./WorkspaceStorage.ts";
+export {
+  SelectedWorkspaceStorageView,
+  WorkspaceStorageStatus,
+  WorkspaceStorageView,
+  type WorkspaceStorageViewEncoded,
+} from "./DesktopWorkspaceStorage.ts";

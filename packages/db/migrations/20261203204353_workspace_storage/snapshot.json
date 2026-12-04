@@ -1,0 +1,166 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3fd86779-acde-4379-afe0-4f85ebb115b3",
+  "prevIds": [
+    "5ce8ea5b-c46f-463f-8683-4e6923129242"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_storage"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_storage",
+        "n|tbl|public.workspace_storage",
+        "e|tbl|public.workspace_storage",
+        "n|rel|public.workspace_storage",
+        "n|type|public.workspace_storage",
+        "n|rel|public.workspace_storage_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_storage"
+      ],
+      "writes": [
+        "s|fk|public.workspace_storage.workspace_storage_workspace_id_workspaces_id_fkey",
+        "n|fk|public.workspace_storage.workspace_storage_workspace_id_workspaces_id_fkey",
+        "e|fk|public.workspace_storage.workspace_storage_workspace_id_workspaces_id_fkey",
+        "n|con|public.workspace_storage.workspace_storage_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_storage",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.workspace_storage.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_files"
+      ],
+      "writes": [
+        "s|ck|public.slack_files.slack_files_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_files",
+        "n|sch|public",
+        "n|col|public.slack_files.state",
+        "n|col|public.slack_files.reason",
+        "e|col|public.slack_files.state",
+        "e|col|public.slack_files.reason"
+      ],
+      "sqlHash": "8acba20988fcba48"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_storage",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "used_bytes",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "workspace_storage_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "workspace_storage_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "workspace_storage_used_bytes_check",
+        "value": "\"used_bytes\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"slack_files\",\"slack_files_reason_check\"]",
+      "set": {
+        "value": "(\"state\" = 'in-slack') = (\"reason\" is not null)\n        and (\"reason\" is null or \"reason\" in ('too-large', 'blocked', 'not-hosted', 'unreadable', 'unlinked', 'pool-full'))"
+      }
+    }
+  ]
+}

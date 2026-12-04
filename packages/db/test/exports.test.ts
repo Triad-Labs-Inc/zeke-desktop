@@ -65,6 +65,7 @@ describe("@zeke/db exports", () => {
       "SlackTeamInUse",
       "SlackTextTooLong",
       "SlackWorkspaceOnOtherTeam",
+      "StoragePoolFull",
       "TooManyMentions",
       "UploadLimitReached",
       "WorkspaceInviteNotFound",
@@ -268,6 +269,7 @@ describe("@zeke/db exports", () => {
       "queueSlackTokenRevoke",
       "readSlackJobFacts",
       "readSlackReadMarkFacts",
+      "readWorkspaceStorage",
       "recordPiece",
       "recordPreview",
       "recordSkippedSlackMessage",
@@ -438,6 +440,7 @@ describe("@zeke/db exports", () => {
       "setSlackPostStateForTests",
       "setUserImageForTests",
       "setUserNameForTests",
+      "setWorkspaceStorageForTests",
       "skipAsBeforeFilesForTests",
       "skippedSlackMessagesForTests",
       "slackAuthorsDueForTests",
@@ -457,6 +460,7 @@ describe("@zeke/db exports", () => {
       "testDatabaseUrlFor",
       "tombstoneAsBeforeFilesForTests",
       "unappliedSlackDepartureForTests",
+      "workspaceStorageForTests",
     ]);
   });
 });

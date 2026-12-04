@@ -52,8 +52,14 @@ export interface UploadSweep {
     session: SignedInSession,
     uploads: ReadonlyArray<OpenUpload>,
   ): Effect.Effect<boolean>;
-  /** Removes the upload `fileId` of `place` from the server, if the account can still ask, and waits for it. */
-  removeNow(place: DraftPlace, fileId: string): Effect.Effect<void>;
+  /**
+   * Removes the upload `fileId` of `place` from the server, if the account
+   * can still ask, and waits for it. Returns how it ended
+   * (`removalOutcome`): `done` also when the server no longer holds it (a
+   * 404); `wait` or `sign-in` when it is kept in the record for the next
+   * sweep, `sign-in` also when the account cannot ask now.
+   */
+  removeNow(place: DraftPlace, fileId: string): Effect.Effect<RemovalOutcome>;
   /** The same, in the background. */
   removeSoon(place: DraftPlace, fileId: string): Effect.Effect<void>;
   /** Sweeps `accountId`'s record, in the background (`coalesced`). */
@@ -63,6 +69,8 @@ export interface UploadSweep {
   /** Only `accountIds` are `signed-in` now: any other is swept again once it is. */
   keepOnly(accountIds: ReadonlySet<string>): void;
 }
+
+export type RemovalOutcome = ReturnType<typeof removalOutcome>;
 
 export const makeUploadSweep = (options: {
   /** The drafts now. */
@@ -81,7 +89,8 @@ export const makeUploadSweep = (options: {
   // confirmation; one that stopped on the connection or a 401 is not.
   const swept = new Set<string>();
 
-  const removeOnServer = (session: SignedInSession, uploads: ReadonlyArray<OpenUpload>) =>
+  /** Each of `uploads` removed, with how it ended, in their order. */
+  const removeEach = (session: SignedInSession, uploads: ReadonlyArray<OpenUpload>) =>
     Effect.gen(function* () {
       const outcomes = yield* Effect.forEach(
         uploads,
@@ -103,22 +112,28 @@ export const makeUploadSweep = (options: {
       if (outcomes.includes("sign-in")) {
         yield* tokens.refused(session);
       }
-      return outcomes.some((outcome) => outcome !== "done");
+      return outcomes;
     });
+
+  const removeOnServer = (session: SignedInSession, uploads: ReadonlyArray<OpenUpload>) =>
+    removeEach(session, uploads).pipe(
+      Effect.map((outcomes) => outcomes.some((outcome) => outcome !== "done")),
+    );
 
   const removeNow = (place: DraftPlace, fileId: string) =>
     Effect.gen(function* () {
       const session = yield* tokens.sessionFor(place.accountId, true);
       if (session === undefined) {
-        return;
+        return "sign-in" as const;
       }
-      const left = yield* removeOnServer(session, [
+      const [outcome = "done"] = yield* removeEach(session, [
         { workspaceId: place.workspaceId, channelId: place.channelId, fileId },
       ]);
-      if (left) {
+      if (outcome !== "done") {
         // Kept in the record; the next sweep of the account tries again.
         swept.delete(place.accountId);
       }
+      return outcome;
     });
 
   const sweep = (accountId: string): Effect.Effect<void> =>

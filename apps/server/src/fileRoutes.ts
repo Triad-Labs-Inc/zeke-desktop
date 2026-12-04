@@ -73,7 +73,9 @@ import { signedInAccess } from "./signedInRequests.ts";
  * - `POST files` with `StartFileUploadRequest`: starts an upload, the row
  *   first, then the store's upload; answers `FileUploadStarted`. A name of
  *   a program or an installer (`isBlockedFileName`) is refused first, as
- *   part of reading the body: 400 `FileTypeBlocked`.
+ *   part of reading the body: 400 `FileTypeBlocked`. A file the
+ *   workspace's storage cannot take is 409 `StoragePoolFull`, before
+ *   anything is written (`workspaceStorage.ts` in `@zeke/db`).
  * - `PUT files/<fileId>/pieces/<n>`, the piece's raw bytes: stores piece
  *   `n` (1 to `pieces`), exactly its length, streamed to the store; the
  *   first piece decides the file's kind from its bytes. Answers

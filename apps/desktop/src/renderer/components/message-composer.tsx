@@ -980,7 +980,7 @@ function ComposerBox({
         counted={counted}
         maxLength={maxLength}
       />
-      {files === null ? null : <FileLines files={files} />}
+      {files === null ? null : <FileLines files={files} workspaceName={entry.workspace.name} />}
       {edit === undefined ? (
         <>
           {hint}

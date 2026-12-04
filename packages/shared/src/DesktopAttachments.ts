@@ -57,7 +57,8 @@ export type DraftPlace = typeof DraftPlace.Type;
  * - `uploading`: on its way; `uploadedBytes` says how far.
  * - `ready`: on the server, ready to send.
  * - `failed`: the upload stopped; `problem` says why, and Try again
- *   (`retryAttachment`) starts it again.
+ *   (`retryAttachment`) starts it again. The workspace's file storage
+ *   full is one such stop (`DraftAttachmentsView.storageFull`).
  */
 export const AttachmentStatus = Schema.Literals([
   "too-large",
@@ -163,6 +164,13 @@ export const DraftAttachmentsView = Schema.Struct({
    * `too-large` or `failed`, and no send waits already.
    */
   canSend: Schema.Boolean,
+  /**
+   * Whether an upload of this draft was refused because the workspace's
+   * file storage is full (`StoragePoolFull`): the window says so under
+   * the box (`storagePoolFullSentence`, with the workspace's name and
+   * "contact Zeke" as a link). The file shows `failed`, with Try again.
+   */
+  storageFull: Schema.Boolean,
   sending: Schema.NullOr(AttachmentsSendingView),
   sendEnded: Schema.NullOr(AttachmentsSendEndedView),
 });

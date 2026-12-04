@@ -1,6 +1,7 @@
 import type { DraftPlace } from "@zeke/shared";
 import { ClockIcon, ImageIcon, PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { storagePoolFullParts } from "@zeke/shared/storagePool";
 import { attachmentLabel, fileDetail, percentOf } from "../lib/fileWords.ts";
 import { type AttachmentEncoded, useAttachmentActions } from "../lib/useAttachments.ts";
 import type { ComposerFiles } from "../lib/useComposerFiles.ts";
@@ -262,6 +263,37 @@ function useProblemAnnouncement(attachments: ReadonlyArray<AttachmentEncoded>): 
 const offlineFilesLine =
   "You are offline. Files are added once you are back; text still sends later.";
 
+const contactZekeAboutStorage = () => {
+  window.zeke.contactZekeAboutStorage().catch((error: unknown) => {
+    console.error("Could not open a mail to Zeke", error);
+  });
+};
+
+/**
+ * Under the box while an upload was refused because the workspace's file
+ * storage is full: "Fernhill has used its file storage. Delete old files
+ * or ask an admin to contact Zeke.", the last words a link that asks the
+ * main process to open a mail to Zeke (it names the one address). Text
+ * still sends; the file waits, failed, with Try again, and Send is off
+ * until it is removed.
+ */
+export function StorageFullLine({ workspaceName }: { workspaceName: string }) {
+  const parts = storagePoolFullParts(workspaceName);
+  return (
+    <p role="alert" className="text-[13px]/5 text-destructive">
+      {parts.before}
+      <button
+        type="button"
+        onClick={contactZekeAboutStorage}
+        className="rounded-sm font-semibold underline decoration-1 underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        {parts.link}
+      </button>
+      {parts.after}
+    </p>
+  );
+}
+
 /** Under the box when a send that waited ended not queued and its text was not known to give back. */
 export const notSentLine = "Your message was not sent, and Zeke could not give its text back.";
 
@@ -270,12 +302,20 @@ export const filesStillHereSentence = "Its files are still here.";
 
 /**
  * The lines about a box's files: what the last add left out (until
- * dismissed), that uploads wait for the connection, that a send waits for
- * its files, and that one which waited was not sent (`ComposerFiles`).
+ * dismissed), that the workspace's file storage is full, that uploads
+ * wait for the connection, that a send waits for its files, and that one
+ * which waited was not sent (`ComposerFiles`).
  */
-export function FileLines({ files }: { files: ComposerFiles }) {
+export function FileLines({
+  files,
+  workspaceName,
+}: {
+  files: ComposerFiles;
+  workspaceName: string;
+}) {
   return (
     <>
+      {files.storageFull ? <StorageFullLine workspaceName={workspaceName} /> : null}
       {files.notice === null ? null : (
         <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
           <span role="alert" className="text-destructive">

@@ -17,6 +17,7 @@ import type {
   UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
+  WorkspaceStorageViewEncoded,
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
@@ -509,6 +510,17 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.customEmojiChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.customEmojiChanged, handler);
+    };
+  },
+  getWorkspaceStorage: () => ipcRenderer.invoke(IpcChannel.getWorkspaceStorage),
+  refreshWorkspaceStorage: () => ipcRenderer.invoke(IpcChannel.refreshWorkspaceStorage),
+  showWorkspaceStorage: (shown) => ipcRenderer.invoke(IpcChannel.showWorkspaceStorage, { shown }),
+  contactZekeAboutStorage: () => ipcRenderer.invoke(IpcChannel.contactZekeAboutStorage),
+  onWorkspaceStorageChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: WorkspaceStorageViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.workspaceStorageChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.workspaceStorageChanged, handler);
     };
   },
   getComposerChoices: () => ipcRenderer.invoke(IpcChannel.getComposerChoices),

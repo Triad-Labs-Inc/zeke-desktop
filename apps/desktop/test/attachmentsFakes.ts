@@ -308,6 +308,9 @@ export const installFileRoutes = (
         settings.tooManyNext -= 1;
         return json(429, { _tag: "TooManyUploads", message: "Wait." });
       }
+      if (settings.storageFull) {
+        return json(409, { _tag: "StoragePoolFull", message: "Engine has used its file storage." });
+      }
       const open = uploads.filter(
         (upload) =>
           upload.uploaderId === user.id &&
@@ -592,7 +595,8 @@ export const installFileRoutes = (
   };
 
   /**
-   * `tooManyNext`: how many starts answer `TooManyUploads`; `pieceSize`:
+   * `tooManyNext`: how many starts answer `TooManyUploads`; `storageFull`:
+   * every start answers `StoragePoolFull` while it is set; `pieceSize`:
    * what each start answers; `unsentRemoval`: `missing` answers the route
    * of removing unsent uploads as a server without it would (a plain 404);
    * `unsentRemovalsPerCall`: how many uploads one such call removes;
@@ -600,12 +604,14 @@ export const installFileRoutes = (
    */
   const settings: {
     tooManyNext: number;
+    storageFull: boolean;
     pieceSize: number;
     unsentRemoval: "served" | "missing";
     unsentRemovalsPerCall: number;
     unsentRemovalDownNext: number;
   } = {
     tooManyNext: 0,
+    storageFull: false,
     pieceSize: filePieceSize,
     unsentRemoval: "served",
     unsentRemovalsPerCall: 100,

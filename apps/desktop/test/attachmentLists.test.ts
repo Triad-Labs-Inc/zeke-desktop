@@ -12,6 +12,7 @@ import {
   NotSignedIn,
   storeMinPieceSize,
   TooManyOpenUploads,
+  StoragePoolFull,
   TooManyUploads,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
@@ -24,15 +25,12 @@ import {
   canRetryAttachment,
   canSendChosen,
   canSendDraft,
-  classifyUploadFailure,
   draftKeyOf,
   draftOf,
   isUploadAging,
   isUsableStart,
-  needsAddingAgainSentence,
   type NewAttachment,
   noAttachments,
-  problemSentence,
   removalOutcome,
   sendableIds,
   sendReadiness,
@@ -50,6 +48,11 @@ import {
   withSendEnded,
   withUploadAgain,
 } from "../src/main/attachments/attachmentLists.ts";
+import {
+  classifyUploadFailure,
+  needsAddingAgainSentence,
+  problemSentence,
+} from "../src/main/attachments/uploadFailures.ts";
 import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
 
 /** The rules of attachments (`attachmentLists.ts`), as pure functions. */
@@ -352,6 +355,7 @@ describe("an upload's failures", () => {
     [new NotSignedIn({ message: "" }), { kind: "wait", reason: "sign-in" }],
     [new TooManyUploads({ message: "" }), { kind: "wait", reason: "too-many" }],
     [new TooManyOpenUploads({ message: "" }), { kind: "failed", problem: "too-many-open" }],
+    [new StoragePoolFull({ message: "" }), { kind: "failed", problem: "pool-full" }],
     [new FileNotFound({ message: "" }), { kind: "start-over" }],
     [new FileNotReady({ message: "" }), { kind: "start-over" }],
     [new ChannelNotFound({ message: "" }), { kind: "gone", what: "channel" }],

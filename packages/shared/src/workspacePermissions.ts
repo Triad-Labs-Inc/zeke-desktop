@@ -361,6 +361,13 @@ export const canRemoveLinkPreview = (input: {
 export const canChangeLinkPreviews = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
+ * Seeing how much of the workspace's file storage its files hold
+ * (`storagePool.ts`): owners and admins. Everyone else meets the pool
+ * only when it is full.
+ */
+export const canSeeStorage = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
  * What the server answers a refused removal of a preview with
  * ({@link canRemoveLinkPreview}), by why.
  */

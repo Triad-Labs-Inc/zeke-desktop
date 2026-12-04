@@ -202,6 +202,7 @@ A pnpm workspace run by Turborepo.
   `electronServices.ts` (`screen` and the window's moves). `src/main/attachments`
   is the files attached in the message boxes, uploaded as they are
   attached and sent with the message (`attachmentLists.ts`, the rules;
+  `uploadFailures.ts`, what a failed upload means and the tray's words;
   `Attachments.ts`, the state, the uploads and the send;
   `uploadSweep.ts`, removing what nothing will send and the record's
   sweep; `unsentRemoval.ts`, the installation-wide removal;
@@ -231,7 +232,13 @@ A pnpm workspace run by Turborepo.
   download; `quarantine.ts`, macOS's quarantine mark;
   `messageFilesIpc.ts`, the window's calls; `electronServices.ts`, the
   scheme, the Downloads folder, Finder and the window); see "Files in
-  messages in the desktop app" below. `src/main/updates` updates the
+  messages in the desktop app" below. `src/main/workspaceStorage` is the
+  selected workspace's file storage for Settings › Messages, read only
+  while that section is shown (`workspaceStorageLists.ts`, the rules;
+  `WorkspaceStorage.ts`, the state, the loads and "contact Zeke", which
+  opens the one `mailto:` address; `workspaceStorageIpc.ts`, the window's
+  calls; `electronServices.ts`, the window); see "The workspace's storage"
+  under "Message files on the server" below. `src/main/updates` updates the
   installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
@@ -333,8 +340,11 @@ A pnpm workspace run by Turborepo.
   draw it; `updates-settings.tsx` is its Updates section,
   `notification-settings.tsx` its Notifications section (one part per
   account not signed out, since those settings are the account's),
-  `messages-settings.tsx` the workspace's Messages section ("Show link
-  previews", listed only for owners and admins: a section's `listedFor`), and
+  `messages-settings.tsx` the workspace's Messages section, in labelled
+  groups ("Links": "Show link previews"; "Files": `storage-settings.tsx`,
+  the storage's bar, its words in `lib/workspaceStorage.ts`; listed only
+  for owners and admins: a section's `listedFor`; a History group goes
+  between them later), and
   `restart-to-update.tsx` the one Restart to update (the Updates card,
   the sidebar's `update-ready.tsx` and the account menu use it). The
   workspace's sidebar and main column stay mounted, `hidden`,
@@ -450,6 +460,8 @@ A pnpm workspace run by Turborepo.
   emoji, its loose shape on read, and the reactions' limits),
   `messageFileRules.ts` (message files' limits, kinds read from bytes,
   the name rule, and what the desktop app decodes for a preview),
+  `storagePool.ts` (a workspace's storage pool, its words and the one
+  contact address),
   `imageSizes.ts` (an image's size from its header, without decoding
   it), `linkPreviewAddresses.ts` (the one rule of what address a link
   preview may fetch), `linkPreviewRules.ts` (which links get a preview,
@@ -479,6 +491,8 @@ A pnpm workspace run by Turborepo.
   `customEmojiNames.ts` (a custom emoji's name rule, its limits and a
   custom reaction's form, `:name:`) and `customEmojiImages.ts` (what an
   emoji's image may be, read from its bytes), with no Effect import.
+  `WorkspaceStorage.ts` holds the storage route's Schema and
+  `DesktopWorkspaceStorage.ts` the window's view of it.
   `CustomEmoji.ts` holds the custom emoji routes' Schemas,
   `DesktopCustomEmoji.ts` the window's view of them, and
   `customEmojiPictures.ts` an emoji's address in the app's scheme, with
@@ -490,6 +504,8 @@ A pnpm workspace run by Turborepo.
   (`threadReads.ts`), and message files' rows (`messageFiles.ts`, which
   says the rules and re-exports `messageFileUploads.ts`,
   `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
+  file storage (`workspaceStorage.ts`: the pool's check and its read; the
+  total is kept by a trigger), and a workspace's
   Slack connection (`slackConnections.ts`), the people read from its
   Slack (`slackPeople.ts`, the rows and their matches; `slackPeopleReads.ts`,
   reading them), its Slack channels (`slackChannels.ts`, the rows, the
@@ -660,7 +676,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
    `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFileRemoval.ts`):
    it acts for nobody, only on rows past a fixed age or of deleted
-   messages, and answers ids only. The Slack connection's steps that start
+   messages, and answers ids only. So does the trigger that keeps a
+   workspace's storage total (`workspace_storage`,
+   `packages/db/src/workspaceStorage.ts`): it acts for nobody, on the
+   workspace ids of the `message_files` rows a statement wrote; the
+   total is read only with an owner's or admin's `WorkspaceMember`. The Slack connection's steps that start
    from a capability or a signed Slack event act only on our own rows
    (`packages/db/src/slackConnections.ts` lists them): spending an OAuth
    state and holding Slack's answer on that one attempt (the state is the
@@ -1428,6 +1448,17 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
 - Upload limits are counted under the person's advisory lock
   (`lockUploadsOf`), and piece and preview writes are counted on the row
   before their bytes are stored: keep both when adding a write path.
+- The workspace's storage (`docs/operations/message-files.md`, "The
+  workspace's storage"; the header of `packages/db/src/workspaceStorage.ts`):
+  `workspace_storage.used_bytes` is written only by the statement-level
+  triggers on `message_files` (a row counts its claimed `size` from its
+  insert until it turns `removing` or goes), never by code. A writer that
+  adds a file checks the pool first (`checkStorageTakes`), locking the
+  storage row last, after the person's upload lock; a statement that
+  touches several workspaces meets their rows in id order. A full pool
+  refuses an upload start (409 `StoragePoolFull`) and leaves a new Slack
+  file in Slack (`pool-full`, downloadable). A new path that inserts
+  `message_files` must check it too.
   The Slack file copy (`slackFiles.ts`) is the one writer with no
   uploader: its rows count toward nobody's limits, are bounded by the
   copy's own steps (one file a step, its size from `files.info`), and an
@@ -1993,7 +2024,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
-  `notificationSettings`, `composer`, `slack`, `customEmoji` and `invites` reach it through `appWindows.ts`;
+  `notificationSettings`, `composer`, `slack`, `customEmoji`, `workspaceStorage` and `invites` reach it through `appWindows.ts`;
   `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.

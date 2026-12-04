@@ -242,6 +242,7 @@ const progress = (uploadedBytes: number) => ({
       notice: null,
       offline: false,
       canSend: true,
+      storageFull: false,
       sending: null,
       sendEnded: null,
     },

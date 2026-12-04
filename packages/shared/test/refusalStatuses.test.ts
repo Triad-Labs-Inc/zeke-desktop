@@ -17,6 +17,7 @@ import {
   SlackFileTryLater,
   SlackFileUnreachable,
   TooManyFileWrites,
+  StoragePoolFull,
   TooManyOpenUploads,
   TooManyUploads,
 } from "../src/MessageFiles.ts";
@@ -77,6 +78,7 @@ describe("refusalStatuses", () => {
       new DownloadingTooFast({ message: "" }),
       new TooManyUploads({ message: "" }),
       new TooManyOpenUploads({ message: "" }),
+      new StoragePoolFull({ message: "" }),
       new TooManyFileWrites({ message: "" }),
       new FileTypeBlocked({ message: "" }),
       new SlackNotSetUp({ message: "" }),
