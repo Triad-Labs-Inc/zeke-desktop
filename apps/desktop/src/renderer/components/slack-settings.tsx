@@ -166,6 +166,7 @@ export function SlackSettings({
             slack={slack}
             canManage={canManage}
             personName={personName}
+            workspaceName={selected.workspace.name}
             menuButtonRef={menuButtonRef}
             focusWhenConnectedRef={focusRowsWhenConnectedRef}
             onConnected={announceConnected}

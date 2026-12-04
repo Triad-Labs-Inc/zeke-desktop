@@ -1,12 +1,13 @@
 import { EllipsisIcon } from "lucide-react";
 import { type RefObject, useRef } from "react";
 import { windowLocale } from "../lib/days.ts";
-import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
+import { connectionKeyOf, keyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { slackBotReady } from "./slack-connect-bar.tsx";
 import { AutoSyncSwitchRow } from "./slack-auto-sync.tsx";
 import { WaitingForBrowser } from "./slack-connect-card.tsx";
+import { DmPolicySwitchRow, JustForYouHeader, PersonalDmSyncRow } from "./slack-dms.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { OwnAccountRow } from "./slack-own-account.tsx";
@@ -49,6 +50,7 @@ export function ConnectedRows({
   slack,
   canManage,
   personName,
+  workspaceName,
   menuButtonRef,
   focusWhenConnectedRef,
   onConnected,
@@ -60,6 +62,7 @@ export function ConnectedRows({
   slack: SlackController;
   canManage: boolean;
   personName: string;
+  workspaceName: string;
   menuButtonRef: RefObject<HTMLButtonElement | null>;
   focusWhenConnectedRef: RefObject<string | null>;
   onConnected: () => void;
@@ -146,12 +149,23 @@ export function ConnectedRows({
         )}
       </div>
       {workspace.canApproveBot === true ? <ApproveBotCard view={view} slack={slack} /> : null}
+      <DmPolicySwitchRow key={`dm-policy ${keyOf(view)}`} view={view} slack={slack} />
+      {workspace.dmSync !== undefined ||
+      (view.connection?.dmSync !== undefined && view.connection.dmSync !== null) ? (
+        <JustForYouHeader />
+      ) : null}
       <OwnAccountRow
         view={view}
         slack={slack}
         personName={personName}
         focusWhenConnectedRef={focusWhenConnectedRef}
         onConnected={onOwnConnected}
+      />
+      <PersonalDmSyncRow
+        key={`dm-sync ${keyOf(view)}`}
+        view={view}
+        slack={slack}
+        workspaceName={workspaceName}
       />
       {showAutoSync ? <AutoSyncSwitchRow view={view} slack={slack} /> : null}
     </div>

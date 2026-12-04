@@ -31,6 +31,7 @@ import {
 import {
   type ConversationEntry,
   isConversation,
+  isSyncedSlackDm,
   messageBoxLabel,
   otherOfOneToOne,
   placeName,
@@ -58,6 +59,7 @@ import {
   SlackConnectBar,
   slackLockedReason,
 } from "./slack-connect-bar.tsx";
+import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
@@ -155,6 +157,7 @@ export function ChannelPage({
   unread,
   pages,
   slack,
+  onOpenSlackSettings,
   notices,
 }: {
   entry: AccountWorkspace;
@@ -167,6 +170,8 @@ export function ChannelPage({
   pages: WorkspacePageController;
   /** The selected workspace's Slack connection, for a channel synced with Slack. */
   slack: SlackController;
+  /** Opens Settings › Slack, for a synced DM's composer hint. */
+  onOpenSlackSettings?: (() => void) | undefined;
   /** The notices to show above the page. */
   notices: ReactNode;
 }) {
@@ -250,8 +255,17 @@ export function ChannelPage({
     canPost &&
     conversation === undefined &&
     postsThroughSlackBot(isSyncedWithSlack(channel), slackView, botPosts);
+  const syncedDm =
+    conversation !== undefined && isSyncedSlackDm(conversation) ? conversation : undefined;
   const composerHint =
-    throughSlackBot && slackView !== undefined ? (
+    canPost && syncedDm !== undefined ? (
+      <SlackDmComposerHint
+        conversation={syncedDm}
+        viewerId={entry.accountId}
+        slackView={slackView}
+        onOpenSlackSettings={onOpenSlackSettings}
+      />
+    ) : throughSlackBot && slackView !== undefined ? (
       <SlackBotHint slack={slack} view={slackView} />
     ) : null;
   const reactionNote = throughSlackBot ? slackBotReactionNote : null;
@@ -312,6 +326,9 @@ export function ChannelPage({
           {/* After the heading, not in it: its name stays the channel's. */}
           {conversation === undefined && channel?.slack?.channelName !== undefined ? (
             <SlackSyncedMark slackName={channel.slack.channelName} />
+          ) : null}
+          {syncedDm !== undefined ? (
+            <SlackDmSyncedMark external={syncedDm.conversation.slack.external} />
           ) : null}
         </div>
         {conversation === undefined ? null : (

@@ -1,14 +1,14 @@
 import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
-import { conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/conversationTitles";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import {
   type ConversationEntry,
+  conversationParticipants,
+  isSyncedSlackDm,
   namesInWords,
-  otherOfOneToOne,
-  othersIn,
 } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf, peopleCount } from "../lib/useChannels.ts";
 import type { Presence } from "../lib/useLive.ts";
@@ -18,6 +18,8 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { HeadingIconTrigger, MutedMark, useMounted } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
+import { SlackMark } from "./slack-mark.tsx";
+import { SlackTag } from "./slack-profile.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -43,6 +45,7 @@ import {
   DialogTrigger,
 } from "./ui/dialog.tsx";
 import { Input } from "./ui/input.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
 
 /**
@@ -108,10 +111,31 @@ export function ConversationLabel({
   muted?: boolean;
 }) {
   const title = conversationTitleOf(conversation.conversation, viewerId);
-  const others = othersIn(conversation, viewerId);
+  const company = conversationCompanyOf(conversation.conversation.slackPeople);
+  const syncedWithSlack = isSyncedSlackDm(conversation);
+  const {
+    otherCount,
+    otherZeke: other,
+    otherSlack,
+  } = conversationParticipants(conversation, viewerId);
   const unread = muted ? mentionCount > 0 : unreadCount > 0;
   const bold = unread && !muted;
   const nameClass = cn(bold && "font-semibold", muted && "text-muted-foreground");
+  const fullTitle = company === null ? title : `${title} · ${company}`;
+  const titleText = (
+    <>
+      {title}
+      {company === null ? null : (
+        <span className="font-normal text-muted-foreground"> · {company}</span>
+      )}
+    </>
+  );
+  const slackBadge = syncedWithSlack ? (
+    <>
+      <span className="sr-only">, synced with Slack</span>
+      <SlackMark data-slack-mark="" className="size-[11px] shrink-0 text-slack-mark" />
+    </>
+  ) : null;
   const count =
     unread || muted ? (
       <>
@@ -130,36 +154,41 @@ export function ConversationLabel({
         ) : null}
       </>
     ) : null;
-  if (others.length > 1) {
+  if (otherCount > 1) {
     return (
       <>
         <UsersRoundIcon aria-hidden="true" />
-        <span title={title} className={cn("min-w-0 flex-1 truncate", nameClass)}>
-          {title}
+        <span title={fullTitle} className={cn("min-w-0 flex-1 truncate", nameClass)}>
+          {titleText}
         </span>
         <span aria-hidden="true" className="shrink-0 text-xs/4 text-muted-foreground">
           {conversation.memberCount}
         </span>
         <span className="sr-only">, {peopleCount(conversation.memberCount)}</span>
+        {slackBadge}
         {count}
       </>
     );
   }
-  const other = otherOfOneToOne(conversation, viewerId);
   return (
     <>
       <InitialAvatar
         // The notes are the viewer's own, so they get the viewer's tint.
-        userId={conversation.conversation.isNotes ? viewerId : (other?.userId ?? null)}
-        name={other?.name ?? title}
+        userId={
+          conversation.conversation.isNotes ? viewerId : (other?.userId ?? otherSlack?.id ?? null)
+        }
+        name={other?.name ?? otherSlack?.name ?? title}
         size="2xs"
       />
-      <span title={title} className={cn("min-w-0 truncate", nameClass)}>
-        {title}
+      <span title={fullTitle} className={cn("min-w-0 truncate", nameClass)}>
+        {titleText}
       </span>
       {other === undefined ? null : <PresenceDot presence={presenceOf(other.userId)} />}
-      {count === null ? null : (
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">{count}</span>
+      {count === null && slackBadge === null ? null : (
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+          {slackBadge}
+          {count}
+        </span>
       )}
     </>
   );
@@ -209,18 +238,29 @@ export function ConversationHeading({
   presenceOf: (userId: string) => Presence | undefined;
 }) {
   const title = conversationTitleOf(conversation.conversation, viewerId);
-  const other = otherOfOneToOne(conversation, viewerId);
+  const company = conversationCompanyOf(conversation.conversation.slackPeople);
+  const { otherZeke: other, otherSlack } = conversationParticipants(conversation, viewerId);
   return (
     <>
       <span title={title} className="min-w-0 truncate">
         {title}
       </span>
+      {company === null ? null : (
+        <span className="shrink-0 truncate text-sm/5 font-normal text-muted-foreground">
+          · {company}
+        </span>
+      )}
+      {otherSlack === undefined ? null : <SlackTag kind="person" />}
       {other === undefined ? null : <PresenceDot presence={presenceOf(other.userId)} />}
     </>
   );
 }
 
-/** "3 people" beside a group's heading, quietly. Nothing for the notes or a one-to-one. */
+/**
+ * "3 people" beside a group's heading, opening a popover that lists every
+ * participant (Zeke members and Slack-only people, with company names for
+ * external contacts). Nothing for the notes or a one-to-one.
+ */
 export function ConversationPeopleCount({
   conversation,
   viewerId,
@@ -228,17 +268,85 @@ export function ConversationPeopleCount({
   conversation: ConversationEntry;
   viewerId: string;
 }) {
-  if (othersIn(conversation, viewerId).length < 2) {
+  const headingId = useId();
+  const { otherCount, slackPeople } = conversationParticipants(conversation, viewerId);
+  if (otherCount < 2) {
     return null;
   }
+  const allNames = [
+    ...conversation.conversation.people.map((person) => person.name),
+    ...slackPeople.map((person) => person.name),
+  ];
+  const syncedOrSlack = slackPeople.length > 0 || isSyncedSlackDm(conversation);
+  if (!syncedOrSlack) {
+    return (
+      <span
+        title={namesInWords(allNames)}
+        className="flex shrink-0 items-center gap-1.5 px-2 text-[13px]/4 text-muted-foreground [&_svg]:size-4"
+      >
+        <UsersRoundIcon aria-hidden="true" />
+        {peopleCount(conversation.memberCount)}
+      </span>
+    );
+  }
   return (
-    <span
-      title={namesInWords(conversation.conversation.people.map((person) => person.name))}
-      className="flex shrink-0 items-center gap-1.5 px-2 text-[13px]/4 text-muted-foreground [&_svg]:size-4"
-    >
-      <UsersRoundIcon aria-hidden="true" />
-      {peopleCount(conversation.memberCount)}
-    </span>
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            title={namesInWords(allNames)}
+            className="h-7 shrink-0 gap-1.5 px-2 text-[13px]/4 font-normal text-muted-foreground [&_svg]:size-4"
+          />
+        }
+      >
+        <UsersRoundIcon aria-hidden="true" />
+        {peopleCount(conversation.memberCount)}
+      </PopoverTrigger>
+      <PopoverContent
+        aria-labelledby={headingId}
+        side="bottom"
+        align="end"
+        className="w-[280px] rounded-xl p-3"
+      >
+        <p id={headingId} className="pb-2 text-xs/4 font-medium text-muted-foreground">
+          People in this conversation
+        </p>
+        <ul className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
+          {conversation.conversation.people.map((person) => (
+            <li key={person.userId} className="flex items-center gap-2.5 text-sm/5">
+              <InitialAvatar userId={person.userId} name={person.name} size="xs" />
+              <span className="min-w-0 flex-1 truncate">
+                {person.name}
+                {person.isYou ? <span className="text-muted-foreground"> (you)</span> : null}
+              </span>
+              {!person.isInWorkspace ? (
+                <span className="shrink-0 text-xs/4 text-muted-foreground">Left</span>
+              ) : null}
+            </li>
+          ))}
+          {slackPeople.map((person) => {
+            const personCompany = conversationCompanyOf([person]);
+            return (
+              <li key={person.id} className="flex items-center gap-2.5 text-sm/5">
+                <InitialAvatar userId={person.id} name={person.name} size="xs" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="flex items-center gap-1.5">
+                    <span className="min-w-0 truncate">{person.name}</span>
+                    <SlackTag kind="person" />
+                  </span>
+                  {personCompany === null ? null : (
+                    <span className="truncate text-xs/4 text-muted-foreground">
+                      {personCompany}
+                    </span>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </PopoverContent>
+    </Popover>
   );
 }
 
