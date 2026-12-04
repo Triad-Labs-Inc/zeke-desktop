@@ -346,6 +346,7 @@ export function MessageRows({
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
+        onlyInZeke={message.onlyInZeke === true}
         onOpenSlackFile={onOpenSlackFile}
         onRetrySlack={onRetrySlack}
         onOpenThread={onOpenThread}
@@ -641,6 +642,7 @@ const MessageRow = memo(function MessageRow({
   onOpenLink,
   onOpenInSlack,
   slackLineKey,
+  onlyInZeke,
   onOpenSlackFile,
   onRetrySlack,
   onOpenThread,
@@ -728,6 +730,8 @@ const MessageRow = memo(function MessageRow({
    * `null` for no line.
    */
   slackLineKey: string | null;
+  /** Whether the message was written in Zeke inside a synced Slack DM without going to Slack. */
+  onlyInZeke: boolean;
   onOpenSlackFile: (messageId: string, position: number) => void;
   onRetrySlack: (messageId: string) => Promise<unknown>;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
@@ -856,6 +860,7 @@ const MessageRow = memo(function MessageRow({
     (previewFailedShown ? failedChangeLineHeight : 0) +
     (opensInSlack ? openInSlackHeight : 0) +
     (slackLineKey !== null && !deleting ? slackNotSentHeight : 0) +
+    (onlyInZeke && !deleting ? onlyInZekeHeight : 0) +
     (hasThreadLine ? threadLineHeight : 0) +
     (showsReactions ? reactionsHeight : 0);
   return (
@@ -1015,6 +1020,11 @@ const MessageRow = memo(function MessageRow({
               state={slackLineOfKey(slackLineKey)}
               onRetry={onRetrySlack}
             />
+          ) : null}
+          {onlyInZeke && !deleting ? (
+            <p data-only-in-zeke="" className="mt-0.5 text-xs/[18px] text-muted-foreground">
+              Only in Zeke
+            </p>
           ) : null}
           {editFailedShown ? (
             <FailedChangeLine
@@ -1365,6 +1375,8 @@ const openInSlackHeight = 20;
 
 /** The height of "Not sent to Slack" with its Try again, for the row's estimate. */
 const slackNotSentHeight = 28;
+/** "Only in Zeke" under a message written in a synced Slack DM without going to Slack. */
+const onlyInZekeHeight = 20;
 
 /** No ids: the default of a list's Slack lines, one array for every render. */
 const noIds: ReadonlyArray<string> = [];

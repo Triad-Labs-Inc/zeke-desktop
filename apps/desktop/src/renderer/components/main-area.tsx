@@ -44,6 +44,7 @@ export function MainArea({
   slack,
   coveredBySettings,
   closeSettings,
+  openSlackSettings,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -65,6 +66,8 @@ export function MainArea({
   coveredBySettings: boolean;
   /** Closes Settings, for a notification's click, which shows its message. */
   closeSettings: () => void;
+  /** Opens Settings › Slack, for a synced DM's composer hint. */
+  openSlackSettings?: () => void;
   onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
@@ -99,6 +102,7 @@ export function MainArea({
         unread={unread}
         pages={pages}
         slack={slack}
+        onOpenSlackSettings={openSlackSettings}
         notices={notice}
       />
     );

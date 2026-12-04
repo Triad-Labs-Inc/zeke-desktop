@@ -154,6 +154,7 @@ export function AppShell() {
                     slack={slack}
                     coveredBySettings={settingsOpen}
                     closeSettings={settings.close}
+                    openSlackSettings={() => settings.open("slack")}
                     onJoinWithCode={pasteInvite}
                   />
                 </SlackInviteContext>

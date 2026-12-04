@@ -15,8 +15,26 @@ export type ConversationEntry = ChannelEntry & {
   readonly conversation: NonNullable<ChannelEntry["conversation"]>;
 };
 
+export type SyncedSlackDmEntry = ConversationEntry & {
+  readonly conversation: ConversationEntry["conversation"] & {
+    readonly isNotes: false;
+    readonly slack: NonNullable<ConversationEntry["conversation"]["slack"]>;
+  };
+};
+
 export function isConversation(channel: ChannelEntry): channel is ConversationEntry {
   return channel.conversation !== null;
+}
+
+/** Whether `conversation` is a non-notes conversation synced with a Slack DM. */
+export function isSyncedSlackDm(
+  conversation: ConversationEntry,
+): conversation is SyncedSlackDmEntry {
+  return (
+    !conversation.conversation.isNotes &&
+    conversation.conversation.slack !== undefined &&
+    conversation.conversation.slack !== null
+  );
 }
 
 /** The channels of a list, without its conversations. */
@@ -29,18 +47,39 @@ export function conversationsIn(channels: ReadonlyArray<ChannelEntry>): Array<Co
   return channels.filter(isConversation);
 }
 
-/** The people of a conversation other than the person looking (`viewerId`). */
+/** The Zeke people of a conversation other than the person looking (`viewerId`). */
 export function othersIn(conversation: ConversationEntry, viewerId: string) {
   return conversation.conversation.people.filter((person) => person.userId !== viewerId);
 }
 
+/** The Slack-only people of a conversation, in the server's order. */
+export function slackPeopleIn(conversation: ConversationEntry) {
+  return conversation.conversation.slackPeople ?? [];
+}
+
 /**
- * The one other person of a one-to-one, or `undefined` for the notes and
- * for a group.
+ * Single-pass participant breakdown for a conversation relative to `viewerId`:
+ * other Zeke members, Slack-only participants, total other-people count, and
+ * the single other person for a 1:1 (either Zeke or Slack-only).
+ */
+export function conversationParticipants(conversation: ConversationEntry, viewerId: string) {
+  const others = othersIn(conversation, viewerId);
+  const slackPeople = slackPeopleIn(conversation);
+  return {
+    others,
+    slackPeople,
+    otherCount: others.length + slackPeople.length,
+    otherZeke: others.length === 1 && slackPeople.length === 0 ? others[0] : undefined,
+    otherSlack: others.length === 0 && slackPeople.length === 1 ? slackPeople[0] : undefined,
+  };
+}
+
+/**
+ * The one other Zeke person of a one-to-one, or `undefined` for the notes,
+ * a Slack-only one-to-one, and any group.
  */
 export function otherOfOneToOne(conversation: ConversationEntry, viewerId: string) {
-  const others = othersIn(conversation, viewerId);
-  return others.length === 1 ? others[0] : undefined;
+  return conversationParticipants(conversation, viewerId).otherZeke;
 }
 
 /**

@@ -7,7 +7,7 @@ import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { slackBotReady } from "./slack-connect-bar.tsx";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
-import { DisconnectOwnSlackDialog, type SlackDialogTarget } from "./slack-dialogs.tsx";
+import { DisconnectOwnSlackDialog, type DisconnectOwnSlackTarget } from "./slack-dialogs.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
@@ -62,7 +62,7 @@ export function OwnAccountRow({
   focusWhenConnectedRef: RefObject<string | null>;
   onConnected: () => void;
 }) {
-  const [confirming, setConfirming] = useState<SlackDialogTarget | null>(null);
+  const [confirming, setConfirming] = useState<DisconnectOwnSlackTarget | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   // Disconnect, or Connect in its place: once the account is disconnected
   // the confirmation gives the focus to Connect.
@@ -129,7 +129,11 @@ export function OwnAccountRow({
             size="md"
             disabled={view.disconnectingAccount}
             onClick={() =>
-              setConfirming({ accountId: view.accountId, workspaceId: view.workspaceId })
+              setConfirming({
+                accountId: view.accountId,
+                workspaceId: view.workspaceId,
+                hasActiveDmSync: view.connection?.dmSync?.state === "active",
+              })
             }
           >
             Disconnect
@@ -152,9 +156,11 @@ export function OwnAccountRow({
           announce={announceDisconnectFailure}
           onTryAgain={() =>
             void slack.act(() =>
-              view.disconnectAccountRemoveCopies
-                ? window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId, true)
-                : window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId),
+              window.zeke.disconnectOwnSlack(
+                view.accountId,
+                view.workspaceId,
+                view.disconnectAccountRemoveCopies,
+              ),
             )
           }
         />

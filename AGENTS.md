@@ -842,7 +842,7 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    per person with their `WorkspaceMember` (and workspace policy with an
    owner's or admin's `WorkspaceMember`). Its background discovery,
    post-match promotion and copy removal (`claimSlackDmDiscovery`,
-   `saveSlackDmDiscoveryCursor`, `pauseSlackDmDiscovery`,
+   `saveSlackDmDiscoveryCursor`,
    `releaseSlackDmDiscovery`, `finishSlackDmDiscovery`,
    `markSlackDmPermissionRevoked`, `listDueSlackDmDiscoveries`,
    `listActiveDmSyncersBySlackIds`,
@@ -850,7 +850,7 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    `linkDiscoveredSlackDm`,
    `promoteMatchedSlackPeople`, `listWorkspacesWithPendingDmPromotion`,
    `listSlackDmRemovals`, `continueSlackDmRemoval` and
-   `refuseSlackDmReadMarks`) act for nobody on `(workspaceId, userId)` or
+   `refuseSlackReadMarks(..., { isDm: true })`) act for nobody on `(workspaceId, userId)` or
    `workspaceId` read from our own rows, verify the active DM sync and
    workspace policy inside the locked transaction, and never cross
    workspaces or use another member's or the bot's token.
@@ -4170,7 +4170,7 @@ the steps are the header of
     `slackReadMarkFacts` (`slackReadMarks.ts`) branch on DM vs named
     channel, checking `allow_dm_sync`, active `slack_dm_syncs`,
     `im:write`/`mpim:write`, and `dm_read_marks_refused_at` (set by
-    `refuseSlackDmReadMarks` on `missing_scope` without affecting named
+    `refuseSlackReadMarks(..., { isDm: true })` on `missing_scope` without affecting named
     channel read marks). `slackReadCandidatesStatement`
     (`slackReadsFromSlack.ts`) includes opted-in DMs via PK-indexed left
     joins on `slack_dm_syncs` and `slack_dm_sync_links`.
@@ -4186,6 +4186,17 @@ the steps are the header of
     serialized per account and workspace and reload if a live refresh
     interleaved, and failed own-account disconnects retain `removeCopies`
     for retry. Cache layout 21 persists `messages.only_in_zeke`.
+  - **Desktop UI:** `slack-dms.tsx` draws the workspace DM
+    policy switch (owners/admins), the "Just for you" personal DM sync row
+    (all states: disabled, not connected, permission prompt, clay backfill
+    progress bar, active, removing, revoked), and the start/stop dialogs;
+    `DisconnectOwnSlackDialog` (`slack-dialogs.tsx`) offers copy removal
+    when DM sync is active. `conversations.tsx`, `lib/conversations.ts`,
+    `channel-page.tsx`, `message-list.tsx`, `message-rows.tsx`, and
+    `slack-dm-history.tsx` show the Slack mark and external company names
+    in Direct messages, the group people popover, the padlock DM history
+    pill line, composer hints for Zeke-only and Slack-only replies, and
+    the `"Only in Zeke"` message indicator.
 - The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
   the rules, `slack/slackBotMembership.ts` makes the calls; only with
   `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or

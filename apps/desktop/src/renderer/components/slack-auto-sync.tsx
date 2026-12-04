@@ -9,6 +9,7 @@ import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { ChannelMark, ChannelNameField } from "./channels.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
+import { SlackSwitchRow } from "./slack-dms.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,7 +30,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog.tsx";
-import { Switch } from "./ui/switch.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
 
 /**
@@ -82,12 +82,9 @@ export function AutoSyncSwitchRow({
   view: SlackWorkspace;
   slack: SlackController;
 }) {
-  const lineId = useId();
-  const savingId = useId();
   const workspace = view.connection?.workspace;
   const autoSync = workspace?.autoSync;
   const failure = view.autoSyncSwitchFailure;
-  const announceFailure = useAnnouncedLine(failure !== null);
   if (workspace === undefined || workspace === null || autoSync === undefined) {
     return null;
   }
@@ -95,48 +92,29 @@ export function AutoSyncSwitchRow({
   const turn = (on: boolean) =>
     void slack.act(() => window.zeke.setSlackAutoSync(view.accountId, view.workspaceId, on));
   return (
-    <section
-      aria-label="New Slack channels"
-      data-auto-sync={autoSync.on ? "on" : "off"}
-      className="flex flex-col gap-2 border-t py-4"
-    >
-      <div className="flex items-center gap-3.5">
-        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border">
-          <HashIcon aria-hidden="true" className="size-[18px] text-foreground" />
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="text-sm/5 font-medium">New Slack channels</h2>
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
-            {autoSyncLine({
-              on: autoSync.on,
-              canChange,
-              connectedByName: workspace.connectedByName,
-            })}
-          </p>
-        </div>
-        {view.switchingAutoSync ? (
-          <span id={savingId} className="sr-only">
-            Saving…
-          </span>
-        ) : null}
-        <Switch
-          aria-label="Link new Slack channels automatically"
-          aria-describedby={view.switchingAutoSync ? `${lineId} ${savingId}` : lineId}
-          checked={autoSync.on}
-          // Off-limits for a member and while a turn is out, it stays focusable.
-          unavailable={!canChange || view.switchingAutoSync}
-          onCheckedChange={turn}
-        />
-      </div>
-      {failure === null ? null : (
-        <FailureLine
-          className="pl-[50px]"
-          text={failure.notice}
-          announce={announceFailure}
-          onTryAgain={failure.canRetry ? () => turn(failure.on) : undefined}
-        />
-      )}
-    </section>
+    <SlackSwitchRow
+      title="New Slack channels"
+      description={autoSyncLine({
+        on: autoSync.on,
+        canChange,
+        connectedByName: workspace.connectedByName,
+      })}
+      switchLabel="Link new Slack channels automatically"
+      checked={autoSync.on}
+      unavailable={!canChange || view.switchingAutoSync}
+      saving={view.switchingAutoSync}
+      onCheckedChange={turn}
+      icon={<HashIcon aria-hidden="true" className="size-[18px] text-foreground" />}
+      failure={
+        failure === null
+          ? null
+          : {
+              notice: failure.notice,
+              onTryAgain: failure.canRetry ? () => turn(failure.on) : undefined,
+            }
+      }
+      dataAttr={{ "data-auto-sync": autoSync.on ? "on" : "off" }}
+    />
   );
 }
 

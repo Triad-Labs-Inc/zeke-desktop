@@ -1,6 +1,13 @@
 import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
 import { type ReactNode, useCallback, useMemo } from "react";
-import { isConversation, namesInWords, othersIn, placeName } from "../lib/conversations.ts";
+import {
+  isConversation,
+  isSyncedSlackDm,
+  namesInWords,
+  othersIn,
+  placeName,
+  slackPeopleIn,
+} from "../lib/conversations.ts";
 import { channelKeepOf, keptForLineOf } from "../lib/messageRetention.ts";
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -18,6 +25,7 @@ import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { useListPreviewing } from "./link-preview.tsx";
+import { SlackDmHistoryLine } from "./slack-dm-history.tsx";
 import { SlackHistoryContext } from "./slack-history.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
 import {
@@ -306,6 +314,17 @@ function MessageList({
     [unsentReplies, openThreadId],
   );
 
+  const syncedDm = isConversation(channel) && isSyncedSlackDm(channel) ? channel : null;
+  const hasLoadedOrMessages = view.messages.length > 0 || view.status === "loaded";
+  const showDmHistoryLine = syncedDm !== null && !view.hasOlder && hasLoadedOrMessages;
+  const oldestSlackSentAt = useMemo(
+    () =>
+      showDmHistoryLine
+        ? (view.messages.find((message) => message.slackHistory === true)?.sentAt ?? null)
+        : null,
+    [showDmHistoryLine, view.messages],
+  );
+
   return (
     <section
       ref={scroller}
@@ -324,13 +343,20 @@ function MessageList({
         data-reacting-blocked={canPost && editBlocked !== null ? "" : undefined}
         {...bar.handlers}
       >
-        {view.messages.length > 0 || view.status === "loaded" || view.hasOlder ? (
+        {hasLoadedOrMessages || view.hasOlder ? (
           <OlderMessages
             hasOlder={view.hasOlder}
             olderStatus={view.olderStatus}
             noun="messages"
-            start={startOf(channel, entry.accountId)}
+            start={syncedDm !== null ? null : startOf(channel, entry.accountId)}
             onLoad={loadOlder}
+          />
+        ) : null}
+        {showDmHistoryLine ? (
+          <SlackDmHistoryLine
+            conversation={syncedDm}
+            viewerId={entry.accountId}
+            oldestSlackSentAt={oldestSlackSentAt}
           />
         ) : null}
         <KeptForLine
@@ -348,7 +374,7 @@ function MessageList({
                           messages={view.messages}
                           newAfterSequence={newAfterSequence}
                           olderToLoad={view.hasOlder}
-                          slackHistoryLine
+                          slackHistoryLine={syncedDm === null}
                           viewerId={entry.accountId}
                           threadOf={threadOf}
                           editing={listEditing}
@@ -436,14 +462,20 @@ function startOf(channel: ChannelEntry, viewerId: string): ReactNode {
       </>
     );
   }
-  const others = othersIn(channel, viewerId);
-  if (others.length === 0) {
+  if (channel.conversation.isNotes) {
+    return "This is the start of your notes. Only you can see them.";
+  }
+  const otherNames = [
+    ...othersIn(channel, viewerId).map((person) => person.name),
+    ...slackPeopleIn(channel).map((person) => person.name),
+  ];
+  if (otherNames.length === 0) {
     return "This is the start of your notes. Only you can see them.";
   }
   return (
     <>
       This is the start of your conversation with{" "}
-      <span className="wrap-anywhere">{namesInWords(others.map((person) => person.name))}</span>.
+      <span className="wrap-anywhere">{namesInWords(otherNames)}</span>.
     </>
   );
 }
