@@ -212,6 +212,25 @@ describe("Keep messages in Settings", () => {
     );
   });
 
+  it("keeps its choice while a shorter one asks, with no warning from React or the select", async () => {
+    // History and Storage are siblings of one workspace: each needs a key
+    // of its own. The select moves only with the server's answer, and says
+    // so to UI SDK (`details.cancel()`) rather than leaving its value behind.
+    const error = vi.spyOn(console, "error");
+    const warn = vi.spyOn(console, "warn");
+    const zeke = renderApp({ estimate: estimateOf(1, 0, 0) });
+    const page = await openMessagesSettings(zeke);
+    const user = userEvent.setup();
+    await chooseInSelect(user, page, "90 days");
+    const dialog = await screen.findByRole("alertdialog", { name: "Keep messages for 90 days?" });
+    expect(within(page).getByRole("combobox", { name: "Keep messages" }).textContent).toContain(
+      "Forever",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const said = [...error.mock.calls, ...warn.mock.calls].map((call) => String(call[0]));
+    expect(said.filter((line) => /same key|\[ui-sdk\]/.test(line))).toEqual([]);
+  });
+
   it("is not offered to someone who may not change it", async () => {
     // A member's section says so; the server decides in any case.
     const zeke = renderApp({ role: "member" });

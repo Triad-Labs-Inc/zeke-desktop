@@ -73,7 +73,7 @@ export function MessagesSettings({ workspaces }: { workspaces: WorkspacesControl
       </SettingsGroup>
       {canChangeMessageRetention(selected.workspace.role) ? (
         <HistorySettings
-          key={`${accountId}:${workspaceId}`}
+          key={`history:${accountId}:${workspaceId}`}
           accountId={accountId}
           workspaceId={workspaceId}
           workspaceName={selected.workspace.name}
@@ -82,7 +82,7 @@ export function MessagesSettings({ workspaces }: { workspaces: WorkspacesControl
       ) : null}
       {canSeeStorage(selected.workspace.role) ? (
         <StorageSettings
-          key={`${accountId}:${workspaceId}`}
+          key={`storage:${accountId}:${workspaceId}`}
           accountId={accountId}
           workspaceId={workspaceId}
         />
@@ -118,7 +118,10 @@ function HistorySettings({
   const [asking, setAsking] = useState<KeepMessagesRequest | null>(null);
   const save = (choice: RetentionChoice) =>
     window.zeke.setWorkspaceMessageRetention(accountId, workspaceId, choice);
-  const choose = (value: string | null) => {
+  const choose = (value: string | null, details: { cancel: () => void }) => {
+    // The select moves only with the view after the server's answer, never
+    // with the press: a shorter choice asks first, and a save can fail.
+    details.cancel();
     if (!isRetentionChoice(value) || value === keep) {
       return;
     }
