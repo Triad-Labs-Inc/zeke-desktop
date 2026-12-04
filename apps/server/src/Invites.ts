@@ -1,26 +1,39 @@
 import {
   acceptInvite,
+  createWorkspaceEmailInvites,
   createWorkspaceInvite,
   type Database,
+  type EmailWorkspaceInviteDetails,
   findInviteByCodeHash,
   listLiveWorkspaceInvites,
+  resendWorkspaceInvite,
+  revokeFailedEmailInvites,
   revokeWorkspaceInvite,
   type WorkspaceInviteDetails,
   type WorkspaceMember,
   type WorkspaceOfMember,
 } from "@zeke/db";
 import {
+  canCreateInvite,
+  canManageInvites,
+  EmailInvitesDisabled,
+  EmailInviteSendFailed,
+  emailInviteTryLaterMessage,
   type GrantableRole,
   InviteNotFound,
   invitePageLink,
   type InvalidWorkspaceRequest,
+  normalizeInviteEmail,
   SlackPersonNotFound,
+  TooManyEmailInvites,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
+import { Email, type EmailSendErrorKind } from "./email/Email.ts";
+import { renderInviteEmail, workspaceInviteIdempotencyKey } from "./email/inviteEmailTemplate.ts";
 import { deadInviteSentence } from "./inviteCodes.ts";
 import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
 import {
@@ -57,17 +70,46 @@ const invitesUnavailable = new WorkspacesUnavailable({
   message: "Invites are not available on this server right now.",
 });
 
+const emailInvitesDisabled = new EmailInvitesDisabled({
+  message: "Email invites are not set up on this server.",
+});
+
+const tooManyEmailInvites = new TooManyEmailInvites({
+  message: emailInviteTryLaterMessage,
+});
+
+/** Maps a provider-agnostic {@link EmailSendErrorKind} to plain-language invite copy. */
+const emailSendErrorMessage: Readonly<Record<EmailSendErrorKind, string>> = {
+  suppressed: "This address can't receive invite emails.",
+  "invalid-recipient": "Not a valid email address.",
+  "rate-limited": emailInviteTryLaterMessage,
+  unavailable: emailInviteTryLaterMessage,
+};
+
+/** Max concurrent PostHog email API calls per batch request (stays under Workers' 6-connection limit). */
+const emailSendConcurrency = 5;
+
+/** Outcome of sending a batch of email invites. */
+export interface EmailInvitesBatchOutcome {
+  readonly sent: ReadonlyArray<EmailWorkspaceInviteDetails>;
+  readonly alreadyMembers: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<{ readonly email: string; readonly message: string }>;
+}
+
 /**
- * Invite links. The routes in `inviteRoutes.ts` use this service;
- * `Server.ts` picks the implementation, and tests provide their own.
+ * Invite links and email invites. The routes in `inviteRoutes.ts` use this
+ * service; `Server.ts` picks the implementation, and tests provide their own.
  *
- * Creating, listing and revoking take the `WorkspaceMember` from
- * `Workspaces.memberOf`. Previewing and accepting start from the code, which
- * is the capability: see `invites.ts` in `@zeke/db`.
+ * Creating, listing, sending, resending and revoking take the `WorkspaceMember`
+ * from `Workspaces.memberOf`. Previewing and accepting start from the code,
+ * which is the capability: see `invites.ts` in `@zeke/db`.
  */
 export class Invites extends Context.Service<
   Invites,
   {
+    /** Whether the server is configured to send email invites. */
+    readonly emailEnabled: boolean;
+
     /**
      * Creates a link that gives `role`, and returns it with the whole link
      * to share, which only this answer ever holds.
@@ -89,7 +131,53 @@ export class Invites extends Context.Service<
       | WorkspacesUnavailable
     >;
 
-    /** The workspace's live links, for the owner and admins. */
+    /**
+     * Creates and emails single-use 7-day invites to every recipient not
+     * already an active workspace member. `admit(count)` checks the
+     * workspace's rate-limit window after role, date and configuration checks.
+     * Revokes any freshly created invite row whose email fails to send or is
+     * interrupted mid-batch so no phantom live invite remains.
+     */
+    readonly sendByEmail: (
+      member: WorkspaceMember,
+      input: {
+        readonly emails: ReadonlyArray<string>;
+        readonly role: GrantableRole;
+        readonly guestAccessEndsAt: Date | null;
+      },
+      admit: (count: number) => Effect.Effect<boolean>,
+    ) => Effect.Effect<
+      EmailInvitesBatchOutcome,
+      | WorkspaceNotFound
+      | WorkspaceActionNotAllowed
+      | InvalidWorkspaceRequest
+      | EmailInvitesDisabled
+      | TooManyEmailInvites
+      | WorkspacesUnavailable
+    >;
+
+    /**
+     * Manually resends a live email invite: revokes the old invite, creates a
+     * fresh single-use 7-day invite, and emails the fresh link. If sending
+     * fails or is interrupted, revokes the newly created invite row and fails
+     * with `EmailInviteSendFailed`.
+     */
+    readonly resend: (
+      member: WorkspaceMember,
+      rawInviteId: string,
+      admit: Effect.Effect<boolean>,
+    ) => Effect.Effect<
+      EmailWorkspaceInviteDetails,
+      | WorkspaceNotFound
+      | WorkspaceActionNotAllowed
+      | InviteNotFound
+      | EmailInvitesDisabled
+      | TooManyEmailInvites
+      | EmailInviteSendFailed
+      | WorkspacesUnavailable
+    >;
+
+    /** The workspace's live links and email invites, for the owner and admins. */
     readonly list: (
       member: WorkspaceMember,
     ) => Effect.Effect<
@@ -138,7 +226,10 @@ export class Invites extends Context.Service<
    * invites are not available.
    */
   static readonly unavailable = Invites.of({
+    emailEnabled: false,
     create: () => Effect.fail(invitesUnavailable),
+    sendByEmail: () => Effect.fail(invitesUnavailable),
+    resend: () => Effect.fail(invitesUnavailable),
     list: () => Effect.fail(invitesUnavailable),
     revoke: () => Effect.fail(invitesUnavailable),
     preview: () => Effect.fail(invitesUnavailable),
@@ -147,12 +238,52 @@ export class Invites extends Context.Service<
 
   /**
    * For a server with a database, whose invite links start with
-   * `publicOrigin` (see `publicOrigin.ts`).
+   * `publicOrigin` (see `publicOrigin.ts`), and optional transactional email
+   * sender (`Email.disabled` when unconfigured).
    */
-  static readonly fromDatabase = (database: Database["Service"], publicOrigin: string) => {
+  static readonly fromDatabase = (
+    database: Database["Service"],
+    publicOrigin: string,
+    email: Email["Service"] = Email.disabled,
+  ) => {
     const run = runOn(database);
 
+    const deliverInvite = (input: {
+      readonly invite: EmailWorkspaceInviteDetails;
+      readonly workspaceName: string;
+      readonly inviterName: string | null;
+      readonly code: string;
+    }) => {
+      const rendered = renderInviteEmail({
+        workspaceName: input.workspaceName,
+        inviterName: input.inviterName,
+        role: input.invite.role,
+        guestAccessEndsAt: input.invite.guestAccessEndsAt,
+        link: invitePageLink(publicOrigin, input.code),
+      });
+      return email.send({
+        templateKey: rendered.templateKey,
+        to: input.invite.email,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        idempotencyKey: workspaceInviteIdempotencyKey(input.invite.id),
+        sensitive: true,
+      });
+    };
+
+    const cleanUpFailed = (member: WorkspaceMember, inviteIds: ReadonlyArray<string>) =>
+      inviteIds.length === 0
+        ? Effect.void
+        : run(revokeFailedEmailInvites(member, inviteIds)).pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning("Revoking failed email invite rows after send failure failed."),
+            ),
+          );
+
     return Invites.of({
+      emailEnabled: email.enabled,
+
       create: (member, input) =>
         Effect.gen(function* () {
           const code = yield* generateOneTimeValue;
@@ -167,6 +298,150 @@ export class Invites extends Context.Service<
             SlackPersonMissing: () => Effect.fail(slackPersonNotFound),
           }),
         ),
+
+      sendByEmail: (member, input, admit) =>
+        Effect.gen(function* () {
+          if (!canCreateInvite(member.role, input.role)) {
+            return yield* workspaceActionNotAllowed;
+          }
+          if (
+            input.guestAccessEndsAt !== null &&
+            (input.role !== "guest" || input.guestAccessEndsAt.getTime() <= Date.now())
+          ) {
+            return yield* invalidGuestAccessEnd;
+          }
+          if (!email.enabled) {
+            return yield* emailInvitesDisabled;
+          }
+
+          const uniqueEmails = [...new Set(input.emails.map(normalizeInviteEmail))];
+          if (!(yield* admit(uniqueEmails.length))) {
+            return yield* tooManyEmailInvites;
+          }
+
+          const codeByEmail = new Map<string, string>();
+          const recipients: Array<{ readonly email: string; readonly codeHash: string }> = [];
+          for (const address of uniqueEmails) {
+            const code = yield* generateOneTimeValue;
+            const codeHash = yield* hashOneTimeValue(code);
+            codeByEmail.set(address, code);
+            recipients.push({ email: address, codeHash });
+          }
+
+          const batch = yield* run(
+            createWorkspaceEmailInvites(member, {
+              role: input.role,
+              guestAccessEndsAt: input.guestAccessEndsAt,
+              recipients,
+            }),
+          ).pipe(
+            Effect.catchTags({
+              ...writeFailures,
+              InvalidGuestAccessEnd: () => Effect.fail(invalidGuestAccessEnd),
+              EmailInviteLimitReached: () => Effect.fail(tooManyEmailInvites),
+            }),
+          );
+
+          const sentIds = new Set<string>();
+          const deliveryResults = yield* Effect.forEach(
+            batch.created,
+            (invite) => {
+              const code = codeByEmail.get(invite.email);
+              if (code === undefined) {
+                return Effect.die(new Error("Created email invite is missing its code."));
+              }
+              return deliverInvite({
+                invite,
+                workspaceName: batch.workspaceName,
+                inviterName: batch.inviterName,
+                code,
+              }).pipe(
+                Effect.tap(() => Effect.sync(() => void sentIds.add(invite.id))),
+                Effect.as({ ok: true as const, invite }),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    ok: false as const,
+                    inviteId: invite.id,
+                    email: invite.email,
+                    message: emailSendErrorMessage[error.kind],
+                  }),
+                ),
+              );
+            },
+            { concurrency: emailSendConcurrency },
+          ).pipe(
+            Effect.onInterrupt(() =>
+              cleanUpFailed(
+                member,
+                batch.created
+                  .filter((invite) => !sentIds.has(invite.id))
+                  .map((invite) => invite.id),
+              ),
+            ),
+          );
+
+          const sent: Array<EmailWorkspaceInviteDetails> = [];
+          const failed: Array<{ readonly email: string; readonly message: string }> = [];
+          const failedIds: Array<string> = [];
+          for (const result of deliveryResults) {
+            if (result.ok) {
+              sent.push(result.invite);
+            } else {
+              failedIds.push(result.inviteId);
+              failed.push({ email: result.email, message: result.message });
+            }
+          }
+
+          yield* cleanUpFailed(member, failedIds);
+
+          return {
+            sent,
+            alreadyMembers: batch.alreadyMembers,
+            failed,
+          };
+        }),
+
+      resend: (member, rawInviteId, admit) =>
+        Effect.gen(function* () {
+          if (!canManageInvites(member.role)) {
+            return yield* workspaceActionNotAllowed;
+          }
+          if (!email.enabled) {
+            return yield* emailInvitesDisabled;
+          }
+          if (!(yield* admit)) {
+            return yield* tooManyEmailInvites;
+          }
+          const code = yield* generateOneTimeValue;
+          const codeHash = yield* hashOneTimeValue(code);
+          const resent = yield* run(
+            resendWorkspaceInvite(member, { inviteId: rawInviteId, codeHash }),
+          ).pipe(
+            Effect.catchTags({
+              ...writeFailures,
+              WorkspaceInviteNotFound: () => Effect.fail(inviteNotFound),
+              EmailInviteLimitReached: () => Effect.fail(tooManyEmailInvites),
+            }),
+          );
+          yield* deliverInvite({
+            invite: resent.invite,
+            workspaceName: resent.workspaceName,
+            inviterName: resent.inviterName,
+            code,
+          }).pipe(
+            Effect.onInterrupt(() => cleanUpFailed(member, [resent.invite.id])),
+            Effect.catch((error) =>
+              cleanUpFailed(member, [resent.invite.id]).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new EmailInviteSendFailed({ message: emailSendErrorMessage[error.kind] }),
+                  ),
+                ),
+              ),
+            ),
+          );
+          return resent.invite;
+        }),
 
       list: (member) =>
         run(listLiveWorkspaceInvites(member)).pipe(

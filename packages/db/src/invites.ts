@@ -1,3 +1,4 @@
+import { emailInvitesPerUserWindow, emailInviteWindowSeconds } from "@zeke/shared/inviteEmails";
 import { retentionForever } from "@zeke/shared/messageRetention";
 import type { GrantableRole } from "@zeke/shared";
 import {
@@ -6,7 +7,7 @@ import {
   isAlwaysInGeneral,
   isSingleUseInvite,
 } from "@zeke/shared/workspacePermissions";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -30,12 +31,13 @@ import {
 } from "./schema.ts";
 import { endSlackMatchesOf, SlackPersonMissing } from "./slackPeople.ts";
 import {
+  activeMember,
   addToGeneralChannel,
   InvalidGuestAccessEnd,
   isInTheFuture,
   lockActor,
   lockMemberRows,
-  type NotAWorkspaceMember,
+  NotAWorkspaceMember,
   restoreConversations,
   uuidShape,
   type WorkspaceMember,
@@ -72,7 +74,20 @@ export interface WorkspaceInviteDetails {
    * Members, or `null`. Kept only for one of this workspace's roster.
    */
   readonly slackPersonId: string | null;
+  /** Normalized recipient email address for an email invite, or `null` for a copyable link. */
+  readonly email: string | null;
 }
+
+/** An email invite row, whose recipient address is always non-null. */
+export interface EmailWorkspaceInviteDetails extends WorkspaceInviteDetails {
+  readonly email: string;
+}
+
+/** The acting user reached the cross-workspace hourly email invite cap. */
+export class EmailInviteLimitReached extends Schema.TaggedError<
+  EmailInviteLimitReached,
+  { readonly brand: unique symbol }
+>()("EmailInviteLimitReached", {}) {}
 
 /**
  * The code is unknown, expired, revoked or used up, or it is a guest link
@@ -96,14 +111,19 @@ export class WorkspaceInviteNotFound extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("WorkspaceInviteNotFound", {}) {}
 
-const inviteDetailsColumns = {
+const inviteRowColumns = {
   id: workspaceInvites.id,
   role: workspaceInvites.role,
   createdAt: workspaceInvites.createdAt,
   expiresAt: workspaceInvites.expiresAt,
   guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
-  createdByName: users.name,
   slackPersonId: workspaceInvites.slackPersonId,
+  email: workspaceInvites.email,
+};
+
+const inviteDetailsColumns = {
+  ...inviteRowColumns,
+  createdByName: users.name,
 };
 
 /** Invites with their creator's name, on the database or inside a transaction. */
@@ -113,6 +133,75 @@ const selectInviteDetails = (db: EffectPgDatabase | Transaction) =>
     .from(workspaceInvites)
     .leftJoin(users, eq(users.id, workspaceInvites.createdBy))
     .$dynamic();
+
+/** Locks the actor and verifies role and optional future guest end date. */
+const requireCanCreateInvite = (
+  tx: Transaction,
+  member: WorkspaceMember,
+  role: GrantableRole,
+  guestAccessEndsAt: Date | null,
+) =>
+  Effect.gen(function* () {
+    const actor = yield* lockActor(tx, member);
+    if (!canCreateInvite(actor.role, role)) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    if (guestAccessEndsAt !== null) {
+      if (role !== "guest" || !(yield* isInTheFuture(tx, guestAccessEndsAt))) {
+        return yield* new InvalidGuestAccessEnd();
+      }
+    }
+    return actor;
+  });
+
+/** Reads a user's display name inside a transaction, or `null` if deleted. */
+const readUserName = (tx: Transaction, userId: string) =>
+  tx
+    .select({ name: users.name })
+    .from(users)
+    .where(eq(users.id, userId))
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.name ?? null),
+    );
+
+/**
+ * Enforces the durable cross-workspace per-user hourly cap on outbound email
+ * invites. Serializes concurrent batches by the same user with a
+ * transaction-scoped advisory lock taken after `lockActor` (no code holding
+ * this lock waits for a member or invite row, so it preserves the lock order).
+ */
+/**
+ * Postgres advisory lock namespace for per-user email invite rate limiting
+ * (follows `messageFileUploads.ts` = 7301, `slackLock.ts` = 7302, `customEmoji.ts` = 7303).
+ */
+const emailInviteUserLockNamespace = 7304;
+
+const enforceUserEmailInviteLimit = (tx: Transaction, userId: string, adding: number) =>
+  adding <= 0
+    ? Effect.void
+    : Effect.gen(function* () {
+        yield* tx
+          .execute(
+            sql`select pg_advisory_xact_lock(${emailInviteUserLockNamespace}, hashtext(${userId}))`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        const [counts] = yield* tx
+          .select({ sentRecently: sql<number>`count(*)::int` })
+          .from(workspaceInvites)
+          .where(
+            and(
+              eq(workspaceInvites.createdBy, userId),
+              isNotNull(workspaceInvites.email),
+              sql`${workspaceInvites.createdAt} > now() - make_interval(secs => ${emailInviteWindowSeconds})`,
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if ((counts?.sentRecently ?? 0) + adding > emailInvitesPerUserWindow) {
+          return yield* new EmailInviteLimitReached();
+        }
+        return undefined;
+      });
 
 /**
  * Creates an invite link to the member's workspace that gives `role`.
@@ -151,15 +240,12 @@ export const createWorkspaceInvite = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const actor = yield* lockActor(tx, member);
-        if (!canCreateInvite(actor.role, input.role)) {
-          return yield* new WorkspaceRoleNotAllowed();
-        }
-        if (input.guestAccessEndsAt !== null) {
-          if (input.role !== "guest" || !(yield* isInTheFuture(tx, input.guestAccessEndsAt))) {
-            return yield* new InvalidGuestAccessEnd();
-          }
-        }
+        const actor = yield* requireCanCreateInvite(
+          tx,
+          member,
+          input.role,
+          input.guestAccessEndsAt,
+        );
         const slackPersonId = input.slackPersonId ?? null;
         if (slackPersonId !== null) {
           const [person] = uuidShape.test(slackPersonId)
@@ -288,6 +374,263 @@ export const revokeWorkspaceInvite = (
     );
   }).pipe(Effect.withSpan("revokeWorkspaceInvite"));
 
+/** One recipient for {@link createWorkspaceEmailInvites}: normalized email and fresh code hash. */
+export interface EmailInviteRecipient {
+  readonly email: string;
+  readonly codeHash: string;
+}
+
+/** Result of {@link createWorkspaceEmailInvites}. */
+export interface CreatedWorkspaceEmailInvites {
+  readonly workspaceName: string;
+  readonly inviterName: string | null;
+  readonly alreadyMembers: ReadonlyArray<string>;
+  readonly created: ReadonlyArray<EmailWorkspaceInviteDetails>;
+}
+
+/**
+ * Creates single-use email invites in one transaction for every recipient
+ * address not already belonging to an active member of the workspace.
+ * Addresses already belonging to active members are returned in
+ * `alreadyMembers` without creating invite rows. Also enforces the durable
+ * cross-workspace per-user hourly cap ({@link EmailInviteLimitReached}).
+ */
+export const createWorkspaceEmailInvites = (
+  member: WorkspaceMember,
+  input: {
+    readonly role: GrantableRole;
+    readonly guestAccessEndsAt: Date | null;
+    readonly recipients: ReadonlyArray<EmailInviteRecipient>;
+  },
+): Effect.Effect<
+  CreatedWorkspaceEmailInvites,
+  | NotAWorkspaceMember
+  | WorkspaceRoleNotAllowed
+  | InvalidGuestAccessEnd
+  | EmailInviteLimitReached
+  | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* requireCanCreateInvite(
+          tx,
+          member,
+          input.role,
+          input.guestAccessEndsAt,
+        );
+        const [workspace] = yield* tx
+          .select({ name: workspaces.name })
+          .from(workspaces)
+          .where(eq(workspaces.id, member.workspaceId))
+          .pipe(Effect.mapError(toDatabaseError));
+        if (workspace === undefined) {
+          return yield* new NotAWorkspaceMember();
+        }
+        const inviterName = yield* readUserName(tx, actor.userId);
+
+        const recipientEmails = input.recipients.map((recipient) => recipient.email);
+        const activeMemberRows =
+          recipientEmails.length === 0
+            ? []
+            : yield* tx
+                .select({ email: sql<string>`lower(${users.email})` })
+                .from(workspaceMembers)
+                .innerJoin(users, eq(users.id, workspaceMembers.userId))
+                .where(
+                  and(
+                    eq(workspaceMembers.workspaceId, member.workspaceId),
+                    activeMember,
+                    inArray(sql`lower(${users.email})`, recipientEmails),
+                  ),
+                )
+                .pipe(Effect.mapError(toDatabaseError));
+        const activeEmailSet = new Set(activeMemberRows.map((row) => row.email));
+
+        const alreadyMembers: Array<string> = [];
+        const toInsert: Array<EmailInviteRecipient> = [];
+        for (const recipient of input.recipients) {
+          if (activeEmailSet.has(recipient.email)) {
+            alreadyMembers.push(recipient.email);
+          } else {
+            toInsert.push(recipient);
+          }
+        }
+
+        yield* enforceUserEmailInviteLimit(tx, actor.userId, toInsert.length);
+
+        const insertedRows =
+          toInsert.length === 0
+            ? []
+            : yield* tx
+                .insert(workspaceInvites)
+                .values(
+                  toInsert.map((recipient) => ({
+                    workspaceId: member.workspaceId,
+                    role: input.role,
+                    codeHash: recipient.codeHash,
+                    createdBy: actor.userId,
+                    guestAccessEndsAt: input.guestAccessEndsAt,
+                    email: recipient.email,
+                  })),
+                )
+                .returning(inviteRowColumns)
+                .pipe(Effect.mapError(toDatabaseError));
+
+        const created: Array<EmailWorkspaceInviteDetails> = [];
+        for (const row of insertedRows) {
+          if (row.email === null) {
+            return yield* Effect.die(new Error("Created an email invite without an email."));
+          }
+          created.push({ ...row, email: row.email, createdByName: inviterName });
+        }
+
+        return {
+          workspaceName: workspace.name,
+          inviterName,
+          alreadyMembers,
+          created,
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("createWorkspaceEmailInvites"));
+
+/** Result of {@link resendWorkspaceInvite}. */
+export interface ResentWorkspaceInvite {
+  readonly workspaceName: string;
+  readonly inviterName: string | null;
+  readonly invite: EmailWorkspaceInviteDetails;
+}
+
+/**
+ * Replaces one live email invite with a fresh single-use 7-day invite for
+ * the same recipient, role and optional guest end date, and revokes the old
+ * invite in the same transaction so the old link stops working immediately.
+ * Locks the invite row before the actor's member row (lock order in
+ * `workspaces.ts`). Only someone who may create that invite's role
+ * (`canCreateInvite`) may resend it.
+ */
+export const resendWorkspaceInvite = (
+  member: WorkspaceMember,
+  input: { readonly inviteId: string; readonly codeHash: string },
+): Effect.Effect<
+  ResentWorkspaceInvite,
+  | NotAWorkspaceMember
+  | WorkspaceRoleNotAllowed
+  | WorkspaceInviteNotFound
+  | EmailInviteLimitReached
+  | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const isUuid = uuidShape.test(input.inviteId);
+    const thisInvite = and(
+      eq(workspaceInvites.id, input.inviteId),
+      eq(workspaceInvites.workspaceId, member.workspaceId),
+    );
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        // Invite row first, then actor's member row: the lock order in `workspaces.ts`.
+        if (isUuid) {
+          yield* tx
+            .select({ id: workspaceInvites.id })
+            .from(workspaceInvites)
+            .where(thisInvite)
+            .for("update")
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        const actor = yield* lockActor(tx, member);
+        if (!canManageInvites(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (!isUuid) {
+          return yield* new WorkspaceInviteNotFound();
+        }
+        const [existing] = yield* tx
+          .select({
+            id: workspaceInvites.id,
+            role: workspaceInvites.role,
+            email: workspaceInvites.email,
+            guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
+            slackPersonId: workspaceInvites.slackPersonId,
+            workspaceName: workspaces.name,
+            isLive: sql<boolean>`${isLiveInvite}`,
+          })
+          .from(workspaceInvites)
+          .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
+          .where(thisInvite)
+          .pipe(Effect.mapError(toDatabaseError));
+        if (existing === undefined || !existing.isLive || existing.email === null) {
+          return yield* new WorkspaceInviteNotFound();
+        }
+        if (!canCreateInvite(actor.role, existing.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        yield* enforceUserEmailInviteLimit(tx, actor.userId, 1);
+        yield* tx
+          .update(workspaceInvites)
+          .set({ revokedAt: sql`now()` })
+          .where(eq(workspaceInvites.id, existing.id))
+          .pipe(Effect.mapError(toDatabaseError));
+        const inviterName = yield* readUserName(tx, actor.userId);
+        const [created] = yield* tx
+          .insert(workspaceInvites)
+          .values({
+            workspaceId: member.workspaceId,
+            role: existing.role,
+            codeHash: input.codeHash,
+            createdBy: actor.userId,
+            guestAccessEndsAt: existing.guestAccessEndsAt,
+            slackPersonId: existing.slackPersonId,
+            email: existing.email,
+          })
+          .returning(inviteRowColumns)
+          .pipe(Effect.mapError(toDatabaseError));
+        if (created === undefined) {
+          return yield* Effect.die(new Error("Resending an invite returned no row."));
+        }
+        return {
+          workspaceName: existing.workspaceName,
+          inviterName,
+          invite: { ...created, email: existing.email, createdByName: inviterName },
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("resendWorkspaceInvite"));
+
+/**
+ * Revokes freshly created email invite rows whose delivery failed at the mail
+ * provider so no phantom live invite row remains. Scoped to the member's
+ * workspace and email invite rows only; safe to call even if the actor's role
+ * changed while sending.
+ */
+export const revokeFailedEmailInvites = (
+  member: WorkspaceMember,
+  inviteIds: ReadonlyArray<string>,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const validIds = inviteIds.filter((id) => uuidShape.test(id));
+    if (validIds.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(workspaceInvites)
+      .set({ revokedAt: sql`now()` })
+      .where(
+        and(
+          eq(workspaceInvites.workspaceId, member.workspaceId),
+          inArray(workspaceInvites.id, validIds),
+          isNotNull(workspaceInvites.email),
+          isLiveInvite,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("revokeFailedEmailInvites"));
+
 /**
  * What a live invite is for: its workspace's name and the role it gives.
  * Needs no sign-in: the code is the capability (see the top of this file).
@@ -398,6 +741,7 @@ export const acceptInvite = (input: {
             role: workspaceInvites.role,
             guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
             slackPersonId: workspaceInvites.slackPersonId,
+            email: workspaceInvites.email,
             isLive: sql<boolean>`${isLiveInvite}`,
           })
           .from(workspaceInvites)
@@ -482,7 +826,7 @@ export const acceptInvite = (input: {
         // write holds no Slack row while it waits for a channel.
         yield* endSlackMatchesOf(tx, invite.workspaceId, input.userId);
 
-        if (isSingleUseInvite(invite.role, invite.slackPersonId !== null)) {
+        if (isSingleUseInvite(invite.role, invite.slackPersonId !== null, invite.email !== null)) {
           yield* tx
             .update(workspaceInvites)
             .set({ usedAt: sql`now()` })

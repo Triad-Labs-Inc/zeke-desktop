@@ -8,7 +8,12 @@ import {
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
 } from "../src/CustomEmoji.ts";
-import { InviteNotFound } from "../src/Invites.ts";
+import {
+  EmailInvitesDisabled,
+  EmailInviteSendFailed,
+  InviteNotFound,
+  TooManyEmailInvites,
+} from "../src/Invites.ts";
 import {
   DownloadingTooFast,
   FileNotFound,
@@ -64,6 +69,9 @@ describe("refusalStatuses", () => {
       new WorkspaceNotFound({ message: "" }),
       new MemberNotFound({ message: "" }),
       new InviteNotFound({ message: "" }),
+      new EmailInvitesDisabled({ message: "" }),
+      new TooManyEmailInvites({ message: "" }),
+      new EmailInviteSendFailed({ message: "" }),
       new ChannelNotFound({ message: "" }),
       new ChannelNameTaken({ message: "" }),
       new ConversationPersonGone({ message: "" }),

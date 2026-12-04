@@ -51,13 +51,29 @@ export const isMissingRoomMethod =
  * Background work goes to the request's `waitUntil`, so the Worker answers
  * at once and is not cut off before the room has been told.
  *
- * A room still on code from before `admitReaction`, `admitSlackDownload`
- * or `admitSlackReads` (a deploy in progress) admits the reaction, the
- * download or the ask: that one failure, told apart by
- * {@link isMissingRoomMethod}, lets them through uncounted for those
- * few minutes; every other failure refuses them (`Rooms.admitReaction`,
- * `Rooms.admitSlackDownload`, `Rooms.admitSlackReads`).
+ * A room still on code from before `admitReaction`, `admitSlackDownload`,
+ * `admitSlackReads` or `admitEmailInvites` (a deploy in progress) admits the
+ * request: that one failure, told apart by {@link isMissingRoomMethod}, lets
+ * them through uncounted for those few minutes; every other failure refuses
+ * them (`Rooms`).
  */
+const admitUnlessOlderRoom = (
+  call: Effect.Effect<boolean, unknown, RuntimeContext>,
+  method: string,
+  what: string,
+) =>
+  call.pipe(
+    inWorker,
+    // The stub's type says it never fails; it fails with `RpcCallError`.
+    Effect.catchCauseIf(
+      (cause) => isMissingRoomMethod(method)(Cause.squash(cause)),
+      () =>
+        Effect.logWarning(`A room cannot count ${what} yet: it runs older code.`).pipe(
+          Effect.as(true),
+        ),
+    ),
+  );
+
 export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
   Rooms.make({
     forward: (workspaceId, request) => rooms.getByName(workspaceId).fetch(request),
@@ -65,52 +81,33 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
     tell: (workspaceId, command) => rooms.getByName(workspaceId).tell(command).pipe(inWorker),
     online: (workspaceId) => rooms.getByName(workspaceId).onlineUsers().pipe(inWorker),
     admitReaction: (workspaceId, userId) =>
-      rooms
-        .getByName(workspaceId)
-        .admitReaction(userId)
-        .pipe(
-          inWorker,
-          // The stub's type says it never fails; it fails with `RpcCallError`.
-          Effect.catchCauseIf(
-            (cause) => isMissingRoomMethod("admitReaction")(Cause.squash(cause)),
-            () =>
-              Effect.logWarning("A room cannot count reactions yet: it runs older code.").pipe(
-                Effect.as(true),
-              ),
-          ),
-        ),
+      admitUnlessOlderRoom(
+        rooms.getByName(workspaceId).admitReaction(userId),
+        "admitReaction",
+        "reactions",
+      ),
     // A room on code from before the limit fails here, and `Rooms` refuses
     // the read: a preview is a nicety.
     admitLinkPreview: (workspaceId, userId, kind) =>
       rooms.getByName(workspaceId).admitLinkPreview(userId, kind).pipe(inWorker),
     admitSlackDownload: (workspaceId, lease) =>
-      rooms
-        .getByName(workspaceId)
-        .admitSlackDownload(lease)
-        .pipe(
-          inWorker,
-          Effect.catchCauseIf(
-            (cause) => isMissingRoomMethod("admitSlackDownload")(Cause.squash(cause)),
-            () =>
-              Effect.logWarning(
-                "A room cannot count Slack file downloads yet: it runs older code.",
-              ).pipe(Effect.as(true)),
-          ),
-        ),
+      admitUnlessOlderRoom(
+        rooms.getByName(workspaceId).admitSlackDownload(lease),
+        "admitSlackDownload",
+        "Slack file downloads",
+      ),
     admitSlackReads: (workspaceId, userId) =>
-      rooms
-        .getByName(workspaceId)
-        .admitSlackReads(userId)
-        .pipe(
-          inWorker,
-          Effect.catchCauseIf(
-            (cause) => isMissingRoomMethod("admitSlackReads")(Cause.squash(cause)),
-            () =>
-              Effect.logWarning(
-                "A room cannot count asks of reads from Slack yet: it runs older code.",
-              ).pipe(Effect.as(true)),
-          ),
-        ),
+      admitUnlessOlderRoom(
+        rooms.getByName(workspaceId).admitSlackReads(userId),
+        "admitSlackReads",
+        "asks of reads from Slack",
+      ),
+    admitEmailInvites: (workspaceId, count) =>
+      admitUnlessOlderRoom(
+        rooms.getByName(workspaceId).admitEmailInvites(count),
+        "admitEmailInvites",
+        "email invites",
+      ),
     // A room on older code has no lease to end: its failure is logged by `Rooms`.
     releaseSlackDownload: (workspaceId, lease) =>
       rooms.getByName(workspaceId).releaseSlackDownload(lease).pipe(inWorker),

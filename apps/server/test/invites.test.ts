@@ -4,17 +4,25 @@ import {
   AcceptedInvite,
   acceptInvitePath,
   CreatedInvite,
+  EmailInvitesDisabled,
+  EmailInviteSendFailed,
+  EmailInvitesSent,
+  emailInviteTryLaterMessage,
   InvalidWorkspaceRequest,
   InviteList,
   InviteNotFound,
   InvitePreview,
+  InviteResent,
   invitePreviewPath,
   NotSignedIn,
   SignInUnavailable,
+  TooManyEmailInvites,
   Workspace,
   WorkspaceActionNotAllowed,
   WorkspaceList,
+  workspaceEmailInvitesPath,
   workspaceInvitePath,
+  workspaceInviteResendPath,
   workspaceInvitesPath,
   WorkspaceNotFound,
   workspacesPath,
@@ -24,6 +32,7 @@ import {
 import { Effect, Schema } from "effect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { Email, EmailSendError } from "../src/email/Email.ts";
 import { Invites, inviteNotFound } from "../src/Invites.ts";
 import { fakeSignedInAuth, makeTestFetch } from "./testBetterAuth.ts";
 import {
@@ -407,5 +416,396 @@ describe("paths and methods the invite code routes do not serve", () => {
         }
       }
     }),
+  );
+});
+
+/** Extracts the invite code from the link in a rendered email's text body. */
+const emailCodeOf = (text: string) => {
+  const match = /http:\/\/localhost:1337\/invite#([A-Za-z0-9_-]+)/.exec(text);
+  assert.isNotNull(match, `expected invite link in email text: ${text}`);
+  return match[1] ?? "";
+};
+
+describe("email invites and manual resend", () => {
+  it.live(
+    "sends single-use email invites, skips active members, deduplicates, and lets any Google account join once",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const initial = yield* expectJson(
+            yield* team.fetch(workspaceInvitesPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            InviteList,
+          );
+          assert.isTrue(initial.emailEnabled);
+
+          const sent = yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.grace.token, {
+                emails: [
+                  team.linus.user.email.toUpperCase(),
+                  "Alice@Example.com",
+                  "alice@example.com",
+                  "bob@example.com",
+                ],
+                role: "member",
+              }),
+            ),
+            200,
+            EmailInvitesSent,
+          );
+
+          assert.deepStrictEqual(sent.alreadyMembers, [team.linus.user.email.toLowerCase()]);
+          assert.deepStrictEqual(sent.failed, []);
+          assert.deepStrictEqual(
+            sent.sent.map((invite) => invite.email),
+            ["alice@example.com", "bob@example.com"],
+          );
+          assert.strictEqual(sent.invites.length, 2);
+          assert.strictEqual(team.fakeEmail.sent.length, 2);
+
+          const aliceEmail = team.fakeEmail.sent.find((m) => m.to === "alice@example.com");
+          const aliceInvite = sent.sent.find((i) => i.email === "alice@example.com");
+          assert.isDefined(aliceEmail);
+          assert.isDefined(aliceInvite);
+          assert.strictEqual(aliceEmail.templateKey, "workspace-invite");
+          assert.isTrue(aliceEmail.sensitive);
+          assert.strictEqual(aliceEmail.idempotencyKey, `workspace-invite-${aliceInvite.id}`);
+          assert.include(aliceEmail.text, "Grace invited you to join Team on Zeke as a member.");
+
+          // A person with a completely different Google email can accept Alice's link, and it works once.
+          const aliceCode = emailCodeOf(aliceEmail.text);
+          const joiner1 = yield* team.signIn("DifferentEmail");
+          const joiner2 = yield* team.signIn("SecondTry");
+          const joined = yield* expectJson(
+            yield* team.fetch(
+              acceptInvitePath,
+              jsonRequest("POST", joiner1.token, { code: aliceCode }),
+            ),
+            200,
+            AcceptedInvite,
+          );
+          assert.isFalse(joined.alreadyMember);
+          assert.strictEqual(joined.workspace.role, "member");
+          yield* expectJson(
+            yield* team.fetch(
+              acceptInvitePath,
+              jsonRequest("POST", joiner2.token, { code: aliceCode }),
+            ),
+            404,
+            InviteNotFound,
+          );
+
+          // Guest invite includes end date; admin invite is owner-only; member/stranger refused.
+          const futureEnd = new Date(Date.now() + 3 * 24 * 60 * 60_000).toISOString();
+          const guestSent = yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.grace.token, {
+                emails: ["guest-one@example.com"],
+                role: "guest",
+                guestAccessEndsAt: futureEnd,
+              }),
+            ),
+            200,
+            EmailInvitesSent,
+          );
+          assert.strictEqual(guestSent.sent.length, 1);
+          const guestMsg = team.fakeEmail.sent.find((m) => m.to === "guest-one@example.com");
+          assert.isDefined(guestMsg);
+          assert.include(guestMsg.text, "Guest access ends ");
+
+          yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.grace.token, {
+                emails: ["admin-candidate@example.com"],
+                role: "admin",
+              }),
+            ),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.linus.token, {
+                emails: ["someone@example.com"],
+                role: "member",
+              }),
+            ),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.eve.token, { emails: ["bad"], role: "owner" }),
+            ),
+            404,
+            WorkspaceNotFound,
+          );
+
+          // Validation errors answer 400.
+          for (const bad of [
+            { emails: [], role: "member" },
+            { emails: ["not-an-email"], role: "member" },
+            {
+              emails: Array.from({ length: 51 }, (_, i) => `u${i}@example.com`),
+              role: "member",
+            },
+            { emails: ["a@example.com"], role: "owner" },
+            { emails: ["a@example.com"], role: "member", guestAccessEndsAt: futureEnd },
+            {
+              emails: ["a@example.com"],
+              role: "guest",
+              guestAccessEndsAt: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ]) {
+            yield* expectJson(
+              yield* team.fetch(
+                workspaceEmailInvitesPath(team.workspaceId),
+                jsonRequest("POST", team.ada.token, bad),
+              ),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "cleans up failed email invite rows so no phantom live invites remain when PostHog fails",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          team.fakeEmail.failNext.byRecipient.set(
+            "fail@example.com",
+            new EmailSendError({ kind: "rate-limited" }),
+          );
+          const partial = yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                emails: ["ok@example.com", "fail@example.com"],
+                role: "member",
+              }),
+            ),
+            200,
+            EmailInvitesSent,
+          );
+          assert.deepStrictEqual(
+            partial.sent.map((i) => i.email),
+            ["ok@example.com"],
+          );
+          assert.deepStrictEqual(partial.failed, [
+            { email: "fail@example.com", message: emailInviteTryLaterMessage },
+          ]);
+          // Only ok@example.com remains live; fail@example.com was revoked.
+          assert.deepStrictEqual(
+            partial.invites.map((i) => i.email),
+            ["ok@example.com"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "manually resends a live email invite with a fresh link and idempotency key, revoking the old link",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const sent = yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                emails: ["resend-me@example.com"],
+                role: "admin",
+              }),
+            ),
+            200,
+            EmailInvitesSent,
+          );
+          const [firstInvite] = sent.sent;
+          const [firstEmail] = team.fakeEmail.sent;
+          assert.isDefined(firstInvite);
+          assert.isDefined(firstEmail);
+          const firstCode = emailCodeOf(firstEmail.text);
+
+          // Admin cannot resend an admin email invite; member cannot resend any; missing JSON header is 400.
+          yield* expectJson(
+            yield* team.fetch(workspaceInviteResendPath(team.workspaceId, firstInvite.id), {
+              method: "POST",
+              headers: jsonHeaders(team.grace.token),
+            }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(
+            yield* team.fetch(workspaceInviteResendPath(team.workspaceId, firstInvite.id), {
+              method: "POST",
+              headers: jsonHeaders(team.linus.token),
+            }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(
+            yield* team.fetch(workspaceInviteResendPath(team.workspaceId, firstInvite.id), {
+              method: "POST",
+              headers: bearer(team.ada.token),
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+
+          // Owner resends: old link stops working, new link has new ID and idempotency key.
+          const resent = yield* expectJson(
+            yield* team.fetch(workspaceInviteResendPath(team.workspaceId, firstInvite.id), {
+              method: "POST",
+              headers: jsonHeaders(team.ada.token),
+            }),
+            200,
+            InviteResent,
+          );
+          assert.notStrictEqual(resent.invite.id, firstInvite.id);
+          assert.strictEqual(resent.invite.email, "resend-me@example.com");
+          assert.deepStrictEqual(
+            resent.invites.map((i) => i.id),
+            [resent.invite.id],
+          );
+          assert.strictEqual(team.fakeEmail.sent.length, 2);
+          const secondEmail = team.fakeEmail.sent[1];
+          assert.isDefined(secondEmail);
+          assert.strictEqual(secondEmail.idempotencyKey, `workspace-invite-${resent.invite.id}`);
+          assert.notStrictEqual(secondEmail.idempotencyKey, firstEmail.idempotencyKey);
+
+          const secondCode = emailCodeOf(secondEmail.text);
+          const newcomer = yield* team.signIn("ResendJoiner");
+          yield* expectJson(
+            yield* team.fetch(
+              acceptInvitePath,
+              jsonRequest("POST", newcomer.token, { code: firstCode }),
+            ),
+            404,
+            InviteNotFound,
+          );
+          const accepted = yield* expectJson(
+            yield* team.fetch(
+              acceptInvitePath,
+              jsonRequest("POST", newcomer.token, { code: secondCode }),
+            ),
+            200,
+            AcceptedInvite,
+          );
+          assert.strictEqual(accepted.workspace.role, "admin");
+
+          // If PostHog fails during resend, no phantom live invite remains and 409 EmailInviteSendFailed is returned.
+          const secondBatch = yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                emails: ["flaky@example.com"],
+                role: "member",
+              }),
+            ),
+            200,
+            EmailInvitesSent,
+          );
+          const [flakyInvite] = secondBatch.sent;
+          assert.isDefined(flakyInvite);
+          team.fakeEmail.failNext.all = new EmailSendError({ kind: "unavailable" });
+          const failedResend = yield* expectJson(
+            yield* team.fetch(workspaceInviteResendPath(team.workspaceId, flakyInvite.id), {
+              method: "POST",
+              headers: jsonHeaders(team.ada.token),
+            }),
+            409,
+            EmailInviteSendFailed,
+          );
+          assert.strictEqual(failedResend.message, emailInviteTryLaterMessage);
+          const afterFailed = yield* expectJson(
+            yield* team.fetch(workspaceInvitesPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            InviteList,
+          );
+          assert.deepStrictEqual(afterFailed.invites, []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "enforces per-workspace rate limit and reports emailEnabled: false / 409 when email is disabled",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          // A past guest end date returns 400 without consuming workspace email invite quota.
+          const asksBefore = team.recordedRooms.emailInviteAsks.length;
+          yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                emails: ["past-guest@example.com"],
+                role: "guest",
+                guestAccessEndsAt: new Date(Date.now() - 60_000).toISOString(),
+              }),
+            ),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.strictEqual(team.recordedRooms.emailInviteAsks.length, asksBefore);
+
+          // Simulate workspace rate limit reached in the room.
+          team.recordedRooms.emailInviteAnswer.current = Effect.succeed(false);
+          const limited = yield* expectJson(
+            yield* team.fetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                emails: ["rate-limited@example.com"],
+                role: "member",
+              }),
+            ),
+            429,
+            TooManyEmailInvites,
+          );
+          assert.strictEqual(limited.message, emailInviteTryLaterMessage);
+          assert.strictEqual(team.fakeEmail.sent.length, 0);
+
+          // Server with Email.disabled reports emailEnabled: false and refuses email sends with 409.
+          const disabledFetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+            workspaces: team.workspaces,
+            invites: Invites.fromDatabase(team.database, localServerOrigin, Email.disabled),
+            rooms: team.rooms,
+          });
+          const list = yield* expectJson(
+            yield* disabledFetch(workspaceInvitesPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            InviteList,
+          );
+          assert.isFalse(list.emailEnabled);
+          yield* expectJson(
+            yield* disabledFetch(
+              workspaceEmailInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                emails: ["disabled@example.com"],
+                role: "member",
+              }),
+            ),
+            409,
+            EmailInvitesDisabled,
+          );
+        }),
+      ),
+    timeout,
   );
 });

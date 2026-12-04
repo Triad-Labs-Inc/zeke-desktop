@@ -125,10 +125,18 @@ export {
 } from "./conversations.ts";
 export {
   acceptInvite,
+  type CreatedWorkspaceEmailInvites,
+  createWorkspaceEmailInvites,
   createWorkspaceInvite,
+  EmailInviteLimitReached,
+  type EmailInviteRecipient,
+  type EmailWorkspaceInviteDetails,
   findInviteByCodeHash,
   InviteNotValid,
   listLiveWorkspaceInvites,
+  type ResentWorkspaceInvite,
+  resendWorkspaceInvite,
+  revokeFailedEmailInvites,
   revokeWorkspaceInvite,
   type WorkspaceInviteDetails,
   WorkspaceInviteNotFound,

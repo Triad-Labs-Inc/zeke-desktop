@@ -9,6 +9,9 @@ import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
+import { Email } from "./email/Email.ts";
+import { readEmailSetUp } from "./email/emailSetUp.ts";
+import { makePostHogEmail } from "./email/postHogEmail.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
 import { runSweepsApart } from "./hourlySweeps.ts";
 import { hourlyCallBudget, makeSweepBudget } from "./sweepBudget.ts";
@@ -110,6 +113,11 @@ const makeDatabaseServices = (
     const secrets = yield* readSignInSecrets;
     const publicOrigin = yield* readPublicOrigin(kind);
     const slackSetUp = yield* readSlackSetUp;
+    const emailSetUp = yield* readEmailSetUp;
+    const email =
+      emailSetUp === undefined
+        ? Email.disabled
+        : makePostHogEmail(emailSetUp, (input, init) => fetch(input, init));
     const betterAuth = yield* makeBetterAuth(
       makeAuthDatabase(connectionString),
       secrets,
@@ -129,7 +137,7 @@ const makeDatabaseServices = (
       auth: authFromBetterAuth(betterAuth),
       workspaces: Workspaces.fromDatabase(database),
       members: Members.fromDatabase(database),
-      invites: Invites.fromDatabase(database, publicOrigin),
+      invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),

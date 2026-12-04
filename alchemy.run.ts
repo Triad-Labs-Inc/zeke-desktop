@@ -33,7 +33,10 @@ export default Alchemy.Stack(
     // Alchemy profile (`alchemy profile edit --add Infisical`), or, in the
     // deploy workflow, through GitHub's OIDC token. Only a Worker with a
     // database binds secrets: the three sign-in secrets, read in
-    // `apps/server/src/Server.ts`, the four optional Slack secrets and
+    // `apps/server/src/Server.ts`, the optional PostHog transactional email
+    // secret (`POSTHOG_PROJECT_SECRET_API_KEY`) and its optional non-secret
+    // config (`POSTHOG_HOST`, `EMAIL_FROM`) in `apps/server/src/email/emailSetUp.ts`,
+    // the four optional Slack secrets and
     // `SLACK_READ_MARKS`, the optional switch of read marks' scopes, and
     // `SLACK_BOT`, the switch of the Zeke Sync bot (`off` unless `on`),
     // neither a secret (all in `apps/server/src/slack/slackSetUp.ts`). The

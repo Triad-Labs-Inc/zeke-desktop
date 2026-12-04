@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { inviteCodeMaxLength } from "./desktopInvites.ts";
+import { isInviteEmail, maxEmailInvitesPerBatch, maxInviteEmailLength } from "./inviteEmails.ts";
 import { GrantableRole, GuestAccessEndsAt } from "./WorkspaceMembers.ts";
 import { Workspace, workspacePath } from "./Workspaces.ts";
 
@@ -14,6 +15,14 @@ export const workspaceInvitesPath = (workspaceId: string) =>
 /** The server path for one invite link: `DELETE` revokes it. */
 export const workspaceInvitePath = (workspaceId: string, inviteId: string) =>
   `${workspaceInvitesPath(workspaceId)}/${encodeURIComponent(inviteId)}`;
+
+/** The server path for sending email invites in a workspace: `POST`. */
+export const workspaceEmailInvitesPath = (workspaceId: string) =>
+  `${workspaceInvitesPath(workspaceId)}/email`;
+
+/** The server path for manually resending a live email invite: `POST`. */
+export const workspaceInviteResendPath = (workspaceId: string, inviteId: string) =>
+  `${workspaceInvitePath(workspaceId, inviteId)}/resend`;
 
 /**
  * The server path that says what an invite code is for, without signing in:
@@ -54,6 +63,12 @@ export const inviteFields = {
    * (`isSingleUseInvite`). Left out otherwise, and by a server before it.
    */
   forSlackPerson: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * The recipient email address when this invite was sent by email (always
+   * single-use: `isSingleUseInvite`). Omitted or `null` for copyable links,
+   * and omitted by a server before email invites.
+   */
+  email: Schema.optionalKey(Schema.NullOr(Schema.String)),
 };
 
 /**
@@ -78,9 +93,14 @@ export const CreatedInvite = Schema.TaggedStruct("CreatedInvite", createdInviteF
 
 export type CreatedInvite = typeof CreatedInvite.Type;
 
-/** `GET /api/workspaces/<id>/invites`: the live links, newest first. */
+/** `GET /api/workspaces/<id>/invites`: the live links and email invites, newest first. */
 export const InviteList = Schema.TaggedStruct("InviteList", {
   invites: Schema.Array(Invite),
+  /**
+   * Whether the server is configured to send email invites. Left out by a
+   * server from before email invites.
+   */
+  emailEnabled: Schema.optionalKey(Schema.Boolean),
 });
 
 export type InviteList = typeof InviteList.Type;
@@ -108,6 +128,76 @@ export const CreateInviteRequest = Schema.Struct({
 );
 
 export type CreateInviteRequest = typeof CreateInviteRequest.Type;
+
+/**
+ * One recipient email address in a batch email invite request. Decoding trims
+ * surrounding whitespace and validates the email shape.
+ */
+export const InviteEmail = Schema.Trim.check(
+  Schema.isMinLength(3),
+  Schema.isMaxLength(maxInviteEmailLength),
+  Schema.makeFilter((value: string) =>
+    isInviteEmail(value) ? undefined : "Not a valid email address.",
+  ),
+);
+
+/**
+ * The JSON body of `POST /api/workspaces/<id>/invites/email`: 1 to
+ * {@link maxEmailInvitesPerBatch} email addresses, a grantable role, and an
+ * optional future `guestAccessEndsAt` for guest invites only.
+ */
+export const SendEmailInvitesRequest = Schema.Struct({
+  emails: Schema.Array(InviteEmail).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxEmailInvitesPerBatch),
+  ),
+  role: GrantableRole,
+  guestAccessEndsAt: Schema.optionalKey(Schema.NullOr(GuestAccessEndsAt)),
+}).check(
+  Schema.makeFilter((body) =>
+    body.role !== "guest" && body.guestAccessEndsAt != null
+      ? "Only a guest invite can have an end date."
+      : undefined,
+  ),
+);
+
+export type SendEmailInvitesRequest = typeof SendEmailInvitesRequest.Type;
+
+/** One recipient address whose invite email could not be sent. */
+export const EmailInviteFailure = Schema.Struct({
+  email: Schema.String,
+  message: Schema.String,
+});
+
+export type EmailInviteFailure = typeof EmailInviteFailure.Type;
+
+/**
+ * `POST /api/workspaces/<id>/invites/email`: the outcome for every unique
+ * address in the batch, plus the workspace's live invites after the call.
+ */
+export const EmailInvitesSent = Schema.TaggedStruct("EmailInvitesSent", {
+  /** Invites created and emailed. */
+  sent: Schema.Array(Invite),
+  /** Addresses skipped because they already belong to an active member. */
+  alreadyMembers: Schema.Array(Schema.String),
+  /** Addresses whose email failed to send (their invite rows were cleaned up). */
+  failed: Schema.Array(EmailInviteFailure),
+  /** The workspace's live invites after this call, newest first. */
+  invites: Schema.Array(Invite),
+});
+
+export type EmailInvitesSent = typeof EmailInvitesSent.Type;
+
+/**
+ * `POST /api/workspaces/<id>/invites/<inviteId>/resend`: the fresh email
+ * invite (the old one is now revoked) and the workspace's live invites.
+ */
+export const InviteResent = Schema.TaggedStruct("InviteResent", {
+  invite: Invite,
+  invites: Schema.Array(Invite),
+});
+
+export type InviteResent = typeof InviteResent.Type;
 
 /** The JSON body of `POST /api/invites/preview` and `POST /api/invites/accept`. */
 export const InviteCodeRequest = Schema.Struct({ code: InviteCode });
@@ -147,3 +237,21 @@ export class InviteNotFound extends Schema.TaggedError<
   InviteNotFound,
   { readonly brand: unique symbol }
 >()("InviteNotFound", { message: Schema.String }) {}
+
+/** Email invites are not configured on this server (409). */
+export class EmailInvitesDisabled extends Schema.TaggedError<
+  EmailInvitesDisabled,
+  { readonly brand: unique symbol }
+>()("EmailInvitesDisabled", { message: Schema.String }) {}
+
+/** The workspace reached its email invite rate limit (429). */
+export class TooManyEmailInvites extends Schema.TaggedError<
+  TooManyEmailInvites,
+  { readonly brand: unique symbol }
+>()("TooManyEmailInvites", { message: Schema.String }) {}
+
+/** Sending a resent invite email failed at the mail provider (409). */
+export class EmailInviteSendFailed extends Schema.TaggedError<
+  EmailInviteSendFailed,
+  { readonly brand: unique symbol }
+>()("EmailInviteSendFailed", { message: Schema.String }) {}

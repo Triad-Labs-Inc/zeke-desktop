@@ -2,7 +2,9 @@ import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import {
+  admitCountInWindow,
   admitOf,
+  emailInviteLimit,
   type LimitWindow,
   type LinkPreviewFetch,
   linkPreviewLimits,
@@ -61,6 +63,12 @@ export interface RecordedRooms {
    * it (a room that fails or never answers); their own count otherwise.
    */
   readonly slackReadsAnswer: { current: Effect.Effect<boolean, unknown> | undefined };
+  /** The rooms' per-workspace email invite rate-limit windows. */
+  readonly emailInviteWindows: Map<string, LimitWindow>;
+  /** Every email invite count ask sent to a room. */
+  readonly emailInviteAsks: Array<{ readonly workspaceId: string; readonly count: number }>;
+  /** Override for `admitEmailInvites`, when a test wants to simulate room failure/limit. */
+  readonly emailInviteAnswer: { current: Effect.Effect<boolean, unknown> | undefined };
   /**
    * Background work runs inline unless a test sets `hold`: then it waits in
    * `held` until the test runs it, so the test sees what a request or a
@@ -104,6 +112,9 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const slackReads = new Map<string, Map<string, LimitWindow>>();
   const slackReadsAsks: RecordedRooms["slackReadsAsks"] = [];
   const slackReadsAnswer: RecordedRooms["slackReadsAnswer"] = { current: undefined };
+  const emailInviteWindows = new Map<string, LimitWindow>();
+  const emailInviteAsks: RecordedRooms["emailInviteAsks"] = [];
+  const emailInviteAnswer: RecordedRooms["emailInviteAnswer"] = { current: undefined };
   const rooms = Rooms.make({
     forward: (workspaceId, request) =>
       Effect.sync(() => {
@@ -139,6 +150,25 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
         slackReads.set(workspaceId, held);
         return Effect.succeed(admitOf(held, userId, Date.now(), slackReadsLimit));
       }),
+    admitEmailInvites: (workspaceId, count) =>
+      Effect.suspend(() => {
+        emailInviteAsks.push({ workspaceId, count });
+        if (emailInviteAnswer.current !== undefined) {
+          return emailInviteAnswer.current;
+        }
+        const admitted = admitCountInWindow(
+          emailInviteWindows.get(workspaceId),
+          Date.now(),
+          emailInviteLimit,
+          count,
+        );
+        if (admitted.window === undefined) {
+          emailInviteWindows.delete(workspaceId);
+        } else {
+          emailInviteWindows.set(workspaceId, admitted.window);
+        }
+        return Effect.succeed(admitted.allowed);
+      }),
     releaseSlackDownload: (workspaceId, lease) =>
       Effect.sync(() => releaseSlackDownloadOf(slackDownloadsOf(workspaceId), lease)),
     inBackground: (effect) =>
@@ -158,6 +188,9 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     slackReads,
     slackReadsAsks,
     slackReadsAnswer,
+    emailInviteWindows,
+    emailInviteAsks,
+    emailInviteAnswer,
     background,
   };
 };

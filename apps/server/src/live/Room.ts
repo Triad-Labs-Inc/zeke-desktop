@@ -5,7 +5,9 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
 import {
+  admitCountInWindow,
   admitOf,
+  emailInviteLimit,
   type LimitWindow,
   type LinkPreviewFetch,
   linkPreviewLimits,
@@ -67,18 +69,19 @@ import {
  *   alarm forgets it, and notes without a connection are dropped on
  *   construction (`rebuildRoom`).
  *
- * The rate limits live in memory only, the connections', each person's
+ * The short rate limits live in memory only, the connections', each person's
  * reaction requests', link preview fetches' and asks of reads from Slack
- * (`windowLimits.ts`) and
- * Slack file downloads' (`slackDownloadLimits.ts`); hibernation just
- * resets them. So
- * does `sweptAt`, the time of the last sweep for silent connections: each
- * wake sweeps first.
+ * (`windowLimits.ts`) and Slack file downloads' (`slackDownloadLimits.ts`);
+ * hibernation just resets them. The 1-hour per-workspace email invite window
+ * is persisted in `roomState.storage` under `emailInviteWindowKey` so
+ * hibernation never resets it. So does `sweptAt`, the time of the last sweep
+ * for silent connections: each wake sweeps first.
  *
  * Only the Worker reaches a room: the upgrade it forwards, and the `tell`,
  * `check`, `onlineUsers`, `admitReaction`, `admitLinkPreview`,
- * `admitSlackDownload`, `admitSlackReads` and `releaseSlackDownload` RPC
- * methods. Nothing here logs a message's text, an id or a notice.
+ * `admitSlackDownload`, `admitSlackReads`, `admitEmailInvites` and
+ * `releaseSlackDownload` RPC methods. Nothing here logs a message's text,
+ * an id or a notice.
  */
 
 /** A close code a WebSocket's `close` accepts, for echoing a close the client started. */
@@ -96,6 +99,28 @@ declare const WebSocketRequestResponsePair: new (
 ) => NonNullable<
   Parameters<Cloudflare.DurableObjectState["Service"]["setWebSocketAutoResponse"]>[0]
 >;
+
+/** Durable storage key for this workspace's 1-hour email invite rate-limit window. */
+const emailInviteWindowKey = "email-invite-window";
+
+/** Safely decodes a persisted {@link LimitWindow} from Durable Object storage. */
+const decodeLimitWindow = (value: unknown): LimitWindow | undefined => {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const startedAt: unknown = Reflect.get(value, "startedAt");
+  const taken: unknown = Reflect.get(value, "taken");
+  if (
+    typeof startedAt === "number" &&
+    Number.isFinite(startedAt) &&
+    typeof taken === "number" &&
+    Number.isInteger(taken) &&
+    taken >= 0
+  ) {
+    return { startedAt, taken };
+  }
+  return undefined;
+};
 
 /** The connection id a socket's attachment names, if it is readable. */
 const connectionIdOf = (socket: Cloudflare.WebSocket) =>
@@ -123,6 +148,9 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       };
       const slackDownloads = noSlackDownloads();
       const slackReadsWindows = new Map<string, LimitWindow>();
+      // Loaded once under the runtime's concurrency gate so concurrent
+      // `admitEmailInvites` calls on wake never race on `storage.get`.
+      let emailInviteWindow = decodeLimitWindow(yield* roomState.storage.get(emailInviteWindowKey));
 
       // `ping` is answered by the runtime itself, without waking the room.
       yield* roomState.setWebSocketAutoResponse(
@@ -357,6 +385,31 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
               yield* Clock.currentTimeMillis,
               slackReadsLimit,
             );
+          }),
+
+        /**
+         * Whether `count` email invite sends fit within this workspace's
+         * fixed 1-hour window (`emailInviteLimit` in `windowLimits.ts`),
+         * persisted in Durable Object storage so hibernation never resets it.
+         */
+        admitEmailInvites: (count: number) =>
+          Effect.gen(function* () {
+            const before = emailInviteWindow;
+            const admitted = admitCountInWindow(
+              before,
+              yield* Clock.currentTimeMillis,
+              emailInviteLimit,
+              count,
+            );
+            emailInviteWindow = admitted.window;
+            if (admitted.window !== before) {
+              if (admitted.window === undefined) {
+                yield* roomState.storage.delete(emailInviteWindowKey);
+              } else {
+                yield* roomState.storage.put(emailInviteWindowKey, admitted.window);
+              }
+            }
+            return admitted.allowed;
           }),
 
         /** Ends a download's lease: its stream ended or was cancelled. */

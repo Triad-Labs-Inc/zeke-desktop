@@ -147,3 +147,53 @@ describe("counting a reaction through the rooms' namespace", () => {
     }),
   );
 });
+
+/** The rooms over a namespace whose every room answers `admitEmailInvites` with `answer`. */
+const admitEmail = (answer: Effect.Effect<boolean, unknown>) =>
+  Effect.gen(function* () {
+    const namespace = { getByName: () => ({ admitEmailInvites: () => answer }) };
+    const rooms = roomsFromNamespace(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a fake with only the one method used
+      namespace as unknown as Cloudflare.DurableObject<Room>,
+    );
+    const lines: Array<string> = [];
+    const logger = Logger.make(({ message }) => {
+      lines.push(JSON.stringify(message));
+    });
+    const admitted = yield* rooms
+      .admitEmailInvites("workspace-id", 5)
+      .pipe(Effect.provide(Logger.layer([logger])));
+    return { admitted, logs: lines.join("\n") };
+  });
+
+describe("counting email invites through the rooms' namespace", () => {
+  it.effect("admits email invites when the room runs code from before the limit", () =>
+    Effect.gen(function* () {
+      for (const cause of [bridgeMissing, workerdMissing]) {
+        const missing = new RpcCallError({
+          method: "admitEmailInvites",
+          cause: new Error(cause.message.replaceAll("admitReaction", "admitEmailInvites")),
+        });
+        const { admitted, logs } = yield* admitEmail(Effect.fail(missing));
+        assert.isTrue(admitted);
+        assert.include(logs, "A room cannot count email invites yet: it runs older code.");
+        assert.notInclude(logs, "workspace-id");
+      }
+    }),
+  );
+
+  it.effect("refuses email invites when the room is overloaded or fails otherwise", () =>
+    Effect.gen(function* () {
+      const overloaded = yield* admitEmail(
+        Effect.fail(
+          new RpcCallError({
+            method: "admitEmailInvites",
+            cause: new Error("Durable Object is overloaded. Too many requests queued."),
+          }),
+        ),
+      );
+      assert.isFalse(overloaded.admitted);
+      assert.include(overloaded.logs, "Asking a room to count email invites failed.");
+    }),
+  );
+});

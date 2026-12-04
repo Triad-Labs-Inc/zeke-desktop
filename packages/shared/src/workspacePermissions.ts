@@ -134,14 +134,17 @@ export const canCreateInvite = (role: WorkspaceRole, inviteRole: GrantableRole) 
   inviteRole === "admin" ? role === "owner" : runsWorkspace(role);
 
 /**
- * Whether an invite giving `inviteRole` is spent by its first use. A member
- * link is for passing around a team and works until it expires or is
+ * Whether an invite giving `inviteRole` is spent by its first use. A copyable
+ * member link is for passing around a team and works until it expires or is
  * revoked; a guest or admin link is for one person, and so is a member link
  * made for one Slack person from Settings › Slack › Members
- * (`forSlackPerson`), whose row says Invited only while it is theirs.
+ * (`forSlackPerson`) or sent to one person by email (`byEmail`).
  */
-export const isSingleUseInvite = (inviteRole: GrantableRole, forSlackPerson = false) =>
-  inviteRole !== "member" || forSlackPerson;
+export const isSingleUseInvite = (
+  inviteRole: GrantableRole,
+  forSlackPerson = false,
+  byEmail = false,
+) => inviteRole !== "member" || forSlackPerson || byEmail;
 
 /**
  * `actor` changing `target`'s role to `newRole`.

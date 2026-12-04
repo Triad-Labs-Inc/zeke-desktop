@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { GrantableRole } from "@zeke/shared";
+import { emailInvitesPerUserWindow } from "@zeke/shared/inviteEmails";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Exit } from "effect";
@@ -7,8 +8,10 @@ import { drizzleOf } from "../src/Database.ts";
 import {
   acceptInvite,
   createWorkspace,
+  createWorkspaceEmailInvites,
   createWorkspaceInvite,
   Database,
+  EmailInviteLimitReached,
   findInviteByCodeHash,
   findWorkspaceMember,
   InvalidGuestAccessEnd,
@@ -17,12 +20,18 @@ import {
   listWorkspacesOf,
   NotAWorkspaceMember,
   removeWorkspaceMember,
+  resendWorkspaceInvite,
+  revokeFailedEmailInvites,
   revokeWorkspaceInvite,
   WorkspaceInviteNotFound,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import { workspaceInvites, workspaceMembers } from "../src/schema.ts";
-import { addWorkspaceMemberForTests, expireWorkspaceInvitesForTests } from "../src/testing.ts";
+import { users, workspaceInvites, workspaceMembers } from "../src/schema.ts";
+import {
+  addWorkspaceMemberForTests,
+  endGuestAccessForTests,
+  expireWorkspaceInvitesForTests,
+} from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -659,6 +668,260 @@ const alreadyAdmin = (workspaceId: string) => ({
   },
   alreadyMember: true,
   slackPersonId: null,
+});
+
+describe("email invites", () => {
+  it.live(
+    "create single-use invites, skip active members case-insensitively, and allow expired guests",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const drizzle = drizzleOf(yield* Database);
+          const [memberUser] = yield* drizzle
+            .select({ email: users.email })
+            .from(users)
+            .where(eq(users.id, team.member));
+          const [guestUser] = yield* drizzle
+            .select({ email: users.email })
+            .from(users)
+            .where(eq(users.id, team.guest));
+          assert.isDefined(memberUser);
+          assert.isDefined(guestUser);
+
+          // Expire the guest so they are no longer an active member.
+          yield* endGuestAccessForTests({
+            workspaceId: team.workspaceId,
+            userId: team.guest,
+          });
+
+          const admin = yield* team.memberOf(team.admin);
+          const newHash1 = newCodeHash();
+          const newHash2 = newCodeHash();
+          const result = yield* createWorkspaceEmailInvites(admin, {
+            role: "member",
+            guestAccessEndsAt: null,
+            recipients: [
+              { email: memberUser.email.toLowerCase(), codeHash: newCodeHash() },
+              { email: "fresh-person@example.com", codeHash: newHash1 },
+              { email: guestUser.email.toLowerCase(), codeHash: newHash2 },
+            ],
+          });
+
+          assert.strictEqual(result.workspaceName, "Team");
+          assert.strictEqual(result.inviterName, "admin");
+          assert.deepStrictEqual(result.alreadyMembers, [memberUser.email.toLowerCase()]);
+          assert.deepStrictEqual(
+            result.created.map((invite) => invite.email),
+            ["fresh-person@example.com", guestUser.email.toLowerCase()],
+          );
+
+          // Email member invites are single-use even when the acceptor uses a different Google email.
+          const firstJoiner = yield* insertUser("FirstJoiner");
+          const secondJoiner = yield* insertUser("SecondJoiner");
+          const accepted = yield* acceptInvite({ codeHash: newHash1, userId: firstJoiner });
+          assert.isFalse(accepted.alreadyMember);
+          assert.strictEqual(accepted.workspace.role, "member");
+          const secondError = yield* Effect.flip(
+            acceptInvite({ codeHash: newHash1, userId: secondJoiner }),
+          );
+          assert.instanceOf(secondError, InviteNotValid);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "resendWorkspaceInvite replaces a live email invite, revokes the old one, and enforces roles",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const owner = yield* team.memberOf(team.owner);
+          const admin = yield* team.memberOf(team.admin);
+          const member = yield* team.memberOf(team.member);
+
+          const endsAt = inAnHour();
+          const firstCodeHash = newCodeHash();
+          const created = yield* createWorkspaceEmailInvites(admin, {
+            role: "guest",
+            guestAccessEndsAt: endsAt,
+            recipients: [{ email: "guest-invitee@example.com", codeHash: firstCodeHash }],
+          });
+          const [oldInvite] = created.created;
+          assert.isDefined(oldInvite);
+
+          // Resending revokes the old invite and creates a fresh 7-day invite with the same fields.
+          const secondCodeHash = newCodeHash();
+          const resent = yield* resendWorkspaceInvite(admin, {
+            inviteId: oldInvite.id,
+            codeHash: secondCodeHash,
+          });
+          assert.notStrictEqual(resent.invite.id, oldInvite.id);
+          assert.strictEqual(resent.invite.email, "guest-invitee@example.com");
+          assert.strictEqual(resent.invite.role, "guest");
+          assert.strictEqual(resent.invite.guestAccessEndsAt?.getTime(), endsAt.getTime());
+          assert.strictEqual(resent.workspaceName, "Team");
+
+          // Old code immediately stops working; new code works.
+          const outsider = yield* insertUser("Outsider");
+          const oldError = yield* Effect.flip(
+            acceptInvite({ codeHash: firstCodeHash, userId: outsider }),
+          );
+          assert.instanceOf(oldError, InviteNotValid);
+          const preview = yield* findInviteByCodeHash(secondCodeHash);
+          assert.strictEqual(preview.role, "guest");
+
+          // Resending the old (now revoked) invite fails with WorkspaceInviteNotFound.
+          const resendAgain = yield* Effect.flip(
+            resendWorkspaceInvite(admin, { inviteId: oldInvite.id, codeHash: newCodeHash() }),
+          );
+          assert.instanceOf(resendAgain, WorkspaceInviteNotFound);
+
+          // Copyable links (email === null) cannot be resent.
+          const copyLink = yield* createWorkspaceInvite(owner, {
+            role: "member",
+            codeHash: newCodeHash(),
+            guestAccessEndsAt: null,
+          });
+          const copyResend = yield* Effect.flip(
+            resendWorkspaceInvite(owner, { inviteId: copyLink.id, codeHash: newCodeHash() }),
+          );
+          assert.instanceOf(copyResend, WorkspaceInviteNotFound);
+
+          // Admin cannot resend an admin email invite created by the owner; member cannot resend any.
+          const adminEmail = yield* createWorkspaceEmailInvites(owner, {
+            role: "admin",
+            guestAccessEndsAt: null,
+            recipients: [{ email: "future-admin@example.com", codeHash: newCodeHash() }],
+          });
+          const [adminInvite] = adminEmail.created;
+          assert.isDefined(adminInvite);
+          assert.instanceOf(
+            yield* Effect.flip(
+              resendWorkspaceInvite(admin, { inviteId: adminInvite.id, codeHash: newCodeHash() }),
+            ),
+            WorkspaceRoleNotAllowed,
+          );
+          assert.instanceOf(
+            yield* Effect.flip(
+              resendWorkspaceInvite(member, {
+                inviteId: resent.invite.id,
+                codeHash: newCodeHash(),
+              }),
+            ),
+            WorkspaceRoleNotAllowed,
+          );
+
+          // Concurrent resends on the same live invite serialize: exactly one succeeds, one gets WorkspaceInviteNotFound.
+          const [firstExit, secondExit] = yield* Effect.all(
+            [
+              Effect.exit(
+                resendWorkspaceInvite(owner, {
+                  inviteId: adminInvite.id,
+                  codeHash: newCodeHash(),
+                }),
+              ),
+              Effect.exit(
+                resendWorkspaceInvite(owner, {
+                  inviteId: adminInvite.id,
+                  codeHash: newCodeHash(),
+                }),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const succeeded = [firstExit, secondExit].filter(Exit.isSuccess);
+          const failed = [firstExit, secondExit].filter(Exit.isFailure);
+          assert.strictEqual(succeeded.length, 1);
+          assert.strictEqual(failed.length, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "revokeFailedEmailInvites cleans up only the named email invites of that workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const owner = yield* team.memberOf(team.owner);
+          const copyLink = yield* createWorkspaceInvite(owner, {
+            role: "member",
+            codeHash: newCodeHash(),
+            guestAccessEndsAt: null,
+          });
+          const batch = yield* createWorkspaceEmailInvites(owner, {
+            role: "member",
+            guestAccessEndsAt: null,
+            recipients: [
+              { email: "kept@example.com", codeHash: newCodeHash() },
+              { email: "failed@example.com", codeHash: newCodeHash() },
+            ],
+          });
+          const [kept, failed] = batch.created;
+          assert.isDefined(kept);
+          assert.isDefined(failed);
+
+          yield* revokeFailedEmailInvites(owner, [failed.id, copyLink.id, "not-a-uuid"]);
+          const live = yield* listLiveWorkspaceInvites(owner);
+          assert.deepStrictEqual(
+            live.map((invite) => invite.id).toSorted(),
+            [copyLink.id, kept.id].toSorted(),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "enforces the durable cross-workspace per-user hourly cap across workspaces",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ownerInFirst = yield* team.memberOf(team.owner);
+          const second = yield* createWorkspace({ name: "Second", userId: team.owner });
+          const ownerInSecond = yield* findWorkspaceMember({
+            workspaceId: second.id,
+            userId: team.owner,
+          });
+
+          // Fill the per-user hourly cap across two workspaces.
+          const firstBatch = Array.from({ length: 100 }, (_, i) => ({
+            email: `w1-${i}@example.com`,
+            codeHash: newCodeHash(),
+          }));
+          yield* createWorkspaceEmailInvites(ownerInFirst, {
+            role: "member",
+            guestAccessEndsAt: null,
+            recipients: firstBatch,
+          });
+          const remaining = emailInvitesPerUserWindow - firstBatch.length;
+          const secondBatch = Array.from({ length: remaining }, (_, i) => ({
+            email: `w2-${i}@example.com`,
+            codeHash: newCodeHash(),
+          }));
+          yield* createWorkspaceEmailInvites(ownerInSecond, {
+            role: "member",
+            guestAccessEndsAt: null,
+            recipients: secondBatch,
+          });
+
+          // One more email invite in either workspace is refused with EmailInviteLimitReached.
+          const capped = yield* Effect.flip(
+            createWorkspaceEmailInvites(ownerInSecond, {
+              role: "member",
+              guestAccessEndsAt: null,
+              recipients: [{ email: "one-too-many@example.com", codeHash: newCodeHash() }],
+            }),
+          );
+          assert.instanceOf(capped, EmailInviteLimitReached);
+        }),
+      ),
+    timeout,
+  );
 });
 
 describe("the workspace_invites table", () => {

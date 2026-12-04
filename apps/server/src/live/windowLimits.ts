@@ -1,4 +1,6 @@
 import {
+  emailInvitesPerWindow,
+  emailInviteWindowSeconds,
   reactionToggleLimit,
   reactionToggleWindowSeconds,
   slackDownloadStartLimit,
@@ -11,14 +13,15 @@ import { slackReadsRoomWindowSeconds } from "@zeke/shared/slackReadMarks";
  * requests of one person per window of `windowSeconds`, the window
  * starting at their first request. The Worker asks the room before the
  * work (`Rooms.admitReaction`, `Rooms.admitLinkPreview`,
- * `Rooms.admitSlackDownload`, `Rooms.admitSlackReads`), since a Worker keeps nothing between
+ * `Rooms.admitSlackDownload`, `Rooms.admitSlackReads`,
+ * `Rooms.admitEmailInvites`), since a Worker keeps nothing between
  * requests and the room is the one place of a workspace that does.
- * `Room.ts` keeps the windows in memory only, as it does the connections'
- * rate limits: hibernation starts fresh windows, letting a few more
- * through. Every limit is per person per workspace: someone in many
- * workspaces has a window in each. The link previews' limits are also
- * counted across workspaces, in Postgres (`admitLinkPreviewUserFetch` in
- * `@zeke/db`, asked after the room lets a fetch through).
+ * `Room.ts` keeps the short per-person windows in memory only (hibernation
+ * starts fresh windows), and persists the 1-hour per-workspace
+ * `emailInviteLimit` window in `roomState.storage` so hibernation never
+ * resets it. The link previews' and email invites' limits are also counted
+ * across workspaces in Postgres (`admitLinkPreviewUserFetch` and
+ * `createWorkspaceEmailInvites` / `resendWorkspaceInvite` in `@zeke/db`).
  */
 
 /** A limit: how many requests per window. */
@@ -69,6 +72,15 @@ export const slackReadsLimit: WindowLimit = {
   windowSeconds: slackReadsRoomWindowSeconds,
 };
 
+/**
+ * A workspace's email invite sends (batch + manual resends): at most
+ * `emailInvitesPerWindow` emails per `emailInviteWindowSeconds`.
+ */
+export const emailInviteLimit: WindowLimit = {
+  limit: emailInvitesPerWindow,
+  windowSeconds: emailInviteWindowSeconds,
+};
+
 /** One person's window: when it started, and how many requests it took. */
 export interface LimitWindow {
   readonly startedAt: number;
@@ -90,6 +102,34 @@ export const admitInWindow = (
       ? { startedAt: now, taken: 1 }
       : { startedAt: window.startedAt, taken: window.taken + 1 };
   return { window: next, allowed: next.taken <= rule.limit };
+};
+
+/**
+ * Counts a batch of `count` units (such as recipient emails in one batch
+ * invite request) against `window`, at `now`. Refuses when `count` would
+ * exceed `rule.limit`, without consuming remaining capacity or starting an
+ * empty window when nothing is admitted; once `taken >= rule.limit`, every
+ * positive batch is refused until the window ends.
+ */
+export const admitCountInWindow = (
+  window: LimitWindow | undefined,
+  now: number,
+  rule: WindowLimit,
+  count: number,
+): { readonly window: LimitWindow | undefined; readonly allowed: boolean } => {
+  const expired = window === undefined || now - window.startedAt >= rule.windowSeconds * 1000;
+  const active = expired ? undefined : window;
+  if (count <= 0) {
+    return { window: active, allowed: true };
+  }
+  const taken = active?.taken ?? 0;
+  if (taken + count <= rule.limit) {
+    return {
+      window: { startedAt: active?.startedAt ?? now, taken: taken + count },
+      allowed: true,
+    };
+  }
+  return { window: active, allowed: false };
 };
 
 /**

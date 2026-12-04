@@ -17,6 +17,7 @@
     "./draftKeys": "./src/draftKeys.ts",
     "./fileSizes": "./src/fileSizes.ts",
     "./imageSizes": "./src/imageSizes.ts",
+    "./inviteEmails": "./src/inviteEmails.ts",
     "./linkPreviewAddresses": "./src/linkPreviewAddresses.ts",
     "./linkPreviewPictures": "./src/linkPreviewPictures.ts",
     "./linkPreviewRules": "./src/linkPreviewRules.ts",

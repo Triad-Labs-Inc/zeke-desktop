@@ -97,6 +97,14 @@ export interface RoomTransport {
     workspaceId: string,
     userId: string,
   ) => Effect.Effect<boolean, unknown>;
+  /**
+   * Counts `count` email invite sends in the workspace's per-workspace window.
+   * A room still on code from before the limit answers yes, as for `admitReaction`.
+   */
+  readonly admitEmailInvites: (
+    workspaceId: string,
+    count: number,
+  ) => Effect.Effect<boolean, unknown>;
   /** Ends a Slack file download's lease. */
   readonly releaseSlackDownload: (
     workspaceId: string,
@@ -123,6 +131,22 @@ const forwardedHeaders = (headers: Headers.Headers, connectRequest: string) => {
   }
   return Headers.set(forwarded, connectionHeader, connectRequest);
 };
+
+/** Runs a room admission check with `admitTimeout`, failing closed on timeout or error. */
+const admitWithTimeout = (ask: Effect.Effect<boolean, unknown>, what: string) =>
+  ask.pipe(
+    Effect.timeoutOption(admitTimeout),
+    Effect.flatMap((answer) =>
+      Option.isNone(answer)
+        ? Effect.logWarning(`Asking a room to count ${what} failed: it timed out.`).pipe(
+            Effect.as(false),
+          )
+        : Effect.succeed(answer.value),
+    ),
+    Effect.catchCause(() =>
+      Effect.logWarning(`Asking a room to count ${what} failed.`).pipe(Effect.as(false)),
+    ),
+  );
 
 /**
  * The workspaces' rooms, which hold the live connections (see "Live
@@ -245,6 +269,14 @@ export class Rooms extends Context.Service<
     readonly admitSlackReads: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
 
     /**
+     * Counts `count` email invite sends in the workspace's room before sending.
+     * Refuses with `false` when the room is unreachable or times out (fail
+     * closed so an overloaded room cannot be bypassed to flood email); a room
+     * on older code during a rolling deploy admits them via `cloudflareRooms`.
+     */
+    readonly admitEmailInvites: (workspaceId: string, count: number) => Effect.Effect<boolean>;
+
+    /**
      * Ends an admitted download's lease, when its stream ended or was
      * cancelled, or when it failed before streaming. It needs no service
      * and never fails, so a stream's end can run it outside the request's
@@ -281,6 +313,7 @@ export class Rooms extends Context.Service<
     admitLinkPreview: () => Effect.succeed(false),
     admitSlackDownload: () => Effect.succeed(true),
     admitSlackReads: () => Effect.succeed(true),
+    admitEmailInvites: () => Effect.succeed(true),
     releaseSlackDownload: () => Effect.void,
     inBackground: () => Effect.void,
   });
@@ -350,70 +383,25 @@ export class Rooms extends Context.Service<
         ),
 
       admitReaction: (workspaceId, userId) =>
-        transport.admitReaction(workspaceId, userId).pipe(
-          Effect.timeoutOption(admitTimeout),
-          Effect.flatMap((answer) =>
-            Option.isNone(answer)
-              ? Effect.logWarning("Asking a room to count a reaction failed: it timed out.").pipe(
-                  Effect.as(false),
-                )
-              : Effect.succeed(answer.value),
-          ),
-          Effect.catchCause(() =>
-            Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(false)),
-          ),
-        ),
+        admitWithTimeout(transport.admitReaction(workspaceId, userId), "a reaction"),
 
       admitLinkPreview: (workspaceId, userId, kind) =>
-        transport.admitLinkPreview(workspaceId, userId, kind).pipe(
-          Effect.timeoutOption(admitTimeout),
-          Effect.flatMap((answer) =>
-            Option.isNone(answer)
-              ? Effect.logWarning(
-                  "Asking a room to count a link preview's read failed: it timed out.",
-                ).pipe(Effect.as(false))
-              : Effect.succeed(answer.value),
-          ),
-          Effect.catchCause(() =>
-            Effect.logWarning("Asking a room to count a link preview's read failed.").pipe(
-              Effect.as(false),
-            ),
-          ),
+        admitWithTimeout(
+          transport.admitLinkPreview(workspaceId, userId, kind),
+          "a link preview's read",
         ),
 
       admitSlackDownload: (workspaceId, lease) =>
-        transport.admitSlackDownload(workspaceId, lease).pipe(
-          Effect.timeoutOption(admitTimeout),
-          Effect.flatMap((answer) =>
-            Option.isNone(answer)
-              ? Effect.logWarning(
-                  "Asking a room to count a Slack file download failed: it timed out.",
-                ).pipe(Effect.as(false))
-              : Effect.succeed(answer.value),
-          ),
-          Effect.catchCause(() =>
-            Effect.logWarning("Asking a room to count a Slack file download failed.").pipe(
-              Effect.as(false),
-            ),
-          ),
-        ),
+        admitWithTimeout(transport.admitSlackDownload(workspaceId, lease), "a Slack file download"),
 
       admitSlackReads: (workspaceId, userId) =>
-        transport.admitSlackReads(workspaceId, userId).pipe(
-          Effect.timeoutOption(admitTimeout),
-          Effect.flatMap((answer) =>
-            Option.isNone(answer)
-              ? Effect.logWarning(
-                  "Asking a room to count an ask of reads from Slack failed: it timed out.",
-                ).pipe(Effect.as(false))
-              : Effect.succeed(answer.value),
-          ),
-          Effect.catchCause(() =>
-            Effect.logWarning("Asking a room to count an ask of reads from Slack failed.").pipe(
-              Effect.as(false),
-            ),
-          ),
+        admitWithTimeout(
+          transport.admitSlackReads(workspaceId, userId),
+          "an ask of reads from Slack",
         ),
+
+      admitEmailInvites: (workspaceId, count) =>
+        admitWithTimeout(transport.admitEmailInvites(workspaceId, count), "email invites"),
 
       releaseSlackDownload: (workspaceId, lease) =>
         transport.releaseSlackDownload(workspaceId, lease).pipe(

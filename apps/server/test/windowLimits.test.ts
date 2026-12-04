@@ -1,8 +1,15 @@
-import { reactionToggleLimit, reactionToggleWindowSeconds } from "@zeke/shared";
+import {
+  emailInvitesPerWindow,
+  emailInviteWindowSeconds,
+  reactionToggleLimit,
+  reactionToggleWindowSeconds,
+} from "@zeke/shared";
 import { describe, expect, it } from "vitest";
 import {
+  admitCountInWindow,
   admitInWindow,
   admitOf,
+  emailInviteLimit,
   type LimitWindow,
   linkPreviewPageLimit,
   reactionLimit,
@@ -46,5 +53,41 @@ describe("a person's requests in a room's fixed window", () => {
     expect(
       admitOf(windows, "ada", linkPreviewPageLimit.windowSeconds * 1000, linkPreviewPageLimit),
     ).toBe(true);
+  });
+
+  it("counts batches against the per-workspace email invite window without consuming capacity on refusal", () => {
+    // Refusing an oversized batch on an empty window does not start a window.
+    const tooBig = admitCountInWindow(undefined, 500, emailInviteLimit, emailInvitesPerWindow + 1);
+    expect(tooBig.allowed).toBe(false);
+    expect(tooBig.window).toBeUndefined();
+
+    const first = admitCountInWindow(tooBig.window, 1_000, emailInviteLimit, 50);
+    expect(first.allowed).toBe(true);
+    expect(first.window?.taken).toBe(50);
+
+    const second = admitCountInWindow(first.window, 2_000, emailInviteLimit, 40);
+    expect(second.allowed).toBe(true);
+    expect(second.window?.taken).toBe(90);
+
+    // Asking for more than remaining (20 > 10) is refused without spending the remaining 10.
+    const refused = admitCountInWindow(second.window, 3_000, emailInviteLimit, 20);
+    expect(refused.allowed).toBe(false);
+    expect(refused.window?.taken).toBe(90);
+
+    // A batch of 10 still fits; then 1 more is refused until the window ends.
+    const exact = admitCountInWindow(refused.window, 4_000, emailInviteLimit, 10);
+    expect(exact.allowed).toBe(true);
+    expect(exact.window?.taken).toBe(emailInvitesPerWindow);
+    expect(admitCountInWindow(exact.window, 5_000, emailInviteLimit, 1).allowed).toBe(false);
+
+    // After the window expires, the budget resets cleanly.
+    const reset = admitCountInWindow(
+      exact.window,
+      1_000 + emailInviteWindowSeconds * 1000,
+      emailInviteLimit,
+      50,
+    );
+    expect(reset.allowed).toBe(true);
+    expect(reset.window?.taken).toBe(50);
   });
 });
