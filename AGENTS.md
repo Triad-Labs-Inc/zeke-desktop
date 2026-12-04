@@ -439,7 +439,12 @@ A pnpm workspace run by Turborepo.
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
   steps; `slackHistoryQueue.ts`, its queue (and the file copy's);
   `slackWork.ts`, what the bridge hands both queues; `slackAutoSync.ts`,
-  auto-sync of new channels); `slack/manifest.yaml`, the Slack app's settings file;
+  auto-sync of new channels; `slackDmSync.ts`, personal DM sync settings
+  and OAuth scope helpers; `slackDmRules.ts`, pure DM parsing, activity
+  sorting and removal target types; `slackDmDiscovery.ts`, per-person DM
+  discovery, boundary-read delegation and post-match promotion;
+  `slackDmRemoval.ts`, batched history-queue removal of Slack-origin DM
+  copies); `slack/manifest.yaml`, the Slack app's settings file;
   `test/fakeSlack.ts`, the local stand-in for Slack the tests use, and
   `test/slackTestTeam.ts`, the Slack routes' test harness. See "Slack
   bridge on the server" below. `scripts/devTunnel.ts`, `tunnelConfig.ts`
@@ -554,7 +559,13 @@ A pnpm workspace run by Turborepo.
   `slackEmojiPlan.ts`), and personal Slack DM sync (`slackDmSync.ts`:
   workspace `allow_dm_sync` policy, per-person opt-in/stop/revocation in
   `slack_dm_syncs` and `slack_dm_sync_links`, and shared vs exclusive DM
-  link ownership), and "Keep messages" (`messageRetention.ts`: the
+  link ownership; `slackDmPlan.ts`: pure DM participant planning;
+  `slackDmDiscovery.ts`: per-person discovery leases, self-DM -> notes
+  space, existing-DM merging, privacy isolation via `pending_slack_dm`,
+  and external/Slack-only participants; `slackDmPromotion.ts`: promoting
+  matched teammates out of `conversation_slack_people` under lock;
+  `slackDmRemoval.ts`: batched R2-safe tombstoning of Slack-origin DM
+  copies and cleanup of empty Slack-created DMs), and "Keep messages" (`messageRetention.ts`: the
   setting, the estimate and the sweep's batches, sharing the delete's
   writes through `tombstoneRows` in `messageDeletes.ts`). It
   exports operations and keeps its tables private, so the checks of design
@@ -825,6 +836,21 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    own rows (a workspace or channel that chose to delete), deletes only
    what is past that channel's cutoff by Postgres' clock, read again under
    the channel's lock, and answers counts, changes and sequences only.
+   Personal Slack DM sync (`packages/db/src/slackDmSync.ts`) is toggled
+   per person with their `WorkspaceMember` (and workspace policy with an
+   owner's or admin's `WorkspaceMember`). Its background discovery,
+   post-match promotion and copy removal (`claimSlackDmDiscovery`,
+   `saveSlackDmDiscoveryCursor`, `pauseSlackDmDiscovery`,
+   `releaseSlackDmDiscovery`, `finishSlackDmDiscovery`,
+   `markSlackDmPermissionRevoked`, `listDueSlackDmDiscoveries`,
+   `listKnownSlackPeopleByIds`, `listMemberActiveDmChannelIds`,
+   `linkDiscoveredSlackDm`,
+   `promoteMatchedSlackPeople`, `listWorkspacesWithPendingDmPromotion`,
+   `listSlackDmRemovals` and
+   `continueSlackDmRemoval`) act for nobody on `(workspaceId, userId)` or
+   `workspaceId` read from our own rows, verify the active DM sync and
+   workspace policy inside the locked transaction, and never cross
+   workspaces or use another member's or the bot's token.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -4207,9 +4233,11 @@ the steps are the header of
   DMs (`'im'`, `'mpim'`, which are always private by CHECK constraint). Every
   query that lists, counts, manually links/unlinks, auto-syncs, bot-joins,
   or channel-read-prunes `slack_channels` must repeat `isNamedSlackChannel`
-  from `packages/db/src/schema.ts` so DMs never leak into channel paths
-  (revisit remaining by-id `slack_channels` lookups when `im`/`mpim` rows
-  begin arriving in DM discovery and inbound).
+  from `packages/db/src/schema.ts` so DMs never leak into channel paths.
+  Shared link readers (`listSlackChannelReaders`, `findSlackLinkToRead`,
+  `listSlackLinksToRead`, `boundaryOf`) branch explicitly on `isDm` so DM
+  links use ONLY active opted-in DM syncers' tokens and never the bot or
+  `slack_channel_members`.
 - A Slack write takes the workspace's Slack lock (`lockSlackOf`, an
   advisory lock) after its member rows and before any Slack row: the
   first connection has no `slack_workspaces` row to lock, and two admins
@@ -4225,9 +4253,12 @@ the steps are the header of
   `slack_people`, `slack_channel_reads`, then
   `slack_channel_person_reads`, `slack_channels`,
   `slack_channel_departures`, then `slack_channel_members`, then
-  `slack_dm_syncs` and `slack_dm_sync_links` (step 11b),
-  `slack_links`, the revocation queue, `slack_messages`, then the
-  channel's `messages`, `message_reactions` and `slack_reactions`. A
+  `slack_dm_syncs` (step 11b), `slack_links` then `slack_dm_sync_links`
+  (step 12, whose `link_id` references `slack_links.id` and every writer
+  holds the Slack lock), `slack_history_copies` (step 13), the revocation
+  queue (step 14), `slack_messages` (step 15), `slack_files` (step 15c),
+  then the channel's `messages`, `message_reactions` and `slack_reactions`
+  (step 16). A
   write skips steps, never goes back; no channel write takes the Slack
   lock, and a Slack event's write takes no member row and never the
   Slack lock. A channel event decides everything first, then writes in

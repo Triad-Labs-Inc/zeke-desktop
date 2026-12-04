@@ -334,6 +334,8 @@ export interface FakeSlackChannel {
   readonly id: string;
   readonly teamId: string;
   readonly name: string;
+  /** `"channel"` (default), `"im"` (1:1 or self-DM), or `"mpim"` (group DM). */
+  readonly kind?: "channel" | "im" | "mpim";
   readonly isPrivate?: boolean;
   /** Shared with another company (Slack Connect). */
   readonly isShared?: boolean;
@@ -345,6 +347,9 @@ export interface FakeSlackChannel {
   /** Slack's `created` (seconds) and `creator`; an old channel of Ada's when left out. */
   readonly created?: number;
   readonly creator?: string;
+  /** Optional `latest.ts` / `updated` for DM activity ordering in `users.conversations`. */
+  readonly latestTs?: string;
+  readonly updated?: number;
 }
 
 /**
@@ -356,33 +361,42 @@ const channelObject = (
   userId: string,
   full: boolean,
   lastRead?: string,
-) => ({
-  id: channel.id,
-  name: channel.name,
-  is_channel: !(channel.isPrivate ?? false),
-  is_group: false,
-  is_im: false,
-  is_mpim: false,
-  created: channel.created ?? 1_449_252_889,
-  creator: channel.creator ?? "U0000ADA01",
-  is_archived: channel.isArchived ?? false,
-  is_general: channel.name === "general",
-  unlinked: 0,
-  name_normalized: channel.name,
-  is_shared: channel.isShared ?? false,
-  is_ext_shared: channel.isShared ?? false,
-  is_org_shared: false,
-  pending_shared: [],
-  is_pending_ext_shared: false,
-  is_private: channel.isPrivate ?? false,
-  topic: { value: "", creator: "", last_set: 0 },
-  purpose: { value: "", creator: "", last_set: 0 },
-  previous_names: [],
-  ...(full
-    ? { is_member: channel.members.includes(userId), num_members: channel.members.length }
-    : {}),
-  ...(lastRead === undefined ? {} : { last_read: lastRead }),
-});
+) => {
+  const kind = channel.kind ?? "channel";
+  const isPrivate = kind !== "channel" || (channel.isPrivate ?? false);
+  const imOther =
+    kind === "im" ? (channel.members.find((memberId) => memberId !== userId) ?? userId) : undefined;
+  return {
+    id: channel.id,
+    name: channel.name,
+    is_channel: kind === "channel" && !isPrivate,
+    is_group: false,
+    is_im: kind === "im",
+    is_mpim: kind === "mpim",
+    ...(imOther === undefined ? {} : { user: imOther }),
+    created: channel.created ?? 1_449_252_889,
+    creator: channel.creator ?? "U0000ADA01",
+    is_archived: channel.isArchived ?? false,
+    is_general: kind === "channel" && channel.name === "general",
+    unlinked: 0,
+    name_normalized: channel.name,
+    is_shared: channel.isShared ?? false,
+    is_ext_shared: channel.isShared ?? false,
+    is_org_shared: false,
+    pending_shared: [],
+    is_pending_ext_shared: false,
+    is_private: isPrivate,
+    topic: { value: "", creator: "", last_set: 0 },
+    purpose: { value: "", creator: "", last_set: 0 },
+    previous_names: [],
+    ...(channel.latestTs === undefined ? {} : { latest: { ts: channel.latestTs } }),
+    ...(channel.updated === undefined ? {} : { updated: channel.updated }),
+    ...(full
+      ? { is_member: channel.members.includes(userId), num_members: channel.members.length }
+      : {}),
+    ...(lastRead === undefined ? {} : { last_read: lastRead }),
+  };
+};
 
 /** A file of the stand-in's Slack, as a test describes it. */
 export interface FakeSlackFile {
@@ -839,6 +853,7 @@ export const makeFakeSlack = () => {
       }
       case "conversations.list":
       case "users.conversations":
+      case "conversations.members":
       case "conversations.info":
       case "conversations.history":
       case "conversations.replies": {
@@ -850,15 +865,61 @@ export const makeFakeSlack = () => {
         if (known.revoked) {
           return json({ ok: false, error: "token_revoked" });
         }
-        const canSee = (channel: FakeSlackChannel) =>
-          channel.teamId === known.teamId &&
-          (!(channel.isPrivate ?? false) || channel.members.includes(known.userId));
+        const canSee = (channel: FakeSlackChannel) => {
+          const kind = channel.kind ?? "channel";
+          if (channel.teamId !== known.teamId) {
+            return false;
+          }
+          if (kind !== "channel" || (channel.isPrivate ?? false)) {
+            return channel.members.includes(known.userId);
+          }
+          return true;
+        };
+        if (method === "conversations.members") {
+          const channel = channels.find((entry) => entry.id === form.get("channel"));
+          if (channel === undefined || !canSee(channel)) {
+            return json({ ok: false, error: "channel_not_found" });
+          }
+          const kind = channel.kind ?? "channel";
+          const neededScope =
+            kind === "im"
+              ? "im:read"
+              : kind === "mpim"
+                ? "mpim:read"
+                : channel.isPrivate === true
+                  ? "groups:read"
+                  : "channels:read";
+          if (!known.scopes.includes(neededScope)) {
+            return json({ ok: false, error: "missing_scope" });
+          }
+          const paged = pageOf(channel.members, form);
+          if (paged === undefined) {
+            return json({ ok: false, error: "invalid_cursor" });
+          }
+          return json({
+            ok: true,
+            members: paged.page,
+            response_metadata: { next_cursor: paged.next },
+          });
+        }
         if (method === "conversations.info") {
           const channel = channels.find((entry) => entry.id === form.get("channel"));
           if (channel === undefined || !canSee(channel)) {
             return json({ ok: false, error: "channel_not_found" });
           }
-          if (!known.scopes.includes("channels:read") || !known.scopes.includes("groups:read")) {
+          const kind = channel.kind ?? "channel";
+          if (kind === "im") {
+            if (!known.scopes.includes("im:read")) {
+              return json({ ok: false, error: "missing_scope" });
+            }
+          } else if (kind === "mpim") {
+            if (!known.scopes.includes("mpim:read")) {
+              return json({ ok: false, error: "missing_scope" });
+            }
+          } else if (
+            !known.scopes.includes("channels:read") ||
+            !known.scopes.includes("groups:read")
+          ) {
             return json({ ok: false, error: "missing_scope" });
           }
           return json({
@@ -881,7 +942,15 @@ export const makeFakeSlack = () => {
           if (channel === undefined || !canSee(channel)) {
             return json({ ok: false, error: "channel_not_found" });
           }
-          const scope = channel.isPrivate === true ? "groups:history" : "channels:history";
+          const kind = channel.kind ?? "channel";
+          const scope =
+            kind === "im"
+              ? "im:history"
+              : kind === "mpim"
+                ? "mpim:history"
+                : channel.isPrivate === true
+                  ? "groups:history"
+                  : "channels:history";
           if (!known.scopes.includes(scope)) {
             return json({ ok: false, error: "missing_scope" });
           }
@@ -973,20 +1042,49 @@ export const makeFakeSlack = () => {
             pin_count: 0,
           });
         }
-        if (!known.scopes.includes("channels:read") || !known.scopes.includes("groups:read")) {
-          return json({ ok: false, error: "missing_scope" });
+        const requestedTypes = new Set(
+          (form.get("types") ?? "public_channel,private_channel")
+            .split(",")
+            .map((t) => t.trim())
+            .filter((t) => t !== ""),
+        );
+        const typeScopeMap: Readonly<Record<string, string>> = {
+          public_channel: "channels:read",
+          private_channel: "groups:read",
+          im: "im:read",
+          mpim: "mpim:read",
+        };
+        for (const requestedType of requestedTypes) {
+          const requiredScope = typeScopeMap[requestedType];
+          if (requiredScope !== undefined && !known.scopes.includes(requiredScope)) {
+            return json({ ok: false, error: "missing_scope" });
+          }
         }
+        const matchesType = (channel: FakeSlackChannel) => {
+          const kind = channel.kind ?? "channel";
+          if (kind === "im") {
+            return requestedTypes.has("im");
+          }
+          if (kind === "mpim") {
+            return requestedTypes.has("mpim");
+          }
+          return channel.isPrivate === true
+            ? requestedTypes.has("private_channel")
+            : requestedTypes.has("public_channel");
+        };
         const listed =
           method === "conversations.list"
             ? channels.filter(
                 (channel) =>
                   canSee(channel) &&
+                  matchesType(channel) &&
                   !(form.get("exclude_archived") === "true" && channel.isArchived === true),
               )
             : channels.filter(
                 (channel) =>
                   channel.teamId === known.teamId &&
                   channel.members.includes(known.userId) &&
+                  matchesType(channel) &&
                   !(form.get("exclude_archived") === "true" && channel.isArchived === true),
               );
         const paged = pageOf(listed, form);

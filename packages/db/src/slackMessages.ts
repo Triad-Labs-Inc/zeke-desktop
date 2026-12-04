@@ -1,4 +1,5 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { isReaction, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { and, asc, eq, inArray, isNull, type SQL, type SQLWrapper, sql } from "drizzle-orm";
@@ -36,6 +37,8 @@ import {
   slackAccounts,
   slackChannelMembers,
   slackChannels,
+  slackDmSyncLinks,
+  slackDmSyncs,
   slackLinks,
   slackMessages,
   slackPeople,
@@ -447,18 +450,96 @@ export interface SlackChannelReader extends SlackReadToken {
   readonly inChannel: boolean;
 }
 
+const toChannelReader = (
+  row: {
+    readonly userId: string;
+    readonly slackUserId: string;
+    readonly scopes: string;
+    readonly ciphertext: Uint8Array | null;
+    readonly iv: Uint8Array | null;
+    readonly keyVersion: number | null;
+  },
+  inChannel: boolean,
+): ReadonlyArray<SlackChannelReader> =>
+  row.ciphertext === null || row.iv === null || row.keyVersion === null
+    ? []
+    : [
+        {
+          userId: row.userId,
+          slackUserId: row.slackUserId,
+          scopes: row.scopes,
+          inChannel,
+          token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
+        },
+      ];
+
 /**
- * The connected accounts' tokens that may read the linked channel: those
- * Zeke knows are in it first, then, for a public channel, everyone else
- * (a user token reads every public channel's history,
- * https://docs.slack.dev/reference/methods/conversations.history). One
- * statement.
+ * The connected accounts' tokens that may read the linked channel or DM:
+ *
+ * - For named channels (`linked.isDm === false`): those Zeke knows are in
+ *   it first (`slack_channel_members`), then, for a public channel,
+ *   everyone else (a user token reads every public channel's history,
+ *   https://docs.slack.dev/reference/methods/conversations.history).
+ * - For synced DMs (`linked.isDm === true`): ONLY connected accounts with
+ *   an `active` row in `slack_dm_sync_links` for this link AND an `active`
+ *   row in `slack_dm_syncs` AND `grantsDmSync(scopes)`. Never uses
+ *   `slack_channel_members`, never uses non-opted-in users, never uses the
+ *   bot.
+ *
+ * One statement.
  */
 export const listSlackChannelReaders = (
   linked: LinkedChannel,
 ): Effect.Effect<ReadonlyArray<SlackChannelReader>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    if (linked.isDm) {
+      const dmRows = yield* drizzle
+        .select({
+          userId: slackAccounts.userId,
+          slackUserId: slackAccounts.slackUserId,
+          scopes: slackAccounts.scopes,
+          ciphertext: slackAccounts.tokenCiphertext,
+          iv: slackAccounts.tokenIv,
+          keyVersion: slackAccounts.tokenKeyVersion,
+        })
+        .from(slackDmSyncLinks)
+        .innerJoin(
+          slackDmSyncs,
+          and(
+            eq(slackDmSyncs.workspaceId, slackDmSyncLinks.workspaceId),
+            eq(slackDmSyncs.userId, slackDmSyncLinks.userId),
+            eq(slackDmSyncs.state, "active"),
+          ),
+        )
+        .innerJoin(
+          slackAccounts,
+          and(
+            eq(slackAccounts.workspaceId, slackDmSyncLinks.workspaceId),
+            eq(slackAccounts.userId, slackDmSyncLinks.userId),
+            eq(slackAccounts.status, "connected"),
+          ),
+        )
+        .innerJoin(
+          slackWorkspaces,
+          and(
+            eq(slackWorkspaces.workspaceId, slackAccounts.workspaceId),
+            eq(slackWorkspaces.slackTeamId, slackAccounts.slackTeamId),
+            eq(slackWorkspaces.status, "connected"),
+          ),
+        )
+        .where(
+          and(
+            eq(slackDmSyncLinks.workspaceId, linked.workspaceId),
+            eq(slackDmSyncLinks.linkId, linked.linkId),
+            eq(slackDmSyncLinks.state, "active"),
+            eq(slackWorkspaces.slackTeamId, linked.teamId),
+          ),
+        )
+        .orderBy(asc(slackAccounts.connectedAt))
+        .pipe(Effect.mapError(toDatabaseError));
+      return dmRows.flatMap((row) => (grantsDmSync(row.scopes) ? toChannelReader(row, true) : []));
+    }
     const rows = yield* drizzle
       .select({
         userId: slackAccounts.userId,
@@ -468,7 +549,6 @@ export const listSlackChannelReaders = (
         iv: slackAccounts.tokenIv,
         keyVersion: slackAccounts.tokenKeyVersion,
         inChannel: sql<boolean>`(${slackChannelMembers.slackUserId} is not null)`,
-        isPrivate: slackChannels.isPrivate,
       })
       .from(slackAccounts)
       .innerJoin(
@@ -477,13 +557,6 @@ export const listSlackChannelReaders = (
           eq(slackWorkspaces.workspaceId, slackAccounts.workspaceId),
           eq(slackWorkspaces.slackTeamId, slackAccounts.slackTeamId),
           eq(slackWorkspaces.status, "connected"),
-        ),
-      )
-      .innerJoin(
-        slackChannels,
-        and(
-          eq(slackChannels.workspaceId, slackAccounts.workspaceId),
-          eq(slackChannels.slackChannelId, linked.slackChannelId),
         ),
       )
       .leftJoin(
@@ -507,20 +580,7 @@ export const listSlackChannelReaders = (
       )
       .pipe(Effect.mapError(toDatabaseError));
     return rows.flatMap((row) =>
-      row.ciphertext === null ||
-      row.iv === null ||
-      row.keyVersion === null ||
-      (row.isPrivate && !row.inChannel)
-        ? []
-        : [
-            {
-              userId: row.userId,
-              slackUserId: row.slackUserId,
-              scopes: row.scopes,
-              inChannel: row.inChannel,
-              token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
-            },
-          ],
+      linked.slackChannelPrivate && !row.inChannel ? [] : toChannelReader(row, row.inChannel),
     );
   }).pipe(Effect.withSpan("listSlackChannelReaders"));
 

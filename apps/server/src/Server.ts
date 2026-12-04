@@ -228,6 +228,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
             enqueueSlackFiles: slackHistory.enqueueSlackFiles,
             enqueueSlackUploads: slackHistory.enqueueSlackUploads,
             enqueueEmojiImport: slackHistory.enqueueEmojiImport,
+            enqueueDmRemoval: slackHistory.enqueueDmRemoval,
+            enqueueDmPromotion: slackHistory.enqueueDmPromotion,
           };
     // Message files: their private bucket (`files/messageFilesBucket.ts`),
     // for exactly a Worker with a database, decided by the same kind in
@@ -276,6 +278,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
         uploads: slack.takeUploadStep,
         emojiImport: slack.takeEmojiImportStep,
         enqueueEmojiImport: slackHistory.enqueueEmojiImport,
+        dmRemoval: slack.takeDmRemovalStep,
+        enqueueDmRemoval: slackHistory.enqueueDmRemoval,
+        dmPromotion: slack.takeDmPromotionStep,
+        sendDmPromotion: slackHistory.sendDmPromotion,
       });
     }
 
