@@ -3236,7 +3236,9 @@ describe("Keep messages in a linked channel", () => {
             );
             assert.deepStrictEqual(team.outbound, []);
 
-            // An edit, a reaction and a reply in Slack afterwards change nothing in Zeke.
+            // An edit and a reaction in Slack afterwards change nothing in
+            // Zeke; a young reply is kept by its own age, under its parent's
+            // tombstone, which shows again.
             yield* deliver(
               team,
               slackEvents.messageChanged(
@@ -3265,13 +3267,165 @@ describe("Keep messages in a linked channel", () => {
             assert.isTrue(worked.every((result) => result.retryInSeconds === null));
             assert.deepStrictEqual(yield* holdsOf(team), []);
             const rows = yield* rowsOf(team, linked);
-            assert.deepStrictEqual(shownTexts(rows), ["young"]);
+            assert.deepStrictEqual(shownTexts(rows), ["young", "late reply"]);
             assert.isFalse(rows.some((row) => row.text !== "" && row.deletedAt !== null));
+            const parent = rows.find((row) => row.replyCount > 0);
+            assert.isDefined(parent);
+            assert.isNotNull(parent?.deletedAt);
+            assert.strictEqual(
+              rows.find((row) => row.text === "late reply")?.parentMessageId,
+              parent?.id,
+            );
             const page = yield* pageOf(team, linked);
             assert.deepStrictEqual(
               page.map((message) => message.text),
-              ["young"],
+              ["", "young"],
             );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a live message older than the cutoff is never written, nor told: a new one and an edit of one Zeke never saw",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            // An empty channel: its boundary is 0, so every message is live.
+            yield* setUp(team, []);
+            const linked = yield* link(team);
+            yield* team.takeHistory();
+            yield* keepFor(team, "7d");
+            team.recordedRooms.told.splice(0);
+            yield* deliver(team, event(team, { user: dana, text: "old words", ts: at(1) }));
+            yield* deliver(
+              team,
+              slackEvents.messageChanged(
+                teamId,
+                general,
+                { type: "message", user: dana, text: "old edit", ts: at(2) },
+                recent(1),
+              ),
+            );
+            const worked = yield* team.takeQueued();
+            assert.lengthOf(worked, 2);
+            assert.isTrue(worked.every((result) => result.retryInSeconds === null));
+            assert.deepStrictEqual(shownTexts(yield* rowsOf(team, linked)), []);
+            assert.deepStrictEqual(
+              team.recordedRooms.told.filter((entry) => entry.command.kind === "ChannelMessage"),
+              [],
+            );
+            // A young one still goes.
+            yield* deliver(team, event(team, { user: dana, text: "young words", ts: recent(2) }));
+            yield* team.takeQueued();
+            assert.deepStrictEqual(shownTexts(yield* rowsOf(team, linked)), ["young words"]);
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a young live reply whose parent Zeke never stored and is older than the cutoff goes under a tombstone with no body",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, []);
+            const linked = yield* link(team);
+            yield* team.takeHistory();
+            yield* keepFor(team, "7d");
+            const slackCalls = team.slack.calls.length;
+            team.recordedRooms.told.splice(0);
+            yield* deliver(
+              team,
+              event(team, { user: dana, text: "young reply", ts: recent(1), thread_ts: at(2) }),
+            );
+            const worked = yield* team.takeQueued();
+            assert.isTrue(worked.every((result) => result.retryInSeconds === null));
+            // Nothing read from Slack for the parent.
+            assert.isFalse(
+              team.slack.calls
+                .slice(slackCalls)
+                .some((call) => call.startsWith("conversations.history")),
+            );
+            const rows = yield* rowsOf(team, linked);
+            const reply = rows.find((row) => row.text === "young reply");
+            const parent = rows.find((row) => row.id === reply?.parentMessageId);
+            assert.isDefined(parent);
+            assert.isNotNull(parent?.deletedAt);
+            assert.strictEqual(parent?.text, "");
+            assert.isNull(parent?.authorUserId);
+            assert.strictEqual(parent?.replyCount, 1);
+            assert.deepStrictEqual(shownTexts(rows), ["young reply"]);
+            // The parent shows as "This message was deleted.", and the apps are told.
+            const page = yield* pageOf(team, linked);
+            assert.deepStrictEqual(
+              page.map((message) => message.text),
+              [""],
+            );
+            const told = team.recordedRooms.told.map((entry) => entry.command);
+            assert.isTrue(told.some((command) => command.kind === "ChannelMessage"));
+            assert.isTrue(
+              told.some(
+                (command) =>
+                  command.kind === "MessagesChanged" && command.change === parent?.change,
+              ),
+            );
+            // A second reply goes under the same parent.
+            yield* deliver(
+              team,
+              event(team, { user: dana, text: "second reply", ts: recent(2), thread_ts: at(2) }),
+            );
+            yield* team.takeQueued();
+            const after = yield* rowsOf(team, linked);
+            assert.strictEqual(after.find((row) => row.id === parent?.id)?.replyCount, 2);
+            assert.strictEqual(
+              after.find((row) => row.text === "second reply")?.parentMessageId,
+              parent?.id,
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the history copy keeps a young reply of a thread whose parent passed the cutoff since the copy started",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [
+              text(2, "old parent", { thread_ts: at(2), reply_count: 2 }),
+              text(3, "old reply", { thread_ts: at(2) }),
+              { type: "message", user: dana, text: "young reply", ts: recent(1), thread_ts: at(2) },
+              { type: "message", user: dana, text: "young", ts: recent(2) },
+              { type: "message", user: dana, text: "newer", ts: recent(3) },
+              { type: "message", user: dana, text: "newest", ts: recent(4) },
+            ]);
+            // The copy starts keeping everything; the cutoff moves before it
+            // writes the old parent (its first page holds the two newest).
+            const linked = yield* link(team);
+            yield* team.takeHistory(1);
+            assert.isFalse((yield* rowsOf(team, linked)).some((row) => row.text === "old parent"));
+            yield* keepFor(team, "7d");
+            const steps = yield* team.takeHistory();
+            assert.deepStrictEqual(steps.at(-1), { kind: "ended" });
+            const rows = yield* rowsOf(team, linked);
+            assert.sameMembers(shownTexts(rows), ["young reply", "young", "newer", "newest"]);
+            const parent = rows.find((row) => row.parentMessageId === null && row.replyCount > 0);
+            assert.isDefined(parent);
+            assert.strictEqual(parent?.text, "");
+            assert.isNull(parent?.authorUserId);
+            assert.strictEqual(parent?.replyCount, 1);
+            assert.isFalse(rows.some((row) => row.text.startsWith("old")));
           }),
         undefined,
         { history: smallSteps },

@@ -31,7 +31,12 @@ import {
   startFileUpload,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import { estimateStatement, retentionDueStatement } from "../src/messageRetention.ts";
+import {
+  estimateStatement,
+  isKeptAtSlackTs,
+  retentionDueStatement,
+} from "../src/messageRetention.ts";
+import { findReplyParent, findSlackReplyParent, ParentMessageNotFound } from "../src/threads.ts";
 import { messages, type WorkspaceRole } from "../src/schema.ts";
 import {
   addWorkspaceMemberForTests,
@@ -531,6 +536,49 @@ describe("the sweep", () => {
             (yield* team.due).map((place) => place.channelId),
             [team.generalId, conversation.conversation.id],
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("Slack's writers and the cutoff", () => {
+  it("keeps a Slack ts newer than the floor, everything with no floor, and a ts of another shape", () => {
+    const floor = 1_700_000_000_000_000n;
+    assert.isTrue(isKeptAtSlackTs(null, "1.000001"));
+    assert.isTrue(isKeptAtSlackTs(floor, "1700000000.000001"));
+    assert.isFalse(isKeptAtSlackTs(floor, "1700000000.000000"));
+    assert.isFalse(isKeptAtSlackTs(floor, "1600000000.000100"));
+    assert.isTrue(isKeptAtSlackTs(floor, "not a ts"));
+  });
+
+  it.live(
+    "a reply from Slack may go under a parent the sweep hid, which says it was hidden; a person's reply may not",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const parent = yield* team.send(team.ada, team.generalId, "an old parent");
+          const shown = yield* team.send(team.ada, team.generalId, "a shown one");
+          yield* ageMessagesForTests({ messageIds: [parent.message.id], days: 100 });
+          yield* setWorkspaceMessageRetention(yield* team.memberOf(team.owner), "90d");
+          assert.strictEqual(
+            (yield* deleteExpiredMessages(team.placeOf(team.generalId), 200)).deleted,
+            1,
+          );
+          const scope = { workspaceId: team.workspaceId, channelId: team.generalId, userId: "" };
+          const drizzle = drizzleOf(yield* Database);
+          const inTx = <A, E>(
+            run: (tx: Parameters<Parameters<typeof inTransaction>[1]>[0]) => Effect.Effect<A, E>,
+          ) => inTransaction(drizzle, run);
+          const hidden = yield* inTx((tx) => findSlackReplyParent(tx, scope, parent.message.id));
+          assert.deepStrictEqual(hidden, { id: parent.message.id, hidden: true });
+          const open = yield* inTx((tx) => findSlackReplyParent(tx, scope, shown.message.id));
+          assert.deepStrictEqual(open, { id: shown.message.id, hidden: false });
+          const refused = yield* inTx((tx) => findReplyParent(tx, scope, parent.message.id)).pipe(
+            Effect.flip,
+          );
+          assert.instanceOf(refused, ParentMessageNotFound);
         }),
       ),
     timeout,

@@ -110,6 +110,50 @@ export const findReplyParent = (tx: Transaction, access: ChannelScope, parentMes
   });
 
 /**
+ * The parent a reply from Slack names (`sendSlackMessage` in
+ * `slackMessages.ts`), read in its transaction after the channel's lock.
+ * As {@link findReplyParent}, but a hidden tombstone takes the reply too:
+ * Slack keeps the thread, and Zeke deletes each message by its own age
+ * ("Keep messages", `messageRetention.ts`) or by a delete, so a young reply
+ * of a parent deleted in Zeke is kept under "This message was deleted.".
+ * `hidden` says the parent was hidden until now: its count makes it shown
+ * (`isShownRow`), and the writer stamps it so apps read it again.
+ */
+export const findSlackReplyParent = (
+  tx: Transaction,
+  access: ChannelScope,
+  parentMessageId: string,
+) =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(parentMessageId)) {
+      return yield* new ParentMessageNotFound();
+    }
+    const [row] = yield* tx
+      .select({
+        id: messages.id,
+        kind: messages.kind,
+        parentMessageId: messages.parentMessageId,
+        hidden: sql<boolean>`not ${isShownRow}`,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.id, parentMessageId),
+          eq(messages.workspaceId, access.workspaceId),
+          eq(messages.channelId, access.channelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return yield* new ParentMessageNotFound();
+    }
+    if (!canHaveThread(row)) {
+      return yield* new ReplyNotAllowed();
+    }
+    return { id: row.id, hidden: row.hidden };
+  });
+
+/**
  * How a reply's author is named among a thread's recent repliers, as SQL
  * over the reply's row `reply`: its member's user id, else `slack:` and
  * its Slack person's id (someone only in Slack), else `null` (an account

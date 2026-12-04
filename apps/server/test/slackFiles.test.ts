@@ -6,6 +6,7 @@ import {
   listMessagesBefore,
   recordSkippedSlackMessage,
   findLinkedChannel,
+  setWorkspaceMessageRetention,
   claimSlackFiles,
   claimSlackJobForUploads,
   finishSlackFileCopy,
@@ -887,6 +888,77 @@ describe("files from Slack", () => {
             after?.files.map((entry) => entry.kind),
             ["png"],
           );
+          // Picked up once: the next sweep has nothing to read.
+          const calls = team.slack.calls.length;
+          yield* team.slackService.sweepHistory;
+          assert.strictEqual(
+            team.slack.calls.slice(calls).filter((call) => call.startsWith("conversations."))
+              .length,
+            0,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the pickup writes a young reply of a thread older than Keep messages under a tombstone with no body, and never reads it again",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          // A reply an hour old; its parent is live but a month old.
+          const young = `${Math.floor(Date.now() / 1000) - 3_600}.000300`;
+          const note = fileIn(team, young, {
+            id: "F0000NOT01",
+            name: "note.txt",
+            bytes: plainBytes(40),
+          });
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Old thread",
+            ts: live(1),
+            reply_count: 1,
+            latest_reply: young,
+          });
+          team.slack.addMessage(general, {
+            type: "message",
+            subtype: "file_share",
+            user: dana,
+            text: "",
+            ts: young,
+            thread_ts: live(1),
+            files: [slackFileObject(note)],
+          });
+          const found = yield* onDatabase(
+            team.database,
+            findLinkedChannel({ teamId: team.slack.teams.test.id, slackChannelId: general }),
+          );
+          assert.isDefined(found);
+          if (found === undefined) {
+            return;
+          }
+          // As a Worker from before files left the reply: skipped.
+          yield* onDatabase(team.database, recordSkippedSlackMessage(found, { slackTs: young }));
+          yield* onDatabase(team.database, skipAsBeforeFilesForTests(team.workspaceId));
+          yield* onDatabase(
+            team.database,
+            Effect.gen(function* () {
+              const member = yield* findWorkspaceMember({
+                workspaceId: team.workspaceId,
+                userId: team.ada.user.id,
+              });
+              yield* setWorkspaceMessageRetention(member, "7d");
+            }),
+          );
+          yield* team.slackService.sweepHistory;
+          const shown = yield* mainList(team, linked);
+          const parent = yield* messageAt(team, shown, live(1));
+          assert.isDefined(parent);
+          assert.strictEqual(parent?.text, "");
+          assert.isNull(parent?.author);
+          assert.strictEqual(parent?.thread?.replyCount, 1);
           // Picked up once: the next sweep has nothing to read.
           const calls = team.slack.calls.length;
           yield* team.slackService.sweepHistory;

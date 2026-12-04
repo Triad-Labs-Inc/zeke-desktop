@@ -32,7 +32,7 @@ import {
 } from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { copiedPositionWanted, evenPositions, nextLivePositions } from "./messagePositions.ts";
-import { keptAtSlackTs, retentionFloorMicros } from "./messageRetention.ts";
+import { isKeptAtSlackTs, keptAtSlackTs, retentionFloorMicros } from "./messageRetention.ts";
 import { readLatestSequence } from "./messageRows.ts";
 import { resolveMentionsOfMany, slackWriterPeople } from "./mentions.ts";
 import {
@@ -1418,6 +1418,12 @@ export const saveSlackHistoryStep = (
         });
         const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors, {
           fillSkipped: false,
+          placeOf: (ts) => {
+            const sequence = historySequenceOf(range, ts);
+            return sequence === undefined
+              ? undefined
+              : { sequence, topPosition: copy.topPosition, aboveBand: false };
+          },
         });
         yield* recordSkipped(
           tx,
@@ -1534,6 +1540,54 @@ interface CopiedPlace {
   readonly topPosition: number | null;
 }
 
+/** Where a parent a step did not read goes (`writeCopied`'s `placeOf`). */
+interface ParentPlace {
+  readonly sequence: number | "next";
+  readonly topPosition: number | null;
+  readonly aboveBand: boolean;
+}
+
+/**
+ * A message older than the channel's cutoff, written only to hold a kept
+ * reply: a tombstone with no body (no text, author, files, reactions or
+ * previews), as the sweep would have left it.
+ */
+const bodiless = (message: SlackHistoryMessage): SlackHistoryMessage => ({
+  ...message,
+  text: "",
+  author: null,
+  deleted: true,
+  alsoInChannel: false,
+  openInSlackUrl: null,
+  hasReplies: true,
+  reactions: [],
+  files: [],
+  linkPreviews: null,
+});
+
+/**
+ * The bodiless tombstone ({@link bodiless}) of a parent Zeke never read,
+ * at the Slack `ts` `threadTs`. Its `client_message_id` is random: the map
+ * row written with it is what keeps the `ts` from being written twice.
+ */
+const bodilessParentOf = (threadTs: string, aboveBand: boolean): SlackHistoryMessage =>
+  bodiless({
+    ts: threadTs,
+    threadTs: null,
+    alsoInChannel: false,
+    text: "",
+    author: null,
+    deleted: true,
+    openInSlackUrl: null,
+    clientMessageId: crypto.randomUUID(),
+    versionTs: threadTs,
+    aboveBand,
+    hasReplies: true,
+    reactions: [],
+    files: [],
+    linkPreviews: null,
+  });
+
 /** A message a step writes, at the sequence it takes. */
 interface FreshRow {
   readonly message: SlackHistoryMessage;
@@ -1571,6 +1625,17 @@ const writeCopied = (
      * them.
      */
     readonly fillSkipped: boolean;
+    /**
+     * Where a parent the step did not read would go, for a bodiless
+     * tombstone of a kept reply's parent older than the cutoff
+     * ({@link bodilessParentOf}); `undefined` where it cannot go.
+     */
+    readonly placeOf: (ts: string) => ParentPlace | undefined;
+    /**
+     * Parents to write as bodiless tombstones though no reply is read with
+     * them: the live reply's parent ({@link saveSlackExpiredParent}).
+     */
+    readonly keptThreads?: ReadonlyArray<string>;
   },
 ) =>
   Effect.gen(function* () {
@@ -1583,27 +1648,37 @@ const writeCopied = (
       writtenTses: [] as ReadonlyArray<string>,
       filesQueued: [] as ReadonlyArray<string>,
     };
-    if (read.length === 0) {
+    if (read.length === 0 && (options.keptThreads ?? []).length === 0) {
       return none;
     }
     // Never a message "Keep messages" deletes (`messageRetention.ts`): one
-    // older than the channel's cutoff, or a reply in the thread of one,
-    // is left in Slack, so the sweep never deletes what was just copied.
+    // older than the channel's cutoff is left in Slack, so the sweep never
+    // deletes what was just copied. Each message goes by its own age, as
+    // the sweep deletes it: a kept reply of an older parent is written,
+    // under a parent with no body (see below).
     const floor = yield* retentionFloorMicros(tx, linked);
-    const isKept = (ts: string) => floor === null || (tsMicros(ts) ?? 0n) > floor;
-    const wanted =
-      floor === null
-        ? read
-        : read.filter(
-            ({ message }) =>
-              isKept(message.ts) && (message.threadTs === null || isKept(message.threadTs)),
-          );
-    if (wanted.length === 0) {
+    const isKept = (ts: string) => isKeptAtSlackTs(floor, ts);
+    const keptThreads = new Set([
+      ...(options.keptThreads ?? []),
+      ...read.flatMap(({ message }) =>
+        message.threadTs !== null && isKept(message.ts) ? [message.threadTs] : [],
+      ),
+    ]);
+    const fromRead = read.flatMap((entry): ReadonlyArray<CopiedPlace> => {
+      if (isKept(entry.message.ts)) {
+        return [entry];
+      }
+      // An older parent read with a kept reply: written with no body.
+      return entry.message.threadTs === null && keptThreads.has(entry.message.ts)
+        ? [{ ...entry, message: bodiless(entry.message) }]
+        : [];
+    });
+    if (fromRead.length === 0 && keptThreads.size === 0) {
       return none;
     }
     const scope = scopeOf(linked);
-    const tses = new Set<string>();
-    for (const { message } of wanted) {
+    const tses = new Set<string>(keptThreads);
+    for (const { message } of fromRead) {
       tses.add(message.ts);
       if (message.threadTs !== null) {
         tses.add(message.threadTs);
@@ -1619,6 +1694,40 @@ const writeCopied = (
     const deletedFirst = new Set(
       mappedRows.filter((row) => row.messageId === null && !row.skipped).map((row) => row.slackTs),
     );
+    // A kept reply's parent that is older than the cutoff, not read here,
+    // and that Zeke does not hold (never stored, or known only as deleted
+    // first): a tombstone with no body at the parent's place, ahead of the
+    // replies (the channel's next sequences go in this order), so the
+    // reply is kept under "This message was deleted." and later events of
+    // the parent find it deleted. A parent the map holds as skipped keeps
+    // its replies settled, as live does, except for the pickup, which
+    // writes over skipped rows.
+    const readTops = new Set(
+      fromRead.filter(({ message }) => message.threadTs === null).map(({ message }) => message.ts),
+    );
+    const parentsWithNoBody = [...keptThreads].flatMap((threadTs): ReadonlyArray<CopiedPlace> => {
+      if (
+        readTops.has(threadTs) ||
+        isKept(threadTs) ||
+        (mapped.has(threadTs) && !deletedFirst.has(threadTs))
+      ) {
+        return [];
+      }
+      const place = options.placeOf(threadTs);
+      return place === undefined
+        ? []
+        : [
+            {
+              message: bodilessParentOf(threadTs, place.aboveBand),
+              sequence: place.sequence,
+              topPosition: place.topPosition,
+            },
+          ];
+    });
+    const wanted = [...parentsWithNoBody, ...fromRead];
+    if (wanted.length === 0) {
+      return none;
+    }
     const fresh: Array<FreshRow> = [];
     let aboveBandSequence: number | null = null;
     const waiting = wanted.filter(
@@ -2210,32 +2319,7 @@ export const saveSlackPickedUp = (
         if (channel === undefined) {
           return { kind: "unlinked" } as const;
         }
-        const copies = yield* tx
-          .select({
-            top: slackHistoryCopies.top,
-            topPosition: slackHistoryCopies.topPosition,
-            boundaryTs: slackHistoryCopies.boundaryTs,
-            fromTs: slackHistoryCopies.fromTs,
-            oldestTs: slackHistoryCopies.oldestTs,
-          })
-          .from(slackHistoryCopies)
-          .where(eq(slackHistoryCopies.linkId, linked.linkId))
-          .pipe(Effect.mapError(toDatabaseError));
-        const bandOf = (ts: string) => {
-          for (const copy of copies) {
-            if (copy.boundaryTs === null || copy.oldestTs === null) {
-              continue;
-            }
-            const sequence = historySequenceOf(
-              { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs },
-              ts,
-            );
-            if (sequence !== undefined) {
-              return { sequence, topPosition: copy.topPosition };
-            }
-          }
-          return undefined;
-        };
+        const placeOfPickedUp = yield* placesOfLink(tx, linked);
         // Parents first, then replies, each in `ts` order: the channel's
         // next sequences are handed out in that order.
         const ordered = input.messages.toSorted((left, right) =>
@@ -2250,13 +2334,12 @@ export const saveSlackPickedUp = (
                 : 0,
         );
         const wanted = ordered.map((message): CopiedPlace => {
-          const band = bandOf(message.ts);
-          return band === undefined
-            ? { message: { ...message, aboveBand: true }, sequence: "next", topPosition: null }
-            : { message: { ...message, aboveBand: false }, ...band };
+          const { aboveBand, ...place } = placeOfPickedUp(message.ts);
+          return { message: { ...message, aboveBand }, ...place };
         });
         const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors, {
           fillSkipped: true,
+          placeOf: placeOfPickedUp,
         });
         const keyOf = (tses: ReadonlyArray<string>) =>
           and(
@@ -2298,3 +2381,84 @@ export const saveSlackPickedUp = (
       }),
     );
   }).pipe(Effect.withSpan("saveSlackPickedUp"));
+
+/**
+ * Where a message of the linked channel goes by its Slack `ts`, as the
+ * pickup places one (see {@link saveSlackPickedUp}): at the sequence its
+ * `ts` names in a band of one of the link's history copies, else at the
+ * channel's next sequence. One statement, inside the caller's transaction.
+ */
+const placesOfLink = (tx: Transaction, linked: LinkedChannel) =>
+  Effect.gen(function* () {
+    const copies = yield* tx
+      .select({
+        top: slackHistoryCopies.top,
+        topPosition: slackHistoryCopies.topPosition,
+        boundaryTs: slackHistoryCopies.boundaryTs,
+        fromTs: slackHistoryCopies.fromTs,
+        oldestTs: slackHistoryCopies.oldestTs,
+      })
+      .from(slackHistoryCopies)
+      .where(eq(slackHistoryCopies.linkId, linked.linkId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return (ts: string): ParentPlace => {
+      for (const copy of copies) {
+        if (copy.boundaryTs === null || copy.oldestTs === null) {
+          continue;
+        }
+        const sequence = historySequenceOf(
+          { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs },
+          ts,
+        );
+        if (sequence !== undefined) {
+          return { sequence, topPosition: copy.topPosition, aboveBand: false };
+        }
+      }
+      return { sequence: "next", topPosition: null, aboveBand: true };
+    };
+  });
+
+/** What {@link saveSlackExpiredParent} did. */
+export type SlackExpiredParentOutcome =
+  { readonly kind: "saved" } | { readonly kind: "unlinked" } | { readonly kind: "changed" };
+
+/**
+ * For a live reply kept by its own age whose parent Zeke does not hold
+ * and is older than the channel's "Keep messages" cutoff
+ * (`parent-expired` from `sendSlackMessage`): writes the parent `threadTs`
+ * as a tombstone with no body (no text, author, files, reactions or
+ * previews, as the sweep would have left it) at its Slack `ts`'s place,
+ * as the pickup places a message ({@link placesOfLink}), and maps it, so
+ * the reply goes under "This message was deleted." and the parent's later
+ * events find it deleted. Nothing is read from Slack. It stays hidden
+ * until the reply is counted on it, which shows it and tells the apps.
+ * One transaction under the link's locks, as a history step's; a parent
+ * the map holds meanwhile (or one kept now) writes nothing.
+ */
+export const saveSlackExpiredParent = (
+  linked: LinkedChannel,
+  threadTs: string,
+): Effect.Effect<SlackExpiredParentOutcome, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(threadTs)) {
+      return { kind: "saved" } as const;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const channel = yield* lockLinkedWithAuthors(tx, linked, null, []).pipe(changedIfLinkMoved);
+        if (channel === "changed") {
+          return { kind: "changed" } as const;
+        }
+        if (channel === undefined) {
+          return { kind: "unlinked" } as const;
+        }
+        yield* writeCopied(tx, linked, channel.kind, [], channel.authors, {
+          fillSkipped: false,
+          placeOf: yield* placesOfLink(tx, linked),
+          keptThreads: [threadTs],
+        });
+        return { kind: "saved" } as const;
+      }),
+    );
+  }).pipe(Effect.withSpan("saveSlackExpiredParent"));

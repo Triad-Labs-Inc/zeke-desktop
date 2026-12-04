@@ -305,6 +305,7 @@ describe("@zeke/db exports", () => {
       "saveSlackChannelsListPage",
       "saveSlackChannelsMemberPage",
       "saveSlackChannelsPersonPage",
+      "saveSlackExpiredParent",
       "saveSlackHistoryStep",
       "saveSlackLinkBoundary",
       "saveSlackPeoplePage",

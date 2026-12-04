@@ -27,6 +27,7 @@ import {
   readChannel,
 } from "./channels.ts";
 import { lockChannelRow } from "./channelRowLock.ts";
+import { tsMicros } from "./historyBand.ts";
 import { tombstoneRows } from "./messageDeletes.ts";
 import { fileObjectColumns, type FileObjects, markedRemoving } from "./messageFileRows.ts";
 import {
@@ -76,8 +77,9 @@ import {
  * after the commit or by the files sweep; the storage pool's trigger
  * stops counting them at once), and a reply leaves its parent's summary.
  * A parent that still has replies shows as "This message was deleted."
- * until its last reply goes, by that reply's own age; a hidden tombstone
- * never comes back. A message from Slack also loses its Slack files not
+ * until its last reply goes, by that reply's own age. A hidden tombstone
+ * comes back as "This message was deleted." only for a reply from Slack
+ * kept by its own age (`findSlackReplyParent` in `threads.ts`). A message from Slack also loses its Slack files not
  * copied (`slack_files`), as Slack's own delete does. History lines are
  * never deleted (`isRetentionCandidateRow`: only `text` rows): they hold
  * no one's words, and nothing deletes one.
@@ -85,12 +87,19 @@ import {
  * **Only in Zeke.** Nothing here writes a job to Slack or calls Slack: a
  * channel synced with Slack keeps everything there. The map of Slack
  * messages (`slack_messages`) keeps pointing at the tombstone, so no live
- * edit, reaction, reply or file copy, and no history copy, brings a
- * deleted message back (they all find it deleted). The history copy does
+ * edit, reaction or file copy, and no history copy, brings a deleted
+ * message back (they all find it deleted). The Slack writers keep each
+ * message by its own age too ({@link isKeptAtSlackTs}): the live writer
+ * (`sendSlackMessage`) and the history copy and pickup (`writeCopied`)
+ * never write a message older than the cutoff, but a young reply is
+ * written: under its parent's tombstone, the parent written as a
+ * tombstone with no body when Zeke never held it. The history copy does
  * not reach past the channel's cutoff when it starts (`slackHistory.ts`),
- * so nothing older is copied in only to be deleted.
+ * so nothing older is copied in only to be deleted; a thread older than
+ * where the copy starts is not read, so its young replies come only live
+ * (the same limit as a thread older than the copy's 180 days).
  *
- * **The sweep.** The server runs it hourly (`messageRetention.ts` in
+ * **The sweep.** The server runs it hourly (`messageRetentionSweep.ts` in
  * `apps/server`): {@link listRetentionDueChannels} names the channels
  * with a due message, least recently swept first, and
  * {@link deleteExpiredMessages} deletes one batch of one channel, oldest
@@ -184,6 +193,20 @@ export const retentionFloorMicros = (
         row?.floor === null || row?.floor === undefined ? null : BigInt(row.floor),
       ),
     );
+
+/**
+ * Whether a message of the Slack `ts` `slackTs` is kept under the floor
+ * {@link retentionFloorMicros} read (`null`: everything is kept): newer
+ * than the cutoff. A `ts` not of Slack's shape is kept: this check only
+ * ever leaves out what the sweep would delete.
+ */
+export const isKeptAtSlackTs = (floor: bigint | null, slackTs: string) => {
+  if (floor === null) {
+    return true;
+  }
+  const micros = tsMicros(slackTs);
+  return micros === undefined || micros > floor;
+};
 
 /**
  * Whether the channel `channelId` keeps a message of the Slack `ts`
