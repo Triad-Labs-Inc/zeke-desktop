@@ -3,8 +3,10 @@ import {
   type Database,
   type DatabaseError,
   type EncryptedSlackToken,
+  findLinkedChannel,
   finishSlackDmDiscovery,
   linkDiscoveredSlackDm,
+  listActiveDmSyncersBySlackIds,
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
   listMemberActiveDmChannelIds,
@@ -26,7 +28,9 @@ import {
   type SlackApi,
   type SlackCallFailure,
   SlackMissingScope,
+  SlackNotInChannel,
   SlackRateLimited,
+  SlackRefused,
   SlackTokenRevoked,
   SlackUnavailable,
 } from "./slackApi.ts";
@@ -283,15 +287,66 @@ export const sweepPendingDmPromotions = (input: {
     ),
   );
 
+/** Outcome of {@link makeSlackDmDiscovery}'s `discoverUnseenDm`. */
+export type UnseenDmOutcome = "linked" | "not_applicable" | "retry";
+
+/** Result of reading an unseen DM's shape and participants from Slack with one syncer's token. */
+type UnseenDmReadResult =
+  | { readonly kind: "skip"; readonly cacheable: boolean }
+  | { readonly kind: "next" }
+  | { readonly kind: "retry" }
+  | {
+      readonly kind: "ready";
+      readonly isIm: boolean;
+      readonly isShared: boolean;
+      readonly createdSeconds: number | null;
+      readonly participants: ReadonlyArray<string>;
+      readonly anyExternal: boolean;
+    };
+
+/** How long a terminal non-linkable DM (bot/app/deleted/non-DM) stays negatively cached. */
+const skippedDmCacheTtlMillis = 10 * 60_000;
+/** Maximum entries kept in the negative cache for terminal non-linkable DMs. */
+const skippedDmCacheMaxEntries = 1000;
+
+/** Token + identity fields shared by a discovery lease and an on-demand live DM syncer. */
+type DmSyncTokenContext = Pick<
+  SlackDmDiscoveryLease,
+  "workspaceId" | "userId" | "slackTeamId" | "slackUserId" | "scopes" | "token"
+>;
+
 export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
   const budgetMillis = input.budgetMillis ?? defaultDiscoveryBudgetMillis;
+  const skippedDmCache = new Map<string, number>();
+
+  const isSkippedDmCached = (key: string, nowMillis: number): boolean => {
+    const expiresAt = skippedDmCache.get(key);
+    if (expiresAt === undefined) {
+      return false;
+    }
+    if (expiresAt <= nowMillis) {
+      skippedDmCache.delete(key);
+      return false;
+    }
+    return true;
+  };
+
+  const rememberSkippedDm = (key: string, nowMillis: number): void => {
+    if (skippedDmCache.size >= skippedDmCacheMaxEntries) {
+      const oldest = skippedDmCache.keys().next().value;
+      if (oldest !== undefined) {
+        skippedDmCache.delete(oldest);
+      }
+    }
+    skippedDmCache.set(key, nowMillis + skippedDmCacheTtlMillis);
+  };
 
   /**
    * Ensures every non-actor participant in `slackUserIds` exists in `slack_people`
    * and is a human (not a bot/app or `USLACKBOT`).
    */
   const ensureParticipantsKnown = (
-    lease: SlackDmDiscoveryLease,
+    lease: DmSyncTokenContext,
     owner: UserTokenOwner,
     participantSlackUserIds: ReadonlyArray<string>,
     teamNameCache: Map<string, string | null>,
@@ -387,7 +442,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
    * a wrong `people_key`.
    */
   const readMpimMembers = (
-    lease: SlackDmDiscoveryLease,
+    lease: DmSyncTokenContext,
     owner: UserTokenOwner,
     slackChannelId: string,
   ): Effect.Effect<ReadonlyArray<string> | null, SlackCallFailure> =>
@@ -400,29 +455,67 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
         Effect.catchTag("SlackRefused", () => Effect.succeed(null)),
       );
 
+  /** Resolves all participant Slack user IDs for an `im` or `mpim`, or `null` if incomplete/unreadable. */
+  const resolveDmParticipants = (
+    ctx: DmSyncTokenContext,
+    owner: UserTokenOwner,
+    dm: {
+      readonly slackChannelId: string;
+      readonly isIm: boolean;
+      readonly imUserId: string | null;
+    },
+  ): Effect.Effect<ReadonlyArray<string> | null, SlackCallFailure> => {
+    if (dm.isIm) {
+      // Never treat a missing peer ID as a self-DM: an incomplete IM payload
+      // must not link a two-person conversation to the member's notes space.
+      if (dm.imUserId === null) {
+        return Effect.succeed(null);
+      }
+      return Effect.succeed(
+        dm.imUserId === ctx.slackUserId ? [ctx.slackUserId] : [ctx.slackUserId, dm.imUserId],
+      );
+    }
+    return readMpimMembers(ctx, owner, dm.slackChannelId).pipe(
+      Effect.map((members) =>
+        members === null || members.length === 0
+          ? null
+          : members.includes(ctx.slackUserId)
+            ? members
+            : [ctx.slackUserId, ...members],
+      ),
+    );
+  };
+
+  /** Marks a member's DM sync permission-revoked and notifies their workspace room if changed. */
+  const revokeDmPermission = (owner: UserTokenOwner, leaseId?: string) =>
+    input
+      .run(
+        markSlackDmPermissionRevoked({
+          workspaceId: owner.workspaceId,
+          userId: owner.userId,
+          ...(leaseId === undefined ? {} : { leaseId }),
+        }),
+      )
+      .pipe(
+        Effect.tap((changed) =>
+          changed
+            ? input.rooms.tell(owner.workspaceId, { kind: "SlackChanged", linksChanged: false })
+            : Effect.void,
+        ),
+        Effect.catch(() =>
+          Effect.logWarning("Marking a member's Slack DM sync permission-revoked failed."),
+        ),
+        Effect.asVoid,
+      );
+
   /** Settles a held discovery lease cleanly and logs any DB recovery error. */
   const settleLease = (lease: SlackDmDiscoveryLease, settlement: LeaseSettlement) => {
     const base = { workspaceId: lease.workspaceId, userId: lease.userId, leaseId: lease.leaseId };
     if (settlement.kind === "revoke-permission") {
-      return input
-        .run(
-          markSlackDmPermissionRevoked({
-            workspaceId: lease.workspaceId,
-            userId: lease.userId,
-            leaseId: lease.leaseId,
-          }),
-        )
-        .pipe(
-          Effect.tap((changed) =>
-            changed
-              ? input.rooms.tell(lease.workspaceId, { kind: "SlackChanged", linksChanged: false })
-              : Effect.void,
-          ),
-          Effect.catch(() =>
-            Effect.logWarning("Marking a member's Slack DM sync permission-revoked failed."),
-          ),
-          Effect.asVoid,
-        );
+      return revokeDmPermission(
+        { workspaceId: lease.workspaceId, userId: lease.userId },
+        lease.leaseId,
+      );
     }
     return input
       .run(
@@ -477,7 +570,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
       let pageCursor = initialCheckpoint.pageCursor;
       const settledOnPage = new Set<string>(initialCheckpoint.settledIds);
       let done = false;
-      let revealedAny = false;
+      const revealedUserIds = new Set<string>();
       let linksChanged = false;
       const newlyLinked: Array<{
         readonly linkId: string;
@@ -488,20 +581,13 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
 
       const linkOneDm = (dm: ParsedSlackDm) =>
         Effect.gen(function* () {
-          let participants: ReadonlyArray<string>;
-          if (dm.kind === "im") {
-            participants =
-              dm.imUserId === null || dm.imUserId === lease.slackUserId
-                ? [lease.slackUserId]
-                : [lease.slackUserId, dm.imUserId];
-          } else {
-            const members = yield* readMpimMembers(lease, owner, dm.slackChannelId);
-            if (members === null || members.length === 0) {
-              return;
-            }
-            participants = members.includes(lease.slackUserId)
-              ? members
-              : [lease.slackUserId, ...members];
+          const participants = yield* resolveDmParticipants(lease, owner, {
+            slackChannelId: dm.slackChannelId,
+            isIm: dm.kind === "im",
+            imUserId: dm.imUserId,
+          });
+          if (participants === null) {
+            return;
           }
 
           const ensured = yield* ensureParticipantsKnown(lease, owner, participants, teamNameCache);
@@ -526,8 +612,8 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
           if (linked === undefined) {
             return;
           }
-          if (linked.revealedForActor) {
-            revealedAny = true;
+          for (const userId of linked.revealedUserIds) {
+            revealedUserIds.add(userId);
           }
           if (linked.copyId !== null || linked.needsBoundary) {
             linksChanged = true;
@@ -674,18 +760,198 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
         }
       }
 
-      if (revealedAny || linksChanged || done) {
+      if (revealedUserIds.size > 0 || linksChanged || done) {
         yield* tellDmUsersRefreshed({
           rooms: input.rooms,
           routingNotes: input.routingNotes,
           workspaceId: lease.workspaceId,
-          userIds: revealedAny ? [lease.userId] : [],
+          userIds: [...revealedUserIds],
           linksChanged,
         });
       }
 
       return { linked: newlyLinked.length, done };
     });
+
+  /**
+   * Reads an unseen DM's shape and human participants from Slack using one
+   * opted-in syncer's own token. Distinguishes terminal skips (non-DM, deleted,
+   * archived, missing IM peer, bot/app participant), per-syncer refusals
+   * (`next`), and transient failures (`retry`).
+   */
+  const readUnseenDmFromSlack = (
+    syncer: DmSyncTokenContext,
+    slackChannelId: string,
+    teamNameCache: Map<string, string | null>,
+  ): Effect.Effect<UnseenDmReadResult> => {
+    const owner: UserTokenOwner = { workspaceId: syncer.workspaceId, userId: syncer.userId };
+    return Effect.gen(function* () {
+      const info = yield* input.withToken(owner, syncer.token, (token) =>
+        input.api.channelInfo(token, slackChannelId),
+      );
+      if (!info.isIm && !info.isMpim) {
+        return { kind: "skip" as const, cacheable: true };
+      }
+      if (info.isDeleted) {
+        return { kind: "skip" as const, cacheable: true };
+      }
+      if (info.isArchived) {
+        return { kind: "skip" as const, cacheable: false };
+      }
+      const participants = yield* resolveDmParticipants(syncer, owner, {
+        slackChannelId,
+        isIm: info.isIm,
+        imUserId: info.imUserId,
+      });
+      if (participants === null) {
+        return { kind: "skip" as const, cacheable: false };
+      }
+      const ensured = yield* ensureParticipantsKnown(syncer, owner, participants, teamNameCache);
+      if (!ensured.ok) {
+        return { kind: "skip" as const, cacheable: true };
+      }
+      return {
+        kind: "ready" as const,
+        isIm: info.isIm,
+        isShared: info.isShared,
+        createdSeconds: info.createdSeconds,
+        participants,
+        anyExternal: ensured.anyExternal,
+      };
+    }).pipe(
+      Effect.catch((failure): Effect.Effect<UnseenDmReadResult> => {
+        if (failure instanceof SlackMissingScope) {
+          return revokeDmPermission(owner).pipe(Effect.as({ kind: "next" as const }));
+        }
+        if (failure instanceof SlackTokenRevoked) {
+          return input.rooms
+            .tell(syncer.workspaceId, { kind: "SlackChanged", linksChanged: false })
+            .pipe(Effect.as({ kind: "next" as const }));
+        }
+        if (failure instanceof SlackNotInChannel || failure instanceof SlackRefused) {
+          return Effect.succeed({ kind: "next" as const });
+        }
+        return Effect.logWarning(
+          "Reading an unseen Slack DM from a live event failed; asking Slack to retry.",
+        ).pipe(Effect.as({ kind: "retry" as const }));
+      }),
+    );
+  };
+
+  /**
+   * Discovers and links an unseen Slack DM on demand when a live `im_created`,
+   * `message.im`, or `message.mpim` event arrives for a DM channel without an
+   * active link yet. Uses strictly an opted-in participant's own token, skips
+   * bot/app DMs, links all co-opted-in participants, reads its boundary, queues
+   * history, and runs `afterLinked` (even when another concurrent delivery
+   * linked the DM first). Answers `"retry"` on any transient failure so the
+   * route returns 503 and Slack retries without dropping the event.
+   */
+  const discoverUnseenDm = (event: {
+    readonly teamId: string;
+    readonly slackChannelId: string;
+    readonly candidateSlackUserIds: ReadonlyArray<string>;
+    readonly afterLinked?: Effect.Effect<boolean>;
+  }): Effect.Effect<UnseenDmOutcome> =>
+    Effect.gen(function* () {
+      const cacheKey = `${event.teamId}:${event.slackChannelId}`;
+      const nowMillis = yield* Clock.currentTimeMillis;
+      if (isSkippedDmCached(cacheKey, nowMillis)) {
+        return "not_applicable" as const;
+      }
+
+      const existing = yield* input.run(
+        findLinkedChannel({ teamId: event.teamId, slackChannelId: event.slackChannelId }),
+      );
+      if (existing !== undefined) {
+        if (event.afterLinked !== undefined) {
+          const ok = yield* event.afterLinked;
+          return ok ? ("linked" as const) : ("retry" as const);
+        }
+        return "linked" as const;
+      }
+
+      const syncers = yield* input.run(
+        listActiveDmSyncersBySlackIds({
+          teamId: event.teamId,
+          slackUserIds: event.candidateSlackUserIds,
+        }),
+      );
+      if (syncers.length === 0) {
+        return "not_applicable" as const;
+      }
+
+      const teamNameCache = new Map<string, string | null>();
+      for (const syncer of syncers) {
+        const readResult = yield* readUnseenDmFromSlack(
+          syncer,
+          event.slackChannelId,
+          teamNameCache,
+        );
+        if (readResult.kind === "retry") {
+          return "retry" as const;
+        }
+        if (readResult.kind === "skip") {
+          if (readResult.cacheable) {
+            rememberSkippedDm(cacheKey, nowMillis);
+          }
+          return "not_applicable" as const;
+        }
+        if (readResult.kind === "next") {
+          continue;
+        }
+
+        const { isIm, isShared, createdSeconds, participants, anyExternal } = readResult;
+        const createdAt =
+          createdSeconds !== null && createdSeconds > 0
+            ? new Date(createdSeconds * 1000)
+            : new Date(nowMillis);
+        const linked = yield* input.run(
+          linkDiscoveredSlackDm({
+            workspaceId: syncer.workspaceId,
+            actorUserId: syncer.userId,
+            actorSlackUserId: syncer.slackUserId,
+            slackTeamId: syncer.slackTeamId,
+            slackChannelId: event.slackChannelId,
+            kind: isIm ? "im" : "mpim",
+            isExternal: isShared || anyExternal,
+            createdAt,
+            participantSlackUserIds: participants,
+          }),
+        );
+        if (linked === undefined) {
+          return "not_applicable" as const;
+        }
+        if (linked.needsBoundary) {
+          yield* input.readBoundary({
+            workspaceId: syncer.workspaceId,
+            linkId: linked.linkId,
+          });
+        }
+        if (linked.copyId !== null) {
+          yield* input.enqueueHistory([linked.copyId]);
+        }
+        yield* tellDmUsersRefreshed({
+          rooms: input.rooms,
+          routingNotes: input.routingNotes,
+          workspaceId: syncer.workspaceId,
+          userIds: linked.revealedUserIds,
+          linksChanged: true,
+        });
+        if (event.afterLinked !== undefined) {
+          const ok = yield* event.afterLinked;
+          return ok ? ("linked" as const) : ("retry" as const);
+        }
+        return "linked" as const;
+      }
+      return "not_applicable" as const;
+    }).pipe(
+      Effect.catch(() =>
+        Effect.logWarning(
+          "Discovering an unseen Slack DM from a live event failed; asking Slack to retry.",
+        ).pipe(Effect.as("retry" as const)),
+      ),
+    );
 
   /** Sweeps due per-person DM discoveries (called ONLY by the hourly sweep). */
   const sweep = (onlyWorkspaceIds?: ReadonlyArray<string>) =>
@@ -734,5 +1000,12 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
       ...(onlyWorkspaceIds === undefined ? {} : { onlyWorkspaceIds }),
     });
 
-  return { runForMember, sweep, promoteAfterMatch, takePromotionStep, sweepPromotions };
+  return {
+    runForMember,
+    discoverUnseenDm,
+    sweep,
+    promoteAfterMatch,
+    takePromotionStep,
+    sweepPromotions,
+  };
 };

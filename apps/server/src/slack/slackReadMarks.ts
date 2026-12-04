@@ -20,6 +20,7 @@ import {
   type SlackReadMarkKey,
   type WorkspaceMember,
 } from "@zeke/db";
+import { grantsDmReadMarks } from "@zeke/shared/slackDms";
 import {
   grantsReadMarks,
   slackReadMarkDelaySeconds,
@@ -202,8 +203,9 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
         facts === undefined ||
         facts.slackChannelId === null ||
         facts.account === null ||
-        facts.account.refused ||
-        !grantsReadMarks(facts.account.scopes) ||
+        (facts.isDm
+          ? facts.account.dmRefused || !grantsDmReadMarks(facts.account.scopes)
+          : facts.account.refused || !grantsReadMarks(facts.account.scopes)) ||
         facts.targetTs === null
       ) {
         return done;
@@ -269,7 +271,10 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       }
       if (Predicate.isTagged(marked.failure, "SlackMissingScope")) {
         yield* Effect.logInfo("Slack refused read marks for an account; they are off for it.");
-        if (yield* run(refuseSlackReadMarks(key, account.slackUserId))) {
+        const changed = yield* run(
+          refuseSlackReadMarks(key, account.slackUserId, { isDm: facts.isDm }),
+        );
+        if (changed) {
           yield* deps.tellChanged(key.workspaceId);
         }
         return done;

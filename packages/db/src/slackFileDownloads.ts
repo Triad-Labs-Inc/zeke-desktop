@@ -1,3 +1,4 @@
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { slackFileDownloadReasons, slackFilesPerMessage } from "@zeke/shared/slackFiles";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { Effect } from "effect";
@@ -5,7 +6,15 @@ import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Data
 import type { ChannelAccess, NoChannelAccess } from "./channels.ts";
 import { MessageFileNotFound } from "./messageFileRows.ts";
 import { checkCanRead } from "./messageRows.ts";
-import { messages, slackAccounts, slackFiles, slackPeople, slackWorkspaces } from "./schema.ts";
+import {
+  messages,
+  slackAccounts,
+  slackDmSyncLinks,
+  slackDmSyncs,
+  slackFiles,
+  slackPeople,
+  slackWorkspaces,
+} from "./schema.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
 import type { SlackReadToken } from "./slackPeopleReads.ts";
 import { uuidShape } from "./workspaces.ts";
@@ -149,7 +158,7 @@ export const findSlackAuthorReader = (
 ): Effect.Effect<SlackReadToken | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
+    const base = drizzle
       .select({
         userId: slackAccounts.userId,
         slackUserId: slackAccounts.slackUserId,
@@ -165,8 +174,31 @@ export const findSlackAuthorReader = (
           eq(slackWorkspaces.workspaceId, slackAccounts.workspaceId),
           eq(slackWorkspaces.slackTeamId, slackAccounts.slackTeamId),
           eq(slackWorkspaces.status, "connected"),
+          linked.isDm ? eq(slackWorkspaces.allowDmSync, true) : undefined,
         ),
       )
+      .$dynamic();
+    const withAccess = linked.isDm
+      ? base
+          .innerJoin(
+            slackDmSyncs,
+            and(
+              eq(slackDmSyncs.workspaceId, slackAccounts.workspaceId),
+              eq(slackDmSyncs.userId, slackAccounts.userId),
+              eq(slackDmSyncs.state, "active"),
+            ),
+          )
+          .innerJoin(
+            slackDmSyncLinks,
+            and(
+              eq(slackDmSyncLinks.workspaceId, slackAccounts.workspaceId),
+              eq(slackDmSyncLinks.userId, slackAccounts.userId),
+              eq(slackDmSyncLinks.linkId, linked.linkId),
+              eq(slackDmSyncLinks.state, "active"),
+            ),
+          )
+      : base;
+    const [row] = yield* withAccess
       .where(
         and(
           eq(slackAccounts.workspaceId, linked.workspaceId),
@@ -182,7 +214,8 @@ export const findSlackAuthorReader = (
       row === undefined ||
       row.ciphertext === null ||
       row.iv === null ||
-      row.keyVersion === null
+      row.keyVersion === null ||
+      (linked.isDm && !grantsDmSync(row.scopes))
     ) {
       return undefined;
     }

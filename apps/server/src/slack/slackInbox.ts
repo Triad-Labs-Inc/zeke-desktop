@@ -59,8 +59,9 @@ export const makeSlackInbox = (deps: SlackInboxDeps) => {
      * Slack channel `slackChannelId`: stored only when that channel has an
      * active link (a second delivery adds nothing, nor does the same
      * message or reaction under another `event_id`: `dedupeKey`) and
-     * handed to the live queue. Answers `false` only when the database
-     * failed.
+     * handed to the live queue. Answers `"stored"` when enqueued,
+     * `"duplicate"` when already stored and settled, `"unlinked"` when no
+     * active link exists, and `"failed"` only when the database failed.
      */
     receiveEvent: (input: {
       readonly teamId: string;
@@ -70,15 +71,22 @@ export const makeSlackInbox = (deps: SlackInboxDeps) => {
       readonly eventType: string;
       readonly eventTime: number;
       readonly payload: unknown;
-    }): Effect.Effect<boolean> =>
+    }): Effect.Effect<"stored" | "duplicate" | "unlinked" | "failed"> =>
       run(storeSlackEvent(input)).pipe(
-        Effect.tap((rowId) => (rowId === undefined ? Effect.void : work.enqueue([rowId]))),
-        Effect.as(true),
+        Effect.flatMap((result) =>
+          result.kind === "stored"
+            ? work.enqueue([result.id]).pipe(Effect.as("stored" as const))
+            : Effect.succeed(result.kind),
+        ),
         Effect.catchTags({
           DatabaseError: () =>
-            Effect.logWarning("A Slack event could not be stored.").pipe(Effect.as(false)),
+            Effect.logWarning("A Slack event could not be stored.").pipe(
+              Effect.as("failed" as const),
+            ),
           TimeoutError: () =>
-            Effect.logWarning("A Slack event could not be stored in time.").pipe(Effect.as(false)),
+            Effect.logWarning("A Slack event could not be stored in time.").pipe(
+              Effect.as("failed" as const),
+            ),
         }),
       ),
 

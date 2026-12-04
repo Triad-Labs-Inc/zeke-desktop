@@ -83,9 +83,107 @@ export interface LinkedDiscoveredSlackDm {
   readonly linkId: string;
   readonly needsBoundary: boolean;
   readonly copyId: string | null;
-  readonly revealedForActor: boolean;
+  /** All Zeke participants whose sidebar visibility changed (actor + any other opted-in syncers). */
+  readonly revealedUserIds: ReadonlyArray<string>;
   readonly createdConversation: boolean;
 }
+
+/** One active DM syncer matching a Slack event's user IDs, for on-demand unseen DM discovery. */
+export interface ActiveDmSyncer {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly slackTeamId: string;
+  readonly slackUserId: string;
+  readonly scopes: string;
+  readonly token: EncryptedSlackToken;
+}
+
+/**
+ * Lists active DM syncers in the connected workspace for `teamId` (with
+ * `allow_dm_sync = true`) whose connected Slack user ID is in `slackUserIds`
+ * and whose token holds the DM read scopes. Used for on-demand live discovery
+ * of newly created or newly messaged unseen Slack DMs.
+ */
+export const listActiveDmSyncersBySlackIds = (input: {
+  readonly teamId: string;
+  readonly slackUserIds: ReadonlyArray<string>;
+}): Effect.Effect<ReadonlyArray<ActiveDmSyncer>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const unique = [...new Set(input.slackUserIds)].filter(isSlackIdShape);
+    if (!isSlackIdShape(input.teamId) || unique.length === 0) {
+      return [];
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        workspaceId: slackDmSyncs.workspaceId,
+        userId: slackDmSyncs.userId,
+        slackTeamId: slackWorkspaces.slackTeamId,
+        slackUserId: slackAccounts.slackUserId,
+        scopes: slackAccounts.scopes,
+        ciphertext: slackAccounts.tokenCiphertext,
+        iv: slackAccounts.tokenIv,
+        keyVersion: slackAccounts.tokenKeyVersion,
+      })
+      .from(slackWorkspaces)
+      .innerJoin(
+        slackDmSyncs,
+        and(
+          eq(slackDmSyncs.workspaceId, slackWorkspaces.workspaceId),
+          eq(slackDmSyncs.state, "active"),
+        ),
+      )
+      .innerJoin(
+        slackAccounts,
+        and(
+          eq(slackAccounts.workspaceId, slackDmSyncs.workspaceId),
+          eq(slackAccounts.userId, slackDmSyncs.userId),
+          eq(slackAccounts.slackTeamId, slackWorkspaces.slackTeamId),
+          eq(slackAccounts.status, "connected"),
+          inArray(slackAccounts.slackUserId, unique),
+        ),
+      )
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.workspaceId, slackDmSyncs.workspaceId),
+          eq(workspaceMembers.userId, slackDmSyncs.userId),
+          activeMember,
+        ),
+      )
+      .where(
+        and(
+          eq(slackWorkspaces.slackTeamId, input.teamId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.allowDmSync, true),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.flatMap((row): ReadonlyArray<ActiveDmSyncer> => {
+      if (
+        row.ciphertext === null ||
+        row.iv === null ||
+        row.keyVersion === null ||
+        !grantsDmSync(row.scopes)
+      ) {
+        return [];
+      }
+      return [
+        {
+          workspaceId: row.workspaceId,
+          userId: row.userId,
+          slackTeamId: row.slackTeamId,
+          slackUserId: row.slackUserId,
+          scopes: row.scopes,
+          token: {
+            ciphertext: row.ciphertext,
+            iv: row.iv,
+            keyVersion: row.keyVersion,
+          },
+        },
+      ];
+    });
+  }).pipe(Effect.withSpan("listActiveDmSyncersBySlackIds"));
 
 /**
  * Claims a discovery lease for `(workspaceId, userId)` if their DM sync is
@@ -610,61 +708,77 @@ const resolveConversationInTx = (
   input: LinkDmInput,
   plan: Exclude<DmParticipantPlan, { readonly kind: "unresolved" }>,
   existingChannelId: string | null,
+  activeSyncUserIds: ReadonlyArray<string>,
 ): Effect.Effect<
   | {
       readonly channelId: string;
       readonly createdConversation: boolean;
-      readonly revealedForActor: boolean;
+      readonly revealedUserIds: ReadonlyArray<string>;
     }
   | undefined,
   DatabaseError
 > =>
   Effect.gen(function* () {
+    const activeSyncSet = new Set(activeSyncUserIds);
     if (existingChannelId !== null) {
-      // Never grant `channel_members` unless the actor is actually a participant of this conversation.
-      const [participant] = yield* tx
-        .select({ pendingSlackDm: conversationPeople.pendingSlackDm })
+      // Never grant `channel_members` unless the actor (and any co-synced participant) is
+      // actually a participant of this conversation.
+      const participants = yield* tx
+        .select({
+          userId: conversationPeople.userId,
+          pendingSlackDm: conversationPeople.pendingSlackDm,
+        })
         .from(conversationPeople)
         .where(
           and(
             eq(conversationPeople.workspaceId, input.workspaceId),
             eq(conversationPeople.channelId, existingChannelId),
-            eq(conversationPeople.userId, input.actorUserId),
+            inArray(conversationPeople.userId, [...activeSyncSet]),
           ),
         )
         .pipe(Effect.mapError(toDatabaseError));
-      if (participant === undefined) {
+      if (!participants.some((entry) => entry.userId === input.actorUserId)) {
         return undefined;
       }
-      const updatedPending = !participant.pendingSlackDm
-        ? []
-        : yield* tx
-            .update(conversationPeople)
-            .set({ pendingSlackDm: false })
-            .where(
-              and(
-                eq(conversationPeople.workspaceId, input.workspaceId),
-                eq(conversationPeople.channelId, existingChannelId),
-                eq(conversationPeople.userId, input.actorUserId),
-                eq(conversationPeople.pendingSlackDm, true),
-              ),
-            )
-            .returning({ userId: conversationPeople.userId })
-            .pipe(Effect.mapError(toDatabaseError));
-      const insertedMember = yield* tx
+      const pendingUsers = participants
+        .filter((entry) => entry.pendingSlackDm)
+        .map((entry) => entry.userId);
+      const updatedPending =
+        pendingUsers.length === 0
+          ? []
+          : yield* tx
+              .update(conversationPeople)
+              .set({ pendingSlackDm: false })
+              .where(
+                and(
+                  eq(conversationPeople.workspaceId, input.workspaceId),
+                  eq(conversationPeople.channelId, existingChannelId),
+                  inArray(conversationPeople.userId, pendingUsers),
+                  eq(conversationPeople.pendingSlackDm, true),
+                ),
+              )
+              .returning({ userId: conversationPeople.userId })
+              .pipe(Effect.mapError(toDatabaseError));
+      const insertedMembers = yield* tx
         .insert(channelMembers)
-        .values({
-          workspaceId: input.workspaceId,
-          channelId: existingChannelId,
-          userId: input.actorUserId,
-        })
+        .values(
+          participants.map((entry) => ({
+            workspaceId: input.workspaceId,
+            channelId: existingChannelId,
+            userId: entry.userId,
+          })),
+        )
         .onConflictDoNothing()
         .returning({ userId: channelMembers.userId })
         .pipe(Effect.mapError(toDatabaseError));
+      const revealedSet = new Set([
+        ...updatedPending.map((row) => row.userId),
+        ...insertedMembers.map((row) => row.userId),
+      ]);
       return {
         channelId: existingChannelId,
         createdConversation: false,
-        revealedForActor: updatedPending.length > 0 || insertedMember.length > 0,
+        revealedUserIds: [...revealedSet],
       };
     }
 
@@ -692,7 +806,7 @@ const resolveConversationInTx = (
           channelId,
           userId,
           // Non-opted-in teammates stay hidden until they turn DM sync on or open the DM.
-          pendingSlackDm: userId !== input.actorUserId,
+          pendingSlackDm: !activeSyncSet.has(userId),
         })),
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -709,31 +823,36 @@ const resolveConversationInTx = (
         .onConflictDoNothing()
         .pipe(Effect.mapError(toDatabaseError));
     }
+    const memberUserIds = plan.userIds.filter((userId) => activeSyncSet.has(userId));
     yield* tx
       .insert(channelMembers)
-      .values({
-        workspaceId: input.workspaceId,
-        channelId,
-        userId: input.actorUserId,
-      })
+      .values(
+        memberUserIds.map((userId) => ({
+          workspaceId: input.workspaceId,
+          channelId,
+          userId,
+        })),
+      )
       .onConflictDoNothing()
       .pipe(Effect.mapError(toDatabaseError));
     return {
       channelId,
       createdConversation: true,
-      revealedForActor: true,
+      revealedUserIds: memberUserIds,
     };
   });
 
 /**
- * Upserts the DM's `slack_links` row, attaches the actor's `slack_dm_sync_links`
- * row (step 12), and reserves a 180-day history band when newly active (step 13).
+ * Upserts the DM's `slack_links` row, attaches `slack_dm_sync_links` rows for
+ * all active DM syncers in this conversation (step 12), and reserves a 180-day
+ * history band when newly active (step 13).
  */
 const activateDmLinkInTx = (
   tx: Transaction,
   input: LinkDmInput,
   channelId: string,
   createdConversation: boolean,
+  activeSyncUserIds: ReadonlyArray<string>,
 ): Effect.Effect<
   {
     readonly linkId: string;
@@ -809,15 +928,18 @@ const activateDmLinkInTx = (
       newlyActivated = true;
     }
 
+    const syncUserIds = [...new Set([input.actorUserId, ...activeSyncUserIds])];
     yield* tx
       .insert(slackDmSyncLinks)
-      .values({
-        workspaceId: input.workspaceId,
-        userId: input.actorUserId,
-        linkId,
-        slackChannelId: input.slackChannelId,
-        state: "active",
-      })
+      .values(
+        syncUserIds.map((userId) => ({
+          workspaceId: input.workspaceId,
+          userId,
+          linkId,
+          slackChannelId: input.slackChannelId,
+          state: "active" as const,
+        })),
+      )
       .onConflictDoUpdate({
         target: [slackDmSyncLinks.workspaceId, slackDmSyncLinks.userId, slackDmSyncLinks.linkId],
         set: { state: "active", updatedAt: sql`now()` },
@@ -1058,36 +1180,64 @@ export const linkDiscoveredSlackDm = (
             })
             .pipe(Effect.mapError(toDatabaseError));
 
-          // Step 11b: verify the actor's DM sync is still active AND still owned by this lease (if given).
-          const [sync] = yield* tx
-            .select({ state: slackDmSyncs.state, leaseId: slackDmSyncs.leaseId })
+          // Step 11b: lock `slack_dm_syncs` FOR SHARE for all resolved Zeke participants so
+          // the actor's lease is verified AND co-opted-in teammates with active connected DM
+          // scopes immediately receive `channel_members` and `slack_dm_sync_links` rows.
+          const participantSyncs = yield* tx
+            .select({
+              userId: slackDmSyncs.userId,
+              state: slackDmSyncs.state,
+              leaseId: slackDmSyncs.leaseId,
+              scopes: slackAccounts.scopes,
+            })
             .from(slackDmSyncs)
+            .innerJoin(
+              slackAccounts,
+              and(
+                eq(slackAccounts.workspaceId, slackDmSyncs.workspaceId),
+                eq(slackAccounts.userId, slackDmSyncs.userId),
+                eq(slackAccounts.slackTeamId, input.slackTeamId),
+                eq(slackAccounts.status, "connected"),
+              ),
+            )
             .where(
               and(
                 eq(slackDmSyncs.workspaceId, input.workspaceId),
-                eq(slackDmSyncs.userId, input.actorUserId),
+                inArray(slackDmSyncs.userId, [...plan.userIds]),
               ),
             )
             .for("share")
             .pipe(Effect.mapError(toDatabaseError));
+          const actorSync = participantSyncs.find((entry) => entry.userId === input.actorUserId);
           if (
-            sync?.state !== "active" ||
-            (input.leaseId !== undefined && sync.leaseId !== input.leaseId)
+            actorSync?.state !== "active" ||
+            !grantsDmSync(actorSync.scopes) ||
+            (input.leaseId !== undefined && actorSync.leaseId !== input.leaseId)
           ) {
             return { kind: "skip" as const };
           }
+          const activeSyncUserIds = participantSyncs
+            .filter((entry) => entry.state === "active" && grantsDmSync(entry.scopes))
+            .map((entry) => entry.userId);
 
-          const resolved = yield* resolveConversationInTx(tx, input, plan, existingChannelId);
+          const resolved = yield* resolveConversationInTx(
+            tx,
+            input,
+            plan,
+            existingChannelId,
+            activeSyncUserIds,
+          );
           if (resolved === undefined) {
             return { kind: "skip" as const };
           }
 
-          // Step 12 & 13: activate link, attach syncer row, and reserve history band if newly active.
+          // Step 12 & 13: activate link, attach syncer rows, and reserve history band if newly active.
           const linked = yield* activateDmLinkInTx(
             tx,
             input,
             resolved.channelId,
             resolved.createdConversation,
+            activeSyncUserIds,
           );
 
           return {
@@ -1097,7 +1247,7 @@ export const linkDiscoveredSlackDm = (
               linkId: linked.linkId,
               needsBoundary: linked.needsBoundary,
               copyId: linked.copyId,
-              revealedForActor: resolved.revealedForActor,
+              revealedUserIds: resolved.revealedUserIds,
               createdConversation: resolved.createdConversation,
             },
           };

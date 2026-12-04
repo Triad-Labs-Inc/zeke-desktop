@@ -442,7 +442,8 @@ A pnpm workspace run by Turborepo.
   auto-sync of new channels; `slackDmSync.ts`, personal DM sync settings
   and OAuth scope helpers; `slackDmRules.ts`, pure DM parsing, activity
   sorting and removal target types; `slackDmDiscovery.ts`, per-person DM
-  discovery, boundary-read delegation and post-match promotion;
+  discovery, on-demand live DM discovery (`im_created`, `message.im`,
+  `message.mpim`), boundary-read delegation and post-match promotion;
   `slackDmRemoval.ts`, batched history-queue removal of Slack-origin DM
   copies); `slack/manifest.yaml`, the Slack app's settings file;
   `test/fakeSlack.ts`, the local stand-in for Slack the tests use, and
@@ -560,7 +561,8 @@ A pnpm workspace run by Turborepo.
   workspace `allow_dm_sync` policy, per-person opt-in/stop/revocation in
   `slack_dm_syncs` and `slack_dm_sync_links`, and shared vs exclusive DM
   link ownership; `slackDmPlan.ts`: pure DM participant planning;
-  `slackDmDiscovery.ts`: per-person discovery leases, self-DM -> notes
+  `slackDmDiscovery.ts`: per-person discovery leases, on-demand active
+  DM syncer lookup, self-DM -> notes
   space, existing-DM merging, privacy isolation via `pending_slack_dm`,
   and external/Slack-only participants; `slackDmPromotion.ts`: promoting
   matched teammates out of `conversation_slack_people` under lock;
@@ -843,11 +845,12 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    `saveSlackDmDiscoveryCursor`, `pauseSlackDmDiscovery`,
    `releaseSlackDmDiscovery`, `finishSlackDmDiscovery`,
    `markSlackDmPermissionRevoked`, `listDueSlackDmDiscoveries`,
+   `listActiveDmSyncersBySlackIds`,
    `listKnownSlackPeopleByIds`, `listMemberActiveDmChannelIds`,
    `linkDiscoveredSlackDm`,
    `promoteMatchedSlackPeople`, `listWorkspacesWithPendingDmPromotion`,
-   `listSlackDmRemovals` and
-   `continueSlackDmRemoval`) act for nobody on `(workspaceId, userId)` or
+   `listSlackDmRemovals`, `continueSlackDmRemoval` and
+   `refuseSlackDmReadMarks`) act for nobody on `(workspaceId, userId)` or
    `workspaceId` read from our own rows, verify the active DM sync and
    workspace policy inside the locked transaction, and never cross
    workspaces or use another member's or the bot's token.
@@ -4127,6 +4130,45 @@ the steps are the header of
   through it alone). Decided: if the last connected person leaves a
   private channel the bot is in, the bot keeps syncing it to the private
   Zeke channel's members, as it does while another connected person stays.
+- Personal Slack DM sync (live inbound, outbound and read marks):
+  - **Events and on-demand discovery:** `message.im`, `message.mpim` and
+    `im_created` live strictly in `user_events` (never `bot_events`).
+    `storeSlackEvent` distinguishes `"stored"`, `"duplicate"` (already
+    settled in `slack_inbox`), and `"unlinked"`. When an unseen
+    `message.im`, `message.mpim` or `im_created` arrives for an unlinked
+    DM, `slackRoutes.ts` awaits `discoverUnseenDm` (`slackDmDiscovery.ts`),
+    which tries opted-in candidate syncers (`listActiveDmSyncersBySlackIds`)
+    strictly with their own tokens, rejects missing `imUserId` (never
+    guessing a self-DM), skips archived/deleted/bot/app DMs (with a short
+    bounded negative cache for terminal non-linkable DMs), links all
+    co-opted-in participants, runs `afterLinked` even when a concurrent
+    event linked the DM first, and answers `"retry"` (HTTP `503`) on any
+    transient Slack or database failure so Slack retries durably.
+  - **Bot isolation and outbound (`SlackSync.isDm`, `LinkedChannel.isDm`):**
+    The Zeke Sync bot never joins, reads, downloads files for, or posts to
+    DMs (`!linked.isDm` short-circuits all bot reads; `slackSyncOf` sets
+    `bot: null` for DMs). On a synced DM, `slackSyncOf` exposes
+    `slackUserId` only when `allow_dm_sync` is on, the writer's
+    `slack_dm_syncs.state` is `'active'`, and their connected account
+    grants `grantsDmSync` scopes; anyone else (disconnected, channel-only
+    grant, or DM sync turned off) gets `own = null`, so posts, edits,
+    deletes, and reactions stay quietly in Zeke with no Slack job and no
+    `SlackAccountNeeded` error (only editing/deleting a `fromSlack`
+    message still requires the author's own Slack DM sync). Synced 1:1
+    DMs stay writable after the other Zeke member leaves the workspace.
+    `selectMessages` computes `onlyInZeke` in the page's single statement
+    via an uncorrelated `activeDmLinkedAt` InitPlan plus indexed
+    `slack_messages` / `slack_outbound` probes (zero per-row work on
+    non-DM channels) and `messageWire.ts` emits `onlyInZeke: true` on
+    `Message`.
+  - **Two-way DM read marks:** `mayMarkInSlack` (`readPositions.ts`) and
+    `slackReadMarkFacts` (`slackReadMarks.ts`) branch on DM vs named
+    channel, checking `allow_dm_sync`, active `slack_dm_syncs`,
+    `im:write`/`mpim:write`, and `dm_read_marks_refused_at` (set by
+    `refuseSlackDmReadMarks` on `missing_scope` without affecting named
+    channel read marks). `slackReadCandidatesStatement`
+    (`slackReadsFromSlack.ts`) includes opted-in DMs via PK-indexed left
+    joins on `slack_dm_syncs` and `slack_dm_sync_links`.
 - The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
   the rules, `slack/slackBotMembership.ts` makes the calls; only with
   `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or

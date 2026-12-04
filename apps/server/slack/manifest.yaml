@@ -118,6 +118,9 @@ settings:
     user_events:
       - message.channels
       - message.groups
+      - message.im
+      - message.mpim
+      - im_created
       - reaction_added
       - reaction_removed
       - channel_rename

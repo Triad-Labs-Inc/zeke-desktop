@@ -31,6 +31,7 @@ import {
 import { fileMediaOf } from "./messageFileRows.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
 import {
+  isSlackDmChannel,
   type MessageKind,
   messageFiles,
   messageMentions,
@@ -38,11 +39,14 @@ import {
   messages,
   type PeopleAddedEvent,
   type SlackLinkedEvent,
+  slackChannels,
   slackFiles,
+  slackLinks,
   slackMessages,
   slackOutbound,
   slackPeople,
   slackReactions,
+  slackWorkspaces,
   type StoredMentions,
   threadReads,
   users,
@@ -213,6 +217,14 @@ export interface ChannelMessage {
    * its way to Slack: a job of theirs with `retried_at` still to do.
    */
   readonly slackPending: boolean;
+  /**
+   * In an actively synced Slack DM, a Zeke message written after the DM was
+   * linked by someone without a connected Slack account: kept quietly in Zeke
+   * with no outbound job ("Only in Zeke"). Always `false` for messages from
+   * Slack, messages with a Slack job, deleted messages, history lines, and
+   * non-DM channels.
+   */
+  readonly onlyInZeke: boolean;
   /**
    * For a message from Slack, its Slack files not copied into Zeke
    * (`slackFiles.ts`), in order: `copying` while queued, `in-slack` when
@@ -537,6 +549,7 @@ export interface MessageRow {
   readonly copiedFromSlack: boolean;
   readonly slackNotSentReason: string | null;
   readonly slackPending: boolean;
+  readonly onlyInZeke: boolean;
   /** The Slack files read with it, unchecked; `null` for a row not from Slack, or with none. */
   readonly slackFiles: unknown;
   /** Its stored previews (`messages.link_previews`), unchecked; `null` for none. */
@@ -912,6 +925,7 @@ export const toChannelMessages = (
         slackNotSent: row.slackNotSentReason !== null,
         slackNotSentReason: row.slackNotSentReason,
         slackPending: row.slackPending,
+        onlyInZeke: row.onlyInZeke,
         slackFiles: deleted || row.slackFiles === null ? [] : decodeSlackFiles(row.slackFiles),
         linkPreviews: deleted ? [] : decodeLinkPreviews(row.linkPreviewsRead),
         linkPreviewsRemoved:
@@ -1001,6 +1015,33 @@ const slackMentionPeopleOf = (mentions: SQLWrapper, workspaceId: string) =>
       and mentioned.workspace_id = ${workspaceId}::uuid
       and mentioned.forgotten_at is null
   ) end`;
+
+/**
+ * When `channelId` has an active Slack DM link with DM sync allowed, its
+ * `linked_at` timestamp; `null` for named channels and unlinked conversations.
+ * Uncorrelated, so Postgres evaluates it once per page as an InitPlan through
+ * `slack_links_active_channel_idx` and the primary keys of `slack_workspaces`
+ * and `slack_channels`.
+ */
+const activeDmLinkedAt = (workspaceId: string, channelId: string) => sql`(
+  select ${slackLinks.linkedAt}
+  from ${slackLinks}
+  join ${slackWorkspaces}
+    on ${slackWorkspaces.workspaceId} = ${slackLinks.workspaceId}
+      and ${slackWorkspaces.status} = 'connected'
+      and ${slackWorkspaces.allowDmSync}
+  join ${slackChannels}
+    on ${slackChannels.workspaceId} = ${slackLinks.workspaceId}
+      and ${slackChannels.slackChannelId} = ${slackLinks.slackChannelId}
+      and ${isSlackDmChannel}
+      and not ${slackChannels.gone}
+      and not ${slackChannels.isDeleted}
+      and not ${slackChannels.isArchived}
+  where ${slackLinks.workspaceId} = ${workspaceId}::uuid
+    and ${slackLinks.channelId} = ${channelId}::uuid
+    and ${slackLinks.status} = 'active'
+  limit 1
+)`;
 
 /**
  * The messages of the channel `access` names that match `filter`, each with
@@ -1106,6 +1147,24 @@ export const selectMessages = (
           and job.retried_at is not null
           and job.state in ('queued', 'posting', 'unknown')
       )`,
+      // Uncorrelated InitPlan: one index probe per page via
+      // `slack_links_active_channel_idx`; for named channels and unlinked
+      // conversations it yields null so neither `not exists` runs.
+      onlyInZeke: sql<boolean>`case
+        when ${page.kind} = 'text'
+          and ${page.deletedAt} is null
+          and ${page.slackAuthorId} is null
+          and ${page.createdAt} >= ${activeDmLinkedAt(access.workspaceId, access.channelId)}
+        then not exists (
+          select 1 from ${slackMessages} as mapped
+          where mapped.message_id = ${page.id}
+        ) and not exists (
+          select 1 from ${slackOutbound} as job
+          where job.message_id = ${page.id}
+            and job.kind = 'post'
+        )
+        else false
+      end`,
       // Only a row from Slack has Slack files: one range of the primary key
       // of `slack_files`, never run for the rest (the `case`).
       slackFiles: sql<unknown>`case when ${page.slackAuthorId} is null or ${page.deletedAt} is not null then null else (

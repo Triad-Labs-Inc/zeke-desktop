@@ -841,7 +841,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
           return yield* new RetryLater({ seconds: failure.retryAfterSeconds, rateLimited: true });
         });
-      if (botReadMethods.has(method)) {
+      if (!linked.isDm && botReadMethods.has(method)) {
         const asBot = yield* deps
           .readAsBot(linked, method, (token) => call(token, null))
           .pipe(Effect.result);
@@ -980,13 +980,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           return undefined;
         }
         const someoneAsked =
-          (yield* query(
-            findSlackBotReader({
-              workspaceId: linked.workspaceId,
-              slackChannelId: linked.slackChannelId,
-            }),
-            attempts,
-          )) !== undefined || (yield* query(listSlackChannelReaders(linked), attempts)).length > 0;
+          (!linked.isDm &&
+            (yield* query(
+              findSlackBotReader({
+                workspaceId: linked.workspaceId,
+                slackChannelId: linked.slackChannelId,
+              }),
+              attempts,
+            )) !== undefined) ||
+          (yield* query(listSlackChannelReaders(linked), attempts)).length > 0;
         if (someoneAsked) {
           return undefined;
         }

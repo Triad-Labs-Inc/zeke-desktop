@@ -398,13 +398,10 @@ export const setReaction = (
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        if (channel.peopleKey !== null) {
+        const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });
+        if (channel.peopleKey !== null && sync === undefined) {
           yield* checkConversationPerson(tx, access, splitPeopleKey(channel.peopleKey));
         }
-        const sync =
-          channel.kind === "channel"
-            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
-            : undefined;
         const changed = input.on ? !facts.mine : facts.mine;
         if (!changed) {
           return null;

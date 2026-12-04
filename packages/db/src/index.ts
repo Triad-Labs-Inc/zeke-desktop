@@ -688,10 +688,12 @@ export {
   stopSlackDmSync,
 } from "./slackDmSync.ts";
 export {
+  type ActiveDmSyncer,
   claimSlackDmDiscovery,
   finishSlackDmDiscovery,
   linkDiscoveredSlackDm,
   type LinkedDiscoveredSlackDm,
+  listActiveDmSyncersBySlackIds,
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
   listMemberActiveDmChannelIds,

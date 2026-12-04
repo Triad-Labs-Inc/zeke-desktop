@@ -113,35 +113,37 @@ const accountReader = (
 const botSource = (deps: SlackFileReaderDeps, readAsBot: ReadAsBot): SlackFileReaderSource => ({
   source: "bot",
   readers: (target) =>
-    deps
-      .run(
-        findSlackBotReader({
-          workspaceId: target.linked.workspaceId,
-          slackChannelId: target.linked.slackChannelId,
-        }),
-      )
-      .pipe(
-        Effect.map((found): ReadonlyArray<SlackFileReader> =>
-          found === undefined
-            ? []
-            : [
-                {
-                  source: "bot",
-                  key: "bot",
-                  use: (call) =>
-                    // One method for both of its reads: both need `files:read`.
-                    readAsBot(target.linked, "files.info", call, found).pipe(
-                      Effect.flatMap(
-                        Option.match({
-                          onNone: () => Effect.fail(new SlackTokenRevoked()),
-                          onSome: Effect.succeed,
-                        }),
-                      ),
-                    ),
-                },
-              ],
-        ),
-      ),
+    target.linked.isDm
+      ? Effect.succeed([])
+      : deps
+          .run(
+            findSlackBotReader({
+              workspaceId: target.linked.workspaceId,
+              slackChannelId: target.linked.slackChannelId,
+            }),
+          )
+          .pipe(
+            Effect.map((found): ReadonlyArray<SlackFileReader> =>
+              found === undefined
+                ? []
+                : [
+                    {
+                      source: "bot",
+                      key: "bot",
+                      use: (call) =>
+                        // One method for both of its reads: both need `files:read`.
+                        readAsBot(target.linked, "files.info", call, found).pipe(
+                          Effect.flatMap(
+                            Option.match({
+                              onNone: () => Effect.fail(new SlackTokenRevoked()),
+                              onSome: Effect.succeed,
+                            }),
+                          ),
+                        ),
+                    },
+                  ],
+            ),
+          ),
 });
 
 /**

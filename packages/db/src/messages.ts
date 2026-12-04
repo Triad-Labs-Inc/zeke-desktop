@@ -366,13 +366,10 @@ export const sendMessage = (
           };
         }
         const latestSequence = yield* readLatestSequence(tx, access);
-        if (conversationKey !== null) {
+        const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });
+        if (conversationKey !== null && sync === undefined) {
           yield* checkConversationPerson(tx, access, conversationKey);
         }
-        const sync =
-          channel.kind === "channel"
-            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
-            : undefined;
         const postAs = sync === undefined ? null : yield* checkSlackPost(sync, input.text);
         const parentMessageId =
           input.reply === null

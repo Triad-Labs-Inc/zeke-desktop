@@ -228,7 +228,11 @@ import { noPictureCache, type PictureCache } from "./pictureCache.ts";
 import type { LinkPreviews } from "./LinkPreviews.ts";
 import { type EmojiImportStepResult, makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
 import { asksDmScopes, dmSyncDisabled, makeSlackDmSync } from "./slack/slackDmSync.ts";
-import { type DmPromotionStepResult, makeSlackDmDiscovery } from "./slack/slackDmDiscovery.ts";
+import {
+  type DmPromotionStepResult,
+  makeSlackDmDiscovery,
+  type UnseenDmOutcome,
+} from "./slack/slackDmDiscovery.ts";
 import { type DmRemovalStepResult, makeSlackDmRemoval } from "./slack/slackDmRemoval.ts";
 import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "./slack/slackDmRules.ts";
 import { tellCustomEmojiChanged } from "./tellRooms.ts";
@@ -987,8 +991,9 @@ export class Slack extends Context.Service<
      * channel has an active link (a second delivery adds nothing, nor
      * does the same message under another `event_id`, by `dedupeKey`:
      * `slackEventDedupeKey` in `slackRoutes.ts`) and handed to the live
-     * queue. Answers `false` only when the database failed, for the route
-     * to ask Slack to send it again.
+     * queue. Answers `"stored"` when enqueued, `"duplicate"` when already
+     * settled, `"unlinked"` when no active link exists, and `"failed"` only
+     * when the database failed, for the route to ask Slack to send it again.
      */
     readonly receiveEvent: (input: {
       readonly teamId: string;
@@ -998,7 +1003,19 @@ export class Slack extends Context.Service<
       readonly eventType: string;
       readonly eventTime: number;
       readonly payload: unknown;
-    }) => Effect.Effect<boolean>;
+    }) => Effect.Effect<"stored" | "duplicate" | "unlinked" | "failed">;
+
+    /**
+     * Discovers and links an unseen Slack DM (`im_created`, `message.im`, or
+     * `message.mpim`) on demand using an opted-in participant's own token.
+     * Answers `"retry"` on transient failures so the route returns 503.
+     */
+    readonly discoverUnseenDm: (input: {
+      readonly teamId: string;
+      readonly slackChannelId: string;
+      readonly candidateSlackUserIds: ReadonlyArray<string>;
+      readonly afterLinked?: Effect.Effect<boolean>;
+    }) => Effect.Effect<UnseenDmOutcome>;
 
     /**
      * The live queue's consumer (`slack/slackInbound.ts`): works one batch
@@ -1232,7 +1249,8 @@ export class Slack extends Context.Service<
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
     sweep: Effect.succeed([]),
-    receiveEvent: () => Effect.succeed(false),
+    receiveEvent: () => Effect.succeed("failed" as const),
+    discoverUnseenDm: () => Effect.succeed("not_applicable" as const),
     takeEvents: (rowIds) =>
       Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
     takeOutbound: (jobIds) =>
@@ -3164,6 +3182,8 @@ export class Slack extends Context.Service<
           ),
 
       takeDmRemovalStep: dmRemoval.step,
+
+      discoverUnseenDm: dmDiscovery.discoverUnseenDm,
 
       takeDmPromotionStep: dmDiscovery.takePromotionStep,
 
