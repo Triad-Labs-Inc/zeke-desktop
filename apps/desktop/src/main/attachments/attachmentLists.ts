@@ -3,6 +3,8 @@ import {
   type DraftPlace,
   FileNotFound,
   FileNotReady,
+  FileTypeBlocked,
+  fileTypeBlockedSentence,
   type AttachmentsView,
   type DraftAttachmentsView,
   type MessageFile,
@@ -18,6 +20,7 @@ import { formatFileSize, maxFileSizeWords } from "@zeke/shared/fileSizes";
 import {
   type FileKind,
   filePieceSize,
+  isBlockedFileName,
   type MediaKind,
   mediaFamilyOf,
   mediaKindsWithPreview,
@@ -44,7 +47,11 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   window can say "A message holds up to 10 files. 2 were not added."
  *   ({@link withAdded}). A file over `maxFileSize` is kept as `too-large`
  *   and counts toward the 10: it shows in the tray with its problem, is
- *   never uploaded, and blocks Send until it is removed.
+ *   never uploaded, and blocks Send until it is removed. A program or an
+ *   installer by its name (`isBlockedFileName`) is kept the same way as
+ *   `blocked`; one whose bytes the server refuses (`FileTypeBlocked`)
+ *   turns `blocked` too, its upload removed by the server, with no Try
+ *   again.
  * - A file uploads as soon as it is attached (`waiting` for its turn, then
  *   `uploading`), at most {@link uploadsAtOnce} at a time over the whole
  *   app, each one piece at a time, in order. The progress moves a piece at
@@ -82,7 +89,7 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   still uploading, the send waits for them ({@link sendReadiness}) and
  *   the box takes no other send meanwhile; a file of it that fails, or is
  *   removed, ends the wait and the files stay in the tray with the problem.
- *   A file `too-large` or `failed` stops Send ({@link canSendDraft}).
+ *   A file `too-large`, `blocked` or `failed` stops Send ({@link canSendDraft}).
  * - The server removes an upload never sent a day after it started, so an
  *   upload of a draft left open longer would fail at Send ("Its files are
  *   no longer on the server"). Each upload keeps when it started
@@ -153,9 +160,14 @@ export const unsentRemovalMaxCalls = 5;
 /** Why an attachment waits, while `waiting`. */
 export type WaitReason = "turn" | "offline" | "sign-in" | "too-many";
 
-/** Why an attachment is `too-large` or `failed`. */
+/** Why an attachment is `too-large`, `blocked` or `failed`. */
 export type AttachmentProblem =
-  "too-large" | "upload-failed" | "not-allowed" | "too-many-open" | "needs-adding-again";
+  | "too-large"
+  | "blocked"
+  | "upload-failed"
+  | "not-allowed"
+  | "too-many-open"
+  | "needs-adding-again";
 
 /**
  * Where an attachment's bytes come from: a file on the disk, read a piece
@@ -180,14 +192,14 @@ export interface Attachment {
   readonly kind: FileKind | null;
   /** A video, a sound or a PDF its first bytes say (`detectMediaKind`); `null` for an image or any other. */
   readonly media: MediaKind | null;
-  /** `null` for a file `too-large`, which is never read. */
+  /** `null` for a file `too-large` or `blocked`, which is never read. */
   readonly source: AttachmentSource | null;
   /**
    * Whether its file changed or went away on the disk during an upload:
    * Try again reads it again, and starts a new upload of what it holds now.
    */
   readonly sourceStale: boolean;
-  readonly status: "too-large" | "waiting" | "uploading" | "ready" | "failed";
+  readonly status: "too-large" | "blocked" | "waiting" | "uploading" | "ready" | "failed";
   readonly waitingFor: WaitReason | null;
   readonly problem: AttachmentProblem | null;
   /** The server's id for its upload, once started; kept to go on after a failure. */
@@ -371,20 +383,25 @@ export const serverTakesPreview = (attachment: Attachment) =>
   attachment.serverKind !== null ||
   (attachment.serverMedia !== null && mediaKindsWithPreview.includes(attachment.serverMedia));
 
-/** A new attachment as the state keeps it: `too-large` past the limit, else `waiting` its turn. */
+/**
+ * A new attachment as the state keeps it: `blocked` for a program's or an
+ * installer's name, `too-large` past the limit, else `waiting` its turn.
+ */
 const attachmentOf = (added: NewAttachment): Attachment => {
-  const tooLarge = added.size > maxFileSize || added.source === null;
+  const blocked = isBlockedFileName(added.name);
+  const tooLarge = !blocked && (added.size > maxFileSize || added.source === null);
+  const kept = blocked || tooLarge;
   return {
     id: added.id,
     name: added.name,
     size: added.size,
     kind: added.kind,
     media: added.media,
-    source: tooLarge ? null : added.source,
+    source: kept ? null : added.source,
     sourceStale: false,
-    status: tooLarge ? "too-large" : "waiting",
-    waitingFor: tooLarge ? null : "turn",
-    problem: tooLarge ? "too-large" : null,
+    status: blocked ? "blocked" : tooLarge ? "too-large" : "waiting",
+    waitingFor: kept ? null : "turn",
+    problem: blocked ? "blocked" : tooLarge ? "too-large" : null,
     fileId: null,
     startedAt: null,
     piecesStored: 0,
@@ -392,7 +409,7 @@ const attachmentOf = (added: NewAttachment): Attachment => {
     serverKind: null,
     serverMedia: null,
     file: null,
-    wantsPreview: !tooLarge && wantsWindowPreview(added),
+    wantsPreview: !kept && wantsWindowPreview(added),
     preview: null,
     previewStored: false,
     width: null,
@@ -500,10 +517,13 @@ export const uploadedBytesOf = (attachment: Attachment) => {
 /** A failed upload's problem; the window's tile adds its Try again button. */
 export const uploadFailedSentence = "Upload failed.";
 
-/** Why an attachment is `too-large` or `failed`, for people. */
+/** Why an attachment is `too-large`, `blocked` or `failed`, for people. */
 export const problemSentence = (attachment: Attachment): string | null => {
   if (attachment.problem === "too-large") {
     return `${formatFileSize(attachment.size)}. The most is ${maxFileSizeWords}.`;
+  }
+  if (attachment.problem === "blocked") {
+    return fileTypeBlockedSentence;
   }
   if (attachment.problem === "upload-failed") {
     return uploadFailedSentence;
@@ -561,12 +581,15 @@ export const withNeedsAddingAgain = (attachment: Attachment): Attachment =>
 
 /**
  * Whether the files of `draft` may be sent or waited for: none is
- * `too-large` or `failed`, and no send of it waits already.
+ * `too-large`, `blocked` or `failed`, and no send of it waits already.
  */
 export const canSendDraft = <Prepared>(draft: Draft<Prepared>) =>
   draft.sending === null &&
   draft.attachments.every(
-    (attachment) => attachment.status !== "too-large" && attachment.status !== "failed",
+    (attachment) =>
+      attachment.status !== "too-large" &&
+      attachment.status !== "blocked" &&
+      attachment.status !== "failed",
   );
 
 /**
@@ -635,7 +658,8 @@ export const sendReadiness = <Prepared>(
     if (
       attachment === undefined ||
       attachment.status === "failed" ||
-      attachment.status === "too-large"
+      attachment.status === "too-large" ||
+      attachment.status === "blocked"
     ) {
       return { kind: "ended" };
     }
@@ -760,13 +784,19 @@ export const withSendEndedTaken = <Prepared>(
  *   (`too-many`);
  * - `start-over`: the server no longer holds this upload; start a new one;
  * - `gone`: the channel or the workspace is gone for the person;
+ * - `blocked`: the server refused the file's bytes as a program's
+ *   (`FileTypeBlocked`) and removed the upload; never tried again;
  * - `failed`: stop, with the problem, until Try again.
  */
 export type UploadFailureOutcome =
   | { readonly kind: "wait"; readonly reason: Exclude<WaitReason, "turn"> }
   | { readonly kind: "start-over" }
   | { readonly kind: "gone"; readonly what: "channel" | "workspace" }
-  | { readonly kind: "failed"; readonly problem: Exclude<AttachmentProblem, "too-large"> };
+  | { readonly kind: "blocked" }
+  | { readonly kind: "failed"; readonly problem: FailedProblem };
+
+/** A problem of a `failed` attachment: neither `too-large` nor `blocked`, which have states of their own. */
+export type FailedProblem = Exclude<AttachmentProblem, "too-large" | "blocked">;
 
 /** Every failure of an upload's server calls, classified: the one place that decides. */
 export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOutcome => {
@@ -803,6 +833,9 @@ export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOu
   if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "failed", problem: "not-allowed" };
   }
+  if (failure instanceof FileTypeBlocked) {
+    return { kind: "blocked" };
+  }
   // `InvalidWorkspaceRequest` (a piece or a body that breaks a rule),
   // `RequestNotEncoded` (a bug), and answers the file routes never give.
   return { kind: "failed", problem: "upload-failed" };
@@ -826,10 +859,29 @@ export const isUsableStart = (
   started.pieces === piecesOf(size, started.pieceSize);
 
 /** `attachment` failed with `problem`: what the server holds of it is kept, to go on from. */
-export const failedWith = (
-  attachment: Attachment,
-  problem: Exclude<AttachmentProblem, "too-large">,
-): Attachment => ({ ...attachment, status: "failed", waitingFor: null, problem });
+export const failedWith = (attachment: Attachment, problem: FailedProblem): Attachment => ({
+  ...attachment,
+  status: "failed",
+  waitingFor: null,
+  problem,
+});
+
+/**
+ * `attachment`, whose bytes the server refused as a program's
+ * (`FileTypeBlocked`): `blocked`, with nothing on the server (it removed
+ * the upload) and its bytes let go, never tried again.
+ */
+export const withBlocked = (attachment: Attachment): Attachment => ({
+  ...startedOver(attachment),
+  source: null,
+  sourceStale: false,
+  status: "blocked",
+  waitingFor: null,
+  problem: "blocked",
+  file: null,
+  wantsPreview: false,
+  preview: null,
+});
 
 /** `attachment` waiting for `reason`. */
 export const waitingFor = (attachment: Attachment, reason: WaitReason): Attachment => ({

@@ -27,6 +27,7 @@ import {
 } from "../src/renderer/lib/messageFiles.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
+import { mediaSourceMaxSize } from "@zeke/shared/messageFileRules";
 
 /** A message's files as one string for a memoised row, and read back (`lib/messageFiles.ts`). */
 
@@ -362,6 +363,18 @@ describe("videos among a message's files", () => {
     expect(shapeOf(pdf)).toBe("card");
     // With no media said (a read by sequence, an older app's cache), a sound is a card.
     expect(shapeOf({ ...sound, media: undefined })).toBe("card");
+  });
+
+  it("shows a PDF as its tile only while the reader can hold it whole, else as a card", () => {
+    const report = {
+      ...sound,
+      id: "p",
+      name: "report.pdf",
+      media: { kind: "pdf" as const, durationMillis: null, pages: 3 },
+    };
+    expect(shapeOf(report)).toBe("pdf");
+    expect(shapeOf({ ...report, size: mediaSourceMaxSize })).toBe("pdf");
+    expect(shapeOf({ ...report, size: mediaSourceMaxSize + 1 })).toBe("card");
   });
 
   it("counts a sound's row as a card's height in the row's estimate", () => {

@@ -198,6 +198,8 @@ export {
   FileName,
   FileNotFound,
   FileNotReady,
+  FileTypeBlocked,
+  fileTypeBlockedSentence,
   SlackFileTryLater,
   SlackFileUnreachable,
   DownloadingTooFast,
@@ -225,7 +227,10 @@ export {
   unsentUploadsRemovePath,
 } from "./MessageFiles.ts";
 export {
+  blockedFileExtensions,
   cleanFileName,
+  detectExecutable,
+  executableSniffLength,
   detectFileKind,
   detectMediaKind,
   fileContentTypes,
@@ -238,6 +243,7 @@ export {
   filePreviewMaxSize,
   fileUploadsPerMinute,
   fileWritesPerPiece,
+  isBlockedFileName,
   isMediaKind,
   isPreviewKind,
   maxFileSize,

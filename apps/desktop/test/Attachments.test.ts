@@ -11,6 +11,7 @@ import {
   unsentUploadsRemovePath,
   type WorkspacesView,
 } from "@zeke/shared";
+import { mediaSourceMaxSize } from "@zeke/shared/messageFileRules";
 import { Effect, Fiber, Logger, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -334,7 +335,7 @@ describe("attaching a file", () => {
       const world = adaWorld();
       const large = path.join(world.folder, "film.mov");
       writeFileSync(large, "");
-      truncateSync(large, 312_000_000);
+      truncateSync(large, 1_400_000_000);
       const small = writeTestFile(world.folder, "small.txt", patternBytes(10));
       return run(world, (attachments) =>
         Effect.gen(function* () {
@@ -348,7 +349,7 @@ describe("attaching a file", () => {
           const draft = draftIn(view, world.draft);
           assert.deepInclude(draft?.attachments[0], {
             status: "too-large",
-            problem: "312 MB. The most is 100 MB.",
+            problem: "1.4 GB. The most is 1 GB.",
             uploadedBytes: 0,
           });
           assert.isFalse(draft?.canSend);
@@ -358,7 +359,7 @@ describe("attaching a file", () => {
           assert.strictEqual(refused.outcome, "has-problems");
           yield* attachments.remove(world.draft, ids[0] ?? "");
           assert.isTrue(draftIn(yield* attachments.view, world.draft)?.canSend);
-          assert.strictEqual(maxFileSize, 100 * 1024 * 1024);
+          assert.strictEqual(maxFileSize, 1024 * 1024 * 1024);
         }),
       );
     },
@@ -796,6 +797,55 @@ describe("an attachment's upload", () => {
     );
   });
 
+  it.effect("keeps a program by its name in the tray as blocked, never uploaded", () => {
+    const world = adaWorld();
+    const program = writeTestFile(world.folder, "setup.exe", patternBytes(10));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: program }]);
+        const draft = draftIn(yield* attachments.view, world.draft);
+        assert.deepInclude(draft?.attachments[0], {
+          status: "blocked",
+          problem: "Programs can't be sent.",
+          canRetry: false,
+        });
+        assert.isFalse(draft?.canSend);
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 0);
+      }),
+    );
+  });
+
+  it.effect("turns a file blocked when the server refuses its bytes as a program's", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    world.files.faults.push({
+      method: "PUT",
+      pathEnd: "/pieces/1",
+      answer: {
+        status: 400,
+        body: { _tag: "FileTypeBlocked", message: "Programs can't be sent." },
+      },
+    });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        const view = yield* waitForAttachments(
+          (current) => draftIn(current, world.draft)?.attachments[0]?.status === "blocked",
+        );
+        const draft = draftIn(view, world.draft);
+        assert.deepInclude(draft?.attachments[0], {
+          problem: "Programs can't be sent.",
+          canRetry: false,
+        });
+        assert.isFalse(draft?.canSend);
+        yield* settleALot;
+        // Never tried again by itself: one start, one piece.
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+      }),
+    );
+  });
+
   it.effect(
     "removes the upload and starts once more when a piece was written too often, then fails",
     () => {
@@ -1012,6 +1062,22 @@ describe("an attachment's upload", () => {
       );
     },
   );
+
+  it.effect("hands the window no whole file past what it may hold for a poster or a page", () => {
+    const world = adaWorld();
+    const large = path.join(world.folder, "large.pdf");
+    writeFileSync(large, "%PDF-1.7\n");
+    truncateSync(large, mediaSourceMaxSize + 1);
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: large }]);
+        const [held] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+        assert.deepInclude(held, { media: "pdf", wantsPreview: true });
+        assert.isNull(yield* attachments.readImage(world.draft, held?.id ?? ""));
+        yield* attachments.remove(world.draft, held?.id ?? "");
+      }),
+    );
+  });
 
   it.effect(
     "waits for a PDF's first page and page count, and starts with them; one locked starts with neither",

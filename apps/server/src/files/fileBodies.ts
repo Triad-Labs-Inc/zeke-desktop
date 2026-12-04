@@ -1,4 +1,3 @@
-import { fileKindSniffLength } from "@zeke/shared";
 import { Effect, Option } from "effect";
 
 /**
@@ -14,20 +13,17 @@ export interface PieceWatch {
   readonly stream: ReadableStream<Uint8Array>;
   /** Whether the body held more or fewer bytes than the piece's length. */
   readonly wrongLength: () => boolean;
-  /** The first bytes of the piece, up to `fileKindSniffLength`, for its kind. */
-  readonly head: () => Uint8Array;
 }
 
 /**
  * `body` held to exactly `length` bytes: the stream errors at the first
  * byte past `length`, or at its end when it held fewer, and
  * {@link PieceWatch.wrongLength} then says why the store failed. Nothing
- * is buffered but the first few bytes.
+ * is buffered.
  */
 export const limitPiece = (body: ReadableStream<Uint8Array>, length: number): PieceWatch => {
   let received = 0;
   let wrong = false;
-  let head = new Uint8Array(0);
   const limit = new TransformStream<Uint8Array, Uint8Array>({
     transform: (chunk, controller) => {
       received += chunk.byteLength;
@@ -35,13 +31,6 @@ export const limitPiece = (body: ReadableStream<Uint8Array>, length: number): Pi
         wrong = true;
         controller.error(new Error("The piece holds more bytes than its length."));
         return;
-      }
-      if (head.length < fileKindSniffLength) {
-        const more = chunk.subarray(0, fileKindSniffLength - head.length);
-        const joined = new Uint8Array(head.length + more.length);
-        joined.set(head);
-        joined.set(more, head.length);
-        head = joined;
       }
       controller.enqueue(chunk);
     },
@@ -55,9 +44,84 @@ export const limitPiece = (body: ReadableStream<Uint8Array>, length: number): Pi
   return {
     stream: body.pipeThrough(limit),
     wrongLength: () => wrong,
-    head: () => head,
   };
 };
+
+/** A body's first bytes, read before anything else reads it, and the whole body again. */
+export interface BodyHead {
+  /** The body's first `length` bytes, or all of them when it held fewer. */
+  readonly head: Uint8Array;
+  /** The whole body, those first bytes included, as it came. */
+  readonly body: ReadableStream<Uint8Array>;
+}
+
+/**
+ * Reads `body` until its first `length` bytes are in (or it ends), so
+ * they can be judged before anything is stored, and answers them with
+ * the whole body again: the chunks read go first, then the rest as it
+ * comes. Only the chunks that hold those first bytes are held, never
+ * more than one past them. A body that fails while its head is read
+ * answers the bytes it had, and its stream fails where the body did.
+ */
+export const readHead = (body: ReadableStream<Uint8Array>, length: number) =>
+  Effect.promise(async (signal): Promise<BodyHead> => {
+    const reader = body.getReader();
+    signal.addEventListener("abort", () => void reader.cancel().catch(() => undefined), {
+      once: true,
+    });
+    const chunks: Array<Uint8Array> = [];
+    let total = 0;
+    let ended = false;
+    let failure: { readonly error: unknown } | null = null;
+    try {
+      while (total < length) {
+        const read = await reader.read();
+        if (read.done) {
+          ended = true;
+          break;
+        }
+        chunks.push(read.value);
+        total += read.value.byteLength;
+      }
+    } catch (error) {
+      failure = { error };
+    }
+    const head = new Uint8Array(Math.min(total, length));
+    let offset = 0;
+    for (const chunk of chunks) {
+      if (offset >= head.length) {
+        break;
+      }
+      const part = chunk.subarray(0, head.length - offset);
+      head.set(part, offset);
+      offset += part.length;
+    }
+    const again = new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const held = chunks.shift();
+        if (held !== undefined) {
+          controller.enqueue(held);
+        } else if (failure !== null) {
+          controller.error(failure.error);
+        } else if (ended) {
+          controller.close();
+        } else {
+          try {
+            const read = await reader.read();
+            if (read.done) {
+              controller.close();
+            } else {
+              controller.enqueue(read.value);
+            }
+          } catch (error) {
+            controller.error(error);
+          }
+        }
+      },
+      cancel: (reason) => reader.cancel(reason).catch(() => undefined),
+    });
+    return { head, body: again };
+  });
 
 /**
  * The whole of `body` when it holds at most `maxBytes` bytes, else

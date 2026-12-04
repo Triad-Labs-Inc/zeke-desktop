@@ -2,6 +2,7 @@ import {
   cleanFileName,
   fileNameProblem,
   type FileKind,
+  isBlockedFileName,
   type MediaKind,
   maxFileSize,
 } from "@zeke/shared/messageFileRules";
@@ -121,8 +122,9 @@ const slackFileIdShape = /^[A-Z0-9]{2,32}$/;
  * The rows of each message's Slack `files`, in that message's own write's
  * transaction (new rows nobody waits for): one per file, at its place
  * among the message's files, the first {@link slackFilesPerMessage}; a
- * file Zeke would not take whatever its bytes (larger than Zeke's limit)
- * stays in Slack (`too-large`). Answers the messages with a file `queued`,
+ * file Zeke would not take whatever its bytes stays in Slack: a program or
+ * an installer by its name (`blocked`, first, since such a file is never
+ * handed out through Zeke), or one larger than Zeke's limit (`too-large`). Answers the messages with a file `queued`,
  * for the server to hand them to the file copy. One statement.
  */
 export const insertSlackFiles = (
@@ -144,7 +146,12 @@ export const insertSlackFiles = (
               ? file.size
               : null;
           const stays: SlackFileReason | null =
-            file.stays ?? (size !== null && size > maxFileSize ? "too-large" : null);
+            file.stays ??
+            (isBlockedFileName(file.name)
+              ? "blocked"
+              : size !== null && size > maxFileSize
+                ? "too-large"
+                : null);
           return {
             workspaceId: linked.workspaceId,
             channelId: linked.channelId,

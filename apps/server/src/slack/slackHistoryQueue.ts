@@ -36,7 +36,7 @@ import type { HistoryStepResult } from "./slackHistory.ts";
  * - And the uploads of a post of files to Slack (`slackOutbound.ts`), by
  *   its `slack_outbound` job id (`{ slackUploadsFor }`): one file a step,
  *   the next sent as a new message, the share handed back to the live
- *   queue, so an upload of up to 100 MiB never holds the live queue's one
+ *   queue, so an upload of up to 1 GiB never holds the live queue's one
  *   lane. A Worker from before acks such a message unread; the live queue
  *   hands the uploads over again when the post comes due.
  * - And the steps of an import of Slack's custom emoji

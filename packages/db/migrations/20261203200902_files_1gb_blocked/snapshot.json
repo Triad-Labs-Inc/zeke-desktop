@@ -1,0 +1,65 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5ce8ea5b-c46f-463f-8683-4e6923129242",
+  "prevIds": [
+    "16856e67-19a2-48f0-934d-509eacb9ab14"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|ck|public.message_files.message_files_size_check"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.size",
+        "e|col|public.message_files.size"
+      ],
+      "sqlHash": "35f1c35b09e0794f"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_files"
+      ],
+      "writes": [
+        "s|ck|public.slack_files.slack_files_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_files",
+        "n|sch|public",
+        "n|col|public.slack_files.state",
+        "n|col|public.slack_files.reason",
+        "e|col|public.slack_files.state",
+        "e|col|public.slack_files.reason"
+      ],
+      "sqlHash": "b81426ec298814e2"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"message_files\",\"message_files_size_check\"]",
+      "set": {
+        "value": "\"size\" between 1 and 1073741824"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"slack_files\",\"slack_files_reason_check\"]",
+      "set": {
+        "value": "(\"state\" = 'in-slack') = (\"reason\" is not null)\n        and (\"reason\" is null or \"reason\" in ('too-large', 'blocked', 'not-hosted', 'unreadable', 'unlinked'))"
+      }
+    }
+  ]
+}

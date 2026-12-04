@@ -43,13 +43,28 @@ id>`, one image of at most 256 KB per emoji, never written over (a new
 
 ## Limits
 
-100 MiB a file, sent in 8 MiB pieces; 10 files a message; a preview of at
-most 256 KiB; 30 uploads started a minute per person (`fileUploadsPerMinute`,
+1 GiB a file (worded "1 GB"), sent in 8 MiB pieces (128 at most, far
+inside R2's 10,000 parts of a multipart upload); 10 files a message; a
+preview of at most 256 KiB; 30 uploads started a minute per person (`fileUploadsPerMinute`,
 past it 429 `TooManyUploads`) and 20 open at once (`maxOpenUploads`, past it
 409 `TooManyOpenUploads`). An upload is open from its start
 until it is sent or removed, complete ones waiting to be sent included.
 Both limits are checked and the row inserted under a lock of the person's
 own, so starts at the same moment cannot pass them together.
+
+Programs and installers are refused (`blockedFileExtensions` and
+`detectExecutable` in `packages/shared/src/messageFileRules.ts`): by the
+name at the start, before any row, and by the first bytes of piece 1 (a
+Windows, Linux or macOS program), read before any of its bytes is stored,
+which removes the upload; both answer 400 `FileTypeBlocked`. The names
+cover what Windows or macOS runs or opens on a double click: programs,
+installers, scripts (`.js` included, which Windows Script Host runs),
+shortcuts, and disk images (`.iso`, `.img`, `.vhd`, `.vhdx`, whose
+contents skip Windows' downloaded-file warning). A Windows program's bytes
+must hold its PE header, so a text file that starts with "MZ" goes. A
+program inside a zip still goes: Zeke does not open archives. Scripts that
+need an interpreter the person runs on purpose (`.py`, `.jar`) are not
+refused.
 
 Each upload's writes are counted on its row before their bytes are stored:
 at most 5 writes for each of its pieces, all told (`fileWritesPerPiece`), and
@@ -82,9 +97,9 @@ read. An upload started without one is never removed by that call, only by
 the sweep a day after its start.
 
 There is no storage cap, for a workspace or a person, and that has a plain
-consequence: the open limit bounds only what waits unsent (20 × 100 MiB,
+consequence: the open limit bounds only what waits unsent (20 × 1 GiB,
 each gone a day after its start), not what is kept. A person can send files
-to their own notes, which nobody else reads, at the start rate (30 × 100 MiB
+to their own notes, which nobody else reads, at the start rate (30 × 1 GiB
 a minute), and those are kept for ever, like any sent file.
 
 ## Files from Slack
@@ -102,7 +117,9 @@ the message's count at 0; a step of the sweep of its own (one batch of
 days (`messages_slack_deleted_idx`) for such files and removes them too.
 A rollback longer than a week leaves those bytes. It counts toward nobody's start rate or
 open uploads; the copy bounds itself instead, one file of at most
-100 MiB a step, 8 MiB held in memory at a time, its size the one Slack's
+1 GiB a step (ten minutes in all, so a host slower than about 1.7 MiB/s
+fails the copy and the file stays in Slack, `unreadable`), 8 MiB held in
+memory at a time, its size the one Slack's
 `files.info` said and checked against the bytes. A copy that stops
 halfway leaves an unsent upload row, which the sweep removes a day
 after its start, like any other. Its preview, when it has one, is

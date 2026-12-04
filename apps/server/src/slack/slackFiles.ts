@@ -18,11 +18,14 @@ import {
 } from "@zeke/db";
 import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
 import {
+  detectExecutable,
   detectFileKind,
   detectMediaKind,
   type FileKind,
+  executableSniffLength,
   filePieceSize,
   filePreviewMaxSize,
+  isBlockedFileName,
   isPreviewKind,
   maxFileSize,
 } from "@zeke/shared/messageFileRules";
@@ -52,15 +55,19 @@ import { backoffSeconds, RetryLater } from "./slackInbound.ts";
  *    bridge): only a file Slack hosts (not a remote one, `external`), that
  *    Slack says is shared in the linked channel, of at most Zeke's
  *    `maxFileSize` and more than nothing, whose bytes are on one of
- *    Slack's file hosts (`isSlackFileAddress`), is copied. Any other stays
- *    in Slack, shown with "Open in Slack".
+ *    Slack's file hosts (`isSlackFileAddress`), and whose name (the row's
+ *    and the one `files.info` gives) is not a program's or an installer's
+ *    (`isBlockedFileName`), is copied. Any other stays in Slack, shown
+ *    with "Open in Slack".
  * 3. Streams its bytes (`url_private_download`, the token in the
  *    `Authorization` header and never sent to another host, redirects only
  *    to Slack's file hosts) into the store, a piece of `filePieceSize` at
  *    a time, held to the size `files.info` said: more bytes, or fewer,
  *    and the copy fails. Its kind comes from its first bytes alone
  *    (`detectFileKind`), its width and height from its own header
- *    (`imageSizeOf`), never from Slack's words; nothing is decoded.
+ *    (`imageSizeOf`), never from Slack's words; nothing is decoded. First
+ *    bytes that say a program (`detectExecutable`) stop the copy before
+ *    any piece is stored, and the file stays in Slack as `blocked`.
  * 4. For an image, Slack's small picture of it (`thumb_480`, else
  *    `thumb_360`), at most `filePreviewMaxSize` and of a preview kind by
  *    its bytes, is stored as its preview; one that does not pass is left
@@ -75,9 +82,9 @@ import { backoffSeconds, RetryLater } from "./slackInbound.ts";
  * Slack's `Retry-After` pauses `files.info` for every consumer and does
  * not count. What a failed copy stored is deleted, then its row.
  *
- * What a step costs: one `files.info`, one download of at most 100 MiB
+ * What a step costs: one `files.info`, one download of at most 1 GiB
  * (8 MiB held at a time), one of at most 256 KiB for a preview, at most
- * 16 store calls (start, 13 pieces of 8 MiB, finish, the preview), and in
+ * 131 store calls (start, 128 pieces of 8 MiB, finish, the preview), and in
  * the database the claim, the row, its upload id, one transaction of six
  * statements to attach it, and a check for more.
  *
@@ -123,9 +130,11 @@ const downloadPause = "files.download";
  * go silent in the middle of a file; `deadline`, how long one copy takes
  * in all, from its start in the store to its attach, well inside the
  * claim's 15-minute lease (`claimSlackFiles`), so a copy never outlives
- * it (the attach is fenced by the claim as well). A 100 MiB file from a
- * host slower than about 170 KiB/s fails the copy, which is tried again
- * later.
+ * it (the attach is fenced by the claim as well), and inside a queue
+ * consumer's own 15 minutes of wall time. A 1 GiB file from a host slower
+ * than about 1.7 MiB/s fails the copy, which is tried again later, and
+ * stays in Slack (`unreadable`, which can still be downloaded through
+ * Zeke) once its tries are spent.
  */
 export interface FileCopyTiming {
   readonly readStall: Duration.Duration;
@@ -193,6 +202,9 @@ const judge = (
   copy: SlackFileCopy,
   linked: LinkedChannel,
 ): { readonly kind: "copy"; readonly size: number; readonly url: string } | SlackFileSettle => {
+  if (isBlockedFileName(copy.name) || (info.name !== null && isBlockedFileName(info.name))) {
+    return { kind: "in-slack", reason: "blocked" };
+  }
   const judged = judgeSlackFile(info, copy.slackFileId, linked);
   if (judged.kind === "refused") {
     return { kind: "in-slack", reason: judged.reason };
@@ -301,6 +313,10 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
       const pieces: Array<StoredPiece> = [];
       // The first bytes, for the kind and an image's header.
       const head = new Uint8Array(Math.min(input.size, imageHeaderBytes));
+      // The first bytes are checked for a program once they are in, which
+      // is long before the first piece fills and is stored.
+      const sniffLength = Math.min(input.size, executableSniffLength);
+      let headChecked = false;
       let received = 0;
       const storeHeld = (length: number) =>
         Effect.gen(function* () {
@@ -342,6 +358,13 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
           if (received - chunk.value.length < head.length) {
             const at = received - chunk.value.length;
             head.set(chunk.value.subarray(0, head.length - at), at);
+          }
+          if (!headChecked && received >= sniffLength) {
+            headChecked = true;
+            if (detectExecutable(head.subarray(0, sniffLength))) {
+              yield* Effect.promise(() => reader.cancel().catch(() => {}));
+              return yield* stopped({ kind: "in-slack", reason: "blocked" });
+            }
           }
           buffer.push(chunk.value);
           while (buffer.size >= filePieceSize) {

@@ -127,12 +127,17 @@ export function AttachmentTray({
           };
           const uploading = attachment.status === "uploading";
           const removeButton = <RemoveButton name={attachment.name} onRemove={remove} />;
-          if (attachment.status === "too-large" || attachment.status === "failed") {
+          if (
+            attachment.status === "too-large" ||
+            attachment.status === "blocked" ||
+            attachment.status === "failed"
+          ) {
             return (
               <li key={attachment.id} aria-label={label}>
                 <FileTile
                   name={attachment.name}
                   problem
+                  size={attachment.status === "failed" ? "default" : "refused"}
                   detail={
                     attachment.canRetry ? (
                       <>

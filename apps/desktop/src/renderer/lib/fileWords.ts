@@ -1,3 +1,4 @@
+import type { AttachmentStatus } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 
 /**
@@ -79,10 +80,11 @@ export function percentOf(doneBytes: number, size: number): number {
 
 /**
  * Where an attachment in the tray stands, in words for a screen reader:
- * "uploading 40%", "waiting", "upload failed", "too large" or "ready".
+ * "uploading 40%", "waiting", "upload failed", "too large", "blocked" or
+ * "ready".
  */
 export function attachmentStateWords(
-  status: "too-large" | "waiting" | "uploading" | "ready" | "failed",
+  status: AttachmentStatus,
   uploadedBytes: number,
   size: number,
 ): string {
@@ -98,7 +100,7 @@ export function attachmentStateWords(
 /** A tray item's name for a screen reader: its file's name and where it stands ("report.pdf, uploading 40%"). */
 export function attachmentLabel(attachment: {
   readonly name: string;
-  readonly status: "too-large" | "waiting" | "uploading" | "ready" | "failed";
+  readonly status: AttachmentStatus;
   readonly uploadedBytes: number;
   readonly size: number;
 }): string {

@@ -2,8 +2,8 @@ import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
 import {
   canDecodeForPreview,
   isMediaKind,
-  maxFileSize,
   mediaFamilyOf,
+  mediaSourceMaxSize,
   previewSourceMaxSize,
 } from "@zeke/shared/messageFileRules";
 import {
@@ -46,6 +46,7 @@ import {
   type AttachmentsState,
   canSendChosen,
   classifyUploadFailure,
+  withBlocked,
   draftKeyOf,
   draftOf,
   failedWith,
@@ -139,7 +140,7 @@ export class FileChooser extends Context.Service<
 /**
  * A file the window hands over: a path the preload read from a dropped or
  * pasted `File`, bytes pasted with no file behind them (`bytes` only
- * when `size` is within `maxFileSize`), or one past the cap of
+ * when `size` is within `pastedFileMaxSize`), or one past the cap of
  * `maxFilesPerMessage` the preload did not read, only counted.
  */
 export type HandedFile =
@@ -719,6 +720,11 @@ const makeAttachments = Effect.gen(function* () {
             scope,
           );
           return;
+        case "blocked":
+          // The server removed the upload: nothing to remove, and nothing to try again.
+          yield* serverAnswered(place.accountId);
+          yield* update((now) => withAttachment(now, key, id, withBlocked));
+          return;
         case "start-over":
         case "failed":
           yield* serverAnswered(place.accountId);
@@ -1210,9 +1216,11 @@ const makeAttachments = Effect.gen(function* () {
       if (held.kind === null) {
         // A video's poster and length, a sound's length, and a PDF's first
         // page and number of pages, are read from the whole file, as the
-        // window's player or reader reads it; never another file's.
+        // window's player or reader reads it; never another file's. Only
+        // up to `mediaSourceMaxSize`: past it the file is not held in
+        // memory, and its upload goes with no poster, length or pages.
         return mediaFamilyOf(held.media) !== null
-          ? ((yield* readWhole(held.source, maxFileSize)) ?? null)
+          ? ((yield* readWhole(held.source, mediaSourceMaxSize)) ?? null)
           : null;
       }
       const bytes = yield* readWhole(held.source, previewSourceMaxSize);
@@ -1313,7 +1321,7 @@ export class Attachments extends Context.Service<
      * preview from: at most `previewSourceMaxSize`, and only when its
      * header says a size it may decode (`canDecodeForPreview`); `null`
      * otherwise. For a video, a sound or a PDF, the whole file (at most
-     * `maxFileSize`), for the window's player to read its poster and length
+     * `mediaSourceMaxSize`, else `null`), for the window's player to read its poster and length
      * (a sound: its length; a PDF: its first page and number of pages)
      * from, when the window has no `File` of it (one added with the
      * chooser).

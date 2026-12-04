@@ -286,6 +286,8 @@ export interface SlackFileDetails {
   readonly link: string | null;
   /** Left in Slack for a reason that may be downloaded through Zeke (`slackFileDownloadReasons`). */
   readonly downloadable?: boolean;
+  /** Why it stays in Slack (`slack_files.reason`), only for a file left there. */
+  readonly reason?: string;
 }
 
 /**
@@ -625,7 +627,18 @@ const SlackAuthorRow = Schema.Struct({
 const decodeSlackAuthor = Schema.decodeUnknownSync(SlackAuthorRow);
 
 /** A row's Slack files, checked when read with the wire's own Schema. */
-const decodeSlackFiles = Schema.decodeUnknownSync(Schema.Array(SlackFile));
+/** A Slack file as the page's statement reads it: `reason` is `null` but for a file left in Slack. */
+const SlackFileRow = Schema.Struct({
+  ...SlackFile.fields,
+  reason: Schema.NullOr(Schema.String),
+});
+
+const decodeSlackFileRows = Schema.decodeUnknownSync(Schema.Array(SlackFileRow));
+
+const decodeSlackFiles = (value: unknown): ReadonlyArray<SlackFileDetails> =>
+  decodeSlackFileRows(value).map(({ reason, ...file }) =>
+    reason === null ? file : { ...file, reason },
+  );
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -1100,7 +1113,8 @@ export const selectMessages = (
             'position', shown.position, 'name', shown.name, 'size', shown.size,
             'state', case when shown.state = 'queued' then 'copying' else 'in-slack' end,
             'link', shown.link,
-            'downloadable', shown.state = 'in-slack' and shown.reason in ${downloadReasons})
+            'downloadable', shown.state = 'in-slack' and shown.reason in ${downloadReasons},
+            'reason', case when shown.state = 'in-slack' then shown.reason end)
           order by shown.position)
         from ${slackFiles} as shown
         where shown.message_id = ${page.id} and shown.state <> 'copied'

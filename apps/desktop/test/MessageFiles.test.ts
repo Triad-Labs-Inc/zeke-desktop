@@ -8,6 +8,7 @@ import {
   slackPictureUrl,
 } from "@zeke/shared";
 import { linkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
+import { mediaSourceMaxSize } from "@zeke/shared/messageFileRules";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -2637,6 +2638,16 @@ describe("A PDF's bytes for the reader", () => {
       assertQuietLogs(setup);
       assert.notInclude(logged.join("\n"), pdf.name);
       assert.notInclude(logged.join("\n"), pdf.id);
+    }),
+  );
+
+  it.effect("never reads a PDF too large for the reader to hold: it is a plain card", () =>
+    Effect.gen(function* () {
+      const { setup, pdf, place, message } = withPdf();
+      message.files = [{ ...pdf, size: mediaSourceMaxSize + 1 }];
+      const answer = yield* run(setup, (files) => files.readPdf(place));
+      assert.strictEqual(answer.status, "unavailable");
+      assert.strictEqual(fileRequests(setup, "GET", `/files/${pdf.id}`).length, 0);
     }),
   );
 

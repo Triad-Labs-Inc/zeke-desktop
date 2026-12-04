@@ -39,6 +39,7 @@ import {
   FileUploadStarted,
   MessagePage,
   MessageSent,
+  messagesByPositionPath,
   messageSlackRetryPath,
   SlackChannelLinked,
   SlackChannelsPage,
@@ -47,7 +48,7 @@ import {
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
-import { filePieceSize } from "@zeke/shared/messageFileRules";
+import { filePieceSize, maxFileSize } from "@zeke/shared/messageFileRules";
 import { Duration, Effect, Schema } from "effect";
 import { sweepFiles } from "../src/files/fileRemoval.ts";
 import { fileKeys } from "../src/FileStore.ts";
@@ -356,6 +357,51 @@ describe("files from Slack", () => {
   );
 
   it.live(
+    "a file whose first bytes are a program stays in Slack, nothing of it stored, never offered to download",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const program = new Uint8Array(filePieceSize + 1000);
+          // A Windows program: `MZ`, then `PE\0\0` where 0x3C points.
+          program.set([0x4d, 0x5a, 0x90, 0x00]);
+          new DataView(program.buffer).setUint32(0x3c, 0x80, true);
+          program.set([0x50, 0x45, 0x00, 0x00], 0x80);
+          const file = fileIn(team, live(1), {
+            id: "F0000MZ001",
+            name: "notes.bin",
+            bytes: program,
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              subtype: "file_share",
+              user: dana,
+              text: "",
+              ts: live(1),
+              files: [slackFileObject(file)],
+            }),
+          );
+          yield* team.takeFiles();
+          const shown = yield* messageAt(team, yield* mainList(team, linked), live(1));
+          assert.deepStrictEqual(shown?.files, []);
+          assert.deepStrictEqual(
+            shown?.slackFiles.map((entry) => [entry.state, entry.reason, entry.downloadable]),
+            [["in-slack", "blocked", false]],
+          );
+          // No piece was kept, and the store's upload was given up.
+          assert.strictEqual(team.files.objects.size, 0);
+          assert.strictEqual(team.files.uploads.size, 0);
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => [entry.state, entry.reason]),
+            [["in-slack", "blocked"]],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "a message of files alone is written with an empty text; a file too large or remote stays in Slack with its Slack address",
     () =>
       withSlackTeam((team) =>
@@ -370,7 +416,13 @@ describe("files from Slack", () => {
             id: "F0000BIG01",
             name: "recording.mov",
             bytes: plainBytes(10),
-            size: 200 * 1024 * 1024,
+            size: maxFileSize + 1,
+          });
+          // A program stays in Slack by its name, never read.
+          const program = fileIn(team, live(1), {
+            id: "F0000EXE01",
+            name: "setup.exe",
+            bytes: plainBytes(10),
           });
           const remote = fileIn(team, live(1), {
             id: "F0000EXT01",
@@ -386,7 +438,12 @@ describe("files from Slack", () => {
               user: dana,
               text: "",
               ts: live(1),
-              files: [slackFileObject(notes), slackFileObject(huge), slackFileObject(remote)],
+              files: [
+                slackFileObject(notes),
+                slackFileObject(huge),
+                slackFileObject(remote),
+                slackFileObject(program),
+              ],
             }),
           );
           let shown = yield* messageAt(team, yield* mainList(team, linked), live(1));
@@ -397,6 +454,7 @@ describe("files from Slack", () => {
               [0, "copying"],
               [1, "in-slack"],
               [2, "in-slack"],
+              [3, "in-slack"],
             ],
           );
           // Only Slack's own addresses are kept for "Open in Slack".
@@ -410,11 +468,16 @@ describe("files from Slack", () => {
             [["notes.txt", null]],
           );
           assert.deepStrictEqual(
-            shown?.slackFiles.map((entry) => entry.name),
-            ["recording.mov", "Plan"],
+            shown?.slackFiles.map((entry) => [entry.name, entry.reason, entry.downloadable]),
+            [
+              ["recording.mov", "too-large", true],
+              ["Plan", "not-hosted", false],
+              ["setup.exe", "blocked", false],
+            ],
           );
           // Only the copied file was read.
           assert.isFalse(team.slack.fileRequests.some((request) => request.url.includes("BIG01")));
+          assert.isFalse(team.slack.fileRequests.some((request) => request.url.includes("EXE01")));
           // The route answers the files left in Slack with their address.
           const page = yield* expectJson(
             yield* team.fetchSlack(channelMessagesPath(team.workspaceId, linked.channelId), {
@@ -429,9 +492,25 @@ describe("files from Slack", () => {
             [
               ["recording.mov", "in-slack", true],
               ["Plan", "in-slack", true],
+              ["setup.exe", "in-slack", true],
             ],
           );
+          // Why each stays in Slack is answered only by position.
+          assert.isTrue(read?.slackFiles?.every((entry) => !("reason" in entry)));
           assert.strictEqual(read?.files?.length, 1);
+          const byPosition = yield* expectJson(
+            yield* team.fetchSlack(messagesByPositionPath(team.workspaceId, linked.channelId), {
+              headers: bearer(team.linus.token),
+            }),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(
+            byPosition.messages
+              .find((entry) => entry.id === shown?.id)
+              ?.slackFiles?.map((entry) => entry.reason),
+            ["too-large", "not-hosted", "blocked"],
+          );
         }),
       ),
     timeout,
@@ -1460,7 +1539,7 @@ describe("files from Zeke to Slack", () => {
     withSlackTeam((team) =>
       Effect.gen(function* () {
         const linked = yield* linkGeneral(team);
-        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "tool.exe");
+        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "tool.dat");
         team.slack.refuseCalls("files.completeUploadExternal", "file_type_not_allowed");
         const saved = yield* sendWithFiles(team, linked, team.linus, "the tool", [fileId]);
         yield* runJobs(team, 5);
@@ -1496,7 +1575,7 @@ describe("files from Zeke to Slack", () => {
     withSlackTeam((team) =>
       Effect.gen(function* () {
         const linked = yield* linkGeneral(team);
-        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "tool.exe");
+        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "tool.dat");
         team.slack.refuseCalls("files.completeUploadExternal", "file_type_not_allowed");
         const saved = yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
         yield* runJobs(team, 5);
@@ -1652,7 +1731,7 @@ describe("files from Zeke to Slack", () => {
     withSlackTeam((team) =>
       Effect.gen(function* () {
         const linked = yield* linkGeneral(team);
-        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "big.iso");
+        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "big.bin");
         team.slack.refuseNextUpload();
         yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
         yield* runJobs(team, 3);

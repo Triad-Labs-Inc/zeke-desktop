@@ -1447,7 +1447,7 @@ export interface ZekeApi {
    * Adds files dropped or pasted on the box of `draft`, in order: the
    * `File` objects themselves, which the preload turns into paths (a file
    * on the disk) or bytes (a pasted image with no file behind it, read
-   * only when within the limit of 100 MB). A folder is not added, and the
+   * only when within `pastedFileMaxSize`, 100 MiB). A folder is not added, and the
    * view's notice says so.
    */
   addDroppedFiles(draft: DraftPlace, files: ReadonlyArray<File>): Promise<AttachmentsViewEncoded>;
@@ -1482,7 +1482,8 @@ export interface ZekeApi {
    * The bytes of the image attachment `attachmentId` (at most 32 MB), for
    * the window to make its preview from when it has no `File` of its own
    * (a file from the chooser); for a video, a sound or a PDF, the whole
-   * file (at most 100 MiB), for its player or reader; `null` otherwise.
+   * file (at most `mediaSourceMaxSize`, 256 MiB), for its player or reader;
+   * `null` otherwise, a larger one included.
    */
   readAttachmentImage(draft: DraftPlace, attachmentId: string): Promise<Uint8Array | null>;
   /** Removes an attachment: its upload stops, and the server's copy goes. */

@@ -69,8 +69,8 @@ export const makeMemoryFileStore = () => {
   const failing = new Set<string>();
   /** Uploads finished or aborted: aborting one again succeeds, as with R2. */
   const ended = new Set<string>();
-  /** How many aborts were asked for, and how many removal calls made. */
-  const calls = { aborts: 0, removes: 0 };
+  /** How many aborts were asked for, and how many removal and piece calls made. */
+  const calls = { aborts: 0, removes: 0, pieces: 0 };
   let nextId = 0;
 
   const unavailable = Effect.fail(new FileStoreUnavailable());
@@ -92,6 +92,7 @@ export const makeMemoryFileStore = () => {
     },
     storePiece: ({ key, uploadId, piece, body, length }) =>
       Effect.gen(function* () {
+        calls.pieces += 1;
         if (failsNow("storePiece")) return yield* unavailable;
         const upload = uploads.get(uploadId);
         const bytes = yield* readAll(body);
@@ -174,7 +175,7 @@ export const makeMemoryFileStore = () => {
     objects,
     /** The unfinished uploads, by id. */
     uploads,
-    /** How many aborts and removal calls the store was asked for. */
+    /** How many aborts, removal and piece calls the store was asked for. */
     calls,
     /** Makes the next call of `call` fail. */
     failNext: (

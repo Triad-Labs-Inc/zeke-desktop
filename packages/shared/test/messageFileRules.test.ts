@@ -1,11 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit, Schema } from "effect";
 import {
+  blockedFileExtensions,
+  detectExecutable,
   detectFileKind,
+  executableSniffLength,
   fileNameMaxLength,
   cleanFileName,
   fileNameProblem,
   filePieceSize,
+  isBlockedFileName,
   isPreviewKind,
   maxFileSize,
   pieceLengthOf,
@@ -20,6 +24,18 @@ const bytes = (...values: Array<number | string>) =>
       typeof value === "number" ? [value] : Array.from(value, (c) => c.charCodeAt(0)),
     ),
   );
+
+/**
+ * The start of a Windows program: a DOS header whose `e_lfanew` (at 0x3C)
+ * points at `PE\0\0`, `peAt` bytes in, and the stub between.
+ */
+const windowsProgram = (peAt: number) => {
+  const program = new Uint8Array(peAt + 24);
+  program.set(bytes("MZ", 0x90, 0));
+  new DataView(program.buffer).setUint32(0x3c, peAt, true);
+  program.set(bytes("PE", 0, 0, 0x64, 0x86), peAt);
+  return program;
+};
 
 describe("detectFileKind", () => {
   it("reads the four image kinds from their first bytes, and nothing else", () => {
@@ -43,6 +59,126 @@ describe("detectFileKind", () => {
   });
 });
 
+describe("blocked files", () => {
+  it("blocks programs and installers by the last extension, in any case", () => {
+    for (const name of [
+      "setup.exe",
+      "SETUP.EXE",
+      "Installer.Msi",
+      "run.bat",
+      "script.ps1",
+      "link.lnk",
+      "invoice.js",
+      "Invoice.JS",
+      "update.wsc",
+      "site.url",
+      "help.chm",
+      "setup.inf",
+      "console.msc",
+      "open.SettingContent-ms",
+      "folder.library-ms",
+      "launch.appref-ms",
+      "disk.iso",
+      "disk.img",
+      "disk.vhd",
+      "disk.vhdx",
+      "page.webloc",
+      "page.inetloc",
+      "file.fileloc",
+      "Zeke.app",
+      "Zeke.pkg",
+      "start.command",
+      "deploy.sh",
+      "tool.AppImage",
+      "photo.jpg.exe",
+      // Windows drops trailing dots and spaces when it saves a file.
+      "setup.exe.",
+      "setup.exe . ",
+      // Characters the name loses when it is cleaned do not hide it.
+      "setup.e\u200bxe",
+      "C:\\Users\\a\\setup.exe",
+    ]) {
+      assert.isTrue(isBlockedFileName(name), name);
+    }
+    for (const extension of blockedFileExtensions) {
+      assert.isTrue(isBlockedFileName(`a.${extension}`), extension);
+    }
+  });
+
+  it("takes code, archives, disk images and names with no extension", () => {
+    for (const name of [
+      "main.py",
+      "app.jar",
+      "index.json",
+      "notes.js.txt",
+      // Only the whole last extension counts.
+      "open.settingcontent",
+      "a.ms",
+      "archive.zip",
+      "Zeke.dmg",
+      "exe",
+      "notes.exe.txt",
+      "application form.pdf",
+      ".exe-notes",
+      "",
+    ]) {
+      assert.isFalse(isBlockedFileName(name), name);
+    }
+  });
+
+  it("reads programs from their first bytes", () => {
+    for (const start of [
+      windowsProgram(0x80),
+      windowsProgram(0xf8),
+      windowsProgram(executableSniffLength - 4).subarray(0, executableSniffLength),
+      bytes(0x7f, "ELF", 2, 1, 1),
+      bytes(0xfe, 0xed, 0xfa, 0xce),
+      bytes(0xfe, 0xed, 0xfa, 0xcf),
+      bytes(0xce, 0xfa, 0xed, 0xfe),
+      bytes(0xcf, 0xfa, 0xed, 0xfe),
+      bytes(0xca, 0xfe, 0xba, 0xbe),
+      bytes(0xca, 0xfe, 0xba, 0xbf),
+    ]) {
+      assert.isTrue(detectExecutable(start), Array.from(start).join(" "));
+    }
+    for (const start of [
+      bytes("%PDF-1.7"),
+      bytes(0x89, "PNG", 0x0d, 0x0a, 0x1a, 0x0a),
+      bytes("PK", 3, 4),
+      bytes("M"),
+      bytes(0x7f, "EL"),
+      bytes(0xca, 0xfe, 0xba),
+      new Uint8Array(),
+    ]) {
+      assert.isFalse(detectExecutable(start), Array.from(start).join(" "));
+    }
+  });
+
+  it("takes text that only starts with MZ", () => {
+    const text = bytes("MZ is where the meeting notes begin.\n".repeat(40));
+    assert.isFalse(detectExecutable(text));
+    assert.isFalse(detectExecutable(bytes("MZ")));
+    assert.isFalse(detectExecutable(bytes("MZ", 0x90, 0)));
+    // A DOS header whose offset names no PE signature.
+    const noSignature = windowsProgram(0x80);
+    noSignature.set(bytes("NE"), 0x80);
+    assert.isFalse(detectExecutable(noSignature));
+  });
+
+  it("does not refuse a header cut short of what it points at", () => {
+    const program = windowsProgram(0x80);
+    // Cut before e_lfanew, and before the signature it names.
+    assert.isFalse(detectExecutable(program.subarray(0, 0x3e)));
+    assert.isFalse(detectExecutable(program.subarray(0, 0x82)));
+    // The whole signature is enough.
+    assert.isTrue(detectExecutable(program.subarray(0, 0x84)));
+    // An offset past every byte read, a huge one included.
+    const far = windowsProgram(0x80);
+    new DataView(far.buffer).setUint32(0x3c, 0xffff_fff0, true);
+    assert.isFalse(detectExecutable(far));
+  });
+});
+
 describe("pieces", () => {
   it("are all one size but the last, which holds the rest", () => {
     assert.strictEqual(piecesOf(1, filePieceSize), 1);
@@ -52,9 +188,10 @@ describe("pieces", () => {
     assert.strictEqual(piecesOf(filePieceSize + 1, filePieceSize), 2);
     assert.strictEqual(pieceLengthOf(filePieceSize + 1, 1, filePieceSize), filePieceSize);
     assert.strictEqual(pieceLengthOf(filePieceSize + 1, 2, filePieceSize), 1);
-    assert.strictEqual(piecesOf(maxFileSize, filePieceSize), 13);
+    // The largest file is 128 pieces, far inside R2's 10,000 parts.
+    assert.strictEqual(piecesOf(maxFileSize, filePieceSize), 128);
     assert.strictEqual(
-      Array.from({ length: 13 }, (_, index) =>
+      Array.from({ length: 128 }, (_, index) =>
         pieceLengthOf(maxFileSize, index + 1, filePieceSize),
       ).reduce((sum, length) => sum + length, 0),
       maxFileSize,

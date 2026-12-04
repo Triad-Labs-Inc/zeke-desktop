@@ -32,6 +32,7 @@ import {
   fileMediaQuery,
   FileNotFound,
   FileNotReady,
+  FileTypeBlocked,
   SlackFileTryLater,
   type DownloadingTooFast,
   type SlackFileUnreachable,
@@ -257,6 +258,7 @@ import {
   slackTooManyAttempts,
   tooManyFileWrites,
   tooManyOpenUploads,
+  fileTypeBlocked,
   tooManyReactions,
   tooManyUploads,
   withRetryAfter,
@@ -505,7 +507,8 @@ export type SendMessageFailure =
  * one at another step (`FileNotReady`), too many uploads started in a
  * minute (`TooManyUploads`, 429), too many open (`TooManyOpenUploads`,
  * 409), and an upload's pieces or preview stored too many times
- * (`TooManyFileWrites`, 409).
+ * (`TooManyFileWrites`, 409), and a program or an installer refused by
+ * its name at the start or its bytes at piece 1 (`FileTypeBlocked`, 400).
  */
 export type FileCallFailure =
   | ChannelsCallFailure
@@ -513,7 +516,8 @@ export type FileCallFailure =
   | FileNotReady
   | TooManyUploads
   | TooManyOpenUploads
-  | TooManyFileWrites;
+  | TooManyFileWrites
+  | FileTypeBlocked;
 
 /**
  * Every way reading a file of a message can fail: a workspace call's
@@ -1683,6 +1687,7 @@ const fileRefusals = [
   tooManyUploads,
   tooManyOpenUploads,
   tooManyFileWrites,
+  fileTypeBlocked,
 ];
 
 const makeServerApi = ({

@@ -20,9 +20,9 @@ import {
 import {
   type FileKind,
   isMediaKind,
-  maxFileSize,
   type MediaKind,
   mediaFamilyOf,
+  pdfOpensInReader,
   type PreviewKind,
 } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
@@ -126,7 +126,8 @@ import {
  *   saved: a script saved unmarked would run with no Gatekeeper prompt.
  * - A PDF's bytes go to the window's reader whole, over IPC
  *   (`readPdf`): only a file the message says is a PDF, whose answer says
- *   that same kind, of exactly the file's size (at most `maxFileSize`),
+ *   that same kind, of exactly the file's size (at most `mediaSourceMaxSize`:
+ *   a larger PDF is a plain card, `pdfOpensInReader`),
  *   read into memory and kept nowhere else, one read at a time. A PDF the
  *   reader could not open after such a read is `unopenable` for the run
  *   (`pdfOpenFailed`).
@@ -697,7 +698,8 @@ const makeMessageFiles = Effect.gen(function* () {
   /**
    * The PDF file at `place` and its media kind and size, while `Messages`
    * holds its message on screen and the message says it is a PDF of a
-   * size that can be read whole; `undefined` otherwise.
+   * size that can be read whole (`pdfOpensInReader`: at most
+   * `mediaSourceMaxSize`); `undefined` otherwise.
    */
   const heldPdf = (place: MessageFilePlace) =>
     Effect.map(messages.heldFile(place, place.messageId, place.fileId), (held) => {
@@ -706,8 +708,7 @@ const makeMessageFiles = Effect.gen(function* () {
         held.file.kind !== null ||
         !isMediaKind(media) ||
         mediaFamilyOf(media) !== "pdf" ||
-        held.file.size <= 0 ||
-        held.file.size > maxFileSize
+        !pdfOpensInReader(held.file.size)
         ? undefined
         : { media, size: held.file.size };
     });

@@ -12,6 +12,11 @@ import {
   SlackFileUnreachable,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
+import {
+  detectExecutable,
+  executableSniffLength,
+  isBlockedFileName,
+} from "@zeke/shared/messageFileRules";
 import { slackFileTryLaterSentence, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
 import { Duration, Effect, Exit, Predicate, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
@@ -42,7 +47,9 @@ import { type SlackFileReaderSource, slackFileReadersFor } from "./slackFileRead
  *    person who cannot see it, a dead token, which `withReadToken` marks,
  *    a missing scope, not in the channel) moves to the next reader.
  * 2. The answer judged as the copy judges it (`judgeSlackFile`); a file
- *    this reader may not read moves to the next.
+ *    this reader may not read moves to the next. A name `files.info`
+ *    gives that is a program's or an installer's (`isBlockedFileName`) is
+ *    the one 404: Zeke never hands out a program, only "Open in Slack".
  * 3. The bytes (`url_private_download`, through `fetchSlackFile`: only on
  *    `files.slack.com`, at most three redirects there, the token sent
  *    to each hop only after its host is checked, `accept-encoding:
@@ -50,7 +57,9 @@ import { type SlackFileReaderSource, slackFileReadersFor } from "./slackFileRead
  *    `files.info`'s size refused,
  *    https://docs.slack.dev/messaging/working-with-files): a refusal moves
  *    to the next reader; a `429` pauses `files.download` and answers "try
- *    later"; a 5xx or no answer answers "try later".
+ *    later"; a 5xx or no answer answers "try later". Its first bytes are
+ *    judged as they stream (`refusingPrograms`): a program's
+ *    (`detectExecutable`) fails the stream before any of them leaves.
  *
  * A pause of either method already running answers "try later" before
  * any call. No reader that reads it answers that nobody can reach it.
@@ -101,6 +110,54 @@ export interface SlackFileDownloadDeps {
   readonly sources: ReadonlyArray<SlackFileReaderSource>;
   readonly timing?: SlackFileDownloadTiming;
 }
+
+/**
+ * `body` with its first `length` bytes held back until they are all in
+ * (or the body ends), then judged: a program's (`detectExecutable`)
+ * errors the stream before any of its bytes leaves, so the download fails
+ * and nothing of the program reaches the person. The answer's headers
+ * still go at once: the stream has no deadline, and a held head would
+ * make one.
+ */
+export const refusingPrograms = (
+  body: ReadableStream<Uint8Array>,
+  length: number,
+): ReadableStream<Uint8Array> => {
+  let held: Uint8Array | null = new Uint8Array(0);
+  const judge = (controller: TransformStreamDefaultController<Uint8Array>) => {
+    const head = held ?? new Uint8Array(0);
+    held = null;
+    if (detectExecutable(head)) {
+      controller.error(new Error("A Slack file to download is a program."));
+      return;
+    }
+    if (head.length > 0) {
+      controller.enqueue(head);
+    }
+  };
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform: (chunk, controller) => {
+        if (held === null) {
+          controller.enqueue(chunk);
+          return;
+        }
+        const joined = new Uint8Array(held.length + chunk.length);
+        joined.set(held);
+        joined.set(chunk, held.length);
+        held = joined;
+        if (held.length >= length) {
+          judge(controller);
+        }
+      },
+      flush: (controller) => {
+        if (held !== null) {
+          judge(controller);
+        }
+      },
+    }),
+  );
+};
 
 const unreachable = new SlackFileUnreachable({ message: slackFileUnreachableSentence });
 
@@ -168,6 +225,9 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
         if (judged.kind === "refused") {
           continue;
         }
+        if (info.success.name !== null && isBlockedFileName(info.success.name)) {
+          return yield* fileNotFound;
+        }
         const bytes = yield* reader
           .use((token) =>
             slackApi
@@ -189,7 +249,12 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
           }
           continue;
         }
-        return { body: bytes.success.body, size: judged.size, name: found.name };
+        // A program's first bytes never leave: the stream fails before them.
+        return {
+          body: refusingPrograms(bytes.success.body, Math.min(judged.size, executableSniffLength)),
+          size: judged.size,
+          name: found.name,
+        };
       }
       yield* Effect.logInfo("No connected Slack account could read a Slack file to download.");
       return yield* unreachable;

@@ -6,7 +6,7 @@ import type { DragEvent } from "react";
 import { isOutsideFileDrag } from "../lib/fileDrags.ts";
 import { fileDropAttribute, useAttachmentActions, useFileDrag } from "../lib/useAttachments.ts";
 
-/** What the drop area says under its title: "Up to 10 files, 100 MB each". */
+/** What the drop area says under its title: "Up to 10 files, 1 GB each". */
 export const dropLimitsLine = `Up to ${maxFilesPerMessage} files, ${maxFileSizeWords} each`;
 
 /**

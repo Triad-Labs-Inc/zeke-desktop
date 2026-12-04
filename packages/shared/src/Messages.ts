@@ -660,8 +660,15 @@ export type MessageReaction = typeof MessageReaction.Type;
  * Slack's word for it, `null` when Slack gave none. `downloadable` says a
  * file left in Slack may be downloaded through the server
  * (`slackFileDownloadReasons`); missing reads as not, as a server from
- * before it answers.
+ * before it answers. `reason`, only by position and only for a file left
+ * in Slack, says why it stays there (one of `slackFileReasons`, such as
+ * `too-large` or `blocked`); it is read as any short string, so a reason a
+ * later server adds never breaks a page, and an app from before it ignores
+ * the key. Missing reads as not said.
  */
+/** The longest `SlackFile.reason` read: room for any reason a later server adds. */
+export const slackFileReasonMaxLength = 64;
+
 export const SlackFile = Schema.Struct({
   position: Schema.Int.check(
     Schema.isGreaterThanOrEqualTo(0),
@@ -672,6 +679,7 @@ export const SlackFile = Schema.Struct({
   state: Schema.Literals(slackFileStates),
   link: Schema.NullOr(Schema.String.check(Schema.isMaxLength(slackFileLinkMaxLength))),
   downloadable: Schema.optionalKey(Schema.Boolean),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(slackFileReasonMaxLength))),
 });
 
 export type SlackFile = typeof SlackFile.Type;

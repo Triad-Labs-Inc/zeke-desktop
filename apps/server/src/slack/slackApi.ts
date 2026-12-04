@@ -301,8 +301,18 @@ const fetchSlackFile = (
     }
   });
 
-/** How long sending one file's bytes to Slack may take. */
-const uploadTimeout = Duration.minutes(4);
+/**
+ * How long sending one file's bytes to Slack may take: 12 minutes, so a
+ * file of Zeke's limit, 1 GiB, goes over a link of about 1.5 MiB/s. It
+ * runs alone in a step of the history queue, whose consumer has 15
+ * minutes of wall time, under the uploads' claim of 15 minutes
+ * (`uploadsLeaseMinutes` in `@zeke/db`'s `slackOutbound.ts`): the step's
+ * other calls (the upload address, the store's read, the record) fit in
+ * the 3 minutes left. Slack's own limit is 1 GB, which this code reads as
+ * decimal: a file between 1 GB and 1 GiB Slack refuses shows as
+ * `file-refused`, as any file Slack refuses.
+ */
+const uploadTimeout = Duration.minutes(12);
 
 /**
  * Sends a file's bytes to the upload address `files.getUploadURLExternal`

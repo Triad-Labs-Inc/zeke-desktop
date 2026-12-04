@@ -12,8 +12,13 @@
  * name says, is offered as a download.
  */
 
-/** The largest file, in bytes: 100 MiB. */
-export const maxFileSize = 100 * 1024 * 1024;
+/**
+ * The largest file, in bytes: 1 GiB (1,073,741,824 bytes), which the
+ * window words "1 GB" (`maxFileSizeWords` in `fileSizes.ts`). It is sent in
+ * 128 pieces of {@link filePieceSize}, far inside R2's 10,000 parts of a
+ * multipart upload.
+ */
+export const maxFileSize = 1024 * 1024 * 1024;
 
 /**
  * The smallest size R2 takes for every part of a multipart upload but the
@@ -54,6 +59,35 @@ export const maxImageSide = 65_535;
  * A larger one is sent with no preview.
  */
 export const previewSourceMaxSize = 32 * 1024 * 1024;
+
+/**
+ * The largest video, sound or PDF, in bytes, the desktop app reads whole
+ * into memory: to draw a video's poster or read a sound's length when it
+ * has only the file's path, to draw a PDF's first page at send time, and to
+ * open a PDF in its reader: 256 MiB. A larger one is sent with no poster,
+ * length or page count, and a saved PDF larger than it is a plain card
+ * that downloads. A video and a sound in a message stream, whatever their
+ * size, so they play past it.
+ */
+export const mediaSourceMaxSize = 256 * 1024 * 1024;
+
+/**
+ * Whether a message's PDF of `size` bytes opens in the window's reader,
+ * which reads it whole into memory: more than nothing and at most
+ * {@link mediaSourceMaxSize}. A larger one shows as a plain card, a
+ * download, for the desktop app's main process and its window alike.
+ */
+export const pdfOpensInReader = (size: number) => size > 0 && size <= mediaSourceMaxSize;
+
+/**
+ * The largest pasted file with no file behind it (a picture copied from a
+ * page, say), in bytes: 100 MiB. Its bytes cross from the window to the
+ * main process in one message and are held in memory until sent, so they
+ * keep the limit files had before {@link maxFileSize} grew; a larger one is
+ * not taken ("Zeke could not read 1 file."). A file with a path is read from the disk a piece at a
+ * time, up to {@link maxFileSize}.
+ */
+export const pastedFileMaxSize = 100 * 1024 * 1024;
 
 /**
  * The most pixels (width times height, as the image's own header says
@@ -433,7 +467,8 @@ export const mediaKindsWithSize = mediaKinds.filter(
 /**
  * The longest duration an app may give for a video or a sound, in
  * milliseconds: a week. Only for showing, and only a sanity bound (a
- * 100 MiB sound at the lowest bit rates lasts about a day).
+ * 1 GiB sound at the lowest bit rates can last longer: the window then
+ * reads its length as none, and sends none).
  */
 export const maxMediaDurationMillis = 7 * 24 * 60 * 60 * 1000;
 
@@ -596,3 +631,176 @@ export const detectMediaKind = (bytes: Uint8Array): MediaKind | null => {
   }
   return null;
 };
+
+/**
+ * File name extensions Zeke never takes, read on the last extension of the
+ * name, whatever its case: programs, installers, scripts that Windows runs
+ * on a double click, shortcuts and settings files that run something.
+ * Someone in a workspace may be an outsider, and a file in a message looks
+ * as trusted as the person who sent it.
+ *
+ * - Windows: programs and libraries (`exe`, `com`, `scr`, `pif`, `cpl`,
+ *   `dll`, `sys`), installers (`msi`, `msix`, `msixbundle`, `msp`, `appx`,
+ *   `appxbundle`, `application`, `appref-ms`), scripts run by a double
+ *   click (`bat`, `cmd`, `ps1`, `psm1`, `vbs`, `vbe`, `js`, `jse`, `wsf`,
+ *   `wsh`, `wsc`, `hta`: `js` runs under Windows Script Host, not a
+ *   browser), and files that run something (`lnk`, `url`, `reg`, `scf`,
+ *   `gadget`, `msc`, `chm`, `inf`, `settingcontent-ms`, `library-ms`);
+ * - disk images (`iso`, `img`, `vhd`, `vhdx`): Windows mounts them on a
+ *   double click, and the files inside lose the downloaded-file mark, so
+ *   a program in one opens with no SmartScreen warning;
+ * - macOS: apps and installers (`app`, `pkg`, `mpkg`), scripts Terminal
+ *   runs on a double click (`command`, `tool`, `terminal`), and Finder's
+ *   shortcuts to a file or an address (`fileloc`, `inetloc`, `webloc`);
+ * - Linux and macOS: shell scripts (`sh`) and `appimage`.
+ *
+ * An extension is everything after the name's last dot, so one written
+ * with a dash (`settingcontent-ms`) is read whole.
+ *
+ * Not blocked, on purpose: `py` and `jar` (teams share code, and nothing
+ * runs them on a double click from a download: a download carries no
+ * execute bit, and Windows runs no Python or Java on its own), `zip` and
+ * `dmg` (an archive, and macOS's disk image, which macOS quarantines like
+ * every download, so Gatekeeper still checks what is inside). A program
+ * inside an archive is not looked for: a zipped program can still be
+ * sent.
+ */
+export const blockedFileExtensions: ReadonlyArray<string> = [
+  // Windows: programs and libraries.
+  "exe",
+  "com",
+  "scr",
+  "pif",
+  "cpl",
+  "dll",
+  "sys",
+  // Windows: installers.
+  "msi",
+  "msix",
+  "msixbundle",
+  "msp",
+  "appx",
+  "appxbundle",
+  "application",
+  "appref-ms",
+  // Windows: scripts run by a double click.
+  "bat",
+  "cmd",
+  "ps1",
+  "psm1",
+  "vbs",
+  "vbe",
+  "js",
+  "jse",
+  "wsf",
+  "wsh",
+  "wsc",
+  "hta",
+  // Windows: files that run something.
+  "lnk",
+  "url",
+  "reg",
+  "scf",
+  "gadget",
+  "msc",
+  "chm",
+  "inf",
+  "settingcontent-ms",
+  "library-ms",
+  // Disk images, whose contents skip Windows' downloaded-file warning.
+  "iso",
+  "img",
+  "vhd",
+  "vhdx",
+  // macOS: apps, installers, Terminal's scripts and Finder's shortcuts.
+  "app",
+  "pkg",
+  "mpkg",
+  "command",
+  "tool",
+  "terminal",
+  "fileloc",
+  "inetloc",
+  "webloc",
+  // Linux and macOS.
+  "sh",
+  "appimage",
+];
+
+/**
+ * Whether `name` ends in one of {@link blockedFileExtensions}, in any case.
+ * Dots and whitespace at the end are passed over first (Windows drops
+ * them when it saves a file, so `setup.exe.` and `setup.exe ` are
+ * `setup.exe` there), and so are the characters {@link cleanFileName}
+ * removes, so a name is judged as it will be shown and saved.
+ */
+export const isBlockedFileName = (name: string): boolean => {
+  const shown = cleanFileName(name).replace(/[.\s]+$/u, "");
+  const dot = shown.lastIndexOf(".");
+  if (dot < 0) {
+    return false;
+  }
+  const extension = shown.slice(dot + 1).toLowerCase();
+  return blockedFileExtensions.includes(extension);
+};
+
+/**
+ * How many first bytes {@link detectExecutable} needs to judge a file
+ * (fewer when the file is shorter): a Windows program's PE header sits
+ * where its DOS header points, past `fileKindSniffLength`, and linkers
+ * put it within the first few hundred bytes.
+ */
+export const executableSniffLength = 1024;
+
+/** The 32-bit little-endian number at `offset`, or `null` past the bytes. */
+const readUint32LE = (bytes: Uint8Array, offset: number): number | null =>
+  offset + 4 > bytes.length
+    ? null
+    : (bytes[offset]! |
+        (bytes[offset + 1]! << 8) |
+        (bytes[offset + 2]! << 16) |
+        (bytes[offset + 3]! << 24)) >>>
+      0;
+
+/** Where a DOS header keeps the offset of the PE header (`e_lfanew`). */
+const peOffsetField = 0x3c;
+
+/**
+ * Whether `bytes` start a Windows program: `MZ`, then the PE signature
+ * (`PE\0\0`) at the offset the DOS header names at 0x3C. Text that only
+ * starts with "MZ" is no program. A header that points past the bytes
+ * given is not refused: callers hand {@link executableSniffLength} bytes,
+ * which holds the PE header of every program a linker writes.
+ */
+const isWindowsProgram = (bytes: Uint8Array): boolean => {
+  if (!startsWith(bytes, [0x4d, 0x5a])) {
+    return false;
+  }
+  const offset = readUint32LE(bytes, peOffsetField);
+  return offset !== null && startsWith(bytes, [0x50, 0x45, 0x00, 0x00], offset);
+};
+
+/**
+ * Whether a file's first bytes (up to {@link executableSniffLength}) say
+ * it is a program, whatever its name:
+ *
+ * - Windows: `MZ` and a PE header where it points (`isWindowsProgram`);
+ * - Linux and other Unix: ELF (`7F 45 4C 46`);
+ * - macOS: Mach-O, 32 and 64 bits in either byte order (`FE ED FA CE`,
+ *   `FE ED FA CF`, `CE FA ED FE`, `CF FA ED FE`), and a universal binary
+ *   (`CA FE BA BE`, `CA FE BA BF` for its 64-bit form).
+ *
+ * `CA FE BA BE` also starts a Java class file, which is refused too:
+ * accepted, as nobody sends a lone class file to a channel. A DOS program
+ * with no PE header is taken: Windows has not run one since its 32-bit
+ * versions.
+ */
+export const detectExecutable = (bytes: Uint8Array): boolean =>
+  isWindowsProgram(bytes) ||
+  startsWith(bytes, [0x7f, 0x45, 0x4c, 0x46]) ||
+  startsWith(bytes, [0xfe, 0xed, 0xfa, 0xce]) ||
+  startsWith(bytes, [0xfe, 0xed, 0xfa, 0xcf]) ||
+  startsWith(bytes, [0xce, 0xfa, 0xed, 0xfe]) ||
+  startsWith(bytes, [0xcf, 0xfa, 0xed, 0xfe]) ||
+  startsWith(bytes, [0xca, 0xfe, 0xba, 0xbe]) ||
+  startsWith(bytes, [0xca, 0xfe, 0xba, 0xbf]);

@@ -235,6 +235,25 @@ describe("edited messages", () => {
     expect(newerMessage(saidNone, saidNone, "ada", none)).toBe(saidNone);
   });
 
+  it("take why a Slack file stays in Slack from a copy of the same change that says it, never lose it", () => {
+    const file = {
+      position: 0,
+      name: "setup.exe",
+      size: 300,
+      state: "in-slack",
+      link: null,
+    } as const;
+    const saidNone = toMessageView({ ...message(1), slackFiles: [file] }, "ada");
+    const saidReason = toMessageView(
+      { ...message(1), slackFiles: [{ ...file, reason: "blocked" }] },
+      "ada",
+    );
+    const taken = newerMessage(saidNone, saidReason, "ada", none);
+    expect(taken.slackFiles?.[0]?.reason).toBe("blocked");
+    expect(newerMessage(taken, saidNone, "ada", none)).toBe(taken);
+    expect(newerMessage(saidNone, saidNone, "ada", none)).toBe(saidNone);
+  });
+
   it("keep the copy with the larger change, whichever arrived later, its summary whole after a delete", () => {
     const older = toMessageView(
       { ...message(1), thread: { ...summary(3, 9), following: true, lastSeenSequence: 9 } },
@@ -469,6 +488,9 @@ describe("files from and to Slack", () => {
     // A server could say a file on its way may be downloaded: it may not.
     { position: 3, name: "clip.mov", size: 9, state: "copying", link: null, downloadable: true },
     { position: 4, name: "big.mov", size: 9, state: "in-slack", link: null, downloadable: true },
+    // Why a file stays in Slack shows only for one left there.
+    { position: 5, name: "setup.exe", size: 9, state: "in-slack", link: null, reason: "blocked" },
+    { position: 6, name: "a.mov", size: 9, state: "copying", link: null, reason: "too-large" },
   ];
 
   it("shows a message's Slack files with their addresses only when they open Slack, and which download", () => {
@@ -493,6 +515,16 @@ describe("files from and to Slack", () => {
       { position: 2, name: "doc", size: 10, state: "in-slack", link: null, downloadable: false },
       { position: 3, name: "clip.mov", size: 9, state: "copying", link: null, downloadable: false },
       { position: 4, name: "big.mov", size: 9, state: "in-slack", link: null, downloadable: true },
+      {
+        position: 5,
+        name: "setup.exe",
+        size: 9,
+        state: "in-slack",
+        link: null,
+        downloadable: false,
+        reason: "blocked",
+      },
+      { position: 6, name: "a.mov", size: 9, state: "copying", link: null, downloadable: false },
     ]);
     expect(JSON.stringify(view)).not.toContain("example.com");
     expect("slackFiles" in toMessageView({ ...message(1), slackFiles: [] }, "ada")).toBe(false);

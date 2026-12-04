@@ -11,6 +11,7 @@ import {
   ConversationPersonGone,
   FileNotFound,
   FileNotReady,
+  FileTypeBlocked,
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
@@ -230,6 +231,12 @@ export const slackFileTryLater = new SlackFileTryLater({
 
 /** Only the file routes and a send with files answer it: the upload is at another step. */
 export const fileNotReady = new FileNotReady({ message: "This file is not at that step." });
+
+/**
+ * Only starting an upload (by its name) and its first piece (by its
+ * bytes) answer it: the file is a program or an installer.
+ */
+export const fileTypeBlocked = new FileTypeBlocked({ message: "Programs can't be sent." });
 
 /** Only starting an upload answers it: too many started in a minute. */
 export const tooManyUploads = new TooManyUploads({ message: "Too many uploads." });

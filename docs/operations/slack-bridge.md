@@ -371,7 +371,9 @@ alone; its attachments (link previews, an app's cards) stay
 
 ### Files
 
-Files go both ways, within Zeke's limit of 100 MB a file.
+Files go both ways, within Zeke's limit of 1 GB a file. Programs and
+installers (`blockedFileExtensions`, `detectExecutable`) go neither way
+into Zeke: from Slack they stay in Slack.
 
 - **From Slack.** A message is written at once with its text; each of its
   files (ten at most) is then copied into Zeke's own file store, one file
@@ -383,7 +385,8 @@ Files go both ways, within Zeke's limit of 100 MB a file.
   `files.slack.com`; the token is sent there and nowhere else. A file
   Zeke does not copy shows as a card that says "In Slack" (its accessible
   name is "Open … in Slack"), which opens the file's Slack page: larger than
-  100 MB, a remote file of another service, one hidden by a plan's limit,
+  1 GB, a program or an installer (by its name, or by its first bytes
+  as the copy reads them: reason `blocked`), a remote file of another service, one hidden by a plan's limit,
   one Slack's file host would not give (after six tries, or when it sent
   other bytes than it said), or a channel unlinked first. A copied file
   notifies nobody; the message did when it came. A file deleted in Slack
@@ -398,7 +401,9 @@ Files go both ways, within Zeke's limit of 100 MB a file.
   Slack with a connected account's token (the message's author's own
   first, then those of the channel's readers, four at most) and streams
   it to the person, storing nothing, so a member who never connected
-  Slack can download a file over 100 MB. It costs one `files.info` per
+  Slack can download a file over 1 GB. A program or an installer is never
+  downloaded through Zeke (the one 404; a stream whose first bytes are a
+  program's fails before any of them leaves): it opens in Slack only. It costs one `files.info` per
   account tried and one read of Slack's file host, and honours the same
   pauses as the copy. "Slack asked Zeke to wait" is such a pause; "Nobody
   connected to Slack can reach this file any more" means Slack said it
@@ -504,7 +509,7 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
   boundary is not read yet waits, uncounted, and fails after a day.
 - **The history queue** carries every workspace's history steps, file
   copies and uploads to Slack, at most five steps at once, so one
-  workspace's long copy or large files (up to 100 MB a step) delay the
+  workspace's long copy or large files (up to 1 GB a step) delay the
   others'. A file copy gives up after ten minutes and is tried again
   later. Live messages are never on it.
 - **Pauses.** Slack counts its limits per method, per Slack workspace,

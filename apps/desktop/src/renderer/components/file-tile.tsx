@@ -74,35 +74,48 @@ function FileFace({
 }
 
 /**
- * A file named on a 228 by 64 tile ({@link FileFace}), or for a file with
- * a problem, the problem, with the destructive outline. `children` go on
- * top (the tray's remove button and progress bar). The tray uses it, and
- * so does an unsent message's row. Presentational: it draws what it is
- * given.
+ * A tray tile's box ({@link FileTile}). `default`: 228 by 64, every tile
+ * the same width, so a problem's sentence longer than a type and a size
+ * ("Upload failed. Try again") wraps to a second line, which the height
+ * holds under the name. `refused`: a file the box will never send, too
+ * large or a program, 245 by 56 as the design draws it, its one short
+ * line ("1.4 GB. The most is 1 GB.", "Programs can't be sent.") beside
+ * the icon.
+ */
+const fileTileVariants = cva("relative flex shrink-0 items-center gap-2.5 rounded-lg border px-3", {
+  variants: {
+    size: {
+      default: "h-16 w-[228px]",
+      refused: "h-14 w-[245px]",
+    },
+  },
+  defaultVariants: { size: "default" },
+});
+
+/**
+ * A file named on a tile ({@link FileFace}, {@link fileTileVariants}), or
+ * for a file with a problem, the problem, with the destructive outline.
+ * `children` go on top (the tray's remove button and progress bar). The
+ * tray uses it, and so does an unsent message's row. Presentational: it
+ * draws what it is given.
  */
 export function FileTile({
   name,
   detail,
   problem = false,
   dimmed = false,
+  size = "default",
   children,
 }: {
   name: string;
   detail: ReactNode;
   problem?: boolean;
   dimmed?: boolean;
+  size?: "default" | "refused";
   children?: ReactNode;
 }) {
   return (
-    <div
-      className={cn(
-        // Every tile is 228 wide: a problem's sentence, longer than a type
-        // and a size ("312 MB. The most is 100 MB."), wraps to a second
-        // line, which the 64-pixel height holds under the name.
-        "relative flex h-16 w-[228px] shrink-0 items-center gap-2.5 rounded-lg border px-3",
-        problem && "border-destructive",
-      )}
-    >
+    <div className={cn(fileTileVariants({ size }), problem && "border-destructive")}>
       <FileFace name={name} detail={detail} problem={problem} dimmed={dimmed} />
       {children}
     </div>

@@ -237,7 +237,9 @@ export type SlackAuthorView = typeof SlackAuthorView.Type;
  * and the file's `position` (`openSlackFile`), and the main process opens
  * the address it holds, checked again. `downloadable` says the card's
  * press downloads it through the server (`downloadSlackFile`, by the
- * message and the position too).
+ * message and the position too). `reason` is why a file left in Slack
+ * stays there, as the server said it (`slackFileReasons`, or a reason a
+ * later server adds), missing when it did not say.
  */
 export const SlackFileView = Schema.Struct({
   position: Schema.Int,
@@ -246,6 +248,7 @@ export const SlackFileView = Schema.Struct({
   state: Schema.Literals(slackFileStates),
   link: Schema.NullOr(Schema.String),
   downloadable: Schema.Boolean,
+  reason: Schema.optionalKey(Schema.String),
 });
 
 export type SlackFileView = typeof SlackFileView.Type;

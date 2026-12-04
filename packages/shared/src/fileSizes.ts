@@ -1,15 +1,16 @@
 /**
  * How a file's size reads for people, in a file that imports nothing, so
  * the desktop window can write a tile's size without bundling Effect, and
- * the main process says "312 MB. The most is 100 MB." in the same words.
+ * the main process says "1.3 GB. The most is 1 GB." in the same words.
  *
  * Sizes count in steps of 1,000 and say KB, MB and GB, as Finder does: a
  * file of 2,400,077 bytes reads "2.4 MB" here and there.
  *
  * The limit is the one exception ({@link maxFileSizeWords}): it is
- * 100 MiB (104,857,600 bytes, `maxFileSize` in `messageFileRules.ts`),
- * slightly above 100 decimal MB, and its words stay "100 MB", so a file
- * the tray shows as "104 MB" is still taken. The server is not changed.
+ * 1 GiB (1,073,741,824 bytes, `maxFileSize` in `messageFileRules.ts`),
+ * slightly above 1 decimal GB, and its words stay "1 GB", so a file the
+ * tray shows as "1 GB" or "1.1 GB" is still taken while the words say
+ * 1 GB: the limit is never below what its words promise.
  */
 
 const kilobyte = 1000;
@@ -39,8 +40,8 @@ export const formatFileSize = (bytes: number): string => {
 };
 
 /**
- * The limit of a file's size in words: "100 MB", as designed, though the
- * limit itself is 100 MiB, slightly above 100 decimal MB (see the top of
- * this file).
+ * The limit of a file's size in words: "1 GB", as designed, though the
+ * limit itself is 1 GiB, slightly above 1 decimal GB (see the top of this
+ * file).
  */
-export const maxFileSizeWords = "100 MB";
+export const maxFileSizeWords = "1 GB";
