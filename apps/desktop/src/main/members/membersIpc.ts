@@ -2,6 +2,8 @@ import {
   AccountId,
   CalendarDate,
   GrantableRole,
+  InviteEmail,
+  maxEmailInvitesPerBatch,
   MembersView,
   type MembersViewEncoded,
   WorkspaceId,
@@ -38,22 +40,36 @@ const decodeAccessEnd = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace, userId: UserId, endDay: Schema.NullOr(CalendarDate) }),
 );
 const decodeMember = Schema.decodeUnknownOption(Schema.Struct({ ...onWorkspace, userId: UserId }));
+const onlyGuestEndDay = Schema.makeFilter<{
+  readonly role: typeof GrantableRole.Type;
+  readonly guestAccessEndDay: typeof CalendarDate.Type | null;
+}>((request) =>
+  request.role !== "guest" && request.guestAccessEndDay !== null
+    ? "Only a guest invite can have an end date."
+    : undefined,
+);
+
 const decodeCreateInvite = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onWorkspace,
     role: GrantableRole,
     guestAccessEndDay: Schema.NullOr(CalendarDate),
     slackPersonId: Schema.optionalKey(SlackPersonId),
-  }).check(
-    Schema.makeFilter((request) =>
-      request.role !== "guest" && request.guestAccessEndDay !== null
-        ? "Only a guest invite can have an end date."
-        : undefined,
-    ),
-  ),
+  }).check(onlyGuestEndDay),
 );
-const decodeRevokeInvite = Schema.decodeUnknownOption(
+const decodeInvite = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace, inviteId: Schema.String.check(Schema.isUUID()) }),
+);
+const decodeSendEmailInvites = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace,
+    emails: Schema.Array(InviteEmail).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(maxEmailInvitesPerBatch),
+    ),
+    role: GrantableRole,
+    guestAccessEndDay: Schema.NullOr(CalendarDate),
+  }).check(onlyGuestEndDay),
 );
 
 const refused = (what: string) =>
@@ -116,7 +132,22 @@ export const makeMembersIpcHandlers = Effect.gen(function* () {
         request.slackPersonId ?? null,
       ),
     ),
-    [IpcChannel.revokeInvite]: withRequest(decodeRevokeInvite, "a revoke request", (request) =>
+    [IpcChannel.sendEmailInvites]: withRequest(
+      decodeSendEmailInvites,
+      "an email invite request",
+      (request) =>
+        members.sendEmailInvites(
+          request.accountId,
+          request.workspaceId,
+          request.emails,
+          request.role,
+          request.guestAccessEndDay,
+        ),
+    ),
+    [IpcChannel.resendInvite]: withRequest(decodeInvite, "a resend request", (request) =>
+      members.resendInvite(request.accountId, request.workspaceId, request.inviteId),
+    ),
+    [IpcChannel.revokeInvite]: withRequest(decodeInvite, "a revoke request", (request) =>
       members.revokeInvite(request.accountId, request.workspaceId, request.inviteId),
     ),
     [IpcChannel.copyInviteLink]: withRequest(decodeWorkspace, "a copy request", (request) =>

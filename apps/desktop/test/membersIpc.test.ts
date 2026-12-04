@@ -79,6 +79,21 @@ describe("Members IPC handlers", () => {
             role: "guest",
             guestAccessEndDay: "2099-01-01",
           });
+          const sent = yield* members[IpcChannel.sendEmailInvites]({
+            ...onScreen,
+            emails: ["new@test.invalid"],
+            role: "member",
+            guestAccessEndDay: null,
+          });
+          const emailInviteId = sent.workspace?.invites?.find(
+            (invite) => invite.email === "new@test.invalid",
+          )?.id;
+          if (emailInviteId !== undefined) {
+            yield* members[IpcChannel.resendInvite]({
+              ...onScreen,
+              inviteId: emailInviteId,
+            });
+          }
           yield* members[IpcChannel.setGuestAccessEnd]({
             ...onScreen,
             userId: grace.id,
@@ -93,7 +108,11 @@ describe("Members IPC handlers", () => {
       );
       assert.strictEqual(view.workspace?.createdInvite?.role, "guest");
       assert.strictEqual(view.workspace?.members[1]?.role, "member");
-      assert.strictEqual(writes(world).length, 3);
+      assert.strictEqual(
+        view.workspace?.invites?.some((invite) => invite.email === "new@test.invalid"),
+        true,
+      );
+      assert.strictEqual(writes(world).length, 5);
     }),
   );
 
@@ -120,6 +139,8 @@ describe("Members IPC handlers", () => {
               IpcChannel.removeMember,
               IpcChannel.leaveWorkspace,
               IpcChannel.createInvite,
+              IpcChannel.sendEmailInvites,
+              IpcChannel.resendInvite,
               IpcChannel.revokeInvite,
               IpcChannel.copyInviteLink,
               IpcChannel.dismissInviteLink,
@@ -146,6 +167,37 @@ describe("Members IPC handlers", () => {
             guestAccessEndDay: null,
           });
           yield* members[IpcChannel.createInvite]({ ...onScreen, role: "member" });
+          yield* members[IpcChannel.sendEmailInvites]({
+            ...onScreen,
+            emails: [],
+            role: "member",
+            guestAccessEndDay: null,
+          });
+          yield* members[IpcChannel.sendEmailInvites]({
+            ...onScreen,
+            emails: ["not-an-email"],
+            role: "member",
+            guestAccessEndDay: null,
+          });
+          yield* members[IpcChannel.sendEmailInvites]({
+            ...onScreen,
+            emails: Array.from({ length: 51 }, (_, index) => `p${index}@test.invalid`),
+            role: "member",
+            guestAccessEndDay: null,
+          });
+          yield* members[IpcChannel.sendEmailInvites]({
+            ...onScreen,
+            emails: ["valid@test.invalid"],
+            role: "member",
+            guestAccessEndDay: "2099-01-01",
+          });
+          yield* members[IpcChannel.sendEmailInvites]({
+            ...onScreen,
+            emails: ["valid@test.invalid"],
+            role: "owner",
+            guestAccessEndDay: null,
+          });
+          yield* members[IpcChannel.resendInvite]({ ...onScreen, inviteId: "not-a-uuid" });
           yield* members[IpcChannel.revokeInvite]({ ...onScreen, inviteId: "not-a-uuid" });
           return yield* members[IpcChannel.getMembers](undefined);
         }),

@@ -12,6 +12,8 @@ import {
   InviteCodeRequest,
   isSingleUseInvite,
   type MembersView,
+  normalizeInviteEmail,
+  SendEmailInvitesRequest,
 } from "@zeke/shared";
 import { DateTime, Effect, Layer, Option, Schema } from "effect";
 import { Clipboard, CopyFailed, Members, MembersListener } from "../src/main/members/Members.ts";
@@ -45,12 +47,13 @@ import {
  * clipboard; `invitesFakes.ts` has joining's.
  */
 
-/** An invite link on the fake server. */
+/** An invite link or email invite on the fake server. */
 export interface FakeInvite {
   readonly id: string;
   readonly workspaceId: string;
   readonly code: string;
   readonly role: GrantableRole;
+  readonly email: string | null;
   readonly guestAccessEndsAt: string | null;
   readonly createdBy: TestUser;
   revoked: boolean;
@@ -105,18 +108,26 @@ const memberList = (workspace: FakeWorkspace) => ({
  */
 export const installMemberRoutes = (server: FakeServer) => {
   const invites: Array<FakeInvite> = [];
+  const emailControls = {
+    emailEnabled: true,
+    rateLimitEmails: false,
+    failResend: false,
+    failEmails: new Set<string>(),
+  };
 
   const addInvite = (
     workspaceId: string,
     createdBy: TestUser,
     role: GrantableRole,
     guestAccessEndsAt: string | null = null,
+    email: string | null = null,
   ) => {
     const invite: FakeInvite = {
       id: `10000000-0000-4000-8000-${String(invites.length + 1).padStart(12, "0")}`,
       workspaceId,
       code: `invite-code-${invites.length + 1}`,
       role,
+      email,
       guestAccessEndsAt,
       createdBy,
       revoked: false,
@@ -136,6 +147,7 @@ export const installMemberRoutes = (server: FakeServer) => {
     _tag: "Invite",
     id: invite.id,
     role: invite.role,
+    ...(invite.email !== null ? { email: invite.email } : {}),
     createdAt,
     expiresAt,
     guestAccessEndsAt: invite.guestAccessEndsAt,
@@ -148,6 +160,7 @@ export const installMemberRoutes = (server: FakeServer) => {
       .filter((invite) => invite.workspaceId === workspaceId && isLive(invite))
       .toReversed()
       .map(inviteOf),
+    emailEnabled: emailControls.emailEnabled,
   });
 
   const workspaceRoute = (
@@ -249,6 +262,106 @@ export const installMemberRoutes = (server: FakeServer) => {
         link: `${inviteOrigin}/invite#${invite.code}`,
       });
     }
+    if (rest === "/invites/email" && method === "POST") {
+      const request = saysJson ? decodeBody(SendEmailInvitesRequest, body) : Option.none();
+      if (Option.isNone(request)) return badRequest();
+      const { emails, role, guestAccessEndsAt } = request.value;
+      if (!canCreateInvite(actorRole, role)) return notAllowed();
+      if (guestAccessEndsAt != null && (role !== "guest" || !isInFuture(guestAccessEndsAt))) {
+        return badRequest();
+      }
+      if (!emailControls.emailEnabled) {
+        return json(409, {
+          _tag: "EmailInvitesDisabled",
+          message: "Email invites are not configured on this server.",
+        });
+      }
+      if (emailControls.rateLimitEmails) {
+        return json(429, {
+          _tag: "TooManyEmailInvites",
+          message: "Too many email invites sent. Try again later.",
+        });
+      }
+      const existingEmails = new Set(
+        [...workspace.people.entries()]
+          .filter(([userId]) => isActiveMember(workspace, userId))
+          .map(([, member]) => normalizeInviteEmail(member.email)),
+      );
+      const unique: Array<string> = [];
+      const seen = new Set<string>();
+      for (const email of emails) {
+        const normalized = normalizeInviteEmail(email);
+        if (!seen.has(normalized)) {
+          seen.add(normalized);
+          unique.push(normalized);
+        }
+      }
+      const sent: Array<ReturnType<typeof inviteOf>> = [];
+      const alreadyMembers: Array<string> = [];
+      const failed: Array<{ email: string; message: string }> = [];
+      const endsAtIso = guestAccessEndsAt == null ? null : DateTime.formatIso(guestAccessEndsAt);
+      for (const email of unique) {
+        if (existingEmails.has(email)) {
+          alreadyMembers.push(email);
+        } else if (emailControls.failEmails.has(email)) {
+          failed.push({ email, message: "Could not deliver email." });
+        } else {
+          sent.push(inviteOf(addInvite(workspace.id, actor, role, endsAtIso, email)));
+        }
+      }
+      return json(200, {
+        _tag: "EmailInvitesSent",
+        sent,
+        alreadyMembers,
+        failed,
+        invites: inviteList(workspace.id).invites,
+      });
+    }
+    const resendMatch = /^\/invites\/([^/]+)\/resend$/.exec(rest);
+    if (resendMatch !== null && method === "POST") {
+      if (!saysJson) return badRequest();
+      if (!canManageInvites(actorRole)) return notAllowed();
+      if (!emailControls.emailEnabled) {
+        return json(409, {
+          _tag: "EmailInvitesDisabled",
+          message: "Email invites are not configured on this server.",
+        });
+      }
+      if (emailControls.rateLimitEmails) {
+        return json(429, {
+          _tag: "TooManyEmailInvites",
+          message: "Too many email invites sent. Try again later.",
+        });
+      }
+      const invite = invites.find(
+        (candidate) =>
+          candidate.id === resendMatch[1] &&
+          candidate.workspaceId === workspace.id &&
+          candidate.email !== null &&
+          isLive(candidate),
+      );
+      if (invite === undefined) return notFound("InviteNotFound");
+      if (!canCreateInvite(actorRole, invite.role)) return notAllowed();
+      invite.revoked = true;
+      if (emailControls.failResend) {
+        return json(409, {
+          _tag: "EmailInviteSendFailed",
+          message: "This address can't receive invite emails.",
+        });
+      }
+      const fresh = addInvite(
+        workspace.id,
+        actor,
+        invite.role,
+        invite.guestAccessEndsAt,
+        invite.email,
+      );
+      return json(200, {
+        _tag: "InviteResent",
+        invite: inviteOf(fresh),
+        invites: inviteList(workspace.id).invites,
+      });
+    }
     const inviteMatch = /^\/invites\/([^/]+)$/.exec(rest);
     if (inviteMatch !== null && method === "DELETE") {
       if (!saysJson) return badRequest();
@@ -299,7 +412,7 @@ export const installMemberRoutes = (server: FakeServer) => {
       if (invite.guestAccessEndsAt !== null) {
         workspace.accessEndsAt.set(user.id, invite.guestAccessEndsAt);
       }
-      if (isSingleUseInvite(invite.role)) invite.used = true;
+      if (isSingleUseInvite(invite.role) || invite.email !== null) invite.used = true;
     }
     return json(200, {
       _tag: "AcceptedInvite",
@@ -360,7 +473,7 @@ export const installMemberRoutes = (server: FakeServer) => {
     );
   };
 
-  return { invites, addInvite };
+  return { invites, addInvite, emailControls };
 };
 
 /** Collects every members view the window would have been sent. */

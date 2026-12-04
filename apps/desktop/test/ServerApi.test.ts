@@ -568,6 +568,14 @@ describe("ServerApi member calls", () => {
           api
             .createInvite("token", workspaceId, { role: "member", guestAccessEndsAt: null })
             .pipe(Effect.flip),
+          api
+            .sendEmailInvites("token", workspaceId, {
+              emails: ["new@test.invalid"],
+              role: "member",
+              guestAccessEndsAt: null,
+            })
+            .pipe(Effect.flip),
+          api.resendInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
           api.revokeInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
         ]),
       );
@@ -637,6 +645,99 @@ describe("ServerApi invite calls", () => {
           .pipe(Effect.flip),
       );
       // Not a 400 from the server, which the window would explain as a date.
+      assert.instanceOf(failure, RequestNotEncoded);
+      assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+
+  it.effect("send email invites and resend an email invite, reading each refusal tag", () =>
+    Effect.gen(function* () {
+      const { server, routes, token, id } = membersServer();
+      routes.emailControls.failEmails.add("bounce@test.invalid");
+      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+
+      const sent = yield* withFetch(server.fetch, (api) =>
+        api.sendEmailInvites(token, id, {
+          emails: ["new@test.invalid", grace.email, "bounce@test.invalid"],
+          role: "guest",
+          guestAccessEndsAt: endsAt,
+        }),
+      );
+      assert.strictEqual(sent.sent.length, 1);
+      assert.strictEqual(sent.sent[0]?.email, "new@test.invalid");
+      assert.deepStrictEqual(sent.sent[0]?.guestAccessEndsAt, endsAt);
+      assert.deepStrictEqual(sent.alreadyMembers, [grace.email]);
+      assert.deepStrictEqual(sent.failed, [
+        { email: "bounce@test.invalid", message: "Could not deliver email." },
+      ]);
+      assert.strictEqual(server.requests[0]?.method, "POST");
+      assert.strictEqual(server.requests[0]?.path, `/api/workspaces/${id}/invites/email`);
+
+      const inviteId = sent.sent[0]!.id;
+      const resent = yield* withFetch(server.fetch, (api) => api.resendInvite(token, id, inviteId));
+      assert.notStrictEqual(resent.invite.id, inviteId);
+      assert.strictEqual(resent.invite.email, "new@test.invalid");
+      assert.strictEqual(resent.invites.length, 1);
+      assert.strictEqual(server.requests[1]?.method, "POST");
+      assert.strictEqual(
+        server.requests[1]?.path,
+        `/api/workspaces/${id}/invites/${inviteId}/resend`,
+      );
+      assert.strictEqual(server.requests[1]?.headers["content-type"], "application/json");
+
+      // Resend failure carries the server's sentence so the user learns the old link was cancelled.
+      routes.emailControls.failResend = true;
+      const sendFailed = yield* withFetch(server.fetch, (api) =>
+        api.resendInvite(token, id, resent.invite.id).pipe(Effect.flip),
+      );
+      assert.deepInclude(sendFailed, {
+        _tag: "EmailInviteSendFailed",
+        message: "This address can't receive invite emails.",
+      });
+      routes.emailControls.failResend = false;
+
+      // Rate-limited and disabled refusals are read distinctly.
+      routes.emailControls.rateLimitEmails = true;
+      const limited = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendEmailInvites(token, id, {
+            emails: ["again@test.invalid"],
+            role: "member",
+            guestAccessEndsAt: null,
+          })
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(limited, { _tag: "TooManyEmailInvites" });
+      routes.emailControls.rateLimitEmails = false;
+
+      routes.emailControls.emailEnabled = false;
+      const listedDisabled = yield* withFetch(server.fetch, (api) => api.listInvites(token, id));
+      assert.strictEqual(listedDisabled.emailEnabled, false);
+      const disabled = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendEmailInvites(token, id, {
+            emails: ["again@test.invalid"],
+            role: "member",
+            guestAccessEndsAt: null,
+          })
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(disabled, { _tag: "EmailInvitesDisabled" });
+    }),
+  );
+
+  it.effect("refuse an unencodable email invite request without calling the server", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = membersServer();
+      const failure = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendEmailInvites(token, id, {
+            emails: [],
+            role: "member",
+            guestAccessEndsAt: null,
+          })
+          .pipe(Effect.flip),
+      );
       assert.instanceOf(failure, RequestNotEncoded);
       assert.strictEqual(server.requests.length, 0);
     }),
@@ -1599,6 +1700,14 @@ describe("ServerApi message calls", () => {
             api
               .createInvite("token", id, { role: "member", guestAccessEndsAt: null })
               .pipe(Effect.flip),
+            api
+              .sendEmailInvites("token", id, {
+                emails: ["new@test.invalid"],
+                role: "member",
+                guestAccessEndsAt: null,
+              })
+              .pipe(Effect.flip),
+            api.resendInvite("token", id, id).pipe(Effect.flip),
             api.revokeInvite("token", id, id).pipe(Effect.flip),
             api.listChannels("token", id).pipe(Effect.flip),
             api

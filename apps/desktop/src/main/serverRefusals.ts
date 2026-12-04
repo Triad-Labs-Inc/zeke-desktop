@@ -15,6 +15,10 @@ import {
   StoragePoolFull,
   InvalidWorkspaceRequest,
   InviteNotFound,
+  EmailInvitesDisabled,
+  TooManyEmailInvites,
+  EmailInviteSendFailed,
+  emailInviteTryLaterMessage,
   MemberNotFound,
   MessageNotFound,
   ReactingTooFast,
@@ -62,7 +66,9 @@ import { Option, Schema } from "effect";
  * of their bodies. Our
  * server answers every refusal with the failure's tag in a JSON body
  * (`routeFailures` in the server's `jsonRoutes.ts`). Only the tag is
- * read, and a `WorkspaceActionNotAllowed`'s sentence (`refusalSentence`):
+ * read, plus the server's sentence on `WorkspaceActionNotAllowed`
+ * (`refusalSentence`), `SlackAccountNeeded` (`slackAccountSentence`), and
+ * `EmailInviteSendFailed`, and the count on `SlackLinkWidensAccess`:
  * the window has its own sentences for the rest.
  */
 
@@ -106,11 +112,12 @@ const RefusalMessageBody = Schema.Struct({
 /**
  * `refusal`, with the sentence of its body when it is the
  * `WorkspaceActionNotAllowed` our server sent with one (see
- * {@link refusalSentence}), or a `SlackAccountNeeded` whose sentence is
- * not the usual one (`slackPostedAsYouRefusal`: an edit or a delete of a
+ * {@link refusalSentence}), a `SlackAccountNeeded` whose sentence is not
+ * the usual one (`slackPostedAsYouRefusal`: an edit or a delete of a
  * message posted to Slack as its author, whose account is gone; see
- * {@link slackAccountSentence}), or a `SlackLinkWidensAccess` with the
- * count of its body.
+ * {@link slackAccountSentence}), an `EmailInviteSendFailed` carrying the
+ * delivery refusal sentence, or a `SlackLinkWidensAccess` with the count
+ * of its body.
  */
 export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
   if (refusal instanceof SlackLinkWidensAccess) {
@@ -122,12 +129,20 @@ export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
         : refusal
     ) as typeof refusal;
   }
-  if (!(refusal instanceof WorkspaceActionNotAllowed) && !(refusal instanceof SlackAccountNeeded)) {
+  if (
+    !(refusal instanceof WorkspaceActionNotAllowed) &&
+    !(refusal instanceof SlackAccountNeeded) &&
+    !(refusal instanceof EmailInviteSendFailed)
+  ) {
     return refusal;
   }
   const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
   if (Option.isNone(sentence)) {
     return refusal;
+  }
+  if (refusal instanceof EmailInviteSendFailed) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with the server's sentence
+    return new EmailInviteSendFailed({ message: sentence.value.message }) as typeof refusal;
   }
   if (refusal instanceof SlackAccountNeeded) {
     if (sentence.value.message === slackAccountNeededRefusal) {
@@ -177,6 +192,15 @@ export const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a vali
 export const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
 export const noSuchMember = new MemberNotFound({ message: "No such member." });
 export const noSuchInvite = new InviteNotFound({ message: "No such invite." });
+export const emailInvitesDisabled = new EmailInvitesDisabled({
+  message: "Email invites are not set up on this server.",
+});
+export const tooManyEmailInvites = new TooManyEmailInvites({
+  message: emailInviteTryLaterMessage,
+});
+export const emailInviteSendFailed = new EmailInviteSendFailed({
+  message: emailInviteTryLaterMessage,
+});
 export const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
 
 /** Only a send answers it: the other person of a one-to-one left the workspace. */

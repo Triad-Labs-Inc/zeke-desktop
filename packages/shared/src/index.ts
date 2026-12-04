@@ -484,6 +484,7 @@ export {
 export {
   CalendarDate,
   CreatedInviteView,
+  EmailInvitesOutcomeView,
   InviteView,
   MembersStatus,
   MembersView,

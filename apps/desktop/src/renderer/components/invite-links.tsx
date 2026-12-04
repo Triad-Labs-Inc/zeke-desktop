@@ -1,9 +1,9 @@
 import type { GrantableRole } from "@zeke/shared";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { canCreateInvite, isSingleUseInvite } from "@zeke/shared/workspacePermissions";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import { formatDay, todayInputValue } from "../lib/days.ts";
-import { roleName } from "../lib/roles.ts";
+import { inviteRoleOrder, roleName } from "../lib/roles.ts";
 import type { Invite, Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import {
   AlertDialog,
@@ -20,9 +20,6 @@ import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
-
-/** The order the create form offers roles in: the everyday one first. */
-const inviteRoleOrder: ReadonlyArray<GrantableRole> = ["member", "guest", "admin"];
 
 /** What each kind of link gives, in one line under its choice. */
 const inviteRoleLine: Record<GrantableRole, string> = {
@@ -49,6 +46,8 @@ export function InviteLinks({
   members: MembersController;
 }) {
   const titleId = useId();
+  const [resentEmail, setResentEmail] = useState<string | null>(null);
+
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
@@ -61,7 +60,12 @@ export function InviteLinks({
         </p>
       </div>
       {workspace.createdInvite === null ? (
-        <CreateInviteForm workspace={workspace} you={you} members={members} />
+        <CreateInviteForm
+          workspace={workspace}
+          you={you}
+          members={members}
+          onCreateStart={() => setResentEmail(null)}
+        />
       ) : (
         <CreatedInvite
           key={workspace.createdInvite.id}
@@ -71,12 +75,25 @@ export function InviteLinks({
         />
       )}
       <h3 className="pt-3 font-medium">Live links</h3>
+      {workspace.emailEnabled === true && resentEmail !== null ? (
+        <p role="status" className="text-xs/[18px] text-muted-foreground">
+          Sent a fresh invite to {resentEmail}. The previous link no longer works.
+        </p>
+      ) : null}
       {invites.length === 0 ? (
         <p className="text-muted-foreground">No live links.</p>
       ) : (
         <ul aria-label="Live links" className="flex flex-col divide-y">
           {invites.map((invite) => (
-            <InviteRow key={invite.id} invite={invite} workspace={workspace} members={members} />
+            <InviteRow
+              key={invite.id}
+              invite={invite}
+              workspace={workspace}
+              you={you}
+              members={members}
+              onResent={setResentEmail}
+              onRevoked={() => setResentEmail(null)}
+            />
           ))}
         </ul>
       )}
@@ -88,10 +105,12 @@ function CreateInviteForm({
   workspace,
   you,
   members,
+  onCreateStart,
 }: {
   workspace: WorkspaceMembers;
   you: Member;
   members: MembersController;
+  onCreateStart: () => void;
 }) {
   const choices = inviteRoleOrder.filter((role) => canCreateInvite(you.role, role));
   const [role, setRole] = useState<GrantableRole>("member");
@@ -108,6 +127,7 @@ function CreateInviteForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (pending) return;
+    onCreateStart();
     setPending(true);
     const guestEnd = chosen === "guest" && endDay !== "" ? endDay : null;
     await members.act(() =>
@@ -247,62 +267,118 @@ export function CreatedInvite({
 function InviteRow({
   invite,
   workspace,
+  you,
   members,
+  onResent,
+  onRevoked,
 }: {
   invite: Invite;
   workspace: WorkspaceMembers;
+  you: Member;
   members: MembersController;
+  onResent: (email: string | null) => void;
+  onRevoked: () => void;
 }) {
+  const [resending, setResending] = useState(false);
+  const resendingRef = useRef(false);
   const role = roleName[invite.role];
   const expires = formatDay(invite.expiresAt);
+  const email = invite.email ?? null;
+  const verb = email === null ? "Made" : "Sent";
+  const canResend =
+    email !== null && workspace.emailEnabled === true && canCreateInvite(you.role, invite.role);
+
+  const resend = async () => {
+    if (email === null || resendingRef.current) return;
+    resendingRef.current = true;
+    setResending(true);
+    onResent(null);
+    try {
+      const ok = await members.act(() =>
+        window.zeke.resendInvite(workspace.accountId, workspace.workspaceId, invite.id),
+      );
+      if (ok) {
+        onResent(email);
+      }
+    } finally {
+      resendingRef.current = false;
+      setResending(false);
+    }
+  };
+
   return (
     <li className="flex items-center gap-3 py-2.5">
       <div className="min-w-0 flex-1">
-        <p className="font-medium">
-          {role} link{invite.forSlackPerson === true ? " for someone in Slack" : ""}
-        </p>
+        {email === null ? (
+          <p className="font-medium">
+            {role} link{invite.forSlackPerson === true ? " for someone in Slack" : ""}
+          </p>
+        ) : (
+          <p className="flex min-w-0 items-baseline gap-2">
+            <span className="truncate font-medium">{email}</span>
+            <span className="shrink-0 text-xs/[18px] text-muted-foreground">{role}</span>
+          </p>
+        )}
         <p className="text-xs/[18px] text-muted-foreground">
           {invite.createdByName === null
-            ? "Made by someone no longer here"
-            : `Made by ${invite.createdByName}`}
+            ? `${verb} by someone no longer here`
+            : `${verb} by ${invite.createdByName}`}
           {` · Expires ${expires}`}
           {invite.guestAccessEndsAt === null
             ? null
             : ` · Guest access ends ${formatDay(invite.guestAccessEndsAt)}`}
         </p>
       </div>
-      <AlertDialog>
-        <AlertDialogTrigger
-          render={
-            <Button
-              variant="ghost"
-              aria-label={`Revoke the ${role.toLowerCase()} link that expires ${expires}`}
-            />
-          }
-        >
-          Revoke
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Revoke this {role.toLowerCase()} link?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Nobody can join with it after this. People who already joined stay.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              action={() =>
-                members.act(() =>
-                  window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, invite.id),
-                )
-              }
-            >
-              Revoke
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <div className="flex shrink-0 items-center gap-1">
+        {canResend ? (
+          <Button variant="ghost" aria-label={`Resend invite to ${email}`} onClick={resend}>
+            Resend
+          </Button>
+        ) : null}
+        <AlertDialog>
+          <AlertDialogTrigger
+            render={
+              <Button
+                variant="ghost"
+                disabled={resending}
+                aria-label={
+                  email === null
+                    ? `Revoke the ${role.toLowerCase()} link that expires ${expires}`
+                    : `Revoke the invite for ${email}`
+                }
+              />
+            }
+          >
+            Revoke
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {email === null
+                  ? `Revoke this ${role.toLowerCase()} link?`
+                  : `Revoke the invite for ${email}?`}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                Nobody can join with it after this. People who already joined stay.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                action={async () => {
+                  const ok = await members.act(() =>
+                    window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, invite.id),
+                  );
+                  if (ok) onRevoked();
+                  return ok;
+                }}
+              >
+                Revoke
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
     </li>
   );
 }

@@ -69,6 +69,8 @@ export const IpcChannel = {
   removeMember: "members:remove",
   leaveWorkspace: "members:leave",
   createInvite: "members:create-invite",
+  sendEmailInvites: "members:send-email-invites",
+  resendInvite: "members:resend-invite",
   revokeInvite: "members:revoke-invite",
   copyInviteLink: "members:copy-invite-link",
   dismissInviteLink: "members:dismiss-invite-link",
@@ -293,6 +295,8 @@ export const membersChannels = [
   IpcChannel.removeMember,
   IpcChannel.leaveWorkspace,
   IpcChannel.createInvite,
+  IpcChannel.sendEmailInvites,
+  IpcChannel.resendInvite,
   IpcChannel.revokeInvite,
   IpcChannel.copyInviteLink,
   IpcChannel.dismissInviteLink,
@@ -677,6 +681,20 @@ export interface ZekeApi {
     role: GrantableRole,
     guestAccessEndDay: string | null,
     slackPersonId?: string,
+  ): Promise<MembersViewEncoded>;
+  /** Sends single-use 7-day email invites to up to 50 addresses. */
+  sendEmailInvites(
+    accountId: string,
+    workspaceId: string,
+    emails: ReadonlyArray<string>,
+    role: GrantableRole,
+    guestAccessEndDay: string | null,
+  ): Promise<MembersViewEncoded>;
+  /** Manually resends a live email invite with a fresh link, revoking the old one. */
+  resendInvite(
+    accountId: string,
+    workspaceId: string,
+    inviteId: string,
   ): Promise<MembersViewEncoded>;
   revokeInvite(
     accountId: string,

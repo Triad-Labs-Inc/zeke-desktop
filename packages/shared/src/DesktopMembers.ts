@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { createdInviteFields, inviteFields } from "./Invites.ts";
+import { createdInviteFields, EmailInviteFailure, inviteFields } from "./Invites.ts";
 import { memberFields } from "./WorkspaceMembers.ts";
 
 /**
@@ -75,6 +75,18 @@ export const CreatedInviteView = Schema.Struct(createdInviteFields);
 export type CreatedInviteView = typeof CreatedInviteView.Type;
 
 /**
+ * The summary of the last batch email invite send in this workspace, kept in
+ * memory until the next send or switching workspace.
+ */
+export const EmailInvitesOutcomeView = Schema.Struct({
+  sentEmails: Schema.Array(Schema.String),
+  alreadyMembers: Schema.Array(Schema.String),
+  failed: Schema.Array(EmailInviteFailure),
+});
+
+export type EmailInvitesOutcomeView = typeof EmailInvitesOutcomeView.Type;
+
+/**
  * Where the members list of the selected workspace stands.
  *
  * - `loading`: it has not loaded yet for this workspace.
@@ -102,6 +114,13 @@ export const WorkspaceMembersView = Schema.Struct({
   invites: Schema.NullOr(Schema.Array(InviteView)),
   /** The link just created, or `null`. */
   createdInvite: Schema.NullOr(CreatedInviteView),
+  /**
+   * Whether this server is configured to send email invites. Omitted or
+   * `false` when email invites are disabled or the server predates them.
+   */
+  emailEnabled: Schema.optionalKey(Schema.Boolean),
+  /** The outcome of the last batch email invite send in this workspace, when present. */
+  emailInviteOutcome: Schema.optionalKey(EmailInvitesOutcomeView),
 });
 
 export type WorkspaceMembersView = typeof WorkspaceMembersView.Type;

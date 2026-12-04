@@ -4,6 +4,8 @@ import {
   type CreatedInviteView,
   type DesktopBuild,
   desktopBuildQueryParameter,
+  type EmailInvitesOutcomeView,
+  type EmailInvitesSent,
   type Invite,
   type InviteView,
   type Member,
@@ -11,6 +13,7 @@ import {
   type MemberView,
   type WorkspaceMembersView,
 } from "@zeke/shared";
+import { isPickableEndDay, pickableEndYears } from "@zeke/shared/desktopInvites";
 import { DateTime } from "effect";
 
 /**
@@ -55,7 +58,11 @@ export interface MembersState {
   readonly members: ReadonlyArray<Member>;
   /** `null` when the person's role may not see them, or they never loaded. */
   readonly invites: ReadonlyArray<Invite> | null;
+  /** Whether this server is configured to send email invites. */
+  readonly emailEnabled: boolean;
   readonly createdInvite: CreatedInvite | null;
+  /** Outcome of the last batch email invite send in this workspace, if any. */
+  readonly emailInviteOutcome: EmailInvitesOutcomeView | null;
   /** The number of the load still out, if any. */
   readonly load: number | undefined;
   /** The number of the last load started, to number the next one. */
@@ -68,7 +75,9 @@ export const noMembers: MembersState = {
   status: "loading",
   members: [],
   invites: null,
+  emailEnabled: false,
   createdInvite: null,
+  emailInviteOutcome: null,
   load: undefined,
   lastLoad: 0,
   notice: null,
@@ -155,6 +164,7 @@ export type MembersLoadOutcome =
       readonly kind: "loaded";
       readonly members: ReadonlyArray<Member>;
       readonly invites: ReadonlyArray<Invite> | null;
+      readonly emailEnabled: boolean;
     }
   | { readonly kind: "failed" };
 
@@ -173,6 +183,7 @@ export const finishLoad = (
       status: "loaded",
       members: outcome.members,
       invites: outcome.invites,
+      emailEnabled: outcome.emailEnabled,
       load: undefined,
     };
   }
@@ -201,6 +212,24 @@ export const addCreatedInvite = (state: MembersState, created: CreatedInvite): M
   };
 };
 
+/** Applies the server's answer to a batch of email invites. */
+export const recordEmailInvitesSent = (
+  state: MembersState,
+  answer: EmailInvitesSent,
+): MembersState => ({
+  ...state,
+  invites: answer.invites,
+  emailInviteOutcome: {
+    sentEmails: answer.sent.flatMap((invite) => (invite.email != null ? [invite.email] : [])),
+    alreadyMembers: answer.alreadyMembers,
+    failed: answer.failed,
+  },
+});
+
+/** Clears the last email invite batch summary when a new send starts or fails locally. */
+export const clearEmailInviteOutcome = (state: MembersState): MembersState =>
+  state.emailInviteOutcome === null ? state : { ...state, emailInviteOutcome: null };
+
 /**
  * The link to share. A development build adds `?desktop_build=development`
  * to its address, before the fragment, so the invite page opens the
@@ -219,19 +248,7 @@ export const shareableInviteLink = (link: string, build: DesktopBuild) => {
   return url.toString();
 };
 
-/**
- * The years a guest's end day may fall in. Outside them `endOfLocalDay`
- * goes wrong: `new Date(year, …)` reads years 0 to 99 as 1900 to 1999, and
- * the end of a day in 9999 west of UTC is already in UTC year 10000, which
- * the shared date Schema refuses.
- */
-export const pickableEndYears = { first: 1000, last: 9998 } as const;
-
-/** Whether `day` falls in {@link pickableEndYears}. */
-export const isPickableEndDay = (day: CalendarDate) => {
-  const year = Number(day.slice(0, 4));
-  return year >= pickableEndYears.first && year <= pickableEndYears.last;
-};
+export { isPickableEndDay, pickableEndYears };
 
 /**
  * The instant a guest's access ends for a day the window picked: the end
@@ -278,5 +295,7 @@ export const membersForView = (
     invites: state.invites === null ? null : state.invites.map(toInviteView),
     createdInvite:
       state.createdInvite === null ? null : toCreatedInviteView(state.createdInvite, build),
+    emailEnabled: state.emailEnabled,
+    ...(state.emailInviteOutcome === null ? {} : { emailInviteOutcome: state.emailInviteOutcome }),
   };
 };

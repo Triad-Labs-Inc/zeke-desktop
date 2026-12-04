@@ -330,6 +330,7 @@ describe("Who sees which buttons", () => {
       for (const member of people) {
         expect(await controlsOf(member.name)).toEqual([]);
       }
+      expect(screen.queryByRole("heading", { name: "Invite by email" })).toBeNull();
       expect(screen.queryByRole("heading", { name: "Invite links" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Create link" })).toBeNull();
       expect(screen.getByRole("button", { name: "Leave workspace" })).toBeTruthy();
