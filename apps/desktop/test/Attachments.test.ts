@@ -1688,6 +1688,65 @@ describe("a draft left open near the server's sweep", () => {
     },
   );
 
+  it.effect("starts the new upload only once the old one's removal is done", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAll(world.draft, "ready", 1);
+        const [first] = world.files.uploads;
+        // The old upload counts toward the storage pool until it is removed.
+        const removal = gateOn(world, "DELETE", first?.id ?? "");
+        yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+        yield* removal.whenReached;
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        removal.open();
+        yield* waitForServer(() => world.files.uploads[1]?.status === "ready");
+        yield* waitForAll(world.draft, "ready", 1);
+        const requests = world.world.server.requests;
+        const removedAt = requests.findIndex(
+          (request) => request.method === "DELETE" && request.path.endsWith(first?.id ?? ""),
+        );
+        const startedAt = requests.findLastIndex(
+          (request) => request.method === "POST" && request.path.endsWith("/files"),
+        );
+        assert.isAbove(removedAt, -1);
+        assert.isAbove(startedAt, removedAt);
+        assert.strictEqual(first?.status, "removing");
+      }),
+    );
+  });
+
+  it.effect(
+    "waits for the connection when the old upload's removal cannot reach the server, then goes",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first] = world.files.uploads;
+          world.files.faults.push({
+            method: "DELETE",
+            pathEnd: first?.id ?? "",
+            answer: "network",
+          });
+          yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+          yield* waitForAll(world.draft, "waiting", 1);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          // The next try removes the old upload first, then starts the new one.
+          yield* TestClock.adjust(60 * 1000);
+          yield* waitForServer(() => world.files.uploads[1]?.status === "ready");
+          assert.strictEqual(first?.status, "removing");
+        }),
+      );
+    },
+  );
+
   it.effect("goes again, with its preview, from pasted bytes the app still holds", () => {
     const world = adaWorld();
     const bytes = pngBytes(2000);

@@ -213,6 +213,11 @@ const makeAttachments = Effect.gen(function* () {
   const failedTries = new Map<string, number>();
   // The window's preview of each image whose upload waits for it.
   const previewAnswers = new Map<string, Deferred.Deferred<void>>();
+  // By attachment id: the aged upload a refresh replaces (`refreshAgedUploads`),
+  // removed before the new one starts (`uploadSteps`). An attachment taken
+  // out meanwhile leaves its entry here and its upload in the record, which
+  // the sweep removes, as nothing needs it.
+  const agedUploads = new Map<string, string>();
   const tokens = yield* makeUploadTokens(accounts, scope);
   const unsentRemoval = makeUnsentRemoval({
     readState: Ref.get(state),
@@ -757,6 +762,33 @@ const makeAttachments = Effect.gen(function* () {
         yield* update((held) => withAttachment(held, key, id, (one) => waitingFor(one, "sign-in")));
         return;
       }
+      const aged = agedUploads.get(id);
+      if (aged !== undefined) {
+        // Waited for, as a start over waits (`attempt`): the old upload's
+        // size counts toward the workspace's storage pool, and the open
+        // uploads, until the server marks it removing, so near either limit
+        // the new start would be refused. A 404 counts as done
+        // (`removalOutcome`). Not reached, or the token refused, the upload
+        // waits as a failed start would, and its next try removes the old
+        // one first: the record keeps it meanwhile, and the sweep may
+        // remove it before then, which the next try then finds done.
+        const removed = yield* removals.removeNow(place, aged);
+        if (removed === "wait") {
+          yield* update((held) =>
+            withAttachment(held, key, id, (one) => waitingFor(one, "offline")),
+          );
+          yield* scheduleRetry(place.accountId);
+          return;
+        }
+        if (removed === "sign-in") {
+          // `removeNow` handed the 401 to `Accounts`; a confirmation starts it again.
+          yield* update((held) =>
+            withAttachment(held, key, id, (one) => waitingFor(one, "sign-in")),
+          );
+          return;
+        }
+        agedUploads.delete(id);
+      }
       yield* update((held) =>
         withAttachment(held, key, id, (one) => ({
           ...one,
@@ -1037,9 +1069,12 @@ const makeAttachments = Effect.gen(function* () {
               unchanged ? withUploadAgain : withNeedsAddingAgain,
             ),
           );
-          yield* removals.removeSoon(draft.place, attachment.fileId);
           if (unchanged) {
+            // The new upload removes the old one before it starts (`uploadSteps`).
+            agedUploads.set(attachment.id, attachment.fileId);
             yield* startUpload(key, attachment.id, false);
+          } else {
+            yield* removals.removeSoon(draft.place, attachment.fileId);
           }
           changed.add(key);
         }
