@@ -54,11 +54,17 @@ own, so starts at the same moment cannot pass them together.
 
 Programs and installers are refused (`blockedFileExtensions` and
 `detectExecutable` in `packages/shared/src/messageFileRules.ts`): by the
-name at the start, before any row, and by the bytes of piece 1 (a Windows,
-Linux or macOS program), which removes the upload; both answer 400
-`FileTypeBlocked`. A program inside a zip still goes: Zeke does not open
-archives. Scripts that need an interpreter the person runs on purpose
-(`.py`, `.js`, `.jar`) are not refused.
+name at the start, before any row, and by the first bytes of piece 1 (a
+Windows, Linux or macOS program), read before any of its bytes is stored,
+which removes the upload; both answer 400 `FileTypeBlocked`. The names
+cover what Windows or macOS runs or opens on a double click: programs,
+installers, scripts (`.js` included, which Windows Script Host runs),
+shortcuts, and disk images (`.iso`, `.img`, `.vhd`, `.vhdx`, whose
+contents skip Windows' downloaded-file warning). A Windows program's bytes
+must hold its PE header, so a text file that starts with "MZ" goes. A
+program inside a zip still goes: Zeke does not open archives. Scripts that
+need an interpreter the person runs on purpose (`.py`, `.jar`) are not
+refused.
 
 Each upload's writes are counted on its row before their bytes are stored:
 at most 5 writes for each of its pieces, all told (`fileWritesPerPiece`), and

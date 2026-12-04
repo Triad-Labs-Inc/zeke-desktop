@@ -14,7 +14,7 @@ import {
 } from "@zeke/shared";
 import {
   detectExecutable,
-  fileKindSniffLength,
+  executableSniffLength,
   isBlockedFileName,
 } from "@zeke/shared/messageFileRules";
 import { slackFileTryLaterSentence, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
@@ -251,7 +251,7 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
         }
         // A program's first bytes never leave: the stream fails before them.
         return {
-          body: refusingPrograms(bytes.success.body, Math.min(judged.size, fileKindSniffLength)),
+          body: refusingPrograms(bytes.success.body, Math.min(judged.size, executableSniffLength)),
           size: judged.size,
           name: found.name,
         };

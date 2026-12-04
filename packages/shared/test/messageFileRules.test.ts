@@ -4,6 +4,7 @@ import {
   blockedFileExtensions,
   detectExecutable,
   detectFileKind,
+  executableSniffLength,
   fileNameMaxLength,
   cleanFileName,
   fileNameProblem,
@@ -23,6 +24,18 @@ const bytes = (...values: Array<number | string>) =>
       typeof value === "number" ? [value] : Array.from(value, (c) => c.charCodeAt(0)),
     ),
   );
+
+/**
+ * The start of a Windows program: a DOS header whose `e_lfanew` (at 0x3C)
+ * points at `PE\0\0`, `peAt` bytes in, and the stub between.
+ */
+const windowsProgram = (peAt: number) => {
+  const program = new Uint8Array(peAt + 24);
+  program.set(bytes("MZ", 0x90, 0));
+  new DataView(program.buffer).setUint32(0x3c, peAt, true);
+  program.set(bytes("PE", 0, 0, 0x64, 0x86), peAt);
+  return program;
+};
 
 describe("detectFileKind", () => {
   it("reads the four image kinds from their first bytes, and nothing else", () => {
@@ -55,6 +68,23 @@ describe("blocked files", () => {
       "run.bat",
       "script.ps1",
       "link.lnk",
+      "invoice.js",
+      "Invoice.JS",
+      "update.wsc",
+      "site.url",
+      "help.chm",
+      "setup.inf",
+      "console.msc",
+      "open.SettingContent-ms",
+      "folder.library-ms",
+      "launch.appref-ms",
+      "disk.iso",
+      "disk.img",
+      "disk.vhd",
+      "disk.vhdx",
+      "page.webloc",
+      "page.inetloc",
+      "file.fileloc",
       "Zeke.app",
       "Zeke.pkg",
       "start.command",
@@ -78,8 +108,12 @@ describe("blocked files", () => {
   it("takes code, archives, disk images and names with no extension", () => {
     for (const name of [
       "main.py",
-      "index.js",
       "app.jar",
+      "index.json",
+      "notes.js.txt",
+      // Only the whole last extension counts.
+      "open.settingcontent",
+      "a.ms",
       "archive.zip",
       "Zeke.dmg",
       "exe",
@@ -94,7 +128,9 @@ describe("blocked files", () => {
 
   it("reads programs from their first bytes", () => {
     for (const start of [
-      bytes("MZ", 0x90, 0),
+      windowsProgram(0x80),
+      windowsProgram(0xf8),
+      windowsProgram(executableSniffLength - 4).subarray(0, executableSniffLength),
       bytes(0x7f, "ELF", 2, 1, 1),
       bytes(0xfe, 0xed, 0xfa, 0xce),
       bytes(0xfe, 0xed, 0xfa, 0xcf),
@@ -116,6 +152,30 @@ describe("blocked files", () => {
     ]) {
       assert.isFalse(detectExecutable(start), Array.from(start).join(" "));
     }
+  });
+
+  it("takes text that only starts with MZ", () => {
+    const text = bytes("MZ is where the meeting notes begin.\n".repeat(40));
+    assert.isFalse(detectExecutable(text));
+    assert.isFalse(detectExecutable(bytes("MZ")));
+    assert.isFalse(detectExecutable(bytes("MZ", 0x90, 0)));
+    // A DOS header whose offset names no PE signature.
+    const noSignature = windowsProgram(0x80);
+    noSignature.set(bytes("NE"), 0x80);
+    assert.isFalse(detectExecutable(noSignature));
+  });
+
+  it("does not refuse a header cut short of what it points at", () => {
+    const program = windowsProgram(0x80);
+    // Cut before e_lfanew, and before the signature it names.
+    assert.isFalse(detectExecutable(program.subarray(0, 0x3e)));
+    assert.isFalse(detectExecutable(program.subarray(0, 0x82)));
+    // The whole signature is enough.
+    assert.isTrue(detectExecutable(program.subarray(0, 0x84)));
+    // An offset past every byte read, a huge one included.
+    const far = windowsProgram(0x80);
+    new DataView(far.buffer).setUint32(0x3c, 0xffff_fff0, true);
+    assert.isFalse(detectExecutable(far));
   });
 });
 

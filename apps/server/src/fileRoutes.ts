@@ -1,6 +1,7 @@
 import type { ChannelAccess } from "@zeke/db";
 import {
   detectExecutable,
+  executableSniffLength,
   detectFileKind,
   detectMediaKind,
   fileContentTypes,
@@ -41,6 +42,7 @@ import {
   contentDispositionOf,
   downloadHeaders,
   limitPiece,
+  readHead,
   readAtMost,
 } from "./files/fileBodies.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
@@ -75,10 +77,12 @@ import { signedInAccess } from "./signedInRequests.ts";
  * - `PUT files/<fileId>/pieces/<n>`, the piece's raw bytes: stores piece
  *   `n` (1 to `pieces`), exactly its length, streamed to the store; the
  *   first piece decides the file's kind from its bytes. Answers
- *   `FilePieceStored`. A first piece whose bytes are a program
- *   (`detectExecutable`) removes the upload, as `DELETE` would, and is
- *   refused with 400 `FileTypeBlocked`; a file is completed only once
- *   every piece is recorded, so never without its first piece checked. Each write is counted before its bytes are stored
+ *   `FilePieceStored`. A first piece whose first bytes are a program
+ *   (`detectExecutable`, read before any byte is stored) removes the
+ *   upload, as `DELETE` would, and is refused with 400 `FileTypeBlocked`;
+ *   a file is completed only once every piece is recorded, so never
+ *   without its first piece checked. Each write is counted before its
+ *   bytes are stored
  *   (`fileWritesPerPiece` for each piece of the file, all told): past it,
  *   409 `TooManyFileWrites`.
  * - `PUT files/<fileId>/preview`, raw image bytes: the app's own preview of
@@ -281,7 +285,32 @@ const storePiece = (
     if (Option.isNone(body)) {
       return yield* invalidPiece;
     }
-    const watch = limitPiece(body.value, length);
+    // Only the first piece's bytes say what the file is, and they are read
+    // before any byte is stored: a program's never reach the store. A
+    // program removes the upload the way a `DELETE` does (the row
+    // `removing`, then its store upload aborted and its keys deleted), so
+    // a complete can never finish it. An upload already being removed has
+    // nothing more to remove; a database failure answers 503, so the piece
+    // comes again and is refused then.
+    let stream: ReadableStream<Uint8Array> = body.value;
+    let head: Uint8Array = new Uint8Array(0);
+    if (piece === 1) {
+      const read = yield* readHead(body.value, Math.min(length, executableSniffLength));
+      stream = read.body;
+      head = read.head;
+      if (detectExecutable(head)) {
+        yield* Effect.promise(() => read.body.cancel().catch(() => undefined));
+        const objects = yield* files.startRemoving(access, upload.fileId).pipe(
+          Effect.map(Option.some),
+          Effect.catchTag("FileNotFound", () => Effect.succeed(Option.none())),
+        );
+        if (Option.isSome(objects)) {
+          yield* deleteFileObjects(store, files, [objects.value]);
+        }
+        return yield* typeBlocked;
+      }
+    }
+    const watch = limitPiece(stream, length);
     const tag = yield* store
       .storePiece({
         key: fileKeys(access.workspaceId, upload.fileId).file,
@@ -295,25 +324,8 @@ const storePiece = (
           Effect.fail(watch.wrongLength() ? invalidPiece : filesUnavailable),
         ),
       );
-    if (piece === 1 && detectExecutable(watch.head())) {
-      // A program: nothing of it is recorded, and the upload goes the way
-      // a `DELETE` takes it (the row `removing`, then its store upload
-      // aborted and its keys deleted), so a complete can never finish it.
-      // An upload already being removed has nothing more to remove; a
-      // database failure answers 503, so the piece comes again and is
-      // refused then.
-      const objects = yield* files.startRemoving(access, upload.fileId).pipe(
-        Effect.map(Option.some),
-        Effect.catchTag("FileNotFound", () => Effect.succeed(Option.none())),
-      );
-      if (Option.isSome(objects)) {
-        yield* deleteFileObjects(store, files, [objects.value]);
-      }
-      return yield* typeBlocked;
-    }
-    // Only the first piece's bytes say what the file is.
-    const kind = piece === 1 ? detectFileKind(watch.head()) : null;
-    const media = piece === 1 ? detectMediaKind(watch.head()) : null;
+    const kind = piece === 1 ? detectFileKind(head) : null;
+    const media = piece === 1 ? detectMediaKind(head) : null;
     const recorded = yield* files.recordPiece(access, {
       fileId: upload.fileId,
       piece,

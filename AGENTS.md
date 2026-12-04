@@ -1400,9 +1400,10 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
 - A file is at most 1 GiB (`maxFileSize`, worded "1 GB": 128 pieces of
   8 MiB). Programs and installers are refused with 400 `FileTypeBlocked`:
   by name at the start (`isBlockedFileName`, before any row), and by the
-  bytes of piece 1 (`detectExecutable`), which removes the upload with the
-  removal's order; complete needs every piece, so no file is completed
-  unchecked. The desktop app keeps such a file `blocked` (never uploaded,
+  first bytes of piece 1 (`detectExecutable`: a PE header where `MZ`
+  points, ELF, Mach-O), read before any byte is stored (`readHead`), which
+  removes the upload with the removal's order; complete needs every
+  piece, so no file is completed unchecked. The desktop app keeps such a file `blocked` (never uploaded,
   no Try again); from Slack it stays in Slack, reason `blocked`, never
   downloadable through Zeke.
 - A video, a sound or a PDF (`media_kind`, also from the first bytes:

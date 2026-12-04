@@ -22,7 +22,7 @@ import {
   detectFileKind,
   detectMediaKind,
   type FileKind,
-  fileKindSniffLength,
+  executableSniffLength,
   filePieceSize,
   filePreviewMaxSize,
   isBlockedFileName,
@@ -315,7 +315,7 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
       const head = new Uint8Array(Math.min(input.size, imageHeaderBytes));
       // The first bytes are checked for a program once they are in, which
       // is long before the first piece fills and is stored.
-      const sniffLength = Math.min(input.size, fileKindSniffLength);
+      const sniffLength = Math.min(input.size, executableSniffLength);
       let headChecked = false;
       let received = 0;
       const storeHeld = (length: number) =>

@@ -363,7 +363,10 @@ describe("files from Slack", () => {
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
           const program = new Uint8Array(filePieceSize + 1000);
+          // A Windows program: `MZ`, then `PE\0\0` where 0x3C points.
           program.set([0x4d, 0x5a, 0x90, 0x00]);
+          new DataView(program.buffer).setUint32(0x3c, 0x80, true);
+          program.set([0x50, 0x45, 0x00, 0x00], 0x80);
           const file = fileIn(team, live(1), {
             id: "F0000MZ001",
             name: "notes.bin",
@@ -1728,7 +1731,7 @@ describe("files from Zeke to Slack", () => {
     withSlackTeam((team) =>
       Effect.gen(function* () {
         const linked = yield* linkGeneral(team);
-        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "big.iso");
+        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "big.bin");
         team.slack.refuseNextUpload();
         yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
         yield* runJobs(team, 3);

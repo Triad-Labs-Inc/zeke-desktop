@@ -230,6 +230,7 @@ export {
   blockedFileExtensions,
   cleanFileName,
   detectExecutable,
+  executableSniffLength,
   detectFileKind,
   detectMediaKind,
   fileContentTypes,

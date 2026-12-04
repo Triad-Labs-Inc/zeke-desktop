@@ -106,6 +106,18 @@ const bytesOf = (...parts: Array<number | string>): Uint8Array<ArrayBuffer> =>
     ),
   );
 
+/**
+ * The start of a Windows program: `MZ`, its `e_lfanew` at 0x3C naming
+ * 0x80, and `PE\0\0` there, then `rest`.
+ */
+const windowsProgramBytes = (rest: string) => {
+  const program = new Uint8Array(0x80 + 4 + rest.length);
+  program.set(bytesOf("MZ", 0x90, 0));
+  new DataView(program.buffer).setUint32(0x3c, 0x80, true);
+  program.set(bytesOf("PE", 0, 0, rest), 0x80);
+  return program;
+};
+
 const pngBytes = bytesOf(...pngSignature, "IHDR rest of a small png");
 const webpBytes = bytesOf("RIFF", 4, 0, 0, 0, "WEBPVP8 tiny preview");
 
@@ -1460,7 +1472,7 @@ describe("programs and installers", () => {
       withTeam((team) =>
         Effect.gen(function* () {
           const generalId = yield* generalOf(team);
-          const program = bytesOf("MZ", 0x90, 0, "rest of a program");
+          const program = windowsProgramBytes("rest of a program");
           // A first piece that was fine, then the same piece again as a program.
           const started = yield* expectJson(
             yield* start(team, team.linus, generalId, { name: "notes.txt", size: program.length }),
@@ -1505,8 +1517,10 @@ describe("programs and installers", () => {
             FileNotFound,
           );
 
-          // Every program kind is refused the same way.
+          // Every program kind is refused the same way, before any of its
+          // bytes reaches the store.
           for (const bytes of [
+            windowsProgramBytes("x".repeat(2000)),
             bytesOf(0x7f, "ELF", 2, 1, 1, 0),
             bytesOf(0xcf, 0xfa, 0xed, 0xfe, 7, 0),
             bytesOf(0xca, 0xfe, 0xba, 0xbe, 0, 2),
@@ -1516,12 +1530,20 @@ describe("programs and installers", () => {
               200,
               FileUploadStarted,
             );
+            const piecesBefore = team.memoryFiles.calls.pieces;
             yield* expectJson(
               yield* putPiece(team, team.linus, generalId, next.fileId, 1, bytes),
               400,
               FileTypeBlocked,
             );
+            assert.strictEqual(team.memoryFiles.calls.pieces, piecesBefore);
+            assert.strictEqual(team.memoryFiles.uploads.size, 0);
           }
+
+          // Text that only starts with "MZ" is no program.
+          const text = bytesOf("MZ, the meeting notes.\n".repeat(100));
+          const stored = yield* upload(team, team.linus, generalId, text, "notes.txt");
+          assert.strictEqual(stored.size, text.length);
         }),
       ),
     timeout,
