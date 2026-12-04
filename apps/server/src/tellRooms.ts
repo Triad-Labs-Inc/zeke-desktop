@@ -344,6 +344,38 @@ export const tellMessageDeleted = (
   });
 
 /**
+ * A batch of the "Keep messages" sweep turned old messages of a channel
+ * into tombstones (`deleteExpiredMessages` in `@zeke/db`): one quiet
+ * `MessagesChanged` for the batch, routed as a delete's, never an id.
+ * `countsChanged` with the largest sequence it took from a count
+ * (`deletedSequence`), so only apps whose read position is before it ask
+ * for fresh counts; `mentionsRemoved` when one counted as a mention. It
+ * names nobody (`mentioned: null`), so nobody is notified.
+ */
+export const tellRetentionDeleted = (
+  place: MessagePlace,
+  deleted: {
+    readonly change: number;
+    readonly countsChanged: boolean;
+    readonly mentionsRemoved: boolean;
+    readonly countedSequence: number | null;
+  },
+) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(place.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: place.channelId,
+      change: deleted.change,
+      isPublic: place.visibility === "public",
+      mentioned: null,
+      mentionsRemoved: deleted.mentionsRemoved,
+      countsChanged: deleted.countsChanged && deleted.countedSequence !== null,
+      deletedSequence: deleted.countsChanged ? deleted.countedSequence : null,
+      reacted: null,
+    });
+  });
+
+/**
  * A Slack person's messages in a channel took their new match
  * (`rewriteSlackAuthors` in `@zeke/db`): the channel's latest change is
  * now `change`, routed as an edit's notice is, never an id or a name. With

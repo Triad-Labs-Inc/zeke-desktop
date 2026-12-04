@@ -3,6 +3,7 @@ import { Clock, Effect } from "effect";
 import { fileKeys, FileStore, storeMaxKeysPerRemove } from "../FileStore.ts";
 import { MessageFiles } from "../MessageFiles.ts";
 import { Rooms } from "../Rooms.ts";
+import { makeSweepBudget, type SweepBudget } from "../sweepBudget.ts";
 
 /**
  * Removing the bytes of message files, after their rows were marked
@@ -28,10 +29,11 @@ export const sweepBatchSize = 100;
 export const sweepStepMillis = 10_000;
 
 /**
- * The most calls to the store one run makes, so it stays well inside a
- * Worker invocation's subrequest limit (1,000 on the Workers Paid plan as
- * recalled, not checked again when this was written; it may be higher). A batch is taken only while a whole batch's
- * worst case still fits: one abort per row and its removal calls.
+ * The most calls to the store one run makes, taken from the hourly run's
+ * shared budget (`sweepBudget.ts`), so the run stays well inside a Worker
+ * invocation's subrequest limit and the retention sweep after it keeps
+ * the rest. A batch is taken only while a whole batch's worst case still
+ * fits: one abort per row and its removal calls.
  */
 export const sweepStoreCalls = 800;
 
@@ -170,7 +172,8 @@ export interface SweepCounts {
  * bounded. Each step takes batches of {@link sweepBatchSize} rows, oldest
  * first through its own index, until a batch comes back short (nothing
  * left), its {@link sweepStepMillis} have passed, or the run's
- * {@link sweepStoreCalls} could not hold another batch.
+ * {@link sweepStoreCalls} (within the hourly run's shared budget) could
+ * not hold another batch.
  *
  * 1. Uploads never sent, a day old: marked `removing`, their unfinished
  *    uploads aborted and their bytes deleted. Their rows stay through the
@@ -196,9 +199,13 @@ export const sweepFiles = (
   store: FileStore["Service"],
   files: MessageFiles["Service"],
   scope?: SweepScope,
+  /** The hourly run's shared budget; a run alone has one of its own. */
+  budget: SweepBudget = makeSweepBudget(sweepStoreCalls),
 ) =>
   Effect.gen(function* () {
-    let storeCallsLeft = sweepStoreCalls;
+    // Its own cap within the run's budget: whatever the run has left, at
+    // most `sweepStoreCalls`.
+    let storeCallsLeft = Math.min(sweepStoreCalls, budget.left());
     let workLeft = false;
     let failedSteps = 0;
 
@@ -242,6 +249,7 @@ export const sweepFiles = (
         Effect.tap(({ storeCalls }) =>
           Effect.sync(() => {
             storeCallsLeft -= storeCalls;
+            budget.spend(storeCalls);
           }),
         ),
         Effect.map(({ deleted }) => deleted),

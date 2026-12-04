@@ -73,6 +73,10 @@ The build order is the `desktop` issues on the
 - **custom emoji**: a workspace's own emoji (Settings › Emoji), written
   `:name:` in messages and reactions; some imported once from Slack. See
   "Custom emoji on the server" below.
+- **Keep messages**: how long a workspace keeps its messages (forever by
+  default), and a channel's own choice; older messages are deleted for
+  everyone by the server's hourly sweep. See "Message retention on the
+  server" below.
 - **Zeke Sync**: the Slack app that keeps chosen Slack channels in step
   with a workspace. People who connect their own Slack accounts act as
   themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) posts for
@@ -380,7 +384,10 @@ A pnpm workspace run by Turborepo.
   emoji: `src/emojiRoutes.ts`, the routes; `src/CustomEmoji.ts`, the
   service, its bytes in the same store (`customEmojiKey`) and its sweep;
   `src/slack/slackEmojiImport.ts`, the import from Slack. See "Custom
-  emoji on the server" below.
+  emoji on the server" below. Keep messages:
+  `src/messageRetentionRoutes.ts`, the routes;
+  `src/messageRetentionSweep.ts`, the hourly sweep. See "Message
+  retention on the server" below.
   `src/messageWire.ts` is a message as the routes answer it
   (`toMessage`). Link previews: `src/LinkPreviews.ts`, the service
   (reading pages after a write, serving pictures);
@@ -470,7 +477,10 @@ A pnpm workspace run by Turborepo.
   messages' and workspaces'), `draftKeys.ts` (the one key of a message
   box's draft, for the main process and the window), `fileSizes.ts` (a
   file's size in words),
-  `uuids.ts` (the one UUID pattern), `unsentMessages.ts` and
+  `uuids.ts` (the one UUID pattern), `messageRetention.ts` ("Keep
+  messages": its choices, words and a cutoff for words only; its routes'
+  Schemas are `MessageRetentionRoutes.ts`, a name of its own on a
+  case-insensitive disk), `unsentMessages.ts` and
   `releaseNotes.ts` (the
   release notes' format and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
@@ -535,7 +545,9 @@ A pnpm workspace run by Turborepo.
   column and its read; `linkPreviewUserReads.ts`, a person's count of
   fetches across workspaces), and custom emoji (`customEmoji.ts`; the
   import from Slack in `slackEmojiImports.ts`, its plan in
-  `slackEmojiPlan.ts`). It
+  `slackEmojiPlan.ts`), and "Keep messages" (`messageRetention.ts`: the
+  setting, the estimate and the sweep's batches, sharing the delete's
+  writes through `tombstoneRows` in `messageDeletes.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -797,6 +809,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    its steps and its sweep (`packages/db/src/slackEmojiImports.ts` lists
    them) act for nobody, by the id of our own import row its queue
    message carries, on that import's workspace's emoji only.
+   "Keep messages" (`packages/db/src/messageRetention.ts`) is set and
+   estimated with an owner's or admin's `WorkspaceMember` or
+   `ChannelAccess`; its sweep (`listRetentionDueChannels`,
+   `deleteExpiredMessages`) acts for nobody, on channel ids read from our
+   own rows (a workspace or channel that chose to delete), deletes only
+   what is past that channel's cutoff by Postgres' clock, read again under
+   the channel's lock, and answers counts, changes and sequences only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -1463,6 +1482,89 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
   uploader: its rows count toward nobody's limits, are bounded by the
   copy's own steps (one file a step, its size from `files.info`), and an
   unfinished one is an unsent upload the sweep removes a day later.
+
+### Message retention on the server
+
+"Keep messages" (issue #154): how long a workspace keeps its messages,
+and a channel's own choice. The choices and words are
+`packages/shared/src/messageRetention.ts`, the routes the header of
+`MessageRetentionRoutes.ts` there, the rules the header of
+`packages/db/src/messageRetention.ts`, the sweep the header of
+`apps/server/src/messageRetentionSweep.ts`. The traps:
+
+- `forever` is the default and is stored as null on the workspace; a
+  channel's own choice (null follows the workspace, `forever` allowed) is
+  only for the kind `channel` (a CHECK): conversations and notes follow
+  the workspace. Only owners and admins choose and estimate
+  (`canChangeMessageRetention`). `Workspace.messageRetention` and
+  `Channel.messageRetention` (`own`, `keep`) are optional keys, and the
+  list of choices is read strictly by installed apps: a choice added later
+  needs a key of its own.
+- Every cutoff is `now() - interval` by Postgres' clock, the intervals in
+  one place (`retentionIntervals`); nothing computes a cutoff in
+  JavaScript. A message goes by its own `created_at` (a copied Slack
+  message's is its Slack time).
+- A choice deletes nothing at once: the hourly sweep, run apart from the
+  other sweeps, deletes batches of 200 per channel under the channel's
+  lock, the least recently swept channel first, within 20 seconds a run.
+  It reads the channel's choice again under the lock, so a choice made
+  longer meanwhile wins. Its writes are a delete's (`tombstoneRows` in
+  `messageDeletes.ts`, set-based for a batch: one change number per row
+  in sequence order): tombstones with their mentions, reactions, previews
+  and files (`removing`, which the storage trigger stops counting at once;
+  bytes deleted after the batch within `retentionStoreCalls`, else by the
+  files sweep). History lines are never deleted
+  (`isRetentionCandidateRow`). A parent with replies stays "This message
+  was deleted." until its last reply goes by its own age.
+- The sweep's calls come from one budget a cron run shares with the files
+  sweep (`hourlyCallBudget` in `sweepBudget.ts`, made afresh per run in
+  `Server.ts`): the files sweep takes at most `sweepStoreCalls` of it, the
+  retention sweep what is left, at most `retentionNoticesPerRun` notices
+  and `retentionStoreCalls` store calls. It takes a batch only while a
+  notice is left for it, so it never deletes untold and stops with work
+  left instead. A notice that fails is logged and the sweep goes on
+  (`noticesFailed`); apps read the channel's latest change again at their
+  next live check or open. The other sweeps keep their own bounds outside
+  that budget.
+- Only in Zeke: the sweep never writes a `slack_outbound` job nor calls
+  Slack. The Slack map keeps pointing at the tombstone, so Slack's later
+  edits and reactions find it deleted and change nothing. Every Slack
+  writer keeps a message by its own age (`isKeptAtSlackTs` over
+  `retentionFloorMicros`, Postgres' cutoff): the live writer decides in
+  `sendSlackMessage`, under the channel's lock, for every live path (a
+  new message, an edit or reaction of one never stored, a parent read
+  for its reply), answering `expired` (nothing written or notified); the
+  history copy and the pickup in `writeCopied`. A young reply is kept:
+  under a parent the sweep hid, which shows again as "This message was
+  deleted." (`findSlackReplyParent`, the parent stamped with the next
+  change, a quiet `MessagesChanged`); under a parent Zeke never held that
+  is older than the cutoff, written first as a tombstone with no body
+  (no text, author, files, reactions or previews) at its `ts`'s place
+  and mapped (`parent-expired` and `saveSlackExpiredParent` live,
+  `bodilessParentOf` in the copy and the pickup), never read from Slack.
+  So the pickup, which lists a skipped row by its own `ts`
+  (`keptAtSlackTs`), writes a young reply of an old thread once and never
+  reads it again. The history copy never reads past the cutoff when it
+  starts: a thread older than that comes only live, as one older than
+  its 180 days.
+- One quiet `MessagesChanged` per batch (`tellRetentionDeleted`): no
+  `mentioned`, so nobody is notified; `countsChanged` with the largest
+  sequence the batch took from a count as `deletedSequence`. What it costs
+  the desktop app: a channel on screen reads one `?changedAfter=` page per
+  batch; a cached channel is caught up into the cache by its own pass;
+  apps whose read position is before that sequence ask for counts once.
+  A first shortening of a long history is many batches over a few hours,
+  each one notice.
+- The estimate (`GET …/message-retention/estimate?keep=`) counts at most
+  `retentionEstimateCap` messages, through `messages_retention_idx`
+  channel by channel, and their files; past it, `capped`. A plan test
+  holds the estimate and the sweep's list to that index.
+- `messages_retention_idx` (`channel_id, created_at` over shown `text`
+  rows) is built by its migration without `concurrently`, so it holds a
+  lock on `messages` while it builds: fine while production holds only a
+  test workspace (Drizzle cannot generate `concurrently`, and Alchemy runs
+  each migration in a transaction, where Postgres refuses it). A later
+  index on `messages` needs its own plan.
 
 ### Custom emoji on the server
 
@@ -4103,7 +4205,8 @@ the steps are the header of
   member's attempts holding none and refuses while five wait
   (`SlackTooManyAttempts`).
 - The hourly cron runs the files sweep and the Slack sweep apart
-  (`hourlySweeps.ts`): one failing never skips the other.
+  (`hourlySweeps.ts`): one failing never skips the other. The files and
+  retention sweeps share one budget of calls a run (`sweepBudget.ts`).
 - The Slack sweep acts on every workspace in the database. Test files
   run side by side on one Postgres, each with its own stand-in for
   Slack, so a test's sweep keeps to its own workspaces (`sweepOnly` in

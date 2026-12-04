@@ -445,8 +445,10 @@ export {
   holdSlackEventForHistory,
   listSlackMessagesToPickUp,
   listStuckSlackHistoryCopies,
+  saveSlackExpiredParent,
   saveSlackHistoryStep,
   saveSlackPickedUp,
+  type SlackExpiredParentOutcome,
   type SlackPickupOutcome,
   type SlackHistoryCopy,
   type SlackHistoryHoldOutcome,
@@ -660,3 +662,15 @@ export {
   StoragePoolFull,
   type WorkspaceStorageUse,
 } from "./workspaceStorage.ts";
+export {
+  deleteExpiredMessages,
+  estimateChannelRetention,
+  estimateWorkspaceRetention,
+  type ExpiredMessagesDeleted,
+  listRetentionDueChannels,
+  type RetentionEstimate,
+  type RetentionPlace,
+  setChannelMessageRetention,
+  setWorkspaceMessageRetention,
+  type WorkspaceMessageRetentionSet,
+} from "./messageRetention.ts";

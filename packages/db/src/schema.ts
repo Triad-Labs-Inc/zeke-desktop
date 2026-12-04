@@ -37,6 +37,7 @@ import { slackPosters } from "@zeke/shared/slackBot";
 import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
+import { retentionChoices } from "@zeke/shared/messageRetention";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
@@ -382,19 +383,36 @@ export type WorkspaceRole = (typeof workspaceRoles)[number];
  * workspace. Who may do what is answered by `workspace_members`, never by
  * this column.
  */
-export const workspaces = pgTable("workspaces", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull(),
-  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
-  // "Show link previews" (`linkPreviews.ts`): on unless an owner or admin
-  // turned it off. A Worker from before it never reads it.
-  linkPreviews: boolean("link_previews").default(true).notNull(),
-});
+export const workspaces = pgTable(
+  "workspaces",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+    // "Show link previews" (`linkPreviews.ts`): on unless an owner or admin
+    // turned it off. A Worker from before it never reads it.
+    linkPreviews: boolean("link_previews").default(true).notNull(),
+    // "Keep messages" (`messageRetention.ts`): one of `retentionChoices`
+    // but `forever`, or null for forever, the default. A Worker from
+    // before it never reads it.
+    messageRetention: text("message_retention", { enum: retentionChoices }),
+  },
+  (table) => [
+    // The workspaces that delete old messages, for the retention sweep.
+    index("workspaces_message_retention_idx")
+      .on(table.id)
+      .where(sql`${table.messageRetention} is not null`),
+    check(
+      "workspaces_message_retention_check",
+      sql`${table.messageRetention} in ${valueList(retentionChoices.filter((choice) => choice !== "forever"))}`,
+    ),
+  ],
+);
 
 /**
  * Who belongs to a workspace, and with which role. The primary key allows one
@@ -581,6 +599,14 @@ export const channels = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
+    // A channel's own "Keep messages" (`messageRetention.ts`), `forever`
+    // included, or null to follow its workspace. Only a channel of the
+    // kind `channel` has one (the CHECK below).
+    messageRetention: text("message_retention", { enum: retentionChoices }),
+    // When the retention sweep last deleted from it: the sweep takes the
+    // channels it looked at least recently first, so one long history never
+    // holds up the others.
+    retentionSweptAt: timestamp("retention_swept_at", { withTimezone: true }),
   },
   (table) => [
     // Names are unique per workspace. `channels.ts` turns a violation of
@@ -609,6 +635,16 @@ export const channels = pgTable(
     check(
       "channels_kind_shape_check",
       sql`(${table.kind} = 'channel' and ${table.name} is not null and ${table.peopleKey} is null) or (${table.kind} = 'conversation' and ${table.name} is null and ${table.peopleKey} is not null and ${table.visibility} = 'private' and not ${table.isGeneral})`,
+    ),
+    // The channels with a "Keep messages" of their own, for the retention
+    // sweep (those that delete) and the estimate (those that do not follow
+    // their workspace).
+    index("channels_message_retention_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.messageRetention} is not null`),
+    check(
+      "channels_message_retention_check",
+      sql`${table.messageRetention} is null or (${table.messageRetention} in ${valueList(retentionChoices)} and ${table.kind} = 'channel')`,
     ),
   ],
 );
@@ -874,6 +910,15 @@ const unreadCandidateCondition = (
 ) => sql`${mainListCondition(parentMessageId, alsoInChannel)} and not ${copiedFromSlack}`;
 
 /**
+ * A message a delete has not taken that someone wrote (not a history
+ * line): what the retention sweep may delete (`messageRetention.ts`). The
+ * condition of the partial index `messages_retention_idx`, which every
+ * retention query repeats through {@link isRetentionCandidateRow}.
+ */
+const retentionCandidateCondition = (deletedAt: AnyPgColumn, kind: AnyPgColumn) =>
+  sql`${deletedAt} is null and ${kind} = 'text'`;
+
+/**
  * The messages of a channel. Deleting the channel (through its workspace)
  * deletes its messages. Its author can edit a written message's text
  * (`editMessage` in `messageEdits.ts`); nothing else about a row changes
@@ -1135,6 +1180,16 @@ export const messages = pgTable(
     index("messages_link_previews_idx")
       .using("gin", table.linkPreviews.op("jsonb_path_ops"))
       .where(sql`${table.linkPreviews} is not null`),
+    // A channel's messages by age, among those a delete has not taken and
+    // that people wrote (no history line): the retention sweep's batches
+    // and probes, and the estimate of a shorter choice
+    // (`messageRetention.ts`), which repeat its condition through
+    // `isRetentionCandidateRow`. Built without `concurrently` by its
+    // migration (Alchemy runs each migration in a transaction), while
+    // production holds only a test workspace: see that migration.
+    index("messages_retention_idx")
+      .on(table.channelId, table.createdAt)
+      .where(retentionCandidateCondition(table.deletedAt, table.kind)),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
@@ -1181,6 +1236,15 @@ export const isUnreadCandidateRow = unreadCandidateCondition(
   messages.parentMessageId,
   messages.alsoInChannel,
   messages.copiedFromSlack,
+);
+
+/**
+ * {@link retentionCandidateCondition} over `messages`: the retention
+ * sweep and estimate repeat it so `messages_retention_idx` serves them.
+ */
+export const isRetentionCandidateRow = retentionCandidateCondition(
+  messages.deletedAt,
+  messages.kind,
 );
 
 /** A row that is not deleted: the unread count's, an edit's and a delete's. */

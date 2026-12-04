@@ -1,3 +1,4 @@
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   canAddToChannel,
   canBrowseChannels,
@@ -31,6 +32,7 @@ import {
   users,
   type WorkspaceRole,
   workspaceMembers,
+  workspaces,
 } from "./schema.ts";
 import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
@@ -208,6 +210,14 @@ export interface ChannelOfMember {
      */
     readonly botPosts?: boolean;
   } | null;
+  /**
+   * How long it keeps messages (`messageRetention.ts`): its own choice
+   * (`null`: it follows the workspace) and what it keeps.
+   */
+  readonly messageRetention: {
+    readonly own: RetentionChoice | null;
+    readonly keep: RetentionChoice;
+  };
 }
 
 /** What the channel reads answer beyond the channels themselves. */
@@ -297,6 +307,12 @@ export const channelListQuery = (
         isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
         isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
         memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
+        retentionOwn: channels.messageRetention,
+        // Its own choice, else its workspace's (its primary key), else forever.
+        retentionKeep: sql<RetentionChoice>`coalesce(${channels.messageRetention}, (
+          select ${workspaces.messageRetention} from ${workspaces}
+          where ${workspaces.id} = ${channels.workspaceId}
+        ), 'forever')`,
         slackChannelName: slackChannels.name,
         // As `slackSyncOf`: only for a linked channel, a few key lookups.
         slackSynced: sql<boolean>`case when ${slackLinks.id} is null then false else (
@@ -387,9 +403,12 @@ const selectChannels = (
           slackHistory,
           slackSynced,
           slackBotPosts,
+          retentionOwn,
+          retentionKeep,
           ...row
         }): ChannelOfMember => ({
           ...row,
+          messageRetention: { own: retentionOwn, keep: retentionKeep },
           slack:
             slackChannelName === null
               ? null
@@ -405,7 +424,7 @@ const selectChannels = (
   );
 
 /** One channel as the acting person sees it, read inside the write that just changed it. */
-const readChannel = (
+export const readChannel = (
   tx: Transaction,
   workspaceId: string,
   userId: string,

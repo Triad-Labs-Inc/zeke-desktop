@@ -344,6 +344,30 @@ export const insertMessagesForTests = (input: {
   });
 
 /**
+ * Moves messages' `created_at` back by `days`, as if they were written
+ * that long ago, so a test can run the retention sweep on them: the
+ * messages `messageIds` names, or every message of `channelId`. For tests
+ * only.
+ */
+export const ageMessagesForTests = (
+  input:
+    | { readonly days: number; readonly messageIds: ReadonlyArray<string> }
+    | { readonly days: number; readonly channelId: string },
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const which =
+      "messageIds" in input
+        ? inArray(messages.id, [...input.messageIds])
+        : eq(messages.channelId, input.channelId);
+    yield* drizzle
+      .update(messages)
+      .set({ createdAt: sql`now() - make_interval(days => ${input.days})` })
+      .where(which)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
  * Moves the clocks of message files back, as if they were started
  * `startedHoursAgo` hours ago, or began their removal
  * `removingMinutesAgo` minutes ago, so a test can run the sweep on them.

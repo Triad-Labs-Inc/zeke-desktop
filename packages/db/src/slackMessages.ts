@@ -61,7 +61,8 @@ import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { rematch } from "./slackPeople.ts";
 import type { SlackReadToken } from "./slackPeopleReads.ts";
-import { findReplyParent } from "./threads.ts";
+import { isKeptAtSlackTs, retentionFloorMicros } from "./messageRetention.ts";
+import { findSlackReplyParent } from "./threads.ts";
 import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
 
@@ -727,7 +728,25 @@ export type SlackSendOutcome =
       readonly place: SlackWritePlace;
       /** Whether it has Slack files for the file copy to copy (`slackFiles.ts`). */
       readonly filesQueued: boolean;
+      /**
+       * For a reply whose parent was a hidden tombstone: the change the
+       * parent took as it came back as "This message was deleted.", for a
+       * quiet notice; else `null`.
+       */
+      readonly parentShownChange: number | null;
     }
+  /**
+   * Older than the channel's "Keep messages" cutoff (`messageRetention.ts`):
+   * nothing written, as the sweep would delete it.
+   */
+  | { readonly kind: "expired" }
+  /**
+   * A kept reply whose parent Zeke does not hold (never stored, or known
+   * only as deleted in Slack first) and is older than the cutoff: the
+   * caller writes the parent as a tombstone with no body
+   * (`saveSlackExpiredParent` in `slackHistory.ts`), then the reply again.
+   */
+  | { readonly kind: "parent-expired" }
   /** The map already holds this `ts` (a second delivery), or it was deleted first. */
   | { readonly kind: "known" }
   /** The channel is no longer linked, or the workspace no longer connected. */
@@ -748,7 +767,18 @@ export type SlackSendOutcome =
  *
  * After the channel's lock and the link check, it reads the map (`known`
  * for a `ts` it holds, unless Zeke skipped it, whose row it then fills),
- * finds the parent for a reply (`findReplyParent`),
+ * then the channel's "Keep messages" cutoff (one statement,
+ * `retentionFloorMicros`): a message older than it is `expired`, and a
+ * reply's parent Zeke does not hold that is older than it is
+ * `parent-expired`. The check is here, under the channel's lock, rather
+ * than in each caller: every live path that writes a Slack message (a new
+ * message, an edit or a reaction of one Zeke never stored, a parent read
+ * for its reply) comes through this one write, so none can bring back,
+ * or notify about, a message the sweep would delete. A message is kept by
+ * its own age, as the sweep deletes it: a young reply of an old parent is
+ * written. It finds the parent for a reply (`findSlackReplyParent`: a
+ * hidden tombstone takes it, and comes back shown, stamped with the
+ * channel's next change),
  * resolves the mentions, takes the channel's next sequence, and writes the
  * message (`insertMessage`), its map row and a row for each of its Slack
  * `files` (`insertSlackFiles`): the file copy copies them after, so the
@@ -795,9 +825,18 @@ export const sendSlackMessage = (
         if (own !== undefined && !own.skipped) {
           return { kind: "known" } as const;
         }
+        const floor = yield* retentionFloorMicros(tx, linked);
+        if (!isKeptAtSlackTs(floor, input.slackTs)) {
+          return { kind: "expired" } as const;
+        }
         let parentMessageId: string | null = null;
+        let parentWasHidden = false;
         if (input.threadTs !== null) {
           const parent = mapped.find((row) => row.slackTs === input.threadTs);
+          const notHeld = parent === undefined || (parent.messageId === null && !parent.skipped);
+          if (notHeld && !isKeptAtSlackTs(floor, input.threadTs)) {
+            return { kind: "parent-expired" } as const;
+          }
           if (parent === undefined) {
             return { kind: "parent-missing" } as const;
           }
@@ -807,7 +846,9 @@ export const sendSlackMessage = (
           if (parent.messageId === null) {
             return { kind: "parent-refused" } as const;
           }
-          parentMessageId = yield* findReplyParent(tx, scope, parent.messageId);
+          const found = yield* findSlackReplyParent(tx, scope, parent.messageId);
+          parentMessageId = found.id;
+          parentWasHidden = found.hidden;
         }
         const mentions = yield* resolveMentions(tx, scope, claims, channel.kind, slackWriterPeople);
         const sequence = (yield* readLatestSequence(tx, scope)) + 1;
@@ -856,9 +897,17 @@ export const sendSlackMessage = (
           (yield* insertSlackFiles(tx, linked, [
             { messageId: inserted.messageId, files: input.files },
           ])).length > 0;
+        // A hidden tombstone counted its first reply: it shows again, as
+        // "This message was deleted.", so it takes the channel's next
+        // change and the catch-up of changes brings it to every app.
+        const parentShownChange =
+          parentMessageId !== null && parentWasHidden
+            ? yield* stampChanged(tx, linked, parentMessageId)
+            : null;
         const outcome: SlackSendOutcome = {
           kind: "sent",
           filesQueued,
+          parentShownChange,
           sent: {
             message: yield* readMessage(tx, scope, inserted.messageId),
             latestSequence: sequence,
@@ -885,6 +934,27 @@ export const sendSlackMessage = (
       ),
     );
   }).pipe(Effect.withSpan("sendSlackMessage"));
+
+/**
+ * Stamps message `messageId` of the linked channel with the channel's next
+ * change, under the channel's lock, and answers it. One statement.
+ */
+const stampChanged = (tx: Transaction, linked: LinkedChannel, messageId: string) =>
+  tx
+    .update(messages)
+    .set({ change: sql`${latestChangeOf(linked.workspaceId, linked.channelId)} + 1` })
+    .where(
+      and(
+        eq(messages.id, messageId),
+        eq(messages.workspaceId, linked.workspaceId),
+        eq(messages.channelId, linked.channelId),
+      ),
+    )
+    .returning({ change: messages.change })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.change ?? null),
+    );
 
 /** The map's primary key for Slack message `slackTs` of the linked channel, in its Zeke channel. */
 const slackMessageKey = (linked: LinkedChannel, slackTs: string) =>

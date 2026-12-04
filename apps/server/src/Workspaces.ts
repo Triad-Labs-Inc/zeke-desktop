@@ -4,10 +4,14 @@ import {
   type DatabaseError,
   findWorkspaceMember,
   listWorkspacesOf,
+  estimateWorkspaceRetention,
   readWorkspaceStorage,
   renameWorkspace,
+  type RetentionEstimate,
+  setWorkspaceMessageRetention,
   setWorkspaceLinkPreviews,
   type WorkspaceLinkPreviewsSet,
+  type WorkspaceMessageRetentionSet,
   type WorkspaceMember,
   type WorkspaceOfMember,
   type WorkspaceStorageUse,
@@ -18,6 +22,7 @@ import {
   WorkspaceNotFound,
   WorkspacesUnavailable,
 } from "@zeke/shared";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { Context, Duration, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 
@@ -146,6 +151,27 @@ export class Workspaces extends Context.Service<
     >;
 
     /**
+     * Sets the workspace's "Keep messages"; owners and admins only
+     * (`canChangeMessageRetention`). `changed` says whether it moved.
+     */
+    readonly setMessageRetention: (
+      member: WorkspaceMember,
+      keep: RetentionChoice,
+    ) => Effect.Effect<
+      WorkspaceMessageRetentionSet,
+      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * What `keep` would delete now in the workspace's conversations and the
+     * channels that follow it; owners and admins only.
+     */
+    readonly estimateMessageRetention: (
+      member: WorkspaceMember,
+      keep: RetentionChoice,
+    ) => Effect.Effect<RetentionEstimate, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
+    /**
      * How much of the workspace's file storage its files hold, and its
      * pool; owners and admins only (`canSeeStorage`).
      */
@@ -165,6 +191,8 @@ export class Workspaces extends Context.Service<
     memberOf: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
     setLinkPreviews: () => Effect.fail(workspacesUnavailable),
+    setMessageRetention: () => Effect.fail(workspacesUnavailable),
+    estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
     storage: () => Effect.fail(workspacesUnavailable),
   });
 
@@ -194,6 +222,17 @@ export class Workspaces extends Context.Service<
 
       setLinkPreviews: (member, on) =>
         run(setWorkspaceLinkPreviews(member, on)).pipe(Effect.catchTags(writeFailures)),
+
+      setMessageRetention: (member, keep) =>
+        run(setWorkspaceMessageRetention(member, keep)).pipe(Effect.catchTags(writeFailures)),
+
+      estimateMessageRetention: (member, keep) =>
+        run(estimateWorkspaceRetention(member, keep)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+          }),
+        ),
 
       storage: (member) =>
         run(readWorkspaceStorage(member)).pipe(

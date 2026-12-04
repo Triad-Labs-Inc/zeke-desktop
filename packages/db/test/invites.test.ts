@@ -222,7 +222,13 @@ describe("acceptInvite", () => {
           for (const userId of joiners) {
             const result = yield* acceptInvite({ codeHash, userId });
             assert.deepStrictEqual(result, {
-              workspace: { id: team.workspaceId, name: "Team", role: "member", linkPreviews: true },
+              workspace: {
+                id: team.workspaceId,
+                name: "Team",
+                role: "member",
+                linkPreviews: true,
+                messageRetention: "forever",
+              },
               alreadyMember: false,
               slackPersonId: null,
             });
@@ -279,7 +285,13 @@ describe("acceptInvite", () => {
           const { codeHash } = yield* inviteAsOwner(team, "admin");
           const result = yield* acceptInvite({ codeHash, userId: team.guest });
           assert.deepStrictEqual(result, {
-            workspace: { id: team.workspaceId, name: "Team", role: "guest", linkPreviews: true },
+            workspace: {
+              id: team.workspaceId,
+              name: "Team",
+              role: "guest",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
             alreadyMember: true,
             slackPersonId: null,
           });
@@ -310,7 +322,13 @@ describe("acceptInvite", () => {
           const { codeHash } = yield* inviteAsOwner(team, "member");
           const result = yield* acceptInvite({ codeHash, userId: ada });
           assert.deepStrictEqual(result, {
-            workspace: { id: team.workspaceId, name: "Team", role: "member", linkPreviews: true },
+            workspace: {
+              id: team.workspaceId,
+              name: "Team",
+              role: "member",
+              linkPreviews: true,
+              messageRetention: "forever",
+            },
             alreadyMember: false,
             slackPersonId: null,
           });
@@ -383,7 +401,13 @@ describe("acceptInvite", () => {
           // with their row unchanged, whatever state the link is in.
           for (const codeHash of deadCodes) {
             assert.deepStrictEqual(yield* acceptInvite({ codeHash, userId: team.member }), {
-              workspace: { id: team.workspaceId, name: "Team", role: "member", linkPreviews: true },
+              workspace: {
+                id: team.workspaceId,
+                name: "Team",
+                role: "member",
+                linkPreviews: true,
+                messageRetention: "forever",
+              },
               alreadyMember: true,
               slackPersonId: null,
             });
@@ -626,7 +650,13 @@ describe("revokeWorkspaceInvite and acceptInvite at the same moment", () => {
 
 /** What the admin of `makeTeam` gets for accepting a link to their own workspace. */
 const alreadyAdmin = (workspaceId: string) => ({
-  workspace: { id: workspaceId, name: "Team", role: "admin" as const, linkPreviews: true },
+  workspace: {
+    id: workspaceId,
+    name: "Team",
+    role: "admin" as const,
+    linkPreviews: true,
+    messageRetention: "forever" as const,
+  },
   alreadyMember: true,
   slackPersonId: null,
 });

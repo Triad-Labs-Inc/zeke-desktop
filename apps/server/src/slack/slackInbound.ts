@@ -23,6 +23,7 @@ import {
   pauseSlackMethod,
   recordSkippedSlackMessage,
   saveSlackApp,
+  saveSlackExpiredParent,
   saveSlackPersonFromEvent,
   saveUnreadSlackPerson,
   markSlackPersonReadTried,
@@ -116,6 +117,15 @@ import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
  *   since, saved after the copied replies. One whose parent no copy will
  *   write is dropped, with a fixed log line: its parent is older than the
  *   copy reaches.
+ *   "Keep messages" (`messageRetention.ts` in `@zeke/db`) is decided in
+ *   `sendSlackMessage`, under the channel's lock, for every path that
+ *   writes a message: one older than the channel keeps is never written
+ *   or notified (`expired`, a fixed log line). A reply is kept by its own
+ *   age: under a parent the sweep hid, which shows again as "This message
+ *   was deleted." (a quiet notice); and under a parent Zeke never held
+ *   that is older than the cutoff, written first as a tombstone with no
+ *   body (`parent-expired`, `saveSlackExpiredParent`), never read from
+ *   Slack.
  *   A message's Slack files (`files`, also for `file_share`) are written
  *   with it as rows for the file copy (`slackFilesOf`, `slackFiles.ts`),
  *   which copies them on the history queue, so this queue never waits for
@@ -1022,7 +1032,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
    * and saved, then the reply (a parent read already is tried again
    * later); a parent at or before the boundary is history's, and no
    * copy will bring it any more (`create` held the reply while one would):
-   * the reply is dropped.
+   * the reply is dropped. A parent older than the channel keeps never
+   * comes here: `sendSlackMessage` answers `parent-expired` first
+   * ({@link holdParentWithNoBody}).
    */
   const waitForParent = (
     linked: LinkedChannel,
@@ -1051,6 +1063,36 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         );
       }
       yield* create(linked, decoded.value, attempts, readOf(origin), true);
+      return yield* create(linked, message, attempts, origin, true);
+    });
+
+  /**
+   * A reply kept by its own age whose parent Zeke does not hold and is
+   * older than the channel keeps (`parent-expired`): the parent is written
+   * as a tombstone with no body at its place (`saveSlackExpiredParent`,
+   * nothing read from Slack), then the reply again, which shows the
+   * parent as "This message was deleted.". Once only: a second
+   * `parent-expired` after that is tried again later.
+   */
+  const holdParentWithNoBody = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    threadTs: string | null,
+    attempts: number,
+    origin: Origin,
+    parentFetched: boolean,
+  ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
+    Effect.gen(function* () {
+      if (threadTs === null || parentFetched) {
+        return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+      }
+      const saved = yield* query(saveSlackExpiredParent(linked, threadTs), attempts);
+      if (saved.kind === "unlinked") {
+        return yield* Effect.void;
+      }
+      if (saved.kind === "changed") {
+        return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+      }
       return yield* create(linked, message, attempts, origin, true);
     });
 
@@ -1265,6 +1307,10 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       switch (outcome.kind) {
         case "sent":
           yield* tellOf(tellChannelMessage(outcome.place, outcome.sent));
+          if (outcome.parentShownChange !== null) {
+            // Its parent, a hidden tombstone until this reply, shows again.
+            yield* tellOf(tellSlackSyncChanged(outcome.place, outcome.parentShownChange));
+          }
           if (outcome.filesQueued) {
             yield* deps.enqueueFiles([outcome.sent.message.id]);
           }
@@ -1272,8 +1318,21 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         case "parent-missing":
           yield* waitForParent(linked, message, threadTs, attempts, origin, parentFetched);
           return;
+        case "parent-expired":
+          yield* holdParentWithNoBody(linked, message, threadTs, attempts, origin, parentFetched);
+          return;
         case "parent-skipped":
           yield* Effect.logInfo("A Slack reply to a message Zeke did not carry was skipped.");
+          return;
+        case "parent-refused":
+          yield* Effect.logInfo(
+            "A Slack reply to a message deleted before Zeke saw it was skipped.",
+          );
+          return;
+        case "expired":
+          // Older than the channel keeps (`messageRetention.ts` in `@zeke/db`):
+          // the sweep would delete it, so it is never written or notified.
+          yield* Effect.logInfo("A Slack message older than its channel keeps was skipped.");
           return;
         default:
           return;

@@ -531,6 +531,7 @@ export {
   canConverse,
   canCreateInvite,
   canChangeLinkPreviews,
+  canChangeMessageRetention,
   canSeeStorage,
   canDeleteMessage,
   canRemoveLinkPreview,
@@ -784,3 +785,12 @@ export {
   WorkspaceStorageView,
   type WorkspaceStorageViewEncoded,
 } from "./DesktopWorkspaceStorage.ts";
+export {
+  channelMessageRetentionEstimatePath,
+  channelMessageRetentionPath,
+  MessageRetentionEstimate,
+  SetChannelMessageRetentionRequest,
+  SetWorkspaceMessageRetentionRequest,
+  workspaceMessageRetentionEstimatePath,
+  workspaceMessageRetentionPath,
+} from "./MessageRetentionRoutes.ts";

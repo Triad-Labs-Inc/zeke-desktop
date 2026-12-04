@@ -65,7 +65,13 @@ import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { Downloads } from "../src/Downloads.ts";
-import { deleteFileObjects, sweepBatchSize, sweepFiles } from "../src/files/fileRemoval.ts";
+import {
+  deleteFileObjects,
+  sweepBatchSize,
+  sweepFiles,
+  sweepStoreCalls,
+} from "../src/files/fileRemoval.ts";
+import { makeSweepBudget } from "../src/sweepBudget.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { fileKeys, FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
@@ -2145,6 +2151,37 @@ describe("the sweep", () => {
           assert.isFalse(run.workLeft);
           const left = yield* onDatabase(team.database, messageFileStatusesForTests(backlog));
           assert.strictEqual(left.size, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "takes its store calls from the run's shared budget, at most its own cap, and none when none is left",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const scope = { workspaceId: team.workspaceId };
+          const backlog = yield* onDatabase(
+            team.database,
+            insertRemovingFilesForTests({
+              workspaceId: team.workspaceId,
+              channelId: generalId,
+              userId: team.linus.user.id,
+              count: 10,
+            }),
+          );
+          const spent = makeSweepBudget(0);
+          const idle = yield* sweepFiles(team.memoryFiles.store, team.messageFiles, scope, spent);
+          assert.strictEqual(idle.forgotten, 0);
+          assert.isTrue(idle.workLeft);
+          const shared = makeSweepBudget(sweepStoreCalls + 100);
+          const run = yield* sweepFiles(team.memoryFiles.store, team.messageFiles, scope, shared);
+          assert.strictEqual(run.forgotten, backlog.length);
+          assert.isBelow(shared.left(), sweepStoreCalls + 100);
+          // What the retention sweep after it keeps: at least what the cap leaves.
+          assert.isAtLeast(shared.left(), 100);
         }),
       ),
     timeout,

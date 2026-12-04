@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
 import { slackHistoryFailures, slackHistoryWaitings } from "./slackHistoryFailures.ts";
-import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
+import { RetentionChoice, WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
 /**
  * The server paths for a workspace's channels. Each value is
@@ -147,6 +147,19 @@ export const Channel = Schema.TaggedStruct("Channel", {
         botPosts: Schema.optionalKey(Schema.Boolean),
       }),
     ),
+  ),
+  /**
+   * How long it keeps messages (`messageRetention.ts`): `own` is its own
+   * choice, set by an owner or admin, or `null` while it follows the
+   * workspace; `keep` is what it keeps, its own choice or the workspace's.
+   * Optional, so an answer from a server before it still reads, and an app
+   * before it ignores it.
+   */
+  messageRetention: Schema.optionalKey(
+    Schema.Struct({
+      own: Schema.NullOr(RetentionChoice),
+      keep: RetentionChoice,
+    }),
   ),
 });
 

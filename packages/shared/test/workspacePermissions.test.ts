@@ -13,6 +13,7 @@ import {
   canJoinChannel,
   canLeaveChannel,
   canChangeLinkPreviews,
+  canChangeMessageRetention,
   canDeleteMessage,
   canRemoveLinkPreview,
   deleteAsOf,
@@ -103,6 +104,15 @@ describe("the one-role permissions", () => {
       owner: true,
       admin: true,
       member: true,
+      guest: false,
+    });
+  });
+
+  it("choose how long messages are kept: the owner and admins", () => {
+    assert.deepStrictEqual(answers(canChangeMessageRetention), {
+      owner: true,
+      admin: true,
+      member: false,
       guest: false,
     });
   });

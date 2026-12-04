@@ -11,6 +11,7 @@ import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
 import { runSweepsApart } from "./hourlySweeps.ts";
+import { hourlyCallBudget, makeSweepBudget } from "./sweepBudget.ts";
 import { connectMessageFiles } from "./files/messageFilesBucket.ts";
 import { FileStore } from "./FileStore.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -36,6 +37,7 @@ import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slac
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
 import type { PictureCache } from "./pictureCache.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";
+import { makeRetentionSweep, noRetentionSweep } from "./messageRetentionSweep.ts";
 import { dnsOverHttpsResolver } from "./linkPreviews/dnsOverHttps.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
@@ -122,6 +124,7 @@ const makeDatabaseServices = (
     });
     return {
       databaseHealth: DatabaseHealth.fromDatabase(database),
+      retentionSweep: makeRetentionSweep(database),
       linkPreviews,
       auth: authFromBetterAuth(betterAuth),
       workspaces: Workspaces.fromDatabase(database),
@@ -151,6 +154,7 @@ const makeDatabaseServices = (
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
   databaseHealth: DatabaseHealth.none,
+  retentionSweep: noRetentionSweep,
   auth: Auth.unavailable,
   workspaces: Workspaces.unavailable,
   members: Members.unavailable,
@@ -248,6 +252,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       notificationSettings,
       routingNotes,
       linkPreviews,
+      retentionSweep,
       slack,
     } =
       serverDatabase.kind === "none"
@@ -286,22 +291,33 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // own: a failure of one never skips the other. Link previews sweep
       // the pages no message links any more, and the counts of fetches
       // whose window ended.
+      //
+      // The files sweep and the "Keep messages" sweep share one budget of
+      // calls a run (`sweepBudget.ts`), made afresh for each run, so their
+      // store calls and the rooms' notices stay inside the invocation's
+      // subrequest limit together.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
-        runSweepsApart([
-          sweepFiles(store, messageFiles),
-          customEmoji.sweep,
-          slack.sweep.pipe(
-            Effect.flatMap((changes) =>
-              Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
-                Effect.provideService(Rooms, rooms),
-                Effect.provideService(RoutingNotes, routingNotes),
+        Effect.suspend(() => {
+          const budget = makeSweepBudget(hourlyCallBudget);
+          return runSweepsApart([
+            sweepFiles(store, messageFiles, undefined, budget),
+            customEmoji.sweep,
+            slack.sweep.pipe(
+              Effect.flatMap((changes) =>
+                Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
+                  Effect.provideService(Rooms, rooms),
+                  Effect.provideService(RoutingNotes, routingNotes),
+                ),
               ),
             ),
-          ),
-          slack.sweepInbox,
-          slack.sweepHistory,
-          linkPreviews.sweep,
-        ]),
+            slack.sweepInbox,
+            slack.sweepHistory,
+            linkPreviews.sweep,
+            // "Keep messages" (`messageRetentionSweep.ts`): after the files
+            // sweep, so the bytes it leaves wait for the next run's.
+            retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+          ]);
+        }),
       );
     }
 

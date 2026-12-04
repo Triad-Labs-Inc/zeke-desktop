@@ -5,6 +5,7 @@ import {
   type ChannelOfMember,
   createChannel,
   type Database,
+  estimateChannelRetention,
   findChannelAccess,
   joinChannel,
   leaveChannel,
@@ -13,6 +14,8 @@ import {
   listPublicChannels,
   removeChannelMember,
   renameChannel,
+  type RetentionEstimate,
+  setChannelMessageRetention,
   type WorkspaceMember,
 } from "@zeke/db";
 import {
@@ -24,6 +27,7 @@ import {
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { Context, Effect } from "effect";
 import { memberNotFound } from "./Members.ts";
 import {
@@ -121,6 +125,25 @@ export class Channels extends Context.Service<
       name: string,
     ) => Effect.Effect<ChannelOfMember, ChannelWriteFailure | ChannelNameTaken>;
 
+    /**
+     * Sets the channel's own "Keep messages" (`null`: follow the
+     * workspace); owners and admins only, never for a conversation.
+     * `changed` says whether it moved.
+     */
+    readonly setMessageRetention: (
+      access: ChannelAccess,
+      keep: RetentionChoice | null,
+    ) => Effect.Effect<
+      { readonly channel: ChannelOfMember; readonly changed: boolean },
+      ChannelWriteFailure
+    >;
+
+    /** What the channel's own `keep` would delete now; owners and admins only. */
+    readonly estimateMessageRetention: (
+      access: ChannelAccess,
+      keep: RetentionChoice,
+    ) => Effect.Effect<RetentionEstimate, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
     /** The person joins a public channel. */
     readonly join: (access: ChannelAccess) => Effect.Effect<void, ChannelWriteFailure>;
 
@@ -156,6 +179,8 @@ export class Channels extends Context.Service<
     listPublic: () => Effect.fail(workspacesUnavailable),
     create: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
+    setMessageRetention: () => Effect.fail(workspacesUnavailable),
+    estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
     join: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
     listMembers: () => Effect.fail(workspacesUnavailable),
@@ -207,6 +232,19 @@ export class Channels extends Context.Service<
           Effect.catchTags({
             ...channelFailures,
             ChannelNameInUse: () => Effect.fail(channelNameTaken),
+          }),
+        ),
+
+      setMessageRetention: (access, keep) =>
+        run(setChannelMessageRetention(access, keep, lists)).pipe(
+          Effect.catchTags(channelFailures),
+        ),
+
+      estimateMessageRetention: (access, keep) =>
+        run(estimateChannelRetention(access, keep)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
           }),
         ),
 
