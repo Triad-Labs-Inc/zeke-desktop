@@ -1,5 +1,9 @@
 import type { AccountWorkspaces, WorkspaceChannelsView } from "@zeke/shared";
-import { type RetentionChoice, retentionForever } from "@zeke/shared/messageRetention";
+import {
+  effectiveRetention,
+  type RetentionChoice,
+  retentionForever,
+} from "@zeke/shared/messageRetention";
 
 /**
  * When `Messages` asks the cache to drop the runs that hold messages past
@@ -76,6 +80,7 @@ export const retentionCandidates = (
 ): ReadonlyArray<RetentionCandidate> =>
   accounts.flatMap((account) =>
     account.workspaces.map((workspace) => {
+      const own = workspace.messageRetention ?? retentionForever;
       const onScreen =
         channels !== null &&
         channels.accountId === account.accountId &&
@@ -84,11 +89,16 @@ export const retentionCandidates = (
         accountId: account.accountId,
         workspaceId: workspace.id,
         snapshot: {
-          own: workspace.messageRetention ?? retentionForever,
+          own,
+          // What each keeps now, from the workspace's current choice: the
+          // channel's `keep` is as old as its channel list.
           shown: onScreen
             ? channels.channels.map((channel) => ({
                 channelId: channel.id,
-                keep: channel.messageRetention?.keep ?? null,
+                keep:
+                  channel.messageRetention === undefined
+                    ? null
+                    : effectiveRetention(channel.messageRetention.own, own),
               }))
             : null,
         },

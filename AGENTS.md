@@ -3818,9 +3818,17 @@ of "shorter" are `lib/messageRetention.ts`. The traps:
   saved with the notice's sentence that call left
   (`MessageRetentionSaveAnswer`), which the IPC hands on, so the
   confirmation stays open saying why.
+- What a channel keeps is always its own choice, else its workspace's
+  current one (`effectiveRetention`; `channelKeepOf` in the window,
+  `keepOfCachedChannel` in the cache), never the channel's `keep`: the
+  server answered it with that channel list, which a change of the
+  workspace's choice does not bring again while another workspace is
+  selected, and a stale shorter one would drop history the server keeps.
 - Only a shorter choice asks first (`isShorterRetention`: later in
   `retentionChoices`); a channel's is compared by what it keeps now and
   what it would keep (following the workspace keeps the workspace's).
+  "Delete older messages" is off while the estimate counts, and on once
+  it answers, a failed one included, so an estimate never blocks it.
   The estimate is read only while the confirmation is open, once per
   request, kept nowhere, and a failure reads as `EstimateUnknown`: the
   words then say it without numbers.

@@ -1,6 +1,7 @@
 import type { MessageRetentionEstimateAnswerEncoded } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import {
+  effectiveRetention,
   type RetentionChoice,
   retentionChoices,
   retentionForever,
@@ -21,6 +22,34 @@ import {
  */
 export const isShorterRetention = (current: RetentionChoice, next: RetentionChoice) =>
   retentionChoices.indexOf(next) > retentionChoices.indexOf(current);
+
+/**
+ * What a channel keeps now: its own choice, else its workspace's current
+ * one (`workspaceKeep`, from the workspaces' view; `undefined` from a
+ * server before "Keep messages" reads as forever). A conversation always
+ * follows its workspace. `undefined` for a channel the server said nothing
+ * about (a server before it).
+ *
+ * Never the channel's `messageRetention.keep`: the server answered it with
+ * that channel list, which is not read again when the workspace's choice
+ * changes while another workspace is selected, so it can be stale.
+ */
+export const channelKeepOf = (
+  channel: {
+    readonly messageRetention?: { readonly own: RetentionChoice | null } | undefined;
+    readonly conversation?: unknown;
+  },
+  workspaceKeep: RetentionChoice | undefined,
+): RetentionChoice | undefined => {
+  const workspace = workspaceKeep ?? retentionForever;
+  // `null` (or absent) for a channel.
+  if (channel.conversation !== undefined && channel.conversation !== null) {
+    return workspace;
+  }
+  return channel.messageRetention === undefined
+    ? undefined
+    : effectiveRetention(channel.messageRetention.own, workspace);
+};
 
 /** "90 days", "Forever": a choice in words, for the select and the menu. */
 export const retentionChoiceWords = (choice: RetentionChoice) => retentionWords[choice];

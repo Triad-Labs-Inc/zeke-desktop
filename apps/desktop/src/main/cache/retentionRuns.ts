@@ -96,11 +96,19 @@ export const retentionPositionBelow = (
 };
 
 /**
- * What a cached channel keeps: its own row's `keep` when it says one (a
- * channel), else its workspace's (a conversation, or a row from a server
- * before it), else forever.
+ * What a cached channel keeps: its own choice when its row says one (a
+ * channel with a choice of its own), else its workspace's as the
+ * workspace's row says it now (a channel that follows the workspace, a
+ * conversation, or a row from a server before it), else forever.
+ *
+ * Never the channel row's `keep`: the server answered it with that channel
+ * list, and a change of the workspace's choice reaches the workspace's row
+ * (every workspace in the rail is listed again) without listing the
+ * channels of a workspace not selected again, so that `keep` can be stale:
+ * a `keep` of 30 days left from before the workspace chose a year would
+ * drop history the server still keeps.
  */
 export const keepOfCachedChannel = (
-  channelKeep: RetentionChoice | undefined,
+  own: RetentionChoice | null | undefined,
   workspaceKeep: RetentionChoice | undefined,
-): RetentionChoice => channelKeep ?? workspaceKeep ?? retentionForever;
+): RetentionChoice => own ?? workspaceKeep ?? retentionForever;

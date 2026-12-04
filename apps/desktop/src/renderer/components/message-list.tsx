@@ -1,7 +1,7 @@
 import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
 import { type ReactNode, useCallback, useMemo } from "react";
 import { isConversation, namesInWords, othersIn, placeName } from "../lib/conversations.ts";
-import { keptForLineOf } from "../lib/messageRetention.ts";
+import { channelKeepOf, keptForLineOf } from "../lib/messageRetention.ts";
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
@@ -334,10 +334,7 @@ function MessageList({
           />
         ) : null}
         <KeptForLine
-          line={keptForLineOf(
-            channel.messageRetention?.keep ??
-              (isConversation(channel) ? entry.workspace.messageRetention : undefined),
-          )}
+          line={keptForLineOf(channelKeepOf(channel, entry.workspace.messageRetention))}
         />
         <MessageBarContext value={bar}>
           <EditBoxContext value={place}>

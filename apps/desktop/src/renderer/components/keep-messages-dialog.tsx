@@ -28,7 +28,11 @@ import {
  * The estimate is read only while it is open (`estimateMessageRetention`),
  * once per request; its numbers show when they come, and until then, or
  * when they cannot be read, the words say it without numbers. "Delete
- * older messages" saves; the dialog stays open, the button pending, until
+ * older messages" is off while it counts, so nobody confirms a delete
+ * whose size is a moment from showing, and on once the answer is in,
+ * failed included: an estimate that cannot be read (offline, an older
+ * server) must never block the choice, and its words still say what will
+ * be deleted, without numbers. It saves; the dialog stays open, the button pending, until
  * the main process answers, and stays open saying why when it was not
  * saved.
  */
@@ -158,7 +162,11 @@ export function KeepMessagesDialog({
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" action={save}>
+          <AlertDialogAction
+            variant="destructive"
+            action={save}
+            disabled={shown !== null && answer === undefined}
+          >
             Delete older messages
           </AlertDialogAction>
         </AlertDialogFooter>

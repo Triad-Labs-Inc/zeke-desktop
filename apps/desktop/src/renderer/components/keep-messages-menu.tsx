@@ -1,9 +1,11 @@
 import {
+  effectiveRetention,
   isRetentionChoice,
   type RetentionChoice,
   retentionChoices,
   retentionForever,
 } from "@zeke/shared/messageRetention";
+import { useId } from "react";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { isShorterRetention, retentionChoiceWords } from "../lib/messageRetention.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -36,9 +38,12 @@ export function KeepMessagesMenu({
   channel: ChannelEntry;
   onAsk: (request: KeepMessagesRequest) => void;
 }) {
+  const footerId = useId();
   const own = channel.messageRetention?.own ?? null;
-  const keep = channel.messageRetention?.keep ?? retentionForever;
   const workspaceKeep = entry.workspace.messageRetention ?? retentionForever;
+  // Worked out from the workspace's current choice, never the channel's
+  // `keep`, which is as old as its channel list (`channelKeepOf`).
+  const keep = effectiveRetention(own, workspaceKeep);
   const following = "workspace";
   const save = (choice: RetentionChoice | null) =>
     window.zeke.setChannelMessageRetention(entry.accountId, entry.workspace.id, channel.id, choice);
@@ -70,7 +75,9 @@ export function KeepMessagesMenu({
           {retentionChoiceWords(keep)}
         </span>
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-56">
+      {/* The footer is no item, so the arrow keys never reach it: the list
+          is described by it, which a screen reader reads with the list. */}
+      <DropdownMenuSubContent className="w-56" aria-describedby={footerId}>
         <DropdownMenuRadioGroup value={own ?? following} onValueChange={choose}>
           <DropdownMenuRadioItem value={following} closeOnSelect>
             Workspace setting
@@ -84,7 +91,7 @@ export function KeepMessagesMenu({
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <p className="px-2 py-1.5 text-xs/4 text-muted-foreground">
+        <p id={footerId} className="px-2 py-1.5 text-xs/4 text-muted-foreground">
           Owners and admins only. Shortening asks first.
         </p>
       </DropdownMenuSubContent>

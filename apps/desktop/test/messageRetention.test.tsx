@@ -265,6 +265,11 @@ describe("Keep messages in Settings", () => {
     await chooseInSelect(user, page, "7 days");
     const dialog = await screen.findByRole("alertdialog", { name: "Keep messages for 7 days?" });
     expect(within(dialog).getByRole("status").textContent).toBe("Counting…");
+    // Nothing is confirmed while it counts.
+    expect(
+      within(dialog).getByRole<HTMLButtonElement>("button", { name: "Delete older messages" })
+        .disabled,
+    ).toBe(true);
     expect(dialog.textContent).toContain(
       "Messages older than 7 days will be deleted for everyone in Analytical Engine",
     );
@@ -286,6 +291,29 @@ describe("Keep messages in Settings", () => {
     );
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("lets the choice go on once an estimate that failed says it without numbers", async () => {
+    const zeke = renderApp({ estimate: () => Promise.reject(new Error("offline")) });
+    const page = await openMessagesSettings(zeke);
+    const user = userEvent.setup();
+    await chooseInSelect(user, page, "7 days");
+    const dialog = await screen.findByRole("alertdialog", { name: "Keep messages for 7 days?" });
+    const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
+      name: "Delete older messages",
+    });
+    await waitFor(() => expect(within(dialog).queryByRole("status")).toBeNull());
+    expect(confirm.disabled).toBe(false);
+    expect(dialog.textContent).toContain(
+      "Messages older than 7 days will be deleted for everyone in Analytical Engine",
+    );
+    await user.click(confirm);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(zeke.retentionCalls.at(-1)).toEqual({
+      name: "setWorkspaceMessageRetention",
+      workspaceId: engineId,
+      keep: "7d",
+    });
   });
 
   it("stays open saying why when the save failed", async () => {
@@ -338,7 +366,12 @@ describe("Keep messages in a channel's menu", () => {
       "7 days",
     ]);
     expect(items[0]?.getAttribute("aria-checked")).toBe("true");
-    expect(submenu.textContent).toContain("Owners and admins only. Shortening asks first.");
+    // The footer is no item: the list is described by it, for a screen reader.
+    const describedBy = submenu.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+      "Owners and admins only. Shortening asks first.",
+    );
   });
 
   it("saves a longer choice at once, and asks first for a shorter one", async () => {
@@ -382,6 +415,28 @@ describe("Keep messages in a channel's menu", () => {
     ]);
   });
 
+  it("follows a workspace change that arrives after its channel list", async () => {
+    // The channel list said 30 days while the workspace kept 30 days.
+    const zeke = renderApp({ workspaceKeep: "30d", channel: { own: null, keep: "30d" } });
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushWorkspaces(workspacesAs("owner", "1y")));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Channel actions" }));
+    const trigger = await screen.findByRole("menuitem", { name: /Keep messages/ });
+    expect(trigger.textContent).toContain("1 year");
+    await user.click(trigger);
+    const submenu = (await screen.findAllByRole("menu")).at(-1)!;
+    expect(
+      within(submenu).getByRole("menuitemradio", { name: /Workspace setting/ }).textContent,
+    ).toBe("Workspace setting· 1 year");
+    // Six months is shorter than the year it keeps now (though longer than
+    // the 30 days its channel list said): it asks first.
+    await user.click(within(submenu).getByRole("menuitemradio", { name: "6 months" }));
+    expect(
+      await screen.findByRole("alertdialog", { name: "Keep messages in #general for 6 months?" }),
+    ).toBeTruthy();
+  });
+
   it("is not offered to a member", async () => {
     renderApp({ role: "member", channel: { own: null, keep: "forever" } });
     const user = userEvent.setup();
@@ -395,6 +450,20 @@ describe("The line at the top of a channel's history", () => {
   it("says how long messages are kept, for everyone", async () => {
     renderApp({ role: "member", channel: { own: "30d", keep: "30d" }, withMessage: true });
     expect((await screen.findByText("Messages here are kept for 30 days")).tagName).toBe("P");
+  });
+
+  it("follows a workspace change that arrives after the channel list", async () => {
+    const zeke = renderApp({
+      role: "member",
+      workspaceKeep: "30d",
+      channel: { own: null, keep: "30d" },
+      withMessage: true,
+    });
+    await screen.findByText("Messages here are kept for 30 days");
+    act(() => zeke.pushWorkspaces(workspacesAs("member", "1y")));
+    expect(await screen.findByText("Messages here are kept for 1 year")).toBeTruthy();
+    act(() => zeke.pushWorkspaces(workspacesAs("member", "forever")));
+    await waitFor(() => expect(screen.queryByText(/kept for/)).toBeNull());
   });
 
   it("says nothing for Forever", async () => {

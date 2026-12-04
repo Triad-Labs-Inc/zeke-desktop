@@ -41,9 +41,12 @@ describe("the position below which a run holds no message with text", () => {
 });
 
 describe("what a cached channel keeps", () => {
-  it("is its own row's, else its workspace's, else forever", () => {
+  it("is its own choice, else its workspace's, else forever", () => {
     assert.strictEqual(keepOfCachedChannel("30d", "1y"), "30d");
+    assert.strictEqual(keepOfCachedChannel("forever", "7d"), "forever");
+    assert.strictEqual(keepOfCachedChannel(null, "1y"), "1y");
     assert.strictEqual(keepOfCachedChannel(undefined, "1y"), "1y");
+    assert.strictEqual(keepOfCachedChannel(null, undefined), "forever");
     assert.strictEqual(keepOfCachedChannel(undefined, undefined), "forever");
   });
 });
@@ -161,5 +164,22 @@ describe("what a workspace keeps, as the views say", () => {
       shown: [{ channelId: "general", keep: "30d" }],
     });
     assert.deepStrictEqual(loom?.snapshot, { own: "forever", shown: null });
+  });
+
+  it("works out what a channel that follows it keeps from its choice now", () => {
+    const list = channelsOf("30d");
+    // The channel list said 30 days; the workspace keeps 90 days now.
+    const following: WorkspaceChannelsView = {
+      ...list,
+      channels: list.channels.map((channel) => ({
+        ...channel,
+        messageRetention: { own: null, keep: "30d" },
+      })),
+    };
+    const [engine] = retentionCandidates(accounts("90d"), following);
+    assert.deepStrictEqual(engine?.snapshot, {
+      own: "90d",
+      shown: [{ channelId: "general", keep: "90d" }],
+    });
   });
 });

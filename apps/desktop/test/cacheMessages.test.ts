@@ -2333,6 +2333,33 @@ describe("a cached run past its channel's retention", () => {
     database.close();
   });
 
+  it("follows its workspace's choice now, not the keep its channel list said", () => {
+    const { database } = openFile();
+    // The channel list was read while the workspace kept 30 days.
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "30d" },
+    ]);
+    database.replaceChannels(engine, [
+      { ...general, messageRetention: { own: null, keep: "30d" } },
+    ]);
+    database.saveMessages(engine, generalId, newestOf([writtenAt(1, 50), writtenAt(2, 150)]));
+    // The workspace keeps them forever now; its channels were not listed again.
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "forever" },
+    ]);
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, generalId, 50)), 2);
+    // Shorter again: the run goes, whatever the stale keep says.
+    database.replaceChannels(engine, [
+      { ...general, messageRetention: { own: null, keep: "forever" } },
+    ]);
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "7d" },
+    ]);
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), [generalId]);
+    database.close();
+  });
+
   it("is kept while what is past the cutoff is deleted, or newer than it", () => {
     const { database } = openFile();
     database.replaceChannels(engine, [{ ...general, messageRetention: { own: "7d", keep: "7d" } }]);

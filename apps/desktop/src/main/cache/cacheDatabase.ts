@@ -1058,7 +1058,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     /**
      * Drops the run of every channel of `workspaceId` that still holds a
      * message with its text older than what the channel keeps
-     * (`retentionRuns.ts`): the channel's own `keep`, else the workspace's.
+     * (`retentionRuns.ts`): the channel's own choice, else the workspace's
+     * as its row says it now (`keepOfCachedChannel` says why never the
+     * channel row's `keep`).
      * `positionBelow` turns a choice into the position below which a run
      * must hold none (`undefined`: forever). Each run goes as `emptyRun`
      * drops one. Answers the channels whose runs it dropped.
@@ -1076,7 +1078,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           const channelId = textOf(row["id"]);
           // NULL: a conversation, or not said; read as `channels()` reads it.
           const own = decodeChannelRetention(jsonColumn(row["messageRetention"] ?? null));
-          const keep = keepOfCachedChannel(own?.keep, workspaceKeep);
+          const keep = keepOfCachedChannel(own?.own, workspaceKeep);
           const below = positionBelow(keep);
           const run = below === undefined ? undefined : runOf(workspaceId, channelId);
           if (
