@@ -15,6 +15,8 @@ export {
   ChannelVisibility,
   Conversation,
   ConversationPerson,
+  ConversationSlack,
+  ConversationSlackPerson,
   ConversationPersonGone,
   CreateChannelRequest,
   joinChannelPath,
@@ -34,8 +36,11 @@ export {
   isChannelName,
 } from "./channelNames.ts";
 export {
+  conversationCompanyOf,
   conversationTitle,
+  conversationTitleOf,
   type ConversationTitlePerson,
+  type ConversationTitleSlackPerson,
   isRememberedConversation,
   placeOfRememberedName,
   rememberedConversationName,

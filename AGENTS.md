@@ -3287,6 +3287,11 @@ Each file's header has the details; the traps:
   messages", NULL for not said) and a channel's (the JSON of `own` and
   `keep`, NULL for a conversation or not said), keeping every run and the
   queue: they only decide which runs `dropRunsPastRetention` drops.
+  Layout 21 adds a message's `only_in_zeke` (INTEGER NOT NULL DEFAULT 0),
+  keeping every run and the queue: it moves with `change`, is cleared at
+  the same `change` when a fresh page drops it (e.g. after a DM unlinks)
+  because the flag is derived at read time rather than stored on the
+  message row, and is cleared to 0 on tombstones.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -4169,6 +4174,18 @@ the steps are the header of
     channel read marks). `slackReadCandidatesStatement`
     (`slackReadsFromSlack.ts`) includes opted-in DMs via PK-indexed left
     joins on `slack_dm_syncs` and `slack_dm_sync_links`.
+  - **Shared wire, desktop main & SQLite cache:** `Conversation` /
+    `ConversationView` carry optional `slackPeople` and `slack` metadata
+    (serialized in `apps/server/src/channelLists.ts`, with `memberCount`
+    including Slack-only participants), and `MessageView` carries
+    `onlyInZeke`. `canPostInConversation` and `canAddPeopleToConversation`
+    in `packages/shared/src/workspacePermissions.ts` mirror the synced-DM
+    and Slack-only rules client-side for the window and `Channels`, while
+    the server continues enforcing through `checkConversationPerson` and
+    `addConversationPeople`. Workspace Slack mutations in `Slack.ts` are
+    serialized per account and workspace and reload if a live refresh
+    interleaved, and failed own-account disconnects retain `removeCopies`
+    for retry. Cache layout 21 persists `messages.only_in_zeke`.
 - The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
   the rules, `slack/slackBotMembership.ts` makes the calls; only with
   `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or

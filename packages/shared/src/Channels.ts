@@ -181,6 +181,36 @@ export const ConversationPerson = Schema.Struct({
 export type ConversationPerson = typeof ConversationPerson.Type;
 
 /**
+ * One person of a conversation who is only in Slack (a teammate who has not
+ * joined Zeke, or an external Slack Connect contact). Never invited or made
+ * a workspace member.
+ */
+export const ConversationSlackPerson = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  external: Schema.Boolean,
+  company: Schema.NullOr(Schema.String),
+});
+
+export type ConversationSlackPerson = typeof ConversationSlackPerson.Type;
+
+/**
+ * Active Slack DM sync metadata for a conversation, when synced with a Slack
+ * direct message (`im`) or group DM (`mpim`). Optional on `Conversation` so
+ * older servers and caches still decode cleanly.
+ */
+export const ConversationSlack = Schema.Struct({
+  kind: Schema.Literals(["im", "mpim"]),
+  external: Schema.Boolean,
+  broughtInByUserId: Schema.NullOr(Schema.String),
+  broughtInByName: Schema.NullOr(Schema.String),
+  linkedAt: Schema.DateTimeUtcFromString,
+  history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+});
+
+export type ConversationSlack = typeof ConversationSlack.Type;
+
+/**
  * A conversation as one of its people sees it. `people` is all of them, the
  * signed-in person included, so a person's notes (their conversation with
  * only themselves) has exactly one. Its id is a channel id: its messages
@@ -189,6 +219,10 @@ export type ConversationPerson = typeof ConversationPerson.Type;
 export const Conversation = Schema.TaggedStruct("Conversation", {
   id: ChannelId,
   people: Schema.Array(ConversationPerson),
+  /** Slack-only participants (teammates not in Zeke and external Slack Connect contacts), by name. */
+  slackPeople: Schema.optionalKey(Schema.Array(ConversationSlackPerson)),
+  /** Active Slack DM sync metadata, or `null` for a plain Zeke conversation. */
+  slack: Schema.optionalKey(Schema.NullOr(ConversationSlack)),
   /** When its newest entry was saved, or `null` while it has none. */
   lastEntryAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   /**

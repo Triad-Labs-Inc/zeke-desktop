@@ -280,6 +280,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(!deleted && message.slackNotSent === true && message.slackNotSentReason !== undefined
       ? { slackNotSentReason: message.slackNotSentReason }
       : {}),
+    ...(!deleted && message.onlyInZeke === true ? { onlyInZeke: true as const } : {}),
     // Missing for none, as the view says; a deleted message has none.
     ...(deleted || message.slackFiles === undefined || message.slackFiles.length === 0
       ? {}
@@ -427,13 +428,17 @@ const summaryAfterCopy = (
  * reply's `change` does not count: `known` takes the excerpt `incoming`
  * was read with, as the cache's `insert` does (an excerpt read before an
  * edit or a delete of the parent is written again by the catch-up of
- * changes, which the page that brought it starts).
+ * changes, which the page that brought it starts). Likewise, `onlyInZeke`
+ * is derived at read time from live DM sync state without bumping `change`,
+ * so at equal `change` a non-deleted `known` takes `incoming`'s
+ * `onlyInZeke`.
  */
 export const newerMessage = (
   known: MessageViewEncoded,
   incoming: MessageViewEncoded,
   accountId: string,
   dropped: DroppedMessages,
+  preferIncomingOnlyInZeke = true,
 ): MessageViewEncoded => {
   if (incoming.change > known.change) {
     const thread = summaryAfterCopy(known, incoming, accountId, dropped);
@@ -447,15 +452,34 @@ export const newerMessage = (
     incoming.files !== undefined && bringsMedia(excerpted, incoming)
       ? { ...excerpted, files: incoming.files }
       : excerpted;
-  const base =
+  const withSlackFiles =
     incoming.slackFiles !== undefined && bringsSlackReasons(withMedia, incoming)
       ? { ...withMedia, slackFiles: incoming.slackFiles }
       : withMedia;
+  const base =
+    preferIncomingOnlyInZeke && incoming.change === known.change && !withSlackFiles.deleted
+      ? withOnlyInZeke(withSlackFiles, incoming.onlyInZeke)
+      : withSlackFiles;
   if (!bringsSummaryWhole(known, incoming, dropped)) {
     return base;
   }
   const thread = outrightSummary(incoming.thread, known.thread, accountId);
   return thread === base.thread ? base : { ...base, thread };
+};
+
+/** Reconciles `onlyInZeke` without allocating when unchanged, omitting the key when absent. */
+const withOnlyInZeke = (
+  message: MessageViewEncoded,
+  onlyInZeke: true | undefined,
+): MessageViewEncoded => {
+  if ((message.onlyInZeke === true) === (onlyInZeke === true)) {
+    return message;
+  }
+  if (onlyInZeke === true) {
+    return { ...message, onlyInZeke: true };
+  }
+  const { onlyInZeke: _dropped, ...rest } = message;
+  return rest;
 };
 
 /** How many of a message's files say what media they are. */
@@ -767,7 +791,9 @@ export const withSummariesKeptFrom = (
     if (kept?.id !== message.id) {
       return;
     }
-    const base = newerMessage(message, kept, accountId, dropped);
+    // `message` is the fresher read when both have the same `change`, so its
+    // read-time `onlyInZeke` flag wins over `kept`'s (`preferIncomingOnlyInZeke = false`).
+    const base = newerMessage(message, kept, accountId, dropped, false);
     // The kept copy, newer, decided the summary in `newerMessage`; else
     // the page's copy is the one that may bring it whole over the kept.
     const merged =

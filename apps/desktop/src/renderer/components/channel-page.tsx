@@ -216,7 +216,10 @@ export function ChannelPage({
       : undefined;
   const addable =
     conversation !== undefined &&
-    canAddPeopleToConversation({ isNotes: conversation.conversation.isNotes })
+    canAddPeopleToConversation({
+      isNotes: conversation.conversation.isNotes,
+      slackPeople: conversation.conversation.slackPeople,
+    })
       ? conversation
       : undefined;
   const hideable =

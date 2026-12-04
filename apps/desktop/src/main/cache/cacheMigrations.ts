@@ -489,6 +489,19 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE channels ADD COLUMN message_retention TEXT;
     `);
   },
+  (database) => {
+    // Slack DMs "Only in Zeke". `only_in_zeke`, on a message's row,
+    // is 1 when the message was written in Zeke inside a synced Slack DM while
+    // its author did not have personal DM sync active (`Message.onlyInZeke`),
+    // 0 otherwise. Moves with `change` (and clears when a fresh page at the
+    // same `change` no longer marks it, e.g. after unlinking).
+    //
+    // Runs and the send queue are kept: no released server sent `onlyInZeke`
+    // before this layout, so 0 is right for every row of layout 20.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN only_in_zeke INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 /**

@@ -600,19 +600,26 @@ export const canConverse = (people: ReadonlyArray<PersonForConversation>) =>
  * one-to-one with one row of people). The larger set must pass
  * {@link canConverse} too.
  */
-export const canAddPeopleToConversation = (input: { readonly isNotes: boolean }) => !input.isNotes;
+export const canAddPeopleToConversation = (input: {
+  readonly isNotes: boolean;
+  readonly slackPeople?: ReadonlyArray<unknown> | undefined;
+}) => !input.isNotes && (input.slackPeople === undefined || input.slackPeople.length === 0);
 
 /** Hiding a conversation from one's own list: anyone in it, but never one's notes (`isNotes` as above). */
 export const canHideConversation = (input: { readonly isNotes: boolean }) => !input.isNotes;
 
 /**
- * Posting in a conversation, for someone in it: always, except in a
- * one-to-one whose other person is no longer an active member of the
- * workspace, where nobody would read it. In a group the others keep
- * writing. `people` is everyone its people key names, the poster
- * included, so an account deleted since still counts, as not in the
- * workspace.
+ * Posting in a conversation, for someone in it: always, except in a plain
+ * Zeke one-to-one whose other person is no longer an active member of the
+ * workspace, where nobody would read it. In a group, or in a synced Slack
+ * DM (or a DM with Slack-only participants), the others keep writing.
  */
 export const canPostInConversation = (input: {
   readonly people: ReadonlyArray<{ readonly isInWorkspace: boolean }>;
-}) => input.people.length !== 2 || input.people.every((person) => person.isInWorkspace);
+  readonly slack?: { readonly kind: "im" | "mpim" } | null | undefined;
+  readonly slackPeople?: ReadonlyArray<{ readonly id: string }> | undefined;
+}) =>
+  input.slack != null ||
+  (input.slackPeople !== undefined && input.slackPeople.length > 0) ||
+  input.people.length !== 2 ||
+  input.people.every((person) => person.isInWorkspace);

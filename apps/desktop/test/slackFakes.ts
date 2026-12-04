@@ -180,6 +180,24 @@ export const installSlackRoutes = (server: FakeServer) => {
       undefined | { readonly status: number; readonly tag: string; readonly message?: string },
     /** "Auto-sync new channels" per workspace, once a test sets it (else the key is left out). */
     autoSyncOn: new Map<string, boolean>(),
+    /** Workspace "Let people bring their own direct messages" policy, once a test sets it. */
+    dmSyncAllowed: new Map<string, boolean>(),
+    /** Personal DM sync view per `${workspaceId}/${userId}`, once a test sets it. */
+    dmSyncStates: new Map<
+      string,
+      {
+        readonly state: "off" | "active" | "removing" | "revoked";
+        readonly revokedReason: "account" | "permission" | null;
+        readonly hasScopes: boolean;
+        readonly discovering: boolean;
+        readonly totalConversations: number;
+        readonly syncedConversations: number;
+        readonly removingConversations: number;
+      }
+    >(),
+    /** A refusal `POST …/slack/dms/start` answers with while set. */
+    dmStartRefusal: undefined as
+      undefined | { readonly status: number; readonly tag: string; readonly message?: string },
     /** The held and auto-synced channels per workspace, as `GET …/auto-sync` answers them. */
     autoSyncChannels: new Map<string, Array<FakeSlackChannel>>(),
     /** Each auto-sync decision's body, as sent. */
@@ -208,24 +226,43 @@ export const installSlackRoutes = (server: FakeServer) => {
   const connectionOf = (workspaceId: string, userId: string) => {
     const known = connections.get(workspaceId);
     const autoSyncOn = routes.autoSyncOn.get(workspaceId);
+    const dmSyncAllowed = routes.dmSyncAllowed.get(workspaceId);
     const role = server.workspaces
       .find((candidate) => candidate.id === workspaceId)
       ?.roles.get(userId);
     const workspace =
-      known === undefined || autoSyncOn === undefined || known.status !== "connected"
+      known === undefined || known.status !== "connected"
         ? known
         : {
             ...known,
-            autoSync: {
-              on: autoSyncOn,
-              ...(role !== undefined && canManageSlack(role) ? { canChange: true as const } : {}),
-            },
+            ...(autoSyncOn === undefined
+              ? {}
+              : {
+                  autoSync: {
+                    on: autoSyncOn,
+                    ...(role !== undefined && canManageSlack(role)
+                      ? { canChange: true as const }
+                      : {}),
+                  },
+                }),
+            ...(dmSyncAllowed === undefined
+              ? {}
+              : {
+                  dmSync: {
+                    allowed: dmSyncAllowed,
+                    ...(role !== undefined && canManageSlack(role)
+                      ? { canChange: true as const }
+                      : {}),
+                  },
+                }),
           };
     const account = accounts.get(`${workspaceId}/${userId}`);
+    const personalDmSync = routes.dmSyncStates.get(`${workspaceId}/${userId}`);
     const listed = people.get(workspaceId);
     const read = slackChannels.get(workspaceId);
     return {
       ...(read === undefined ? {} : { channels: { count: read.length } }),
+      ...(personalDmSync === undefined ? {} : { dmSync: personalDmSync }),
       _tag: "SlackConnection",
       available: routes.available,
       workspace: workspace === undefined ? null : { ...workspace, connectedAt },
@@ -260,7 +297,7 @@ export const installSlackRoutes = (server: FakeServer) => {
   server.answer = async (input, init) => {
     const url = requestUrl(input);
     const workspaceMatch =
-      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot|auto-sync|auto-sync\/[^/]+))?$/.exec(
+      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot|auto-sync|auto-sync\/[^/]+|dms|dms\/start|dms\/stop))?$/.exec(
         url.pathname,
       );
     if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
@@ -597,6 +634,86 @@ export const installSlackRoutes = (server: FakeServer) => {
           : {}),
       });
     }
+    if (action === "dms") {
+      if (method !== "PUT" || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      const allowed = field(JSON.parse(body ?? "{}"), "allowed");
+      if (typeof allowed !== "boolean") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      routes.dmSyncAllowed.set(workspaceId, allowed);
+      if (!allowed) {
+        for (const [key, entry] of routes.dmSyncStates.entries()) {
+          if (key.startsWith(`${workspaceId}/`) && entry.state === "active") {
+            routes.dmSyncStates.set(key, { ...entry, state: "off", discovering: false });
+          }
+        }
+      }
+      return json(200, connectionOf(workspaceId, user.id));
+    }
+    if (action === "dms/start") {
+      if (method !== "POST" || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (routes.dmStartRefusal !== undefined) {
+        return json(routes.dmStartRefusal.status, {
+          _tag: routes.dmStartRefusal.tag,
+          message: routes.dmStartRefusal.message ?? "No.",
+        });
+      }
+      if (routes.dmSyncAllowed.get(workspaceId) === false) {
+        return json(403, { _tag: "SlackDmSyncDisabled", message: "Turned off by an admin." });
+      }
+      const key = `${workspaceId}/${user.id}`;
+      if (accounts.get(key) !== "connected") {
+        return json(403, {
+          _tag: "SlackAccountNeeded",
+          message: "Connect your Slack account first.",
+        });
+      }
+      const existing = routes.dmSyncStates.get(key);
+      if (existing !== undefined && !existing.hasScopes) {
+        return json(409, { _tag: "SlackDmScopesMissing", message: "Reconnect Slack." });
+      }
+      if (existing?.state === "removing") {
+        return json(409, { _tag: "SlackDmSyncRemoving", message: "Removing copies." });
+      }
+      routes.dmSyncStates.set(key, {
+        state: "active",
+        revokedReason: null,
+        hasScopes: true,
+        discovering: true,
+        totalConversations: existing?.totalConversations ?? 0,
+        syncedConversations: existing?.syncedConversations ?? 0,
+        removingConversations: 0,
+      });
+      return json(200, connectionOf(workspaceId, user.id));
+    }
+    if (action === "dms/stop") {
+      if (method !== "POST" || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      const removeCopies = field(JSON.parse(body ?? "{}"), "removeCopies");
+      if (typeof removeCopies !== "boolean") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      const key = `${workspaceId}/${user.id}`;
+      const existing = routes.dmSyncStates.get(key);
+      routes.dmSyncStates.set(key, {
+        state: removeCopies ? "removing" : "off",
+        revokedReason: null,
+        hasScopes: existing?.hasScopes ?? true,
+        discovering: false,
+        totalConversations: existing?.totalConversations ?? 0,
+        syncedConversations: existing?.syncedConversations ?? 0,
+        removingConversations: removeCopies ? 2 : 0,
+      });
+      return json(200, connectionOf(workspaceId, user.id));
+    }
     if (method !== "POST" || headers["content-type"] !== "application/json") {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
     }
@@ -631,6 +748,13 @@ export const installSlackRoutes = (server: FakeServer) => {
       }
       if (purpose === "own" && connections.get(workspaceId)?.status !== "connected") {
         return json(409, { _tag: "SlackNotConnected", message: "Not connected." });
+      }
+      if (
+        purpose === "own" &&
+        field(parsedStart, "dms") === true &&
+        routes.dmSyncAllowed.get(workspaceId) === false
+      ) {
+        return json(403, { _tag: "SlackDmSyncDisabled", message: "Turned off by an admin." });
       }
       const number = attempts.length + 1;
       const code = `FakeFinishCode${String(number).padStart(29, "0")}`;

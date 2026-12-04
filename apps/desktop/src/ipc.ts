@@ -117,6 +117,9 @@ export const IpcChannel = {
   reportSlackAutoSyncShown: "slack:report-auto-sync-shown",
   setSlackAutoSync: "slack:set-auto-sync",
   decideSlackAutoSync: "slack:decide-auto-sync",
+  setSlackDmPolicy: "slack:set-dm-policy",
+  startSlackDmSync: "slack:start-dm-sync",
+  stopSlackDmSync: "slack:stop-dm-sync",
   slackLinkChoices: "slack:link-choices",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
@@ -324,6 +327,9 @@ export const slackChannels = [
   IpcChannel.reportSlackAutoSyncShown,
   IpcChannel.setSlackAutoSync,
   IpcChannel.decideSlackAutoSync,
+  IpcChannel.setSlackDmPolicy,
+  IpcChannel.startSlackDmSync,
+  IpcChannel.stopSlackDmSync,
   IpcChannel.slackLinkChoices,
 ] as const;
 
@@ -708,15 +714,37 @@ export interface ZekeApi {
   /**
    * Starts connecting the person's own Slack account: Slack opens in the
    * system browser. `emoji` also asks Slack for leave to read the
-   * workspace's custom emoji, for an owner's or admin's import.
+   * workspace's custom emoji; `dms` asks for personal DM sync scopes.
    */
   connectOwnSlack(
     accountId: string,
     workspaceId: string,
     emoji?: boolean,
+    dms?: boolean,
   ): Promise<SlackViewEncoded>;
-  /** Disconnects the person's own Slack account in the workspace on screen. */
-  disconnectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /**
+   * Disconnects the person's own Slack account in the workspace on screen.
+   * `removeCopies` also removes their exclusive Slack-origin DM copies.
+   */
+  disconnectOwnSlack(
+    accountId: string,
+    workspaceId: string,
+    removeCopies?: boolean,
+  ): Promise<SlackViewEncoded>;
+  /** Turns workspace "Let people bring their own direct messages" on or off (owners and admins). */
+  setSlackDmPolicy(
+    accountId: string,
+    workspaceId: string,
+    allowed: boolean,
+  ): Promise<SlackViewEncoded>;
+  /** Starts personal Slack DM sync for the signed-in member. */
+  startSlackDmSync(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Stops personal Slack DM sync for the signed-in member, optionally removing copies. */
+  stopSlackDmSync(
+    accountId: string,
+    workspaceId: string,
+    removeCopies: boolean,
+  ): Promise<SlackViewEncoded>;
   /** Reads the people from Slack again. Owners and admins. */
   refreshSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
   /**

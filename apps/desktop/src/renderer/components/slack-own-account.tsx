@@ -151,7 +151,11 @@ export function OwnAccountRow({
           text={view.disconnectAccountFailure}
           announce={announceDisconnectFailure}
           onTryAgain={() =>
-            void slack.act(() => window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId))
+            void slack.act(() =>
+              view.disconnectAccountRemoveCopies
+                ? window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId, true)
+                : window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId),
+            )
           }
         />
       )}

@@ -1,5 +1,5 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
-import { conversationTitle } from "@zeke/shared/conversationTitles";
+import { conversationTitleOf } from "@zeke/shared/conversationTitles";
 
 /**
  * How the window names conversations (direct messages) and what it says
@@ -50,7 +50,7 @@ export function otherOfOneToOne(conversation: ConversationEntry, viewerId: strin
  */
 export function placeName(channel: ChannelEntry, viewerId: string): string {
   return isConversation(channel)
-    ? conversationTitle(channel.conversation.people, viewerId)
+    ? conversationTitleOf(channel.conversation, viewerId)
     : `#${channel.name}`;
 }
 

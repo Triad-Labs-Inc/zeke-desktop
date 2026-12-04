@@ -173,6 +173,32 @@ const makeSlack = ({ build }: SlackSettings) =>
     const followLock = yield* Semaphore.make(1);
     // One finish at a time: a link and a paste of the same code race.
     const finishLock = yield* Semaphore.make(1);
+    // One workspace-connection mutation at a time per account and workspace,
+    // so overlapping actions (e.g. start then stop DM sync, or disconnect)
+    // run in request order and a delayed earlier response cannot overwrite a
+    // newer state.
+    const actionLocks = new Map<string, Semaphore.Semaphore>();
+    const actionLocksLock = yield* Semaphore.make(1);
+    const withWorkspaceActionLock = <A, E>(
+      accountId: string,
+      workspaceId: string,
+      effect: Effect.Effect<A, E>,
+    ) =>
+      Effect.gen(function* () {
+        const key = workspaceKey(accountId, workspaceId);
+        const lock = yield* Semaphore.withPermit(actionLocksLock)(
+          Effect.gen(function* () {
+            const existing = actionLocks.get(key);
+            if (existing !== undefined) {
+              return existing;
+            }
+            const created = yield* Semaphore.make(1);
+            actionLocks.set(key, created);
+            return created;
+          }),
+        );
+        return yield* Semaphore.withPermit(lock)(effect);
+      });
 
     const view: Effect.Effect<SlackView> = Ref.get(state).pipe(
       Effect.map((current) => ({
@@ -301,6 +327,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       workspaceId: string,
       purpose: SlackConnectPurpose = "workspace",
       emoji = false,
+      dms = false,
     ) =>
       Effect.gen(function* () {
         /** Whether the connection in progress is still this start's. */
@@ -324,7 +351,7 @@ const makeSlack = ({ build }: SlackSettings) =>
           started: { accountId, workspaceId, attemptId: undefined, stage: "opening", purpose },
         }));
         const answer = yield* server
-          .startSlackConnect(session.token, workspaceId, build, purpose, emoji)
+          .startSlackConnect(session.token, workspaceId, build, purpose, emoji, dms)
           .pipe(Effect.result);
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(
@@ -552,99 +579,103 @@ const makeSlack = ({ build }: SlackSettings) =>
       notice: null,
     }));
 
-    const disconnect = (accountId: string, workspaceId: string) =>
-      Effect.gen(function* () {
-        yield* setNotice(null);
-        const session = yield* sessionFor(accountId, workspaceId);
-        if (session === undefined) {
-          return;
-        }
-        yield* updateState((current) =>
-          withActionOut(current, "disconnecting", accountId, workspaceId, true),
-        );
-        const answer = yield* server
-          .disconnectSlack(session.token, workspaceId)
-          .pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
-          yield* updateState((current) =>
-            withConnection(
-              withActionOut(current, "disconnecting", accountId, workspaceId, false),
-              accountId,
-              workspaceId,
-              fieldsOf(answer.success),
-            ),
-          );
-          return;
-        }
-        yield* Effect.logWarning(`Disconnecting Slack failed: ${describeFailure(answer.failure)}`);
-        yield* updateState((current) => ({
-          ...withActionOut(current, "disconnecting", accountId, workspaceId, false),
-          notice: isOnScreen(current, accountId, workspaceId)
-            ? noticeFor(answer.failure)
-            : current.notice,
-        }));
-        yield* afterRefusal(session, workspaceId, answer.failure);
-      });
-
     /**
      * Runs an action on the workspace on screen that answers its
-     * connection (a disconnect of the person's own account, a Refresh from
-     * Slack, a turn of "New Slack channels"), kept out for that workspace
-     * meanwhile. A failure stays on the row it was taken from, for Try
-     * again (`withActionFailed`).
+     * connection (disconnecting the workspace, disconnecting the person's
+     * own account, Refresh from Slack, turning "New Slack channels" or
+     * workspace DM policy, or starting/stopping personal DM sync),
+     * serialized per account and workspace and kept out for that workspace
+     * meanwhile. If a connection reload started while the call was in
+     * flight, the action triggers a fresh reload instead of installing a
+     * potentially older snapshot. Workspace disconnect reports failure as
+     * the page notice; other actions keep it on their row (`withActionFailed`).
      */
     const runWorkspaceAction = (
-      action: "disconnectingAccount" | "refreshing" | "switchingAutoSync",
+      action:
+        | "disconnecting"
+        | "disconnectingAccount"
+        | "refreshing"
+        | "switchingAutoSync"
+        | "switchingDmPolicy"
+        | "switchingDmSync",
       accountId: string,
       workspaceId: string,
       call: (token: string) => Effect.Effect<SlackConnection, SlackCallFailure>,
-      failed: { readonly log: string; readonly notAllowed?: string; readonly on?: boolean },
+      failed: {
+        readonly log: string;
+        readonly notAllowed?: string;
+        readonly on?: boolean;
+        readonly removeCopies?: boolean;
+      },
     ) =>
-      Effect.gen(function* () {
-        yield* setNotice(null);
-        const session = yield* sessionFor(accountId, workspaceId);
-        if (session === undefined) {
-          return;
-        }
-        yield* updateState((current) =>
-          withActionOut(current, action, accountId, workspaceId, true),
-        );
-        const answer = yield* call(session.token).pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
+      withWorkspaceActionLock(
+        accountId,
+        workspaceId,
+        Effect.gen(function* () {
+          yield* setNotice(null);
+          const session = yield* sessionFor(accountId, workspaceId);
+          if (session === undefined) {
+            return;
+          }
           yield* updateState((current) =>
-            withConnection(
-              withActionOut(current, action, accountId, workspaceId, false),
-              accountId,
-              workspaceId,
-              fieldsOf(answer.success),
-            ),
+            withActionOut(current, action, accountId, workspaceId, true),
           );
-          return;
-        }
-        yield* Effect.logWarning(`${failed.log}: ${describeFailure(answer.failure)}`);
-        yield* updateState((current) =>
-          withActionFailed(
-            withActionOut(current, action, accountId, workspaceId, false),
-            action,
-            accountId,
-            workspaceId,
-            {
+          const loadBefore = (yield* Ref.get(state)).lastLoad;
+          const answer = yield* call(session.token).pipe(Effect.result);
+          if (Result.isSuccess(answer)) {
+            const needsReload = yield* modifyState((current) => {
+              const cleared = withActionOut(current, action, accountId, workspaceId, false);
+              if (current.lastLoad !== loadBefore) {
+                return [isOnScreen(current, accountId, workspaceId), cleared] as const;
+              }
+              return [
+                false,
+                withConnection(cleared, accountId, workspaceId, fieldsOf(answer.success)),
+              ] as const;
+            });
+            if (needsReload) {
+              yield* reload;
+            }
+            return;
+          }
+          yield* Effect.logWarning(`${failed.log}: ${describeFailure(answer.failure)}`);
+          yield* updateState((current) => {
+            const cleared = withActionOut(current, action, accountId, workspaceId, false);
+            if (action === "disconnecting") {
+              return {
+                ...cleared,
+                notice: isOnScreen(current, accountId, workspaceId)
+                  ? noticeFor(answer.failure)
+                  : current.notice,
+              };
+            }
+            return withActionFailed(cleared, action, accountId, workspaceId, {
               notice: noticeFor(answer.failure, failed.notAllowed),
               canRetry: answer.failure instanceof ServerUnreachable,
               ...(failed.on === undefined ? {} : { on: failed.on }),
-            },
-          ),
-        );
-        yield* afterRefusal(session, workspaceId, answer.failure);
-      });
+              ...(failed.removeCopies === undefined ? {} : { removeCopies: failed.removeCopies }),
+            });
+          });
+          yield* afterRefusal(session, workspaceId, answer.failure);
+        }),
+      );
 
-    const disconnectOwn = (accountId: string, workspaceId: string) =>
+    const disconnect = (accountId: string, workspaceId: string) =>
+      runWorkspaceAction(
+        "disconnecting",
+        accountId,
+        workspaceId,
+        (token) => server.disconnectSlack(token, workspaceId),
+        { log: "Disconnecting Slack failed" },
+      );
+
+    const disconnectOwn = (accountId: string, workspaceId: string, removeCopies = false) =>
       runWorkspaceAction(
         "disconnectingAccount",
         accountId,
         workspaceId,
-        (token) => server.disconnectSlackAccount(token, workspaceId),
-        { log: "Disconnecting a Slack account failed" },
+        (token) => server.disconnectSlackAccount(token, workspaceId, removeCopies),
+        { log: "Disconnecting a Slack account failed", removeCopies },
       );
 
     // The read goes on at the server; its `SlackChanged` loads the rest.
@@ -704,6 +735,37 @@ const makeSlack = ({ build }: SlackSettings) =>
         },
       ).pipe(Effect.andThen(Effect.forkIn(autoSync.reloadAutoSync, scope)), Effect.asVoid);
 
+    const setDmPolicy = (accountId: string, workspaceId: string, allowed: boolean) =>
+      runWorkspaceAction(
+        "switchingDmPolicy",
+        accountId,
+        workspaceId,
+        (token) => server.setSlackDmPolicy(token, workspaceId, allowed),
+        {
+          log: "Changing Slack DM policy failed",
+          notAllowed: slackNotices.notAllowedDmPolicy,
+          on: allowed,
+        },
+      );
+
+    const startDmSync = (accountId: string, workspaceId: string) =>
+      runWorkspaceAction(
+        "switchingDmSync",
+        accountId,
+        workspaceId,
+        (token) => server.startSlackDmSync(token, workspaceId),
+        { log: "Starting Slack DM sync failed", on: true },
+      );
+
+    const stopDmSync = (accountId: string, workspaceId: string, removeCopies: boolean) =>
+      runWorkspaceAction(
+        "switchingDmSync",
+        accountId,
+        workspaceId,
+        (token) => server.stopSlackDmSync(token, workspaceId, removeCopies),
+        { log: "Stopping Slack DM sync failed", on: false, removeCopies },
+      );
+
     const refresh = Effect.gen(function* () {
       yield* setNotice(null);
       const { target } = yield* Ref.get(state);
@@ -760,6 +822,9 @@ const makeSlack = ({ build }: SlackSettings) =>
       setAutoSyncShown: autoSync.setAutoSyncShown,
       setAutoSync,
       decideAutoSync: autoSync.decide,
+      setDmPolicy,
+      startDmSync,
+      stopDmSync,
       followBot: (follower: Effect.Effect<void>) =>
         Effect.sync(() => {
           botFollowers.push(follower);
@@ -786,6 +851,7 @@ export class Slack extends Context.Service<
       workspaceId: string,
       purpose?: SlackConnectPurpose,
       emoji?: boolean,
+      dms?: boolean,
     ): Effect.Effect<void>;
     /** A finish code, with its attempt, from a `<scheme>://slack` link (`appLinks.ts`). */
     receiveCode(code: SlackFinishCode): Effect.Effect<void>;
@@ -801,7 +867,11 @@ export class Slack extends Context.Service<
     /** Disconnects the workspace on screen from Slack. */
     disconnect(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Disconnects the person's own Slack account in the workspace on screen. */
-    disconnectOwn(accountId: string, workspaceId: string): Effect.Effect<void>;
+    disconnectOwn(
+      accountId: string,
+      workspaceId: string,
+      removeCopies?: boolean,
+    ): Effect.Effect<void>;
     /** Reads the people from Slack again (owners and admins). */
     refreshFromSlack(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
@@ -861,6 +931,12 @@ export class Slack extends Context.Service<
     setAutoSyncShown(accountId: string, workspaceId: string, shown: boolean): Effect.Effect<void>;
     /** Turns "New Slack channels" on or off (owners and admins). */
     setAutoSync(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
+    /** Turns workspace "Let people bring their own direct messages" on or off (owners and admins). */
+    setDmPolicy(accountId: string, workspaceId: string, allowed: boolean): Effect.Effect<void>;
+    /** Starts personal Slack DM sync for the signed-in member. */
+    startDmSync(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /** Stops personal Slack DM sync for the signed-in member, optionally removing copies. */
+    stopDmSync(accountId: string, workspaceId: string, removeCopies: boolean): Effect.Effect<void>;
     /**
      * Decides for a held or auto-synced Slack channel (the tab's `id`):
      * link, create under a name, dismiss, or Undo (owners and admins).

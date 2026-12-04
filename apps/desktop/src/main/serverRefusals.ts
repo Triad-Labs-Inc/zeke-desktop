@@ -28,6 +28,9 @@ import {
   SlackAutoSyncNotFound,
   SlackChannelNotFound,
   SlackConnectNotFound,
+  SlackDmScopesMissing,
+  SlackDmSyncDisabled,
+  SlackDmSyncRemoving,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
@@ -320,6 +323,21 @@ export const slackAutoSyncKept = new SlackAutoSyncKept({ message: "The channel s
 
 /** Only unlinking answers it: no such link. */
 export const slackLinkNotFound = new SlackLinkNotFound({ message: "No such link." });
+
+/** An owner or admin turned off Slack DM sync for this workspace. */
+export const slackDmSyncDisabled = new SlackDmSyncDisabled({
+  message: "Direct message sync is turned off for this workspace.",
+});
+
+/** The person's connected Slack account has not granted the DM scopes yet. */
+export const slackDmScopesMissing = new SlackDmScopesMissing({
+  message: "Reconnect Slack to grant direct message access.",
+});
+
+/** Previous Slack DM copies are still being removed for this person. */
+export const slackDmSyncRemoving = new SlackDmSyncRemoving({
+  message: "Still removing your earlier Slack direct message copies.",
+});
 
 /** Only the custom emoji routes answer it: no such emoji of the workspace (gone, never there). */
 export const customEmojiNotFound = new CustomEmojiNotFound({ message: "No such emoji." });

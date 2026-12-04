@@ -159,6 +159,13 @@ const fromSlackOf = (message: Message) => (message.fromSlack === true ? 1 : 0);
 const slackNotSentOf = (message: Message) =>
   slackNotSentCode(message.slackNotSent === true, message.slackNotSentReason ?? null);
 
+/**
+ * Whether a message was written in Zeke inside a synced Slack DM without
+ * going to Slack, as its column holds it (0 for tombstones and everything else).
+ */
+const onlyInZekeOf = (message: Message) =>
+  deletedAtOf(message) === null && message.onlyInZeke === true ? 1 : 0;
+
 /** The `slack_not_sent` column read back as the message's fields, none when not. */
 const slackNotSentFields = (column: SQLOutputValue | undefined) => {
   const notSent = slackNotSentOfCode(column);
@@ -291,7 +298,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
   m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
-  m.slack_not_sent, m.slack_files, m.position, m.link_previews`;
+  m.slack_not_sent, m.only_in_zeke, m.slack_files, m.position, m.link_previews`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -346,9 +353,9 @@ export const messageRowStatements = {
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
-       copied_from_slack, slack_not_sent, slack_files, position, link_previews)
+       copied_from_slack, slack_not_sent, only_in_zeke, slack_files, position, link_previews)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)
+      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -359,6 +366,8 @@ export const messageRowStatements = {
       open_in_slack = iif(excluded.change > change, excluded.open_in_slack, open_in_slack),
       from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
       slack_not_sent = iif(excluded.change > change, excluded.slack_not_sent, slack_not_sent),
+      -- Derived at read time from live DM sync state, so unlinking clears it at the same change.
+      only_in_zeke = iif(excluded.change >= change, excluded.only_in_zeke, only_in_zeke),
       slack_files = iif(excluded.change > change OR ${bringsSlackReasons}, excluded.slack_files,
         slack_files),
       link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
@@ -379,7 +388,8 @@ export const messageRowStatements = {
       AND (excluded.change > change OR ?26 = 1
         OR (excluded.change = change
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
-            OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author))
+            OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author
+            OR only_in_zeke IS NOT excluded.only_in_zeke))
         OR ${bringsMedia}
         OR ${bringsSlackReasons}
         OR parent_excerpt IS NOT excluded.parent_excerpt
@@ -398,7 +408,7 @@ export const messageRowStatements = {
   applyChange: `UPDATE messages
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
-      open_in_slack = ?, from_slack = ?, slack_not_sent = ?,
+      open_in_slack = ?, from_slack = ?, slack_not_sent = ?, only_in_zeke = ?,
       slack_files = ?, link_previews = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // A parent's summary from a copy that brings it whole, back as much as
@@ -460,7 +470,7 @@ export const messageRowStatements = {
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
       reactions, files_not_copied, slack_author, open_in_slack, from_slack, slack_not_sent,
-      slack_files, link_previews
+      only_in_zeke, slack_files, link_previews
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -570,6 +580,7 @@ const messageOfRow = (channelId: string, row: Row) => ({
   ...(row["from_slack"] === 1 ? { fromSlack: true } : {}),
   // Left out when not, as the server leaves it out.
   ...slackNotSentFields(row["slack_not_sent"]),
+  ...(row["only_in_zeke"] === 1 ? { onlyInZeke: true } : {}),
   // Left out with none, as the server leaves them out.
   ...(row["slack_files"] === null || row["slack_files"] === undefined
     ? {}
@@ -747,6 +758,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       message.slackHistory === true ? 1 : 0,
       message.copiedFromSlack === true ? 1 : 0,
       slackNotSentOf(message),
+      onlyInZekeOf(message),
       slackFilesColumnOf(message),
       message.position,
       linkPreviewsColumnOf(message),
@@ -783,6 +795,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly openInSlack: string | null;
       readonly fromSlack: number;
       readonly slackNotSent: number;
+      readonly onlyInZeke: number;
       readonly slackFiles: string | null;
       readonly linkPreviews: string | null;
     },
@@ -803,6 +816,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.openInSlack,
       columns.fromSlack,
       columns.slackNotSent,
+      columns.onlyInZeke,
       columns.slackFiles,
       columns.linkPreviews,
       runId,
@@ -918,6 +932,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           openInSlack: openInSlackOf(message),
           fromSlack: fromSlackOf(message),
           slackNotSent: slackNotSentOf(message),
+          onlyInZeke: onlyInZekeOf(message),
           slackFiles: slackFilesColumnOf(message),
           linkPreviews: linkPreviewsColumnOf(message),
         },
@@ -1156,6 +1171,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             openInSlack: textOrNull(edited["open_in_slack"]),
             fromSlack: numberOf(edited["from_slack"]),
             slackNotSent: numberOf(edited["slack_not_sent"]),
+            onlyInZeke: numberOf(edited["only_in_zeke"]),
             slackFiles: textOrNull(edited["slack_files"]),
             linkPreviews: textOrNull(edited["link_previews"]),
           });

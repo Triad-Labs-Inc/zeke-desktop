@@ -107,13 +107,26 @@ const api: ZekeApi = {
   cancelSlackConnect: () => ipcRenderer.invoke(IpcChannel.cancelSlackConnect),
   disconnectSlack: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.disconnectSlack, { accountId, workspaceId }),
-  connectOwnSlack: (accountId, workspaceId, emoji) =>
+  connectOwnSlack: (accountId, workspaceId, emoji, dms) =>
+    ipcRenderer.invoke(IpcChannel.connectOwnSlack, {
+      accountId,
+      workspaceId,
+      ...(emoji === true ? { emoji: true } : {}),
+      ...(dms === true ? { dms: true } : {}),
+    }),
+  disconnectOwnSlack: (accountId, workspaceId, removeCopies) =>
     ipcRenderer.invoke(
-      IpcChannel.connectOwnSlack,
-      emoji === true ? { accountId, workspaceId, emoji } : { accountId, workspaceId },
+      IpcChannel.disconnectOwnSlack,
+      removeCopies === true
+        ? { accountId, workspaceId, removeCopies: true }
+        : { accountId, workspaceId },
     ),
-  disconnectOwnSlack: (accountId, workspaceId) =>
-    ipcRenderer.invoke(IpcChannel.disconnectOwnSlack, { accountId, workspaceId }),
+  setSlackDmPolicy: (accountId, workspaceId, allowed) =>
+    ipcRenderer.invoke(IpcChannel.setSlackDmPolicy, { accountId, workspaceId, allowed }),
+  startSlackDmSync: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.startSlackDmSync, { accountId, workspaceId }),
+  stopSlackDmSync: (accountId, workspaceId, removeCopies) =>
+    ipcRenderer.invoke(IpcChannel.stopSlackDmSync, { accountId, workspaceId, removeCopies }),
   refreshSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshSlackPeople, { accountId, workspaceId }),
   searchSlackPeople: (accountId, workspaceId, query, show) =>
