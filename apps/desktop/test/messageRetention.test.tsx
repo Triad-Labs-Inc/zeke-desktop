@@ -227,6 +227,8 @@ describe("Keep messages in Settings", () => {
       "Forever",
     );
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    // UI SDK says a value left behind a second after the press.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
     const said = [...error.mock.calls, ...warn.mock.calls].map((call) => String(call[0]));
     expect(said.filter((line) => /same key|\[ui-sdk\]/.test(line))).toEqual([]);
   });
