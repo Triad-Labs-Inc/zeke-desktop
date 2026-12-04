@@ -148,6 +148,9 @@ import {
   type SlackConnectNotFound,
   type SlackConnectPurpose,
   SlackConnectStarted,
+  type SlackDmScopesMissing,
+  type SlackDmSyncDisabled,
+  type SlackDmSyncRemoving,
   type SlackLinkNotFound,
   type SlackLinkNotPrivate,
   type SlackLinkNotPublic,
@@ -178,6 +181,9 @@ import {
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
+  workspaceSlackDmsPath,
+  workspaceSlackDmsStartPath,
+  workspaceSlackDmsStopPath,
   workspaceSlackLinkChoicesPath,
   workspaceSlackLinkPath,
   workspaceSlackLinkBotPath,
@@ -257,6 +263,9 @@ import {
   slackLinkWidensAccess,
   slackAutoSyncKept,
   slackAutoSyncNotFound,
+  slackDmScopesMissing,
+  slackDmSyncDisabled,
+  slackDmSyncRemoving,
   slackLinkTaken,
   slackMatchTaken,
   slackNotConnected,
@@ -484,6 +493,10 @@ export type SlackCallFailure =
   | SlackLinkNotFound
   | SlackAutoSyncNotFound
   | SlackAutoSyncKept
+  | SlackAccountNeeded
+  | SlackDmSyncDisabled
+  | SlackDmScopesMissing
+  | SlackDmSyncRemoving
   | ChannelNotFound
   | ChannelNameTaken
   | MemberNotFound
@@ -1411,6 +1424,8 @@ export class ServerApi extends Context.Service<
       purpose?: SlackConnectPurpose,
       /** Also ask Slack for leave to read the workspace's emoji (an owner's or admin's own account, for the import). */
       emoji?: boolean,
+      /** Also ask Slack for personal DM sync scopes (`own` purpose only). */
+      dms?: boolean,
     ): Effect.Effect<SlackConnectStarted, SlackCallFailure>;
 
     /**
@@ -1432,6 +1447,7 @@ export class ServerApi extends Context.Service<
     disconnectSlackAccount(
       token: string,
       workspaceId: string,
+      removeCopies?: boolean,
     ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
     /**
@@ -1536,6 +1552,35 @@ export class ServerApi extends Context.Service<
       token: string,
       workspaceId: string,
       on: boolean,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /**
+     * Turns "Let people bring their own direct messages" on or off, at
+     * `PUT …/slack/dms`, answering the connection. Owners and admins.
+     */
+    setSlackDmPolicy(
+      token: string,
+      workspaceId: string,
+      allowed: boolean,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /**
+     * Starts personal Slack DM sync for the signed-in member, at
+     * `POST …/slack/dms/start`, answering the connection.
+     */
+    startSlackDmSync(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /**
+     * Stops personal Slack DM sync for the signed-in member, at
+     * `POST …/slack/dms/stop`, keeping or removing copies as asked.
+     */
+    stopSlackDmSync(
+      token: string,
+      workspaceId: string,
+      removeCopies: boolean,
     ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
     /** The held and auto-synced channels, at `GET …/slack/auto-sync`. Owners and admins. */
@@ -2109,17 +2154,34 @@ const makeServerApi = ({
         decodeSlackConnection,
       ),
 
-    startSlackConnect: (token, workspaceId, desktopBuild, purpose = "workspace", emoji = false) =>
+    startSlackConnect: (
+      token,
+      workspaceId,
+      desktopBuild,
+      purpose = "workspace",
+      emoji = false,
+      dms = false,
+    ) =>
       Effect.gen(function* () {
-        // `emoji` only when asked: a request without it is exactly the one
-        // from before custom emoji.
+        // `emoji` and `dms` only when asked: a request without them stays unchanged.
         const body = yield* encodeBody(
-          encodeStartSlackConnect({ purpose, desktopBuild, ...(emoji ? { emoji: true } : {}) }),
+          encodeStartSlackConnect({
+            purpose,
+            desktopBuild,
+            ...(emoji ? { emoji: true } : {}),
+            ...(dms ? { dms: true } : {}),
+          }),
         );
         return yield* sendReadingRefusals(
           workspaceSlackConnectPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, slackNotSetUp, slackTooManyAttempts, slackNotConnected],
+          [
+            noSuchWorkspace,
+            slackNotSetUp,
+            slackTooManyAttempts,
+            slackNotConnected,
+            slackDmSyncDisabled,
+          ],
           decodeSlackConnectStarted,
         );
       }),
@@ -2147,10 +2209,12 @@ const makeServerApi = ({
         decodeSlackConnection,
       ),
 
-    disconnectSlackAccount: (token, workspaceId) =>
+    disconnectSlackAccount: (token, workspaceId, removeCopies = false) =>
       sendReadingRefusals(
         workspaceSlackAccountDisconnectPath(workspaceId),
-        bodylessJsonRequest("POST", bearer(token)),
+        removeCopies
+          ? jsonRequest("POST", JSON.stringify({ removeCopies: true }), bearer(token))
+          : bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace],
         decodeSlackConnection,
       ),
@@ -2272,6 +2336,37 @@ const makeServerApi = ({
       sendReadingRefusals(
         workspaceSlackAutoSyncPath(workspaceId),
         jsonRequest("PUT", JSON.stringify({ on }), bearer(token)),
+        [noSuchWorkspace, slackNotConnected],
+        decodeSlackConnection,
+      ),
+
+    setSlackDmPolicy: (token, workspaceId, allowed) =>
+      sendReadingRefusals(
+        workspaceSlackDmsPath(workspaceId),
+        jsonRequest("PUT", JSON.stringify({ allowed }), bearer(token)),
+        [noSuchWorkspace, slackNotConnected],
+        decodeSlackConnection,
+      ),
+
+    startSlackDmSync: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackDmsStartPath(workspaceId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [
+          noSuchWorkspace,
+          slackNotConnected,
+          slackAccountNeeded,
+          slackDmSyncDisabled,
+          slackDmScopesMissing,
+          slackDmSyncRemoving,
+        ],
+        decodeSlackConnection,
+      ),
+
+    stopSlackDmSync: (token, workspaceId, removeCopies) =>
+      sendReadingRefusals(
+        workspaceSlackDmsStopPath(workspaceId),
+        jsonRequest("POST", JSON.stringify({ removeCopies }), bearer(token)),
         [noSuchWorkspace, slackNotConnected],
         decodeSlackConnection,
       ),

@@ -1,5 +1,5 @@
 import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
-import { conversationTitle } from "@zeke/shared/conversationTitles";
+import { conversationTitleOf } from "@zeke/shared/conversationTitles";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react";
@@ -107,7 +107,7 @@ export function ConversationLabel({
    */
   muted?: boolean;
 }) {
-  const title = conversationTitle(conversation.conversation.people, viewerId);
+  const title = conversationTitleOf(conversation.conversation, viewerId);
   const others = othersIn(conversation, viewerId);
   const unread = muted ? mentionCount > 0 : unreadCount > 0;
   const bold = unread && !muted;
@@ -208,7 +208,7 @@ export function ConversationHeading({
   viewerId: string;
   presenceOf: (userId: string) => Presence | undefined;
 }) {
-  const title = conversationTitle(conversation.conversation.people, viewerId);
+  const title = conversationTitleOf(conversation.conversation, viewerId);
   const other = otherOfOneToOne(conversation, viewerId);
   return (
     <>

@@ -227,6 +227,8 @@ export const SlackWorkspaceView = Schema.Struct({
   refreshFailure: Schema.NullOr(Schema.String),
   /** Why the last disconnect of the person's own account failed, shown in its row with Try again. */
   disconnectAccountFailure: Schema.NullOr(Schema.String),
+  /** Whether the last failed disconnect of the person's own account asked to remove DM copies. */
+  disconnectAccountRemoveCopies: Schema.Boolean,
   /** The People tab, or `null` while the window does not show it. */
   people: Schema.NullOr(SlackPeopleView),
   /** The Channels tab, or `null` while the window does not show it. */
@@ -241,6 +243,23 @@ export const SlackWorkspaceView = Schema.Struct({
    */
   autoSyncSwitchFailure: Schema.NullOr(
     Schema.Struct({ notice: Schema.String, on: Schema.Boolean, canRetry: Schema.Boolean }),
+  ),
+  /** Whether turning workspace "Let people bring their own direct messages" on or off is out. */
+  switchingDmPolicy: Schema.Boolean,
+  /** Why the last workspace DM policy switch failed, shown under its row. */
+  dmPolicyFailure: Schema.NullOr(
+    Schema.Struct({ notice: Schema.String, allow: Schema.Boolean, canRetry: Schema.Boolean }),
+  ),
+  /** Whether starting or stopping personal DM sync is out. */
+  switchingDmSync: Schema.Boolean,
+  /** Why the last personal DM sync start/stop failed, shown under the personal DM row. */
+  dmSyncFailure: Schema.NullOr(
+    Schema.Struct({
+      notice: Schema.String,
+      action: Schema.Literals(["start", "stop"]),
+      removeCopies: Schema.optionalKey(Schema.Boolean),
+      canRetry: Schema.Boolean,
+    }),
   ),
 });
 

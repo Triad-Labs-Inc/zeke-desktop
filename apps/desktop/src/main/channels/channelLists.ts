@@ -7,7 +7,7 @@ import {
   type ChannelView,
   type Conversation,
   type ConversationCandidate,
-  conversationTitle,
+  conversationTitleOf,
   rememberedConversationName,
   type WorkspaceChannelsView,
 } from "@zeke/shared";
@@ -487,7 +487,8 @@ export const fromConversation = (conversation: Conversation, accountId: string):
   isGeneral: false,
   isInChannel: true,
   isCreator: false,
-  memberCount: conversation.people.length,
+  // Includes Slack-only participants so group size and header counts match everyone in the DM.
+  memberCount: conversation.people.length + (conversation.slackPeople?.length ?? 0),
   conversation: {
     people: conversation.people.map((person) => ({
       userId: person.userId,
@@ -495,6 +496,10 @@ export const fromConversation = (conversation: Conversation, accountId: string):
       isYou: person.userId === accountId,
       isInWorkspace: person.isInWorkspace,
     })),
+    ...(conversation.slackPeople !== undefined && conversation.slackPeople.length > 0
+      ? { slackPeople: conversation.slackPeople }
+      : {}),
+    ...(conversation.slack !== undefined ? { slack: conversation.slack } : {}),
     isNotes: conversation.isNotes,
     lastEntryAt: conversation.lastEntryAt,
   },
@@ -773,7 +778,7 @@ const channelOf = (state: ChannelsState, channelId: string) =>
 const titleOf = (state: ChannelsState, channel: ChannelView) =>
   channel.conversation === null
     ? undefined
-    : conversationTitle(channel.conversation.people, state.target?.accountId ?? "");
+    : conversationTitleOf(channel.conversation, state.target?.accountId ?? "");
 
 /**
  * The channel's name as the send queue keeps it with an unsent message: a

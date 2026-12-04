@@ -1,5 +1,10 @@
 import { Schema } from "effect";
-import { ChannelVisibility, SlackHistory } from "./Channels.ts";
+import {
+  ChannelVisibility,
+  ConversationSlack,
+  ConversationSlackPerson,
+  SlackHistory,
+} from "./Channels.ts";
 import { ConversationHistory } from "./Conversations.ts";
 import { RetentionChoice, WorkspaceRole } from "./Workspaces.ts";
 
@@ -33,8 +38,8 @@ export const ConversationPersonView = Schema.Struct({
   isYou: Schema.Boolean,
   /**
    * `false` once they left or were removed from the workspace: they stay
-   * in the conversation's people. In a one-to-one, nobody can post then
-   * (`canPostInConversation`).
+   * in the conversation's people. In a plain Zeke one-to-one, nobody can
+   * post then (`canPostInConversation`).
    */
   isInWorkspace: Schema.Boolean,
 });
@@ -48,6 +53,10 @@ export type ConversationPersonView = typeof ConversationPersonView.Type;
 export const ConversationView = Schema.Struct({
   /** Everyone in it, the person looking included, in the server's order. */
   people: Schema.Array(ConversationPersonView),
+  /** Slack-only participants (teammates not in Zeke and external contacts), by name. */
+  slackPeople: Schema.optionalKey(Schema.Array(ConversationSlackPerson)),
+  /** Slack DM sync metadata, or `null` / absent for a plain Zeke conversation. */
+  slack: Schema.optionalKey(Schema.NullOr(ConversationSlack)),
   /** Whether it is the person's notes, their conversation with only themselves. */
   isNotes: Schema.Boolean,
   /** When its newest entry was saved, or `null` while it has none. */

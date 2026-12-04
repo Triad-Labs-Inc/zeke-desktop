@@ -1105,7 +1105,10 @@ const makeChannels = Effect.gen(function* () {
         !isOnScreen(current, accountId, workspaceId) ||
         conversation === undefined ||
         conversation === null ||
-        !canAddPeopleToConversation({ isNotes: conversation.isNotes })
+        !canAddPeopleToConversation({
+          isNotes: conversation.isNotes,
+          slackPeople: conversation.slackPeople,
+        })
       ) {
         yield* Effect.logWarning(
           "The window asked to add people to a conversation that is not on screen; nothing was done.",

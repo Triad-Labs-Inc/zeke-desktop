@@ -250,6 +250,9 @@ type SlackCall =
   | "reportSlackAutoSyncShown"
   | "setSlackAutoSync"
   | "decideSlackAutoSync"
+  | "setSlackDmPolicy"
+  | "startSlackDmSync"
+  | "stopSlackDmSync"
   | "slackLinkChoices";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
@@ -876,12 +879,16 @@ export function stubZeke(
     cancelSlackConnect: () => respondSlack("cancelSlackConnect"),
     disconnectSlack: (accountId, workspaceId) =>
       respondSlack("disconnectSlack", accountId, workspaceId),
-    connectOwnSlack: (accountId, workspaceId, emoji) =>
-      emoji === true
-        ? respondSlack("connectOwnSlack", accountId, workspaceId, true)
-        : respondSlack("connectOwnSlack", accountId, workspaceId),
-    disconnectOwnSlack: (accountId, workspaceId) =>
-      respondSlack("disconnectOwnSlack", accountId, workspaceId),
+    connectOwnSlack: (accountId, workspaceId, emoji, dms) =>
+      dms === true
+        ? respondSlack("connectOwnSlack", accountId, workspaceId, emoji === true, true)
+        : emoji === true
+          ? respondSlack("connectOwnSlack", accountId, workspaceId, true)
+          : respondSlack("connectOwnSlack", accountId, workspaceId),
+    disconnectOwnSlack: (accountId, workspaceId, removeCopies) =>
+      removeCopies === true
+        ? respondSlack("disconnectOwnSlack", accountId, workspaceId, true)
+        : respondSlack("disconnectOwnSlack", accountId, workspaceId),
     refreshSlackPeople: (accountId, workspaceId) =>
       respondSlack("refreshSlackPeople", accountId, workspaceId),
     // Recorded as the tab and the Members filter (`null` on Apps).
@@ -920,6 +927,12 @@ export function stubZeke(
       respondSlack("setSlackAutoSync", accountId, workspaceId, on),
     decideSlackAutoSync: (accountId, workspaceId, slackChannelId, action) =>
       respondSlack("decideSlackAutoSync", accountId, workspaceId, slackChannelId, action),
+    setSlackDmPolicy: (accountId, workspaceId, allowed) =>
+      respondSlack("setSlackDmPolicy", accountId, workspaceId, allowed),
+    startSlackDmSync: (accountId, workspaceId) =>
+      respondSlack("startSlackDmSync", accountId, workspaceId),
+    stopSlackDmSync: (accountId, workspaceId, removeCopies) =>
+      respondSlack("stopSlackDmSync", accountId, workspaceId, removeCopies),
     slackLinkChoices: (accountId, workspaceId, slackChannelId) => {
       slackCalls.push({
         name: "slackLinkChoices",

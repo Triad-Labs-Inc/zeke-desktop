@@ -168,11 +168,20 @@ export interface SlackState {
   readonly autoSync: PagedTab<SlackChannel, AutoSyncFailure, AutoSyncSynced, null>;
   /** The workspaces a turn of "New Slack channels" is out for. */
   readonly switchingAutoSync: ReadonlyArray<string>;
+  /** The workspaces a turn of workspace DM policy is out for. */
+  readonly switchingDmPolicy: ReadonlyArray<string>;
+  /** The workspaces a personal DM sync start or stop is out for. */
+  readonly switchingDmSync: ReadonlyArray<string>;
   readonly notice: string | null;
 }
 
 /** The actions whose failure their row shows. */
-export type FailingAction = "refreshing" | "disconnectingAccount" | "switchingAutoSync";
+export type FailingAction =
+  | "refreshing"
+  | "disconnectingAccount"
+  | "switchingAutoSync"
+  | "switchingDmPolicy"
+  | "switchingDmSync";
 
 export interface ActionFailure {
   /** The workspace, as a {@link workspaceKey}. */
@@ -181,8 +190,10 @@ export interface ActionFailure {
   readonly notice: string;
   /** Whether the same action again can work: only when the server could not be reached. */
   readonly canRetry: boolean;
-  /** For a turn of "New Slack channels": what it asked for, which Try again asks again. */
+  /** For a turn of "New Slack channels", DM policy, or personal DM sync: what it asked for, which Try again asks again. */
   readonly on?: boolean;
+  /** For disconnecting the person's own account or stopping personal DM sync: whether copy removal was requested. */
+  readonly removeCopies?: boolean;
 }
 
 export const noSlack: SlackState = {
@@ -205,6 +216,8 @@ export const noSlack: SlackState = {
   channels: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
   autoSync: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
   switchingAutoSync: [],
+  switchingDmPolicy: [],
+  switchingDmSync: [],
   notice: null,
 };
 
@@ -241,6 +254,8 @@ const keptAcrossTargets = (state: SlackState) => ({
     lastLoad: state.autoSync.lastLoad,
   },
   switchingAutoSync: state.switchingAutoSync,
+  switchingDmPolicy: state.switchingDmPolicy,
+  switchingDmSync: state.switchingDmSync,
 });
 
 /** One key per workspace through one account. */
@@ -490,7 +505,12 @@ export const isQuietNotFound = (
 
 /** The actions kept per workspace while they are out. */
 export type WorkspaceAction =
-  "disconnecting" | "disconnectingAccount" | "refreshing" | "switchingAutoSync";
+  | "disconnecting"
+  | "disconnectingAccount"
+  | "refreshing"
+  | "switchingAutoSync"
+  | "switchingDmPolicy"
+  | "switchingDmSync";
 
 /** Marks an action out, or no longer out, for one workspace. */
 export const withActionOut = (
@@ -513,15 +533,21 @@ export const withActionOut = (
 };
 
 /**
- * A Refresh, own disconnect or turn of "New Slack channels" of one
- * workspace failed: its row says why.
+ * A workspace action (Refresh, own disconnect, "New Slack channels",
+ * workspace DM policy, or personal DM sync start/stop) failed: its row
+ * says why.
  */
 export const withActionFailed = (
   state: SlackState,
   action: FailingAction,
   accountId: string,
   workspaceId: string,
-  failed: { readonly notice: string; readonly canRetry: boolean; readonly on?: boolean },
+  failed: {
+    readonly notice: string;
+    readonly canRetry: boolean;
+    readonly on?: boolean;
+    readonly removeCopies?: boolean;
+  },
 ): SlackState => {
   const key = workspaceKey(accountId, workspaceId);
   return {
@@ -576,6 +602,7 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
   }
   const key = workspaceKey(target.accountId, target.workspaceId);
   const connecting = connectingOf(state, target);
+  const disconnectAccountFailure = failureOf(state, key, "disconnectingAccount");
   return {
     accountId: target.accountId,
     workspaceId: target.workspaceId,
@@ -588,12 +615,17 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     disconnectingAccount: state.disconnectingAccount.includes(key),
     refreshing: state.refreshing.includes(key),
     refreshFailure: failureOf(state, key, "refreshing")?.notice ?? null,
-    disconnectAccountFailure: failureOf(state, key, "disconnectingAccount")?.notice ?? null,
+    disconnectAccountFailure: disconnectAccountFailure?.notice ?? null,
+    disconnectAccountRemoveCopies: disconnectAccountFailure?.removeCopies === true,
     people: peopleForView(state.people.list),
     channels: channelsForView(state.channels.list),
     autoSync: autoSyncForView(state.autoSync.list),
     switchingAutoSync: state.switchingAutoSync.includes(key),
     autoSyncSwitchFailure: switchFailureOf(failureOf(state, key, "switchingAutoSync")),
+    switchingDmPolicy: state.switchingDmPolicy.includes(key),
+    dmPolicyFailure: dmPolicyFailureOf(failureOf(state, key, "switchingDmPolicy")),
+    switchingDmSync: state.switchingDmSync.includes(key),
+    dmSyncFailure: dmSyncFailureOf(failureOf(state, key, "switchingDmSync")),
   };
 };
 
@@ -602,6 +634,23 @@ const switchFailureOf = (failure: ActionFailure | undefined) =>
   failure === undefined
     ? null
     : { notice: failure.notice, on: failure.on ?? false, canRetry: failure.canRetry };
+
+/** A failed turn of workspace DM policy as the window gets it, or `null`. */
+const dmPolicyFailureOf = (failure: ActionFailure | undefined) =>
+  failure === undefined
+    ? null
+    : { notice: failure.notice, allow: failure.on ?? false, canRetry: failure.canRetry };
+
+/** A failed personal DM sync start/stop as the window gets it, or `null`. */
+const dmSyncFailureOf = (failure: ActionFailure | undefined) =>
+  failure === undefined
+    ? null
+    : {
+        notice: failure.notice,
+        action: failure.on === false ? ("stop" as const) : ("start" as const),
+        ...(failure.removeCopies === undefined ? {} : { removeCopies: failure.removeCopies }),
+        canRetry: failure.canRetry,
+      };
 
 /**
  * Whether the Zeke Sync bot's state changed in the workspace's connection

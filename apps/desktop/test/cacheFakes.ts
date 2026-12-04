@@ -130,11 +130,28 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 20, as an app before
+ * Slack DM sync ("Only in Zeke") left it: no `only_in_zeke` on messages.
+ */
+export const toLayout20 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN only_in_zeke;
+      PRAGMA user_version = 20;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 19, as an app before
  * "Keep messages" left it: no `message_retention` on workspaces and
  * channels.
  */
 export const toLayout19 = (filePath: string) => {
+  toLayout20(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

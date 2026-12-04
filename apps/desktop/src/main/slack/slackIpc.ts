@@ -30,9 +30,25 @@ export const encodeSlackView = Schema.encodeSync(SlackView);
 
 const onWorkspace = Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId });
 const decodeWorkspace = Schema.decodeUnknownOption(onWorkspace);
-/** The person's own account to connect, and whether to ask for Slack's emoji too (the import). */
+/** The person's own account to connect, optionally requesting emoji or DM scopes. */
 const decodeOwnConnect = Schema.decodeUnknownOption(
-  Schema.Struct({ ...onWorkspace.fields, emoji: Schema.optionalKey(Schema.Boolean) }),
+  Schema.Struct({
+    ...onWorkspace.fields,
+    emoji: Schema.optionalKey(Schema.Boolean),
+    dms: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+const decodeOwnDisconnect = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    removeCopies: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+const decodeDmPolicy = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, allowed: Schema.Boolean }),
+);
+const decodeStopDmSync = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, removeCopies: Schema.Boolean }),
 );
 const decodePasted = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -115,16 +131,21 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
   const answer = (action: Effect.Effect<void>) =>
     action.pipe(Effect.andThen(slack.view), Effect.map(encodeSlackView));
 
-  const withWorkspace =
-    (what: string, act: (accountId: string, workspaceId: string) => Effect.Effect<void>) =>
+  const decoded =
+    <T>(
+      decode: (input: unknown) => Option.Option<T>,
+      what: string,
+      act: (value: T) => Effect.Effect<void>,
+    ) =>
     (input: unknown) => {
-      const request = decodeWorkspace(input);
-      return answer(
-        Option.isSome(request)
-          ? act(request.value.accountId, request.value.workspaceId)
-          : refused(what),
-      );
+      const request = decode(input);
+      return answer(Option.isSome(request) ? act(request.value) : refused(what));
     };
+
+  const withWorkspace = (
+    what: string,
+    act: (accountId: string, workspaceId: string) => Effect.Effect<void>,
+  ) => decoded(decodeWorkspace, what, (request) => act(request.accountId, request.workspaceId));
 
   const handlers: SlackIpcHandlers = {
     [IpcChannel.getSlack]: () => answer(Effect.void),
@@ -133,22 +154,23 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
     [IpcChannel.connectSlack]: withWorkspace("a Slack connect request", (accountId, workspaceId) =>
       slack.connect(accountId, workspaceId, "workspace"),
     ),
-    [IpcChannel.connectOwnSlack]: (input) => {
-      const request = decodeOwnConnect(input);
-      return answer(
-        Option.isSome(request)
-          ? slack.connect(
-              request.value.accountId,
-              request.value.workspaceId,
-              "own",
-              request.value.emoji === true,
-            )
-          : refused("a Slack account connect request"),
-      );
-    },
-    [IpcChannel.disconnectOwnSlack]: withWorkspace(
+    [IpcChannel.connectOwnSlack]: decoded(
+      decodeOwnConnect,
+      "a Slack account connect request",
+      (request) =>
+        slack.connect(
+          request.accountId,
+          request.workspaceId,
+          "own",
+          request.emoji === true,
+          request.dms === true,
+        ),
+    ),
+    [IpcChannel.disconnectOwnSlack]: decoded(
+      decodeOwnDisconnect,
       "a Slack account disconnect request",
-      (accountId, workspaceId) => slack.disconnectOwn(accountId, workspaceId),
+      (request) =>
+        slack.disconnectOwn(request.accountId, request.workspaceId, request.removeCopies === true),
     ),
     [IpcChannel.refreshSlackPeople]: withWorkspace(
       "a Slack refresh request",
@@ -300,6 +322,18 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
           : refused("an auto-sync decision"),
       );
     },
+    [IpcChannel.setSlackDmPolicy]: decoded(decodeDmPolicy, "a Slack DM policy request", (request) =>
+      slack.setDmPolicy(request.accountId, request.workspaceId, request.allowed),
+    ),
+    [IpcChannel.startSlackDmSync]: withWorkspace(
+      "a Slack DM sync start request",
+      (accountId, workspaceId) => slack.startDmSync(accountId, workspaceId),
+    ),
+    [IpcChannel.stopSlackDmSync]: decoded(
+      decodeStopDmSync,
+      "a Slack DM sync stop request",
+      (request) => slack.stopDmSync(request.accountId, request.workspaceId, request.removeCopies),
+    ),
     [IpcChannel.slackLinkChoices]: (input) => {
       const request = decodeChoices(input);
       return Option.isSome(request)

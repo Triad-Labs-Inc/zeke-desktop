@@ -414,6 +414,12 @@ export const MessageView = Schema.Struct({
   /** With `slackNotSent`: why (`slackNotSent.ts`'s reasons); missing for no reason known. */
   slackNotSentReason: Schema.optionalKey(Schema.String),
   /**
+   * `true` when the message was written in Zeke inside a synced Slack DM while
+   * its author did not have personal DM sync active (`Message.onlyInZeke`):
+   * the row shows a muted "Only in Zeke" label. Missing otherwise.
+   */
+  onlyInZeke: Schema.optionalKey(Schema.Literal(true)),
+  /**
    * For a message from Slack, its Slack files that are not among `files`
    * ({@link SlackFileView}), drawn after them as cards; missing for none.
    */

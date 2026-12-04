@@ -24,6 +24,19 @@ export const toConversation = (conversation: ConversationOfMember): Conversation
   _tag: "Conversation",
   id: conversation.id,
   people: conversation.people,
+  ...(conversation.slackPeople.length === 0 ? {} : { slackPeople: conversation.slackPeople }),
+  ...(conversation.slack === null
+    ? {}
+    : {
+        slack: {
+          kind: conversation.slack.kind,
+          external: conversation.slack.external,
+          broughtInByUserId: conversation.slack.broughtInByUserId,
+          broughtInByName: conversation.slack.broughtInByName,
+          linkedAt: DateTime.fromDateUnsafe(conversation.slack.linkedAt),
+          ...(conversation.slack.history === null ? {} : { history: conversation.slack.history }),
+        },
+      }),
   lastEntryAt:
     conversation.lastEntryAt === null ? null : DateTime.fromDateUnsafe(conversation.lastEntryAt),
   isNotes: conversation.isNotes,

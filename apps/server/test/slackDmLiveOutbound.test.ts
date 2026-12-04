@@ -16,6 +16,7 @@ import {
 } from "@zeke/db";
 import { makeSlackJobsDueForTests, makeSlackReadMarksDueForTests } from "@zeke/db/testing";
 import {
+  ChannelList,
   channelMessagesPath,
   MessagePage,
   MessageSent,
@@ -25,6 +26,7 @@ import {
   slackDmReadScopes,
   slackDmWriteScopes,
   slackEventsPath,
+  workspaceChannelsPath,
   workspaceSlackAccountDisconnectPath,
   workspaceSlackAccountReadsPath,
   workspaceSlackConnectPath,
@@ -330,6 +332,24 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.isDefined(extMpim);
             assert.strictEqual(extMpim.slack?.external, true);
             assert.strictEqual(extMpim.slackPeople[0]?.company, team.slack.teams.partner.name);
+
+            // HTTP GET /api/workspaces/:id/channels carries slackPeople and slack DM metadata.
+            const wireList = yield* expectJson(
+              yield* team.fetchSlack(workspaceChannelsPath(team.workspaceId), {
+                method: "GET",
+                headers: bearer(team.linus.token),
+              }),
+              200,
+              ChannelList,
+            );
+            const wireMpim = wireList.conversations.find((c) => c.id === extMpim.id);
+            assert.isDefined(wireMpim);
+            assert.strictEqual(wireMpim.slack?.kind, "mpim");
+            assert.strictEqual(wireMpim.slack?.external, true);
+            assert.strictEqual(wireMpim.slack?.broughtInByUserId, team.linus.user.id);
+            assert.strictEqual(wireMpim.slackPeople?.[0]?.name, "Dana Okafor");
+            assert.strictEqual(wireMpim.slackPeople?.[0]?.external, true);
+            assert.strictEqual(wireMpim.slackPeople?.[0]?.company, team.slack.teams.partner.name);
 
             // Grace did not opt in to DM sync, so the new Slack-created DM stays hidden from her.
             const graceConvos = yield* listConversationsOf(graceMember).pipe(

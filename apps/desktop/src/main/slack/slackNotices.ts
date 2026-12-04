@@ -9,9 +9,13 @@ import {
   ChannelNotFound,
   MemberNotFound,
   NotSignedIn,
+  SlackAccountNeeded,
   SlackAlreadyConnected,
   SlackChannelNotFound,
   SlackConnectNotFound,
+  SlackDmScopesMissing,
+  SlackDmSyncDisabled,
+  SlackDmSyncRemoving,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
   SlackLinkTaken,
@@ -71,6 +75,12 @@ export const slackNotices = {
     "That channel is no longer linked to Slack, or you can no longer see it, so Zeke Sync was not added.",
   botNotAdded:
     "Zeke could not add Zeke Sync to this channel. Make sure Zeke Sync is approved for this workspace, then try again.",
+  notAllowedDmPolicy: "Only owners and admins can change whether people can bring direct messages.",
+  accountNeeded: "Connect your Slack account first.",
+  dmSyncDisabled: "Direct message sync is turned off for this workspace by an admin.",
+  dmScopesMissing: "Reconnect your Slack account to grant permission for direct messages.",
+  dmSyncRemoving:
+    "Zeke is still removing your earlier Slack direct message copies. Try again in a moment.",
 } as const;
 
 /**
@@ -100,6 +110,10 @@ export const noticeFor = (
   if (failure instanceof SlackLinkNotFound) return slackNotices.linkGone;
   if (failure instanceof SlackAutoSyncNotFound) return slackNotices.autoSyncGone;
   if (failure instanceof SlackAutoSyncKept) return slackNotices.autoSyncKept;
+  if (failure instanceof SlackAccountNeeded) return slackNotices.accountNeeded;
+  if (failure instanceof SlackDmSyncDisabled) return slackNotices.dmSyncDisabled;
+  if (failure instanceof SlackDmScopesMissing) return slackNotices.dmScopesMissing;
+  if (failure instanceof SlackDmSyncRemoving) return slackNotices.dmSyncRemoving;
   if (failure instanceof ChannelNotFound) return slackNotices.zekeChannelGone;
   if (failure instanceof ChannelNameTaken) return slackNotices.noFreeName;
   if (failure instanceof WorkspaceActionNotAllowed) {

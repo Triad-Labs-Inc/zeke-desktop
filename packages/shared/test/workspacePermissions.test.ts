@@ -725,23 +725,29 @@ describe("canConverse", () => {
 });
 
 describe("the rules of one conversation", () => {
-  it("add people and hide: anyone in it, never in one's notes", () => {
+  it("add people and hide: anyone in it, never in one's notes or conversations with Slack-only people", () => {
     assert.deepStrictEqual(
       [true, false].map((isNotes) => canAddPeopleToConversation({ isNotes })),
       [false, true],
     );
+    assert.isFalse(canAddPeopleToConversation({ isNotes: false, slackPeople: [{ id: "sp-1" }] }));
+    assert.isTrue(canAddPeopleToConversation({ isNotes: false, slackPeople: [] }));
     assert.deepStrictEqual(
       [true, false].map((isNotes) => canHideConversation({ isNotes })),
       [false, true],
     );
   });
 
-  it("post: always, but in a one-to-one whose other person left the workspace", () => {
+  it("post: always, but in a plain one-to-one whose other person left the workspace", () => {
     const inWorkspace = { isInWorkspace: true };
     const gone = { isInWorkspace: false };
     assert.isTrue(canPostInConversation({ people: [inWorkspace] }));
     assert.isTrue(canPostInConversation({ people: [inWorkspace, inWorkspace] }));
     assert.isFalse(canPostInConversation({ people: [inWorkspace, gone] }));
+    assert.isTrue(canPostInConversation({ people: [inWorkspace, gone], slack: { kind: "im" } }));
+    assert.isTrue(
+      canPostInConversation({ people: [inWorkspace, gone], slackPeople: [{ id: "sp-1" }] }),
+    );
     assert.isTrue(canPostInConversation({ people: [inWorkspace, gone, inWorkspace] }));
     assert.isTrue(canPostInConversation({ people: [inWorkspace, gone, gone] }));
   });
