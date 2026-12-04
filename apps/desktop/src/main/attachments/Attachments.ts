@@ -215,8 +215,8 @@ const makeAttachments = Effect.gen(function* () {
   const previewAnswers = new Map<string, Deferred.Deferred<void>>();
   // By attachment id: the aged upload a refresh replaces (`refreshAgedUploads`),
   // removed before the new one starts (`uploadSteps`). An attachment taken
-  // out meanwhile leaves its entry here and its upload in the record, which
-  // the sweep removes, as nothing needs it.
+  // out or dropped meanwhile takes its entry with it and removes that
+  // upload too (`takeAged`).
   const agedUploads = new Map<string, string>();
   const tokens = yield* makeUploadTokens(accounts, scope);
   const unsentRemoval = makeUnsentRemoval({
@@ -239,6 +239,16 @@ const makeAttachments = Effect.gen(function* () {
     coalesced,
     scope,
   });
+  // Forgets an attachment's aged upload and removes it, once its job is
+  // stopped: nothing will replace it now.
+  const takeAged = (place: DraftPlace, id: string) =>
+    Effect.gen(function* () {
+      const aged = agedUploads.get(id);
+      agedUploads.delete(id);
+      if (aged !== undefined) {
+        yield* removals.removeSoon(place, aged);
+      }
+    });
   // Whether a push of the progress is due on the timer (`publishSoon`).
   let progressPushDue = false;
 
@@ -431,6 +441,7 @@ const makeAttachments = Effect.gen(function* () {
           if (attachment.fileId !== null) {
             yield* removals.removeSoon(draft.place, attachment.fileId);
           }
+          yield* takeAged(draft.place, attachment.id);
         }
       }
       yield* publish;
@@ -1169,6 +1180,7 @@ const makeAttachments = Effect.gen(function* () {
       if (held?.fileId !== null && held?.fileId !== undefined) {
         yield* removals.removeSoon(place, held.fileId);
       }
+      yield* takeAged(place, id);
     }).pipe(Semaphore.withPermit(sendLock));
 
   const retry = (place: DraftPlace, id: string) =>

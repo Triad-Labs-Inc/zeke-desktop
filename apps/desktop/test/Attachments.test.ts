@@ -1747,6 +1747,36 @@ describe("a draft left open near the server's sweep", () => {
     },
   );
 
+  it.effect(
+    "removes the old upload when the file is taken out while its removal waits, and starts nothing",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first] = world.files.uploads;
+          world.files.faults.push({
+            method: "DELETE",
+            pathEnd: first?.id ?? "",
+            answer: "network",
+          });
+          yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+          yield* waitForAll(world.draft, "waiting", 1);
+          const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          yield* attachments.remove(world.draft, attachment?.id ?? "");
+          yield* settleALot;
+          yield* TestClock.adjust(60 * 1000);
+          yield* settleALot;
+          assert.isUndefined(draftIn(yield* attachments.view, world.draft));
+          assert.strictEqual(first?.status, "removing");
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        }),
+      );
+    },
+  );
+
   it.effect("goes again, with its preview, from pasted bytes the app still holds", () => {
     const world = adaWorld();
     const bytes = pngBytes(2000);
