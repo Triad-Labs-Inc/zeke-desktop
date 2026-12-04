@@ -2215,6 +2215,14 @@ pending invite. What all three need from an account's session is in
   notice.
 - The full invite link exists only in the server's answer to the create.
   It is kept in memory to show once, never written anywhere.
+- Email invites (`email-invites.tsx`, `sendEmailInvites`, `resendInvite`)
+  show alongside copyable links for owners and admins. `listInvites`
+  reports `emailEnabled` so the form falls back quietly to invite links
+  when email delivery is not configured on the server; `emailInviteOutcome`
+  carries the latest batch's sent, already-member, and failed addresses in
+  memory and resets on workspace switch. Email invites appear in the live
+  invites list with recipient email, **Resend** (when permitted and email
+  is enabled), and **Revoke**.
 - A guest end date crosses IPC as a calendar day (`CalendarDate`); the main
   process turns it into the end of that day in the computer's time zone.
 - The pending invite lives in memory only and survives a sign-in. Its code

@@ -2,7 +2,7 @@ import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
-import type { MembersController } from "../lib/useMembers.ts";
+import type { MembersPageController } from "../lib/useMembers.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -48,7 +48,7 @@ export function MainArea({
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
-  members: MembersController;
+  members: MembersPageController;
   channels: ChannelsController;
   messages: MessagesController;
   /** The live view, for presence and typing; `undefined` until the main process answers. */

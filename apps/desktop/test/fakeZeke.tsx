@@ -261,6 +261,8 @@ type MembersCall =
   | "removeMember"
   | "leaveWorkspace"
   | "createInvite"
+  | "sendEmailInvites"
+  | "resendInvite"
   | "revokeInvite"
   | "copyInviteLink"
   | "dismissInviteLink";
@@ -856,6 +858,10 @@ export function stubZeke(
             guestAccessEndDay,
             slackPersonId,
           ),
+    sendEmailInvites: (accountId, workspaceId, emails, role, guestAccessEndDay) =>
+      respondMembers("sendEmailInvites", accountId, workspaceId, emails, role, guestAccessEndDay),
+    resendInvite: (accountId, workspaceId, inviteId) =>
+      respondMembers("resendInvite", accountId, workspaceId, inviteId),
     revokeInvite: (accountId, workspaceId, inviteId) =>
       respondMembers("revokeInvite", accountId, workspaceId, inviteId),
     copyInviteLink: (accountId, workspaceId) =>

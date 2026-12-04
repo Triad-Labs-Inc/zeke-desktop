@@ -2,12 +2,14 @@ import type { Member } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  clearEmailInviteOutcome,
   endOfLocalDay,
   finishLoad,
   followSelection,
   isPickableEndDay,
   membersForView,
   noMembers,
+  recordEmailInvitesSent,
   shareableInviteLink,
 } from "../src/main/members/memberLists.ts";
 
@@ -56,6 +58,7 @@ describe("followSelection", () => {
       kind: "loaded",
       members: [member("ada")],
       invites: null,
+      emailEnabled: false,
     });
     expect(late).toBe(other);
   });
@@ -66,6 +69,7 @@ describe("followSelection", () => {
       kind: "loaded",
       members: [member("ada")],
       invites: [],
+      emailEnabled: true,
     });
     const [again, reloading] = followSelection(loaded, { ...engine, token: "token-2" });
     expect(again?.token).toBe("token-2");
@@ -74,10 +78,38 @@ describe("followSelection", () => {
     expect(followSelection(reloading, { ...engine, token: "token-2" })[0]).toBeUndefined();
   });
 
-  it("forgets the link just created when another workspace is selected", () => {
-    const state = { ...followSelection(noMembers, engine)[1], notice: "Something" };
-    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+  it("forgets the link just created and email invite outcome when another workspace is selected", () => {
+    const [, loading] = followSelection(noMembers, engine);
+    const withOutcome = recordEmailInvitesSent(
+      { ...loading, notice: "Something" },
+      {
+        _tag: "EmailInvitesSent",
+        sent: [
+          {
+            _tag: "Invite",
+            id: "10000000-0000-4000-8000-000000000001",
+            role: "member",
+            email: "new@test.invalid",
+            createdAt: DateTime.makeUnsafe("2026-11-27T12:00:00.000Z"),
+            expiresAt: DateTime.makeUnsafe("2026-12-04T12:00:00.000Z"),
+            guestAccessEndsAt: null,
+            createdByName: "Ada",
+          },
+        ],
+        alreadyMembers: ["ada@test.invalid"],
+        failed: [],
+        invites: [],
+      },
+    );
+    expect(withOutcome.emailInviteOutcome).toEqual({
+      sentEmails: ["new@test.invalid"],
+      alreadyMembers: ["ada@test.invalid"],
+      failed: [],
+    });
+    expect(clearEmailInviteOutcome(withOutcome).emailInviteOutcome).toBeNull();
+    const [, other] = followSelection(withOutcome, { ...engine, workspaceId: "other" });
     expect(other.createdInvite).toBeNull();
+    expect(other.emailInviteOutcome).toBeNull();
     expect(other.notice).toBeNull();
   });
 });
@@ -93,6 +125,7 @@ describe("membersForView", () => {
         member("future", "2099-01-01T00:00:00.000Z"),
       ],
       invites: null,
+      emailEnabled: false,
     });
     const view = membersForView(state, "development", Date.parse("2026-11-27T12:00:00.000Z"));
     expect(view?.members.map((one) => [one.userId, one.isYou, one.accessEnded])).toEqual([
@@ -100,6 +133,8 @@ describe("membersForView", () => {
       ["past", false, true],
       ["future", false, false],
     ]);
+    expect(view?.emailEnabled).toBe(false);
+    expect(view?.emailInviteOutcome).toBeUndefined();
     expect(membersForView(noMembers, "development", 0)).toBeNull();
   });
 });

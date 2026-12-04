@@ -1,4 +1,7 @@
-import type { WorkspaceRole } from "@zeke/shared";
+import type { GrantableRole, WorkspaceRole } from "@zeke/shared";
+
+/** The order invite forms offer roles in: the everyday one first. */
+export const inviteRoleOrder: ReadonlyArray<GrantableRole> = ["member", "guest", "admin"];
 
 /** A role in plain words, as a label. */
 export const roleName: Record<WorkspaceRole, string> = {

@@ -12,7 +12,12 @@ import type { LiveViewEncoded, MessagesViewEncoded } from "@zeke/shared";
 import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
-import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
+import type {
+  Member,
+  MembersController,
+  MembersPageController,
+  WorkspaceMembers,
+} from "../lib/useMembers.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
@@ -21,6 +26,7 @@ import {
   MessagePersonButton,
   messageableIds,
 } from "./conversations.tsx";
+import { InviteByEmail } from "./email-invites.tsx";
 import { InviteLinks } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
 import { PersonAvatar } from "./person-avatar.tsx";
@@ -73,7 +79,7 @@ export function MembersPage({
   unsentUnchecked,
 }: {
   entry: AccountWorkspace;
-  members: MembersController;
+  members: MembersPageController;
   channels: ChannelsController;
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
@@ -152,7 +158,21 @@ export function MembersPage({
       </section>
 
       {shown.invites === null || you === undefined ? null : (
-        <InviteLinks workspace={shown} invites={shown.invites} you={you} members={members} />
+        <>
+          <InviteByEmail
+            key={`email:${shown.accountId}:${shown.workspaceId}`}
+            workspace={shown}
+            you={you}
+            members={members}
+          />
+          <InviteLinks
+            key={`links:${shown.accountId}:${shown.workspaceId}`}
+            workspace={shown}
+            invites={shown.invites}
+            you={you}
+            members={members}
+          />
+        </>
       )}
 
       {you !== undefined && canLeaveWorkspace(you.role) ? (

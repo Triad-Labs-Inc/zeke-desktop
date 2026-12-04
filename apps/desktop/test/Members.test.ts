@@ -726,3 +726,195 @@ describe("Invite links", () => {
     }),
   );
 });
+
+describe("Email invites", () => {
+  it.effect(
+    "reads emailEnabled from listInvites, sends email invites and records the outcome",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine, compilers } = adaWorld();
+        routes.emailControls.failEmails.add("bounce@test.invalid");
+        const day = tomorrow();
+
+        const { afterSend, afterSwitch } = yield* run(world, (members, workspaces) =>
+          Effect.gen(function* () {
+            assert.strictEqual((yield* members.view).workspace?.emailEnabled, true);
+            yield* members.sendEmailInvites(
+              ada.id,
+              engine,
+              ["new@test.invalid", grace.email, "bounce@test.invalid"],
+              "guest",
+              day,
+            );
+            const sentView = yield* members.view;
+            // Switching workspaces clears the previous send summary.
+            yield* workspaces.select(ada.id, compilers);
+            yield* workspaces.select(ada.id, engine);
+            const switched = yield* waitForMembers(
+              (current) => current.workspace?.workspaceId === engine && membersSettled(current),
+            );
+            return { afterSend: sentView, afterSwitch: switched };
+          }),
+        );
+
+        assert.isNull(afterSend.notice);
+        assert.strictEqual(afterSend.workspace?.invites?.length, 1);
+        assert.strictEqual(afterSend.workspace?.invites?.[0]?.email, "new@test.invalid");
+        assert.deepStrictEqual(
+          afterSend.workspace?.invites?.[0]?.guestAccessEndsAt,
+          endOfLocalDay(day),
+        );
+        assert.deepStrictEqual(afterSend.workspace?.emailInviteOutcome, {
+          sentEmails: ["new@test.invalid"],
+          alreadyMembers: [grace.email],
+          failed: [{ email: "bounce@test.invalid", message: "Could not deliver email." }],
+        });
+        assert.isUndefined(afterSwitch.workspace?.emailInviteOutcome);
+        assert.strictEqual(afterSwitch.workspace?.invites?.length, 1);
+      }),
+  );
+
+  it.effect(
+    "clears any previous outcome on a past guest end day, and ignores off-screen sends",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, compilers } = adaWorld();
+        const { pastView, offScreenView } = yield* run(world, (members) =>
+          Effect.gen(function* () {
+            yield* members.sendEmailInvites(ada.id, engine, ["first@test.invalid"], "member", null);
+            assert.isDefined((yield* members.view).workspace?.emailInviteOutcome);
+            // Off-screen workspace send with a past date does not pollute the on-screen notice.
+            yield* members.sendEmailInvites(
+              ada.id,
+              compilers,
+              ["off@test.invalid"],
+              "guest",
+              "2020-01-01",
+            );
+            const offScreen = yield* members.view;
+            // On-screen past date clears the stale outcome and reports the date notice.
+            yield* members.sendEmailInvites(
+              ada.id,
+              engine,
+              ["new@test.invalid"],
+              "guest",
+              "2020-01-01",
+            );
+            const past = yield* members.view;
+            return { pastView: past, offScreenView: offScreen };
+          }),
+        );
+        assert.isNull(offScreenView.notice);
+        assert.isDefined(offScreenView.workspace?.emailInviteOutcome);
+        assert.strictEqual(pastView.notice, notices.dateHasPassed);
+        assert.isUndefined(pastView.workspace?.emailInviteOutcome);
+        assert.strictEqual(
+          requestsTo(world, "POST", `/api/workspaces/${engine}/invites/email`).length,
+          1,
+        );
+      }),
+  );
+
+  it.effect("shows the rate-limit notice without reloading, and reloads when disabled", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = adaWorld();
+      const { limitedView, reloadsOnRateLimit, disabledView } = yield* run(world, (members) =>
+        Effect.gen(function* () {
+          const listsBefore = requestsTo(world, "GET", `/api/workspaces/${engine}/invites`).length;
+          routes.emailControls.rateLimitEmails = true;
+          yield* members.sendEmailInvites(ada.id, engine, ["one@test.invalid"], "member", null);
+          const limited = yield* members.view;
+          const listsAfterLimit = requestsTo(
+            world,
+            "GET",
+            `/api/workspaces/${engine}/invites`,
+          ).length;
+          routes.emailControls.rateLimitEmails = false;
+
+          routes.emailControls.emailEnabled = false;
+          yield* members.sendEmailInvites(ada.id, engine, ["one@test.invalid"], "member", null);
+          const disabled = yield* members.view;
+          return {
+            limitedView: limited,
+            reloadsOnRateLimit: listsAfterLimit - listsBefore,
+            disabledView: disabled,
+          };
+        }),
+      );
+      assert.strictEqual(limitedView.notice, notices.emailInviteTryLater);
+      assert.strictEqual(reloadsOnRateLimit, 0);
+      assert.strictEqual(disabledView.notice, notices.emailInvitesDisabled);
+      assert.strictEqual(disabledView.workspace?.emailEnabled, false);
+    }),
+  );
+
+  it.effect(
+    "resends an email invite, and explains cancellation when resend fails or the invite is gone",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = adaWorld();
+        const original = routes.addInvite(engine, ada, "member", null, "bob@test.invalid");
+
+        const { afterResend, afterFail, afterGone } = yield* run(world, (members) =>
+          Effect.gen(function* () {
+            yield* members.refresh;
+            yield* members.resendInvite(ada.id, engine, original.id);
+            const resent = yield* members.view;
+            const freshId = resent.workspace?.invites?.[0]?.id ?? "";
+
+            routes.emailControls.failResend = true;
+            yield* members.resendInvite(ada.id, engine, freshId);
+            const failed = yield* members.view;
+            routes.emailControls.failResend = false;
+
+            // The invite was already cancelled on failed resend; resending again sees it gone.
+            yield* members.resendInvite(ada.id, engine, freshId);
+            const gone = yield* members.view;
+            return { afterResend: resent, afterFail: failed, afterGone: gone };
+          }),
+        );
+
+        assert.isNull(afterResend.notice);
+        assert.strictEqual(afterResend.workspace?.invites?.length, 1);
+        assert.notStrictEqual(afterResend.workspace?.invites?.[0]?.id, original.id);
+        assert.strictEqual(afterResend.workspace?.invites?.[0]?.email, "bob@test.invalid");
+
+        assert.strictEqual(
+          afterFail.notice,
+          "This address can't receive invite emails. The previous invite was cancelled. Send a new invite to try again.",
+        );
+        assert.deepStrictEqual(afterFail.workspace?.invites, []);
+
+        assert.strictEqual(afterGone.notice, notices.inviteGone);
+        assert.deepStrictEqual(afterGone.workspace?.invites, []);
+      }),
+  );
+
+  it.effect(
+    "does not leak an email error notice onto another workspace selected during reload",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine, compilers } = adaWorld();
+        const view = yield* run(world, (members, workspaces) =>
+          Effect.gen(function* () {
+            routes.emailControls.emailEnabled = false;
+            // Hold the reload GET that `actionFailed` triggers after EmailInvitesDisabled.
+            const held = holdRequests(world, `/api/workspaces/${engine}/members`);
+            const sending = yield* Effect.forkChild(
+              members.sendEmailInvites(ada.id, engine, ["one@test.invalid"], "member", null),
+            );
+            yield* waitForMembers(() => held.held() === 1);
+            yield* workspaces.select(ada.id, compilers);
+            yield* waitForMembers(
+              (current) => current.workspace?.workspaceId === compilers && membersSettled(current),
+            );
+            held.release();
+            yield* Fiber.join(sending);
+            return yield* members.view;
+          }),
+        );
+        assert.strictEqual(view.workspace?.workspaceId, compilers);
+        assert.isNull(view.notice);
+      }),
+  );
+});

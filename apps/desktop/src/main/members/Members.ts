@@ -2,6 +2,9 @@ import {
   type CalendarDate,
   canManageInvites,
   type DesktopBuild,
+  EmailInvitesDisabled,
+  EmailInviteSendFailed,
+  emailInviteTryLaterMessage,
   type GrantableRole,
   InvalidWorkspaceRequest,
   type Invite,
@@ -11,6 +14,7 @@ import {
   type MembersView,
   NotSignedIn,
   SlackPersonNotFound,
+  TooManyEmailInvites,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -21,6 +25,7 @@ import { type MembersCallFailure, RequestNotEncoded, ServerApi } from "../Server
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   addCreatedInvite,
+  clearEmailInviteOutcome,
   endOfLocalDay,
   finishLoad,
   followSelection,
@@ -31,6 +36,7 @@ import {
   membersForView,
   noMembers,
   pickableEndYears,
+  recordEmailInvitesSent,
   replaceMember,
   shareableInviteLink,
   type StartedMembersLoad,
@@ -77,7 +83,9 @@ export const notices = {
   ...sessionNotices,
   notAllowed: "Your role in this workspace does not allow that.",
   memberGone: "That person is no longer in this workspace.",
-  inviteGone: "That invite link is no longer valid.",
+  inviteGone: "That invite is no longer valid.",
+  emailInvitesDisabled: "Email invites are not set up on this server.",
+  emailInviteTryLater: emailInviteTryLaterMessage,
   slackPersonGone:
     "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
   dateHasPassed: "Pick an end date that has not passed yet.",
@@ -97,6 +105,22 @@ const unnamedWorkspace = "this workspace";
 const badRequestNotice = (sentADate: boolean) =>
   sentADate ? notices.dateHasPassed : notices.notDone;
 
+/** Checks a picked guest end day without mutating state. */
+const resolveAccessEnd = (day: CalendarDate | null) =>
+  Effect.gen(function* () {
+    if (day === null) {
+      return { ok: true as const, value: null };
+    }
+    if (!isPickableEndDay(day)) {
+      return { ok: false as const, notice: notices.dateOutOfRange };
+    }
+    const endsAt = endOfLocalDay(day);
+    if (DateTime.toEpochMillis(endsAt) <= (yield* Clock.currentTimeMillis)) {
+      return { ok: false as const, notice: notices.dateHasPassed };
+    }
+    return { ok: true as const, value: endsAt };
+  });
+
 /** The notice for a refused action; `badRequest` is the one for a 400. */
 const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   if (failure instanceof NotSignedIn) {
@@ -107,6 +131,15 @@ const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   }
   if (failure instanceof InviteNotFound) {
     return notices.inviteGone;
+  }
+  if (failure instanceof EmailInvitesDisabled) {
+    return notices.emailInvitesDisabled;
+  }
+  if (failure instanceof TooManyEmailInvites) {
+    return notices.emailInviteTryLater;
+  }
+  if (failure instanceof EmailInviteSendFailed) {
+    return `${failure.message} The previous invite was cancelled. Send a new invite to try again.`;
   }
   if (failure instanceof SlackPersonNotFound) {
     return notices.slackPersonGone;
@@ -123,8 +156,11 @@ const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   return notices.unreachable;
 };
 
-/** The live links after a load; `null` when the person's role may not see them. */
-type InvitesAnswer = ReadonlyArray<Invite> | null;
+/** The live invites and email capability after a load; `invites: null` when the role may not see them. */
+interface InvitesAnswer {
+  readonly invites: ReadonlyArray<Invite> | null;
+  readonly emailEnabled: boolean;
+}
 
 const makeMembers = ({ build }: MembersSettings) =>
   Effect.gen(function* () {
@@ -173,16 +209,21 @@ const makeMembers = ({ build }: MembersSettings) =>
         yield* setNotice(notices.noLongerIn(workspaceName));
       });
 
-    /** The live links, or `null` when the person's role may not see them. */
+    /** The live invites and whether email invites are enabled, or `invites: null` when disallowed. */
     const loadInvites = (load: StartedMembersLoad, members: ReadonlyArray<Member>) => {
       const you = members.find((member) => member.userId === load.accountId);
       if (you === undefined || !canManageInvites(you.role)) {
-        return Effect.succeed<InvitesAnswer>(null);
+        return Effect.succeed<InvitesAnswer>({ invites: null, emailEnabled: false });
       }
       return server.listInvites(load.token, load.workspaceId).pipe(
-        Effect.map((answer): InvitesAnswer => answer.invites),
+        Effect.map((answer): InvitesAnswer => ({
+          invites: answer.invites,
+          emailEnabled: answer.emailEnabled ?? false,
+        })),
         // The role changed between the two answers.
-        Effect.catchTag("WorkspaceActionNotAllowed", () => Effect.succeed(null)),
+        Effect.catchTag("WorkspaceActionNotAllowed", () =>
+          Effect.succeed<InvitesAnswer>({ invites: null, emailEnabled: false }),
+        ),
       );
     };
 
@@ -190,7 +231,12 @@ const makeMembers = ({ build }: MembersSettings) =>
       Effect.gen(function* () {
         const answer = yield* Effect.gen(function* () {
           const { members } = yield* server.listMembers(load.token, load.workspaceId);
-          return { members, invites: yield* loadInvites(load, members) };
+          const loadedInvites = yield* loadInvites(load, members);
+          return {
+            members,
+            invites: loadedInvites.invites,
+            emailEnabled: loadedInvites.emailEnabled,
+          };
         }).pipe(Effect.result);
 
         if (Result.isSuccess(answer)) {
@@ -305,18 +351,26 @@ const makeMembers = ({ build }: MembersSettings) =>
         if (
           failure instanceof MemberNotFound ||
           failure instanceof InviteNotFound ||
+          failure instanceof EmailInviteSendFailed ||
+          failure instanceof EmailInvitesDisabled ||
           failure instanceof WorkspaceActionNotAllowed
         ) {
-          // The lists, or the person's own role, were out of date.
+          // The lists, email setup, or the person's own role were out of date.
           yield* reload;
         }
-        yield* setNotice(noticeFor(failure, badRequest));
+        const notice = noticeFor(failure, badRequest);
+        // Only show the notice if this workspace and session are still on screen:
+        // `reload` may have found the workspace gone, or the person may have switched.
+        yield* updateState((next) =>
+          isTarget(next, workspaceId, session.token) ? { ...next, notice } : next,
+        );
       });
 
     /**
-     * Runs one action on the workspace on screen: clears the notice, sends
-     * `call` with the account's token, then runs `succeeded` with the
-     * answer, or shows the refusal. `badRequest` is the notice for a 400.
+     * Runs one action on the workspace on screen: clears the notice (and any
+     * action-specific state via `prepare`), sends `call` with the account's
+     * token, then runs `succeeded` with the answer, or shows the refusal.
+     * `badRequest` is the notice for a 400.
      */
     const act = <A>(
       accountId: string,
@@ -324,9 +378,14 @@ const makeMembers = ({ build }: MembersSettings) =>
       call: (token: string) => Effect.Effect<A, MembersCallFailure>,
       succeeded: (session: SignedInSession, answer: A) => Effect.Effect<void>,
       badRequest: string = notices.notDone,
+      prepare: (current: MembersState) => MembersState = (current) => current,
     ) =>
       Effect.gen(function* () {
-        yield* setNotice(null);
+        yield* updateState((current) =>
+          isOnScreen(current, accountId, workspaceId)
+            ? { ...prepare(current), notice: null }
+            : current,
+        );
         const session = yield* sessionFor(accountId, workspaceId);
         if (session === undefined) {
           return;
@@ -357,19 +416,12 @@ const makeMembers = ({ build }: MembersSettings) =>
      */
     const accessEnd = (day: CalendarDate | null) =>
       Effect.gen(function* () {
-        if (day === null) {
-          return null;
-        }
-        if (!isPickableEndDay(day)) {
-          yield* setNotice(notices.dateOutOfRange);
+        const resolved = yield* resolveAccessEnd(day);
+        if (!resolved.ok) {
+          yield* setNotice(resolved.notice);
           return undefined;
         }
-        const endsAt = endOfLocalDay(day);
-        if (DateTime.toEpochMillis(endsAt) <= (yield* Clock.currentTimeMillis)) {
-          yield* setNotice(notices.dateHasPassed);
-          return undefined;
-        }
-        return endsAt;
+        return resolved.value;
       });
 
     const refresh = Effect.gen(function* () {
@@ -473,7 +525,51 @@ const makeMembers = ({ build }: MembersSettings) =>
         applyAnswer(workspaceId, (current, answer) => ({
           ...current,
           invites: answer.invites,
+          emailEnabled: answer.emailEnabled ?? current.emailEnabled,
           createdInvite: current.createdInvite?.id === inviteId ? null : current.createdInvite,
+        })),
+      );
+
+    const sendEmailInvites = (
+      accountId: string,
+      workspaceId: string,
+      emails: ReadonlyArray<string>,
+      role: GrantableRole,
+      guestAccessEndDay: CalendarDate | null,
+    ) =>
+      Effect.gen(function* () {
+        if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+          return;
+        }
+        const resolved = yield* resolveAccessEnd(guestAccessEndDay);
+        if (!resolved.ok) {
+          yield* updateState((current) =>
+            isOnScreen(current, accountId, workspaceId)
+              ? { ...clearEmailInviteOutcome(current), notice: resolved.notice }
+              : current,
+          );
+          return;
+        }
+        const guestAccessEndsAt = resolved.value;
+        yield* act(
+          accountId,
+          workspaceId,
+          (token) =>
+            server.sendEmailInvites(token, workspaceId, { emails, role, guestAccessEndsAt }),
+          applyAnswer(workspaceId, recordEmailInvitesSent),
+          badRequestNotice(guestAccessEndsAt !== null),
+          clearEmailInviteOutcome,
+        );
+      });
+
+    const resendInvite = (accountId: string, workspaceId: string, inviteId: string) =>
+      act(
+        accountId,
+        workspaceId,
+        (token) => server.resendInvite(token, workspaceId, inviteId),
+        applyAnswer(workspaceId, (current, answer) => ({
+          ...current,
+          invites: answer.invites,
         })),
       );
 
@@ -506,6 +602,8 @@ const makeMembers = ({ build }: MembersSettings) =>
       remove,
       leave,
       createInvite,
+      sendEmailInvites,
+      resendInvite,
       revokeInvite,
       copyInviteLink,
       dismissInviteLink,
@@ -550,6 +648,14 @@ export class Members extends Context.Service<
       guestAccessEndDay: CalendarDate | null,
       slackPersonId?: string | null,
     ): Effect.Effect<void>;
+    sendEmailInvites(
+      accountId: string,
+      workspaceId: string,
+      emails: ReadonlyArray<string>,
+      role: GrantableRole,
+      guestAccessEndDay: CalendarDate | null,
+    ): Effect.Effect<void>;
+    resendInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     revokeInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     /** Copies the link just created to the clipboard. */
     copyInviteLink(accountId: string, workspaceId: string): Effect.Effect<void>;

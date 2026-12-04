@@ -27,6 +27,9 @@ import {
   currentUserPath,
   desktopCodeExchangePath,
   EditMessageRequest,
+  type EmailInvitesDisabled,
+  type EmailInviteSendFailed,
+  EmailInvitesSent,
   fileCompletePath,
   fileContentTypes,
   fileMediaQuery,
@@ -55,6 +58,7 @@ import {
   InviteList,
   InviteNotFound,
   InvitePreview,
+  InviteResent,
   invitePreviewPath,
   joinChannelPath,
   leaveChannelPath,
@@ -109,6 +113,7 @@ import {
   ReplyNotAllowed,
   RemoveUnsentUploadsRequest,
   RenameChannelRequest,
+  SendEmailInvitesRequest,
   SendMessageRequest,
   signOutPath,
   StartConversationRequest,
@@ -117,6 +122,7 @@ import {
   threadReadPath,
   ThreadReadPosition,
   threadRepliesPath,
+  type TooManyEmailInvites,
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
@@ -125,7 +131,9 @@ import {
   Workspace,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
+  workspaceEmailInvitesPath,
   workspaceInvitePath,
+  workspaceInviteResendPath,
   workspaceInvitesPath,
   WorkspaceList,
   workspaceMemberPath,
@@ -239,6 +247,9 @@ import {
   slackFileTryLater,
   slackFileUnreachable,
   noSuchInvite,
+  emailInvitesDisabled,
+  tooManyEmailInvites,
+  emailInviteSendFailed,
   noSuchMember,
   noSuchMessage,
   noSuchWorkspace,
@@ -351,10 +362,13 @@ const decodeMember = Schema.decodeUnknownEffect(Member);
 const decodeMemberList = Schema.decodeUnknownEffect(MemberList);
 const decodeInviteList = Schema.decodeUnknownEffect(InviteList);
 const decodeCreatedInvite = Schema.decodeUnknownEffect(CreatedInvite);
+const decodeEmailInvitesSent = Schema.decodeUnknownEffect(EmailInvitesSent);
+const decodeInviteResent = Schema.decodeUnknownEffect(InviteResent);
 const decodeInvitePreview = Schema.decodeUnknownEffect(InvitePreview);
 const decodeAcceptedInvite = Schema.decodeUnknownEffect(AcceptedInvite);
 const encodeChangeMember = Schema.encodeEffect(ChangeMemberRequest);
 const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
+const encodeSendEmailInvites = Schema.encodeEffect(SendEmailInvitesRequest);
 const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
 const decodeChannel = Schema.decodeUnknownEffect(Channel);
 const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
@@ -457,7 +471,14 @@ export class RequestNotEncoded extends Schema.TaggedError<
  * request the app could not encode.
  */
 export type MembersCallFailure =
-  WorkspaceCallFailure | MemberNotFound | InviteNotFound | SlackPersonNotFound | RequestNotEncoded;
+  | WorkspaceCallFailure
+  | MemberNotFound
+  | InviteNotFound
+  | EmailInvitesDisabled
+  | TooManyEmailInvites
+  | EmailInviteSendFailed
+  | SlackPersonNotFound
+  | RequestNotEncoded;
 
 /**
  * Every way a Slack call can fail: a workspace call's failures, Slack not
@@ -682,8 +703,22 @@ export interface NewInvite {
   readonly slackPersonId?: string | null;
 }
 
+/** A batch of email invites to send: up to 50 addresses, role, and optional guest end date. */
+export interface NewEmailInvites {
+  readonly emails: ReadonlyArray<string>;
+  readonly role: GrantableRole;
+  readonly guestAccessEndsAt: DateTime.Utc | null;
+}
+
 /** How long one request may take before the server counts as unreachable. */
 const requestTimeout = "15 seconds";
+
+/**
+ * How long a batch email invite send may take: up to 50 emails go out in
+ * concurrent groups of 5 to PostHog, so allow more time than a single-write
+ * request before timing out.
+ */
+const emailInvitesTimeout = "60 seconds";
 
 /**
  * How long a Slack file's download may take before its headers come: the
@@ -802,6 +837,20 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
       inviteId: string,
     ): Effect.Effect<InviteList, MembersCallFailure>;
+
+    /** Sends single-use email invites, at `POST …/invites/email`. */
+    sendEmailInvites(
+      token: string,
+      workspaceId: string,
+      input: NewEmailInvites,
+    ): Effect.Effect<EmailInvitesSent, MembersCallFailure>;
+
+    /** Manually resends a live email invite, at `POST …/invites/<id>/resend`. */
+    resendInvite(
+      token: string,
+      workspaceId: string,
+      inviteId: string,
+    ): Effect.Effect<InviteResent, MembersCallFailure>;
 
     /** The channels the token's person is in, from `GET /api/workspaces/<id>/channels`. */
     listChannels(
@@ -2373,6 +2422,39 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchInvite],
         decodeInviteList,
+      ),
+
+    sendEmailInvites: (token, workspaceId, input) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(
+          encodeSendEmailInvites({
+            emails: input.emails,
+            role: input.role,
+            ...(input.guestAccessEndsAt === null
+              ? {}
+              : { guestAccessEndsAt: input.guestAccessEndsAt }),
+          }),
+        );
+        return yield* sendReadingRefusals(
+          workspaceEmailInvitesPath(workspaceId),
+          { ...jsonRequest("POST", body, bearer(token)), timeout: emailInvitesTimeout },
+          [noSuchWorkspace, emailInvitesDisabled, tooManyEmailInvites],
+          decodeEmailInvitesSent,
+        );
+      }),
+
+    resendInvite: (token, workspaceId, inviteId) =>
+      sendReadingRefusals(
+        workspaceInviteResendPath(workspaceId, inviteId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [
+          noSuchWorkspace,
+          noSuchInvite,
+          emailInvitesDisabled,
+          tooManyEmailInvites,
+          emailInviteSendFailed,
+        ],
+        decodeInviteResent,
       ),
 
     listChannels: (token, workspaceId) =>

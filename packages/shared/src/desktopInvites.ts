@@ -54,6 +54,25 @@ export const invitePageLink = (origin: string, code: string) =>
   `${origin}${invitePagePath}#${code}`;
 
 /**
+ * The years a guest's end day may fall in. Outside them local end-of-day
+ * conversion breaks: `new Date(year, …)` reads years 0 to 99 as 1900 to
+ * 1999, and the end of a day in 9999 west of UTC is already in UTC year
+ * 10000, which the shared date Schema refuses.
+ */
+export const pickableEndYears = { first: 1000, last: 9998 } as const;
+
+const calendarDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Whether `day` is a `YYYY-MM-DD` date string whose year falls in {@link pickableEndYears}. */
+export const isPickableEndDay = (day: string) => {
+  if (!calendarDatePattern.test(day)) {
+    return false;
+  }
+  const year = Number(day.slice(0, 4));
+  return year >= pickableEndYears.first && year <= pickableEndYears.last;
+};
+
+/**
  * The desktop app's link for `code`, for the app that claims `scheme`. The
  * caller picks the scheme from the two in `desktopLinkScheme`, never from
  * input. The code is percent-encoded (a server code is base64url and stays
