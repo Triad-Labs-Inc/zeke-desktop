@@ -1,3 +1,4 @@
+import { slackDmWriteScopes } from "@zeke/shared/slackDms";
 import { slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { and, type AnyColumn, eq, type SQL, sql } from "drizzle-orm";
@@ -198,17 +199,39 @@ const mayMarkInSlack = (access: ChannelAccess) =>
     select 1 from slack_links as link
     join slack_workspaces as connected
       on connected.workspace_id = link.workspace_id and connected.status = 'connected'
+    join slack_channels as slack_channel
+      on slack_channel.workspace_id = link.workspace_id
+        and slack_channel.slack_channel_id = link.slack_channel_id
     join slack_accounts as account
       on account.workspace_id = link.workspace_id
         and account.user_id = ${access.userId}
         and account.status = 'connected'
         and account.slack_team_id = connected.slack_team_id
-        and account.read_marks_refused_at is null
-        and string_to_array(replace(account.scopes, ' ', ''), ',') @> array[${sql.join(
-          slackReadMarkScopes.map((scope) => sql`${scope}`),
-          sql`, `,
-        )}]::text[]
+    left join slack_dm_syncs as dm_sync
+      on dm_sync.workspace_id = link.workspace_id
+        and dm_sync.user_id = ${access.userId}
+        and dm_sync.state = 'active'
     where link.channel_id = ${access.channelId}::uuid
       and link.workspace_id = ${access.workspaceId}::uuid
       and link.status = 'active'
+      and (
+        (
+          slack_channel.kind = 'channel'
+          and account.read_marks_refused_at is null
+          and string_to_array(replace(account.scopes, ' ', ''), ',') @> array[${sql.join(
+            slackReadMarkScopes.map((scope) => sql`${scope}`),
+            sql`, `,
+          )}]::text[]
+        )
+        or (
+          slack_channel.kind <> 'channel'
+          and connected.allow_dm_sync
+          and dm_sync.user_id is not null
+          and account.dm_read_marks_refused_at is null
+          and string_to_array(replace(account.scopes, ' ', ''), ',') @> array[${sql.join(
+            slackDmWriteScopes.map((scope) => sql`${scope}`),
+            sql`, `,
+          )}]::text[]
+        )
+      )
   )`;

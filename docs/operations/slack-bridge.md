@@ -973,3 +973,23 @@ a server with `SLACK_BOT=on`:
 
 The events the app subscribes to, and the doubts about some of them, are
 in [slack-app.md](slack-app.md#events).
+
+### Personal DM sync
+
+Each member turns Slack DM sync on for themselves with their own connected
+Slack account; the Zeke Sync bot never joins, reads, or posts to DMs.
+Workspace owners and admins control only the workspace switch
+(`allow_dm_sync`); turning it off halts live DM inbound, on-demand
+discovery, outbound DM writes, and DM read marks immediately.
+
+- **Scopes:** DM read scopes (`im:read`, `mpim:read`, `im:history`,
+  `mpim:history`) and optional DM read-mark scopes (`im:write`,
+  `mpim:write`, omitted when `SLACK_READ_MARKS=off`) are requested only
+  when a member opts in to DM sync. A `missing_scope` on a DM read mark
+  sets `dm_read_marks_refused_at` independently of channel read marks.
+- **Live events and outbound:** `message.im`, `message.mpim` and
+  `im_created` are user events only. Unseen DMs are discovered on demand
+  with an opted-in participant's token; transient discovery or storage
+  failures answer `503` so Slack retries. Outbound writes in synced DMs
+  require active DM sync and DM scopes; other members' messages stay
+  quietly in Zeke (`onlyInZeke`).

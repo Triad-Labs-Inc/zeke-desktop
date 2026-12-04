@@ -1,3 +1,4 @@
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { slackLengthOf, slackTextMaxLength } from "@zeke/shared/slackText";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -17,6 +18,9 @@ import {
   channels,
   messages,
   slackAccounts,
+  slackChannels,
+  slackDmSyncs,
+  slackLinks,
   slackOutbound,
   type slackOutboundFailures,
   type slackOutboundPosters,
@@ -204,6 +208,8 @@ export interface SlackSyncBot {
 export interface SlackSync {
   readonly linkId: string;
   readonly slackChannelId: string;
+  /** Whether the linked Slack channel is a DM (`im` or `mpim`) rather than a named channel. */
+  readonly isDm: boolean;
   /** The writer's own connected Slack user there, or `null` for none. */
   readonly slackUserId: string | null;
   /**
@@ -236,12 +242,19 @@ export const slackSyncOf = (
     .execute<{
       readonly link_id: string;
       readonly slack_channel_id: string;
+      readonly is_dm: boolean;
       readonly slack_user_id: string | null;
+      readonly account_scopes: string | null;
+      readonly has_active_dm_sync: boolean;
       readonly bot_user_id: string | null;
       readonly bot_ready: boolean;
       readonly bot_can_post: boolean;
     }>(
-      sql`select link.id as link_id, link.slack_channel_id, account.slack_user_id,
+      sql`select link.id as link_id, link.slack_channel_id,
+          slack_channel.kind <> 'channel' as is_dm,
+          account.slack_user_id,
+          account.scopes as account_scopes,
+          dm_sync.user_id is not null as has_active_dm_sync,
           connected.bot_user_id, connected.bot_state = 'ready' as bot_ready,
           -- The channel list's botPosts (channelListQuery in channels.ts) is
           -- this same rule: change both together.
@@ -266,9 +279,14 @@ export const slackSyncOf = (
             and account.status = 'connected'
             and account.slack_team_id = connected.slack_team_id
             and account.token_ciphertext is not null
+        left join slack_dm_syncs as dm_sync
+          on dm_sync.workspace_id = link.workspace_id
+            and dm_sync.user_id = ${scope.userId}
+            and dm_sync.state = 'active'
         where link.channel_id = ${scope.channelId}::uuid
           and link.workspace_id = ${scope.workspaceId}::uuid
           and link.status = 'active'
+          and (slack_channel.kind = 'channel' or connected.allow_dm_sync)
           and not (slack_channel.is_private and channel.visibility = 'public')`,
       "objects",
     )
@@ -279,13 +297,24 @@ export const slackSyncOf = (
           return undefined;
         }
         const botOn = options.botOn === true;
+        // On a synced DM, only a member with active DM sync and DM scopes acts in Slack;
+        // a channel-only grant or stopped DM sync stays quietly in Zeke.
+        const slackUserId =
+          row.slack_user_id !== null &&
+          (!row.is_dm ||
+            (row.has_active_dm_sync &&
+              row.account_scopes !== null &&
+              grantsDmSync(row.account_scopes)))
+            ? row.slack_user_id
+            : null;
         const sync: SlackSync = {
           linkId: row.link_id,
           slackChannelId: row.slack_channel_id,
-          slackUserId: row.slack_user_id,
+          isDm: row.is_dm,
+          slackUserId,
           botOn,
           bot:
-            botOn && row.bot_user_id !== null
+            !row.is_dm && botOn && row.bot_user_id !== null
               ? {
                   slackUserId: row.bot_user_id,
                   ready: row.bot_ready,
@@ -336,18 +365,26 @@ export const checkSlackLength = (text: string): Effect.Effect<void, SlackTextToo
     : Effect.void;
 
 /**
- * The check of a new message in a synced channel: who posts it
- * ({@link chooseSlackPoster}), then a text of at most
- * `slackTextMaxLength` characters written as Slack's
- * ({@link SlackTextTooLong}, `slackLengthOf`), so a message Slack would
- * refuse is refused before it shows.
+ * The check of a new message in a synced channel or synced DM:
+ * - In a synced DM (`sync.isDm`): posts ONLY with the author's own connected
+ *   Slack account (never the bot). If they have no connected account, answers
+ *   `null` so the message saves quietly in Zeke ("Only in Zeke") instead of
+ *   blocking the composer with {@link SlackAccountNeeded}.
+ * - In a synced channel: who posts it ({@link chooseSlackPoster}), then a text
+ *   of at most `slackTextMaxLength` characters written as Slack's
+ *   ({@link SlackTextTooLong}, `slackLengthOf`).
  */
 export const checkSlackPost = (
   sync: SlackSync,
   text: string,
   authorKind: SlackAuthorKind = "person",
-): Effect.Effect<SlackPostAs, SlackAccountNeeded | SlackTextTooLong> =>
-  chooseSlackPoster(authorKind, sync).pipe(Effect.tap(() => checkSlackLength(text)));
+): Effect.Effect<SlackPostAs | null, SlackAccountNeeded | SlackTextTooLong> => {
+  if (sync.isDm) {
+    const own = authorKind === "person" ? ownPostAs(sync) : null;
+    return own === null ? Effect.succeed(null) : checkSlackLength(text).pipe(Effect.as(own));
+  }
+  return chooseSlackPoster(authorKind, sync).pipe(Effect.tap(() => checkSlackLength(text)));
+};
 
 /**
  * How long a post of files Slack shared may stay unmapped (`done` with
@@ -493,6 +530,15 @@ export const checkSlackChange = (
     const posted = input.fromSlack ? "person" : yield* slackPosterOf(tx, scope, input.messageId);
     const inSlack = posted !== undefined;
     const own = ownPostAs(sync);
+    if (sync.isDm) {
+      if (own !== null) {
+        return { as: own, inSlack };
+      }
+      if (input.fromSlack) {
+        return yield* new SlackAccountNeeded({ postedAsYou: true });
+      }
+      return { as: null, inSlack: false };
+    }
     if (!sync.botOn) {
       // A bot post (which only exists once the bot was on): only the bot
       // changes it, so nothing changes while it is off.
@@ -534,7 +580,7 @@ export const slackReactionAs = (
   if (own !== null) {
     return Effect.succeed(own);
   }
-  if (!on || botPostAs(sync) !== null) {
+  if (sync.isDm || !on || botPostAs(sync) !== null) {
     return Effect.succeed(null);
   }
   return Effect.fail(new SlackAccountNeeded({ postedAsYou: false }));
@@ -897,8 +943,23 @@ export const findSlackJobToken = (
           ciphertext: slackWorkspaces.botTokenCiphertext,
           iv: slackWorkspaces.botTokenIv,
           keyVersion: slackWorkspaces.botTokenKeyVersion,
+          slackChannelKind: slackChannels.kind,
         })
         .from(slackWorkspaces)
+        .innerJoin(
+          slackLinks,
+          and(
+            eq(slackLinks.id, job.linkId),
+            eq(slackLinks.workspaceId, slackWorkspaces.workspaceId),
+          ),
+        )
+        .innerJoin(
+          slackChannels,
+          and(
+            eq(slackChannels.workspaceId, slackLinks.workspaceId),
+            eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+          ),
+        )
         .where(
           and(
             eq(slackWorkspaces.workspaceId, job.workspaceId),
@@ -909,6 +970,7 @@ export const findSlackJobToken = (
         )
         .pipe(Effect.mapError(toDatabaseError));
       return bot === undefined ||
+        bot.slackChannelKind !== "channel" ||
         bot.ciphertext === null ||
         bot.iv === null ||
         bot.keyVersion === null
@@ -924,6 +986,10 @@ export const findSlackJobToken = (
         ciphertext: slackAccounts.tokenCiphertext,
         iv: slackAccounts.tokenIv,
         keyVersion: slackAccounts.tokenKeyVersion,
+        scopes: slackAccounts.scopes,
+        allowDmSync: slackWorkspaces.allowDmSync,
+        slackChannelKind: slackChannels.kind,
+        dmSyncState: slackDmSyncs.state,
       })
       .from(slackAccounts)
       .innerJoin(
@@ -932,6 +998,25 @@ export const findSlackJobToken = (
           eq(slackWorkspaces.workspaceId, slackAccounts.workspaceId),
           eq(slackWorkspaces.status, "connected"),
           eq(slackWorkspaces.slackTeamId, slackAccounts.slackTeamId),
+        ),
+      )
+      .innerJoin(
+        slackLinks,
+        and(eq(slackLinks.id, job.linkId), eq(slackLinks.workspaceId, slackAccounts.workspaceId)),
+      )
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackLinks.workspaceId),
+          eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+        ),
+      )
+      .leftJoin(
+        slackDmSyncs,
+        and(
+          eq(slackDmSyncs.workspaceId, slackAccounts.workspaceId),
+          eq(slackDmSyncs.userId, slackAccounts.userId),
+          eq(slackDmSyncs.state, "active"),
         ),
       )
       .where(
@@ -943,15 +1028,26 @@ export const findSlackJobToken = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return row === undefined ||
+    if (
+      row === undefined ||
       row.ciphertext === null ||
       row.iv === null ||
       row.keyVersion === null
-      ? undefined
-      : {
-          kind: "person" as const,
-          token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
-        };
+    ) {
+      return undefined;
+    }
+    // On a synced DM, re-verify workspace policy, active personal DM sync, and DM scopes
+    // at delivery time so stopping DM sync prevents a queued job from using the member's token.
+    if (
+      row.slackChannelKind !== "channel" &&
+      (!row.allowDmSync || row.dmSyncState !== "active" || !grantsDmSync(row.scopes))
+    ) {
+      return undefined;
+    }
+    return {
+      kind: "person" as const,
+      token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
+    };
   }).pipe(Effect.withSpan("findSlackJobToken"));
 
 /**

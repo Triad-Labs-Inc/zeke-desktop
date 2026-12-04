@@ -295,11 +295,8 @@ export const deleteMessage = (
         if (!canDeleteMessage({ isAuthor, role: actor.role, kind: channel.kind })) {
           return yield* new MessageNotDeletable({ reason: "not-allowed" });
         }
-        const sync =
-          channel.kind === "channel"
-            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
-            : undefined;
-        if (!isAuthor && sync !== undefined) {
+        const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });
+        if (!isAuthor && sync !== undefined && !sync.isDm) {
           const post = yield* slackPostOf(tx, access, row.id);
           const done = input.deletedInSlack;
           // Deleted in Slack in this request, where Slack still holds it.

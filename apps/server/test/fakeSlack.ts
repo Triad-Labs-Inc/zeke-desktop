@@ -350,6 +350,8 @@ export interface FakeSlackChannel {
   /** Optional `latest.ts` / `updated` for DM activity ordering in `users.conversations`. */
   readonly latestTs?: string;
   readonly updated?: number;
+  /** Omits `user` on `im` payloads so tests can exercise incomplete Slack IM responses. */
+  readonly omitImUser?: boolean;
 }
 
 /**
@@ -365,7 +367,9 @@ const channelObject = (
   const kind = channel.kind ?? "channel";
   const isPrivate = kind !== "channel" || (channel.isPrivate ?? false);
   const imOther =
-    kind === "im" ? (channel.members.find((memberId) => memberId !== userId) ?? userId) : undefined;
+    kind === "im" && channel.omitImUser !== true
+      ? (channel.members.find((memberId) => memberId !== userId) ?? userId)
+      : undefined;
   return {
     id: channel.id,
     name: channel.name,
@@ -1109,14 +1113,23 @@ export const makeFakeSlack = () => {
           return json({ ok: false, error: "token_revoked" });
         }
         const channel = channels.find((entry) => entry.id === form.get("channel"));
+        const kind = channel?.kind ?? "channel";
         if (
           channel === undefined ||
           channel.teamId !== known.teamId ||
-          ((channel.isPrivate ?? false) && !channel.members.includes(known.userId))
+          ((kind !== "channel" || (channel.isPrivate ?? false)) &&
+            !channel.members.includes(known.userId))
         ) {
           return json({ ok: false, error: "channel_not_found" });
         }
-        const scope = channel.isPrivate === true ? "groups:write" : "channels:write";
+        const scope =
+          kind === "im"
+            ? "im:write"
+            : kind === "mpim"
+              ? "mpim:write"
+              : channel.isPrivate === true
+                ? "groups:write"
+                : "channels:write";
         if (!known.scopes.includes(scope)) {
           return json({ ok: false, error: "missing_scope" });
         }

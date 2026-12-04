@@ -321,10 +321,7 @@ export const editMessage = (
         if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        const sync =
-          channel.kind === "channel"
-            ? yield* slackSyncOf(tx, access, { botOn: input.slackBot === true })
-            : undefined;
+        const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });
         const change =
           sync === undefined
             ? undefined
@@ -332,7 +329,7 @@ export const editMessage = (
                 messageId: row.id,
                 fromSlack: row.slackAuthorId !== null,
               });
-        if (change !== undefined) {
+        if (change !== undefined && (!sync?.isDm || change.inSlack)) {
           yield* checkSlackLength(input.text);
         }
         const editAs = change?.as ?? null;
@@ -345,7 +342,7 @@ export const editMessage = (
         ) {
           return yield* new MessageNotEditable({ reason: "from-slack" });
         }
-        if (channel.peopleKey !== null) {
+        if (channel.peopleKey !== null && sync === undefined) {
           yield* checkConversationPerson(tx, access, splitPeopleKey(channel.peopleKey));
         }
         const edited = yield* rewriteMessage(tx, access, {

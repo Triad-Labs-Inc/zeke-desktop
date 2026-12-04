@@ -649,7 +649,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         // or on a refusal, the job's own token, as before the bot. A bot
         // post's own token is the bot's already: asked once.
         const asBot =
-          job.poster === "bot"
+          job.poster === "bot" || linked.isDm
             ? Result.succeed(Option.none<SlackMessagesPage>())
             : yield* deps.readAsBot(linked, method, readPage).pipe(Effect.result);
         const botAnswered = Result.isSuccess(asBot)

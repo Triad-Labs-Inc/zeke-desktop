@@ -234,12 +234,16 @@ export const claimSlackReadMark = (
 export interface SlackReadMarkFacts {
   /** The synced link's Slack channel, or `null` when the channel is not synced now. */
   readonly slackChannelId: string | null;
+  /** Whether the synced Slack channel is a DM (`im` or `mpim`) rather than a named channel. */
+  readonly isDm: boolean;
   /** The person's own connected account there, or `null` for none. */
   readonly account: {
     readonly slackUserId: string;
     readonly scopes: string;
-    /** Slack answered `missing_scope` to a mark with it. */
+    /** Slack answered `missing_scope` to a channel read mark with it. */
     readonly refused: boolean;
+    /** Slack answered `missing_scope` to a DM read mark with it. */
+    readonly dmRefused: boolean;
     readonly token: EncryptedSlackToken;
   } | null;
   /** The Slack `ts` to mark, or `null` for none (see the top of this file). */
@@ -269,9 +273,11 @@ export const readSlackReadMarkFacts = (
     const [row] = yield* drizzle
       .execute<{
         readonly slack_channel_id: string | null;
+        readonly is_dm: boolean | null;
         readonly slack_user_id: string | null;
         readonly scopes: string | null;
         readonly refused: boolean | null;
+        readonly dm_refused: boolean | null;
         readonly token_ciphertext: Uint8Array | null;
         readonly token_iv: Uint8Array | null;
         readonly token_key_version: number | null;
@@ -291,8 +297,11 @@ export const readSlackReadMarkFacts = (
               and ${channelMembers.workspaceId} = ${key.workspaceId}::uuid
           ),
           synced as (
-            select link.slack_channel_id, account.slack_user_id, account.scopes,
+            select link.slack_channel_id,
+              slack_channel.kind <> 'channel' as is_dm,
+              account.slack_user_id, account.scopes,
               account.read_marks_refused_at is not null as refused,
+              account.dm_read_marks_refused_at is not null as dm_refused,
               account.token_ciphertext, account.token_iv, account.token_key_version
             from slack_links as link
             join slack_workspaces as connected
@@ -310,9 +319,14 @@ export const readSlackReadMarkFacts = (
                 and account.status = 'connected'
                 and account.slack_team_id = connected.slack_team_id
                 and account.token_ciphertext is not null
+            left join slack_dm_syncs as dm_sync
+              on dm_sync.workspace_id = link.workspace_id
+                and dm_sync.user_id = ${key.userId}
+                and dm_sync.state = 'active'
             where link.channel_id = ${key.channelId}::uuid
               and link.workspace_id = ${key.workspaceId}::uuid
               and link.status = 'active'
+              and (slack_channel.kind = 'channel' or (connected.allow_dm_sync and dm_sync.user_id is not null))
               and not (slack_channel.is_private and channel.visibility = 'public')
           ),
           read_rows as (
@@ -366,7 +380,8 @@ export const readSlackReadMarkFacts = (
                 else true end
             limit 1
           )
-          select synced.slack_channel_id, synced.slack_user_id, synced.scopes, synced.refused,
+          select synced.slack_channel_id, synced.is_dm, synced.slack_user_id, synced.scopes,
+            synced.refused, synced.dm_refused,
             synced.token_ciphertext, synced.token_iv, synced.token_key_version,
             case when exists (select 1 from held) then null
               else (select slack_ts from target) end as target_ts,
@@ -392,6 +407,7 @@ export const readSlackReadMarkFacts = (
             slackUserId: row.slack_user_id,
             scopes: row.scopes,
             refused: row.refused === true,
+            dmRefused: row.dm_refused === true,
             token: {
               ciphertext: row.token_ciphertext,
               iv: row.token_iv,
@@ -400,6 +416,7 @@ export const readSlackReadMarkFacts = (
           };
     return {
       slackChannelId: row.slack_channel_id,
+      isDm: row.is_dm === true,
       account,
       targetTs: row.target_ts !== null && isSlackTs(row.target_ts) ? row.target_ts : null,
       // What was marked as another Slack user says nothing about this one.
@@ -514,29 +531,35 @@ export const holdSlackReadMark = (
 
 /**
  * Slack answered `missing_scope` to a mark with the account of `key`'s
- * person as Slack user `slackUserId`: read marks are off for that account
- * until the person connects again (the finish clears it). Answers whether
- * it changed, for the room to be told. One statement by the primary key.
+ * person as Slack user `slackUserId`: turns channel read marks (or DM read
+ * marks when `isDm` is true, leaving channel read marks untouched) off for
+ * that account until the person connects again (the finish clears it).
+ * Answers whether it changed, for the room to be told. One statement by the
+ * primary key.
  */
 export const refuseSlackReadMarks = (
   key: SlackReadMarkKey,
   slackUserId: string,
+  options: { readonly isDm?: boolean } = {},
 ): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!validKey(key)) {
       return false;
     }
     const drizzle = drizzleOf(yield* Database);
+    const isDm = options.isDm === true;
     const rows = yield* drizzle
       .update(slackAccounts)
-      .set({ readMarksRefusedAt: sql`now()` })
+      .set(isDm ? { dmReadMarksRefusedAt: sql`now()` } : { readMarksRefusedAt: sql`now()` })
       .where(
         and(
           eq(slackAccounts.workspaceId, key.workspaceId),
           eq(slackAccounts.userId, key.userId),
           eq(slackAccounts.slackUserId, slackUserId),
           eq(slackAccounts.status, "connected"),
-          sql`${slackAccounts.readMarksRefusedAt} is null`,
+          isDm
+            ? sql`${slackAccounts.dmReadMarksRefusedAt} is null`
+            : sql`${slackAccounts.readMarksRefusedAt} is null`,
         ),
       )
       .returning({ userId: slackAccounts.userId })

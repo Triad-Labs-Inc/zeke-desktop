@@ -1553,7 +1553,11 @@ export const findLinkedChannel = (input: {
         ),
       )
       .where(
-        and(eq(slackLinks.slackChannelId, input.slackChannelId), eq(slackLinks.status, "active")),
+        and(
+          eq(slackLinks.slackChannelId, input.slackChannelId),
+          eq(slackLinks.status, "active"),
+          sql`(not ${isSlackDmChannel} or ${slackWorkspaces.allowDmSync})`,
+        ),
       )
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined) {

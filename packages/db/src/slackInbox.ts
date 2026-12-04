@@ -103,18 +103,23 @@ export const jsonbSafe = (value: unknown): unknown => {
   return value;
 };
 
+/** What {@link storeSlackEvent} answered for a signed Slack event. */
+export type StoreSlackEventResult =
+  | { readonly kind: "stored"; readonly id: string }
+  | { readonly kind: "duplicate" }
+  | { readonly kind: "unlinked" };
+
 /**
  * Stores Slack's event `eventId` for the Zeke workspace connected to Slack
  * team `teamId`, when Slack channel `slackChannelId` (the event's
  * `channel`, or a reaction's `item.channel`) has an active link there, and
- * answers its row's id while it is still to do: the new row, or the one a
- * first delivery stored (Slack retries when our answer was lost, and the
- * queue message may have been lost with it), by its `event_id` or its
- * `dedupeKey`. `undefined` when no
- * workspace is connected to that team, the channel has no active link
- * (nothing of it is kept), or the event is done with. One statement
- * through the connected team's and the active links' unique indexes,
- * the payload made safe for `jsonb` first ({@link jsonbSafe}).
+ * answers:
+ * - `{ kind: "stored", id }` for the new row, or an existing still-queued row
+ *   from an earlier delivery (Slack retries when our answer was lost, and the
+ *   queue message may have been lost with it), by its `event_id` or `dedupeKey`;
+ * - `{ kind: "duplicate" }` when the event was already stored and settled;
+ * - `{ kind: "unlinked" }` when no workspace is connected to that team, the
+ *   channel has no active link (nothing of it is kept), or the ids are malformed.
  */
 export const storeSlackEvent = (input: {
   readonly teamId: string;
@@ -129,7 +134,7 @@ export const storeSlackEvent = (input: {
    * adds nothing. `null` stores it by its `event_id` alone.
    */
   readonly dedupeKey?: string | null;
-}): Effect.Effect<string | undefined, DatabaseError, Database> =>
+}): Effect.Effect<StoreSlackEventResult, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (
       !isSlackIdShape(input.teamId) ||
@@ -138,7 +143,7 @@ export const storeSlackEvent = (input: {
       !/^[a-z_.]{1,64}$/.test(input.eventType) ||
       !Number.isSafeInteger(input.eventTime)
     ) {
-      return undefined;
+      return { kind: "unlinked" as const };
     }
     const dedupeKey =
       input.dedupeKey === undefined ||
@@ -167,21 +172,26 @@ export const storeSlackEvent = (input: {
       )
       .pipe(Effect.mapError(toDatabaseError));
     if (inserted[0] !== undefined) {
-      return inserted[0].id;
+      return { kind: "stored" as const, id: inserted[0].id };
     }
     // The same delivery again, or the same message through another one:
-    // its row, while still to do.
+    // re-enqueue if still queued, or recognize as already settled.
     const [stored] = yield* drizzle
-      .execute<{ readonly id: string }>(
+      .execute<{ readonly id: string; readonly state: string }>(
         storedSlackEventStatement({ ...input, dedupeKey }),
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return stored?.id;
+    if (stored === undefined) {
+      return { kind: "unlinked" as const };
+    }
+    return stored.state === "queued"
+      ? { kind: "stored" as const, id: stored.id }
+      : { kind: "duplicate" as const };
   }).pipe(Effect.withSpan("storeSlackEvent"));
 
 /**
- * The row still to do that an event already stored: by its `event_id`
+ * The existing row that an event already stored: by its `event_id`
  * (`slack_inbox_event_id_idx`), or by its `dedupeKey` in the workspace
  * connected to Slack team `teamId` (`slack_inbox_dedupe_idx`). For
  * {@link storeSlackEvent}, and its plan test.
@@ -191,18 +201,17 @@ export const storedSlackEventStatement = (input: {
   readonly eventId: string;
   readonly dedupeKey: string | null;
 }) =>
-  sql`select id from ${slackInbox}
-    where event_id = ${input.eventId} and state = 'queued'
+  sql`select id, state from ${slackInbox}
+    where event_id = ${input.eventId}
     ${
       input.dedupeKey === null
         ? sql``
         : sql`union all
-      select inbox.id from ${slackInbox} as inbox
+      select inbox.id, inbox.state from ${slackInbox} as inbox
       join ${slackWorkspaces} as connected on connected.workspace_id = inbox.workspace_id
       where connected.slack_team_id = ${input.teamId}
         and connected.status = 'connected'
-        and inbox.dedupe_key = ${input.dedupeKey}
-        and inbox.state = 'queued'`
+        and inbox.dedupe_key = ${input.dedupeKey}`
     }
     limit 1`;
 

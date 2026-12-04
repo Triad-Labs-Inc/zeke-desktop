@@ -182,6 +182,7 @@ describe("sendMessage", () => {
               slackNotSent: false,
               slackNotSentReason: null,
               slackPending: false,
+              onlyInZeke: false,
               slackFiles: [],
             },
           );

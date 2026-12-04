@@ -867,6 +867,13 @@ export const Message = Schema.TaggedStruct("Message", {
    */
   slackPending: Schema.optionalKey(Schema.Boolean),
   /**
+   * In a direct message synced with Slack, sent only as `true`: the message
+   * was written in Zeke while its author did not have Slack DM sync active,
+   * so it stays in Zeke alone and was never queued to Slack. Missing means
+   * not, and for deleted or Slack-origin messages.
+   */
+  onlyInZeke: Schema.optionalKey(Schema.Boolean),
+  /**
    * For a message from Slack, its Slack files that are not among `files`
    * ({@link SlackFile}): on their way, or left in Slack. Missing for none,
    * and for a deleted message.

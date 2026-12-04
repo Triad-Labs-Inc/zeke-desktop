@@ -431,7 +431,10 @@ holds the settings file to both). Each event's page is
 | ---------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `message.channels`                             | `channels:history`               | Messages, edits, deletes and files of linked public channels, and the archive and conversion messages below. |
 | `message.groups`                               | `groups:history`                 | The same for private channels.                                                                               |
-| `reaction_added`, `reaction_removed`           | `reactions:read`                 | Reactions of linked channels.                                                                                |
+| `message.im`                                   | `im:history`                     | Messages, edits, deletes and files of synced one-to-one direct messages (only for members who opted in).     |
+| `message.mpim`                                 | `mpim:history`                   | The same for synced group direct messages.                                                                   |
+| `im_created`                                   | `im:read`                        | Discovers and links a newly opened Slack direct message for an opted-in member immediately.                  |
+| `reaction_added`, `reaction_removed`           | `reactions:read`                 | Reactions of linked channels and synced direct messages.                                                     |
 | `channel_rename`                               | `channels:read`                  | A public channel's new name.                                                                                 |
 | `group_rename`                                 | `groups:read`                    | A private channel's new name; also says a channel held as public became private.                             |
 | `channel_archive`                              | none                             | A public channel archived.                                                                                   |

@@ -1,3 +1,4 @@
+import { slackDmReadScopes } from "@zeke/shared/slackDms";
 import { slackReadsPerRun } from "@zeke/shared/slackReadMarks";
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
@@ -111,10 +112,19 @@ export const slackReadCandidatesStatement = (member: {
         and slack_channel.slack_channel_id = link.slack_channel_id
         and not slack_channel.gone and not slack_channel.is_deleted
         and not slack_channel.is_archived
-    join slack_channel_members as slack_member
+    left join slack_channel_members as slack_member
       on slack_member.workspace_id = link.workspace_id
         and slack_member.slack_channel_id = link.slack_channel_id
         and slack_member.slack_user_id = account.slack_user_id
+    left join slack_dm_syncs as dm_sync
+      on dm_sync.workspace_id = link.workspace_id
+        and dm_sync.user_id = ${member.userId}
+        and dm_sync.state = 'active'
+    left join slack_dm_sync_links as dm_sync_link
+      on dm_sync_link.workspace_id = link.workspace_id
+        and dm_sync_link.user_id = ${member.userId}
+        and dm_sync_link.link_id = link.id
+        and dm_sync_link.state = 'active'
     join channels as channel
       on channel.id = link.channel_id and channel.workspace_id = link.workspace_id
     join lateral (
@@ -126,6 +136,19 @@ export const slackReadCandidatesStatement = (member: {
     where ${channelMembers.workspaceId} = ${member.workspaceId}::uuid
       and ${channelMembers.userId} = ${member.userId}
       and not (slack_channel.is_private and channel.visibility = 'public')
+      and (
+        (slack_channel.kind = 'channel' and slack_member.slack_user_id is not null)
+        or (
+          slack_channel.kind <> 'channel'
+          and connected.allow_dm_sync
+          and dm_sync.user_id is not null
+          and dm_sync_link.link_id is not null
+          and string_to_array(replace(account.scopes, ' ', ''), ',') @> array[${sql.join(
+            slackDmReadScopes.map((scope) => sql`${scope}`),
+            sql`, `,
+          )}]::text[]
+        )
+      )
     order by newest_unread.created_at desc, ${channelMembers.channelId}
     limit ${sql.raw(String(slackReadsPerRun))}`;
 

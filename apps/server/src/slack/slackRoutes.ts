@@ -832,6 +832,9 @@ const EventCallback = Schema.Struct({
 export const slackUserEvents = [
   "message.channels",
   "message.groups",
+  "message.im",
+  "message.mpim",
+  "im_created",
   "reaction_added",
   "reaction_removed",
   "channel_rename",
@@ -878,6 +881,65 @@ const queuedEventChannelOf = (json: unknown) =>
   Option.map(decodeQueuedEventChannel(json), ({ event }) =>
     "channel" in event ? event.channel : event.item.channel,
   );
+
+/** Whether a `message` event came from a Slack DM (`im` or `mpim`). */
+const dmMessageChannelTypeOf = (json: unknown): "im" | "mpim" | null => {
+  const event: unknown =
+    typeof json === "object" && json !== null ? Reflect.get(json, "event") : undefined;
+  const channelType = fieldOf(event, "channel_type");
+  return channelType === "im" || channelType === "mpim" ? channelType : null;
+};
+
+/** The Slack DM channel id carried by an `im_created` event (`channel` string or `{ id }`). */
+const imCreatedChannelIdOf = (json: unknown): string | null => {
+  const event: unknown =
+    typeof json === "object" && json !== null ? Reflect.get(json, "event") : undefined;
+  if (fieldOf(event, "type") !== "im_created" || typeof event !== "object" || event === null) {
+    return null;
+  }
+  const channel: unknown = Reflect.get(event, "channel");
+  if (typeof channel === "string" && channel !== "") {
+    return channel;
+  }
+  const id = fieldOf(channel, "id");
+  return id === "" ? null : id;
+};
+
+/**
+ * Candidate Slack user IDs from a live DM event's non-bot `authorizations`
+ * and event fields, used to look up opted-in DM syncers without assuming
+ * `authorizations[0]` alone.
+ */
+const candidateDmSlackUserIdsOf = (json: unknown): ReadonlyArray<string> => {
+  const ids = new Set<string>();
+  if (typeof json !== "object" || json === null) {
+    return [];
+  }
+  const auths: unknown = Reflect.get(json, "authorizations");
+  if (Array.isArray(auths)) {
+    for (const auth of auths) {
+      if (typeof auth === "object" && auth !== null && Reflect.get(auth, "is_bot") !== true) {
+        const userId = fieldOf(auth, "user_id");
+        if (userId !== "") {
+          ids.add(userId);
+        }
+      }
+    }
+  }
+  const event: unknown = Reflect.get(json, "event");
+  const eventUser = fieldOf(event, "user");
+  if (eventUser !== "") {
+    ids.add(eventUser);
+  }
+  if (typeof event === "object" && event !== null) {
+    const channel: unknown = Reflect.get(event, "channel");
+    const channelUser = fieldOf(channel, "user");
+    if (channelUser !== "") {
+      ids.add(channelUser);
+    }
+  }
+  return [...ids];
+};
 
 /** A Slack field read loosely: a non-empty string, else `""`. */
 const fieldOf = (value: unknown, key: string): string => {
@@ -1271,7 +1333,7 @@ const slackEvents = Effect.gen(function* () {
     ) {
       return received;
     }
-    const kept = yield* slack.receiveEvent({
+    const eventInput = {
       teamId,
       slackChannelId: slackChannelId.value,
       dedupeKey: slackEventDedupeKey(json),
@@ -1279,9 +1341,46 @@ const slackEvents = Effect.gen(function* () {
       eventType,
       eventTime,
       payload: json,
-    });
-    // Slack sends an event again after a failure; a stored one is never stored twice.
-    return kept ? received : plain("Try again", 503);
+    };
+    const outcome = yield* slack.receiveEvent(eventInput);
+    if (outcome === "failed") {
+      // Slack sends an event again after a failure; a stored one is never stored twice.
+      return plain("Try again", 503);
+    }
+    if (
+      outcome === "unlinked" &&
+      eventType === "message" &&
+      dmMessageChannelTypeOf(json) !== null
+    ) {
+      const candidateSlackUserIds = candidateDmSlackUserIdsOf(json);
+      if (candidateSlackUserIds.length > 0) {
+        const discovery = yield* slack.discoverUnseenDm({
+          teamId,
+          slackChannelId: slackChannelId.value,
+          candidateSlackUserIds,
+          afterLinked: slack.receiveEvent(eventInput).pipe(Effect.map((r) => r !== "failed")),
+        });
+        if (discovery === "retry") {
+          return plain("Try again", 503);
+        }
+      }
+    }
+    return received;
+  }
+  if (eventType === "im_created") {
+    const slackChannelId = imCreatedChannelIdOf(json);
+    const candidateSlackUserIds = candidateDmSlackUserIdsOf(json);
+    if (slackChannelId !== null && candidateSlackUserIds.length > 0) {
+      const discovery = yield* slack.discoverUnseenDm({
+        teamId,
+        slackChannelId,
+        candidateSlackUserIds,
+      });
+      if (discovery === "retry") {
+        return plain("Try again", 503);
+      }
+    }
+    return received;
   }
   if (envelope.value.event.type === "tokens_revoked") {
     const revoked = decodeTokensRevoked(json);

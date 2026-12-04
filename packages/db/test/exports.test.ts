@@ -193,6 +193,7 @@ describe("@zeke/db exports", () => {
       "linkPreviewPagesBeingRead",
       "linkPreviewPagesPerSweep",
       "linkSlackChannel",
+      "listActiveDmSyncersBySlackIds",
       "listChannelMembers",
       "listChannelSequences",
       "listChannelsOf",

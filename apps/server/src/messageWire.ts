@@ -119,6 +119,7 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
       ? {}
       : { slackNotSentReason: message.slackNotSentReason }),
     ...(message.slackPending ? { slackPending: true } : {}),
+    ...(message.onlyInZeke ? { onlyInZeke: true } : {}),
     // Only by position: an answer by sequence stays exactly as it was.
     ...(byPosition && message.linkPreviews.length > 0
       ? { linkPreviews: message.linkPreviews }
