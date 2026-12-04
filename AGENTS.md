@@ -551,7 +551,10 @@ A pnpm workspace run by Turborepo.
   column and its read; `linkPreviewUserReads.ts`, a person's count of
   fetches across workspaces), and custom emoji (`customEmoji.ts`; the
   import from Slack in `slackEmojiImports.ts`, its plan in
-  `slackEmojiPlan.ts`), and "Keep messages" (`messageRetention.ts`: the
+  `slackEmojiPlan.ts`), and personal Slack DM sync (`slackDmSync.ts`:
+  workspace `allow_dm_sync` policy, per-person opt-in/stop/revocation in
+  `slack_dm_syncs` and `slack_dm_sync_links`, and shared vs exclusive DM
+  link ownership), and "Keep messages" (`messageRetention.ts`: the
   setting, the estimate and the sweep's batches, sharing the delete's
   writes through `tombstoneRows` in `messageDeletes.ts`). It
   exports operations and keeps its tables private, so the checks of design
@@ -1794,13 +1797,19 @@ A conversation is a `channels` row of the kind `conversation` with a
 `packages/db/src/conversations.ts` says the rest, and the rules are the
 conversation functions in `workspacePermissions.ts`. The traps:
 
-- `conversation_people` is its fixed set and stays when someone leaves;
-  `channel_members` is who can reach it now, put back by
-  `restoreConversations` in every write that makes someone a member
-  again. A deleted account takes its `conversation_people` row with it,
-  so who a conversation is between, and whether it is someone's notes,
-  comes from the people key (`peopleOfKey`, `isNotes`), never from a
-  count of rows.
+- `conversation_people` is its fixed set of Zeke members and stays when
+  someone leaves; `conversation_slack_people` holds Slack-only
+  participants (teammates not in Zeke and external Slack Connect
+  contacts, never workspace members); `channel_members` is who can reach
+  it now, put back by `restoreConversations` in every write that makes
+  someone a member again — except rows marked `pending_slack_dm = true`
+  (newly synced Slack DMs hidden from non-opted-in participants until
+  they turn DM sync on or explicitly open a DM with those people). A
+  deleted account takes its `conversation_people` row with it, so who a
+  conversation is between, and whether it is someone's notes, comes from
+  the people key (`splitPeopleKey`, `isNotes`), never from a count of
+  rows; `people_key` encodes Zeke user ids and any `slack:<uuid>` entries
+  for Slack-only participants (`conversationPeopleKey`).
 - One that exists opens for whoever can reach it, whatever the rules say
   now (a guest who no longer shares a channel, a person who left); only
   a new one is checked. The actor is always in the set, so this tells
@@ -4194,6 +4203,13 @@ the steps are the header of
   `app_uninstalled` and stores no other event.
 - A Slack workspace connects to one Zeke workspace at a time (the partial
   unique index on `slack_workspaces`), since events are routed by team.
+- `slack_channels.kind` separates named channels (`'channel'`) from personal
+  DMs (`'im'`, `'mpim'`, which are always private by CHECK constraint). Every
+  query that lists, counts, manually links/unlinks, auto-syncs, bot-joins,
+  or channel-read-prunes `slack_channels` must repeat `isNamedSlackChannel`
+  from `packages/db/src/schema.ts` so DMs never leak into channel paths
+  (revisit remaining by-id `slack_channels` lookups when `im`/`mpim` rows
+  begin arriving in DM discovery and inbound).
 - A Slack write takes the workspace's Slack lock (`lockSlackOf`, an
   advisory lock) after its member rows and before any Slack row: the
   first connection has no `slack_workspaces` row to lock, and two admins
@@ -4208,7 +4224,8 @@ the steps are the header of
   `slack_workspaces`, `slack_accounts`, `slack_people_reads`,
   `slack_people`, `slack_channel_reads`, then
   `slack_channel_person_reads`, `slack_channels`,
-  `slack_channel_departures`, then `slack_channel_members`,
+  `slack_channel_departures`, then `slack_channel_members`, then
+  `slack_dm_syncs` and `slack_dm_sync_links` (step 11b),
   `slack_links`, the revocation queue, `slack_messages`, then the
   channel's `messages`, `message_reactions` and `slack_reactions`. A
   write skips steps, never goes back; no channel write takes the Slack
@@ -4216,12 +4233,15 @@ the steps are the header of
   Slack lock. A channel event decides everything first, then writes in
   that order; the header names the writes that touch many of these
   (`mergeChannelIds`, `endSlackChannelsRead`, `forgetSlackChannelsOf`,
-  which keeps the old workspace's channels and deletes their departures
-  and memberships before turning their links off). Every write that ends
+  which keeps the old workspace's channels and deletes their departures,
+  memberships and DM syncs before turning their links off). Every write that ends
   accounts deletes their membership rows after them and before the links
-  (`forgetSlackMembershipsOf`), with or without the Slack lock. A member's leaving takes the person's
-  attempts before their account too: a disconnect, an event or the sweep
-  can hold them without the member row. The sweep locks the attempts
+  (`forgetSlackMembershipsOf`), with or without the Slack lock. A member's
+  leaving or removal (`takeSlackTokensOf`) takes the Slack lock after
+  member rows and before any Slack row so it serializes with concurrent
+  stops on shared DM links, while still taking the person's attempts
+  before their account in `id` order so lockless events and sweeps never
+  wait in a circle with it. The sweep locks the attempts
   with and without a token together: one statement per kind locked a
   person's attempts out of `id` order and deadlocked with that person's
   removal.

@@ -36,6 +36,7 @@
     "./slackAutoSync": "./src/slackAutoSync.ts",
     "./slackBot": "./src/slackBot.ts",
     "./slackChannelLimits": "./src/slackChannelLimits.ts",
+    "./slackDms": "./src/slackDms.ts",
     "./slackNotSent": "./src/slackNotSent.ts",
     "./slackHistoryFailures": "./src/slackHistoryFailures.ts",
     "./slackEmojiNames": "./src/slackEmojiNames.ts",

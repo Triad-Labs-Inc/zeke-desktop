@@ -20,6 +20,9 @@ import {
   SlackAlreadyConnected,
   SlackChannelNotFound,
   SlackConnectNotFound,
+  SlackDmScopesMissing,
+  SlackDmSyncDisabled,
+  SlackDmSyncRemoving,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
@@ -53,7 +56,7 @@ import {
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
 } from "@zeke/shared";
-import { ByteSize, Effect, type Schema } from "effect";
+import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -109,6 +112,42 @@ export const decodeJsonBody = <A>(
         HttpServerRequest.MaxBodySize,
         options.maxBodySize ?? defaultMaxBodySize,
       ),
+      Effect.mapError(() => invalidRequest),
+    );
+  });
+
+/**
+ * Reads an optional JSON body: an empty (or whitespace-only) body answers
+ * `fallback` so older clients sending a body-less `POST` keep working; any
+ * non-empty body is parsed as JSON and decoded with `schema` under the same
+ * content-type and `maxBodySize` rules as {@link decodeJsonBody}.
+ */
+export const decodeOptionalJsonBody = <A>(
+  schema: Schema.Decoder<A>,
+  fallback: A,
+  invalidRequest: InvalidWorkspaceRequest,
+  options: { readonly maxBodySize?: ByteSize.ByteSize } = {},
+) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (!saysJson(request)) {
+      return yield* invalidRequest;
+    }
+    const raw = yield* request.text.pipe(
+      Effect.provideService(
+        HttpServerRequest.MaxBodySize,
+        options.maxBodySize ?? defaultMaxBodySize,
+      ),
+      Effect.mapError(() => invalidRequest),
+    );
+    if (raw.trim() === "") {
+      return fallback;
+    }
+    const parsed = yield* Effect.try({
+      try: (): unknown => JSON.parse(raw),
+      catch: () => invalidRequest,
+    });
+    return yield* Schema.decodeUnknownEffect(schema)(parsed).pipe(
       Effect.mapError(() => invalidRequest),
     );
   });
@@ -220,6 +259,9 @@ const routeFailures = [
   routeFailure(SlackAutoSyncNotFound, refusalStatuses.SlackAutoSyncNotFound),
   routeFailure(SlackAutoSyncKept, refusalStatuses.SlackAutoSyncKept),
   routeFailure(SlackLinkWidensAccess, refusalStatuses.SlackLinkWidensAccess),
+  routeFailure(SlackDmSyncDisabled, refusalStatuses.SlackDmSyncDisabled),
+  routeFailure(SlackDmScopesMissing, refusalStatuses.SlackDmScopesMissing),
+  routeFailure(SlackDmSyncRemoving, refusalStatuses.SlackDmSyncRemoving),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -45,7 +45,7 @@ import {
 import { followNamedInThread } from "./threads.ts";
 import {
   type NotAWorkspaceMember,
-  peopleOfKey,
+  splitPeopleKey,
   uuidShape,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
@@ -346,7 +346,7 @@ export const editMessage = (
           return yield* new MessageNotEditable({ reason: "from-slack" });
         }
         if (channel.peopleKey !== null) {
-          yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
+          yield* checkConversationPerson(tx, access, splitPeopleKey(channel.peopleKey));
         }
         const edited = yield* rewriteMessage(tx, access, {
           row,

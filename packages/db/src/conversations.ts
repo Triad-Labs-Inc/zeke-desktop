@@ -23,6 +23,7 @@ import { hasEntry, isListedFor } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import { copyHistory } from "./historyCopy.ts";
 import { readLatestSequence } from "./messageRows.ts";
+import { latestSequenceOf } from "./latestSequence.ts";
 import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import {
   channelMembers,
@@ -39,8 +40,8 @@ import {
   lockMemberRows,
   NotAWorkspaceMember,
   peopleKey,
-  peopleOfKey,
   sortedUserIds,
+  splitPeopleKey,
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
@@ -537,7 +538,10 @@ const findByPeopleKey = (
   userId: string,
 ) =>
   db
-    .select({ id: channels.id, isReachable: sql<boolean>`${channelMembers.userId} is not null` })
+    .select({
+      id: channels.id,
+      isReachable: sql<boolean>`${channelMembers.userId} is not null`,
+    })
     .from(channels)
     .leftJoin(
       channelMembers,
@@ -563,16 +567,38 @@ const findByPeopleKey = (
  * Gives `userId` back their `channel_members` row of a conversation that
  * names them, as `restoreConversations` in `workspaces.ts` does when they
  * rejoin. An active member of a conversation's people always has it, so
- * this only mends a row lost some other way, and only after the checks of
- * a new conversation passed. Its read position starts at 0, a
- * conversation's start (`readPositions.ts`).
+ * this only mends a row lost some other way (or unlocks a pending Slack DM
+ * the member explicitly opened), and only after the checks of a new
+ * conversation passed. Its read position starts at 0, a conversation's
+ * start (`readPositions.ts`), or at the channel's latest sequence when
+ * unlocking a `pending_slack_dm` row so synced history does not flood unread.
  */
 const restoreReach = (tx: Transaction, workspaceId: string, channelId: string, userId: string) =>
-  tx
-    .insert(channelMembers)
-    .values({ channelId, workspaceId, userId })
-    .onConflictDoNothing()
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+  Effect.gen(function* () {
+    const [person] = yield* tx
+      .select({ pendingSlackDm: conversationPeople.pendingSlackDm })
+      .from(conversationPeople)
+      .where(
+        and(
+          eq(conversationPeople.workspaceId, workspaceId),
+          eq(conversationPeople.channelId, channelId),
+          eq(conversationPeople.userId, userId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .insert(channelMembers)
+      .values({
+        channelId,
+        workspaceId,
+        userId,
+        ...(person?.pendingSlackDm === true
+          ? { lastReadSequence: latestSequenceOf(workspaceId, channelId) }
+          : {}),
+      })
+      .onConflictDoNothing()
+      .pipe(Effect.mapError(toDatabaseError));
+  });
 
 /**
  * Creates the conversation of `peopleIds` (sorted, the actor among them),
@@ -618,7 +644,7 @@ const createConversation = (
 const openFor = (tx: Transaction, workspaceId: string, channelId: string, userId: string) =>
   tx
     .update(conversationPeople)
-    .set({ hiddenAfterSequence: -1 })
+    .set({ hiddenAfterSequence: -1, pendingSlackDm: false })
     .where(
       and(
         eq(conversationPeople.workspaceId, workspaceId),
@@ -813,7 +839,7 @@ const historyLine = (input: {
  *    each at its next sequence.
  *
  * The original's people are the ones its people key names
- * ({@link peopleOfKey}). Not for a channel that is not a conversation
+ * ({@link splitPeopleKey}). Not for a channel that is not a conversation
  * ({@link NoChannelAccess}), nor for the actor's notes
  * (`canAddPeopleToConversation`, {@link WorkspaceRoleNotAllowed}).
  */
@@ -851,7 +877,10 @@ export const addConversationPeople = (
     if (!canAddPeopleToConversation({ isNotes: row.peopleKey === peopleKey([access.userId]) })) {
       return yield* new WorkspaceRoleNotAllowed();
     }
-    const original = peopleOfKey(row.peopleKey);
+    const { userIds: original, slackPersonIds } = splitPeopleKey(row.peopleKey);
+    if (slackPersonIds.length > 0) {
+      return yield* new ConversationNotAllowed();
+    }
     const namedUserIds = sortedUserIds(userIds).filter((userId) => !original.includes(userId));
     const peopleIds = sortedUserIds([...original, ...namedUserIds]);
     if (peopleIds.length > conversationPeopleLimit) {
@@ -1092,7 +1121,7 @@ export const listConversationCandidates = (
           ),
         )
         .pipe(Effect.mapError(toDatabaseError))).flatMap((row) =>
-        row.peopleKey === null ? [] : peopleOfKey(row.peopleKey),
+        row.peopleKey === null ? [] : splitPeopleKey(row.peopleKey).userIds,
       ),
     );
     const people = yield* (

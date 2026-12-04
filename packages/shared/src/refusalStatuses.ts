@@ -54,6 +54,9 @@ export const refusalStatuses = {
   CustomEmojiImageRefused: 400,
   SlackEmojiScopeMissing: 409,
   SlackEmojiTryLater: 429,
+  SlackDmSyncDisabled: 403,
+  SlackDmScopesMissing: 409,
+  SlackDmSyncRemoving: 409,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

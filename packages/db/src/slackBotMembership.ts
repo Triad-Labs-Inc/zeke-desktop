@@ -10,6 +10,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import {
+  isNamedSlackChannel,
   type slackBotJoinFailures,
   slackAccounts,
   slackChannelMembers,
@@ -144,6 +145,7 @@ const selectTargets = (filter: SQL | undefined) =>
           eq(slackChannels.workspaceId, slackLinks.workspaceId),
           eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
           eq(slackChannels.slackTeamId, slackWorkspaces.slackTeamId),
+          isNamedSlackChannel,
           eq(slackChannels.gone, false),
           eq(slackChannels.isDeleted, false),
           eq(slackChannels.isArchived, false),
@@ -226,6 +228,7 @@ const botReaderQuery = (input: { readonly workspaceId: string; readonly slackCha
           eq(slackChannels.workspaceId, slackWorkspaces.workspaceId),
           eq(slackChannels.slackChannelId, input.slackChannelId),
           eq(slackChannels.slackTeamId, slackWorkspaces.slackTeamId),
+          isNamedSlackChannel,
         ),
       )
       .innerJoin(
@@ -665,6 +668,7 @@ export const saveSlackBotChannels = (input: {
         const ofTeam = and(
           eq(slackChannels.workspaceId, input.workspaceId),
           eq(slackChannels.slackTeamId, workspace.teamId),
+          isNamedSlackChannel,
           markedBefore(input.startedAt),
         );
         // In it under the current approval (`botInNow`, for this one row).

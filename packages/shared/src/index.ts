@@ -648,6 +648,15 @@ export {
   SlackAutoSyncNotFound,
   workspaceSlackAutoSyncChannelPath,
   workspaceSlackAutoSyncPath,
+  DisconnectOwnSlackRequest,
+  SetSlackAllowDmSyncRequest,
+  SlackDmScopesMissing,
+  SlackDmSyncDisabled,
+  SlackDmSyncRemoving,
+  StopSlackDmSyncRequest,
+  workspaceSlackDmsPath,
+  workspaceSlackDmsStartPath,
+  workspaceSlackDmsStopPath,
   SlackLinkTaken,
   SlackLinkTarget,
   SlackUnlinkReason,
@@ -703,6 +712,16 @@ export {
   workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
 } from "./Slack.ts";
+export {
+  grantsDmReadMarks,
+  grantsDmSync,
+  slackDmReadScopes,
+  type SlackDmRevokedReason,
+  slackDmRevokedReasons,
+  type SlackDmSyncState,
+  slackDmSyncStates,
+  slackDmWriteScopes,
+} from "./slackDms.ts";
 export {
   SlackAutoSyncView,
   SlackChannelsView,

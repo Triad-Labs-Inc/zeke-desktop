@@ -23,6 +23,7 @@ import {
   channelMembers,
   channels,
   type ChannelVisibility,
+  isNamedSlackChannel,
   slackAccounts,
   slackChannelMembers,
   slackChannelReads,
@@ -322,6 +323,7 @@ const lockedSlackChannel = (
           eq(slackChannels.id, slackChannelRowId),
           eq(slackChannels.workspaceId, workspaceId),
           eq(slackChannels.slackTeamId, workspace.teamId),
+          isNamedSlackChannel,
           eq(slackChannels.gone, false),
           eq(slackChannels.isDeleted, false),
           eq(slackChannels.isArchived, false),
@@ -1071,6 +1073,10 @@ export const unlinkSlackChannel = (
               eq(slackLinks.id, linkId),
               eq(slackLinks.workspaceId, member.workspaceId),
               eq(slackLinks.status, "active"),
+              sql`exists (select 1 from ${slackChannels}
+                where ${slackChannels.workspaceId} = ${slackLinks.workspaceId}
+                  and ${slackChannels.slackChannelId} = ${slackLinks.slackChannelId}
+                  and ${isNamedSlackChannel})`,
             ),
           )
           .returning({ channelId: slackLinks.channelId, slackChannelId: slackLinks.slackChannelId })

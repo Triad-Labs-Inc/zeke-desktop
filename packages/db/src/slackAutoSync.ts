@@ -18,6 +18,7 @@ import {
 } from "./Database.ts";
 import {
   channels,
+  isNamedSlackChannel,
   slackAutoSyncs,
   slackChannelMembers,
   slackChannels,
@@ -231,6 +232,7 @@ const readAutoSyncWorkspace = (
  * What auto-sync decided for it is each caller's own condition.
  */
 const linkableNow = (teamId: SQLWrapper) => sql`${slackChannels.slackTeamId} = ${teamId}
+    and ${isNamedSlackChannel}
     and not ${slackChannels.gone} and not ${slackChannels.isDeleted} and not ${slackChannels.isArchived}
     and not ${slackChannels.isShared}
     and not exists (select 1 from ${slackLinks}

@@ -1,3 +1,4 @@
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import {
   and,
@@ -27,6 +28,7 @@ import {
 import {
   slackAccounts,
   slackAttemptLifetimeMinutes,
+  slackDmSyncs,
   slackOAuthAttempts,
   slackPeopleReads,
   slackTokensToRevoke,
@@ -40,6 +42,15 @@ import { forgetSlackPeopleOf } from "./slackAuthors.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
 import { forgetSlackChannelsOf, forgetSlackMembershipsOf } from "./slackChannels.ts";
+import {
+  clearAllSlackDmSyncsInTx,
+  findSlackDmSyncForMember,
+  reconcileSlackDmSyncOnFinishInTx,
+  revokeSlackDmSyncsInTx,
+  type SlackDmSyncDetails,
+  SlackDmSyncNotAllowed,
+  stopMemberSlackDmSyncInTx,
+} from "./slackDmSync.ts";
 import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
@@ -140,6 +151,7 @@ import {
  *    `slack_channel_person_reads` rows;
  * 10. `slack_channels` rows;
  * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
+ * 11b. `slack_dm_syncs` rows, then `slack_dm_sync_links` rows;
  * 12. `slack_links` rows;
  * 13. `slack_history_copies` rows (a link's history copies);
  * 14. the revocation queue's rows;
@@ -208,15 +220,14 @@ import {
  * (`endSlackMatchesOf`). The events and
  * {@link markSlackAccountDead} skip the member row and the Slack lock
  * (the channel events, `applySlackChannelEvent`, take the Slack lock
- * without a member row). A
- * member's leaving or removal ({@link takeSlackTokensOf}) holds member
- * rows but not the Slack lock, so a disconnect, the events and the sweep
- * can hold that person's attempts or account while it waits for them:
- * it takes the attempts before the account, as they do, and every write
- * locks the attempts it takes in one statement, in `id` order, whatever
- * they hold (the sweep included: two statements, one per kind, would
- * take one person's attempts out of that order), so neither waits in a
- * circle. The revocation queue's rows are only inserted by
+ * without a member row). A member's leaving or removal
+ * ({@link takeSlackTokensOf}) holds member rows, then takes the
+ * workspace's Slack lock (`lockSlackOf`) before touching any Slack row, so
+ * leaving/removal serializes cleanly with every Slack write (including
+ * shared DM link ownership in `slack_dm_sync_links`). It still takes the
+ * attempts before the account, in `id` order, so lockless event/sweep
+ * writers that skip the Slack lock never wait in a circle with it. The
+ * revocation queue's rows are only inserted by
  * those writes, which no other write waits on, and locked by the claims
  * alone, which skip locked rows.
  *
@@ -612,6 +623,8 @@ export interface SlackConnectionDetails {
     readonly botState: "none" | "ready" | "revoked";
     /** Who approved the bot last, while ready; `null` otherwise or once that user is deleted. */
     readonly botApprovedByName: string | null;
+    /** Whether the workspace allows members to sync their Slack DMs (`allow_dm_sync`). */
+    readonly allowDmSync: boolean;
   } | null;
   readonly account: {
     readonly status: "connected" | "revoked";
@@ -623,6 +636,8 @@ export interface SlackConnectionDetails {
     /** Slack answered `missing_scope` to a read mark with it (`slackReadMarks.ts`). */
     readonly readMarksRefused: boolean;
   } | null;
+  /** This member's own Slack DM sync state (`null` while workspace is not connected). */
+  readonly dmSync: SlackDmSyncDetails | null;
 }
 
 /** The finish code is unknown, used, expired, ended, or another person's. One error for all. */
@@ -681,6 +696,7 @@ export const findSlackConnection = (
     const drizzle = drizzleOf(yield* Database);
     const [workspace] = yield* drizzle
       .select({
+        slackTeamId: slackWorkspaces.slackTeamId,
         teamName: slackWorkspaces.slackTeamName,
         status: slackWorkspaces.status,
         connectedByName: users.name,
@@ -691,6 +707,7 @@ export const findSlackConnection = (
         botApprovedByName: sql<
           string | null
         >`(select approver.name from ${users} as approver where approver.id = ${slackWorkspaces.botApprovedBy} and ${slackWorkspaces.botState} = 'ready')`,
+        allowDmSync: slackWorkspaces.allowDmSync,
       })
       .from(slackWorkspaces)
       .leftJoin(users, eq(users.id, slackWorkspaces.connectedBy))
@@ -698,6 +715,7 @@ export const findSlackConnection = (
       .pipe(Effect.mapError(toDatabaseError));
     const [account] = yield* drizzle
       .select({
+        slackTeamId: slackAccounts.slackTeamId,
         status: slackAccounts.status,
         revokedReason: slackAccounts.revokedReason,
         connectedAt: slackAccounts.connectedAt,
@@ -712,8 +730,29 @@ export const findSlackConnection = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
+    const hasDmScopes =
+      workspace?.status === "connected" &&
+      account?.status === "connected" &&
+      account.slackTeamId === workspace.slackTeamId &&
+      grantsDmSync(account.scopes);
+    const dmSync =
+      workspace?.status === "connected"
+        ? yield* findSlackDmSyncForMember(drizzle, member, hasDmScopes)
+        : null;
     return {
-      workspace: workspace ?? null,
+      workspace:
+        workspace === undefined
+          ? null
+          : {
+              teamName: workspace.teamName,
+              status: workspace.status,
+              connectedByName: workspace.connectedByName,
+              connectedAt: workspace.connectedAt,
+              disconnectedBy: workspace.disconnectedBy,
+              botState: workspace.botState,
+              botApprovedByName: workspace.botApprovedByName,
+              allowDmSync: workspace.allowDmSync,
+            },
       account:
         account === undefined
           ? null
@@ -726,6 +765,7 @@ export const findSlackConnection = (
               scopes: account.scopes,
               readMarksRefused: account.readMarksRefusedAt !== null,
             },
+      dmSync,
     };
   }).pipe(Effect.withSpan("findSlackConnection"));
 
@@ -926,16 +966,21 @@ export const startSlackConnectAttempt = (
     readonly purpose: "workspace" | "own";
     readonly desktopBuild: "installed" | "development";
     readonly stateHash: string;
+    /** Only with `purpose: "own"`: request DM scopes and activate DM sync on finish. */
+    readonly requestDms?: boolean;
   },
 ): Effect.Effect<
   {
     readonly attemptId: string;
     readonly connectedTeamId: string | null;
     readonly grantedScopes: string | null;
+    readonly allowDmSync: boolean;
+    readonly dmSyncActiveOrRevoked: boolean;
   },
   | NotAWorkspaceMember
   | WorkspaceRoleNotAllowed
   | SlackNotConnectedHere
+  | SlackDmSyncNotAllowed
   | SlackAttemptsWaiting
   | DatabaseError,
   Database
@@ -948,9 +993,13 @@ export const startSlackConnectAttempt = (
         if (input.purpose === "workspace" && !canManageSlack(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
+        const requestDms = input.purpose === "own" && input.requestDms === true;
         yield* lockSlackOf(tx, member.workspaceId);
         const [connected] = yield* tx
-          .select({ slackTeamId: slackWorkspaces.slackTeamId })
+          .select({
+            slackTeamId: slackWorkspaces.slackTeamId,
+            allowDmSync: slackWorkspaces.allowDmSync,
+          })
           .from(slackWorkspaces)
           .where(
             and(
@@ -962,7 +1011,11 @@ export const startSlackConnectAttempt = (
         if (input.purpose === "own" && connected === undefined) {
           return yield* new SlackNotConnectedHere();
         }
+        if (requestDms && connected?.allowDmSync !== true) {
+          return yield* new SlackDmSyncNotAllowed();
+        }
         const connectedTeamId = connected?.slackTeamId ?? null;
+        const allowDmSync = connected?.allowDmSync ?? false;
         const [account] = yield* tx
           .select({ scopes: slackAccounts.scopes })
           .from(slackAccounts)
@@ -975,6 +1028,17 @@ export const startSlackConnectAttempt = (
           )
           .pipe(Effect.mapError(toDatabaseError));
         const grantedScopes = account?.scopes ?? null;
+        const [dmSync] = yield* tx
+          .select({ state: slackDmSyncs.state })
+          .from(slackDmSyncs)
+          .where(
+            and(
+              eq(slackDmSyncs.workspaceId, member.workspaceId),
+              eq(slackDmSyncs.userId, member.userId),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        const dmSyncActiveOrRevoked = dmSync?.state === "active" || dmSync?.state === "revoked";
         const ofMember = and(
           eq(slackOAuthAttempts.workspaceId, member.workspaceId),
           eq(slackOAuthAttempts.userId, member.userId),
@@ -1004,12 +1068,19 @@ export const startSlackConnectAttempt = (
             userId: member.userId,
             purpose: input.purpose,
             desktopBuild: input.desktopBuild,
+            requestDms,
             stateHash: input.stateHash,
           })
           .returning({ id: slackOAuthAttempts.id })
           .pipe(
             Effect.mapError(toDatabaseError),
-            Effect.map(([row]) => ({ attemptId: row?.id ?? "", connectedTeamId, grantedScopes })),
+            Effect.map(([row]) => ({
+              attemptId: row?.id ?? "",
+              connectedTeamId,
+              grantedScopes,
+              allowDmSync,
+              dmSyncActiveOrRevoked,
+            })),
           );
       }),
     );
@@ -1218,6 +1289,8 @@ export const finishSlackConnect = (
     readonly revokeIds: ReadonlyArray<string>;
     /** A `workspace` finish that stored the Zeke Sync bot's token, ready (an approval). */
     readonly botApproved: boolean;
+    /** Whether this member's DM sync became active on finish (discovery due). */
+    readonly dmSyncActivated: boolean;
   },
   | SlackFinishNotFound
   | SlackTeamInUse
@@ -1240,6 +1313,7 @@ export const finishSlackConnect = (
           .select({
             id: slackOAuthAttempts.id,
             purpose: slackOAuthAttempts.purpose,
+            requestDms: slackOAuthAttempts.requestDms,
             slackTeamId: slackOAuthAttempts.slackTeamId,
             slackTeamName: slackOAuthAttempts.slackTeamName,
             slackUserId: slackOAuthAttempts.slackUserId,
@@ -1316,6 +1390,7 @@ export const finishSlackConnect = (
           .select({
             slackTeamId: slackWorkspaces.slackTeamId,
             status: slackWorkspaces.status,
+            allowDmSync: slackWorkspaces.allowDmSync,
             botState: slackWorkspaces.botState,
             botUserId: slackWorkspaces.botUserId,
             botCiphertext: slackWorkspaces.botTokenCiphertext,
@@ -1506,6 +1581,7 @@ export const finishSlackConnect = (
           revokedReason: null,
           // Connecting again asks Slack for the scopes afresh.
           readMarksRefusedAt: null,
+          dmReadMarksRefusedAt: null,
         };
         yield* tx
           .insert(slackAccounts)
@@ -1542,11 +1618,13 @@ export const finishSlackConnect = (
         // The member is the Slack person whose account they connected
         // (`slackPeople.ts` says when an admin's hand wins).
         yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
-        if (!ownOnly && current !== undefined && current.slackTeamId !== teamId) {
+        const teamChanged = !ownOnly && current !== undefined && current.slackTeamId !== teamId;
+        if (teamChanged) {
           // The old Slack workspace's channels are kept, unseen, with their
           // messages' map rows; the read starts afresh (step 9), who left
-          // and who is in them go (step 11), and their links are turned off
-          // (step 12): a link to the old workspace's channel never syncs.
+          // and who is in them go (step 11), DM syncs stop (step 11b), and
+          // their links are turned off (step 12): a link to the old
+          // workspace's channel never syncs.
           yield* forgetSlackChannelsOf(tx, member.workspaceId);
         } else if (ownOnly) {
           // Which channels this account is in (and its private ones) are
@@ -1557,10 +1635,33 @@ export const finishSlackConnect = (
           // The workspace's channels are read from Slack again (step 9).
           yield* markSlackChannelsReadDue(tx, member.workspaceId);
         }
-        const replaced =
-          previous !== undefined && previous.slackUserId !== attempt.slackUserId ? [previous] : [];
+        const accountSwitched =
+          previous !== undefined && previous.slackUserId !== attempt.slackUserId;
+        // On a team change, `forgetSlackChannelsOf` already cleared all DM
+        // syncs at step 11b before unlinking at step 12, and a workspace
+        // connect never requests DMs, so skipping step 11b keeps lock order
+        // strictly monotonic.
+        const dmSyncActivated = teamChanged
+          ? false
+          : yield* reconcileSlackDmSyncOnFinishInTx(tx, {
+              workspaceId: member.workspaceId,
+              userId: member.userId,
+              requestDms: attempt.requestDms,
+              // A brand-new workspace connection has no `current` row yet and
+              // defaults `allow_dm_sync` to true (a workspace attempt never sets
+              // `requestDms`, so nothing activates until a member opts in).
+              allowDmSync: current === undefined ? true : current.allowDmSync,
+              scopes: attempt.scopes,
+              accountSwitched,
+            });
+        const replaced = accountSwitched ? [previous] : [];
         const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced], botsReleased);
-        return { purpose: attempt.purpose, revokeIds, botApproved: !ownOnly && bot !== undefined };
+        return {
+          purpose: attempt.purpose,
+          revokeIds,
+          botApproved: !ownOnly && bot !== undefined,
+          dmSyncActivated,
+        };
       }),
     );
   }).pipe(Effect.withSpan("finishSlackConnect"));
@@ -1615,6 +1716,10 @@ export const takeSlackTokensOf = (
   userId: string,
 ): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
   Effect.gen(function* () {
+    // Step 3 (the workspace's Slack lock, after member rows and before any
+    // Slack row): serialize with every workspace Slack write, including
+    // concurrent stops on shared DMs.
+    yield* lockSlackOf(tx, workspaceId);
     const attempts = yield* tx
       .delete(slackOAuthAttempts)
       .where(
@@ -1640,6 +1745,9 @@ export const takeSlackTokensOf = (
     yield* endSlackMatchesOf(tx, workspaceId, userId);
     // After `slack_people` (the lock order).
     yield* forgetSlackMembershipsOf(tx, workspaceId, slackUserIdsOf(account));
+    // Step 11b -> 12 -> 13: remove the leaving member's DM sync state and unlink
+    // any DM links that lost their last active participant.
+    yield* stopMemberSlackDmSyncInTx(tx, workspaceId, userId, { kind: "leave" });
     return yield* queueReleased(tx, [...account, ...attempts]);
   });
 
@@ -1695,6 +1803,7 @@ export const disconnectSlackWorkspace = (
           .returning(releasedColumns(slackAccounts))
           .pipe(Effect.mapError(toDatabaseError));
         yield* forgetSlackMembershipsOf(tx, member.workspaceId, "all");
+        yield* clearAllSlackDmSyncsInTx(tx, member.workspaceId);
         // Every linked channel stops syncing and stays a normal channel.
         yield* unlinkAllSlackLinks(tx, member.workspaceId);
         return yield* queueReleased(tx, [...attempts, ...accounts], bot);
@@ -1711,6 +1820,7 @@ export const disconnectSlackWorkspace = (
  */
 export const disconnectOwnSlackAccount = (
   member: WorkspaceMember,
+  options: { readonly removeCopies?: boolean } = {},
 ): Effect.Effect<ReadonlyArray<string>, NotAWorkspaceMember | DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -1729,6 +1839,10 @@ export const disconnectOwnSlackAccount = (
           .returning(releasedColumns(slackAccounts))
           .pipe(Effect.mapError(toDatabaseError));
         yield* forgetSlackMembershipsOf(tx, member.workspaceId, slackUserIdsOf(removed));
+        yield* stopMemberSlackDmSyncInTx(tx, member.workspaceId, member.userId, {
+          kind: "stop",
+          removeCopies: options.removeCopies === true,
+        });
         return yield* queueReleased(tx, removed);
       }),
     );
@@ -1920,12 +2034,18 @@ const revokedInConnectedWorkspace = (
           eq(slackAccounts.status, "connected"),
         ),
       )
-      .returning({ workspaceId: slackAccounts.workspaceId })
+      .returning({ workspaceId: slackAccounts.workspaceId, userId: slackAccounts.userId })
       .pipe(Effect.mapError(toDatabaseError));
     if (rows.length === 0) {
       return changedBotOnly;
     }
     yield* forgetSlackMembershipsOf(tx, workspaceId, ids);
+    yield* revokeSlackDmSyncsInTx(
+      tx,
+      workspaceId,
+      "account",
+      rows.map((row) => row.userId),
+    );
     const [stillConnected] = yield* tx
       .select({ userId: slackAccounts.userId })
       .from(slackAccounts)
@@ -1995,6 +2115,7 @@ export const markSlackAppUninstalled = (input: {
           )
           .pipe(Effect.mapError(toDatabaseError));
         yield* forgetSlackMembershipsOf(tx, ended.workspaceId, "all");
+        yield* revokeSlackDmSyncsInTx(tx, ended.workspaceId, "account");
         yield* unlinkAllSlackLinks(tx, ended.workspaceId);
         const queued = yield* insertToRevoke(tx, bot);
         return { workspaceId: ended.workspaceId, queued };
@@ -2065,6 +2186,7 @@ export const markSlackAccountDead = (input: {
           .where(ofThisToken)
           .pipe(Effect.mapError(toDatabaseError));
         yield* forgetSlackMembershipsOf(tx, input.workspaceId, slackUserIdsOf(held));
+        yield* revokeSlackDmSyncsInTx(tx, input.workspaceId, "account", [input.userId]);
         if (input.reason === "unreadable") {
           const queued = yield* queueReleased(tx, held);
           return { accountRevoked: true, workspaceDisconnected: false, queued };

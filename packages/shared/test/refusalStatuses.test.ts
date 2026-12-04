@@ -36,6 +36,9 @@ import {
   SlackAutoSyncNotFound,
   SlackChannelNotFound,
   SlackConnectNotFound,
+  SlackDmScopesMissing,
+  SlackDmSyncDisabled,
+  SlackDmSyncRemoving,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
@@ -106,6 +109,9 @@ describe("refusalStatuses", () => {
       new CustomEmojiImageRefused({ message: "", reason: "too-large" }),
       new SlackEmojiScopeMissing({ message: "", reason: "scope" }),
       new SlackEmojiTryLater({ message: "", retryAfterSeconds: 0 }),
+      new SlackDmSyncDisabled({ message: "" }),
+      new SlackDmScopesMissing({ message: "" }),
+      new SlackDmSyncRemoving({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

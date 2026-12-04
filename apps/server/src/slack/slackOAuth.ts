@@ -1,5 +1,6 @@
 import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared";
 import { slackBotInviteScopes } from "@zeke/shared/slackBot";
+import { grantedScopeSet, slackDmReadScopes, slackDmWriteScopes } from "@zeke/shared/slackDms";
 import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 
 /**
@@ -74,21 +75,24 @@ export const slackEmojiScopes = ["emoji:read"] as const;
 
 /** Whether the scopes a person granted let their token read the workspace's emoji. */
 export const grantsEmojiRead = (grantedScopes: string) =>
-  slackEmojiScopes.every((scope) => grantedSet(grantedScopes).has(scope));
+  slackEmojiScopes.every((scope) => grantedScopeSet(grantedScopes).has(scope));
 
 /**
  * The user scopes the authorize address asks for, with or without read
- * marks', the bot's invite and the emoji's.
+ * marks', the bot's invite, the emoji's, and personal DMs'.
  */
 export const slackUserScopesToAsk = (
   askReadMarks: boolean,
   askBotInvites = false,
   askEmoji = false,
+  askDms = false,
 ): ReadonlyArray<string> => [
   ...slackRequiredUserScopes,
   ...(askReadMarks ? slackReadMarkScopes : []),
   ...(askBotInvites ? slackBotInviteScopes : []),
   ...(askEmoji ? slackEmojiScopes : []),
+  ...(askDms ? slackDmReadScopes : []),
+  ...(askDms && askReadMarks ? slackDmWriteScopes : []),
 ];
 
 /**
@@ -139,10 +143,7 @@ export const slackBotEvents = [
  * them, so it keeps the stored ones.
  */
 export const grantsEmails = (grantedScopes: string) =>
-  grantedSet(grantedScopes).has("users:read.email");
-
-const grantedSet = (grantedScopes: string) =>
-  new Set(grantedScopes.split(",").map((scope) => scope.trim()));
+  grantedScopeSet(grantedScopes).has("users:read.email");
 
 /**
  * The redirect address, from the server's public origin only, never from

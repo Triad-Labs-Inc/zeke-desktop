@@ -18,7 +18,7 @@ import { checkConversationPerson, type ConversationPersonGone } from "./messages
 import { messageReactions, messages, slackReactions } from "./schema.ts";
 import {
   type NotAWorkspaceMember,
-  peopleOfKey,
+  splitPeopleKey,
   uuidShape,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
@@ -399,7 +399,7 @@ export const setReaction = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         if (channel.peopleKey !== null) {
-          yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
+          yield* checkConversationPerson(tx, access, splitPeopleKey(channel.peopleKey));
         }
         const sync =
           channel.kind === "channel"

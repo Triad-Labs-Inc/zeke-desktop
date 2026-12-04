@@ -79,7 +79,7 @@ import {
 import {
   activeMember,
   type NotAWorkspaceMember,
-  peopleOfKey,
+  splitPeopleKey,
   uuidShape,
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
@@ -180,9 +180,12 @@ export interface ReplyTo {
 export const checkConversationPerson = (
   tx: Transaction,
   access: ChannelAccess,
-  peopleIds: ReadonlyArray<string>,
+  people: {
+    readonly userIds: ReadonlyArray<string>;
+    readonly slackPersonIds: ReadonlyArray<string>;
+  },
 ) => {
-  if (peopleIds.length !== 2) {
+  if (people.slackPersonIds.length > 0 || people.userIds.length !== 2) {
     return Effect.void;
   }
   return tx
@@ -191,7 +194,7 @@ export const checkConversationPerson = (
     .where(
       and(
         eq(workspaceMembers.workspaceId, access.workspaceId),
-        inArray(workspaceMembers.userId, [...peopleIds]),
+        inArray(workspaceMembers.userId, [...people.userIds]),
         activeMember,
       ),
     )
@@ -199,8 +202,8 @@ export const checkConversationPerson = (
       Effect.mapError(toDatabaseError),
       Effect.flatMap((activeRows) => {
         const active = new Set(activeRows.map((row) => row.userId));
-        const people = peopleIds.map((userId) => ({ isInWorkspace: active.has(userId) }));
-        return canPostInConversation({ people })
+        const members = people.userIds.map((userId) => ({ isInWorkspace: active.has(userId) }));
+        return canPostInConversation({ people: members })
           ? Effect.void
           : Effect.fail(new ConversationPersonGone());
       }),
@@ -334,8 +337,9 @@ export const sendMessage = (
           // The `channels_kind_shape_check` constraint gives every conversation a key.
           return yield* Effect.die(new Error("A conversation has no people key."));
         }
-        const conversationPeopleIds =
-          channel.peopleKey === null ? null : peopleOfKey(channel.peopleKey);
+        const conversationKey =
+          channel.peopleKey === null ? null : splitPeopleKey(channel.peopleKey);
+        const conversationPeopleIds = conversationKey?.userIds ?? null;
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
           // The tag every refused channel action uses. Here it means "not in
           // the channel", which the server answers as "Join this channel
@@ -362,8 +366,8 @@ export const sendMessage = (
           };
         }
         const latestSequence = yield* readLatestSequence(tx, access);
-        if (conversationPeopleIds !== null) {
-          yield* checkConversationPerson(tx, access, conversationPeopleIds);
+        if (conversationKey !== null) {
+          yield* checkConversationPerson(tx, access, conversationKey);
         }
         const sync =
           channel.kind === "channel"
