@@ -1,0 +1,4 @@
+ALTER TABLE "workspace_invites" ADD COLUMN "email" text;--> statement-breakpoint
+CREATE INDEX "workspace_invites_workspace_email_idx" ON "workspace_invites" ("workspace_id","email") WHERE "email" is not null;--> statement-breakpoint
+CREATE INDEX "workspace_invites_created_by_email_idx" ON "workspace_invites" ("created_by","created_at") WHERE "email" is not null;--> statement-breakpoint
+ALTER TABLE "workspace_invites" DROP CONSTRAINT "workspace_invites_used_at_check", ADD CONSTRAINT "workspace_invites_used_at_check" CHECK ("used_at" is null or "role" in ('admin', 'guest') or "slack_person_id" is not null or "email" is not null);

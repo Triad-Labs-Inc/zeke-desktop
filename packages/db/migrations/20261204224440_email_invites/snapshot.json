@@ -1,0 +1,181 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8d9f39c7-7074-415f-9720-8165d658faaa",
+  "prevIds": [
+    "042da2db-4fdd-451e-86fe-3ea31114cb24"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_invites",
+        "email"
+      ],
+      "writes": [
+        "s|col|public.workspace_invites.email",
+        "n|col|public.workspace_invites.email",
+        "e|col|public.workspace_invites.email"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_invites",
+        "workspace_invites_workspace_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_invites_workspace_email_idx",
+        "n|idx|public.workspace_invites_workspace_email_idx",
+        "e|idx|public.workspace_invites_workspace_email_idx",
+        "n|rel|public.workspace_invites_workspace_email_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public",
+        "n|col|public.workspace_invites.workspace_id",
+        "n|col|public.workspace_invites.email"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_invites",
+        "workspace_invites_created_by_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_invites_created_by_email_idx",
+        "n|idx|public.workspace_invites_created_by_email_idx",
+        "e|idx|public.workspace_invites_created_by_email_idx",
+        "n|rel|public.workspace_invites_created_by_email_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public",
+        "n|col|public.workspace_invites.created_by",
+        "n|col|public.workspace_invites.created_at"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_invites"
+      ],
+      "writes": [
+        "s|ck|public.workspace_invites.workspace_invites_used_at_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public",
+        "n|col|public.workspace_invites.used_at",
+        "n|col|public.workspace_invites.role",
+        "n|col|public.workspace_invites.slack_person_id",
+        "n|col|public.workspace_invites.email",
+        "e|col|public.workspace_invites.used_at",
+        "e|col|public.workspace_invites.role",
+        "e|col|public.workspace_invites.slack_person_id"
+      ],
+      "sqlHash": "a987c8428593f069"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_invites",
+        "name": "email",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_invites",
+        "name": "workspace_invites_workspace_email_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "email",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"email\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_invites",
+        "name": "workspace_invites_created_by_email_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_by",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"email\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"workspace_invites\",\"workspace_invites_used_at_check\"]",
+      "set": {
+        "value": "\"used_at\" is null or \"role\" in ('admin', 'guest') or \"slack_person_id\" is not null or \"email\" is not null"
+      }
+    }
+  ]
+}

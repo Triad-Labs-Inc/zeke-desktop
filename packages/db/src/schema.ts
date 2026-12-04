@@ -524,6 +524,13 @@ export const workspaceInvites = pgTable(
      * row, which revoking and accepting lock before member rows.
      */
     slackPersonId: uuid("slack_person_id"),
+    /**
+     * Normalized lowercase recipient address when this invite was sent by
+     * email, or `null` for a copyable link. Every email invite is single-use
+     * (`isSingleUseInvite`). The recipient's Google sign-in email does not
+     * have to match this address; it only delivered the link.
+     */
+    email: text("email"),
   },
   (table) => [
     // Listing a workspace's links, newest first.
@@ -532,14 +539,22 @@ export const workspaceInvites = pgTable(
     index("workspace_invites_slack_person_idx")
       .on(table.slackPersonId)
       .where(sql`${table.slackPersonId} is not null`),
+    // A workspace's email invites, by recipient address.
+    index("workspace_invites_workspace_email_idx")
+      .on(table.workspaceId, table.email)
+      .where(sql`${table.email} is not null`),
+    // A user's recent email invites across workspaces, for durable per-user rate limiting.
+    index("workspace_invites_created_by_email_idx")
+      .on(table.createdBy, table.createdAt)
+      .where(sql`${table.email} is not null`),
     // The same list as `grantableRoles`, spelled out in SQL; never `owner`.
     // Change the two together.
     check("workspace_invites_role_check", sql`${table.role} in ('admin', 'member', 'guest')`),
-    // Only a single-use link is marked used: an admin or guest link, or one
-    // made for a Slack person (`isSingleUseInvite`).
+    // Only a single-use invite is marked used: an admin or guest invite, one
+    // made for a Slack person, or one sent by email (`isSingleUseInvite`).
     check(
       "workspace_invites_used_at_check",
-      sql`${table.usedAt} is null or ${table.role} in ('admin', 'guest') or ${table.slackPersonId} is not null`,
+      sql`${table.usedAt} is null or ${table.role} in ('admin', 'guest') or ${table.slackPersonId} is not null or ${table.email} is not null`,
     ),
     check(
       "workspace_invites_guest_access_ends_at_check",

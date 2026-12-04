@@ -39,8 +39,9 @@ The build order is the `desktop` issues on the
   guest.
 - **guest**: an outside person limited to the channels they were invited to.
   See "Guests" below.
-- **invite**: a link that lets whoever holds it join a workspace with one
-  role. See "Invites and roles on the server" below.
+- **invite**: a copyable link or a single-use email invite that lets whoever
+  holds it join a workspace with one role. See "Invites and roles on the
+  server" below.
 - **channel**: a named conversation in a workspace, public or private. See
   "Channels on the server" below.
 - **general**: the channel every workspace has, which every owner, admin and
@@ -403,9 +404,12 @@ A pnpm workspace run by Turborepo.
   reading a page's head; `previewText.ts`, plain text;
   `slackUnfurls.ts`, Slack's unfurls). `src/live/windowLimits.ts` holds
   the rooms' one fixed-window limit, which reactions, link preview
-  fetches, Slack download starts and asks of reads from Slack are
-  configurations of. See "Link
-  previews on the server" below. The Slack
+  fetches, Slack download starts, asks of reads from Slack and email invites
+  are configurations of. `src/email/` isolates transactional email sending
+  (`Email.ts`, the service; `emailSetUp.ts`, the optional PostHog config;
+  `postHogEmail.ts`, direct `fetch` to PostHog Transactional Email;
+  `inviteEmailTemplate.ts`, the quiet HTML + plain-text invite email). See
+  "Link previews on the server" and "Invites and roles on the server" below. The Slack
   bridge: `src/Slack.ts`, the service; `src/slack` its parts
   (`slackApi.ts`, the one Slack Web API module; `slackSignature.ts`,
   Slack's request signatures; `slackTokens.ts`, the tokens' encryption;
@@ -488,7 +492,8 @@ A pnpm workspace run by Turborepo.
   `LinkPreviews.ts` (their Schemas; their paths are beside the
   messages' and workspaces'), `draftKeys.ts` (the one key of a message
   box's draft, for the main process and the window), `fileSizes.ts` (a
-  file's size in words),
+  file's size in words), `inviteEmails.ts` (email invite validation,
+  normalization, list parsing and rate-limit constants),
   `uuids.ts` (the one UUID pattern), `messageRetention.ts` ("Keep
   messages": its choices, words and a cutoff for words only; its routes'
   Schemas are `MessageRetentionRoutes.ts`, a name of its own on a
@@ -1181,6 +1186,26 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   Better Auth's `baseURL` and the origin of invite links. Better Auth trusts
   only that origin, so while it is set, open the sign-in page on it, not on
   `localhost`. See `docs/operations/two-computer-test.md`.
+- **Email invites** (`POST /api/workspaces/<id>/invites/email`, up to 50
+  addresses per batch, and manual `POST /api/workspaces/<id>/invites/<inviteId>/resend`)
+  live alongside copyable links. Each recipient receives a single-use 7-day
+  link (`workspace_invites.email`, checked by `workspace_invites_used_at_check`
+  and `isSingleUseInvite`); the recipient's Google sign-in email does not have
+  to match the invited address. Addresses already belonging to active workspace
+  members are skipped and reported in `alreadyMembers`. Resend atomically
+  revokes the old live email invite and creates a fresh row (with a fresh
+  deterministic `Idempotency-Key: workspace-invite-<invite.id>`); only a role
+  permitted by `canCreateInvite` for that invite's role may resend it. Every
+  email is sent via PostHog Transactional Email (`apps/server/src/email/`) with
+  `sensitive: true` and `tracking: { opens: false, clicks: false }` so no
+  content is stored and one-time links are never rewritten; failed sends
+  immediately revoke their freshly created invite rows (`revokeFailedEmailInvites`).
+  Per-workspace sending is rate-limited durably in the room's Durable Object
+  storage (`emailInviteLimit` in `windowLimits.ts`), and cross-workspace
+  per-user sending is capped durably in Postgres (`emailInvitesPerUserWindow`
+  in `packages/db/src/invites.ts`). When `POSTHOG_PROJECT_SECRET_API_KEY` is unset, the
+  server starts cleanly with `emailEnabled: false` and refuses email invite
+  routes with 409 `EmailInvitesDisabled`. See `docs/operations/email-invites.md`.
 
 ### Channels on the server
 
@@ -5796,8 +5821,8 @@ Ask before breaking one of these.
   entry (`lib/pdfWorker.ts`), a lint rule keeping it there; never its
   viewer or AnnotationLayer.
 - A prompt, field or store for Claude Code, Codex, Pi or OpenCode credentials.
-- Email as a sign-in method or for invites: sign-in is Google only, and
-  invites are links.
+- Email as a sign-in method: sign-in is Google only (email is used only to
+  deliver one-time invite links).
 
 ## Not yet tested
 

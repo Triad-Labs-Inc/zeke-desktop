@@ -30,6 +30,7 @@ import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Slack } from "../src/Slack.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { Workspaces } from "../src/Workspaces.ts";
+import { makeFakeEmail } from "./fakeEmail.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
 
@@ -161,10 +162,11 @@ export const makeSignInServer = Effect.gen(function* () {
   const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
   const recordedRooms = makeRecordingRooms();
   const fileStore = makeMemoryFileStore();
+  const fakeEmail = makeFakeEmail();
   const services = {
     workspaces: Workspaces.fromDatabase(database),
     members: Members.fromDatabase(database),
-    invites: Invites.fromDatabase(database, localServerOrigin),
+    invites: Invites.fromDatabase(database, localServerOrigin, fakeEmail.email),
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
     messages: Messages.fromDatabase(database),
@@ -180,6 +182,7 @@ export const makeSignInServer = Effect.gen(function* () {
     database,
     recordedRooms,
     memoryFiles: fileStore,
+    fakeEmail,
     ...services,
     fetch: makeTestFetch(auth, services),
     handler: makeTestHandler(auth, services),

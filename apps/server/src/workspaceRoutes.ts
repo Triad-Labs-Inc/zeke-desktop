@@ -16,7 +16,7 @@ import { Auth } from "./Auth.ts";
 import { routeChannels } from "./channelRoutes.ts";
 import { routeConversations } from "./conversationRoutes.ts";
 import { routeEmoji } from "./emojiRoutes.ts";
-import { createInvite, listInvites, revokeInvite } from "./inviteRoutes.ts";
+import { routeWorkspaceInvites } from "./inviteRoutes.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -54,8 +54,9 @@ import { Workspaces } from "./Workspaces.ts";
  *   else). Answers `WorkspaceStorage`.
  * - The member routes (`memberRoutes.ts`): `GET <id>/members`,
  *   `PATCH` and `DELETE <id>/members/<userId>`, `POST <id>/leave`.
- * - The invite link routes (`inviteRoutes.ts`): `GET` and `POST
- *   <id>/invites`, `DELETE <id>/invites/<inviteId>`.
+ * - The invite routes (`inviteRoutes.ts`): `GET` and `POST <id>/invites`,
+ *   `POST <id>/invites/email`, `POST <id>/invites/<inviteId>/resend`,
+ *   `DELETE <id>/invites/<inviteId>`.
  * - The channel routes (`channelRoutes.ts`): everything under
  *   `<id>/channels` and `<id>/public-channels`, and
  *   `GET <id>/channel-sequences` (`messageRoutes.ts`).
@@ -193,6 +194,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   if (collection === "message-retention") {
     return routeWorkspaceRetention(method, workspaceId, underWorkspace.slice(1));
   }
+  if (collection === "invites") {
+    return routeWorkspaceInvites(method, workspaceId, underWorkspace.slice(1));
+  }
   if (rest.length > 0) {
     return undefined;
   }
@@ -219,15 +223,6 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
     if (method === "PATCH") return answerFailures(changeMember(workspaceId, userId));
     if (method === "DELETE") return answerFailures(removeMember(workspaceId, userId));
     return undefined;
-  }
-  if (collection === "invites") {
-    if (item === undefined) {
-      if (method === "GET") return answerFailures(listInvites(workspaceId));
-      if (method === "POST") return answerFailures(createInvite(workspaceId));
-      return undefined;
-    }
-    const inviteId = decodeSegment(item);
-    return method === "DELETE" ? answerFailures(revokeInvite(workspaceId, inviteId)) : undefined;
   }
   return undefined;
 };
