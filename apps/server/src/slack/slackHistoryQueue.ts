@@ -1,6 +1,9 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
 import { Effect, Option, Schema, Stream } from "effect";
+import type { DmPromotionStepResult } from "./slackDmDiscovery.ts";
+import type { DmRemovalStepResult } from "./slackDmRemoval.ts";
+import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "./slackDmRules.ts";
 import type { EmojiImportStepResult } from "./slackEmojiImport.ts";
 import type { FileStepResult } from "./slackFiles.ts";
 import type { HistoryStepResult } from "./slackHistory.ts";
@@ -66,6 +69,20 @@ const UploadStepMessage = Schema.Struct({ slackUploadsFor: Schema.String });
 const decodeUploadStepMessage = Schema.decodeUnknownOption(UploadStepMessage);
 const EmojiImportStepMessage = Schema.Struct({ slackEmojiImportOf: Schema.String });
 const decodeEmojiImportStepMessage = Schema.decodeUnknownOption(EmojiImportStepMessage);
+const DmRemovalStepMessage = Schema.Struct({
+  slackDmRemovalFor: Schema.Struct({
+    workspaceId: Schema.String,
+    userId: Schema.String,
+  }),
+});
+const decodeDmRemovalStepMessage = Schema.decodeUnknownOption(DmRemovalStepMessage);
+const DmPromotionStepMessage = Schema.Struct({
+  slackDmPromotionFor: Schema.Struct({
+    workspaceId: Schema.String,
+    afterChannelId: Schema.NullOr(Schema.String),
+  }),
+});
+const decodeDmPromotionStepMessage = Schema.decodeUnknownOption(DmPromotionStepMessage);
 
 /** Declares the queue and answers it with the producer its steps send to. */
 export const connectSlackHistoryQueue = Effect.gen(function* () {
@@ -73,70 +90,60 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
     name: slackHistoryQueueName,
   });
   const writer = yield* Cloudflare.Queues.WriteQueue(queue);
-  /** Sends the copies' steps; answers whether the queue took them. */
-  const sendHistory = (copyIds: ReadonlyArray<string>): Effect.Effect<boolean> =>
-    copyIds.length === 0
-      ? Effect.succeed(true)
-      : writer.sendBatch(copyIds.map((copyId) => ({ body: { copyId } }))).pipe(
-          Effect.provide(RuntimeContext.phantom),
-          Effect.as(true),
-          Effect.catch(() =>
-            Effect.logWarning(
-              "A Slack history step could not be sent to the queue; it is tried again.",
-            ).pipe(Effect.as(false)),
-          ),
-        );
-  const enqueueHistory = (copyIds: ReadonlyArray<string>) =>
-    sendHistory(copyIds).pipe(Effect.asVoid);
-  const enqueueSlackFiles = (messageIds: ReadonlyArray<string>) =>
-    messageIds.length === 0
-      ? Effect.void
-      : writer
-          .sendBatch(messageIds.map((messageId) => ({ body: { slackFilesOf: messageId } })))
-          .pipe(
+  const makeBatchSender = <T>(wrap: (item: T) => Record<string, unknown>, warning: string) => {
+    const send = (items: ReadonlyArray<T>): Effect.Effect<boolean> =>
+      items.length === 0
+        ? Effect.succeed(true)
+        : writer.sendBatch(items.map((item) => ({ body: wrap(item) }))).pipe(
             Effect.provide(RuntimeContext.phantom),
-            Effect.catch(() =>
-              Effect.logWarning(
-                "Slack files could not be sent to the queue; the sweep sends them.",
-              ),
-            ),
+            Effect.as(true),
+            Effect.catch(() => Effect.logWarning(warning).pipe(Effect.as(false))),
           );
-  const enqueueSlackUploads = (jobIds: ReadonlyArray<string>) =>
-    jobIds.length === 0
-      ? Effect.void
-      : writer.sendBatch(jobIds.map((jobId) => ({ body: { slackUploadsFor: jobId } }))).pipe(
-          Effect.provide(RuntimeContext.phantom),
-          Effect.catch(() =>
-            Effect.logWarning(
-              "Uploads to Slack could not be sent to the queue; the live queue sends them again.",
-            ),
-          ),
-        );
-  const enqueueEmojiImport = (importIds: ReadonlyArray<string>) =>
-    importIds.length === 0
-      ? Effect.void
-      : writer
-          .sendBatch(importIds.map((importId) => ({ body: { slackEmojiImportOf: importId } })))
-          .pipe(
-            Effect.provide(RuntimeContext.phantom),
-            Effect.catch(() =>
-              Effect.logWarning(
-                "A Slack emoji import's step could not be sent to the queue; the sweep sends it.",
-              ),
-            ),
-          );
+    const enqueue = (items: ReadonlyArray<T>) => send(items).pipe(Effect.asVoid);
+    return { send, enqueue };
+  };
+  const history = makeBatchSender(
+    (copyId: string) => ({ copyId }),
+    "A Slack history step could not be sent to the queue; it is tried again.",
+  );
+  const slackFiles = makeBatchSender(
+    (messageId: string) => ({ slackFilesOf: messageId }),
+    "Slack files could not be sent to the queue; the sweep sends them.",
+  );
+  const slackUploads = makeBatchSender(
+    (jobId: string) => ({ slackUploadsFor: jobId }),
+    "Uploads to Slack could not be sent to the queue; the live queue sends them again.",
+  );
+  const emojiImport = makeBatchSender(
+    (importId: string) => ({ slackEmojiImportOf: importId }),
+    "A Slack emoji import's step could not be sent to the queue; the sweep sends it.",
+  );
+  const dmRemoval = makeBatchSender(
+    (target: SlackDmRemovalTarget) => ({ slackDmRemovalFor: target }),
+    "A Slack DM copy removal step could not be sent to the queue; the sweep sends it.",
+  );
+  const dmPromotion = makeBatchSender(
+    (target: SlackDmPromotionTarget) => ({ slackDmPromotionFor: target }),
+    "A Slack DM participant promotion continuation could not be sent to the queue; it is tried again.",
+  );
   return {
     queue,
-    enqueueHistory,
-    sendHistory,
-    enqueueSlackFiles,
-    enqueueSlackUploads,
-    enqueueEmojiImport,
+    enqueueHistory: history.enqueue,
+    sendHistory: history.send,
+    enqueueSlackFiles: slackFiles.enqueue,
+    enqueueSlackUploads: slackUploads.enqueue,
+    enqueueEmojiImport: emojiImport.enqueue,
+    enqueueDmRemoval: dmRemoval.enqueue,
+    enqueueDmPromotion: dmPromotion.enqueue,
+    sendDmPromotion: dmPromotion.send,
   };
 });
 
-/** What one step of any kind answers: the same three outcomes for every kind. */
-type StepResult = HistoryStepResult | FileStepResult | EmojiImportStepResult;
+/** Minimal outcome every queue step returns. */
+type StepOutcome =
+  | { readonly kind: "done" | "ended" }
+  | { readonly kind: "next" }
+  | { readonly kind: "retry"; readonly seconds: number };
 
 /**
  * The steps the queue carries, each by the id its message names: a history
@@ -153,46 +160,124 @@ export interface SlackHistoryQueueSteps {
   readonly uploads: (jobId: string) => Effect.Effect<FileStepResult>;
   readonly emojiImport: (importId: string) => Effect.Effect<EmojiImportStepResult>;
   readonly enqueueEmojiImport: (importIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly dmRemoval: (target: SlackDmRemovalTarget) => Effect.Effect<DmRemovalStepResult>;
+  readonly enqueueDmRemoval: (targets: ReadonlyArray<SlackDmRemovalTarget>) => Effect.Effect<void>;
+  readonly dmPromotion: (target: SlackDmPromotionTarget) => Effect.Effect<DmPromotionStepResult>;
+  /** Sends DM promotion continuations; answers whether the queue took them. */
+  readonly sendDmPromotion: (
+    targets: ReadonlyArray<SlackDmPromotionTarget>,
+  ) => Effect.Effect<boolean>;
 }
 
-/** One kind of message: how its id is read, its step, and how its next step is sent. */
-interface StepKind {
-  readonly idOf: (body: unknown) => Option.Option<string>;
-  readonly step: (id: string) => Effect.Effect<StepResult>;
-  /**
-   * Sends the next step of `id`, answering whether the queue took it;
-   * `undefined` for a kind whose step sends its next itself.
-   */
-  readonly sendNext: ((id: string) => Effect.Effect<boolean>) | undefined;
+/** Minimal queue message handle used by step dispatchers. */
+interface QueueMessageHandle {
+  readonly ack: () => void;
+  readonly retry: (options: { readonly delaySeconds: number }) => void;
 }
 
-const takenAlways = (send: (ids: ReadonlyArray<string>) => Effect.Effect<void>) => (id: string) =>
-  send([id]).pipe(Effect.as(true));
+/** Runs one step result against `message`, retrying on delay or rejected next-step handoff. */
+const settleStep = (
+  result: StepOutcome,
+  sendNext: (() => Effect.Effect<boolean>) | undefined,
+  message: QueueMessageHandle,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if (result.kind === "retry") {
+      message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
+      return;
+    }
+    if (result.kind === "next" && sendNext !== undefined && !(yield* sendNext())) {
+      message.retry({ delaySeconds: nextStepRetrySeconds });
+      return;
+    }
+    message.ack();
+  });
+
+/**
+ * Handles one queued DM promotion message: retries on `"retry"` or if handing
+ * off the next continuation cursor fails (`sendDmPromotion` returns `false`),
+ * and acknowledges only when finished or the continuation was accepted.
+ */
+export const handleDmPromotionMessage = (
+  target: SlackDmPromotionTarget,
+  steps: Pick<SlackHistoryQueueSteps, "dmPromotion" | "sendDmPromotion">,
+  message: QueueMessageHandle,
+) =>
+  steps
+    .dmPromotion(target)
+    .pipe(
+      Effect.flatMap((result) =>
+        settleStep(
+          result,
+          result.kind === "next"
+            ? () =>
+                steps.sendDmPromotion([
+                  { workspaceId: target.workspaceId, afterChannelId: result.afterChannelId },
+                ])
+            : undefined,
+          message,
+        ),
+      ),
+    );
+
+/** One kind of queue message: recognizes its body and runs + settles its step. */
+type StepHandler = (
+  body: unknown,
+  message: QueueMessageHandle,
+) => Option.Option<Effect.Effect<void>>;
+
+const makeStepHandler =
+  <T>(
+    decode: (body: unknown) => Option.Option<T>,
+    run: (payload: T) => Effect.Effect<StepOutcome>,
+    sendNext: ((payload: T) => Effect.Effect<boolean>) | undefined,
+  ): StepHandler =>
+  (body, message) =>
+    Option.map(decode(body), (payload) =>
+      run(payload).pipe(
+        Effect.flatMap((result) =>
+          settleStep(result, sendNext === undefined ? undefined : () => sendNext(payload), message),
+        ),
+      ),
+    );
+
+const takenAlways =
+  <T>(send: (items: ReadonlyArray<T>) => Effect.Effect<void>) =>
+  (item: T) =>
+    send([item]).pipe(Effect.as(true));
 
 /** The kinds, in the order a message's body is tried; a body none reads is acked. */
-const stepKindsOf = (steps: SlackHistoryQueueSteps): ReadonlyArray<StepKind> => [
-  {
-    idOf: (body) => Option.map(decodeFileStepMessage(body), (message) => message.slackFilesOf),
-    step: steps.files,
-    sendNext: takenAlways(steps.enqueueSlackFiles),
-  },
-  {
-    idOf: (body) => Option.map(decodeUploadStepMessage(body), (message) => message.slackUploadsFor),
-    step: steps.uploads,
+const stepHandlersOf = (steps: SlackHistoryQueueSteps): ReadonlyArray<StepHandler> => [
+  makeStepHandler(
+    (body) => Option.map(decodeDmRemovalStepMessage(body), (m) => m.slackDmRemovalFor),
+    steps.dmRemoval,
+    takenAlways(steps.enqueueDmRemoval),
+  ),
+  (body, message) =>
+    Option.map(decodeDmPromotionStepMessage(body), (m) =>
+      handleDmPromotionMessage(m.slackDmPromotionFor, steps, message),
+    ),
+  makeStepHandler(
+    (body) => Option.map(decodeFileStepMessage(body), (m) => m.slackFilesOf),
+    steps.files,
+    takenAlways(steps.enqueueSlackFiles),
+  ),
+  makeStepHandler(
+    (body) => Option.map(decodeUploadStepMessage(body), (m) => m.slackUploadsFor),
+    steps.uploads,
     // The next upload, or the share, is sent by the step itself.
-    sendNext: undefined,
-  },
-  {
-    idOf: (body) =>
-      Option.map(decodeEmojiImportStepMessage(body), (message) => message.slackEmojiImportOf),
-    step: steps.emojiImport,
-    sendNext: takenAlways(steps.enqueueEmojiImport),
-  },
-  {
-    idOf: (body) => Option.map(decodeHistoryStepMessage(body), (message) => message.copyId),
-    step: steps.history,
-    sendNext: (copyId) => steps.sendHistory([copyId]),
-  },
+    undefined,
+  ),
+  makeStepHandler(
+    (body) => Option.map(decodeEmojiImportStepMessage(body), (m) => m.slackEmojiImportOf),
+    steps.emojiImport,
+    takenAlways(steps.enqueueEmojiImport),
+  ),
+  makeStepHandler(
+    (body) => Option.map(decodeHistoryStepMessage(body), (m) => m.copyId),
+    steps.history,
+    (copyId) => steps.sendHistory([copyId]),
+  ),
 ];
 
 /**
@@ -204,33 +289,17 @@ export const consumeSlackHistoryQueue = (
   queue: Cloudflare.Queues.Queue,
   steps: SlackHistoryQueueSteps,
 ) => {
-  const kinds = stepKindsOf(steps);
+  const handlers = stepHandlersOf(steps);
   return Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
-    Stream.runForEach(stream, (message) =>
-      Effect.gen(function* () {
-        for (const kind of kinds) {
-          const id = kind.idOf(message.body);
-          if (Option.isNone(id)) {
-            continue;
-          }
-          const result = yield* kind.step(id.value);
-          if (result.kind === "retry") {
-            message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
-            return;
-          }
-          if (
-            result.kind === "next" &&
-            kind.sendNext !== undefined &&
-            !(yield* kind.sendNext(id.value))
-          ) {
-            message.retry({ delaySeconds: nextStepRetrySeconds });
-            return;
-          }
-          message.ack();
-          return;
+    Stream.runForEach(stream, (message) => {
+      for (const handle of handlers) {
+        const matched = handle(message.body, message);
+        if (Option.isSome(matched)) {
+          return matched.value;
         }
-        message.ack();
-      }),
-    ),
+      }
+      message.ack();
+      return Effect.void;
+    }),
   );
 };

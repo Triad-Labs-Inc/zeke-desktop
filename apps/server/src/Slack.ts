@@ -192,6 +192,7 @@ import {
 } from "./Workspaces.ts";
 import { toPersonInput } from "./slack/slackUsers.ts";
 import { Rooms } from "./Rooms.ts";
+import { RoutingNotes } from "./RoutingNotes.ts";
 import { makeSlackInbox } from "./slack/slackInbox.ts";
 import { makeBotMembership } from "./slack/slackBotMembership.ts";
 import { makeModeratorSlackDelete } from "./slack/slackModeratorDeletes.ts";
@@ -227,6 +228,9 @@ import { noPictureCache, type PictureCache } from "./pictureCache.ts";
 import type { LinkPreviews } from "./LinkPreviews.ts";
 import { type EmojiImportStepResult, makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
 import { asksDmScopes, dmSyncDisabled, makeSlackDmSync } from "./slack/slackDmSync.ts";
+import { type DmPromotionStepResult, makeSlackDmDiscovery } from "./slack/slackDmDiscovery.ts";
+import { type DmRemovalStepResult, makeSlackDmRemoval } from "./slack/slackDmRemoval.ts";
+import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "./slack/slackDmRules.ts";
 import { tellCustomEmojiChanged } from "./tellRooms.ts";
 
 /**
@@ -1182,6 +1186,16 @@ export class Slack extends Context.Service<
       { readonly changed: boolean; readonly linksChanged: boolean; readonly removing: boolean },
       WorkspaceNotFound | WorkspacesUnavailable
     >;
+
+    /** Runs one batched DM copy removal step for the history queue. Never fails. */
+    readonly takeDmRemovalStep: (
+      target: SlackDmRemovalTarget,
+    ) => Effect.Effect<DmRemovalStepResult>;
+
+    /** Runs one bounded DM participant promotion continuation for the history queue. Never fails. */
+    readonly takeDmPromotionStep: (
+      target: SlackDmPromotionTarget,
+    ) => Effect.Effect<DmPromotionStepResult>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -1241,6 +1255,8 @@ export class Slack extends Context.Service<
     setAllowDmSync: () => Effect.fail(workspacesUnavailable),
     startDmSync: () => Effect.fail(workspacesUnavailable),
     stopDmSync: () => Effect.fail(workspacesUnavailable),
+    takeDmRemovalStep: () => Effect.succeed({ kind: "done" }),
+    takeDmPromotionStep: () => Effect.succeed({ kind: "done" }),
   });
 
   /**
@@ -2186,17 +2202,19 @@ export class Slack extends Context.Service<
             }
             return undefined;
           });
-        // The bot first, where it is in the channel (`SLACK_BOT=on`).
-        const asBot = yield* readAsBot(link, "conversations.history", (token) =>
-          slackApi.newestMessageTs(token, link.slackChannelId),
-        ).pipe(Effect.result);
-        if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {
-          return { kind: "read", ts: asBot.success.value } as const;
-        }
-        if (Result.isFailure(asBot)) {
-          const stopped = yield* stopsOn(asBot.failure);
-          if (stopped !== undefined) {
-            return stopped;
+        // The bot first for named channels where it is in the channel (`SLACK_BOT=on`); never for DMs.
+        if (!link.isDm) {
+          const asBot = yield* readAsBot(link, "conversations.history", (token) =>
+            slackApi.newestMessageTs(token, link.slackChannelId),
+          ).pipe(Effect.result);
+          if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {
+            return { kind: "read", ts: asBot.success.value } as const;
+          }
+          if (Result.isFailure(asBot)) {
+            const stopped = yield* stopsOn(asBot.failure);
+            if (stopped !== undefined) {
+              return stopped;
+            }
           }
         }
         const tokens = yield* run(listSlackReadTokens(link.workspaceId)).pipe(
@@ -2207,7 +2225,7 @@ export class Slack extends Context.Service<
         );
         const hour = Math.floor((yield* DateTime.now).epochMilliseconds / 3_600_000);
         const readers = boundaryReadersOf(
-          link.isPrivate
+          link.isDm || link.isPrivate
             ? inChannel
             : [...inChannel, ...tokens.filter((entry) => !inChannel.includes(entry))],
           hour,
@@ -2335,7 +2353,9 @@ export class Slack extends Context.Service<
         : peopleReader
             .read(workspaceId, backgroundReadBudget)
             .pipe(
-              Effect.tap((outcome) => (outcome.ended ? authorsSoon(workspaceId) : Effect.void)),
+              Effect.tap((outcome) =>
+                outcome.ended ? afterMatchChanged(workspaceId) : Effect.void,
+              ),
             );
 
     const completeCallback = (input: {
@@ -2580,6 +2600,43 @@ export class Slack extends Context.Service<
     );
 
     const dmSync = makeSlackDmSync({ run });
+    const routingNotes = RoutingNotes.fromDatabase(database);
+
+    const dmDiscovery = makeSlackDmDiscovery({
+      api: slackApi,
+      run,
+      withToken: (owner, token, call) =>
+        setUp === undefined
+          ? Effect.fail(new SlackUnavailable())
+          : withStoredToken(setUp.tokenKeyBytes, owner, token, call),
+      readBoundary: ({ workspaceId, linkId }) =>
+        run(findSlackLinkToRead({ workspaceId, linkId })).pipe(
+          Effect.flatMap((link) => (link === undefined ? Effect.void : readBoundary(link))),
+          Effect.catch(() =>
+            Effect.logWarning(
+              "Reading a newly linked Slack DM's boundary failed; the sweep will retry.",
+            ),
+          ),
+          Effect.asVoid,
+        ),
+      enqueueHistory: options.work.enqueueHistory,
+      enqueuePromotion: options.work.enqueueDmPromotion,
+      rooms,
+      routingNotes,
+    });
+
+    const afterMatchChanged = (workspaceId: string) =>
+      authorsSoon(workspaceId).pipe(
+        Effect.andThen(inBackground(dmDiscovery.promoteAfterMatch(workspaceId))),
+      );
+
+    const dmRemoval = makeSlackDmRemoval({
+      run,
+      removeFilesNow,
+      enqueueRemoval: options.work.enqueueDmRemoval,
+      rooms,
+      routingNotes,
+    });
 
     return Slack.of({
       available: setUp !== undefined,
@@ -2695,10 +2752,18 @@ export class Slack extends Context.Service<
           );
           yield* revokeQueuedSoon(finished.revokeIds);
           // Connecting one's own account matches them to their Slack person.
-          yield* authorsSoon(member.workspaceId);
+          yield* afterMatchChanged(member.workspaceId);
+          const current = yield* connection(member);
+          if (finished.dmSyncActivated) {
+            yield* inBackground(
+              dmDiscovery
+                .runForMember({ workspaceId: member.workspaceId, userId: member.userId })
+                .pipe(Effect.asVoid),
+            );
+          }
           return {
             workspaceId: member.workspaceId,
-            connection: yield* connection(member),
+            connection: current,
             readPeople:
               finished.purpose === "workspace"
                 ? readPeopleSoon(member.workspaceId)
@@ -2731,6 +2796,11 @@ export class Slack extends Context.Service<
             }),
           );
           yield* revokeQueuedSoon(queued);
+          if (disconnectOptions?.removeCopies === true) {
+            yield* options.work.enqueueDmRemoval([
+              { workspaceId: member.workspaceId, userId: member.userId },
+            ]);
+          }
         }),
 
       people: (member, input) =>
@@ -2750,7 +2820,7 @@ export class Slack extends Context.Service<
             }),
           );
           if (page.rematched) {
-            yield* authorsSoon(member.workspaceId);
+            yield* afterMatchChanged(member.workspaceId);
           }
           return {
             _tag: "SlackPeoplePage" as const,
@@ -2777,7 +2847,7 @@ export class Slack extends Context.Service<
 
       matchPerson: (member, input) =>
         run(matchSlackPerson(member, input)).pipe(
-          Effect.tap(() => authorsSoon(member.workspaceId)),
+          Effect.tap(() => afterMatchChanged(member.workspaceId)),
           Effect.catchTags({
             ...writeFailures,
             SlackPersonMissing: () => Effect.fail(personNotFound),
@@ -3054,6 +3124,7 @@ export class Slack extends Context.Service<
           yield* history.pickUp(options.sweepOnly);
         }
         yield* emojiImports.sweep(options.sweepOnly);
+        yield* dmRemoval.sweep(options.sweepOnly);
       }),
 
       emojiImport: emojiImports.status,
@@ -3064,9 +3135,37 @@ export class Slack extends Context.Service<
 
       setAllowDmSync: dmSync.setAllow,
 
-      startDmSync: dmSync.start,
+      startDmSync: (member) =>
+        dmSync
+          .start(member)
+          .pipe(
+            Effect.tap(({ activated }) =>
+              activated
+                ? inBackground(
+                    dmDiscovery
+                      .runForMember({ workspaceId: member.workspaceId, userId: member.userId })
+                      .pipe(Effect.asVoid),
+                  )
+                : Effect.void,
+            ),
+          ),
 
-      stopDmSync: dmSync.stop,
+      stopDmSync: (member, stopOptions) =>
+        dmSync
+          .stop(member, stopOptions)
+          .pipe(
+            Effect.tap(({ removing }) =>
+              removing
+                ? options.work.enqueueDmRemoval([
+                    { workspaceId: member.workspaceId, userId: member.userId },
+                  ])
+                : Effect.void,
+            ),
+          ),
+
+      takeDmRemovalStep: dmRemoval.step,
+
+      takeDmPromotionStep: dmDiscovery.takePromotionStep,
 
       sweep: Effect.gen(function* () {
         yield* run(
@@ -3193,6 +3292,11 @@ export class Slack extends Context.Service<
             }
           }
         }
+        // Sweeps due per-person DM discoveries (paused/resumable/missed).
+        yield* dmDiscovery.sweep(options.sweepOnly);
+        // Paginates all workspaces with pending DM participant promotions so
+        // persistent key collisions in earlier workspaces never starve later ones.
+        yield* dmDiscovery.sweepPromotions(options.sweepOnly);
         return mergeChanges([
           ...[...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged })),
           ...synced,

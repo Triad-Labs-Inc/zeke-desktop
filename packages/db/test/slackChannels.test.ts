@@ -1420,6 +1420,7 @@ describe("the boundary between history and live messages", () => {
             activation,
             slackChannelId: "C0000DES01",
             isPrivate: false,
+            isDm: false,
             teamId: team.teamId,
             memberSlackUserIds: ["U0000OWN01"],
             paused: false,

@@ -788,6 +788,14 @@ const TeamInfoAnswer = Schema.Struct({
   team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
 });
 
+const ConversationMembersAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  members: Schema.Array(Schema.String),
+  response_metadata: Schema.optional(
+    Schema.Struct({ next_cursor: Schema.optional(Schema.String) }),
+  ),
+});
+
 /** What `oauth.v2.access` gave for a user-scope-only install. */
 export interface SlackUserGrant {
   /**
@@ -922,6 +930,27 @@ export interface SlackApi {
     token: Redacted.Redacted,
     page: { readonly cursor: string | null; readonly limit: number },
   ) => Effect.Effect<SlackChannelsAnswer, SlackCallFailure>;
+  /**
+   * `users.conversations` with `types=im,mpim&exclude_archived=true`: one
+   * page of the token's person's own 1:1 and group DMs. Tier 3,
+   * `im:read` and `mpim:read`. Never called with the bot's token.
+   */
+  readonly listOwnDms: (
+    token: Redacted.Redacted,
+    page: { readonly cursor: string | null; readonly limit: number },
+  ) => Effect.Effect<SlackChannelsAnswer, SlackCallFailure>;
+  /**
+   * `conversations.members`: one page of Slack user IDs in a conversation
+   * (used for `mpim` group DM participant resolution). Tier 4, `mpim:read`.
+   */
+  readonly listConversationMembers: (
+    token: Redacted.Redacted,
+    slackChannelId: string,
+    page: { readonly cursor: string | null; readonly limit: number },
+  ) => Effect.Effect<
+    { readonly members: ReadonlyArray<string>; readonly nextCursor: string | null },
+    SlackCallFailure
+  >;
   /**
    * `conversations.history` with `limit=1`: the `ts` of the channel's
    * newest message, or `null` for an empty channel. Tier 3,
@@ -1399,6 +1428,27 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       { types: "public_channel,private_channel", exclude_archived: "false", ...pageForm(page) },
       ConversationsAnswer,
     ).pipe(Effect.map(channelsPage)),
+  listOwnDms: (token, page) =>
+    callSlack(
+      fetch,
+      "users.conversations",
+      { kind: "token", token },
+      { types: "im,mpim", exclude_archived: "true", ...pageForm(page) },
+      ConversationsAnswer,
+    ).pipe(Effect.map(channelsPage)),
+  listConversationMembers: (token, slackChannelId, page) =>
+    callSlack(
+      fetch,
+      "conversations.members",
+      { kind: "token", token },
+      { channel: slackChannelId, ...pageForm(page) },
+      ConversationMembersAnswer,
+    ).pipe(
+      Effect.map((answer) => {
+        const next = answer.response_metadata?.next_cursor ?? "";
+        return { members: answer.members, nextCursor: next === "" ? null : next };
+      }),
+    ),
   newestMessageTs: (token, slackChannelId) =>
     callSlack(
       fetch,

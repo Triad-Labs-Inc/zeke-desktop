@@ -23,14 +23,21 @@ import { hasEntry, isListedFor } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import { copyHistory } from "./historyCopy.ts";
 import { readLatestSequence } from "./messageRows.ts";
+import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
 import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import {
   channelMembers,
   channels,
   conversationPeople,
+  conversationSlackPeople,
+  isSlackDmChannel,
   messages,
   type PeopleAddedEvent,
+  slackChannels,
+  slackLinks,
+  slackPeople,
+  slackWorkspaces,
   type WorkspaceRole,
   users,
   workspaceMembers,
@@ -92,11 +99,33 @@ export interface ConversationPersonDetails {
   readonly isInWorkspace: boolean;
 }
 
+/** One Slack-only participant of a synced DM (never a workspace member). */
+export interface ConversationSlackPersonDetails {
+  readonly id: string;
+  readonly name: string;
+  readonly external: boolean;
+  readonly company: string | null;
+}
+
+/** Active Slack DM link metadata for a conversation, when synced with Slack. */
+export interface ConversationSlackDetails {
+  readonly kind: "im" | "mpim";
+  readonly external: boolean;
+  readonly broughtInByUserId: string | null;
+  readonly broughtInByName: string | null;
+  readonly linkedAt: Date;
+  readonly history: SlackHistoryStatus | null;
+}
+
 /** A conversation as one of its people sees it. */
 export interface ConversationOfMember {
   readonly id: string;
   /** Everyone in it, the asker included, by name. */
   readonly people: ReadonlyArray<ConversationPersonDetails>;
+  /** Slack-only participants (teammates not in Zeke and external Slack Connect contacts), by name. */
+  readonly slackPeople: ReadonlyArray<ConversationSlackPersonDetails>;
+  /** Active Slack DM sync metadata, or `null` for a plain Zeke conversation. */
+  readonly slack: ConversationSlackDetails | null;
   /** When its newest entry was saved, or `null` while it has none. */
   readonly lastEntryAt: Date | null;
   /** Whether it is the asker's notes: its people key names only them ({@link peopleKey}). */
@@ -213,8 +242,18 @@ const selectConversations = (
       .orderBy(desc(messages.sequence))
       .limit(1)
       .as("newest");
+    const hasSlackLink = sql<boolean>`exists (select 1 from ${slackLinks}
+      where ${slackLinks.workspaceId} = ${channels.workspaceId}
+        and ${slackLinks.channelId} = ${channels.id}
+        and ${slackLinks.status} = 'active')`;
     const rows = yield* db
-      .select({ id: channels.id, lastEntryAt: newest.createdAt, isNotes })
+      .select({
+        id: channels.id,
+        peopleKey: channels.peopleKey,
+        lastEntryAt: newest.createdAt,
+        isNotes,
+        hasSlackLink,
+      })
       .from(conversationPeople)
       .innerJoin(
         channels,
@@ -257,6 +296,7 @@ const selectConversations = (
     if (rows.length === 0) {
       return [];
     }
+    const channelIds = rows.map((row) => row.id);
     const people = yield* (
       db
         .select({
@@ -271,16 +311,78 @@ const selectConversations = (
         .where(
           and(
             eq(conversationPeople.workspaceId, workspaceId),
-            inArray(
-              conversationPeople.channelId,
-              rows.map((row) => row.id),
-            ),
+            inArray(conversationPeople.channelId, channelIds),
           ),
         )
         // The user id breaks ties between people with the same name.
         .orderBy(asc(users.name), asc(conversationPeople.userId))
         .pipe(Effect.mapError(toDatabaseError))
     );
+    const slackPeopleChannelIds = rows
+      .filter(
+        (row) => row.peopleKey !== null && splitPeopleKey(row.peopleKey).slackPersonIds.length > 0,
+      )
+      .map((row) => row.id);
+    const slackParticipants =
+      slackPeopleChannelIds.length === 0
+        ? []
+        : yield* db
+            .select({
+              channelId: conversationSlackPeople.channelId,
+              id: slackPeople.id,
+              name: slackPeople.name,
+              external: slackPeople.isExternal,
+              company: slackPeople.companyName,
+            })
+            .from(conversationSlackPeople)
+            .innerJoin(slackPeople, eq(slackPeople.id, conversationSlackPeople.slackPersonId))
+            .where(
+              and(
+                eq(conversationSlackPeople.workspaceId, workspaceId),
+                inArray(conversationSlackPeople.channelId, slackPeopleChannelIds),
+              ),
+            )
+            .orderBy(asc(slackPeople.name), asc(slackPeople.id))
+            .pipe(Effect.mapError(toDatabaseError));
+    const linkedChannelIds = rows.filter((row) => row.hasSlackLink).map((row) => row.id);
+    const slackLinkRows =
+      linkedChannelIds.length === 0
+        ? []
+        : yield* db
+            .select({
+              channelId: slackLinks.channelId,
+              kind: slackChannels.kind,
+              external: slackChannels.isShared,
+              broughtInByUserId: slackLinks.linkedBy,
+              broughtInByName: users.name,
+              linkedAt: slackLinks.linkedAt,
+              history: sql<unknown>`${latestHistoryOf(slackLinks.id)}`,
+            })
+            .from(slackLinks)
+            .innerJoin(
+              slackWorkspaces,
+              and(
+                eq(slackWorkspaces.workspaceId, slackLinks.workspaceId),
+                eq(slackWorkspaces.status, "connected"),
+              ),
+            )
+            .innerJoin(
+              slackChannels,
+              and(
+                eq(slackChannels.workspaceId, slackLinks.workspaceId),
+                eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+                isSlackDmChannel,
+              ),
+            )
+            .leftJoin(users, eq(users.id, slackLinks.linkedBy))
+            .where(
+              and(
+                eq(slackLinks.workspaceId, workspaceId),
+                eq(slackLinks.status, "active"),
+                inArray(slackLinks.channelId, linkedChannelIds),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
     const peopleByConversation = new Map<string, Array<ConversationPersonDetails>>();
     for (const person of people) {
       const details = {
@@ -296,9 +398,40 @@ const selectConversations = (
         ofConversation.push(details);
       }
     }
+    const slackPeopleByConversation = new Map<string, Array<ConversationSlackPersonDetails>>();
+    for (const person of slackParticipants) {
+      const details: ConversationSlackPersonDetails = {
+        id: person.id,
+        name: person.name,
+        external: person.external,
+        company: person.company,
+      };
+      const ofConversation = slackPeopleByConversation.get(person.channelId);
+      if (ofConversation === undefined) {
+        slackPeopleByConversation.set(person.channelId, [details]);
+      } else {
+        ofConversation.push(details);
+      }
+    }
+    const slackByConversation = new Map<string, ConversationSlackDetails>();
+    for (const row of slackLinkRows) {
+      if (row.kind !== "im" && row.kind !== "mpim") {
+        continue;
+      }
+      slackByConversation.set(row.channelId, {
+        kind: row.kind,
+        external: row.external,
+        broughtInByUserId: row.broughtInByUserId,
+        broughtInByName: row.broughtInByName,
+        linkedAt: row.linkedAt,
+        history: historyStatusOf(row.history),
+      });
+    }
     return rows.map((row): ConversationOfMember => ({
       id: row.id,
       people: peopleByConversation.get(row.id) ?? [],
+      slackPeople: slackPeopleByConversation.get(row.id) ?? [],
+      slack: slackByConversation.get(row.id) ?? null,
       lastEntryAt: row.lastEntryAt,
       isNotes: row.isNotes,
     }));

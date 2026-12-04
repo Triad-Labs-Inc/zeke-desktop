@@ -27,6 +27,9 @@ import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
+import type { DmPromotionStepResult } from "../src/slack/slackDmDiscovery.ts";
+import type { DmRemovalStepResult } from "../src/slack/slackDmRemoval.ts";
+import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "../src/slack/slackDmRules.ts";
 import type { EmojiImportStepResult } from "../src/slack/slackEmojiImport.ts";
 import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts";
 import type { SlackFileDownloadTiming } from "../src/slack/slackFileDownloads.ts";
@@ -123,6 +126,16 @@ export interface SlackTeam extends Team {
    * queued or `limit` steps ran: answers each step's result.
    */
   readonly takeEmojiImport: (limit?: number) => Effect.Effect<ReadonlyArray<EmojiImportStepResult>>;
+  /** The DM copy removals sent to the history queue and not taken yet. */
+  readonly dmRemovalsQueued: Array<SlackDmRemovalTarget>;
+  /** Takes the DM copy removal steps until none is queued or `limit` steps ran. */
+  readonly takeDmRemovals: (limit?: number) => Effect.Effect<ReadonlyArray<DmRemovalStepResult>>;
+  /** The DM participant promotion continuations sent to the history queue and not taken yet. */
+  readonly dmPromotionsQueued: Array<SlackDmPromotionTarget>;
+  /** Takes the DM participant promotion steps until none is queued or `limit` steps ran. */
+  readonly takeDmPromotions: (
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<DmPromotionStepResult>>;
 }
 
 /**
@@ -165,6 +178,8 @@ export const withSlackTeam = <A, E>(
       const filesQueued: Array<string> = [];
       const uploadsQueued: Array<string> = [];
       const emojiQueued: Array<string> = [];
+      const dmRemovalsQueued: Array<SlackDmRemovalTarget> = [];
+      const dmPromotionsQueued: Array<SlackDmPromotionTarget> = [];
       const files = makeMemoryFileStore();
       const logLines: Array<string> = [];
       const collectLogs = Logger.make((logOptions) => {
@@ -196,6 +211,9 @@ export const withSlackTeam = <A, E>(
             enqueueSlackUploads: (jobIds) => Effect.sync(() => void uploadsQueued.push(...jobIds)),
             enqueueEmojiImport: (importIds) =>
               Effect.sync(() => void emojiQueued.push(...importIds)),
+            enqueueDmRemoval: (keys) => Effect.sync(() => void dmRemovalsQueued.push(...keys)),
+            enqueueDmPromotion: (targets) =>
+              Effect.sync(() => void dmPromotionsQueued.push(...targets)),
           },
           fileStore: files.store,
           ...(options.history === undefined ? {} : { history: options.history }),
@@ -353,6 +371,41 @@ export const withSlackTeam = <A, E>(
           }
           return results;
         });
+      const takeDmRemovals = (limit = 100) =>
+        Effect.gen(function* () {
+          const results: Array<DmRemovalStepResult> = [];
+          while (results.length < limit) {
+            const key = dmRemovalsQueued.shift();
+            if (key === undefined) {
+              break;
+            }
+            const result = yield* slackService.takeDmRemovalStep(key);
+            results.push(result);
+            if (result.kind === "next") {
+              dmRemovalsQueued.push(key);
+            }
+          }
+          return results;
+        });
+      const takeDmPromotions = (limit = 100) =>
+        Effect.gen(function* () {
+          const results: Array<DmPromotionStepResult> = [];
+          while (results.length < limit) {
+            const target = dmPromotionsQueued.shift();
+            if (target === undefined) {
+              break;
+            }
+            const result = yield* slackService.takeDmPromotionStep(target);
+            results.push(result);
+            if (result.kind === "next") {
+              dmPromotionsQueued.push({
+                workspaceId: target.workspaceId,
+                afterChannelId: result.afterChannelId,
+              });
+            }
+          }
+          return results;
+        });
       const takeUploads = (limit = 100) =>
         Effect.gen(function* () {
           const results: Array<FileStepResult> = [];
@@ -370,6 +423,10 @@ export const withSlackTeam = <A, E>(
         files,
         emojiQueued,
         takeEmojiImport,
+        dmRemovalsQueued,
+        takeDmRemovals,
+        dmPromotionsQueued,
+        takeDmPromotions,
         filesQueued,
         takeFiles,
         uploadsQueued,

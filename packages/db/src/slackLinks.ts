@@ -1,4 +1,5 @@
 import { channelNameFromSlack, channelNameMaxLength } from "@zeke/shared/channelNames";
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -24,10 +25,13 @@ import {
   channels,
   type ChannelVisibility,
   isNamedSlackChannel,
+  isSlackDmChannel,
   slackAccounts,
   slackChannelMembers,
   slackChannelReads,
   slackChannels,
+  slackDmSyncLinks,
+  slackDmSyncs,
   slackLinks,
   slackPeople,
   slackWorkspaces,
@@ -194,6 +198,8 @@ class LinkedChannel {
    * it again under its locks (`slackMessages.ts`).
    */
   readonly slackChannelPrivate: boolean;
+  /** Whether the linked Slack conversation is a direct message (`im` or `mpim`). */
+  readonly isDm: boolean;
   /**
    * The workspace's Zeke Sync bot, as Slack names it (its bot id, its bot
    * user, its app), kept from its approval even once its token went, or
@@ -212,6 +218,7 @@ class LinkedChannel {
     readonly lastSeenTs: string | null;
     readonly channelVisibility: ChannelVisibility;
     readonly slackChannelPrivate: boolean;
+    readonly isDm: boolean;
     readonly botId: string | null;
     readonly botUserId: string | null;
     readonly appId: string | null;
@@ -225,6 +232,7 @@ class LinkedChannel {
     this.lastSeenTs = fields.lastSeenTs;
     this.channelVisibility = fields.channelVisibility;
     this.slackChannelPrivate = fields.slackChannelPrivate;
+    this.isDm = fields.isDm;
     this.zekeSyncBot =
       fields.botId === null && fields.botUserId === null && fields.appId === null
         ? null
@@ -1156,8 +1164,14 @@ export interface SlackLinkToRead {
   readonly activation: string;
   readonly slackChannelId: string;
   readonly isPrivate: boolean;
+  /** Whether this link is for a Slack DM (`im` or `mpim`): only opted-in syncers' tokens may read it. */
+  readonly isDm: boolean;
   readonly teamId: string;
-  /** The connected people's Slack ids that are in the channel, read first. */
+  /**
+   * The connected people's Slack ids that may read this channel's boundary:
+   * channel members for named channels, or active opted-in DM syncers with
+   * DM scopes for DMs.
+   */
   readonly memberSlackUserIds: ReadonlyArray<string>;
   /**
    * Whether Slack's `Retry-After` for the workspace's boundary reads is
@@ -1180,47 +1194,95 @@ const unreadBoundary = and(
       and ${slackWorkspaces.status} = 'connected')`,
 );
 
-/** The links of `rows` with the connected people in each of their Slack channels. */
+/** The links of `rows` with the connected people who may read each channel's boundary. */
 const withChannelMembers = (rows: ReadonlyArray<Omit<SlackLinkToRead, "memberSlackUserIds">>) =>
   Effect.gen(function* () {
     if (rows.length === 0) {
       return [];
     }
     const drizzle = drizzleOf(yield* Database);
-    const members = yield* drizzle
-      .select({
-        workspaceId: slackChannelMembers.workspaceId,
-        slackChannelId: slackChannelMembers.slackChannelId,
-        slackUserId: slackChannelMembers.slackUserId,
-      })
-      .from(slackChannelMembers)
-      .innerJoin(
-        slackAccounts,
-        and(
-          eq(slackAccounts.workspaceId, slackChannelMembers.workspaceId),
-          eq(slackAccounts.slackUserId, slackChannelMembers.slackUserId),
-          eq(slackAccounts.status, "connected"),
-        ),
-      )
-      .where(
-        or(
-          ...rows.map((row) =>
-            and(
-              eq(slackChannelMembers.workspaceId, row.workspaceId),
-              eq(slackChannelMembers.slackChannelId, row.slackChannelId),
-            ),
-          ),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
+    const namedRows = rows.filter((row) => !row.isDm);
+    const dmRows = rows.filter((row) => row.isDm);
+    const namedMembers =
+      namedRows.length === 0
+        ? []
+        : yield* drizzle
+            .select({
+              workspaceId: slackChannelMembers.workspaceId,
+              slackChannelId: slackChannelMembers.slackChannelId,
+              slackUserId: slackChannelMembers.slackUserId,
+            })
+            .from(slackChannelMembers)
+            .innerJoin(
+              slackAccounts,
+              and(
+                eq(slackAccounts.workspaceId, slackChannelMembers.workspaceId),
+                eq(slackAccounts.slackUserId, slackChannelMembers.slackUserId),
+                eq(slackAccounts.status, "connected"),
+              ),
+            )
+            .where(
+              or(
+                ...namedRows.map((row) =>
+                  and(
+                    eq(slackChannelMembers.workspaceId, row.workspaceId),
+                    eq(slackChannelMembers.slackChannelId, row.slackChannelId),
+                  ),
+                ),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+    // DM links are read ONLY by connected accounts with an active DM sync and DM scopes.
+    const dmMembers =
+      dmRows.length === 0
+        ? []
+        : (yield* drizzle
+            .select({
+              workspaceId: slackDmSyncLinks.workspaceId,
+              linkId: slackDmSyncLinks.linkId,
+              slackUserId: slackAccounts.slackUserId,
+              scopes: slackAccounts.scopes,
+            })
+            .from(slackDmSyncLinks)
+            .innerJoin(
+              slackDmSyncs,
+              and(
+                eq(slackDmSyncs.workspaceId, slackDmSyncLinks.workspaceId),
+                eq(slackDmSyncs.userId, slackDmSyncLinks.userId),
+                eq(slackDmSyncs.state, "active"),
+              ),
+            )
+            .innerJoin(
+              slackAccounts,
+              and(
+                eq(slackAccounts.workspaceId, slackDmSyncLinks.workspaceId),
+                eq(slackAccounts.userId, slackDmSyncLinks.userId),
+                eq(slackAccounts.status, "connected"),
+              ),
+            )
+            .where(
+              and(
+                eq(slackDmSyncLinks.state, "active"),
+                inArray(
+                  slackDmSyncLinks.linkId,
+                  dmRows.map((row) => row.linkId),
+                ),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError))).filter((entry) => grantsDmSync(entry.scopes));
     return rows.map((row) => ({
       ...row,
-      memberSlackUserIds: members
-        .filter(
-          (entry) =>
-            entry.workspaceId === row.workspaceId && entry.slackChannelId === row.slackChannelId,
-        )
-        .map((entry) => entry.slackUserId),
+      memberSlackUserIds: row.isDm
+        ? dmMembers
+            .filter((entry) => entry.workspaceId === row.workspaceId && entry.linkId === row.linkId)
+            .map((entry) => entry.slackUserId)
+        : namedMembers
+            .filter(
+              (entry) =>
+                entry.workspaceId === row.workspaceId &&
+                entry.slackChannelId === row.slackChannelId,
+            )
+            .map((entry) => entry.slackUserId),
     }));
   });
 
@@ -1231,6 +1293,7 @@ const linkToReadColumns = {
   activation: slackLinks.activation,
   slackChannelId: slackLinks.slackChannelId,
   isPrivate: slackChannels.isPrivate,
+  isDm: sql<boolean>`${isSlackDmChannel}`,
   teamId: slackChannels.slackTeamId,
 };
 
@@ -1458,6 +1521,7 @@ export const findLinkedChannel = (input: {
         lastSeenTs: slackLinks.lastSeenTs,
         channelVisibility: channels.visibility,
         slackChannelPrivate: slackChannels.isPrivate,
+        isDm: sql<boolean>`${isSlackDmChannel}`,
         botId: slackWorkspaces.botId,
         botUserId: slackWorkspaces.botUserId,
         appId: slackWorkspaces.appId,
@@ -1537,6 +1601,7 @@ export const findLinkedChannelOfLink = (
         teamId: slackWorkspaces.slackTeamId,
         channelVisibility: channels.visibility,
         slackChannelPrivate: sql<boolean>`coalesce(${slackChannels.isPrivate}, false)`,
+        isDm: sql<boolean>`coalesce(${isSlackDmChannel}, false)`,
         receives: sql<boolean>`coalesce(not (${slackChannels.gone} or ${slackChannels.isDeleted}
           or ${slackChannels.isArchived}), false)`,
         deleted: sql<boolean>`coalesce(${slackChannels.isDeleted}, false)`,

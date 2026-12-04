@@ -151,8 +151,9 @@ import {
  *    `slack_channel_person_reads` rows;
  * 10. `slack_channels` rows;
  * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
- * 11b. `slack_dm_syncs` rows, then `slack_dm_sync_links` rows;
- * 12. `slack_links` rows;
+ * 11b. `slack_dm_syncs` rows;
+ * 12. `slack_links` rows, then `slack_dm_sync_links` rows (whose `link_id`
+ *     references `slack_links.id`, and every writer holds the Slack lock);
  * 13. `slack_history_copies` rows (a link's history copies);
  * 14. the revocation queue's rows;
  * 15. `slack_messages` rows (the map of a linked channel's messages);

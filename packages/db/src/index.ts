@@ -113,6 +113,8 @@ export {
   ConversationNotAllowed,
   type ConversationOfMember,
   type ConversationPersonDetails,
+  type ConversationSlackDetails,
+  type ConversationSlackPersonDetails,
   ConversationTooLarge,
   findConversation,
   hideConversation,
@@ -685,3 +687,26 @@ export {
   startSlackDmSync,
   stopSlackDmSync,
 } from "./slackDmSync.ts";
+export {
+  claimSlackDmDiscovery,
+  finishSlackDmDiscovery,
+  linkDiscoveredSlackDm,
+  type LinkedDiscoveredSlackDm,
+  listDueSlackDmDiscoveries,
+  listKnownSlackPeopleByIds,
+  listMemberActiveDmChannelIds,
+  markSlackDmPermissionRevoked,
+  releaseSlackDmDiscovery,
+  saveSlackDmDiscoveryCursor,
+  type SlackDmDiscoveryLease,
+} from "./slackDmDiscovery.ts";
+export {
+  listWorkspacesWithPendingDmPromotion,
+  promoteMatchedSlackPeople,
+  type PromotedSlackPeopleResult,
+} from "./slackDmPromotion.ts";
+export {
+  continueSlackDmRemoval,
+  listSlackDmRemovals,
+  type RemovedDmChannelChange,
+} from "./slackDmRemoval.ts";

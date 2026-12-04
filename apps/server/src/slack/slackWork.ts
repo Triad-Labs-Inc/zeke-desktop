@@ -1,5 +1,6 @@
 import type { SlackReadMarkKey } from "@zeke/db";
 import { Effect } from "effect";
+import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "./slackDmRules.ts";
 
 /**
  * Where the Slack bridge hands its background work: the live queue on
@@ -56,6 +57,19 @@ export interface SlackWork {
    * waits for the hourly sweep.
    */
   readonly enqueueEmojiImport: (importIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends the next step of batched Slack DM copy removals
+   * (`slackDmRemoval.ts`) to the history queue. Never fails: one not sent
+   * waits for the hourly sweep.
+   */
+  readonly enqueueDmRemoval: (targets: ReadonlyArray<SlackDmRemovalTarget>) => Effect.Effect<void>;
+  /**
+   * Continues Slack DM participant promotion (`slackDmDiscovery.ts`) from a
+   * channel cursor when a match affects more than one trigger's page budget.
+   */
+  readonly enqueueDmPromotion: (
+    targets: ReadonlyArray<SlackDmPromotionTarget>,
+  ) => Effect.Effect<void>;
 }
 
 /** For a server without the queues: nothing is sent, and nothing is consumed. */
@@ -68,4 +82,6 @@ export const noSlackWork: SlackWork = {
   enqueueSlackFiles: () => Effect.void,
   enqueueSlackUploads: () => Effect.void,
   enqueueEmojiImport: () => Effect.void,
+  enqueueDmRemoval: () => Effect.void,
+  enqueueDmPromotion: () => Effect.void,
 };
