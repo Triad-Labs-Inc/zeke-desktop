@@ -406,6 +406,7 @@ export {
   ConversationView,
   ChannelPeopleView,
   ChannelPersonView,
+  ChannelRetentionView,
   ChannelsStatus,
   ChannelsView,
   type ChannelsViewEncoded,
@@ -613,6 +614,7 @@ export {
   workspaceLinkPreviewsPath,
   workspacePath,
   WorkspaceRole,
+  RetentionChoice,
   workspacesPath,
   WorkspacesUnavailable,
 } from "./Workspaces.ts";
@@ -794,3 +796,9 @@ export {
   workspaceMessageRetentionEstimatePath,
   workspaceMessageRetentionPath,
 } from "./MessageRetentionRoutes.ts";
+export {
+  MessageRetentionEstimateAnswer,
+  type MessageRetentionEstimateAnswerEncoded,
+  MessageRetentionSaveAnswer,
+  type MessageRetentionSaveAnswerEncoded,
+} from "./DesktopMessageRetention.ts";

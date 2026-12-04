@@ -29,6 +29,7 @@ import {
   slackChannels,
   customEmojiChannels,
   workspaceStorageChannels,
+  messageRetentionChannels,
   unreadChannels,
   updatesChannels,
   windowLayoutChannels,
@@ -106,6 +107,10 @@ import {
   makeCustomEmojiIpcHandlers,
 } from "./customEmoji/customEmojiIpc.ts";
 import { electronCustomEmojiListener } from "./customEmoji/electronServices.ts";
+import {
+  makeMessageRetentionIpcHandlers,
+  type MessageRetentionIpcHandlers,
+} from "./messageRetention/messageRetentionIpc.ts";
 import { WorkspaceStorage } from "./workspaceStorage/WorkspaceStorage.ts";
 import {
   makeWorkspaceStorageIpcHandlers,
@@ -445,6 +450,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const slackHandlers = Promise.withResolvers<SlackIpcHandlers>();
     const customEmojiHandlers = Promise.withResolvers<CustomEmojiIpcHandlers>();
     const workspaceStorageHandlers = Promise.withResolvers<WorkspaceStorageIpcHandlers>();
+    const messageRetentionHandlers = Promise.withResolvers<MessageRetentionIpcHandlers>();
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
     const attachmentsHandlers = Promise.withResolvers<AttachmentsIpcHandlers>();
@@ -471,6 +477,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(slackChannels, slackHandlers.promise);
     answerWindowCalls(customEmojiChannels, customEmojiHandlers.promise);
     answerWindowCalls(workspaceStorageChannels, workspaceStorageHandlers.promise);
+    answerWindowCalls(messageRetentionChannels, messageRetentionHandlers.promise);
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
     answerWindowCalls(attachmentsChannels, attachmentsHandlers.promise);
@@ -582,6 +589,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       slackHandlers.resolve(yield* makeSlackIpcHandlers);
       customEmojiHandlers.resolve(yield* makeCustomEmojiIpcHandlers);
       workspaceStorageHandlers.resolve(yield* makeWorkspaceStorageIpcHandlers);
+      messageRetentionHandlers.resolve(yield* makeMessageRetentionIpcHandlers);
       channelsHandlers.resolve(yield* makeChannelsIpcHandlers);
       messagesHandlers.resolve(
         yield* makeMessagesIpcHandlers.pipe(

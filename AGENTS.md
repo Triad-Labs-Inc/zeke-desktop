@@ -145,6 +145,7 @@ A pnpm workspace run by Turborepo.
   `messageLinkPreviews.ts` the author's Remove preview and Show previews;
   `linkPreviewSwitches.ts` the workspaces' "Show link previews" switches;
   `changeCatchUp.ts` catching up changes to messages;
+  `retentionChecks.ts` when the cache is held to "Keep messages";
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
   failed call says is gone),
@@ -159,7 +160,8 @@ A pnpm workspace run by Turborepo.
   holds the layouts, `cacheMessages.ts` the statements on message rows,
   `cacheSql.ts` what every statement module shares, `pendingRemovals.ts`
   the removals not done yet, `previewFiles.ts` the image previews kept
-  beside the account's file), `src/main/invites` joining with an invite,
+  beside the account's file, `retentionRuns.ts` the rule of a run past
+  "Keep messages"), `src/main/invites` joining with an invite,
   `src/main/unread` the unread marks (`unreadLists.ts`, the rules;
   `Unread.ts`, the state and the calls; `slackReads.ts`, asking the
   server to read the person's cursors in Slack), `src/main/notifications` the
@@ -242,7 +244,11 @@ A pnpm workspace run by Turborepo.
   `WorkspaceStorage.ts`, the state, the loads and "contact Zeke", which
   opens the one `mailto:` address; `workspaceStorageIpc.ts`, the window's
   calls; `electronServices.ts`, the window); see "The workspace's storage"
-  under "Message files on the server" below. `src/main/updates` updates the
+  under "Message files on the server" below. `src/main/messageRetention`
+  is the window's "Keep messages" calls (`messageRetentionIpc.ts`, over
+  `Workspaces` and `Channels`, whose setters answer `retentionSaves.ts`'
+  shape); see "Message retention in the desktop
+  app" below. `src/main/updates` updates the
   installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
@@ -347,8 +353,8 @@ A pnpm workspace run by Turborepo.
   `messages-settings.tsx` the workspace's Messages section, in labelled
   groups ("Links": "Show link previews"; "Files": `storage-settings.tsx`,
   the storage's bar, its words in `lib/workspaceStorage.ts`; listed only
-  for owners and admins: a section's `listedFor`; a History group goes
-  between them later), and
+  for owners and admins: a section's `listedFor`; "History" between
+  them: "Keep messages"), and
   `restart-to-update.tsx` the one Restart to update (the Updates card,
   the sidebar's `update-ready.tsx` and the account menu use it). The
   workspace's sidebar and main column stay mounted, `hidden`,
@@ -3239,6 +3245,10 @@ Each file's header has the details; the traps:
   same `change`, so a copy of the same `change` that says media the row
   does not takes its files (`bringsMedia`, in the cache's `insert` and in
   `newerMessage`), or a video read by 0.1.13 stays a card after the update.
+  Layout 20 (0.1.15) adds a workspace's `message_retention` (its "Keep
+  messages", NULL for not said) and a channel's (the JSON of `own` and
+  `keep`, NULL for a conversation or not said), keeping every run and the
+  queue: they only decide which runs `dropRunsPastRetention` drops.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -3789,6 +3799,54 @@ shows what a read by position answers (`Message.linkPreviews`,
 - Never log a link, a title or a description;
   `test/MessageLinkPreviews.test.ts` and `test/MessageFiles.test.ts`
   check the captured logs.
+
+### Message retention in the desktop app
+
+"Keep messages" (issue #154; the server's side is "Message retention on
+the server"): Settings › Messages' History group (`messages-settings.tsx`),
+a channel's "Keep messages" submenu in its "…" menu
+(`keep-messages-menu.tsx`, in `channel-page.tsx`'s menu, over
+`DropdownMenuSub` in `components/ui/dropdown-menu.tsx`), the one
+confirmation both open (`keep-messages-dialog.tsx`) and the line at the
+top of a channel's history (`message-list.tsx`); the words and the rule
+of "shorter" are `lib/messageRetention.ts`. The traps:
+
+- A choice needs the server and is never queued
+  (`Workspaces.setMessageRetention`, `Channels.setMessageRetention`, by
+  their actions' rules). The select and the checks move only with the
+  view the answer puts in place; each setter answers whether it was
+  saved with the notice's sentence that call left
+  (`MessageRetentionSaveAnswer`), which the IPC hands on, so the
+  confirmation stays open saying why.
+- What a channel keeps is always its own choice, else its workspace's
+  current one (`effectiveRetention`; `channelKeepOf` in the window,
+  `keepOfCachedChannel` in the cache), never the channel's `keep`: the
+  server answered it with that channel list, which a change of the
+  workspace's choice does not bring again while another workspace is
+  selected, and a stale shorter one would drop history the server keeps.
+- Only a shorter choice asks first (`isShorterRetention`: later in
+  `retentionChoices`); a channel's is compared by what it keeps now and
+  what it would keep (following the workspace keeps the workspace's).
+  "Delete older messages" is off while the estimate counts, and on once
+  it answers, a failed one included, so an estimate never blocks it.
+  The estimate is read only while the confirmation is open, once per
+  request, kept nowhere, and a failure reads as `EstimateUnknown`: the
+  words then say it without numbers.
+- Deleted messages reach the cache the usual way: the sweep's quiet
+  `MessagesChanged` makes the catch-up of changes tombstone them, on
+  screen and through the cached pass, and their text leaves the log as
+  any text written over. `Cache.dropRunsPastRetention` is the second way,
+  for what an app offline or closed missed: a run that still holds a
+  written message (no `event`: history lines and a Slack link's line stay
+  for ever, as the server's `isRetentionCandidateRow` says) not deleted
+  below the cutoff less `retentionGraceDays` is dropped
+  whole (`cache/retentionRuns.ts` says why the whole run, why by position
+  and why the grace), looked for in at most `retentionLookRows` rows of
+  `messages_position_key` (a plan test holds it). `Messages` asks for it
+  per workspace when what it keeps changes, and every
+  `retentionCheckSpacingMillis` otherwise (`retentionChecks.ts`), at
+  `Workspaces`' and `Channels`' changes; the channel on screen whose run
+  went reads a fresh newest page.
 
 ### Reactions in the window
 
@@ -6209,6 +6267,15 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   Slack" and Undo on the Channels tab, the automatic line) has run only
   with the fake server and in jsdom: in a real window, in both themes,
   against a real server.
+
+"Keep messages" in the desktop app (0.1.15: the History group, the
+channel's submenu, the confirmation, the line, cache layout 20 and
+`dropRunsPastRetention`) has run only in tests: the main process with the
+fake server, the cache on real SQLite files, and the window in jsdom. The
+submenu's place beside the menu (flipped near the window's edge), its
+keys, the confirmation's estimate against a real server, the sweep's
+deletes reaching an open channel and a cached one, and the look in both
+themes are for a maintainer to confirm on a Mac.
 
 Custom emoji in the desktop app (`src/main/customEmoji`, the scheme's
 `custom-emoji` address, `:name:` in messages and reactions, the

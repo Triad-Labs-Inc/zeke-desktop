@@ -3,6 +3,7 @@ import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySet
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
+  canChangeMessageRetention,
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
@@ -11,7 +12,15 @@ import {
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
 import { EllipsisIcon } from "lucide-react";
-import { type ReactNode, type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  type Ref,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -94,6 +103,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { KeepMessagesDialog, type KeepMessagesRequest } from "./keep-messages-dialog.tsx";
+import { KeepMessagesMenu } from "./keep-messages-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
@@ -188,6 +199,15 @@ export function ChannelPage({
       : undefined;
   // Only someone in the channel has a setting there: not someone reading a
   // public channel they have not joined. Nobody else writes in the notes.
+  // "Keep messages" is a channel's own, for owners and admins, once the
+  // server said what it keeps (a conversation follows the workspace).
+  const retainable =
+    channel !== undefined &&
+    conversation === undefined &&
+    channel.messageRetention !== undefined &&
+    canChangeMessageRetention(entry.workspace.role)
+      ? channel
+      : undefined;
   const notifiable =
     channel !== undefined &&
     channel.isInChannel &&
@@ -314,6 +334,7 @@ export function ChannelPage({
           notifiable={notifiable}
           unread={unread}
           renamable={renamable}
+          retainable={retainable}
           leavable={leavable}
           channels={channels}
           messages={messages}
@@ -691,7 +712,8 @@ function CouldNotLoad({ channels }: { channels: ChannelsController }) {
 /**
  * The header's "Channel actions" button and its menu: the person's own
  * notification setting ("Notify me about") for a channel they are in
- * (`notifiable`), then Rename and Leave channel, each only when the page
+ * (`notifiable`), then "Keep messages" for an owner or admin
+ * (`retainable`, `KeepMessagesMenu`), then Rename and Leave channel, each only when the page
  * passes its channel (`renamable`, `leavable`), and no button at all when
  * none applies. For a conversation it is "Conversation actions", with the
  * setting alone and without "Mentions only". Choosing a setting keeps the
@@ -707,6 +729,7 @@ function ChannelActions({
   notifiable,
   unread,
   renamable,
+  retainable,
   leavable,
   channels,
   messages,
@@ -717,6 +740,7 @@ function ChannelActions({
   notifiable: ChannelEntry | undefined;
   unread: UnreadViewEncoded | undefined;
   renamable: ChannelEntry | undefined;
+  retainable: ChannelEntry | undefined;
   leavable: ChannelEntry | undefined;
   channels: ChannelsController;
   messages: MessagesController;
@@ -725,6 +749,7 @@ function ChannelActions({
   const trigger = useRef<HTMLButtonElement>(null);
   const rename = useRef<DialogOpener>(null);
   const leave = useRef<DialogOpener>(null);
+  const [asking, setAsking] = useState<KeepMessagesRequest | null>(null);
   const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
   const label = kind === "conversation" ? "Conversation actions" : "Channel actions";
   const workspace = { accountId: entry.accountId, workspaceId: entry.workspace.id };
@@ -733,9 +758,54 @@ function ChannelActions({
     (choice) => kind === "channel" || choice !== "mentions",
   );
 
+  // The menu's sections, each only when something in it applies, with a
+  // separator between neighbours.
+  const sections: Array<{ key: string; items: ReactNode }> = [];
+  if (notifiable !== undefined) {
+    sections.push({
+      key: "notify",
+      items: (
+        <DropdownMenuRadioGroup<ChannelNotify>
+          value={notifySettingIn(unread, workspace, notifiable.id)}
+          onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
+        >
+          <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
+          {choices.map((choice) => (
+            <DropdownMenuRadioItem key={choice} value={choice}>
+              {channelNotifyLabels[choice]}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      ),
+    });
+  }
+  if (retainable !== undefined) {
+    sections.push({
+      key: "keep",
+      items: <KeepMessagesMenu entry={entry} channel={retainable} onAsk={setAsking} />,
+    });
+  }
+  if (renamable !== undefined || leavable !== undefined) {
+    sections.push({
+      key: "channel",
+      items: (
+        <>
+          {renamable === undefined ? null : (
+            <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
+          )}
+          {leavable === undefined ? null : (
+            <DropdownMenuItem onSelect={() => leave.current?.open()}>
+              Leave channel
+            </DropdownMenuItem>
+          )}
+        </>
+      ),
+    });
+  }
+
   return (
     <>
-      {renamable === undefined && leavable === undefined && notifiable === undefined ? null : (
+      {sections.length === 0 ? null : (
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -750,31 +820,12 @@ function ChannelActions({
             <TooltipContent side="bottom">{label}</TooltipContent>
           </Tooltip>
           <DropdownMenuContent>
-            {notifiable === undefined ? null : (
-              <DropdownMenuRadioGroup<ChannelNotify>
-                value={notifySettingIn(unread, workspace, notifiable.id)}
-                onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
-              >
-                <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
-                {choices.map((choice) => (
-                  <DropdownMenuRadioItem key={choice} value={choice}>
-                    {channelNotifyLabels[choice]}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            )}
-            {notifiable === undefined ||
-            (renamable === undefined && leavable === undefined) ? null : (
-              <DropdownMenuSeparator />
-            )}
-            {renamable === undefined ? null : (
-              <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
-            )}
-            {leavable === undefined ? null : (
-              <DropdownMenuItem onSelect={() => leave.current?.open()}>
-                Leave channel
-              </DropdownMenuItem>
-            )}
+            {sections.map((section, index) => (
+              <Fragment key={section.key}>
+                {index === 0 ? null : <DropdownMenuSeparator />}
+                {section.items}
+              </Fragment>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -793,6 +844,7 @@ function ChannelActions({
         messages={messages}
         finalFocus={focusAfterDialog}
       />
+      <KeepMessagesDialog request={asking} onClose={() => setAsking(null)} />
     </>
   );
 }

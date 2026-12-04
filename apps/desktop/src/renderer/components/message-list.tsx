@@ -1,6 +1,7 @@
 import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
 import { type ReactNode, useCallback, useMemo } from "react";
 import { isConversation, namesInWords, othersIn, placeName } from "../lib/conversations.ts";
+import { channelKeepOf, keptForLineOf } from "../lib/messageRetention.ts";
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
@@ -332,6 +333,9 @@ function MessageList({
             onLoad={loadOlder}
           />
         ) : null}
+        <KeptForLine
+          line={keptForLineOf(channelKeepOf(channel, entry.workspace.messageRetention))}
+        />
         <MessageBarContext value={bar}>
           <EditBoxContext value={place}>
             <MessagePlaceContext value={filesPlace}>
@@ -398,6 +402,25 @@ function MessageList({
       <ListReactionPicker reacting={listReacting} rows={view.messages} bar={bar} />
       <ListReactionTooltip reacting={listReacting} rows={view.messages} content={content} />
     </section>
+  );
+}
+
+/**
+ * "Messages here are kept for 30 days", between two hairlines at the top
+ * of the loaded history, for everyone, while the channel keeps messages
+ * for less than Forever (a conversation follows its workspace). Outside
+ * the rows: no row reads it.
+ */
+function KeptForLine({ line }: { line: string | null }) {
+  if (line === null) {
+    return null;
+  }
+  return (
+    <p className="flex items-center gap-3 px-6 pt-2 pb-1 text-xs/4 text-muted-foreground">
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+      {line}
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+    </p>
   );
 }
 

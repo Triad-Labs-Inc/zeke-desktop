@@ -130,10 +130,29 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 19, as an app before
+ * "Keep messages" left it: no `message_retention` on workspaces and
+ * channels.
+ */
+export const toLayout19 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE workspaces DROP COLUMN message_retention;
+      ALTER TABLE channels DROP COLUMN message_retention;
+      PRAGMA user_version = 19;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 18, as an app before
  * link previews left it: no `link_previews` on messages or workspaces.
  */
 export const toLayout18 = (filePath: string) => {
+  toLayout19(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

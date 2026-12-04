@@ -1,11 +1,13 @@
 import { excerptOfParent, type ParentText } from "@zeke/shared/mentionClaims";
 import {
+  ChannelRetentionView,
   ChannelView,
   ConversationView,
   type Message,
   MessageFile,
   WorkspaceView,
 } from "@zeke/shared";
+import { isRetentionChoice, type RetentionChoice } from "@zeke/shared/messageRetention";
 import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -36,6 +38,7 @@ import {
   type ThreadCursor,
   type ThreadStretch,
 } from "./messageRuns.ts";
+import { keepOfCachedChannel, retentionLookRows } from "./retentionRuns.ts";
 import type { UnsentMessage } from "./unsentMessages.ts";
 import { toUnsentMessages, unsentQueueQueryFor } from "./unsentRows.ts";
 
@@ -153,6 +156,9 @@ export const attempt = <A>(work: () => A): Attempt<A> => {
 
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
+const decodeChannelRetention = unusableOnFailure(
+  Schema.decodeUnknownSync(Schema.NullOr(ChannelRetentionView)),
+);
 const encodeConversation = Schema.encodeSync(ConversationView);
 const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
@@ -362,6 +368,24 @@ export const openCacheDatabase = (
 export const changesKnownOfRunsSql = `SELECT channel_id AS id, changes_known AS changesKnown
   FROM channels WHERE workspace_id = ? AND run_first IS NOT NULL`;
 
+/**
+ * Whether the run `?` holds a written message (no `event`: never a history
+ * line nor a Slack link's line, which the server keeps for ever) not
+ * deleted below the position `?`, among the {@link retentionLookRows} rows
+ * just below it (`retentionRuns.ts` says why that bound is enough): the
+ * server's `isRetentionCandidateRow`. The inner select walks
+ * `messages_position_key` backwards from the position, and stops there
+ * (`test/cacheMessages.test.ts` checks the plan).
+ */
+export const heldPastRetentionSql = `SELECT 1 AS found FROM (
+    SELECT deleted_at, event FROM messages WHERE run_id = ? AND position < ?
+    ORDER BY position DESC LIMIT ${retentionLookRows}
+  ) WHERE deleted_at IS NULL AND event IS NULL LIMIT 1`;
+
+/** A stored choice of how long messages are kept, `undefined` for NULL or one not known. */
+const retentionChoiceOf = (value: unknown): RetentionChoice | undefined =>
+  isRetentionChoice(value) ? value : undefined;
+
 /** `stretch`, read from a run, as fresh as the run's changes are known. */
 const asFreshAs = <A extends { readonly latestChange?: number | undefined }>(
   stretch: A | undefined,
@@ -377,23 +401,24 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
   const statements = {
     workspaces: database.prepare(
-      "SELECT workspace_id AS id, name, role, link_previews FROM workspaces ORDER BY position",
+      `SELECT workspace_id AS id, name, role, link_previews, message_retention
+       FROM workspaces ORDER BY position`,
     ),
     workspaceIds: database.prepare("SELECT workspace_id AS id FROM workspaces"),
     hasWorkspace: database.prepare("SELECT 1 AS found FROM workspaces WHERE workspace_id = ?"),
     saveWorkspace: database.prepare(
-      `INSERT INTO workspaces (workspace_id, position, name, role, link_previews)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO workspaces (workspace_id, position, name, role, link_previews, message_retention)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (workspace_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, role = excluded.role,
-         link_previews = excluded.link_previews`,
+         link_previews = excluded.link_previews, message_retention = excluded.message_retention`,
     ),
     deleteWorkspace: database.prepare("DELETE FROM workspaces WHERE workspace_id = ?"),
 
     channels: database.prepare(
       `SELECT channel_id AS id, name, visibility, is_general AS isGeneral,
          is_in_channel AS isInChannel, is_creator AS isCreator, member_count AS memberCount,
-         conversation
+         conversation, message_retention AS messageRetention
        FROM channels WHERE workspace_id = ? ORDER BY position`,
     ),
     runsOf: database.prepare(
@@ -414,13 +439,13 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     // a row filed under another (a channel belongs to one workspace).
     saveChannel: database.prepare(
       `INSERT INTO channels (channel_id, workspace_id, position, name, visibility, is_general,
-         is_in_channel, is_creator, member_count, run_id, conversation)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         is_in_channel, is_creator, member_count, run_id, conversation, message_retention)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (channel_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, visibility = excluded.visibility,
          is_general = excluded.is_general, is_in_channel = excluded.is_in_channel,
          is_creator = excluded.is_creator, member_count = excluded.member_count,
-         conversation = excluded.conversation
+         conversation = excluded.conversation, message_retention = excluded.message_retention
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare(
@@ -429,6 +454,19 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
        WHERE channel_id = ?`,
     ),
     setChangesKnown: database.prepare("UPDATE channels SET changes_known = ? WHERE channel_id = ?"),
+    // "Keep messages" (`retentionRuns.ts`): the workspace's choice, its
+    // channels with a run and what each keeps (a few rows, through
+    // `channels_workspace_id_idx`), and whether a run holds a message not
+    // deleted below a position, read through `messages_position_key` from
+    // the position down, at most `retentionLookRows` rows.
+    workspaceRetention: database.prepare(
+      "SELECT message_retention FROM workspaces WHERE workspace_id = ?",
+    ),
+    retentionOfRuns: database.prepare(
+      `SELECT channel_id AS id, message_retention AS messageRetention
+       FROM channels WHERE workspace_id = ? AND run_first IS NOT NULL`,
+    ),
+    heldPastRetention: database.prepare(heldPastRetentionSql),
 
     pruneAuthors: database.prepare(
       `DELETE FROM authors
@@ -647,13 +685,26 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     /** The account's workspaces, in the server's order; empty when none are cached. */
     workspaces: (): ReadonlyArray<WorkspaceView> =>
       decodeWorkspaces(
-        statements.workspaces.all().map(({ link_previews: linkPreviews, ...workspace }) =>
-          // NULL is "not said" (layout 18's rows, a server from before link
-          // previews), which the view leaves out.
-          linkPreviews === null || linkPreviews === undefined
-            ? workspace
-            : { ...workspace, linkPreviews: linkPreviews === 1 },
-        ),
+        statements.workspaces
+          .all()
+          .map(
+            ({
+              link_previews: linkPreviews,
+              message_retention: messageRetention,
+              ...workspace
+            }) => ({
+              ...workspace,
+              // NULL is "not said" (rows of an older layout, a server from
+              // before link previews or "Keep messages"), which the view
+              // leaves out.
+              ...(linkPreviews === null || linkPreviews === undefined
+                ? {}
+                : { linkPreviews: linkPreviews === 1 }),
+              ...(messageRetention === null || messageRetention === undefined
+                ? {}
+                : { messageRetention }),
+            }),
+          ),
       ),
 
     /**
@@ -672,6 +723,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             workspace.name,
             workspace.role,
             workspace.linkPreviews === undefined ? null : workspace.linkPreviews ? 1 : 0,
+            workspace.messageRetention ?? null,
           );
         }
         return removed;
@@ -692,12 +744,16 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      */
     channels: (workspaceId: string): ReadonlyArray<ChannelView> =>
       decodeChannels(
-        statements.channels.all(workspaceId).map((row) => ({
+        statements.channels.all(workspaceId).map(({ messageRetention, ...row }) => ({
           ...row,
           isGeneral: row["isGeneral"] === 1,
           isInChannel: row["isInChannel"] === 1,
           isCreator: row["isCreator"] === 1,
           conversation: jsonColumn(row["conversation"]),
+          // NULL: a conversation, or not said; the view leaves it out.
+          ...(messageRetention === null || messageRetention === undefined
+            ? {}
+            : { messageRetention: jsonColumn(messageRetention) }),
         })),
       ),
 
@@ -733,6 +789,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             channel.conversation === null
               ? null
               : JSON.stringify(encodeConversation(channel.conversation)),
+            channel.messageRetention === undefined
+              ? null
+              : JSON.stringify(channel.messageRetention),
           );
         }
         return removed;
@@ -994,6 +1053,46 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         statements.setRun.run(randomUUID(), null, null, 0, null, channelId);
         statements.dropRun.run(run.runId);
         return true;
+      }),
+
+    /**
+     * Drops the run of every channel of `workspaceId` that still holds a
+     * message with its text older than what the channel keeps
+     * (`retentionRuns.ts`): the channel's own choice, else the workspace's
+     * as its row says it now (`keepOfCachedChannel` says why never the
+     * channel row's `keep`).
+     * `positionBelow` turns a choice into the position below which a run
+     * must hold none (`undefined`: forever). Each run goes as `emptyRun`
+     * drops one. Answers the channels whose runs it dropped.
+     */
+    dropRunsPastRetention: (
+      workspaceId: string,
+      positionBelow: (keep: RetentionChoice) => number | undefined,
+    ): ReadonlyArray<string> =>
+      inTransaction(database, () => {
+        const workspaceKeep = retentionChoiceOf(
+          statements.workspaceRetention.get(workspaceId)?.["message_retention"],
+        );
+        const dropped: Array<string> = [];
+        for (const row of statements.retentionOfRuns.all(workspaceId)) {
+          const channelId = textOf(row["id"]);
+          // NULL: a conversation, or not said; read as `channels()` reads it.
+          const own = decodeChannelRetention(jsonColumn(row["messageRetention"] ?? null));
+          const keep = keepOfCachedChannel(own?.own, workspaceKeep);
+          const below = positionBelow(keep);
+          const run = below === undefined ? undefined : runOf(workspaceId, channelId);
+          if (
+            below === undefined ||
+            run?.span === undefined ||
+            statements.heldPastRetention.get(run.runId, below) === undefined
+          ) {
+            continue;
+          }
+          statements.setRun.run(randomUUID(), null, null, 0, null, channelId);
+          statements.dropRun.run(run.runId);
+          dropped.push(channelId);
+        }
+        return dropped;
       }),
 
     /**

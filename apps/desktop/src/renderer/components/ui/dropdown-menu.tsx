@@ -7,9 +7,12 @@ import {
   MenuRadioGroup as MenuRadioGroupPrimitive,
   MenuRadioItem as MenuRadioItemPrimitive,
   MenuSeparator as MenuSeparatorPrimitive,
+  MenuSub as MenuSubPrimitive,
+  MenuSubContent as MenuSubContentPrimitive,
+  MenuSubTrigger as MenuSubTriggerPrimitive,
   MenuTrigger as MenuTriggerPrimitive,
 } from "@ui-sdk/react/menu";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useId } from "react";
 import { cn } from "../../lib/utils.ts";
 
@@ -252,6 +255,77 @@ function DropdownMenuSeparator({ className, ...props }: DropdownMenuSeparatorPro
   );
 }
 
+/**
+ * A submenu, shadcn's `DropdownMenuSub`: put a {@link DropdownMenuSubTrigger}
+ * and a {@link DropdownMenuSubContent} inside, in a menu's content. The
+ * arrow key toward it or the pointer opens it; Escape closes it alone and
+ * gives the focus back to its trigger; a chosen item closes the whole menu.
+ */
+function DropdownMenuSub(props: ComponentProps<typeof MenuSubPrimitive>) {
+  return <MenuSubPrimitive {...props} />;
+}
+
+type DropdownMenuSubTriggerProps = Omit<
+  ComponentProps<typeof MenuSubTriggerPrimitive>,
+  "className" | "children"
+> & {
+  className?: string;
+  children?: ReactNode;
+};
+
+/**
+ * The item that opens a submenu, an item's look with a chevron at its
+ * right. It stays highlighted while its submenu is open (`data-open`).
+ */
+function DropdownMenuSubTrigger({ className, children, ...props }: DropdownMenuSubTriggerProps) {
+  return (
+    <MenuSubTriggerPrimitive
+      className={cn(
+        "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
+        "data-highlighted:bg-accent data-highlighted:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground",
+        "data-disabled:pointer-events-none data-disabled:opacity-50",
+        "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      <ChevronRightIcon aria-hidden="true" className="ml-auto text-muted-foreground" />
+    </MenuSubTriggerPrimitive>
+  );
+}
+
+type DropdownMenuSubContentProps = Omit<
+  ComponentProps<typeof MenuSubContentPrimitive>,
+  "className"
+> & {
+  className?: string;
+};
+
+/** A submenu's list, beside its trigger, with the content's look. */
+function DropdownMenuSubContent({
+  className,
+  side = "right",
+  align = "start",
+  sideOffset = 2,
+  collisionPadding = 8,
+  ...props
+}: DropdownMenuSubContentProps) {
+  return (
+    <MenuSubContentPrimitive
+      side={side}
+      align={align}
+      sideOffset={sideOffset}
+      collisionPadding={collisionPadding}
+      className={cn(
+        "window-no-drag z-50 max-h-(--available-height) max-w-(--available-width) min-w-36 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export {
   DropdownMenu,
   DropdownMenuContent,
@@ -261,5 +335,8 @@ export {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 };

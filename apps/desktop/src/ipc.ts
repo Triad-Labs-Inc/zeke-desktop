@@ -14,6 +14,8 @@ import type {
   ComposerChoicesViewEncoded,
   CustomEmojiViewEncoded,
   WorkspaceStorageViewEncoded,
+  MessageRetentionEstimateAnswerEncoded,
+  MessageRetentionSaveAnswerEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -38,6 +40,7 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { TitleBar } from "./titleBar.ts";
 
 /** IPC channel names shared by the main process and the preload script. */
@@ -86,6 +89,9 @@ export const IpcChannel = {
   contactZekeAboutStorage: "workspace-storage:contact-zeke",
   /** Main to window: the selected workspace's storage changed. */
   workspaceStorageChanged: "workspace-storage:changed",
+  setWorkspaceMessageRetention: "message-retention:set-workspace",
+  setChannelMessageRetention: "message-retention:set-channel",
+  estimateMessageRetention: "message-retention:estimate",
   getSlack: "slack:get",
   refreshSlack: "slack:refresh",
   reloadSlack: "slack:reload",
@@ -479,6 +485,18 @@ export const workspaceStorageChannels = [
 ] as const;
 
 export type WorkspaceStorageChannel = (typeof workspaceStorageChannels)[number];
+
+/**
+ * The channels the window invokes for "Keep messages": a change answers
+ * `MessageRetentionSaveAnswer`, an estimate `MessageRetentionEstimateAnswer`.
+ */
+export const messageRetentionChannels = [
+  IpcChannel.setWorkspaceMessageRetention,
+  IpcChannel.setChannelMessageRetention,
+  IpcChannel.estimateMessageRetention,
+] as const;
+
+export type MessageRetentionChannel = (typeof messageRetentionChannels)[number];
 
 /** The channels the window invokes for the message box's choices on this computer. */
 export const composerChoicesChannels = [
@@ -1455,6 +1473,40 @@ export interface ZekeApi {
   contactZekeAboutStorage(): Promise<WorkspaceStorageViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onWorkspaceStorageChanged(listener: (view: WorkspaceStorageViewEncoded) => void): () => void;
+
+  /**
+   * Sets how long the workspace keeps its messages ("Keep messages"; owners
+   * and admins: `canChangeMessageRetention`, the server decides). Answers
+   * whether it was saved; a refusal or a failure also shows as the
+   * workspaces' notice, whose sentence the answer carries.
+   */
+  setWorkspaceMessageRetention(
+    accountId: string,
+    workspaceId: string,
+    keep: RetentionChoice,
+  ): Promise<MessageRetentionSaveAnswerEncoded>;
+  /**
+   * Sets a channel's own choice of how long it keeps messages, or `null`
+   * to follow the workspace (owners and admins). As
+   * `setWorkspaceMessageRetention`, with the channels' notice.
+   */
+  setChannelMessageRetention(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    keep: RetentionChoice | null,
+  ): Promise<MessageRetentionSaveAnswerEncoded>;
+  /**
+   * What `keep` would delete now in the workspace, or in the channel
+   * `channelId` when it is given, for the confirmation of a shorter
+   * choice; `EstimateUnknown` when it could not be read.
+   */
+  estimateMessageRetention(
+    accountId: string,
+    workspaceId: string,
+    channelId: string | null,
+    keep: RetentionChoice,
+  ): Promise<MessageRetentionEstimateAnswerEncoded>;
 
   /** The message box's choices on this computer: the formatting row, and the emoji used last. */
   getComposerChoices(): Promise<ComposerChoicesViewEncoded>;

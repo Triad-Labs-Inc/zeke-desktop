@@ -3,7 +3,11 @@ import type { ChannelView, Message } from "@zeke/shared";
 import { DateTime } from "effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
-import { changesKnownOfRunsSql, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
+import {
+  changesKnownOfRunsSql,
+  heldPastRetentionSql,
+  openCacheDatabase,
+} from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { messageRowStatements } from "../src/main/cache/cacheMessages.ts";
 import { cacheLayoutVersion } from "../src/main/cache/cacheMigrations.ts";
@@ -29,6 +33,7 @@ import {
   migrateKeepingRuns,
   toLayout17,
   toLayout18,
+  toLayout19,
 } from "./cacheFakes.ts";
 
 /**
@@ -780,6 +785,8 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE workspaces DROP COLUMN message_retention;
+      ALTER TABLE channels DROP COLUMN message_retention;
       ALTER TABLE messages DROP COLUMN link_previews;
       ALTER TABLE workspaces DROP COLUMN link_previews;
       ALTER TABLE messages DROP COLUMN reactions;
@@ -966,7 +973,10 @@ describe("layout 19: link previews", () => {
     reopened.close();
     const check = new DatabaseSync(filePath);
     try {
-      assert.strictEqual(check.prepare("PRAGMA user_version").get()?.["user_version"], 19);
+      assert.strictEqual(
+        check.prepare("PRAGMA user_version").get()?.["user_version"],
+        cacheLayoutVersion,
+      );
       assert.deepStrictEqual(
         check
           .prepare("SELECT text FROM unsent_messages")
@@ -2219,5 +2229,197 @@ describe("files from and to Slack, in the cache", () => {
     const reopened = openCacheDatabase(filePath);
     assert.throws(() => reopened.newestMessages(engine, generalId, 50));
     reopened.close();
+  });
+});
+
+describe('layout 20: "Keep messages"', () => {
+  it("keeps every run and the queue, and reads what each workspace and channel keeps", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1)], 1, 0));
+    database.close();
+    toLayout19(filePath);
+    const reopened = openCacheDatabase(filePath);
+    // The run is kept; a row of layout 19 says nothing of retention.
+    assert.lengthOf(cachedMessages(reopened.newestMessages(engine, generalId, 50)), 1);
+    assert.deepStrictEqual(reopened.workspaces(), [
+      { id: engine, name: "Analytical Engine", role: "member" },
+    ]);
+    reopened.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "1y" },
+    ]);
+    reopened.replaceChannels(engine, [
+      { ...general, messageRetention: { own: "30d", keep: "30d" } },
+    ]);
+    assert.deepStrictEqual(reopened.workspaces(), [
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "1y" },
+    ]);
+    assert.deepStrictEqual(
+      reopened.channels(engine).map((channel) => channel.messageRetention),
+      [{ own: "30d", keep: "30d" }],
+    );
+    reopened.close();
+  });
+});
+
+/** A rule that drops rows below position 100 for every choice but forever. */
+const below100 = (keep: string) => (keep === "forever" ? undefined : 100);
+/** The newest page of `messages`, the channel's latest at the last one. */
+const newestOf = (messages: ReadonlyArray<PlacedMessage>, latestChange = 0) =>
+  newestPageStretch({
+    _tag: "MessagePage",
+    messages,
+    latestSequence: messages.at(-1)?.sequence ?? 0,
+    latestPosition: messages.at(-1)?.position ?? 0,
+    latestChange,
+    hasMore: false,
+  });
+
+describe("a cached run past its channel's retention", () => {
+  const conversationId = "20000000-0000-4000-8000-000000000002";
+  const notes: ChannelView = {
+    ...general,
+    id: conversationId,
+    name: "",
+    visibility: "private",
+    isGeneral: false,
+    memberCount: 1,
+    conversation: { people: [], isNotes: true, lastEntryAt: null },
+  };
+
+  it("is looked for through the unique key of positions, bounded", () => {
+    const { filePath, database } = openFile();
+    const raw = new DatabaseSync(filePath);
+    try {
+      const plan = raw
+        .prepare(`EXPLAIN QUERY PLAN ${heldPastRetentionSql}`)
+        .all(null, null)
+        .map((row) => String(row["detail"]))
+        .join(" | ");
+      assert.include(plan, "messages_position_key (run_id=? AND position<?)", plan);
+      assert.notMatch(plan, /SCAN messages\b(?! USING)/, plan);
+    } finally {
+      raw.close();
+      database.close();
+    }
+  });
+
+  it("is dropped whole while it holds a message past the cutoff, and kept for forever", () => {
+    const { database } = openFile();
+    database.replaceChannels(engine, [general, notes]);
+    database.saveMessages(engine, generalId, newestOf([writtenAt(1, 50), writtenAt(2, 150)]));
+    database.saveMessages(
+      engine,
+      conversationId,
+      newestOf([{ ...writtenAt(1, 60), channelId: conversationId }]),
+    );
+    // Everything is kept forever: the workspace and the channel say nothing.
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    // The channel keeps 30 days; the notes follow the workspace, forever.
+    database.replaceChannels(engine, [
+      { ...general, messageRetention: { own: "30d", keep: "30d" } },
+      notes,
+    ]);
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), [generalId]);
+    assert.isUndefined(database.newestMessages(engine, generalId, 50));
+    assert.isTrue(database.hasDroppedRuns());
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, conversationId, 50)), 1);
+    // The workspace keeps 90 days now: the notes follow it.
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "90d" },
+    ]);
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), [conversationId]);
+    // Nothing is left to drop.
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    database.close();
+  });
+
+  it("follows its workspace's choice now, not the keep its channel list said", () => {
+    const { database } = openFile();
+    // The channel list was read while the workspace kept 30 days.
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "30d" },
+    ]);
+    database.replaceChannels(engine, [
+      { ...general, messageRetention: { own: null, keep: "30d" } },
+    ]);
+    database.saveMessages(engine, generalId, newestOf([writtenAt(1, 50), writtenAt(2, 150)]));
+    // The workspace keeps them forever now; its channels were not listed again.
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "forever" },
+    ]);
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, generalId, 50)), 2);
+    // Shorter again: the run goes, whatever the stale keep says.
+    database.replaceChannels(engine, [
+      { ...general, messageRetention: { own: null, keep: "forever" } },
+    ]);
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "7d" },
+    ]);
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), [generalId]);
+    database.close();
+  });
+
+  it("is kept while what is past the cutoff is deleted, or newer than it", () => {
+    const { database } = openFile();
+    database.replaceChannels(engine, [{ ...general, messageRetention: { own: "7d", keep: "7d" } }]);
+    const parent = writtenAt(1, 50);
+    database.saveMessages(
+      engine,
+      generalId,
+      newestOf(
+        [
+          // A tombstone past the cutoff, which holds no text.
+          { ...parent, text: "", change: 3, deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 11, 1)) },
+          { ...writtenAt(2, 150), text: "Newer than the cutoff" },
+        ],
+        3,
+      ),
+    );
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    // The run stays: its newer message is still read from it.
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.text),
+      ["Newer than the cutoff"],
+    );
+    database.close();
+  });
+
+  it("is kept while what is past the cutoff is a history line, which the server keeps", () => {
+    const { database } = openFile();
+    database.replaceChannels(engine, [general, notes]);
+    database.replaceWorkspaces([
+      { id: engine, name: "Analytical Engine", role: "member", messageRetention: "7d" },
+    ]);
+    const line: PlacedMessage = {
+      ...writtenAt(1, 50),
+      channelId: conversationId,
+      author: null,
+      text: "",
+      event: { _tag: "PeopleAdded", people: [], sharedHistory: false },
+    };
+    database.saveMessages(
+      engine,
+      conversationId,
+      newestOf([line, { ...writtenAt(2, 150), channelId: conversationId }]),
+    );
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, conversationId, 50)), 2);
+    database.close();
+  });
+
+  it("is kept while what is past the cutoff is a Slack link's line, which the server keeps", () => {
+    const { database } = openFile();
+    database.replaceChannels(engine, [{ ...general, messageRetention: { own: "7d", keep: "7d" } }]);
+    const line: PlacedMessage = {
+      ...writtenAt(1, 50),
+      author: null,
+      text: "",
+      event: { _tag: "SlackLinked", slackChannelName: "general" },
+    };
+    database.saveMessages(engine, generalId, newestOf([line, writtenAt(2, 150)]));
+    assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
+    assert.lengthOf(cachedMessages(database.newestMessages(engine, generalId, 50)), 2);
+    database.close();
   });
 });

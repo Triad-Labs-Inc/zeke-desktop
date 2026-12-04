@@ -201,11 +201,17 @@ import {
   workspaceEmojiAddPath,
   WorkspaceStorage,
   workspaceStoragePath,
+  channelMessageRetentionEstimatePath,
+  channelMessageRetentionPath,
+  MessageRetentionEstimate,
+  workspaceMessageRetentionEstimatePath,
+  workspaceMessageRetentionPath,
   workspaceEmojiImportPath,
   workspaceEmojiItemPath,
   workspaceEmojiPath,
 } from "@zeke/shared";
 import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import {
@@ -408,6 +414,7 @@ const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
 const decodeSlackReadsChecked = Schema.decodeUnknownEffect(SlackReadsChecked);
 const decodeCustomEmojiList = Schema.decodeUnknownEffect(CustomEmojiList);
 const decodeWorkspaceStorage = Schema.decodeUnknownEffect(WorkspaceStorage);
+const decodeRetentionEstimate = Schema.decodeUnknownEffect(MessageRetentionEstimate);
 const decodeCustomEmojiAdded = Schema.decodeUnknownEffect(CustomEmojiAdded);
 const decodeCustomEmojiRemoved = Schema.decodeUnknownEffect(CustomEmojiRemoved);
 const decodeSlackEmojiImport = Schema.decodeUnknownEffect(SlackEmojiImport);
@@ -1305,6 +1312,40 @@ export class ServerApi extends Context.Service<
       token: string,
       workspaceId: string,
     ): Effect.Effect<WorkspaceStorage, WorkspaceCallFailure>;
+
+    /**
+     * Sets how long the workspace keeps its messages ("Keep messages"), at
+     * `PUT …/message-retention`: owners and admins only. Answers the
+     * workspace.
+     */
+    setWorkspaceMessageRetention(
+      token: string,
+      workspaceId: string,
+      keep: RetentionChoice,
+    ): Effect.Effect<Workspace, WorkspaceCallFailure>;
+
+    /**
+     * Sets a channel's own choice of how long it keeps messages, or `null`
+     * to follow the workspace, at `PUT …/channels/<id>/message-retention`:
+     * owners and admins only. Answers the channel.
+     */
+    setChannelMessageRetention(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      keep: RetentionChoice | null,
+    ): Effect.Effect<Channel, ChannelsCallFailure>;
+
+    /**
+     * What `keep` would delete now, from `GET …/message-retention/estimate`
+     * of the workspace, or of the channel `channelId` when it is given.
+     */
+    estimateMessageRetention(
+      token: string,
+      workspaceId: string,
+      channelId: string | null,
+      keep: RetentionChoice,
+    ): Effect.Effect<MessageRetentionEstimate, ChannelsCallFailure>;
 
     /** The workspace's custom emoji, from `GET …/emoji`. */
     listCustomEmoji(
@@ -2542,6 +2583,32 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
         decodeWorkspaceStorage,
+      ),
+
+    setWorkspaceMessageRetention: (token, workspaceId, keep) =>
+      sendReadingRefusals(
+        workspaceMessageRetentionPath(workspaceId),
+        jsonRequest("PUT", JSON.stringify({ keep }), bearer(token)),
+        [noSuchWorkspace],
+        decodeWorkspace,
+      ),
+
+    setChannelMessageRetention: (token, workspaceId, channelId, keep) =>
+      sendReadingRefusals(
+        channelMessageRetentionPath(workspaceId, channelId),
+        jsonRequest("PUT", JSON.stringify({ keep }), bearer(token)),
+        [noSuchWorkspace, noSuchChannel],
+        decodeChannel,
+      ),
+
+    estimateMessageRetention: (token, workspaceId, channelId, keep) =>
+      sendReadingRefusals(
+        channelId === null
+          ? workspaceMessageRetentionEstimatePath(workspaceId, keep)
+          : channelMessageRetentionEstimatePath(workspaceId, channelId, keep),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, noSuchChannel],
+        decodeRetentionEstimate,
       ),
 
     listCustomEmoji: (token, workspaceId) =>

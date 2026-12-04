@@ -55,6 +55,7 @@ import {
 } from "../cache/messageRuns.ts";
 import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
+import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { type EditMessageFailure, ServerApi, type SetReactionFailure } from "../ServerApi.ts";
@@ -122,6 +123,11 @@ import {
   startLinkPreviewChange,
 } from "./messageLinkPreviews.ts";
 import { followLinkPreviewSwitches, type LinkPreviewSwitches } from "./linkPreviewSwitches.ts";
+import {
+  dueRetentionChecks,
+  type RetentionChecks,
+  retentionCandidates,
+} from "./retentionChecks.ts";
 import {
   cancelEdit,
   classifyEditFailure,
@@ -1468,6 +1474,7 @@ const makeMessages = Effect.gen(function* () {
     if (started !== undefined) {
       yield* Effect.forkIn(runCheck(started), scope);
     }
+    yield* checkRetention;
   }).pipe(Semaphore.withPermit(followLock));
 
   /**
@@ -3738,10 +3745,29 @@ const makeMessages = Effect.gen(function* () {
         if (rightsChanged || switchesChanged) {
           yield* settleAndPublish;
         }
+        yield* checkRetention;
       }),
       scope,
     ).pipe(Effect.asVoid),
   );
+  /**
+   * Reads the channel on screen again with a fresh newest page, which
+   * replaces its run in the state too, when `runDropped` says the cache
+   * dropped its run (a link preview switch turned back on, "Keep
+   * messages"). Nothing when no channel is on screen.
+   */
+  const reloadOnScreenIf = (runDropped: (target: ChannelOnScreen) => boolean) =>
+    Effect.gen(function* () {
+      const target = (yield* Ref.get(state)).channel?.target;
+      if (target === undefined || !runDropped(target)) {
+        return;
+      }
+      const load = yield* modifyState(startNewestLoad);
+      if (load !== undefined) {
+        yield* Effect.forkIn(runCheck({ kind: "newest", ...load, fresh: true }), scope);
+      }
+    });
+
   /**
    * The workspaces' "Show link previews" switches as last seen
    * (`linkPreviewSwitches.ts`). A workspace whose switch turns back on
@@ -3771,21 +3797,48 @@ const makeMessages = Effect.gen(function* () {
         yield* cache.emptyRun({ accountId, workspaceId, channelId: channel.id });
       }
     }
-    const target = (yield* Ref.get(state)).channel?.target;
-    if (
-      target !== undefined &&
+    yield* reloadOnScreenIf((target) =>
       turnedOn.some(
         (workspace) =>
           workspace.accountId === target.accountId && workspace.workspaceId === target.workspaceId,
-      )
-    ) {
-      const load = yield* modifyState(startNewestLoad);
-      if (load !== undefined) {
-        yield* Effect.forkIn(runCheck({ kind: "newest", ...load, fresh: true }), scope);
-      }
-    }
+      ),
+    );
     return changed;
   });
+
+  /**
+   * "Keep messages": the workspaces due a check (`retentionChecks.ts`)
+   * have every cached run that still holds a message past what its
+   * channel keeps dropped (`Cache.dropRunsPastRetention`), so that text
+   * leaves the disk although the catch-up of changes has not reached it
+   * (offline, or closed since the server deleted it). The channel on
+   * screen, when its run went, reads a fresh newest page, which replaces
+   * its run in the state too, as for a link preview switch turned back on.
+   * Coalesced: the triggers are every change of the workspaces and of the
+   * channels.
+   */
+  let retentionChecks: RetentionChecks = new Map();
+  const holdToRetention = Effect.gen(function* () {
+    const { accounts: listed } = yield* workspaces.view;
+    const channelsShown = (yield* channels.view).workspace;
+    const now = yield* Clock.currentTimeMillis;
+    const { due, checks } = dueRetentionChecks(
+      retentionChecks,
+      retentionCandidates(listed, channelsShown),
+      now,
+    );
+    retentionChecks = checks;
+    for (const { accountId, workspaceId } of due) {
+      const dropped = yield* cache.dropRunsPastRetention(accountId, workspaceId, now);
+      yield* reloadOnScreenIf(
+        (target) =>
+          target.accountId === accountId &&
+          target.workspaceId === workspaceId &&
+          dropped.includes(target.channelId),
+      );
+    }
+  });
+  const checkRetention = coalesced("retention", holdToRetention);
 
   // What the switches are now, from the workspaces read so far (the cache's).
   yield* followSwitches;

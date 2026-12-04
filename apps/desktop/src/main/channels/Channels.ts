@@ -12,11 +12,14 @@ import {
   type ChannelVisibility,
   InvalidWorkspaceRequest,
   MemberNotFound,
+  type MessageRetentionSaveAnswer,
   NotSignedIn,
   type OpenedConversation,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
+import { retentionNotSaved, retentionSaved } from "../messageRetention/retentionSaves.ts";
 import { Context, DateTime, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import {
@@ -863,6 +866,48 @@ const makeChannels = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * Sets a channel's own choice of how long it keeps messages, or `null`
+   * to follow the workspace ("Keep messages"). The server decides who may
+   * (owners and admins); its answer, the channel, goes into the list as a
+   * rename's does. Never for a conversation, which follows its workspace
+   * (`refuseForConversation`), and never queued. Answers whether the server
+   * saved it, and when it did not the notice this call left, for the
+   * confirmation that asked (`messageRetentionIpc.ts`).
+   */
+  const setMessageRetention = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    keep: RetentionChoice | null,
+  ) =>
+    Effect.gen(function* () {
+      if (yield* refuseForConversation(workspaceId, channelId)) {
+        return retentionNotSaved(null);
+      }
+      yield* setNotice(null);
+      // The notice this call left, the one cleared just above.
+      const problem = Ref.get(state).pipe(Effect.map((current) => current.notice));
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return retentionNotSaved(yield* problem);
+      }
+      const answer = yield* callFor(
+        session,
+        workspaceId,
+        channelId,
+        (token) => server.setChannelMessageRetention(token, workspaceId, channelId, keep),
+        channelWords(),
+      );
+      if (Option.isNone(answer)) {
+        return retentionNotSaved(yield* problem);
+      }
+      if (yield* applyAnswer(session, workspaceId, fromChannel(answer.value), replaceChannel)) {
+        yield* reload;
+      }
+      return retentionSaved;
+    });
+
   const browse = (accountId: string, workspaceId: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -1262,6 +1307,7 @@ const makeChannels = Effect.gen(function* () {
     viewChannel,
     create,
     rename,
+    setMessageRetention,
     browse,
     join,
     leave,
@@ -1416,6 +1462,19 @@ export class Channels extends Context.Service<
       channelId: string,
       name: string,
     ): Effect.Effect<void>;
+    /**
+     * Sets a channel's own choice of how long it keeps messages, or `null`
+     * to follow the workspace (owners and admins; the server decides).
+     * Answers whether the server saved it, and when it did not the
+     * notice's sentence, which the view shows too (`null` when it left
+     * none). Does nothing for a conversation.
+     */
+    setMessageRetention(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      keep: RetentionChoice | null,
+    ): Effect.Effect<MessageRetentionSaveAnswer>;
     /** Loads the workspace's public channels, and the person's own, for Browse. */
     browse(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** The person joins a public channel, and it is selected. */

@@ -205,6 +205,10 @@ export interface FakeWorkspace {
   readonly accessEndsAt: Map<string, string>;
   /** Its "Show link previews" switch, answered only once set (a server from before says none). */
   linkPreviews?: boolean;
+  /** Its "Keep messages", answered only once set. */
+  messageRetention?: string;
+  /** What an estimate answers, else nothing to delete. */
+  retentionEstimate?: { messages: number; files: number; bytes: number; capped: boolean };
 }
 
 /** Whether `userId` can reach the workspace now: a member, and not a guest whose access ended. */
@@ -319,6 +323,9 @@ export const makeFakeServer = () => {
     name: workspace.name,
     role: workspace.roles.get(user.id),
     ...(workspace.linkPreviews === undefined ? {} : { linkPreviews: workspace.linkPreviews }),
+    ...(workspace.messageRetention === undefined
+      ? {}
+      : { messageRetention: workspace.messageRetention }),
   });
 
   const answerWorkspaces = (
@@ -366,6 +373,32 @@ export const makeFakeServer = () => {
       }
       switched.linkPreviews = on;
       return json(200, workspaceOf(switched, user));
+    }
+    const retained = workspaces.find(
+      (candidate) =>
+        pathname.startsWith(`/api/workspaces/${candidate.id}/message-retention`) &&
+        isActiveMember(candidate, user.id),
+    );
+    if (/^\/api\/workspaces\/[^/]+\/message-retention(\/estimate)?$/.test(pathname)) {
+      if (retained === undefined) return json(404, { _tag: "WorkspaceNotFound" });
+      const role = retained.roles.get(user.id);
+      if (pathname.endsWith("/estimate")) {
+        return json(200, {
+          _tag: "MessageRetentionEstimate",
+          ...(retained.retentionEstimate ?? { messages: 0, files: 0, bytes: 0, capped: false }),
+        });
+      }
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const keep =
+        typeof parsed === "object" && parsed !== null && "keep" in parsed ? parsed.keep : undefined;
+      if (headers["content-type"] !== "application/json" || typeof keep !== "string") {
+        return json(400, { _tag: "InvalidWorkspaceRequest" });
+      }
+      if (role !== "owner" && role !== "admin") {
+        return json(403, { _tag: "WorkspaceActionNotAllowed" });
+      }
+      retained.messageRetention = keep;
+      return json(200, workspaceOf(retained, user));
     }
     const workspace = workspaces.find(
       (candidate) =>

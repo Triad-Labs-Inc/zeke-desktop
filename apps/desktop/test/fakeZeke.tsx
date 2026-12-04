@@ -15,6 +15,8 @@ import type {
   MembersViewEncoded,
   CustomEmojiViewEncoded,
   WorkspaceStorageViewEncoded,
+  MessageRetentionEstimateAnswerEncoded,
+  MessageRetentionSaveAnswerEncoded,
   SlackLinkChoicesView,
   SlackViewEncoded,
   MessageSendOutcome,
@@ -194,6 +196,26 @@ export type WorkspaceStorageCallRecord =
   | { readonly name: "refreshWorkspaceStorage" }
   | { readonly name: "showWorkspaceStorage"; readonly shown: boolean }
   | { readonly name: "contactZekeAboutStorage" };
+
+/** One "Keep messages" call, as the window made it. */
+export type RetentionCallRecord =
+  | {
+      readonly name: "setWorkspaceMessageRetention";
+      readonly workspaceId: string;
+      readonly keep: string;
+    }
+  | {
+      readonly name: "setChannelMessageRetention";
+      readonly workspaceId: string;
+      readonly channelId: string;
+      readonly keep: string | null;
+    }
+  | {
+      readonly name: "estimateMessageRetention";
+      readonly workspaceId: string;
+      readonly channelId: string | null;
+      readonly keep: string;
+    };
 
 export const emptyMembers: MembersViewEncoded = {
   _tag: "MembersView",
@@ -474,6 +496,10 @@ export function stubZeke(
     answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
     customEmoji?: CustomEmojiViewEncoded;
     workspaceStorage?: WorkspaceStorageViewEncoded;
+    /** Answers a "Keep messages" save; defaults to saved. */
+    saveRetention?: () => Promise<MessageRetentionSaveAnswerEncoded>;
+    /** Answers an estimate; defaults to one that never settles. */
+    estimateRetention?: () => Promise<MessageRetentionEstimateAnswerEncoded>;
     /** The custom emoji view each call answers with; defaults to the current one. */
     answerCustomEmoji?: Partial<Record<CustomEmojiCallRecord["name"], CustomEmojiViewEncoded>>;
     members?: MembersViewEncoded;
@@ -567,6 +593,14 @@ export function stubZeke(
   const respondWorkspaceStorage = (call: WorkspaceStorageCallRecord) => {
     workspaceStorageCalls.push(call);
     return Promise.resolve(currentWorkspaceStorage);
+  };
+  const retentionCalls: Array<RetentionCallRecord> = [];
+  const saveRetention = (call: RetentionCallRecord) => {
+    retentionCalls.push(call);
+    return (
+      options.saveRetention?.() ??
+      Promise.resolve({ _tag: "MessageRetentionSaveAnswer" as const, saved: true, problem: null })
+    );
   };
   let currentCustomEmoji = options.customEmoji ?? emptyCustomEmoji;
   const customEmojiListeners = new Set<(view: CustomEmojiViewEncoded) => void>();
@@ -783,6 +817,14 @@ export function stubZeke(
     onCustomEmojiChanged: (listener) => {
       customEmojiListeners.add(listener);
       return () => customEmojiListeners.delete(listener);
+    },
+    setWorkspaceMessageRetention: (_accountId, workspaceId, keep) =>
+      saveRetention({ name: "setWorkspaceMessageRetention", workspaceId, keep }),
+    setChannelMessageRetention: (_accountId, workspaceId, channelId, keep) =>
+      saveRetention({ name: "setChannelMessageRetention", workspaceId, channelId, keep }),
+    estimateMessageRetention: (_accountId, workspaceId, channelId, keep) => {
+      retentionCalls.push({ name: "estimateMessageRetention", workspaceId, channelId, keep });
+      return options.estimateRetention?.() ?? new Promise(() => undefined);
     },
     getWorkspaceStorage: () => Promise.resolve(currentWorkspaceStorage),
     refreshWorkspaceStorage: () => respondWorkspaceStorage({ name: "refreshWorkspaceStorage" }),
@@ -1318,6 +1360,7 @@ export function stubZeke(
       for (const listener of slackListeners) listener(view);
     },
     workspaceStorageCalls,
+    retentionCalls,
     pushWorkspaceStorage(view: WorkspaceStorageViewEncoded) {
       currentWorkspaceStorage = view;
       for (const listener of workspaceStorageListeners) listener(view);
