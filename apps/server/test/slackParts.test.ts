@@ -14,6 +14,12 @@ import {
   SlackUnavailable,
 } from "../src/slack/slackApi.ts";
 import {
+  grantsDmReadMarks,
+  grantsDmSync,
+  slackDmReadScopes,
+  slackDmWriteScopes,
+} from "@zeke/shared/slackDms";
+import {
   grantsReadMarks,
   slackAuthorizeUrl,
   slackBotEvents,
@@ -24,6 +30,7 @@ import {
   slackRequiredUserScopes,
   slackUserScopesToAsk,
 } from "../src/slack/slackOAuth.ts";
+import { asksDmScopes } from "../src/slack/slackDmSync.ts";
 import { SlackMessage, slackFilesOf } from "../src/slack/slackInbound.ts";
 import { slackEventDedupeKey, slackUserEvents } from "../src/slack/slackRoutes.ts";
 import { isZekeSyncPost, senderOf } from "../src/slack/zekeSyncPosts.ts";
@@ -332,18 +339,30 @@ describe("the app's settings file", () => {
   };
 
   it("asks for exactly the user scopes the server asks Slack for with SLACK_BOT=on", () => {
-    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true, true)]);
+    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true, true, true, true)]);
   });
 
-  it("marks exactly the scopes of read marks, the bot's invite and the emoji optional", () => {
+  it("marks exactly the scopes of read marks, the bot's invite, the emoji and DMs optional", () => {
     assert.deepStrictEqual(scopesOf("user_optional"), [
       ...slackReadMarkScopes,
       ...slackBotInviteScopes,
       ...slackEmojiScopes,
+      ...slackDmReadScopes,
+      ...slackDmWriteScopes,
     ]);
     assert.deepStrictEqual(slackUserScopesToAsk(false, false, true), [
       ...slackRequiredUserScopes,
       ...slackEmojiScopes,
+    ]);
+    assert.deepStrictEqual(slackUserScopesToAsk(false, false, false, true), [
+      ...slackRequiredUserScopes,
+      ...slackDmReadScopes,
+    ]);
+    assert.deepStrictEqual(slackUserScopesToAsk(true, false, false, true), [
+      ...slackRequiredUserScopes,
+      ...slackReadMarkScopes,
+      ...slackDmReadScopes,
+      ...slackDmWriteScopes,
     ]);
     assert.deepStrictEqual(slackUserScopesToAsk(false), [...slackRequiredUserScopes]);
     assert.deepStrictEqual(slackUserScopesToAsk(true), [
@@ -355,6 +374,62 @@ describe("the app's settings file", () => {
       ...slackBotInviteScopes,
     ]);
     assert.include(manifest, "SLACK_READ_MARKS");
+    assert.isTrue(grantsDmSync(slackDmReadScopes.join(",")));
+    assert.isTrue(grantsDmReadMarks(slackDmWriteScopes.join(",")));
+    assert.isFalse(
+      asksDmScopes({
+        purpose: "workspace",
+        allowDmSync: true,
+        requestDms: true,
+        grantedScopes: slackDmReadScopes.join(","),
+        dmSyncActiveOrRevoked: true,
+      }),
+    );
+    assert.isFalse(
+      asksDmScopes({
+        purpose: "own",
+        allowDmSync: false,
+        requestDms: true,
+        grantedScopes: slackDmReadScopes.join(","),
+        dmSyncActiveOrRevoked: true,
+      }),
+    );
+    assert.isTrue(
+      asksDmScopes({
+        purpose: "own",
+        allowDmSync: true,
+        requestDms: true,
+        grantedScopes: null,
+        dmSyncActiveOrRevoked: false,
+      }),
+    );
+    assert.isTrue(
+      asksDmScopes({
+        purpose: "own",
+        allowDmSync: true,
+        requestDms: false,
+        grantedScopes: slackDmReadScopes.join(","),
+        dmSyncActiveOrRevoked: false,
+      }),
+    );
+    assert.isTrue(
+      asksDmScopes({
+        purpose: "own",
+        allowDmSync: true,
+        requestDms: false,
+        grantedScopes: null,
+        dmSyncActiveOrRevoked: true,
+      }),
+    );
+    assert.isFalse(
+      asksDmScopes({
+        purpose: "own",
+        allowDmSync: true,
+        requestDms: false,
+        grantedScopes: "channels:read",
+        dmSyncActiveOrRevoked: false,
+      }),
+    );
   });
 
   it("has the bot Zeke Sync with exactly the code's bot scopes, and no token rotation", () => {

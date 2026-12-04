@@ -16,6 +16,7 @@ import {
   channelMembers,
   channels,
   type ChannelVisibility,
+  isNamedSlackChannel,
   slackAccounts,
   slackChannelDepartures,
   slackChannelMembers,
@@ -36,6 +37,7 @@ import {
   stopSlackHistoryCopies,
 } from "./historyBand.ts";
 import { lockSlackOf } from "./slackLock.ts";
+import { clearAllSlackDmSyncsInTx } from "./slackDmSync.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
 import {
@@ -488,6 +490,7 @@ export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
       .delete(slackChannelDepartures)
       .where(eq(slackChannelDepartures.workspaceId, workspaceId));
     yield* tx.delete(slackChannelMembers).where(eq(slackChannelMembers.workspaceId, workspaceId));
+    yield* clearAllSlackDmSyncsInTx(tx, workspaceId);
     const unlinked = yield* tx
       .update(slackLinks)
       .set({ status: "unlinked", unlinkedAt: sql`now()` })
@@ -1911,6 +1914,7 @@ const listedChannels = <T extends PgSelect>(
     .where(
       and(
         eq(slackChannels.workspaceId, member.workspaceId),
+        isNamedSlackChannel,
         or(
           sql`${slackLinks.id} is not null`,
           and(
@@ -1965,6 +1969,7 @@ export const countHeldPrivateNotListed = (
         and(
           eq(slackAutoSyncs.workspaceId, member.workspaceId),
           eq(slackAutoSyncs.state, "held"),
+          isNamedSlackChannel,
           eq(slackChannels.isPrivate, true),
           eq(slackChannels.gone, false),
           eq(slackChannels.isDeleted, false),
@@ -2304,7 +2309,7 @@ export const countSlackChannelsStatement = (member: WorkspaceMember) => sql`
       join ${slackChannels} c on c.workspace_id = ${member.workspaceId}
         and c.slack_channel_id = linked.slack_channel_id
       join team on c.slack_team_id = team.team_id
-      where not c.is_private and (c.gone or c.is_deleted or c.is_archived))
+      where c.kind = 'channel' and not c.is_private and (c.gone or c.is_deleted or c.is_archived))
     + (select count(*) from (
         select c.id from ${slackAccounts} a
         join team on a.slack_team_id = team.team_id
@@ -2315,7 +2320,7 @@ export const countSlackChannelsStatement = (member: WorkspaceMember) => sql`
         -- An active link per Slack channel at most.
         left join linked own_link on own_link.slack_channel_id = c.slack_channel_id
         where a.workspace_id = ${member.workspaceId} and a.user_id = ${member.userId}
-          and a.status = 'connected' and c.is_private
+          and a.status = 'connected' and c.kind = 'channel' and c.is_private
           and ((not c.gone and not c.is_deleted and not c.is_archived)
             or own_link.slack_channel_id is not null)
         union
@@ -2327,6 +2332,6 @@ export const countSlackChannelsStatement = (member: WorkspaceMember) => sql`
         join ${slackChannels} c on c.workspace_id = ${member.workspaceId}
           and c.slack_channel_id = linked.slack_channel_id
         join team on c.slack_team_id = team.team_id
-        where c.is_private
+        where c.kind = 'channel' and c.is_private
       ) as private_seen)
   )::int as value`;

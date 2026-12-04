@@ -10,6 +10,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import {
+  isNamedSlackChannel,
   slackAccounts,
   slackChannelDepartures,
   slackChannelMembers,
@@ -742,6 +743,7 @@ export const endSlackChannelsRead = (input: {
               and(
                 eq(slackChannels.workspaceId, lease.workspaceId),
                 eq(slackChannels.slackTeamId, lease.teamId),
+                isNamedSlackChannel,
                 sql`${slackChannels.gone} = (${slackChannels.readId} is not distinct from ${lease.readId}::uuid)`,
               ),
             )

@@ -70,11 +70,30 @@ oauth_config:
       # imports, when they connect their own Slack account for it: nobody
       # else connects again.
       - emoji:read
+      # Only for syncing a person's own Slack direct messages and group DMs
+      # (users.conversations?types=im,mpim, conversations.history,
+      # conversations.replies, conversations.members). Optional, and asked
+      # for only when a person turns DM sync on (dms: true): nobody else
+      # reconnects. The bot never reads or posts in DMs.
+      - im:read
+      - mpim:read
+      - im:history
+      - mpim:history
+      # Optional read marks on synced DMs (conversations.mark), asked for
+      # beside the DM read scopes only when SLACK_READ_MARKS is not off.
+      - im:write
+      - mpim:write
     user_optional:
       - channels:write
       - groups:write
       - groups:write.invites
       - emoji:read
+      - im:read
+      - mpim:read
+      - im:history
+      - mpim:history
+      - im:write
+      - mpim:write
     bot:
       - chat:write
       - chat:write.customize

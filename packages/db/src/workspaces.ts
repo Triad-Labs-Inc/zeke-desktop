@@ -277,13 +277,12 @@ export const findWorkspaceMember = (input: {
  * channel rows can never wait in a circle with it. It sits after steps 2
  * and 3, not before, so a Slack write never holds it while waiting for a
  * member row that a removal holds, or a channel row a send holds. Leaving
- * and being removed delete the person's
- * Slack rows after their member row (`takeSlackTokensOf`), as the foreign
- * keys would. A disconnect, Slack's events and the sweep lock those same
- * rows without the person's member row, so `takeSlackTokensOf` takes them
- * in the header's order too (attempts, then the account). A write that
- * makes someone with no active row active ends their Slack matches the
- * same way, last (`endSlackMatchesOf`).
+ * and being removed delete the person's Slack rows after their member row
+ * (`takeSlackTokensOf`), taking the workspace's Slack lock (`lockSlackOf`)
+ * first so removal serializes with every Slack write (including shared DM
+ * links) in the header's lock order. A write that makes someone with no
+ * active row active ends their Slack matches the same way, last
+ * (`endSlackMatchesOf`).
  *
  * Conversations (`conversations.ts`) keep the same order: starting one, or
  * adding people to one, locks the member rows of the whole set of people
@@ -407,18 +406,57 @@ export const sortedUserIds = (userIds: ReadonlyArray<string>) =>
  */
 export const peopleKey = (userIds: ReadonlyArray<string>) => JSON.stringify(sortedUserIds(userIds));
 
+const slackPersonKeyPrefix = "slack:";
+
+const slackPersonKey = (slackPersonId: string) => `${slackPersonKeyPrefix}${slackPersonId}`;
+
+const isSlackPersonKey = (entry: string) =>
+  entry.startsWith(slackPersonKeyPrefix) &&
+  uuidShape.test(entry.slice(slackPersonKeyPrefix.length));
+
+const slackPersonIdOfKey = (entry: string): string | null =>
+  isSlackPersonKey(entry) ? entry.slice(slackPersonKeyPrefix.length) : null;
+
+/**
+ * The people key of a conversation with Zeke members and optional
+ * Slack-only participants (`slack:<uuid>`), sorted identically to
+ * {@link peopleKey}. Pure Zeke conversations produce the exact same key
+ * as {@link peopleKey}.
+ */
+export const conversationPeopleKey = (input: {
+  readonly userIds: ReadonlyArray<string>;
+  readonly slackPersonIds?: ReadonlyArray<string>;
+}) =>
+  peopleKey([...input.userIds, ...(input.slackPersonIds ?? []).map((id) => slackPersonKey(id))]);
+
 const decodePeopleKey = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
 
 /**
- * The user ids a conversation's people key names, read back. The key is
- * fixed when the conversation is made and outlives a deleted account,
- * whose `conversation_people` row the foreign key deletes, so the key is
- * what says who a conversation is between. Only {@link peopleKey} writes
- * one, so a key that does not read is a defect.
+ * Splits a conversation's `people_key` into Zeke `userIds` and Slack-only
+ * `slackPersonIds`. The key is fixed when the conversation is made (or
+ * updated when a Slack-only teammate is matched to a Zeke user) and
+ * outlives a deleted account, whose `conversation_people` row the foreign
+ * key deletes, so the key is what says who a conversation is between.
+ * Kept as the sole exported decoder so callers always choose Zeke user ids
+ * vs Slack-only ids deliberately.
  */
-export const peopleOfKey = (key: string): ReadonlyArray<string> => decodePeopleKey(key);
+export const splitPeopleKey = (
+  key: string,
+): { readonly userIds: ReadonlyArray<string>; readonly slackPersonIds: ReadonlyArray<string> } => {
+  const userIds: Array<string> = [];
+  const slackPersonIds: Array<string> = [];
+  for (const entry of decodePeopleKey(key)) {
+    const slackId = slackPersonIdOfKey(entry);
+    if (slackId === null) {
+      userIds.push(entry);
+    } else {
+      slackPersonIds.push(slackId);
+    }
+  }
+  return { userIds, slackPersonIds };
+};
 
 /**
  * Gives `userId` back their conversations in the workspace, inside the
@@ -463,7 +501,11 @@ export const restoreConversations = (tx: Transaction, workspaceId: string, userI
       })
       .from(conversationPeople)
       .where(
-        and(eq(conversationPeople.workspaceId, workspaceId), eq(conversationPeople.userId, userId)),
+        and(
+          eq(conversationPeople.workspaceId, workspaceId),
+          eq(conversationPeople.userId, userId),
+          eq(conversationPeople.pendingSlackDm, false),
+        ),
       );
     // Each row's read position starts at 0, a conversation's start
     // (`readPositions.ts`): what was said while they were away was said to them.

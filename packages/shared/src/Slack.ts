@@ -19,6 +19,7 @@ export {
 import { slackBotChannelStates } from "./slackBot.ts";
 import { slackLinkAttentions, slackUnlinkReasons } from "./slackChannelLimits.ts";
 import { slackAutoSyncHeldReasons } from "./slackAutoSync.ts";
+import { slackDmRevokedReasons, slackDmSyncStates } from "./slackDms.ts";
 import { ChannelId, ChannelName, ChannelVisibility, SlackHistory } from "./Channels.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
@@ -198,6 +199,31 @@ export const workspaceSlackAutoSyncPath = (workspaceId: string) =>
 export const workspaceSlackAutoSyncChannelPath = (workspaceId: string, slackChannelRowId: string) =>
   `${workspaceSlackAutoSyncPath(workspaceId)}/${encodeURIComponent(slackChannelRowId)}`;
 
+/**
+ * Slack DM sync workspace policy: `PUT` flips the workspace's
+ * "Let people sync their Slack DMs" switch ({@link SetSlackAllowDmSyncRequest},
+ * owners and admins, answering {@link SlackConnection}).
+ */
+export const workspaceSlackDmsPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/dms`;
+
+/**
+ * `POST` turns DM sync on for the signed-in person (any member, guests
+ * included, using their own connected Slack account). Answers the
+ * connection, or 409 {@link SlackDmScopesMissing} when their Slack account
+ * needs the DM scopes first (`dms: true` on `POST workspaceSlackConnectPath`).
+ */
+export const workspaceSlackDmsStartPath = (workspaceId: string) =>
+  `${workspaceSlackDmsPath(workspaceId)}/start`;
+
+/**
+ * `POST` turns DM sync off for the signed-in person
+ * ({@link StopSlackDmSyncRequest}, keeping copies by default or removing
+ * copies for DMs nobody else syncs). Answers the connection.
+ */
+export const workspaceSlackDmsStopPath = (workspaceId: string) =>
+  `${workspaceSlackDmsPath(workspaceId)}/stop`;
+
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
 
@@ -228,6 +254,14 @@ export const StartSlackConnectRequest = Schema.Struct({
    * again. Ignored for anyone else, and by a server from before it.
    */
   emoji: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Also ask Slack for the optional DM scopes (`im:read`, `mpim:read`,
+   * `im:history`, `mpim:history`, plus `im:write` and `mpim:write` when
+   * `SLACK_READ_MARKS` is not `off`), for this person's own DM sync
+   * (`purpose: "own"` only): nobody else reconnects. Ignored for a
+   * `workspace` connection, and by a server from before it.
+   */
+  dms: Schema.optionalKey(Schema.Boolean),
 });
 
 export type StartSlackConnectRequest = typeof StartSlackConnectRequest.Type;
@@ -353,6 +387,18 @@ export const slackConnectionFields = {
           canChange: Schema.optionalKey(Schema.Literal(true)),
         }),
       ),
+      /**
+       * "Let people sync their Slack DMs", while connected: whether members
+       * may turn DM sync on for themselves, and whether this member may
+       * change it (an owner or admin). Left out by a server before it, and
+       * while disconnected.
+       */
+      dmSync: Schema.optionalKey(
+        Schema.Struct({
+          allowed: Schema.Boolean,
+          canChange: Schema.optionalKey(Schema.Literal(true)),
+        }),
+      ),
     }),
   ),
   /**
@@ -414,6 +460,24 @@ export const slackConnectionFields = {
    * it. Optional, so an answer from a server before it still reads.
    */
   channels: Schema.optionalKey(Schema.NullOr(Schema.Struct({ count: Schema.NullOr(Schema.Int) }))),
+  /**
+   * This member's own Slack DM sync state and progress (`null` while the
+   * workspace is not connected). Optional, so an answer from a server
+   * before it still reads.
+   */
+  dmSync: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        state: Schema.Literals(slackDmSyncStates),
+        revokedReason: Schema.NullOr(Schema.Literals(slackDmRevokedReasons)),
+        hasScopes: Schema.Boolean,
+        discovering: Schema.Boolean,
+        totalConversations: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        syncedConversations: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        removingConversations: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+  ),
 };
 
 /** `GET workspaceSlackPath`: the workspace's Slack connection as this member sees it. */
@@ -965,3 +1029,44 @@ export class SlackLinkNotFound extends Schema.TaggedError<
   SlackLinkNotFound,
   { readonly brand: unique symbol }
 >()("SlackLinkNotFound", { message: Schema.String }) {}
+
+/** The JSON body of `PUT workspaceSlackDmsPath` (owners and admins). */
+export const SetSlackAllowDmSyncRequest = Schema.Struct({ allowed: Schema.Boolean });
+
+export type SetSlackAllowDmSyncRequest = typeof SetSlackAllowDmSyncRequest.Type;
+
+/** The JSON body of `POST workspaceSlackDmsStopPath`. */
+export const StopSlackDmSyncRequest = Schema.Struct({ removeCopies: Schema.Boolean });
+
+export type StopSlackDmSyncRequest = typeof StopSlackDmSyncRequest.Type;
+
+/** Optional JSON body of `POST workspaceSlackAccountDisconnectPath`. */
+export const DisconnectOwnSlackRequest = Schema.Struct({
+  removeCopies: Schema.optionalKey(Schema.Boolean),
+});
+
+export type DisconnectOwnSlackRequest = typeof DisconnectOwnSlackRequest.Type;
+
+/** An owner or admin turned off Slack DM sync for this workspace. */
+export class SlackDmSyncDisabled extends Schema.TaggedError<
+  SlackDmSyncDisabled,
+  { readonly brand: unique symbol }
+>()("SlackDmSyncDisabled", { message: Schema.String }) {}
+
+/**
+ * The person's connected Slack account has not granted the DM scopes yet:
+ * start personal OAuth with `dms: true`.
+ */
+export class SlackDmScopesMissing extends Schema.TaggedError<
+  SlackDmScopesMissing,
+  { readonly brand: unique symbol }
+>()("SlackDmScopesMissing", { message: Schema.String }) {}
+
+/**
+ * Previous Slack DM copies are still being removed for this person: wait
+ * until removal completes before turning DM sync back on.
+ */
+export class SlackDmSyncRemoving extends Schema.TaggedError<
+  SlackDmSyncRemoving,
+  { readonly brand: unique symbol }
+>()("SlackDmSyncRemoving", { message: Schema.String }) {}

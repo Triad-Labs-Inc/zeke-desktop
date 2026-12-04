@@ -1,0 +1,1339 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "59a21d2b-824c-4547-842a-3ab4627024e6",
+  "prevIds": [
+    "042da2db-4fdd-451e-86fe-3ea31114cb24"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "conversation_slack_people"
+      ],
+      "writes": [
+        "s|tbl|public.conversation_slack_people",
+        "n|tbl|public.conversation_slack_people",
+        "e|tbl|public.conversation_slack_people",
+        "n|rel|public.conversation_slack_people",
+        "n|type|public.conversation_slack_people",
+        "n|rel|public.conversation_slack_people_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_dm_sync_links"
+      ],
+      "writes": [
+        "s|tbl|public.slack_dm_sync_links",
+        "n|tbl|public.slack_dm_sync_links",
+        "e|tbl|public.slack_dm_sync_links",
+        "n|rel|public.slack_dm_sync_links",
+        "n|type|public.slack_dm_sync_links",
+        "n|rel|public.slack_dm_sync_links_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_dm_syncs"
+      ],
+      "writes": [
+        "s|tbl|public.slack_dm_syncs",
+        "n|tbl|public.slack_dm_syncs",
+        "e|tbl|public.slack_dm_syncs",
+        "n|rel|public.slack_dm_syncs",
+        "n|type|public.slack_dm_syncs",
+        "n|rel|public.slack_dm_syncs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "conversation_people",
+        "pending_slack_dm"
+      ],
+      "writes": [
+        "s|col|public.conversation_people.pending_slack_dm",
+        "n|col|public.conversation_people.pending_slack_dm",
+        "e|col|public.conversation_people.pending_slack_dm"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_people",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_accounts",
+        "dm_read_marks_refused_at"
+      ],
+      "writes": [
+        "s|col|public.slack_accounts.dm_read_marks_refused_at",
+        "n|col|public.slack_accounts.dm_read_marks_refused_at",
+        "e|col|public.slack_accounts.dm_read_marks_refused_at"
+      ],
+      "reads": [
+        "n|tbl|public.slack_accounts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_channels",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.slack_channels.kind",
+        "n|col|public.slack_channels.kind",
+        "e|col|public.slack_channels.kind"
+      ],
+      "reads": [
+        "n|tbl|public.slack_channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_links",
+        "created_conversation"
+      ],
+      "writes": [
+        "s|col|public.slack_links.created_conversation",
+        "n|col|public.slack_links.created_conversation",
+        "e|col|public.slack_links.created_conversation"
+      ],
+      "reads": [
+        "n|tbl|public.slack_links",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_oauth_attempts",
+        "request_dms"
+      ],
+      "writes": [
+        "s|col|public.slack_oauth_attempts.request_dms",
+        "n|col|public.slack_oauth_attempts.request_dms",
+        "e|col|public.slack_oauth_attempts.request_dms"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_workspaces",
+        "allow_dm_sync"
+      ],
+      "writes": [
+        "s|col|public.slack_workspaces.allow_dm_sync",
+        "n|col|public.slack_workspaces.allow_dm_sync",
+        "e|col|public.slack_workspaces.allow_dm_sync"
+      ],
+      "reads": [
+        "n|tbl|public.slack_workspaces",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "conversation_slack_people",
+        "conversation_slack_people_workspace_person_idx"
+      ],
+      "writes": [
+        "s|idx|public.conversation_slack_people_workspace_person_idx",
+        "n|idx|public.conversation_slack_people_workspace_person_idx",
+        "e|idx|public.conversation_slack_people_workspace_person_idx",
+        "n|rel|public.conversation_slack_people_workspace_person_idx"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_slack_people",
+        "n|sch|public",
+        "n|col|public.conversation_slack_people.workspace_id",
+        "n|col|public.conversation_slack_people.slack_person_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_dm_sync_links",
+        "slack_dm_sync_links_link_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_dm_sync_links_link_idx",
+        "n|idx|public.slack_dm_sync_links_link_idx",
+        "e|idx|public.slack_dm_sync_links_link_idx",
+        "n|rel|public.slack_dm_sync_links_link_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_sync_links",
+        "n|sch|public",
+        "n|col|public.slack_dm_sync_links.link_id",
+        "n|col|public.slack_dm_sync_links.state"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_dm_sync_links",
+        "slack_dm_sync_links_slack_channel_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_dm_sync_links_slack_channel_idx",
+        "n|idx|public.slack_dm_sync_links_slack_channel_idx",
+        "e|idx|public.slack_dm_sync_links_slack_channel_idx",
+        "n|rel|public.slack_dm_sync_links_slack_channel_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_sync_links",
+        "n|sch|public",
+        "n|col|public.slack_dm_sync_links.workspace_id",
+        "n|col|public.slack_dm_sync_links.slack_channel_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_dm_sync_links",
+        "slack_dm_sync_links_removing_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_dm_sync_links_removing_idx",
+        "n|idx|public.slack_dm_sync_links_removing_idx",
+        "e|idx|public.slack_dm_sync_links_removing_idx",
+        "n|rel|public.slack_dm_sync_links_removing_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_sync_links",
+        "n|sch|public",
+        "n|col|public.slack_dm_sync_links.updated_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_dm_syncs",
+        "slack_dm_syncs_discovery_due_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_dm_syncs_discovery_due_idx",
+        "n|idx|public.slack_dm_syncs_discovery_due_idx",
+        "e|idx|public.slack_dm_syncs_discovery_due_idx",
+        "n|rel|public.slack_dm_syncs_discovery_due_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_syncs",
+        "n|sch|public",
+        "n|col|public.slack_dm_syncs.lease_until"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_dm_syncs",
+        "slack_dm_syncs_removing_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_dm_syncs_removing_idx",
+        "n|idx|public.slack_dm_syncs_removing_idx",
+        "e|idx|public.slack_dm_syncs_removing_idx",
+        "n|rel|public.slack_dm_syncs_removing_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_syncs",
+        "n|sch|public",
+        "n|col|public.slack_dm_syncs.updated_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "conversation_slack_people"
+      ],
+      "writes": [
+        "s|fk|public.conversation_slack_people.conversation_slack_people_slack_person_id_slack_people_id_fkey",
+        "n|fk|public.conversation_slack_people.conversation_slack_people_slack_person_id_slack_people_id_fkey",
+        "e|fk|public.conversation_slack_people.conversation_slack_people_slack_person_id_slack_people_id_fkey",
+        "n|con|public.conversation_slack_people.conversation_slack_people_slack_person_id_slack_people_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_slack_people",
+        "n|sch|public",
+        "n|tbl|public.slack_people",
+        "n|sch|public",
+        "n|col|public.conversation_slack_people.slack_person_id",
+        "n|col|public.slack_people.id",
+        "e|uniqueness|public.slack_people.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "conversation_slack_people"
+      ],
+      "writes": [
+        "s|fk|public.conversation_slack_people.conversation_slack_people_channel_fkey",
+        "n|fk|public.conversation_slack_people.conversation_slack_people_channel_fkey",
+        "e|fk|public.conversation_slack_people.conversation_slack_people_channel_fkey",
+        "n|con|public.conversation_slack_people.conversation_slack_people_channel_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_slack_people",
+        "n|sch|public",
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.conversation_slack_people.channel_id",
+        "n|col|public.conversation_slack_people.workspace_id",
+        "n|col|public.channels.id",
+        "n|col|public.channels.workspace_id",
+        "e|uniqueness|public.channels.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_dm_sync_links"
+      ],
+      "writes": [
+        "s|fk|public.slack_dm_sync_links.slack_dm_sync_links_link_id_slack_links_id_fkey",
+        "n|fk|public.slack_dm_sync_links.slack_dm_sync_links_link_id_slack_links_id_fkey",
+        "e|fk|public.slack_dm_sync_links.slack_dm_sync_links_link_id_slack_links_id_fkey",
+        "n|con|public.slack_dm_sync_links.slack_dm_sync_links_link_id_slack_links_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_sync_links",
+        "n|sch|public",
+        "n|tbl|public.slack_links",
+        "n|sch|public",
+        "n|col|public.slack_dm_sync_links.link_id",
+        "n|col|public.slack_links.id",
+        "e|uniqueness|public.slack_links.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_dm_sync_links"
+      ],
+      "writes": [
+        "s|fk|public.slack_dm_sync_links.slack_dm_sync_links_workspace_member_fkey",
+        "n|fk|public.slack_dm_sync_links.slack_dm_sync_links_workspace_member_fkey",
+        "e|fk|public.slack_dm_sync_links.slack_dm_sync_links_workspace_member_fkey",
+        "n|con|public.slack_dm_sync_links.slack_dm_sync_links_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_sync_links",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.slack_dm_sync_links.workspace_id",
+        "n|col|public.slack_dm_sync_links.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_dm_syncs"
+      ],
+      "writes": [
+        "s|fk|public.slack_dm_syncs.slack_dm_syncs_workspace_member_fkey",
+        "n|fk|public.slack_dm_syncs.slack_dm_syncs_workspace_member_fkey",
+        "e|fk|public.slack_dm_syncs.slack_dm_syncs_workspace_member_fkey",
+        "n|con|public.slack_dm_syncs.slack_dm_syncs_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_syncs",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.slack_dm_syncs.workspace_id",
+        "n|col|public.slack_dm_syncs.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_channels"
+      ],
+      "writes": [
+        "s|ck|public.slack_channels.slack_channels_kind_check",
+        "n|ck|public.slack_channels.slack_channels_kind_check",
+        "e|ck|public.slack_channels.slack_channels_kind_check",
+        "n|con|public.slack_channels.slack_channels_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_channels",
+        "n|sch|public",
+        "n|col|public.slack_channels.kind",
+        "n|col|public.slack_channels.is_private"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "conversation_slack_people",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_dm_sync_links",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_dm_syncs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "pending_slack_dm",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "slack_person_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "dm_read_marks_refused_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'channel'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "link_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_channel_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'active'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'off'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "revoked_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "discovery_due",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "discovery_done",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "cursor",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "lease_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "lease_until",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "paused_until",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "completed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "stopped_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "created_conversation",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "request_dms",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "allow_dm_sync",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "conversation_slack_people_workspace_person_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_person_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_link_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "link_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "state",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_slack_channel_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state\" = 'active'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_removing_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state\" = 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_discovery_due_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "lease_until",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state\" = 'active' and \"discovery_due\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_removing_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state\" = 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "conversation_slack_people_slack_person_id_slack_people_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "slack_person_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "slack_people",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "conversation_slack_people_channel_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "channels",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_link_id_slack_links_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "link_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "slack_links",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_slack_people",
+        "name": "conversation_slack_people_pkey",
+        "columns": [
+          "channel_id",
+          "slack_person_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_pkey",
+        "columns": [
+          "workspace_id",
+          "user_id",
+          "link_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_pkey",
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "slack_channels_kind_check",
+        "value": "\"kind\" in ('channel', 'im', 'mpim') and (\"kind\" = 'channel' or \"is_private\")",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_state_check",
+        "value": "\"state\" in ('active', 'removing')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_sync_links",
+        "name": "slack_dm_sync_links_channel_check",
+        "value": "char_length(\"slack_channel_id\") <= 64",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_state_check",
+        "value": "\"state\" in ('off', 'active', 'revoked', 'removing')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_revoked_check",
+        "value": "(\"state\" = 'revoked') = (\"revoked_reason\" is not null) and (\"revoked_reason\" is null or \"revoked_reason\" in ('account', 'permission'))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_dm_syncs",
+        "name": "slack_dm_syncs_lease_check",
+        "value": "(\"lease_id\" is null) = (\"lease_until\" is null)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

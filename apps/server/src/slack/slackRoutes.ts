@@ -1,10 +1,12 @@
 import type { TokensRevokedEvent } from "@slack/types";
 import type { SlackChannelEvent, SlackPeopleListing } from "@zeke/db";
 import {
+  DisconnectOwnSlackRequest,
   FinishSlackConnectRequest,
   InvalidWorkspaceRequest,
   LinkSlackChannelRequest,
   MatchSlackPersonRequest,
+  SetSlackAllowDmSyncRequest,
   SetSlackAutoSyncRequest,
   SlackAutoSyncAction,
   SlackAutoSyncDone,
@@ -33,6 +35,7 @@ import {
   SlackPersonMatched,
   SlackReadsChecked,
   StartSlackConnectRequest,
+  StopSlackDmSyncRequest,
 } from "@zeke/shared";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { slackIconsPathPrefix, slackIconTokenOf } from "@zeke/shared/slackIcons";
@@ -43,6 +46,7 @@ import { Auth } from "../Auth.ts";
 import {
   answerFailures,
   decodeJsonBody,
+  decodeOptionalJsonBody,
   decodeSegment,
   privateResponse,
   requireJsonContentType,
@@ -129,6 +133,18 @@ const encodeLinkBotAdded = HttpServerResponse.schemaJson(SlackLinkBotAdded);
 const encodeReadsChecked = HttpServerResponse.schemaJson(SlackReadsChecked);
 const encodeAutoSyncList = HttpServerResponse.schemaJson(SlackAutoSyncList);
 const encodeAutoSyncDone = HttpServerResponse.schemaJson(SlackAutoSyncDone);
+
+const invalidAllowDmSyncRequest = new InvalidWorkspaceRequest({
+  message: "Say whether members are allowed to sync their Slack DMs.",
+});
+
+const invalidStopDmSyncRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "removeCopies": false | true }.',
+});
+
+const invalidDisconnectOwnRequest = new InvalidWorkspaceRequest({
+  message: 'Send an empty body or JSON like { "removeCopies": false | true }.',
+});
 
 const invalidAutoSyncRequest = new InvalidWorkspaceRequest({
   message: "Say whether auto-sync is on.",
@@ -255,9 +271,13 @@ const disconnect = (rawWorkspaceId: string) =>
 const disconnectOwn = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    yield* requireJsonContentType;
+    const body = yield* decodeOptionalJsonBody(
+      DisconnectOwnSlackRequest,
+      {},
+      invalidDisconnectOwnRequest,
+    );
     const slack = yield* Slack;
-    yield* slack.disconnectOwn(member);
+    yield* slack.disconnectOwn(member, { removeCopies: body.removeCopies === true });
     yield* tellSlackChanged(member.workspaceId, false);
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
@@ -584,6 +604,51 @@ const actAutoSync = (rawWorkspaceId: string, slackChannelRowId: string) =>
   });
 
 /**
+ * `PUT /api/workspaces/<id>/slack/dms`: owners and admins turn "Let people
+ * sync their Slack DMs" on or off for the workspace. Turning it off stops
+ * active DM syncs for everyone (copies stay). Answers the connection.
+ */
+const setAllowDmSync = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(SetSlackAllowDmSyncRequest, invalidAllowDmSyncRequest);
+    const slack = yield* Slack;
+    const { changed, linksChanged } = yield* slack.setAllowDmSync(member, body.allowed);
+    if (changed) {
+      yield* tellSlackChanged(member.workspaceId, linksChanged);
+    }
+    return yield* encodeConnection(yield* slack.connection(member), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/slack/dms/start`: turn DM sync on for the signed-in member alone. */
+const startDmSync = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    yield* requireJsonContentType;
+    const slack = yield* Slack;
+    const { activated } = yield* slack.startDmSync(member);
+    if (activated) {
+      yield* tellSlackChanged(member.workspaceId, false);
+    }
+    return yield* encodeConnection(yield* slack.connection(member), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/slack/dms/stop`: turn DM sync off for the signed-in member alone. */
+const stopDmSync = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(StopSlackDmSyncRequest, invalidStopDmSyncRequest);
+    const slack = yield* Slack;
+    const { changed, linksChanged } = yield* slack.stopDmSync(member, {
+      removeCopies: body.removeCopies,
+    });
+    if (changed) {
+      yield* tellSlackChanged(member.workspaceId, linksChanged);
+    }
+    return yield* encodeConnection(yield* slack.connection(member), privateResponse);
+  });
+
+/**
  * The route for a path under `/api/workspaces/<id>/slack`, `segments`
  * being the segments after `slack`.
  */
@@ -623,6 +688,21 @@ export const routeWorkspaceSlack = (
     return method === "POST"
       ? answerFailures(actAutoSync(rawWorkspaceId, decodeSegment(second)))
       : undefined;
+  }
+  if (item === "dms") {
+    if (third !== undefined) {
+      return undefined;
+    }
+    if (second === undefined) {
+      return method === "PUT" ? answerFailures(setAllowDmSync(rawWorkspaceId)) : undefined;
+    }
+    if (method !== "POST") {
+      return undefined;
+    }
+    if (second === "start") {
+      return answerFailures(startDmSync(rawWorkspaceId));
+    }
+    return second === "stop" ? answerFailures(stopDmSync(rawWorkspaceId)) : undefined;
   }
   if (item === "links") {
     if (third === "bot" && second !== undefined) {

@@ -11,7 +11,7 @@ import { and, eq, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import { latestChangeOf } from "./latestSequence.ts";
-import { peopleOfKey } from "./workspaces.ts";
+import { splitPeopleKey } from "./workspaces.ts";
 import {
   type LinkPreviewContent,
   linkPreviewPages,
@@ -243,18 +243,24 @@ export const decodeLinkPreviews = (raw: unknown): ReadonlyArray<LinkPreviewDetai
 /**
  * The links of `text` that get a preview in `channel` (`linkPreviewUrlsOf`),
  * or none in someone's notes: a conversation whose people key names only
- * them (`peopleOfKey`, never a count of rows). What a person keeps for
- * themselves is often a one-time link saved for later, so it is shown as
- * the link it is and never read. Decided by the send and the edit from
- * the channel row they locked.
+ * that single Zeke user (`splitPeopleKey`, never a count of rows, and never
+ * a DM with a Slack-only participant). What a person keeps for themselves
+ * is often a one-time link saved for later, so it is shown as the link it
+ * is and never read. Decided by the send and the edit from the channel row
+ * they locked.
  */
 export const linkPreviewUrlsIn = (
   channel: { readonly peopleKey: string | null },
   text: string,
-): ReadonlyArray<string> =>
-  channel.peopleKey !== null && peopleOfKey(channel.peopleKey).length === 1
-    ? []
-    : linkPreviewUrlsOf(text);
+): ReadonlyArray<string> => {
+  if (channel.peopleKey !== null) {
+    const people = splitPeopleKey(channel.peopleKey);
+    if (people.userIds.length === 1 && people.slackPersonIds.length === 0) {
+      return [];
+    }
+  }
+  return linkPreviewUrlsOf(text);
+};
 
 /** A message's previews as stored for its text's links: one `page` preview per link, `null` for none. */
 export const storedLinkPreviewsOf = (

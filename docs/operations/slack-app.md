@@ -387,6 +387,29 @@ token. An emoji Slack serves from anywhere else is left out as
 unsupported (untried with a real Slack: an Enterprise Grid or GovSlack
 host would need adding there).
 
+## Syncing personal direct messages
+
+Each member may optionally turn on Slack DM sync for themselves using
+their own connected Slack account (never the Zeke Sync bot, issue #98).
+Owners and admins control whether members in the workspace may use it
+(`allow_dm_sync`, on by default), but can never turn DM sync on for
+anyone else or read anyone else's DMs.
+
+The settings file adds six optional user scopes under `user` and
+`user_optional`:
+
+- `im:read`, `mpim:read`, `im:history`, `mpim:history`: discover and read
+  a person's 1:1 and group DMs (`slackDmReadScopes` in
+  `packages/shared/src/slackDms.ts`).
+- `im:write`, `mpim:write`: optional read marks on synced DMs
+  (`conversations.mark`, `slackDmWriteScopes`), asked for beside the DM
+  read scopes only when `SLACK_READ_MARKS` is not `off`.
+
+The server requests these scopes only when a person opts into DM sync
+(`dms: true` on `POST .../slack/connect` with `purpose: "own"`) or
+reconnects after granting them: nobody else reconnects, and workspace
+connections never request them.
+
 ## Scopes
 
 The people's tokens have user scopes, and the bot has its own. Why each

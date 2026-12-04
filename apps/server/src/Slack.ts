@@ -84,6 +84,7 @@ import {
   type InvalidWorkspaceRequest,
   type LinkSlackChannelRequest,
   MemberNotFound,
+  SlackAccountNeeded,
   SlackAlreadyConnected,
   SlackChannelNotFound,
   type SlackChannel,
@@ -92,6 +93,9 @@ import {
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectStarted,
+  type SlackDmScopesMissing,
+  type SlackDmSyncDisabled,
+  type SlackDmSyncRemoving,
   type SlackEmojiImport,
   type SlackEmojiScopeMissing,
   type SlackEmojiTryLater,
@@ -222,6 +226,7 @@ import { makeSlackIcons } from "./slack/slackIcons.ts";
 import { noPictureCache, type PictureCache } from "./pictureCache.ts";
 import type { LinkPreviews } from "./LinkPreviews.ts";
 import { type EmojiImportStepResult, makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
+import { asksDmScopes, dmSyncDisabled, makeSlackDmSync } from "./slack/slackDmSync.ts";
 import { tellCustomEmojiChanged } from "./tellRooms.ts";
 
 /**
@@ -409,79 +414,94 @@ const filesSweepMessages = 100;
 const unnamedTeam = "Your Slack workspace";
 
 /** The answer's shape from our rows. */
-const toConnection = (
-  available: boolean,
-  readMarksOn: boolean,
-  details: SlackConnectionDetails,
-  people: SlackPeopleSummary | null,
-  channelCount: number | null | undefined,
+const toConnection = (input: {
+  readonly available: boolean;
+  readonly readMarksOn: boolean;
+  readonly details: SlackConnectionDetails;
+  readonly people: SlackPeopleSummary | null;
+  readonly channelCount: number | null | undefined;
   /** With `SLACK_BOT=on`: whether this member may approve the bot. `null` leaves the bot out. */
-  botView: { readonly canApprove: boolean } | null,
+  readonly botView: { readonly canApprove: boolean } | null;
   /** "Auto-sync new channels" while connected, and whether this member may change it; `null` leaves it out. */
-  autoSync: { readonly on: boolean; readonly canChange: boolean } | null,
-): SlackConnection => ({
-  _tag: "SlackConnection",
-  available,
-  channels: channelCount === undefined ? null : { count: channelCount },
-  people:
-    people === null
-      ? null
-      : {
-          readAt: people.readAt === null ? null : DateTime.fromDateUnsafe(people.readAt),
-          count: people.count,
-          members: people.members,
-          apps: people.apps,
-          ownPersonFound: people.ownPersonFound,
-        },
-  workspace:
-    details.workspace === null
-      ? null
-      : {
-          teamName: details.workspace.teamName,
-          status: details.workspace.status,
-          connectedByName: details.workspace.connectedByName,
-          connectedAt: DateTime.fromDateUnsafe(details.workspace.connectedAt),
-          disconnectedBy: details.workspace.disconnectedBy,
-          ...(autoSync === null
-            ? {}
-            : {
-                autoSync: {
-                  on: autoSync.on,
-                  ...(autoSync.canChange ? { canChange: true as const } : {}),
-                },
-              }),
-          // Only with `SLACK_BOT=on`: with it off nothing may promise the bot.
-          ...(botView === null
-            ? {}
-            : {
-                bot: {
-                  state: details.workspace.botState,
-                  ...(details.workspace.botApprovedByName === null
-                    ? {}
-                    : { approvedByName: details.workspace.botApprovedByName }),
-                },
-                ...(botView.canApprove && details.workspace.status === "connected"
-                  ? { canApproveBot: true }
-                  : {}),
-              }),
-        },
-  account:
-    details.account === null
-      ? null
-      : {
-          status: details.account.status,
-          revokedReason: details.account.revokedReason,
-          connectedAt: DateTime.fromDateUnsafe(details.account.connectedAt),
-          readMarks: readMarkStateOf(readMarksOn, details.account),
-          // Only with `SLACK_BOT=on`: the link dialog says a private
-          // channel's link adds the bot only when it can.
-          ...(botView !== null &&
-          details.account.status === "connected" &&
-          grantsBotInvites(details.account.scopes)
-            ? { invitesBot: true }
-            : {}),
-        },
-});
+  readonly autoSync: { readonly on: boolean; readonly canChange: boolean } | null;
+  /** Whether this member may change workspace-level Slack switches (`canManageSlack`). */
+  readonly canManage: boolean;
+}): SlackConnection => {
+  const { available, readMarksOn, details, people, channelCount, botView, autoSync, canManage } =
+    input;
+  return {
+    _tag: "SlackConnection",
+    available,
+    channels: channelCount === undefined ? null : { count: channelCount },
+    ...(details.dmSync === null ? {} : { dmSync: details.dmSync }),
+    people:
+      people === null
+        ? null
+        : {
+            readAt: people.readAt === null ? null : DateTime.fromDateUnsafe(people.readAt),
+            count: people.count,
+            members: people.members,
+            apps: people.apps,
+            ownPersonFound: people.ownPersonFound,
+          },
+    workspace:
+      details.workspace === null
+        ? null
+        : {
+            teamName: details.workspace.teamName,
+            status: details.workspace.status,
+            connectedByName: details.workspace.connectedByName,
+            connectedAt: DateTime.fromDateUnsafe(details.workspace.connectedAt),
+            disconnectedBy: details.workspace.disconnectedBy,
+            ...(autoSync === null
+              ? {}
+              : {
+                  autoSync: {
+                    on: autoSync.on,
+                    ...(autoSync.canChange ? { canChange: true as const } : {}),
+                  },
+                }),
+            ...(details.workspace.status === "connected"
+              ? {
+                  dmSync: {
+                    allowed: details.workspace.allowDmSync,
+                    ...(canManage ? { canChange: true as const } : {}),
+                  },
+                }
+              : {}),
+            // Only with `SLACK_BOT=on`: with it off nothing may promise the bot.
+            ...(botView === null
+              ? {}
+              : {
+                  bot: {
+                    state: details.workspace.botState,
+                    ...(details.workspace.botApprovedByName === null
+                      ? {}
+                      : { approvedByName: details.workspace.botApprovedByName }),
+                  },
+                  ...(botView.canApprove && details.workspace.status === "connected"
+                    ? { canApproveBot: true }
+                    : {}),
+                }),
+          },
+    account:
+      details.account === null
+        ? null
+        : {
+            status: details.account.status,
+            revokedReason: details.account.revokedReason,
+            connectedAt: DateTime.fromDateUnsafe(details.account.connectedAt),
+            readMarks: readMarkStateOf(readMarksOn, details.account),
+            // Only with `SLACK_BOT=on`: the link dialog says a private
+            // channel's link adds the bot only when it can.
+            ...(botView !== null &&
+            details.account.status === "connected" &&
+            grantsBotInvites(details.account.scopes)
+              ? { invitesBot: true }
+              : {}),
+          },
+  };
+};
 
 /** Whether read marks are on for an account, as Settings › Slack says it. */
 const readMarkStateOf = (
@@ -559,6 +579,7 @@ export class Slack extends Context.Service<
       SlackConnectStarted,
       | SlackNotSetUp
       | SlackNotConnected
+      | SlackDmSyncDisabled
       | SlackTooManyAttempts
       | WorkspaceNotFound
       | WorkspaceActionNotAllowed
@@ -647,6 +668,7 @@ export class Slack extends Context.Service<
      */
     readonly disconnectOwn: (
       member: WorkspaceMember,
+      options?: { readonly removeCopies?: boolean },
     ) => Effect.Effect<void, WorkspaceNotFound | WorkspacesUnavailable>;
 
     /** One page of the people read from Slack: everyone but guests. */
@@ -1128,6 +1150,38 @@ export class Slack extends Context.Service<
 
     /** One step of an import, for the history queue's consumer. Never fails. */
     readonly takeEmojiImportStep: (importId: string) => Effect.Effect<EmojiImportStepResult>;
+
+    /** Owners and admins: turn "Let people sync their Slack DMs" on or off for the workspace. */
+    readonly setAllowDmSync: (
+      member: WorkspaceMember,
+      allowed: boolean,
+    ) => Effect.Effect<
+      { readonly changed: boolean; readonly linksChanged: boolean },
+      SlackNotConnected | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /** Any active member: turn DM sync on for themselves using their own Slack account. */
+    readonly startDmSync: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      { readonly activated: boolean },
+      | SlackNotConnected
+      | SlackDmSyncDisabled
+      | SlackAccountNeeded
+      | SlackDmScopesMissing
+      | SlackDmSyncRemoving
+      | WorkspaceNotFound
+      | WorkspacesUnavailable
+    >;
+
+    /** Any active member: turn DM sync off for themselves, keeping or removing copies. */
+    readonly stopDmSync: (
+      member: WorkspaceMember,
+      options: { readonly removeCopies: boolean },
+    ) => Effect.Effect<
+      { readonly changed: boolean; readonly linksChanged: boolean; readonly removing: boolean },
+      WorkspaceNotFound | WorkspacesUnavailable
+    >;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -1184,6 +1238,9 @@ export class Slack extends Context.Service<
     emojiImport: () => Effect.fail(workspacesUnavailable),
     startEmojiImport: () => Effect.fail(workspacesUnavailable),
     takeEmojiImportStep: () => Effect.succeed({ kind: "ended" }),
+    setAllowDmSync: () => Effect.fail(workspacesUnavailable),
+    startDmSync: () => Effect.fail(workspacesUnavailable),
+    stopDmSync: () => Effect.fail(workspacesUnavailable),
   });
 
   /**
@@ -1557,15 +1614,17 @@ export class Slack extends Context.Service<
           details.workspace === null ? undefined : yield* run(countSlackChannels(member));
         const autoSyncOn =
           details.workspace?.status === "connected" ? yield* run(findSlackAutoSync(member)) : null;
-        return toConnection(
-          setUp !== undefined,
-          setUp?.askReadMarks === true,
+        const canManage = canManageSlack(member.role);
+        return toConnection({
+          available: setUp !== undefined,
+          readMarksOn: setUp?.askReadMarks === true,
           details,
           people,
           channelCount,
-          setUp?.botOn === true ? { canApprove: canManageSlack(member.role) } : null,
-          autoSyncOn === null ? null : { on: autoSyncOn, canChange: canManageSlack(member.role) },
-        );
+          botView: setUp?.botOn === true ? { canApprove: canManage } : null,
+          autoSync: autoSyncOn === null ? null : { on: autoSyncOn, canChange: canManage },
+          canManage,
+        });
       }).pipe(Effect.catchTags(databaseFailures));
 
     /**
@@ -2520,6 +2579,8 @@ export class Slack extends Context.Service<
       Effect.ignore,
     );
 
+    const dmSync = makeSlackDmSync({ run });
+
     return Slack.of({
       available: setUp !== undefined,
 
@@ -2531,17 +2592,20 @@ export class Slack extends Context.Service<
             return yield* notSetUp;
           }
           const state = yield* generateOneTimeValue;
+          const requestDms = request.purpose === "own" && request.dms === true;
           const started = yield* run(
             startSlackConnectAttempt(member, {
               purpose: request.purpose,
               desktopBuild: request.desktopBuild,
               stateHash: yield* hashOneTimeValue(state),
+              requestDms,
             }),
           ).pipe(
             Effect.catchTags({
               ...writeFailures,
               SlackAttemptsWaiting: () => Effect.fail(tooManyAttempts),
               SlackNotConnectedHere: () => Effect.fail(notConnected),
+              SlackDmSyncNotAllowed: () => Effect.fail(dmSyncDisabled),
             }),
           );
           // The bot is asked for only by a workspace connection on a
@@ -2557,13 +2621,20 @@ export class Slack extends Context.Service<
             started.grantedScopes !== null && grantsEmojiRead(started.grantedScopes);
           const askEmoji =
             canImportSlackEmoji(member.role) && (request.emoji === true || grantedEmojiRead);
+          const askDms = asksDmScopes({
+            purpose: request.purpose,
+            allowDmSync: started.allowDmSync,
+            requestDms,
+            grantedScopes: started.grantedScopes,
+            dmSyncActiveOrRevoked: started.dmSyncActiveOrRevoked,
+          });
           return {
             _tag: "SlackConnectStarted" as const,
             authorizeUrl: slackAuthorizeUrl({
               clientId: Redacted.value(setUp.clientId),
               state,
               redirectUri,
-              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn, askEmoji),
+              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn, askEmoji, askDms),
               ...(askBot ? { botScopes: slackBotScopes } : {}),
               team: request.purpose === "own" || askBot ? started.connectedTeamId : null,
             }),
@@ -2651,9 +2722,9 @@ export class Slack extends Context.Service<
 
       revokeQueuedSoon,
 
-      disconnectOwn: (member) =>
+      disconnectOwn: (member, disconnectOptions) =>
         Effect.gen(function* () {
-          const queued = yield* run(disconnectOwnSlackAccount(member)).pipe(
+          const queued = yield* run(disconnectOwnSlackAccount(member, disconnectOptions)).pipe(
             Effect.catchTags({
               ...databaseFailures,
               NotAWorkspaceMember: writeFailures.NotAWorkspaceMember,
@@ -2990,6 +3061,12 @@ export class Slack extends Context.Service<
       startEmojiImport: emojiImports.start,
 
       takeEmojiImportStep: emojiImports.step,
+
+      setAllowDmSync: dmSync.setAllow,
+
+      startDmSync: dmSync.start,
+
+      stopDmSync: dmSync.stop,
 
       sweep: Effect.gen(function* () {
         yield* run(

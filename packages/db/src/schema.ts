@@ -27,6 +27,7 @@ import {
   type SlackEmojiSkipReason,
 } from "@zeke/shared/customEmojiNames";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import { slackDmRevokedReasons, slackDmSyncStates } from "@zeke/shared/slackDms";
 import {
   slackAutoSyncHeldReasons,
   slackAutoSyncReasons,
@@ -136,6 +137,22 @@ export const slackChannelReadPhases = ["list", "members"] as const;
 
 /** The longest Slack channel name `slack_channels` keeps; Slack's are at most 80 characters. */
 export const slackChannelNameMaxLength = 100;
+
+/**
+ * What kind of Slack conversation a `slack_channels` row represents: a
+ * named public/private `channel`, a 1:1 DM (`im`), or a group DM (`mpim`).
+ * Channels appear on the Channels tab and may be auto-synced or joined by
+ * the Zeke Sync bot; `im` and `mpim` are strictly excluded from all of
+ * those and synced only per opted-in person via `slack_dm_syncs`.
+ */
+export const slackChannelKinds = ["channel", "im", "mpim"] as const;
+
+export type SlackChannelKind = (typeof slackChannelKinds)[number];
+
+/** Where a per-user DM sync link row stands (`slack_dm_sync_links.state`). */
+export const slackDmSyncLinkStates = ["active", "removing"] as const;
+
+export type SlackDmSyncLinkState = (typeof slackDmSyncLinkStates)[number];
 
 /**
  * Where a Slack event stands in `slack_inbox`: `queued` until it is done
@@ -764,6 +781,14 @@ export const conversationPeople = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     hiddenAfterSequence: bigint("hidden_after_sequence", { mode: "number" }).default(0).notNull(),
+    /**
+     * `true` when this Zeke conversation was created by another participant's
+     * Slack DM sync and this person has not turned DM sync on yet (nor opened
+     * the conversation in Zeke): they have no `channel_members` row until
+     * they opt in, and `restoreConversations` skips this row, so the DM stays
+     * completely hidden from them.
+     */
+    pendingSlackDm: boolean("pending_slack_dm").default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -780,6 +805,38 @@ export const conversationPeople = pgTable(
     check(
       "conversation_people_hidden_after_sequence_check",
       sql`${table.hiddenAfterSequence} >= -1`,
+    ),
+  ],
+);
+
+/**
+ * Slack-only participants of a conversation (teammates who are not matched
+ * to a Zeke user yet, and Slack Connect people from other companies). They
+ * are never invited or made workspace members; their name, picture and
+ * company come from `slack_people`. If a teammate later joins Zeke and is
+ * matched, participant promotion moves them into `conversation_people` and
+ * updates `channels.people_key`.
+ */
+export const conversationSlackPeople = pgTable(
+  "conversation_slack_people",
+  {
+    channelId: uuid("channel_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    slackPersonId: uuid("slack_person_id")
+      .notNull()
+      .references((): AnyPgColumn => slackPeople.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.channelId, table.slackPersonId] }),
+    foreignKey({
+      name: "conversation_slack_people_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    index("conversation_slack_people_workspace_person_idx").on(
+      table.workspaceId,
+      table.slackPersonId,
     ),
   ],
 );
@@ -1773,6 +1830,13 @@ export const slackWorkspaces = pgTable(
      * of this and `connected_at`.
      */
     autoSyncSince: timestamp("auto_sync_since", { withTimezone: true }).defaultNow().notNull(),
+    /**
+     * "Let people sync their Slack DMs": on by default. Owners and admins may
+     * turn it off for the workspace (stopping active DM syncs for everyone;
+     * copies stay), and can never turn DM sync on for anyone or read anyone's
+     * DMs.
+     */
+    allowDmSync: boolean("allow_dm_sync").default(true).notNull(),
   },
   (table) => [
     // One Zeke workspace per Slack workspace while connected; it also finds
@@ -1848,6 +1912,12 @@ export const slackAccounts = pgTable(
      * until the person connects again, which clears it.
      */
     readMarksRefusedAt: timestamp("read_marks_refused_at", { withTimezone: true }),
+    /**
+     * When Slack answered `missing_scope` to a read mark on a synced DM
+     * (`im:write` / `mpim:write`): DM read marks are off for this account
+     * until reconnected, without affecting channel read marks.
+     */
+    dmReadMarksRefusedAt: timestamp("dm_read_marks_refused_at", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.userId] }),
@@ -1919,6 +1989,12 @@ export const slackOAuthAttempts = pgTable(
     userId: text("user_id").notNull(),
     purpose: text("purpose", { enum: slackConnectPurposes }).notNull(),
     desktopBuild: text("desktop_build", { enum: slackDesktopBuilds }).notNull(),
+    /**
+     * Whether this `own` attempt was started to turn Slack DM sync on
+     * (`dms: true`): finishing with DM scopes activates `slack_dm_syncs`
+     * when `slack_workspaces.allow_dm_sync` is on.
+     */
+    requestDms: boolean("request_dms").default(false).notNull(),
     stateHash: text("state_hash").notNull().unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true })
@@ -2307,6 +2383,7 @@ export const slackChannels = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     slackTeamId: text("slack_team_id").notNull(),
     slackChannelId: text("slack_channel_id").notNull(),
+    kind: text("kind", { enum: slackChannelKinds }).default("channel").notNull(),
     name: text("name").notNull(),
     isPrivate: boolean("is_private").notNull(),
     isShared: boolean("is_shared").notNull(),
@@ -2366,8 +2443,18 @@ export const slackChannels = pgTable(
       "slack_channels_lengths_check",
       sql`char_length(${table.name}) between 1 and ${sql.raw(String(slackChannelNameMaxLength))} and char_length(${table.slackChannelId}) <= 64`,
     ),
+    check(
+      "slack_channels_kind_check",
+      sql`${table.kind} in ${valueList(slackChannelKinds)} and (${table.kind} = 'channel' or ${table.isPrivate})`,
+    ),
   ],
 );
+
+/** Whether a `slack_channels` row is a named channel (`kind = 'channel'`), never a DM (`im` / `mpim`). */
+export const isNamedSlackChannel = sql`${slackChannels.kind} = 'channel'`;
+
+/** Whether a `slack_channels` row is a direct message or group DM (`kind <> 'channel'`). */
+export const isSlackDmChannel = sql`${slackChannels.kind} <> 'channel'`;
 
 /**
  * Which people who connected their own Slack account are in which Slack
@@ -2568,6 +2655,13 @@ export const slackLinks = pgTable(
     lastSeenTs: text("last_seen_ts"),
     botJoinTriedAt: timestamp("bot_join_tried_at", { withTimezone: true }),
     botJoinFailure: text("bot_join_failure", { enum: slackBotJoinFailures }),
+    /**
+     * `true` when this link created a new Zeke conversation specifically for
+     * a Slack DM (rather than linking a named channel or merging into a
+     * pre-existing Zeke DM or notes space). Used during DM copy removal to
+     * delete empty Slack-only conversations.
+     */
+    createdConversation: boolean("created_conversation").default(false).notNull(),
   },
   (table) => [
     foreignKey({
@@ -3660,4 +3754,112 @@ export const slackEmojiImportItems = pgTable(
     claimedUntil: timestamp("claimed_until", { withTimezone: true }),
   },
   (table) => [primaryKey({ columns: [table.importId, table.name] })],
+);
+
+/**
+ * Per-person opt-in state and resumable discovery progress for Slack direct
+ * messages and group DMs (`slackDmSync.ts` says the rules). One row per
+ * member in a workspace who has turned DM sync on (or stopped it).
+ *
+ * - `state`: `off`, `active`, `revoked` (with `revoked_reason`), or `removing`
+ *   (batched copy removal after stopping with "Also remove the copies from
+ *   Zeke").
+ * - `discovery_due`, `discovery_done`, `cursor`, `lease_id`, `lease_until`,
+ *   `paused_until`: resumable pagination of
+ *   `users.conversations?types=im,mpim&exclude_archived=true` with this
+ *   person's own Slack token (never the Zeke Sync bot).
+ */
+export const slackDmSyncs = pgTable(
+  "slack_dm_syncs",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    state: text("state", { enum: slackDmSyncStates }).default("off").notNull(),
+    revokedReason: text("revoked_reason", { enum: slackDmRevokedReasons }),
+    discoveryDue: boolean("discovery_due").default(false).notNull(),
+    discoveryDone: boolean("discovery_done").default(false).notNull(),
+    cursor: text("cursor"),
+    leaseId: uuid("lease_id"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    pausedUntil: timestamp("paused_until", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    stoppedAt: timestamp("stopped_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.userId] }),
+    foreignKey({
+      name: "slack_dm_syncs_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The sweep's DM discoveries still due.
+    index("slack_dm_syncs_discovery_due_idx")
+      .on(table.leaseUntil)
+      .where(sql`${table.state} = 'active' and ${table.discoveryDue}`),
+    // The sweep's DM copy removals still to finish.
+    index("slack_dm_syncs_removing_idx")
+      .on(table.updatedAt)
+      .where(sql`${table.state} = 'removing'`),
+    check("slack_dm_syncs_state_check", sql`${table.state} in ${valueList(slackDmSyncStates)}`),
+    check(
+      "slack_dm_syncs_revoked_check",
+      sql`(${table.state} = 'revoked') = (${table.revokedReason} is not null) and (${table.revokedReason} is null or ${table.revokedReason} in ${valueList(slackDmRevokedReasons)})`,
+    ),
+    check(
+      "slack_dm_syncs_lease_check",
+      sql`(${table.leaseId} is null) = (${table.leaseUntil} is null)`,
+    ),
+  ],
+);
+
+/**
+ * Per-user tracking of which Slack DM `slack_links` each opted-in person is
+ * actively syncing (or removing copies from).
+ *
+ * - A DM link stays active while at least one participant has an `active`
+ *   row here; stopping deletes this user's row (or marks it `removing` when
+ *   they chose copy removal and NO other participant still has an `active`
+ *   row on the same link), and turns the `slack_links` row `unlinked` only
+ *   when the last active participant stops.
+ * - Live inbound routing and DM readers look up active rows here by
+ *   `(workspace_id, slack_channel_id)`.
+ */
+export const slackDmSyncLinks = pgTable(
+  "slack_dm_sync_links",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => slackLinks.id, { onDelete: "cascade" }),
+    slackChannelId: text("slack_channel_id").notNull(),
+    state: text("state", { enum: slackDmSyncLinkStates }).default("active").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.userId, table.linkId] }),
+    foreignKey({
+      name: "slack_dm_sync_links_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // Finding all users actively syncing or removing a link.
+    index("slack_dm_sync_links_link_idx").on(table.linkId, table.state),
+    // Finding all users actively syncing a Slack DM id (live routing & readers).
+    index("slack_dm_sync_links_slack_channel_idx")
+      .on(table.workspaceId, table.slackChannelId)
+      .where(sql`${table.state} = 'active'`),
+    // Finding copy removals still to finish for the sweep.
+    index("slack_dm_sync_links_removing_idx")
+      .on(table.updatedAt)
+      .where(sql`${table.state} = 'removing'`),
+    check(
+      "slack_dm_sync_links_state_check",
+      sql`${table.state} in ${valueList(slackDmSyncLinkStates)}`,
+    ),
+    check("slack_dm_sync_links_channel_check", sql`char_length(${table.slackChannelId}) <= 64`),
+  ],
 );

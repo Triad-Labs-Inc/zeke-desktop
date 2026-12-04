@@ -674,3 +674,14 @@ export {
   setWorkspaceMessageRetention,
   type WorkspaceMessageRetentionSet,
 } from "./messageRetention.ts";
+export {
+  setSlackAllowDmSync,
+  SlackDmAccountMissing,
+  SlackDmMissingScopes,
+  SlackDmNotConnected,
+  SlackDmRemovalInProgress,
+  type SlackDmSyncDetails,
+  SlackDmSyncNotAllowed,
+  startSlackDmSync,
+  stopSlackDmSync,
+} from "./slackDmSync.ts";
