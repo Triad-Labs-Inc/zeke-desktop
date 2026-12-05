@@ -1167,6 +1167,42 @@ describe("the Members and Apps tabs", () => {
           const afterRefresh = yield* roster();
           assert.deepStrictEqual(namesOf(afterRefresh), ["Gus"]);
           assert.isFalse(afterRefresh.people[0]?.isGuest);
+          assert.isFalse(afterRefresh.people[0]?.hasEmail);
+          // Adding a confirmed email flips hasEmail from false to true -> shownChanged: true.
+          const emailAdded = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", {
+              name: "Gus",
+              fullMember: true,
+              isGuest: false,
+              email: "gus@example.invalid",
+            }),
+          });
+          assert.isTrue(emailAdded?.shownChanged);
+          assert.isTrue((yield* roster()).people[0]?.hasEmail);
+          // Changing to another confirmed email keeps hasEmail true -> shownChanged: false.
+          const emailChanged = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", {
+              name: "Gus",
+              fullMember: true,
+              isGuest: false,
+              email: "gus-new@example.invalid",
+            }),
+          });
+          assert.isFalse(emailChanged?.shownChanged);
+          // Clearing the email flips hasEmail back to false -> shownChanged: true.
+          const emailCleared = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", {
+              name: "Gus",
+              fullMember: true,
+              isGuest: false,
+              email: null,
+            }),
+          });
+          assert.isTrue(emailCleared?.shownChanged);
+          assert.isFalse((yield* roster()).people[0]?.hasEmail);
         }),
       ),
   );

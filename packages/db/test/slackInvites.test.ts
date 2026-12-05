@@ -13,12 +13,17 @@ import {
   findWorkspaceMember,
   InvalidGuestAccessEnd,
   listLiveWorkspaceInvites,
+  planWorkspaceSlackInvites,
   resendWorkspaceInvite,
   SlackPersonMissing,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import { slackPeople, users } from "../src/schema.ts";
-import { addWorkspaceMemberForTests, endGuestAccessForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  countUserEmailInvitesForTests,
+  endGuestAccessForTests,
+} from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 const newCodeHash = () => `test-hash-${crypto.randomUUID()}`;
@@ -222,10 +227,81 @@ describe("Slack email invites", () => {
           const fullCode = newCodeHash();
           const guestCode = newCodeHash();
           const expiredGuestCode = newCodeHash();
+          // Preflight with uppercase + lowercase duplicate UUIDs counts toSendCount without inserting rows.
+          const planned = yield* planWorkspaceSlackInvites(admin, {
+            people: [
+              {
+                slackPersonId: fullPersonId.toUpperCase(),
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+              {
+                slackPersonId: fullPersonId,
+                role: "guest",
+                guestAccessEndsAt: endsAt,
+              },
+              {
+                slackPersonId: slackGuestId.toUpperCase(),
+                role: "guest",
+                guestAccessEndsAt: endsAt,
+              },
+              {
+                slackPersonId: matchedActiveId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+              {
+                slackPersonId: emailActiveId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+              {
+                slackPersonId: noEmailId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+              {
+                slackPersonId: expiredGuestSlackId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+              {
+                slackPersonId: duplicateEmailId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+            ],
+          });
+          assert.deepStrictEqual(planned, {
+            alreadyMembers: ["Matched Owner", "Email Member"],
+            noEmail: ["No Mail Person"],
+            duplicateEmail: ["Alice Second Account"],
+            toSend: [
+              {
+                slackPersonId: fullPersonId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+              {
+                slackPersonId: slackGuestId,
+                role: "guest",
+                guestAccessEndsAt: endsAt,
+              },
+              {
+                slackPersonId: expiredGuestSlackId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+            ],
+          });
+          assert.strictEqual(yield* countUserEmailInvitesForTests(team.admin), 0);
+          assert.deepStrictEqual(yield* listLiveWorkspaceInvites(admin), []);
+
           const result = yield* createWorkspaceSlackInvites(admin, {
             people: [
               {
-                slackPersonId: fullPersonId,
+                // Uppercase UUID normalizes and deduplicates with the lowercase duplicate below.
+                slackPersonId: fullPersonId.toUpperCase(),
                 role: "member",
                 guestAccessEndsAt: null,
                 codeHash: fullCode,
@@ -425,7 +501,7 @@ describe("Slack email invites", () => {
           // None of the refused batches wrote any invite row.
           assert.deepStrictEqual(yield* listLiveWorkspaceInvites(owner), []);
 
-          // Fill the per-user hourly cap, then confirm createWorkspaceSlackInvites is blocked too.
+          // Fill the per-user hourly cap, then confirm both plan and create are blocked.
           const fill = Array.from({ length: emailInvitesPerUserWindow }, (_, i) => ({
             email: `cap-${i}@example.com`,
             codeHash: newCodeHash(),
@@ -435,6 +511,18 @@ describe("Slack email invites", () => {
             guestAccessEndsAt: null,
             recipients: fill,
           });
+          const plannedCapped = yield* Effect.flip(
+            planWorkspaceSlackInvites(owner, {
+              people: [
+                {
+                  slackPersonId: validId,
+                  role: "member",
+                  guestAccessEndsAt: null,
+                },
+              ],
+            }),
+          );
+          assert.instanceOf(plannedCapped, EmailInviteLimitReached);
           const capped = yield* Effect.flip(
             createWorkspaceSlackInvites(owner, {
               people: [

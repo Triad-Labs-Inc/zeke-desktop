@@ -108,19 +108,17 @@ const personBaseColumns = {
   matchedName: users.name,
   invited: invitedNow,
   isGuest: slackPeople.isGuest,
+  hasEmail: sql<boolean>`(${slackPeople.email} is not null)`,
 };
 
 /**
  * The columns a row of the tabs shows, for {@link toPersonRow}. Only includes
- * `hasEmail` and the `emailInviteId` correlated subquery when
- * `includeInviteDetails` is `true` (owners and admins), so regular members
- * never pay for the extra `workspace_invites` lookup.
+ * the `emailInviteId` correlated subquery when `includeInviteDetails` is `true`
+ * (owners and admins), so regular members never pay for the extra
+ * `workspace_invites` lookup.
  */
 export const personColumns = (includeInviteDetails: boolean) => ({
   ...personBaseColumns,
-  hasEmail: includeInviteDetails
-    ? sql<boolean>`(${slackPeople.email} is not null)`
-    : sql<boolean>`false`,
   emailInviteId: includeInviteDetails ? emailInviteIdNow : sql<string | null>`null`,
 });
 

@@ -1,4 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
+import { createWorkspaceEmailInvites, findWorkspaceMember } from "@zeke/db";
+import { countUserEmailInvitesForTests } from "@zeke/db/testing";
+import { emailInvitesPerUserWindow } from "@zeke/shared/inviteEmails";
 import {
   EmailInvitesDisabled,
   emailInviteTryLaterMessage,
@@ -15,13 +18,13 @@ import {
   workspaceSlackInvitesPath,
   workspaceSlackPeoplePath,
 } from "@zeke/shared";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Email, EmailSendError } from "../src/email/Email.ts";
 import { Invites } from "../src/Invites.ts";
 import { connectWorkspace, slackChangedFor, withSlackTeam } from "./slackTestTeam.ts";
 import { makeTestFetch } from "./testBetterAuth.ts";
-import { bearer, expectJson, jsonRequest, timeout } from "./testRoutes.ts";
+import { bearer, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
 
 describe("Slack email invite routes", () => {
   it.live(
@@ -134,7 +137,9 @@ describe("Slack email invite routes", () => {
               workspaceSlackInvitesPath(team.workspaceId),
               jsonRequest("POST", team.grace.token, {
                 people: [
-                  { slackPersonId: eveSlack.id, role: "member" },
+                  // Uppercase UUID + duplicate lowercase UUID deduplicate and still deliver cleanly.
+                  { slackPersonId: eveSlack.id.toUpperCase(), role: "member" },
+                  { slackPersonId: eveSlack.id, role: "guest", guestAccessEndsAt: futureEnd },
                   { slackPersonId: eveSecondSlack.id, role: "member" },
                   {
                     slackPersonId: gusSlack.id,
@@ -307,7 +312,12 @@ describe("Slack email invite routes", () => {
           );
           assert.strictEqual(team.recordedRooms.emailInviteAsks.length, asksBeforeInvalidDate);
 
-          // Workspace rate limit reached -> 429 and newly created invite row is revoked.
+          // Workspace rate limit reached -> 429, zero rows inserted (not even revoked),
+          // so the sender's cross-workspace hourly quota is not spent.
+          const adaRowsBeforeRateLimit = yield* onDatabase(
+            team.database,
+            countUserEmailInvitesForTests(team.ada.user.id),
+          );
           const liveBeforeRateLimit = yield* expectJson(
             yield* team.fetchSlack(workspaceInvitesPath(team.workspaceId), {
               headers: bearer(team.ada.token),
@@ -325,6 +335,12 @@ describe("Slack email invite routes", () => {
             ),
             429,
             TooManyEmailInvites,
+          );
+          team.recordedRooms.emailInviteAnswer.current = Effect.succeed(true);
+          assert.strictEqual(
+            yield* onDatabase(team.database, countUserEmailInvitesForTests(team.ada.user.id)),
+            adaRowsBeforeRateLimit,
+            "workspace rate-limit denial must not insert any invite row or spend user hourly quota",
           );
           const liveAfterRateLimit = yield* expectJson(
             yield* team.fetchSlack(workspaceInvitesPath(team.workspaceId), {
@@ -353,6 +369,127 @@ describe("Slack email invite routes", () => {
             ),
             409,
             EmailInvitesDisabled,
+          );
+
+          // Sender hourly cap reached -> 429 without spending workspace invite budget.
+          const adaMember = yield* onDatabase(
+            team.database,
+            findWorkspaceMember({ workspaceId: team.workspaceId, userId: team.ada.user.id }),
+          );
+          const alreadyByAda = yield* onDatabase(
+            team.database,
+            countUserEmailInvitesForTests(team.ada.user.id),
+          );
+          const remaining = emailInvitesPerUserWindow - alreadyByAda;
+          yield* onDatabase(
+            team.database,
+            createWorkspaceEmailInvites(adaMember, {
+              role: "member",
+              guestAccessEndsAt: null,
+              recipients: Array.from({ length: remaining }, (_, i) => ({
+                email: `ada-cap-${i}@example.invalid`,
+                codeHash: `cap-hash-${crypto.randomUUID()}`,
+              })),
+            }),
+          );
+          const asksBeforeSenderCap = team.recordedRooms.emailInviteAsks.length;
+          yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceSlackInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                people: [{ slackPersonId: eveSlack.id, role: "member" }],
+              }),
+            ),
+            429,
+            TooManyEmailInvites,
+          );
+          assert.strictEqual(
+            team.recordedRooms.emailInviteAsks.length,
+            asksBeforeSenderCap,
+            "sender hourly cap denial must not charge the workspace rate-limit window",
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "revokes unsent invite rows while keeping delivered rows live when delivery is interrupted mid-batch",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          team.slack.addUser({
+            id: "U0000INT01",
+            teamId: team.slack.teams.test.id,
+            realName: "Delivered First",
+            email: "delivered-first@example.invalid",
+          });
+          team.slack.addUser({
+            id: "U0000INT02",
+            teamId: team.slack.teams.test.id,
+            realName: "Blocked Second",
+            email: "blocked-second@example.invalid",
+          });
+          yield* connectWorkspace(team, team.ada);
+
+          const page = yield* expectJson(
+            yield* team.fetchSlack(`${workspaceSlackPeoplePath(team.workspaceId)}?tab=members`, {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackPeoplePage,
+          );
+          const first = page.people.find((p) => p.name === "Delivered First");
+          const second = page.people.find((p) => p.name === "Blocked Second");
+          assert.isDefined(first);
+          assert.isDefined(second);
+
+          const firstDelivered = yield* Deferred.make<void>();
+          const secondStarted = yield* Deferred.make<void>();
+          const blockingEmail = Email.of({
+            enabled: true,
+            send: (message) =>
+              message.to === "delivered-first@example.invalid"
+                ? Deferred.succeed(firstDelivered, undefined).pipe(
+                    Effect.as({ id: `email-${message.idempotencyKey}` }),
+                  )
+                : Deferred.succeed(secondStarted, undefined).pipe(Effect.andThen(Effect.never)),
+          });
+          const invites = Invites.fromDatabase(team.database, localServerOrigin, blockingEmail);
+          const adaMember = yield* onDatabase(
+            team.database,
+            findWorkspaceMember({ workspaceId: team.workspaceId, userId: team.ada.user.id }),
+          );
+
+          const fiber = yield* invites
+            .sendToSlackPeople(
+              adaMember,
+              {
+                people: [
+                  { slackPersonId: first.id, role: "member", guestAccessEndsAt: null },
+                  { slackPersonId: second.id, role: "member", guestAccessEndsAt: null },
+                ],
+              },
+              () => Effect.succeed(true),
+            )
+            .pipe(Effect.forkChild);
+
+          yield* Deferred.await(firstDelivered);
+          yield* Deferred.await(secondStarted);
+          // Let the completed first send's synchronous post-delivery `sentIds.add` run before interrupting.
+          yield* Effect.sleep("50 millis");
+          yield* Fiber.interrupt(fiber);
+
+          const live = yield* expectJson(
+            yield* team.fetchSlack(workspaceInvitesPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            InviteList,
+          );
+          assert.deepStrictEqual(
+            live.invites.map((invite) => invite.email),
+            ["delivered-first@example.invalid"],
           );
         }),
       ),

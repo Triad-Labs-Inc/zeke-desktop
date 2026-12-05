@@ -3,6 +3,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
 import { generalChannelName } from "@zeke/shared/channelNames";
 import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -528,9 +529,9 @@ export class InvalidGuestAccessEnd extends Schema.TaggedError<
 >()("InvalidGuestAccessEnd", {}) {}
 
 /** Whether `date` is later than Postgres' `now()`, the clock every check uses. */
-export const isInTheFuture = (tx: Transaction, date: Date) =>
+export const isInTheFuture = (db: EffectPgDatabase | Transaction, date: Date) =>
   Effect.gen(function* () {
-    const result = yield* tx
+    const result = yield* db
       .execute<{ is_future: boolean }>(
         sql`select ${date.toISOString()}::timestamptz > now() as is_future`,
       )

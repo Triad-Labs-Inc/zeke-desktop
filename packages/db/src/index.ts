@@ -147,7 +147,10 @@ export {
   type CreatedSlackInvite,
   type CreatedWorkspaceSlackInvites,
   createWorkspaceSlackInvites,
+  type PlannedWorkspaceSlackInvites,
+  planWorkspaceSlackInvites,
   type SlackInviteRecipient,
+  type SlackInviteSelection,
 } from "./slack/slackInvites.ts";
 export type {
   ChannelMessage,

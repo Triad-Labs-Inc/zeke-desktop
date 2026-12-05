@@ -1824,3 +1824,15 @@ export const deletedForTests = (outcome: MessageDeleteOutcome): Effect.Effect<De
   outcome.kind === "deleted"
     ? Effect.succeed(outcome)
     : Effect.die(new Error("The delete wants Slack first."));
+
+/** Counts all email invite rows (live or revoked) created by `userId`. For tests only. */
+export const countUserEmailInvitesForTests = (userId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ count: sql<number>`count(*)::int` })
+      .from(workspaceInvites)
+      .where(and(eq(workspaceInvites.createdBy, userId), isNotNull(workspaceInvites.email)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.count ?? 0;
+  });

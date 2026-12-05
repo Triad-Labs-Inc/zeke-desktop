@@ -733,6 +733,7 @@ export const saveSlackPersonFromEvent = (input: {
             onRoster: sql<boolean | null>`${isSlackRosterMember}`,
             listedApp: sql<boolean>`${isSlackListedApp}`,
             isGuest: slackPeople.isGuest,
+            hasEmail: sql<boolean>`(${slackPeople.email} is not null)`,
           })
           .from(slackPeople)
           .where(
@@ -757,7 +758,9 @@ export const saveSlackPersonFromEvent = (input: {
         const listedChanged =
           Boolean(before?.onRoster) !== Boolean(after?.onRoster) ||
           Boolean(before?.listedApp) !== Boolean(after?.listedApp) ||
-          (Boolean(after?.onRoster) && (before?.isGuest === true) !== (after?.isGuest === true));
+          (Boolean(after?.onRoster) &&
+            ((before?.isGuest === true) !== (after?.isGuest === true) ||
+              Boolean(before?.hasEmail) !== Boolean(after?.hasEmail)));
         return {
           workspaceId: connected.workspaceId,
           shownChanged: matchChanged || listedChanged || written.some((entry) => entry.isNew),

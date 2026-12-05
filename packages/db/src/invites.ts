@@ -145,15 +145,14 @@ interface EmailInviteInsertRow extends InviteRoleSpec {
   readonly slackPersonId?: string | null;
 }
 
-/** Locks the actor and verifies invite permissions, per-item roles, and optional future guest end dates. */
-const requireCanCreateInvites = (
-  tx: Transaction,
-  member: WorkspaceMember,
+/** Verifies invite permissions, per-item roles, and optional future guest end dates. */
+export const validateInviteRoleSpecs = (
+  db: EffectPgDatabase | Transaction,
+  actorRole: WorkspaceRole,
   items: ReadonlyArray<InviteRoleSpec>,
 ) =>
   Effect.gen(function* () {
-    const actor = yield* lockActor(tx, member);
-    if (!canManageInvites(actor.role) || items.some((i) => !canCreateInvite(actor.role, i.role))) {
+    if (!canManageInvites(actorRole) || items.some((i) => !canCreateInvite(actorRole, i.role))) {
       return yield* new WorkspaceRoleNotAllowed();
     }
     let earliestGuestEnd: Date | null = null;
@@ -166,11 +165,47 @@ const requireCanCreateInvites = (
         earliestGuestEnd = guestAccessEndsAt;
       }
     }
-    if (earliestGuestEnd !== null && !(yield* isInTheFuture(tx, earliestGuestEnd))) {
+    if (earliestGuestEnd !== null && !(yield* isInTheFuture(db, earliestGuestEnd))) {
       return yield* new InvalidGuestAccessEnd();
     }
+    return undefined;
+  });
+
+/** Locks the actor and verifies invite permissions, per-item roles, and optional future guest end dates. */
+const requireCanCreateInvites = (
+  tx: Transaction,
+  member: WorkspaceMember,
+  items: ReadonlyArray<InviteRoleSpec>,
+) =>
+  Effect.gen(function* () {
+    const actor = yield* lockActor(tx, member);
+    yield* validateInviteRoleSpecs(tx, actor.role, items);
     return actor;
   });
+
+/** Loads lowercased emails of active members in `workspaceId` matching `candidateEmails`. */
+export const loadActiveMemberEmails = (
+  db: EffectPgDatabase | Transaction,
+  workspaceId: string,
+  candidateEmails: ReadonlyArray<string>,
+) =>
+  candidateEmails.length === 0
+    ? Effect.succeed<ReadonlySet<string>>(new Set())
+    : db
+        .select({ email: sql<string>`lower(${users.email})` })
+        .from(workspaceMembers)
+        .innerJoin(users, eq(users.id, workspaceMembers.userId))
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            activeMember,
+            inArray(sql`lower(${users.email})`, candidateEmails),
+          ),
+        )
+        .pipe(
+          Effect.mapError(toDatabaseError),
+          Effect.map((rows) => new Set<string>(rows.map((row) => row.email))),
+        );
 
 /** Reads a user's display name inside a transaction, or `null` if deleted. */
 const readUserName = (tx: Transaction, userId: string) =>
@@ -186,6 +221,23 @@ const readUserName = (tx: Transaction, userId: string) =>
 /** Advisory lock namespace for per-user email invite rate limiting (follows 7301-7303). */
 const emailInviteUserLockNamespace = 7304;
 
+/** Counts email invite rows (live or revoked) created by `userId` within the hourly window. */
+export const countRecentUserEmailInvites = (db: EffectPgDatabase | Transaction, userId: string) =>
+  db
+    .select({ sentRecently: sql<number>`count(*)::int` })
+    .from(workspaceInvites)
+    .where(
+      and(
+        eq(workspaceInvites.createdBy, userId),
+        isNotNull(workspaceInvites.email),
+        sql`${workspaceInvites.createdAt} > now() - make_interval(secs => ${emailInviteWindowSeconds})`,
+      ),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([counts]) => counts?.sentRecently ?? 0),
+    );
+
 /** Enforces the cross-workspace per-user hourly cap, serialized after `lockActor`. */
 const enforceUserEmailInviteLimit = (tx: Transaction, userId: string, adding: number) =>
   adding <= 0
@@ -196,18 +248,8 @@ const enforceUserEmailInviteLimit = (tx: Transaction, userId: string, adding: nu
             sql`select pg_advisory_xact_lock(${emailInviteUserLockNamespace}, hashtext(${userId}))`,
           )
           .pipe(Effect.mapError(toDatabaseError));
-        const [counts] = yield* tx
-          .select({ sentRecently: sql<number>`count(*)::int` })
-          .from(workspaceInvites)
-          .where(
-            and(
-              eq(workspaceInvites.createdBy, userId),
-              isNotNull(workspaceInvites.email),
-              sql`${workspaceInvites.createdAt} > now() - make_interval(secs => ${emailInviteWindowSeconds})`,
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        if ((counts?.sentRecently ?? 0) + adding > emailInvitesPerUserWindow) {
+        const sentRecently = yield* countRecentUserEmailInvites(tx, userId);
+        if (sentRecently + adding > emailInvitesPerUserWindow) {
           return yield* new EmailInviteLimitReached();
         }
         return undefined;
@@ -416,26 +458,12 @@ export const loadWorkspaceEmailInviteContext = (
       return yield* new NotAWorkspaceMember();
     }
     const inviterName = yield* readUserName(tx, actor.userId);
-    const activeMemberRows =
-      candidateEmails.length === 0
-        ? []
-        : yield* tx
-            .select({ email: sql<string>`lower(${users.email})` })
-            .from(workspaceMembers)
-            .innerJoin(users, eq(users.id, workspaceMembers.userId))
-            .where(
-              and(
-                eq(workspaceMembers.workspaceId, member.workspaceId),
-                activeMember,
-                inArray(sql`lower(${users.email})`, candidateEmails),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
+    const activeEmailSet = yield* loadActiveMemberEmails(tx, member.workspaceId, candidateEmails);
     return {
       actor,
       workspaceName: workspace.name,
       inviterName,
-      activeEmailSet: new Set(activeMemberRows.map((row) => row.email)),
+      activeEmailSet,
     };
   });
 
