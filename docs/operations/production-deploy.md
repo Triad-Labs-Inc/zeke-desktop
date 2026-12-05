@@ -137,10 +137,9 @@ You need two zones in mind: `zeke.so`, whose DNS stays at Namecheap, and a
 **SaaS zone**: another domain of yours that is already on Cloudflare
 (its nameservers point at Cloudflare). The SaaS zone serves `work.zeke.so`
 for us; its own hostnames are not touched. Its name stays out of the
-repository: it is the GitHub variable `ZEKE_SAAS_ZONE` (step 6). It is not
-secret, though: the workflow's logs print it (variables are not masked, and
-the logs become public with the repository), and a DNS lookup of
-`work.zeke.so` shows it.
+repository: it is the GitHub secret `ZEKE_SAAS_ZONE` (step 6). Keeping it
+as a secret masks it in public workflow logs, though a DNS lookup of
+`work.zeke.so` still shows it.
 
 Why not something simpler: a Worker custom domain needs `zeke.so` itself on
 Cloudflare; a partial (CNAME) setup of `zeke.so` needs the Business plan;
@@ -286,11 +285,11 @@ A second OAuth client, in the same Google Cloud project as the local one.
    approval before it starts.
 2. **Deployment branches and tags**: **Selected branches and tags**, add
    `main`. The workflow also refuses any other ref itself.
-3. **Environment secrets** (**Add environment secret**):
+3. **Environment secrets** (**Add environment secret** — all seven are
+   stored as secrets so GitHub masks them in public workflow logs):
    - `CLOUDFLARE_API_TOKEN` (step 2.5)
    - `PLANETSCALE_API_TOKEN_ID` (step 1.3)
    - `PLANETSCALE_API_TOKEN` (step 1.3)
-4. **Environment variables** (**Add environment variable**):
    - `CLOUDFLARE_ACCOUNT_ID` (step 2.4)
    - `PLANETSCALE_ORGANIZATION` (step 1.1)
    - `INFISICAL_IDENTITY_ID` (step 5.4)

@@ -65,29 +65,16 @@ jobs:
     environment:
       name: production
       url: ${{ env.PUBLIC_URL }}
-    # The three long-lived secrets are in the Alchemy steps' own `env`,
-    # never the job's, so `pnpm install` and `typecheck` do not get them. Do
-    # not hoist them to the job. `id-token: write` cannot be limited to a
-    # step: any step of this job could ask for GitHub's OIDC token and log
-    # in to Infisical as the deploy identity (`INFISICAL_IDENTITY_ID` is on
-    # the job). What limits that is `allowBuilds` in pnpm-workspace.yaml:
-    # pnpm runs install scripts only for the packages listed there (today
-    # only `workerd`) and blocks all others.
+    # Every secret and account identifier stays in the Alchemy steps' own
+    # `env`, never the job's, so `pnpm install` and `typecheck` do not get
+    # them, and GitHub masks all of them in public workflow logs. Do not
+    # hoist them to the job. `id-token: write` cannot be limited to a step:
+    # what limits install-time access is `allowBuilds` in
+    # pnpm-workspace.yaml (pnpm runs install scripts only for the packages
+    # listed there, today only `workerd`, and blocks all others).
     permissions:
       contents: read
       id-token: write
-    env:
-      # Alchemy reads every credential from the environment in CI, never
-      # from a profile (GitHub sets CI=true). Environment variables are
-      # read here, in the job that declares the environment.
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
-      # Infisical: log in as this machine identity with GitHub's OIDC
-      # token, so no Infisical secret is stored in GitHub.
-      INFISICAL_IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
-      # The Cloudflare zone that serves work.zeke.so through Cloudflare for
-      # SaaS (apps/server/src/productionDomain.ts).
-      ZEKE_SAAS_ZONE: ${{ vars.ZEKE_SAAS_ZONE }}
     steps:
       - name: Refuse any ref but main
         if: github.ref != 'refs/heads/main'
@@ -135,13 +122,17 @@ jobs:
       # the plan that counts there is the one `alchemy deploy` prints.
       - name: Plan the prod stage
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PLANETSCALE_ORGANIZATION: ${{ secrets.PLANETSCALE_ORGANIZATION }}
+          INFISICAL_IDENTITY_ID: ${{ secrets.INFISICAL_IDENTITY_ID }}
+          ZEKE_SAAS_ZONE: ${{ secrets.ZEKE_SAAS_ZONE }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
           PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN }}
         run: |
           # Every credential is set, or the run stops here with its name.
           if [ -z "${ZEKE_SAAS_ZONE}" ]; then
-            echo "::error::The production environment has no ZEKE_SAAS_ZONE variable."
+            echo "::error::The production environment has no ZEKE_SAAS_ZONE secret."
             exit 1
           fi
           if ! pnpm exec alchemy provider check-env; then
@@ -177,6 +168,10 @@ jobs:
       - name: Deploy the prod stage
         if: inputs.action == 'deploy'
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PLANETSCALE_ORGANIZATION: ${{ secrets.PLANETSCALE_ORGANIZATION }}
+          INFISICAL_IDENTITY_ID: ${{ secrets.INFISICAL_IDENTITY_ID }}
+          ZEKE_SAAS_ZONE: ${{ secrets.ZEKE_SAAS_ZONE }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
           PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN }}
