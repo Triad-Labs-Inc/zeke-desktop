@@ -60,6 +60,13 @@ export const refusalStatuses = {
   SlackDmSyncDisabled: 403,
   SlackDmScopesMissing: 409,
   SlackDmSyncRemoving: 409,
+  SlackSharedChannelsDisabled: 403,
+  SlackSharedChannelsScopesMissing: 409,
+  SlackSharedChannelPlanRequired: 409,
+  SlackSharedChannelRestricted: 403,
+  SlackSharedChannelInvalidEmail: 400,
+  SlackSharedChannelTryLater: 429,
+  SlackSharedChannelFailed: 409,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

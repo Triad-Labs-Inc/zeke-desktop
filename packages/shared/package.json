@@ -47,6 +47,7 @@
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",
     "./slackPictures": "./src/slackPictures.ts",
     "./slackReadMarks": "./src/slackReadMarks.ts",
+    "./slackSharedChannels": "./src/slackSharedChannels.ts",
     "./slackText": "./src/slackText.ts",
     "./storagePool": "./src/storagePool.ts",
     "./threadSummaries": "./src/threadSummaries.ts",

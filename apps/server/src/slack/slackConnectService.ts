@@ -42,7 +42,7 @@ import {
   grantsEmojiRead,
   grantsReadMarks,
   slackAuthorizeUrl,
-  slackBotScopes,
+  slackBotScopesToAsk,
   slackRedirectUri,
   slackUserScopesToAsk,
 } from "./slackOAuth.ts";
@@ -166,6 +166,15 @@ const toConnection = (input: {
                   },
                   ...(botView.canApprove && details.workspace.status === "connected"
                     ? { canApproveBot: true }
+                    : {}),
+                  ...(details.workspace.status === "connected"
+                    ? {
+                        sharedChannels: {
+                          enabled: details.workspace.allowSharedChannels,
+                          hasScopes: details.workspace.hasSharedChannelScopes,
+                          ...(canManage ? { canChange: true as const } : {}),
+                        },
+                      }
                     : {}),
                 }),
           },
@@ -299,12 +308,15 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
       }
       const state = yield* generateOneTimeValue;
       const requestDms = request.purpose === "own" && request.dms === true;
+      const requestSharedChannels =
+        setUp.botOn && request.purpose === "workspace" && request.sharedChannels === true;
       const started = yield* run(
         startSlackConnectAttempt(member, {
           purpose: request.purpose,
           desktopBuild: request.desktopBuild,
           stateHash: yield* hashOneTimeValue(state),
           requestDms,
+          requestSharedChannels,
         }),
       ).pipe(
         Effect.catchTags({
@@ -318,7 +330,13 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
       // server with `SLACK_BOT=on`, which names the Slack workspace
       // already connected (approving Zeke Sync re-runs the connection
       // there); with it off, the address is as it was before the bot.
+      // Incremental Slack Connect bot scopes are requested only when the
+      // admin explicitly opts in (`sharedChannels: true`) or reconnects a
+      // workspace that already enabled or granted them.
       const askBot = setUp.botOn && request.purpose === "workspace";
+      const askSharedChannels =
+        askBot &&
+        (requestSharedChannels || started.allowSharedChannels || started.botHasSharedChannelScopes);
       // `emoji:read` only for an owner or admin, and only for a
       // connection made for importing the emoji or by someone who
       // granted it before (connecting again without it must not lose
@@ -341,7 +359,7 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
           state,
           redirectUri,
           scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn, askEmoji, askDms),
-          ...(askBot ? { botScopes: slackBotScopes } : {}),
+          ...(askBot ? { botScopes: slackBotScopesToAsk(askSharedChannels) } : {}),
           team: request.purpose === "own" || askBot ? started.connectedTeamId : null,
         }),
         attemptId: started.attemptId,

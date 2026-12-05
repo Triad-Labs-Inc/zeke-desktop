@@ -25,9 +25,11 @@ import {
   slackBotEvents,
   slackBotInviteScopes,
   slackBotScopes,
+  slackBotScopesToAsk,
   slackEmojiScopes,
   slackReadMarkScopes,
   slackRequiredUserScopes,
+  slackSharedChannelBotScopes,
   slackUserScopesToAsk,
 } from "../src/slack/slackOAuth.ts";
 import { asksDmScopes } from "../src/slack/slackDmSync.ts";
@@ -433,7 +435,12 @@ describe("the app's settings file", () => {
   });
 
   it("has the bot Zeke Sync with exactly the code's bot scopes, and no token rotation", () => {
-    assert.deepStrictEqual(scopesOf("bot"), [...slackBotScopes]);
+    assert.deepStrictEqual(scopesOf("bot"), [...slackBotScopesToAsk(true)]);
+    assert.deepStrictEqual(slackBotScopesToAsk(false), [...slackBotScopes]);
+    assert.deepStrictEqual(slackBotScopesToAsk(true), [
+      ...slackBotScopes,
+      ...slackSharedChannelBotScopes,
+    ]);
     assert.match(
       manifest,
       /\nfeatures:\n {2}bot_user:\n {4}display_name: Zeke Sync\n {4}always_online: false\n/,

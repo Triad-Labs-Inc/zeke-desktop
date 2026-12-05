@@ -1,6 +1,8 @@
 import type { TokensRevokedEvent } from "@slack/types";
 import type { SlackChannelEvent, SlackPeopleListing } from "@zeke/db";
 import {
+  channelNameMaxLength,
+  CreateSlackSharedChannelRequest,
   DisconnectOwnSlackRequest,
   FinishSlackConnectRequest,
   InvalidWorkspaceRequest,
@@ -8,6 +10,7 @@ import {
   MatchSlackPersonRequest,
   SetSlackAllowDmSyncRequest,
   SetSlackAutoSyncRequest,
+  SetSlackSharedChannelsRequest,
   SlackAutoSyncAction,
   SlackAutoSyncDone,
   SlackAutoSyncList,
@@ -34,6 +37,7 @@ import {
   slackPeopleReloadMaxSize,
   SlackPersonMatched,
   SlackReadsChecked,
+  SlackSharedChannelCreated,
   StartSlackConnectRequest,
   StopSlackDmSyncRequest,
 } from "@zeke/shared";
@@ -43,6 +47,7 @@ import { Effect, Option, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../Auth.ts";
+import { toChannel } from "../channelLists.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -133,6 +138,15 @@ const encodeLinkBotAdded = HttpServerResponse.schemaJson(SlackLinkBotAdded);
 const encodeReadsChecked = HttpServerResponse.schemaJson(SlackReadsChecked);
 const encodeAutoSyncList = HttpServerResponse.schemaJson(SlackAutoSyncList);
 const encodeAutoSyncDone = HttpServerResponse.schemaJson(SlackAutoSyncDone);
+const encodeSharedChannelCreated = HttpServerResponse.schemaJson(SlackSharedChannelCreated);
+
+const invalidSharedChannelsRequest = new InvalidWorkspaceRequest({
+  message: "Say whether shared channels are enabled.",
+});
+
+const invalidCreateSharedChannelRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "name": "…", "recipientEmail": "…", "visibility": "private" | "public" } with a name of 1 to ${channelNameMaxLength} lowercase letters, digits, - and _, starting with a letter or digit, and a valid email address.`,
+});
 
 const invalidAllowDmSyncRequest = new InvalidWorkspaceRequest({
   message: "Say whether members are allowed to sync their Slack DMs.",
@@ -649,6 +663,55 @@ const stopDmSync = (rawWorkspaceId: string) =>
   });
 
 /**
+ * `PUT /api/workspaces/<id>/slack/shared-channels`: owners and admins turn
+ * Slack Connect shared channels on or off for the workspace. 404 when
+ * `SLACK_BOT=off`. Answers the connection.
+ */
+const setSharedChannels = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const slack = yield* Slack;
+    if (!slack.botOn) {
+      return HttpServerResponse.text("Not found", { status: 404 });
+    }
+    const body = yield* decodeJsonBody(SetSlackSharedChannelsRequest, invalidSharedChannelsRequest);
+    const { changed } = yield* slack.setSharedChannels(member, body.enabled);
+    if (changed) {
+      yield* tellSlackChanged(member.workspaceId, false);
+    }
+    return yield* encodeConnection(yield* slack.connection(member), privateResponse);
+  });
+
+/**
+ * `POST /api/workspaces/<id>/slack/shared-channels`: owners and admins create
+ * a new Slack Connect shared channel, invite the external recipient, and link
+ * it to a new Zeke channel immediately. 404 when `SLACK_BOT=off`.
+ */
+const createSharedChannel = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const slack = yield* Slack;
+    if (!slack.botOn) {
+      return HttpServerResponse.text("Not found", { status: 404 });
+    }
+    const body = yield* decodeJsonBody(
+      CreateSlackSharedChannelRequest,
+      invalidCreateSharedChannelRequest,
+    );
+    const made = yield* slack.createSharedChannel(member, body);
+    yield* tellNotesChanged(member, made.addedUserIds, { membersChanged: false });
+    yield* tellSlackChanged(member.workspaceId, true);
+    return yield* encodeSharedChannelCreated(
+      {
+        _tag: "SlackSharedChannelCreated",
+        channel: toChannel(made.channel),
+        linkId: made.linkId,
+      },
+      privateResponse,
+    );
+  });
+
+/**
  * The route for a path under `/api/workspaces/<id>/slack`, `segments`
  * being the segments after `slack`.
  */
@@ -703,6 +766,15 @@ export const routeWorkspaceSlack = (
       return answerFailures(startDmSync(rawWorkspaceId));
     }
     return second === "stop" ? answerFailures(stopDmSync(rawWorkspaceId)) : undefined;
+  }
+  if (item === "shared-channels") {
+    if (second !== undefined || third !== undefined) {
+      return undefined;
+    }
+    if (method === "PUT") {
+      return answerFailures(setSharedChannels(rawWorkspaceId));
+    }
+    return method === "POST" ? answerFailures(createSharedChannel(rawWorkspaceId)) : undefined;
   }
   if (item === "links") {
     if (third === "bot" && second !== undefined) {
@@ -1011,6 +1083,28 @@ const FileRemovedEvent = Schema.Struct({
 });
 
 const decodeFileRemovedEvent = Schema.decodeUnknownOption(FileRemovedEvent);
+
+/**
+ * `shared_channel_invite_accepted` and `shared_channel_invite_declined`:
+ * Slack Connect external invite status updates delivered to the bot.
+ */
+const SharedChannelInviteEvent = Schema.Struct({
+  event: Schema.Struct({
+    type: Schema.Literals(["shared_channel_invite_accepted", "shared_channel_invite_declined"]),
+    approval_required: Schema.optional(Schema.Boolean),
+    invite: Schema.optional(
+      Schema.Struct({
+        id: Schema.optional(Schema.String),
+        channel: Schema.optional(Schema.Struct({ id: Schema.optional(Schema.String) })),
+      }),
+    ),
+    channel: Schema.optional(
+      Schema.Union([Schema.String, Schema.Struct({ id: Schema.optional(Schema.String) })]),
+    ),
+  }),
+});
+
+const decodeSharedChannelInviteEvent = Schema.decodeUnknownOption(SharedChannelInviteEvent);
 
 const UrlVerification = Schema.Struct({
   type: Schema.Literal("url_verification"),
@@ -1413,6 +1507,33 @@ const slackEvents = Effect.gen(function* () {
           teamId,
           slackFileId: removed.value.event.file_id,
           kind: removed.value.event.type === "file_deleted" ? "deleted" : "unshared",
+        }),
+      );
+    }
+  } else if (
+    envelope.value.event.type === "shared_channel_invite_accepted" ||
+    envelope.value.event.type === "shared_channel_invite_declined"
+  ) {
+    const inviteEvent = decodeSharedChannelInviteEvent(json);
+    if (Option.isSome(inviteEvent)) {
+      const event = inviteEvent.value.event;
+      // When `approval_required: true`, the recipient accepted but admin approval
+      // is still pending; keep waiting until `channel_shared` confirms approval
+      // (so a later admin `shared_channel_invite_declined` is not ignored).
+      if (event.type === "shared_channel_invite_accepted" && event.approval_required === true) {
+        return received;
+      }
+      const slackInviteId = event.invite?.id;
+      const slackChannelId =
+        typeof event.channel === "string"
+          ? event.channel
+          : (event.channel?.id ?? event.invite?.channel?.id);
+      yield* tellSlackChangedAfter(
+        slack.sharedInviteResolved({
+          teamId,
+          ...(slackInviteId === undefined ? {} : { slackInviteId }),
+          ...(slackChannelId === undefined ? {} : { slackChannelId }),
+          outcome: event.type === "shared_channel_invite_accepted" ? "accepted" : "declined",
         }),
       );
     }

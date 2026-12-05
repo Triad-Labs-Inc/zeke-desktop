@@ -1,0 +1,553 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0a59725d-4f23-470b-9dc5-d394b963d2b1",
+  "prevIds": [
+    "ea916f1f-0f09-49ae-80cb-683a35abd875"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_shared_invites"
+      ],
+      "writes": [
+        "s|tbl|public.slack_shared_invites",
+        "n|tbl|public.slack_shared_invites",
+        "e|tbl|public.slack_shared_invites",
+        "n|rel|public.slack_shared_invites",
+        "n|type|public.slack_shared_invites",
+        "n|rel|public.slack_shared_invites_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_oauth_attempts",
+        "request_shared_channels"
+      ],
+      "writes": [
+        "s|col|public.slack_oauth_attempts.request_shared_channels",
+        "n|col|public.slack_oauth_attempts.request_shared_channels",
+        "e|col|public.slack_oauth_attempts.request_shared_channels"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_workspaces",
+        "allow_shared_channels"
+      ],
+      "writes": [
+        "s|col|public.slack_workspaces.allow_shared_channels",
+        "n|col|public.slack_workspaces.allow_shared_channels",
+        "e|col|public.slack_workspaces.allow_shared_channels"
+      ],
+      "reads": [
+        "n|tbl|public.slack_workspaces",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_shared_invites",
+        "slack_shared_invites_workspace_invite_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_shared_invites_workspace_invite_idx",
+        "n|idx|public.slack_shared_invites_workspace_invite_idx",
+        "e|idx|public.slack_shared_invites_workspace_invite_idx",
+        "n|rel|public.slack_shared_invites_workspace_invite_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_shared_invites",
+        "n|sch|public",
+        "n|col|public.slack_shared_invites.workspace_id",
+        "n|col|public.slack_shared_invites.slack_invite_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_shared_invites",
+        "slack_shared_invites_link_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_shared_invites_link_idx",
+        "n|idx|public.slack_shared_invites_link_idx",
+        "e|idx|public.slack_shared_invites_link_idx",
+        "n|rel|public.slack_shared_invites_link_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_shared_invites",
+        "n|sch|public",
+        "n|col|public.slack_shared_invites.link_id",
+        "n|col|public.slack_shared_invites.created_at",
+        "n|col|public.slack_shared_invites.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_shared_invites"
+      ],
+      "writes": [
+        "s|fk|public.slack_shared_invites.slack_shared_invites_workspace_id_workspaces_id_fkey",
+        "n|fk|public.slack_shared_invites.slack_shared_invites_workspace_id_workspaces_id_fkey",
+        "e|fk|public.slack_shared_invites.slack_shared_invites_workspace_id_workspaces_id_fkey",
+        "n|con|public.slack_shared_invites.slack_shared_invites_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_shared_invites",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.slack_shared_invites.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_shared_invites"
+      ],
+      "writes": [
+        "s|fk|public.slack_shared_invites.slack_shared_invites_link_id_slack_links_id_fkey",
+        "n|fk|public.slack_shared_invites.slack_shared_invites_link_id_slack_links_id_fkey",
+        "e|fk|public.slack_shared_invites.slack_shared_invites_link_id_slack_links_id_fkey",
+        "n|con|public.slack_shared_invites.slack_shared_invites_link_id_slack_links_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_shared_invites",
+        "n|sch|public",
+        "n|tbl|public.slack_links",
+        "n|sch|public",
+        "n|col|public.slack_shared_invites.link_id",
+        "n|col|public.slack_links.id",
+        "e|uniqueness|public.slack_links.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_shared_invites"
+      ],
+      "writes": [
+        "s|fk|public.slack_shared_invites.slack_shared_invites_invited_by_users_id_fkey",
+        "n|fk|public.slack_shared_invites.slack_shared_invites_invited_by_users_id_fkey",
+        "e|fk|public.slack_shared_invites.slack_shared_invites_invited_by_users_id_fkey",
+        "n|con|public.slack_shared_invites.slack_shared_invites_invited_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_shared_invites",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.slack_shared_invites.invited_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_shared_invites",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "request_shared_channels",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "link_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_invite_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "recipient_email",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "invited_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "resolved_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "allow_shared_channels",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_workspace_invite_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_invite_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_link_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "link_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_link_id_slack_links_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "link_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "slack_links",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_invited_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "invited_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_status_check",
+        "value": "\"status\" in ('pending', 'accepted', 'declined')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_resolved_check",
+        "value": "(\"status\" = 'pending') = (\"resolved_at\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_shared_invites",
+        "name": "slack_shared_invites_lengths_check",
+        "value": "char_length(\"slack_invite_id\") between 1 and 64 and char_length(\"recipient_email\") between 3 and 254",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -35,6 +35,11 @@ import {
   workspaces,
 } from "./schema.ts";
 import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
+import {
+  type SlackSharedInviteDetails,
+  latestSharedInviteOf,
+  sharedInviteOf,
+} from "./slack/slackSharedInviteRows.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
 import {
   activeMember,
@@ -209,6 +214,8 @@ export interface ChannelOfMember {
      * left out otherwise.
      */
     readonly botPosts?: boolean;
+    /** Latest Slack Connect external invite sent from Zeke; left out when none exists. */
+    readonly sharedInvite?: SlackSharedInviteDetails;
   } | null;
   /**
    * How long it keeps messages (`messageRetention.ts`): its own choice
@@ -228,6 +235,15 @@ export interface ChannelListOptions {
    * the statement reads nothing of the bot.
    */
   readonly slackBot?: boolean;
+}
+
+/** Internal read options carrying per-query privacy gates. */
+interface ChannelReadOptions extends ChannelListOptions {
+  /**
+   * Whether to include `slack.sharedInvite` for linked channels the caller is
+   * in. Never enabled for public-channel browsing or for guests.
+   */
+  readonly includeSharedInvite?: boolean;
 }
 
 /** A person in a channel, as the channel's member list shows them. */
@@ -266,7 +282,7 @@ export const channelListQuery = (
   workspaceId: string,
   userId: string,
   filter: SQL | undefined,
-  options: ChannelListOptions = {},
+  options: ChannelReadOptions = {},
 ) => {
   const memberCounts = db
     .select({
@@ -325,6 +341,11 @@ export const channelListQuery = (
         ) end`,
         // Only for a linked channel: one row from the end of its copies' index.
         slackHistory: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
+        // Only for a linked channel the caller is in (when allowed): one row from its shared invites' index.
+        slackSharedInvite:
+          options.includeSharedInvite === true
+            ? sql<unknown>`case when ${slackLinks.id} is null or ${channelMembers.userId} is null then null else ${latestSharedInviteOf(slackLinks.id, slackLinks.workspaceId)} end`
+            : sql<null>`null`,
         // `slackSyncOf`'s `bot_can_post` on a synced channel (change both
         // together), only with the bot on: the connected row's primary key,
         // for a linked channel.
@@ -392,7 +413,7 @@ const selectChannels = (
   workspaceId: string,
   userId: string,
   filter: SQL | undefined,
-  options: ChannelListOptions,
+  options: ChannelReadOptions,
 ) =>
   channelListQuery(db, workspaceId, userId, filter, options).pipe(
     Effect.mapError(toDatabaseError),
@@ -401,24 +422,29 @@ const selectChannels = (
         ({
           slackChannelName,
           slackHistory,
+          slackSharedInvite,
           slackSynced,
           slackBotPosts,
           retentionOwn,
           retentionKeep,
           ...row
-        }): ChannelOfMember => ({
-          ...row,
-          messageRetention: { own: retentionOwn, keep: retentionKeep },
-          slack:
-            slackChannelName === null
-              ? null
-              : {
-                  channelName: slackChannelName,
-                  history: historyStatusOf(slackHistory),
-                  synced: slackSynced,
-                  ...(slackBotPosts === null ? {} : { botPosts: slackBotPosts }),
-                },
-        }),
+        }): ChannelOfMember => {
+          const sharedInvite = sharedInviteOf(slackSharedInvite);
+          return {
+            ...row,
+            messageRetention: { own: retentionOwn, keep: retentionKeep },
+            slack:
+              slackChannelName === null
+                ? null
+                : {
+                    channelName: slackChannelName,
+                    history: historyStatusOf(slackHistory),
+                    synced: slackSynced,
+                    ...(slackBotPosts === null ? {} : { botPosts: slackBotPosts }),
+                    ...(sharedInvite === null ? {} : { sharedInvite }),
+                  },
+          };
+        },
       ),
     ),
   );
@@ -429,7 +455,7 @@ export const readChannel = (
   workspaceId: string,
   userId: string,
   channelId: string,
-  options: ChannelListOptions,
+  options: ChannelReadOptions,
 ) =>
   Effect.gen(function* () {
     const [channel] = yield* selectChannels(
@@ -654,7 +680,11 @@ export const listChannelsOf = (
       member.workspaceId,
       member.userId,
       isNotNull(channelMembers.userId),
-      options,
+      {
+        ...options,
+        // Guests never see external Slack Connect invite metadata (`recipientEmail`).
+        includeSharedInvite: member.role !== "guest",
+      },
     );
   }).pipe(Effect.withSpan("listChannelsOf"));
 
@@ -682,7 +712,8 @@ export const listPublicChannels = (
       member.workspaceId,
       member.userId,
       eq(channels.visibility, "public"),
-      options,
+      // Never expose external invite metadata while browsing public channels.
+      { ...options, includeSharedInvite: false },
     );
   }).pipe(Effect.withSpan("listPublicChannels"));
 
@@ -769,7 +800,10 @@ export const renameChannel = (
             )
             .pipe(Effect.mapError(toDatabaseError), Effect.mapError(nameInUseOr))
         );
-        return yield* readChannel(tx, access.workspaceId, actor.userId, access.channelId, options);
+        return yield* readChannel(tx, access.workspaceId, actor.userId, access.channelId, {
+          ...options,
+          includeSharedInvite: actor.role !== "guest",
+        });
       }),
     );
   }).pipe(Effect.withSpan("renameChannel"));

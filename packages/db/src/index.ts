@@ -729,3 +729,15 @@ export {
   listSlackDmRemovals,
   type RemovedDmChannelChange,
 } from "./slack/slackDmRemoval.ts";
+export {
+  createSlackSharedChannelLink,
+  type PreparedSlackSharedChannel,
+  prepareSlackSharedChannel,
+  resolveSlackSharedInvite,
+  setSlackAllowSharedChannels,
+  type SlackSharedChannelLinkMade,
+  SlackSharedMissingScopes,
+  SlackSharedNotConnected,
+  SlackSharedNotEnabled,
+} from "./slack/slackSharedChannels.ts";
+export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";

@@ -713,6 +713,25 @@ const PostMessageAnswer = Schema.Struct({ ok: Schema.Literal(true), ts: Schema.S
 /** An answer of which only `ok` is read. */
 const OkAnswer = Schema.Struct({ ok: Schema.Literal(true) });
 
+/** `conversations.create`'s answer (https://docs.slack.dev/reference/methods/conversations.create). */
+const CreateChannelAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  channel: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    is_private: Schema.optional(Schema.Boolean),
+    created: Schema.optional(Schema.Unknown),
+    creator: Schema.optional(Schema.Unknown),
+  }),
+});
+
+/** `conversations.inviteShared`'s answer (https://docs.slack.dev/reference/methods/conversations.inviteShared). */
+const InviteSharedAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  invite_id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  is_legacy_shared_channel: Schema.optional(Schema.Boolean),
+});
+
 const ChannelInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   channel: Schema.Struct({
@@ -1117,6 +1136,52 @@ export interface SlackApi {
     token: Redacted.Redacted,
     input: { readonly slackChannelId: string; readonly slackUserId: string },
   ) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `conversations.create`: creates a public or private Slack channel.
+   * User token scopes: `channels:write` (public), `groups:write` (private).
+   * Bot token scopes: `channels:manage` (public), `groups:write` (private)
+   * (https://docs.slack.dev/reference/methods/conversations.create).
+   */
+  readonly createChannel: (
+    token: Redacted.Redacted,
+    input: { readonly name: string; readonly isPrivate: boolean },
+  ) => Effect.Effect<
+    {
+      readonly slackChannelId: string;
+      readonly name: string;
+      readonly isPrivate: boolean;
+      readonly createdSeconds: number | null;
+      readonly creatorSlackUserId: string | null;
+    },
+    SlackCallFailure
+  >;
+  /**
+   * `conversations.archive`: archives a Slack channel (used for best-effort
+   * cleanup if creating a shared channel fails before the invite is sent).
+   * `already_archived` is treated as success
+   * (https://docs.slack.dev/reference/methods/conversations.archive).
+   */
+  readonly archiveChannel: (
+    token: Redacted.Redacted,
+    slackChannelId: string,
+  ) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `conversations.inviteShared`: sends a Slack Connect external channel
+   * invitation to one email address. Bot-token-only (`xoxb-`) requiring
+   * `conversations.connect:write`, with the bot already in the channel
+   * (https://docs.slack.dev/reference/methods/conversations.inviteShared).
+   */
+  readonly inviteShared: (
+    token: Redacted.Redacted,
+    input: {
+      readonly slackChannelId: string;
+      readonly email: string;
+      readonly externalLimited?: boolean;
+    },
+  ) => Effect.Effect<
+    { readonly inviteId: string; readonly isLegacySharedChannel: boolean },
+    SlackCallFailure
+  >;
   /**
    * `chat.postMessage` as the token's own person, answering the message's
    * `ts`: `text` is mrkdwn already escaped (`zekeTextToSlack`), posted
@@ -1601,6 +1666,59 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         (failure) => failure instanceof SlackRefused && failure.code === "already_in_channel",
         () => Effect.void,
       ),
+    ),
+  createChannel: (token, input) =>
+    callSlack(
+      fetch,
+      "conversations.create",
+      { kind: "token", token },
+      { name: input.name, is_private: input.isPrivate ? "true" : "false" },
+      CreateChannelAnswer,
+    ).pipe(
+      Effect.map(({ channel }) => ({
+        slackChannelId: channel.id,
+        name: channel.name,
+        isPrivate: channel.is_private ?? input.isPrivate,
+        createdSeconds:
+          typeof channel.created === "number" &&
+          Number.isSafeInteger(channel.created) &&
+          channel.created > 0 &&
+          channel.created <= 32_503_680_000
+            ? channel.created
+            : null,
+        creatorSlackUserId: typeof channel.creator === "string" ? channel.creator : null,
+      })),
+    ),
+  archiveChannel: (token, slackChannelId) =>
+    callSlack(
+      fetch,
+      "conversations.archive",
+      { kind: "token", token },
+      { channel: slackChannelId },
+      OkAnswer,
+    ).pipe(
+      Effect.asVoid,
+      Effect.catchIf(
+        (failure) => failure instanceof SlackRefused && failure.code === "already_archived",
+        () => Effect.void,
+      ),
+    ),
+  inviteShared: (token, input) =>
+    callSlack(
+      fetch,
+      "conversations.inviteShared",
+      { kind: "token", token },
+      {
+        channel: input.slackChannelId,
+        emails: input.email,
+        external_limited: input.externalLimited === false ? "false" : "true",
+      },
+      InviteSharedAnswer,
+    ).pipe(
+      Effect.map((answer) => ({
+        inviteId: answer.invite_id,
+        isLegacySharedChannel: answer.is_legacy_shared_channel === true,
+      })),
     ),
   postMessage: (token, input) =>
     callSlack(

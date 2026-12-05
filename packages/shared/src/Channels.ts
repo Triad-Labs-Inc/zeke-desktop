@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
 import { slackHistoryFailures, slackHistoryWaitings } from "./slackHistoryFailures.ts";
+import { slackSharedInviteStatuses } from "./slackSharedChannels.ts";
 import { RetentionChoice, WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -104,6 +105,21 @@ export const SlackHistory = Schema.Struct({
 export type SlackHistory = typeof SlackHistory.Type;
 
 /**
+ * Latest Slack Connect external invite sent from Zeke for a linked channel:
+ * `pending` while waiting for `recipientEmail` to accept, `accepted` once
+ * accepted or shared, or `declined` if the recipient organization declined.
+ * Timestamps are ISO 8601 strings; Slack's own invite id is never exposed.
+ */
+export const SlackSharedInvite = Schema.Struct({
+  recipientEmail: Schema.String,
+  status: Schema.Literals(slackSharedInviteStatuses),
+  createdAt: Schema.String,
+  resolvedAt: Schema.NullOr(Schema.String),
+});
+
+export type SlackSharedInvite = typeof SlackSharedInvite.Type;
+
+/**
  * A channel as the signed-in person sees it. With their workspace role,
  * these are the inputs the channel functions in `workspacePermissions.ts`
  * need, so the window can choose its buttons from this alone.
@@ -145,6 +161,12 @@ export const Channel = Schema.TaggedStruct("Channel", {
          * before it, which reads as no: nothing may promise the bot.
          */
         botPosts: Schema.optionalKey(Schema.Boolean),
+        /**
+         * Latest Slack Connect external invite sent from Zeke for this channel,
+         * or `null` when none exists. Optional, so an answer from a server
+         * before it still reads.
+         */
+        sharedInvite: Schema.optionalKey(Schema.NullOr(SlackSharedInvite)),
       }),
     ),
   ),
