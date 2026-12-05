@@ -19,6 +19,7 @@ describe("slackSharedChannels helpers and schemas", () => {
   it("checks bot and user scopes for Slack Connect shared channels", () => {
     assert.deepStrictEqual(slackSharedChannelBotScopes, [
       "conversations.connect:write",
+      "conversations.connect:manage",
       "channels:manage",
       "groups:write",
     ]);

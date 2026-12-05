@@ -284,10 +284,11 @@ export const StartSlackConnectRequest = Schema.Struct({
   dms: Schema.optionalKey(Schema.Boolean),
   /**
    * Also ask Slack for the incremental Slack Connect bot scopes
-   * (`conversations.connect:write`, `channels:manage`, `groups:write`) on a
-   * `workspace` connection (`SLACK_BOT=on`), and enable shared channels once
-   * finished with those scopes. Ignored for `own`, when `SLACK_BOT=off`, and
-   * by a server from before it.
+   * (`conversations.connect:write`, `conversations.connect:manage`,
+   * `channels:manage`, `groups:write`) on a `workspace` connection
+   * (`SLACK_BOT=on`), and enable shared channels once finished with those
+   * scopes. Ignored for `own`, when `SLACK_BOT=off`, and by a server from
+   * before it.
    */
   sharedChannels: Schema.optionalKey(Schema.Boolean),
 });

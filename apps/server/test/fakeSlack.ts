@@ -140,7 +140,7 @@ export const fakeBotScopes =
   "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history,users:read";
 
 /** The bot's scopes including incremental Slack Connect shared-channel scopes. */
-export const fakeSharedBotScopes = `${fakeBotScopes},conversations.connect:write,channels:manage,groups:write`;
+export const fakeSharedBotScopes = `${fakeBotScopes},conversations.connect:write,conversations.connect:manage,channels:manage,groups:write`;
 
 /** The stand-in's bot user of a team (Zeke Sync's), and the bot's id. */
 export const fakeBotUserId = (teamId: string) => `U0BOT${teamId.slice(-6)}`;

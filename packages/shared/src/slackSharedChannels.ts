@@ -9,10 +9,12 @@ import { grantedScopeSet } from "./slackDms.ts";
  *
  * `conversations.inviteShared` is bot-token-only (`xoxb-`) in Slack's API
  * and requires `conversations.connect:write`, with the bot in the channel.
- * Creating a channel as the Zeke Sync bot fallback additionally requires
- * `channels:manage` (public) and `groups:write` (private). All three are
- * requested incrementally only when an owner or admin opts in to shared
- * channels (`sharedChannels: true` on workspace OAuth).
+ * Subscribing to `shared_channel_invite_declined` additionally requires
+ * `conversations.connect:manage` in Slack's app manifest. Creating a channel
+ * as the Zeke Sync bot fallback additionally requires `channels:manage`
+ * (public) and `groups:write` (private). All four are requested incrementally
+ * only when an owner or admin opts in to shared channels (`sharedChannels: true`
+ * on workspace OAuth).
  */
 
 /**
@@ -21,6 +23,7 @@ import { grantedScopeSet } from "./slackDms.ts";
  */
 export const slackSharedChannelBotScopes = [
   "conversations.connect:write",
+  "conversations.connect:manage",
   "channels:manage",
   "groups:write",
 ] as const;

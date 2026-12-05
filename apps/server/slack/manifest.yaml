@@ -108,9 +108,12 @@ oauth_config:
       # Incremental Slack Connect shared-channel scopes: requested only when an
       # owner or admin turns shared channels on in Settings › Slack.
       # `conversations.connect:write` sends `conversations.inviteShared`;
-      # `channels:manage` and `groups:write` let the Zeke Sync bot create
-      # channels when the acting admin has not connected their own Slack account.
+      # `conversations.connect:manage` is required by Slack for the
+      # `shared_channel_invite_declined` bot event; `channels:manage` and
+      # `groups:write` let the Zeke Sync bot create channels when the acting
+      # admin has not connected their own Slack account.
       - conversations.connect:write
+      - conversations.connect:manage
       - channels:manage
       - groups:write
   pkce_enabled: false
