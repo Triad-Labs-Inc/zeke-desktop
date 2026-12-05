@@ -1,4 +1,9 @@
-import { canDeleteMessage, type MessagesViewEncoded, NotSignedIn } from "@zeke/shared";
+import {
+  canDeleteMessage,
+  messagePageSize,
+  type MessagesViewEncoded,
+  NotSignedIn,
+} from "@zeke/shared";
 import { Clock, Effect, Ref, Result, type Scope, Semaphore } from "effect";
 import type { Accounts, SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -45,7 +50,6 @@ import {
   withThreadMarkFailed,
   withWatchedChanged,
 } from "./threadSeen.ts";
-import { messagePageSize } from "@zeke/shared";
 
 /**
  * How many of a channel's saved deletes that did not reach Slack show when

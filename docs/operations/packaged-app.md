@@ -254,4 +254,4 @@ A development run and a local build never do.
   (`updaterCacheDirName` in `Resources/app-update.yml`), Squirrel.Mac's
   work in `~/Library/Caches/so.zeke.desktop.ShipIt`.
 
-Which updates it accepts, and why, is the threat list in `releases.md`.
+Which updates it accepts, and why, is under "Trust boundaries" in `releases.md`.

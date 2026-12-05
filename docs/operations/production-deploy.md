@@ -29,7 +29,7 @@ nobody deploys `prod` from their own computer.
 > `curl -s -H 'accept-encoding: gzip, deflate, br, zstd' -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml`,
 > and the same for `Zeke-<version>-arm64-mac.zip`, must each show
 > `content-length`, no `content-encoding`, no `transfer-encoding: chunked`,
-> and `cache-control` with `no-transform` (`releases.md`, "Check a
+> and `cache-control` with `no-transform` (`releases.md`, "Verify a
 > release"). The download routes have run only
 > in tests, with a fake store.
 
@@ -376,7 +376,7 @@ also waits for one approval.
 - **Rolling back past a layer of the Slack bridge** stops that layer and
   leaves its work waiting; what each layer costs (messages written in
   Slack meanwhile, a post that can show twice) is in
-  [slack-bridge.md](slack-bridge.md#5-rolling-back).
+  [slack-bridge.md](slack-bridge.md#4-rolling-back).
 - **Every migration must work with the Worker before it**: add columns
   and tables; drop or rename only in a later deploy, once no deployed code
   uses them. The reason is beside the `ZEKE_DEPLOYED_AFTER_MIGRATION`

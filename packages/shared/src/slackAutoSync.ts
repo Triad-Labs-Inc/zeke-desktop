@@ -2,7 +2,7 @@
  * "Auto-sync new channels" (Settings › Slack): the states and words the
  * server, the main process and the window share. This file imports
  * nothing, so the window can use it without pulling in Effect. The rules
- * are the header of `packages/db/src/slackAutoSync.ts`.
+ * are the header of `packages/db/src/slack/slackAutoSync.ts`.
  */
 
 /** What auto-sync did with one Slack channel (`slack_auto_syncs.state`). */

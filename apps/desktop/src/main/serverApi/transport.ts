@@ -41,7 +41,7 @@ import {
 } from "./types.ts";
 
 /** How long one request may take before the server counts as unreachable. */
-export const requestTimeout = "15 seconds";
+const requestTimeout = "15 seconds";
 
 /**
  * How long a batch email invite send may take: up to 50 emails go out in
@@ -201,7 +201,7 @@ export const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
  * types, `null` for `application/octet-stream`, `undefined` for anything
  * else, which no answer of our server holds.
  */
-export const kindOfContentType = (
+const kindOfContentType = (
   contentType: string | null,
 ): { readonly kind: FileKind | null; readonly media: MediaKind | null } | undefined => {
   const type = contentType?.split(";")[0]?.trim().toLowerCase();
@@ -220,7 +220,7 @@ export const kindOfContentType = (
  * A `content-range` of bytes (`bytes <start>-<end>/<total>`) read
  * strictly, `undefined` for anything else (a `*` total included).
  */
-export const contentRangeOf = (header: string | null) => {
+const contentRangeOf = (header: string | null) => {
   const match = /^bytes (0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})\/([1-9][0-9]{0,15})$/.exec(
     header?.trim() ?? "",
   );

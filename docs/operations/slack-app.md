@@ -172,8 +172,8 @@ again once it is on, and the server refuses an expiring token
   Zeke. A bot post is edited and deleted by the bot, even once its author
   connects; someone who posted as themselves and disconnected is asked to
   connect again to change it. Who posts is decided when the message is
-  written and kept ([slack-bridge.md](slack-bridge.md#writing-to-slack)
-  has the whole table). Untried with a real Slack: the event shape of a
+  written and kept ([07_slack-bridge.md](../internals/07_slack-bridge.md)
+  has the rules). Untried with a real Slack: the event shape of a
   bot post with a name and a picture, whether `chat.update` keeps them,
   whether a person's own post through our app carries our `app_id`,
   `conversations.join` after a bot post's `not_in_channel`, and which
@@ -416,7 +416,7 @@ The people's tokens have user scopes, and the bot has its own. Why each
 one is there, how to drop the two broad, optional scopes of read marks
 (`channels:write`, `groups:write`) with `SLACK_READ_MARKS=off`, and why
 `groups:write.invites` is optional, is the
-[Scopes section of slack-bridge.md](slack-bridge.md#scopes).
+[OAuth scopes section of slack-bridge.md](slack-bridge.md#5-oauth-scopes).
 
 ## Events
 

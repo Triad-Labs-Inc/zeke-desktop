@@ -842,8 +842,10 @@ export const makeMessagesSender = (deps: {
       }
     });
 
+    const readonlyFailedOnce: ReadonlySet<string> = failedOnce;
+
     return {
-      failedOnce,
+      failedOnce: readonlyFailedOnce,
       flushAccount,
       probePaused,
       tryNow,

@@ -160,7 +160,7 @@ an owner or admin asks `GET …/message-retention/estimate?keep=<choice>`
 ## Files from Slack
 
 The Slack bridge copies a linked Slack channel's files into the same
-bucket (`apps/server/src/slack/slackFiles.ts`, and "Files" in
+bucket (`apps/server/src/slack/slackFiles.ts`, and
 `docs/operations/slack-bridge.md`). Such a file is an ordinary sent
 file with no uploader (`uploader_user_id` null): it keeps the same
 order (the row before any byte, its upload id right after, attached
