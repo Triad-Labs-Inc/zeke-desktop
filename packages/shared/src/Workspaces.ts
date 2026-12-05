@@ -11,9 +11,9 @@ export { workspaceNameMaxLength };
 export const workspacesPath = "/api/workspaces";
 
 /**
- * The server path for one workspace: `PATCH` renames it. Like every path
- * builder here, it percent-encodes each value it puts in the path, so any
- * value stays inside its own segment.
+ * The server path for one workspace: `PATCH` renames it, `DELETE` deletes it.
+ * Like every path builder here, it percent-encodes each value it puts in the
+ * path, so any value stays inside its own segment.
  */
 export const workspacePath = (id: string) => `${workspacesPath}/${encodeURIComponent(id)}`;
 

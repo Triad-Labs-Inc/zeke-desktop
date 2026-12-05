@@ -541,6 +541,7 @@ export const settleSlackEmojiItem = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
+        yield* lockEmojiOf(tx, item.workspaceId);
         if ("skipped" in outcome) {
           yield* countItem(tx, item.importId, item.name, { skipped: outcome.skipped });
           return true;

@@ -18,7 +18,8 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  *   owner, ownership is never transferred, and no invite makes an owner.
  * - The owner and admins run the workspace: they invite members and guests,
  *   see and revoke invite links, move people between member and guest,
- *   remove members and guests, and set or clear a guest's end date.
+ *   remove members and guests, set or clear a guest's end date, and delete
+ *   the workspace.
  * - Only the owner makes, changes or removes admins, and only the owner can
  *   create an admin invite link.
  * - Members and guests run nothing. Everyone can see the members list.
@@ -90,6 +91,9 @@ const runsWorkspace = (role: WorkspaceRole) => role === "owner" || role === "adm
 
 /** Renaming the workspace is the owner's alone. */
 export const canRenameWorkspace = (role: WorkspaceRole) => role === "owner";
+
+/** Deleting the workspace permanently: the owner and admins. */
+export const canDeleteWorkspace = (role: WorkspaceRole) => runsWorkspace(role);
 
 /** Everyone in the workspace, guests included, can see who is in it. */
 export const canSeeMembers = (_role: WorkspaceRole) => true;

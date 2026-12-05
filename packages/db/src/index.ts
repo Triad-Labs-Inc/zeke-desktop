@@ -635,6 +635,7 @@ export {
   type WorkspaceOfMember,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
+export { type DeletedWorkspace, deleteWorkspace } from "./deleteWorkspace.ts";
 export {
   CustomEmojiGone,
   type CustomEmojiImageFacts,

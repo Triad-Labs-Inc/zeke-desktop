@@ -109,7 +109,7 @@ const failWorkspaceRoutes = (world: TestWorld, status: number, tokens?: Readonly
  * routes at once, then holds its answer back until `release` is called, as
  * a slow network would after the server has already acted.
  */
-const holdAnswer = (world: TestWorld, method: "POST" | "PATCH") => {
+const holdAnswer = (world: TestWorld, method: "POST" | "PATCH" | "DELETE") => {
   const answering = world.server.answer;
   const release = Promise.withResolvers<void>();
   let held = 0;
@@ -968,5 +968,158 @@ describe("Refresh", () => {
         }),
       );
     }),
+  );
+});
+
+describe("Delete workspace", () => {
+  it.effect(
+    "deletes a workspace for its owner or admin, moves selection, and sends bearer + JSON header",
+    () =>
+      Effect.gen(function* () {
+        const { world, adaToken, engine } = signedInWorld();
+        const second = world.server.addWorkspace("Difference Engine", [[ada, "admin"]]);
+        const view = yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+          Effect.gen(function* () {
+            yield* workspaces.delete(ada.id, engine);
+            const afterOwner = yield* workspaces.view;
+            assert.deepStrictEqual(afterOwner.accounts[0]?.workspaces, [
+              { id: second, name: "Difference Engine", role: "admin" },
+            ]);
+            assert.deepStrictEqual(afterOwner.selected, { accountId: ada.id, workspaceId: second });
+            assert.isNull(afterOwner.notice);
+
+            yield* workspaces.delete(ada.id, second);
+            return yield* workspaces.view;
+          }),
+        );
+        assert.deepStrictEqual(view.accounts[0]?.workspaces, []);
+        assert.isNull(view.notice);
+        const deletes = world.server.requests.filter((r) => r.method === "DELETE");
+        assert.deepStrictEqual(
+          deletes.map((r) => r.path),
+          [`/api/workspaces/${engine}`, `/api/workspaces/${second}`],
+        );
+        for (const req of deletes) {
+          assert.strictEqual(req.headers["authorization"], `Bearer ${adaToken}`);
+          assert.strictEqual(req.headers["content-type"], "application/json");
+        }
+      }),
+  );
+
+  it.effect("reports clear notices on 403, 404, 401, 400, and server unreachable", () =>
+    Effect.gen(function* () {
+      const { world, graceToken, engine, compilers } = signedInWorld();
+      yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+        Effect.gen(function* () {
+          // Grace is a member of Compilers -> 403 -> deleteNotAllowed, workspace stays.
+          yield* workspaces.delete(grace.id, compilers);
+          assert.strictEqual((yield* workspaces.view).notice, notices.deleteNotAllowed);
+          assert.strictEqual((yield* workspaces.view).accounts[1]?.workspaces.length, 1);
+
+          // Server down / 503 -> notices.unreachable.
+          world.server.mode = "down";
+          yield* workspaces.delete(ada.id, engine);
+          assert.strictEqual((yield* workspaces.view).notice, notices.unreachable);
+          world.server.mode = "unavailable";
+          yield* workspaces.delete(ada.id, engine);
+          assert.strictEqual((yield* workspaces.view).notice, notices.unreachable);
+          world.server.mode = "up";
+
+          // 400 InvalidWorkspaceRequest -> notices.unreachable (never invalidName).
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) =>
+            init?.method === "DELETE"
+              ? new Response(JSON.stringify({ _tag: "InvalidWorkspaceRequest", message: "Bad." }), {
+                  status: 400,
+                  headers: { "content-type": "application/json" },
+                })
+              : answering(input, init);
+          yield* workspaces.delete(ada.id, engine);
+          assert.strictEqual((yield* workspaces.view).notice, notices.unreachable);
+          world.server.answer = answering;
+
+          // 404 WorkspaceNotFound -> notices.gone and reloads/removes workspace.
+          world.server.workspaces
+            .find((candidate) => candidate.id === compilers)
+            ?.roles.delete(grace.id);
+          const loadsBefore = workspaceBearers(world).length;
+          yield* workspaces.delete(grace.id, compilers);
+          assert.strictEqual((yield* workspaces.view).notice, notices.gone);
+          assert.strictEqual(workspaceBearers(world).length, loadsBefore + 1);
+          assert.strictEqual(workspaceBearers(world).at(-1), `Bearer ${graceToken}`);
+          assert.deepStrictEqual((yield* workspaces.view).accounts[1]?.workspaces, []);
+
+          // 401 NotSignedIn -> notices.signInAgain and asks Accounts to recheck.
+          const checksBefore = checkCount(world);
+          world.server.answer = async (input, init) =>
+            init?.method === "DELETE"
+              ? new Response(JSON.stringify({ _tag: "NotSignedIn", message: "No." }), {
+                  status: 401,
+                  headers: { "content-type": "application/json" },
+                })
+              : answering(input, init);
+          yield* workspaces.delete(ada.id, engine);
+          assert.strictEqual((yield* workspaces.view).notice, notices.signInAgain);
+          yield* waitForView(() => checkCount(world) > checksBefore);
+          world.server.answer = answering;
+        }),
+      );
+    }),
+  );
+
+  it.effect("sends no HTTP request for an unknown or unsigned-in account", () =>
+    Effect.gen(function* () {
+      const { world, engine } = signedInWorld();
+      yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+        Effect.gen(function* () {
+          const requestsBefore = world.server.requests.length;
+          yield* workspaces.delete("unknown-account", engine);
+          assert.strictEqual(world.server.requests.length, requestsBefore);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "ignores a stale DELETE answer if the account signs out or replaces its token in flight",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine } = signedInWorld();
+        const held = holdAnswer(world, "DELETE");
+        yield* run(world, makeWorkspacesWorld(), (workspaces, accounts) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(workspaces.delete(ada.id, engine));
+            yield* waitForView(() => held.held() === 1);
+            yield* accounts.signOut(ada.id);
+            held.release();
+            yield* Fiber.join(fiber);
+            yield* letBackgroundWorkRun;
+            const view = yield* workspaces.view;
+            assert.isFalse(view.accounts.some((account) => account.accountId === ada.id));
+          }),
+        );
+
+        // Token replacement while DELETE is in flight: stale failure must not clobber the new session.
+        const replaced = signedInWorld();
+        const heldReplace = holdAnswer(replaced.world, "DELETE");
+        yield* run(replaced.world, makeWorkspacesWorld(), (workspaces, accounts) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(workspaces.delete(ada.id, replaced.engine));
+            yield* waitForView(() => heldReplace.held() === 1);
+            // Re-sign in Ada with a fresh session token while the old DELETE is held.
+            yield* signIn(replaced.world, accounts, ada);
+            assert.notStrictEqual(newestToken(replaced.world, ada), replaced.adaToken);
+            heldReplace.release();
+            yield* Fiber.join(fiber);
+            yield* letBackgroundWorkRun;
+            const view = yield* workspaces.view;
+            assert.isNull(view.notice);
+            assert.strictEqual(
+              view.accounts.find((account) => account.accountId === ada.id)?.status,
+              "loaded",
+            );
+          }),
+        );
+      }),
   );
 });

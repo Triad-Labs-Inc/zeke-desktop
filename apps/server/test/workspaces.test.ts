@@ -16,6 +16,7 @@ import {
 import { Effect, Logger } from "effect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { Slack } from "../src/Slack.ts";
 import { workspaceNotFound, Workspaces } from "../src/Workspaces.ts";
 import {
   fakeSignedInAuth,
@@ -290,6 +291,193 @@ describe("workspace request bodies", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "deletes a workspace for owners and admins, tells rooms AccessEnded, refuses members/guests with 403 and non-members with 404",
+    () =>
+      withSignInServer(({ database, fetch, recordedRooms, signIn }) =>
+        Effect.gen(function* () {
+          const ada = yield* signIn("Ada");
+          const grace = yield* signIn("Grace");
+          const linus = yield* signIn("Linus");
+          const guest = yield* signIn("Guest");
+          const outsider = yield* signIn("Outsider");
+
+          const kept = yield* expectJson(
+            yield* fetch(workspacesPath, jsonRequest("POST", ada.token, { name: "Kept" })),
+            200,
+            Workspace,
+          );
+          const ownerDeletes = yield* expectJson(
+            yield* fetch(workspacesPath, jsonRequest("POST", ada.token, { name: "Owner Deletes" })),
+            200,
+            Workspace,
+          );
+          const adminDeletes = yield* expectJson(
+            yield* fetch(workspacesPath, jsonRequest("POST", ada.token, { name: "Admin Deletes" })),
+            200,
+            Workspace,
+          );
+
+          for (const wsId of [ownerDeletes.id, adminDeletes.id]) {
+            yield* onDatabase(
+              database,
+              addWorkspaceMemberForTests({
+                workspaceId: wsId,
+                userId: grace.user.id,
+                role: "admin",
+              }),
+            );
+            yield* onDatabase(
+              database,
+              addWorkspaceMemberForTests({
+                workspaceId: wsId,
+                userId: linus.user.id,
+                role: "member",
+              }),
+            );
+            yield* onDatabase(
+              database,
+              addWorkspaceMemberForTests({
+                workspaceId: wsId,
+                userId: guest.user.id,
+                role: "guest",
+              }),
+            );
+          }
+
+          const toldBeforeRefusals = recordedRooms.told.length;
+
+          // Non-member gets 404; member and guest get 403; missing JSON content-type gets 400.
+          yield* expectJson(
+            yield* fetch(workspacePath(ownerDeletes.id), {
+              method: "DELETE",
+              headers: { ...bearer(outsider.token), "content-type": "application/json" },
+            }),
+            404,
+            WorkspaceNotFound,
+          );
+          for (const token of [linus.token, guest.token]) {
+            yield* expectJson(
+              yield* fetch(workspacePath(ownerDeletes.id), {
+                method: "DELETE",
+                headers: { ...bearer(token), "content-type": "application/json" },
+              }),
+              403,
+              WorkspaceActionNotAllowed,
+            );
+          }
+          yield* expectJson(
+            yield* fetch(workspacePath(ownerDeletes.id), {
+              method: "DELETE",
+              headers: bearer(ada.token),
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.strictEqual(recordedRooms.told.length, toldBeforeRefusals);
+
+          // Owner deletes ownerDeletes -> 200 WorkspaceList without it, room told AccessEnded for all members.
+          const afterOwnerDelete = yield* expectJson(
+            yield* fetch(workspacePath(ownerDeletes.id), {
+              method: "DELETE",
+              headers: { ...bearer(ada.token), "content-type": "application/json" },
+            }),
+            200,
+            WorkspaceList,
+          );
+          assert.deepStrictEqual(
+            afterOwnerDelete.workspaces.map((ws) => ws.id),
+            [kept.id, adminDeletes.id],
+          );
+          const ownerTold = recordedRooms.told.at(-1);
+          assert.strictEqual(ownerTold?.workspaceId, ownerDeletes.id);
+          assert.strictEqual(ownerTold?.command.kind, "AccessEnded");
+          if (ownerTold?.command.kind === "AccessEnded") {
+            assert.deepStrictEqual(
+              ownerTold.command.userIds.toSorted(),
+              [ada.user.id, grace.user.id, linus.user.id, guest.user.id].toSorted(),
+            );
+          }
+
+          // Admin deletes adminDeletes -> 200 WorkspaceList without it, room told AccessEnded for all members.
+          const afterAdminDelete = yield* expectJson(
+            yield* fetch(workspacePath(adminDeletes.id), {
+              method: "DELETE",
+              headers: { ...bearer(grace.token), "content-type": "application/json" },
+            }),
+            200,
+            WorkspaceList,
+          );
+          assert.deepStrictEqual(afterAdminDelete.workspaces, []);
+          const adminTold = recordedRooms.told.at(-1);
+          assert.strictEqual(adminTold?.workspaceId, adminDeletes.id);
+          assert.strictEqual(adminTold?.command.kind, "AccessEnded");
+          if (adminTold?.command.kind === "AccessEnded") {
+            assert.deepStrictEqual(
+              adminTold.command.userIds.toSorted(),
+              [ada.user.id, grace.user.id, linus.user.id, guest.user.id].toSorted(),
+            );
+          }
+
+          // Second delete returns 404 and emits no room command.
+          const toldBeforeSecond = recordedRooms.told.length;
+          yield* expectJson(
+            yield* fetch(workspacePath(adminDeletes.id), {
+              method: "DELETE",
+              headers: { ...bearer(ada.token), "content-type": "application/json" },
+            }),
+            404,
+            WorkspaceNotFound,
+          );
+          assert.strictEqual(recordedRooms.told.length, toldBeforeSecond);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "triggers Slack.revokeQueuedSoon with queued token ids after deleting a workspace",
+    () =>
+      withSignInServer(({ betterAuth, recordedRooms, signIn, workspaces }) =>
+        Effect.gen(function* () {
+          const ada = yield* signIn("Ada");
+          const revokedBatches: Array<ReadonlyArray<string>> = [];
+          const tokenIds = ["tok-1", "tok-2"];
+          const wrappedWorkspaces = Workspaces.of({
+            ...workspaces,
+            delete: (member) =>
+              workspaces.delete(member).pipe(
+                Effect.map((deleted) => ({
+                  ...deleted,
+                  revokedSlackTokens: tokenIds,
+                })),
+              ),
+          });
+          const slack = Slack.of({
+            ...Slack.unavailable,
+            revokeQueuedSoon: (ids) => Effect.sync(() => void revokedBatches.push(ids)),
+          });
+          const fetch = makeTestFetch(authFromBetterAuth(betterAuth), {
+            workspaces: wrappedWorkspaces,
+            rooms: recordedRooms.rooms,
+            slack,
+          });
+          const created = yield* expectJson(
+            yield* fetch(workspacesPath, jsonRequest("POST", ada.token, { name: "Slack Team" })),
+            200,
+            Workspace,
+          );
+          const response = yield* fetch(workspacePath(created.id), {
+            method: "DELETE",
+            headers: { ...bearer(ada.token), "content-type": "application/json" },
+          });
+          yield* expectJson(response, 200, WorkspaceList);
+          assert.deepStrictEqual(revokedBatches, [tokenIds]);
+        }),
+      ),
+    timeout,
+  );
 });
 
 /**
@@ -306,6 +494,7 @@ const everyRoute = (
     [workspacesPath, { headers }],
     [workspacesPath, { method: "POST", headers: jsonHeaders, body }],
     [workspacePath(workspaceId), { method: "PATCH", headers: jsonHeaders, body }],
+    [workspacePath(workspaceId), { method: "DELETE", headers: jsonHeaders }],
   ];
 };
 
@@ -367,6 +556,7 @@ describe("workspace routes without a working database", () => {
             create: (user, name) => failing.create(user, name).pipe(withLogs),
             memberOf: (user, id) => failing.memberOf(user, id).pipe(withLogs),
             rename: (member, name) => failing.rename(member, name).pipe(withLogs),
+            delete: (member) => failing.delete(member).pipe(withLogs),
             setLinkPreviews: (member, on) => failing.setLinkPreviews(member, on).pipe(withLogs),
             setMessageRetention: (member, keep) =>
               failing.setMessageRetention(member, keep).pipe(withLogs),
@@ -405,7 +595,6 @@ describe("workspace paths and methods these routes do not serve", () => {
         ["PATCH", `${workspacesPath}/`],
         ["GET", workspacePath(id)],
         ["POST", workspacePath(id)],
-        ["DELETE", workspacePath(id)],
         ["PATCH", `${workspacePath(id)}/extra`],
         ["PATCH", `${workspacePath(id)}/`],
         ["GET", `${workspacesPath}x`],

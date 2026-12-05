@@ -2,6 +2,8 @@ import {
   createWorkspace,
   Database,
   type DatabaseError,
+  type DeletedWorkspace,
+  deleteWorkspace,
   findWorkspaceMember,
   listWorkspacesOf,
   estimateWorkspaceRetention,
@@ -139,6 +141,17 @@ export class Workspaces extends Context.Service<
     >;
 
     /**
+     * Permanently deletes the workspace and everything in it; owners and
+     * admins only (`canDeleteWorkspace`).
+     */
+    readonly delete: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      DeletedWorkspace,
+      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
      * Turns the workspace's "Show link previews" on or off; owners and
      * admins only (`canChangeLinkPreviews`). `changed` says whether it moved.
      */
@@ -190,6 +203,7 @@ export class Workspaces extends Context.Service<
     create: () => Effect.fail(workspacesUnavailable),
     memberOf: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
+    delete: () => Effect.fail(workspacesUnavailable),
     setLinkPreviews: () => Effect.fail(workspacesUnavailable),
     setMessageRetention: () => Effect.fail(workspacesUnavailable),
     estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
@@ -219,6 +233,8 @@ export class Workspaces extends Context.Service<
 
       rename: (member, name) =>
         run(renameWorkspace(member, name)).pipe(Effect.catchTags(writeFailures)),
+
+      delete: (member) => run(deleteWorkspace(member)).pipe(Effect.catchTags(writeFailures)),
 
       setLinkPreviews: (member, on) =>
         run(setWorkspaceLinkPreviews(member, on)).pipe(Effect.catchTags(writeFailures)),

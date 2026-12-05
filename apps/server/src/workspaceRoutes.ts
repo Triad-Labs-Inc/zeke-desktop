@@ -22,13 +22,15 @@ import {
   decodeJsonBody,
   decodeSegment,
   privateResponse,
+  requireJsonContentType,
   toWorkspace,
 } from "./jsonRoutes.ts";
 import { routeLive } from "./liveRoutes.ts";
 import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
 import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
-import { tellNotesChanged } from "./tellRooms.ts";
+import { Slack } from "./Slack.ts";
+import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -39,6 +41,9 @@ import { Workspaces } from "./Workspaces.ts";
  *   its owner.
  * - `PATCH /api/workspaces/<id>` with `{ "name": "…" }`: renames one; owners
  *   only.
+ * - `DELETE /api/workspaces/<id>`: permanently deletes one; owners and admins
+ *   only. Carries no body (`content-type: application/json`) and answers the
+ *   signed-in person's remaining `WorkspaceList`.
  * - `PUT /api/workspaces/<id>/link-previews` with `{ "on": <boolean> }`:
  *   turns its "Show link previews" on or off; owners and admins only
  *   (403 `WorkspaceActionNotAllowed` for anyone else). Answers the
@@ -123,6 +128,23 @@ const renameWorkspace = (rawWorkspaceId: string) =>
     return yield* encodeWorkspace(toWorkspace(workspace), privateResponse);
   });
 
+/** `DELETE /api/workspaces/<id>`. */
+const deleteWorkspace = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const workspaces = yield* Workspaces;
+    const member = yield* workspaces.memberOf(user, rawWorkspaceId);
+    yield* requireJsonContentType;
+    const deleted = yield* workspaces.delete(member);
+    yield* (yield* Slack).revokeQueuedSoon(deleted.revokedSlackTokens);
+    yield* tellWorkspaceDeleted(member.workspaceId, deleted.memberUserIds);
+    const remaining = yield* workspaces.list(user);
+    return yield* encodeWorkspaceList(
+      { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },
+      privateResponse,
+    );
+  });
+
 const invalidLinkPreviewsRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "on": true } or { "on": false }.',
 });
@@ -201,7 +223,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
     return undefined;
   }
   if (collection === undefined) {
-    return method === "PATCH" ? answerFailures(renameWorkspace(workspaceId)) : undefined;
+    if (method === "PATCH") return answerFailures(renameWorkspace(workspaceId));
+    if (method === "DELETE") return answerFailures(deleteWorkspace(workspaceId));
+    return undefined;
   }
   if (collection === "link-previews" && item === undefined) {
     return method === "PUT" ? answerFailures(setLinkPreviews(workspaceId)) : undefined;

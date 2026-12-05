@@ -80,6 +80,13 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
       : workspaces.showNotice(notices.invalidName);
   };
 
+  const remove = (input: unknown) => {
+    const request = decodeSelect(input);
+    return Option.isSome(request)
+      ? workspaces.delete(request.value.accountId, request.value.workspaceId)
+      : refused("a delete request");
+  };
+
   const setLinkPreviews = (input: unknown) => {
     const request = decodeLinkPreviews(input);
     return Option.isSome(request)
@@ -103,6 +110,7 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
     [IpcChannel.refreshWorkspaces]: () => answer(workspaces.refresh),
     [IpcChannel.createWorkspace]: (input) => answer(create(input)),
     [IpcChannel.renameWorkspace]: (input) => answer(rename(input)),
+    [IpcChannel.deleteWorkspace]: (input) => answer(remove(input)),
     [IpcChannel.setWorkspaceLinkPreviews]: (input) => answer(setLinkPreviews(input)),
     [IpcChannel.selectWorkspace]: (input) => answer(select(input)),
   };

@@ -816,6 +816,20 @@ export const tellAccessEnded = (member: WorkspaceMember, userId: string) =>
   );
 
 /**
+ * The workspace was permanently deleted: close every connected member's
+ * WebSocket so their apps immediately reload workspaces and purge the
+ * deleted workspace from their local cache.
+ */
+export const tellWorkspaceDeleted = (workspaceId: string, userIds: ReadonlyArray<string>) =>
+  userIds.length === 0
+    ? Effect.void
+    : inBackground(
+        Effect.gen(function* () {
+          yield* (yield* Rooms).tell(workspaceId, { kind: "AccessEnded", userIds });
+        }),
+      );
+
+/**
  * Someone accepted an invite to the workspace `workspaceId` names, an id
  * the accept read from our rows: everyone reloads the members, and the new
  * member's note goes to the room. Their membership is read again first, as

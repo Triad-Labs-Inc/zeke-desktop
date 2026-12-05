@@ -266,6 +266,37 @@ describe("ServerApi workspace calls", () => {
     }),
   );
 
+  it.effect("delete sends bodyless JSON DELETE with bearer token and decodes WorkspaceList", () =>
+    Effect.gen(function* () {
+      const server = makeFakeServer();
+      const token = server.addSession(ada);
+      const firstId = server.addWorkspace("Analytical Engine", [[ada, "owner"]]);
+      const keptId = server.addWorkspace("Difference Engine", [[ada, "admin"]]);
+      let init: RequestInit | undefined;
+      const fetch: typeof globalThis.fetch = (input, requestInit) => {
+        init = requestInit;
+        return server.fetch(input, requestInit);
+      };
+      const remaining = yield* withFetch(fetch, (api) => api.deleteWorkspace(token, firstId));
+      assert.deepStrictEqual(remaining, {
+        _tag: "WorkspaceList",
+        workspaces: [{ _tag: "Workspace", id: keptId, name: "Difference Engine", role: "admin" }],
+      });
+      const request = server.requests[0];
+      assert.strictEqual(request?.method, "DELETE");
+      assert.strictEqual(request?.path, `/api/workspaces/${firstId}`);
+      assert.deepStrictEqual(request?.headers, {
+        accept: "application/json",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        origin: "zeke-desktop-dev:/",
+      });
+      assert.isUndefined(request?.body);
+      assert.strictEqual(init?.credentials, "omit");
+      assert.strictEqual(init?.redirect, "error");
+    }),
+  );
+
   it.effect.each([
     [401, { _tag: "NotSignedIn" }],
     [403, { _tag: "WorkspaceActionNotAllowed" }],
@@ -289,6 +320,7 @@ describe("ServerApi workspace calls", () => {
           api.listWorkspaces("token").pipe(Effect.flip),
           api.createWorkspace("token", "Babbage").pipe(Effect.flip),
           api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+          api.deleteWorkspace("token", workspaceId).pipe(Effect.flip),
         ]),
       );
       for (const failure of failures) {
@@ -299,13 +331,17 @@ describe("ServerApi workspace calls", () => {
     }),
   );
 
-  it.effect("read a 404 as the workspace gone only from a rename with our tag", () =>
+  it.effect("read a 404 as the workspace gone only from a rename or delete with our tag", () =>
     Effect.gen(function* () {
       const tagged = answering(404, { _tag: "WorkspaceNotFound", message: "No." });
-      const renamed = yield* withFetch(tagged, (api) =>
-        api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+      const [renamed, deleted] = yield* withFetch(tagged, (api) =>
+        Effect.all([
+          api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+          api.deleteWorkspace("token", workspaceId).pipe(Effect.flip),
+        ]),
       );
       assert.deepInclude(renamed, { _tag: "WorkspaceNotFound" });
+      assert.deepInclude(deleted, { _tag: "WorkspaceNotFound" });
       // A proxy's page, JSON without our tag, and routes that name no
       // workspace: none of them says the workspace is gone.
       const failures = yield* Effect.all([
@@ -314,6 +350,12 @@ describe("ServerApi workspace calls", () => {
         ),
         withFetch(answering(404, { error: "no route" }), (api) =>
           api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+        ),
+        withFetch(answeringPage(404, "<h1>Not Found</h1>"), (api) =>
+          api.deleteWorkspace("token", workspaceId).pipe(Effect.flip),
+        ),
+        withFetch(answering(404, { error: "no route" }), (api) =>
+          api.deleteWorkspace("token", workspaceId).pipe(Effect.flip),
         ),
         withFetch(tagged, (api) => api.listWorkspaces("token").pipe(Effect.flip)),
         withFetch(tagged, (api) => api.createWorkspace("token", "Babbage").pipe(Effect.flip)),
@@ -337,6 +379,7 @@ describe("ServerApi workspace calls", () => {
           api.listWorkspaces("token").pipe(Effect.flip),
           api.createWorkspace("token", "Babbage").pipe(Effect.flip),
           api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+          api.deleteWorkspace("token", workspaceId).pipe(Effect.flip),
         ]),
       );
       for (const failure of failures) {

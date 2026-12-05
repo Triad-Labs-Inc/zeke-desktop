@@ -6,13 +6,31 @@ import {
   createWorkspace,
   Database,
   DatabaseError,
+  deleteWorkspace,
+  findChannelAccess,
   findWorkspaceMember,
   listWorkspacesOf,
   NotAWorkspaceMember,
   renameWorkspace,
+  sendMessage,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import { users, workspaceMembers, workspaces } from "../src/schema.ts";
+import {
+  channels,
+  customEmoji,
+  customEmojiNames,
+  messageFiles,
+  slackAccounts,
+  slackEmojiImportItems,
+  slackEmojiImports,
+  slackOAuthAttempts,
+  slackTokensToRevoke,
+  slackWorkspaces,
+  users,
+  workspaceInvites,
+  workspaceMembers,
+  workspaces,
+} from "../src/schema.ts";
 import { addWorkspaceMemberForTests, testDatabaseUrl } from "../src/testing.ts";
 import { atDatabase, atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
@@ -351,6 +369,427 @@ describe("renameWorkspace", () => {
           const error = yield* Effect.flip(renameWorkspace(member, "Too late"));
           assert.instanceOf(error, NotAWorkspaceMember);
           assert.strictEqual(yield* storedName(created.id), "Kept");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("deleteWorkspace", () => {
+  it.live(
+    "deletes for an owner or admin, detaches files and emoji for sweep, queues all Slack tokens, and leaves sibling workspaces intact",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const linus = yield* insertUser("Linus");
+          const drizzle = drizzleOf(yield* Database);
+
+          // A sibling workspace that must remain completely untouched.
+          const sibling = yield* createWorkspace({ name: "Sibling", userId: ada });
+          const [siblingGeneral] = yield* drizzle
+            .select({ id: channels.id })
+            .from(channels)
+            .where(eq(channels.workspaceId, sibling.id));
+          assert.isDefined(siblingGeneral);
+          const [siblingFile] = yield* drizzle
+            .insert(messageFiles)
+            .values({
+              workspaceId: sibling.id,
+              channelId: siblingGeneral.id,
+              uploaderUserId: ada,
+              name: "keep.pdf",
+              size: 256,
+              status: "ready",
+            })
+            .returning({ id: messageFiles.id });
+          const [siblingEmoji] = yield* drizzle
+            .insert(customEmoji)
+            .values({
+              workspaceId: sibling.id,
+              addedByUserId: ada,
+              source: "zeke",
+              kind: "png",
+              size: 100,
+              width: 32,
+              height: 32,
+              animated: false,
+              status: "ready",
+            })
+            .returning({ id: customEmoji.id });
+          assert.isDefined(siblingFile);
+          assert.isDefined(siblingEmoji);
+          yield* drizzle.insert(customEmojiNames).values({
+            workspaceId: sibling.id,
+            name: "keep",
+            emojiId: siblingEmoji.id,
+            alias: false,
+          });
+          const siblingTeamId = `TS${crypto.randomUUID().replaceAll("-", "").slice(0, 9).toUpperCase()}`;
+          const siblingNow = new Date();
+          yield* drizzle.insert(slackWorkspaces).values({
+            workspaceId: sibling.id,
+            slackTeamId: siblingTeamId,
+            slackTeamName: "Sibling Slack",
+            status: "connected",
+            connectedBy: ada,
+            connectedAt: siblingNow,
+          });
+          yield* drizzle.insert(slackAccounts).values({
+            workspaceId: sibling.id,
+            userId: ada,
+            slackTeamId: siblingTeamId,
+            slackUserId: "USIBLING1",
+            status: "connected",
+            connectedAt: siblingNow,
+            scopes: "channels:read",
+            tokenCiphertext: new Uint8Array([1, 2, 3]),
+            tokenIv: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+            tokenKeyVersion: 1,
+          });
+
+          const createdIds: Array<string> = [sibling.id];
+
+          yield* Effect.gen(function* () {
+            for (const actorRole of ["owner", "admin"] as const) {
+              const created = yield* createWorkspace({ name: `Team ${actorRole}`, userId: ada });
+              createdIds.push(created.id);
+              yield* addWorkspaceMemberForTests({
+                workspaceId: created.id,
+                userId: grace,
+                role: "admin",
+              });
+              yield* addWorkspaceMemberForTests({
+                workspaceId: created.id,
+                userId: linus,
+                role: "member",
+              });
+
+              // Seed an invite row so Step 1 (workspace_invites lock) exercises non-empty rows.
+              yield* drizzle.insert(workspaceInvites).values({
+                workspaceId: created.id,
+                createdBy: ada,
+                role: "member",
+                codeHash: crypto.randomUUID(),
+                expiresAt: new Date(Date.now() + 60 * 60_000),
+              });
+
+              // Seed a message with an attached file, an unsent file, a custom emoji + Slack emoji import, and Slack tokens.
+              const [general] = yield* drizzle
+                .select({ id: channels.id })
+                .from(channels)
+                .where(eq(channels.workspaceId, created.id));
+              assert.isDefined(general);
+              const ownerMember = yield* findWorkspaceMember({
+                workspaceId: created.id,
+                userId: ada,
+              });
+              const generalAccess = yield* findChannelAccess(ownerMember, general.id);
+              const sent = yield* sendMessage(generalAccess, {
+                text: "Hello",
+                clientMessageId: crypto.randomUUID(),
+                reply: null,
+              });
+              const [attachedFile] = yield* drizzle
+                .insert(messageFiles)
+                .values({
+                  workspaceId: created.id,
+                  channelId: general.id,
+                  uploaderUserId: ada,
+                  name: "report.pdf",
+                  size: 1024,
+                  status: "ready",
+                  messageId: sent.message.id,
+                  position: 0,
+                  attachedAt: new Date(),
+                })
+                .returning({ id: messageFiles.id });
+              const [unsentFile] = yield* drizzle
+                .insert(messageFiles)
+                .values({
+                  workspaceId: created.id,
+                  channelId: general.id,
+                  uploaderUserId: ada,
+                  name: "draft.png",
+                  size: 512,
+                  kind: "png",
+                  width: 10,
+                  height: 10,
+                  status: "uploading",
+                })
+                .returning({ id: messageFiles.id });
+              assert.isDefined(attachedFile);
+              assert.isDefined(unsentFile);
+
+              const [emoji] = yield* drizzle
+                .insert(customEmoji)
+                .values({
+                  workspaceId: created.id,
+                  addedByUserId: ada,
+                  source: "zeke",
+                  kind: "png",
+                  size: 100,
+                  width: 32,
+                  height: 32,
+                  animated: false,
+                  status: "ready",
+                })
+                .returning({ id: customEmoji.id });
+              assert.isDefined(emoji);
+              yield* drizzle.insert(customEmojiNames).values({
+                workspaceId: created.id,
+                name: "party",
+                emojiId: emoji.id,
+                alias: false,
+              });
+              const [emojiImport] = yield* drizzle
+                .insert(slackEmojiImports)
+                .values({
+                  workspaceId: created.id,
+                  startedByUserId: ada,
+                  state: "running",
+                  total: 1,
+                })
+                .returning({ id: slackEmojiImports.id });
+              assert.isDefined(emojiImport);
+              yield* drizzle.insert(slackEmojiImportItems).values({
+                importId: emojiImport.id,
+                name: "parrot",
+                aliases: [],
+                url: "https://emoji.slack-edge.example.invalid/parrot.png",
+                emojiId: emoji.id,
+              });
+
+              const slackTeamId = `T${crypto.randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`;
+              const now = new Date();
+              const finishExpiresAt = new Date(now.getTime() + 10 * 60_000);
+              yield* drizzle.insert(slackWorkspaces).values({
+                workspaceId: created.id,
+                slackTeamId,
+                slackTeamName: "Slack Team",
+                status: "connected",
+                connectedBy: ada,
+                connectedAt: now,
+                botState: "ready",
+                botUserId: "UBOT00001",
+                botId: "B0000BOT1",
+                appId: "A0000APP1",
+                botScopes: "chat:write",
+                botApprovedBy: ada,
+                botApprovedAt: now,
+                botTokenCiphertext: new Uint8Array([1, 2, 3]),
+                botTokenIv: new Uint8Array([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+                botTokenKeyVersion: 1,
+              });
+              yield* drizzle.insert(slackAccounts).values({
+                workspaceId: created.id,
+                userId: ada,
+                slackTeamId,
+                slackUserId: "UADA00001",
+                status: "connected",
+                connectedAt: now,
+                scopes: "channels:read",
+                tokenCiphertext: new Uint8Array([7, 8, 9]),
+                tokenIv: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+                tokenKeyVersion: 1,
+              });
+              // Holding attempt (user token), bot-only attempt (no user token), and in-flight attempt (no tokens yet).
+              yield* drizzle.insert(slackOAuthAttempts).values([
+                {
+                  workspaceId: created.id,
+                  userId: grace,
+                  purpose: "own",
+                  desktopBuild: "development",
+                  stateHash: crypto.randomUUID(),
+                  stateUsedAt: now,
+                  finishCodeHash: crypto.randomUUID(),
+                  finishExpiresAt,
+                  slackTeamId,
+                  slackTeamName: "Slack Team",
+                  slackUserId: "UGRACE001",
+                  scopes: "channels:read",
+                  tokenCiphertext: new Uint8Array([10, 11, 12]),
+                  tokenIv: new Uint8Array([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+                  tokenKeyVersion: 1,
+                },
+                {
+                  workspaceId: created.id,
+                  userId: ada,
+                  purpose: "workspace",
+                  desktopBuild: "development",
+                  stateHash: crypto.randomUUID(),
+                  stateUsedAt: now,
+                  finishCodeHash: crypto.randomUUID(),
+                  finishExpiresAt,
+                  finishedAt: now,
+                  slackTeamId,
+                  slackTeamName: "Slack Team",
+                  slackUserId: "UADA00001",
+                  scopes: "channels:read",
+                  botTokenCiphertext: new Uint8Array([13, 14, 15]),
+                  botTokenIv: new Uint8Array([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+                  botTokenKeyVersion: 1,
+                  botUserId: "UBOT00002",
+                  botId: "B0000BOT2",
+                  appId: "A0000APP2",
+                  botScopes: "chat:write",
+                },
+                {
+                  workspaceId: created.id,
+                  userId: linus,
+                  purpose: "own",
+                  desktopBuild: "development",
+                  stateHash: crypto.randomUUID(),
+                  stateUsedAt: now,
+                },
+              ]);
+
+              const actingUser = actorRole === "owner" ? ada : grace;
+              const actorMember = yield* findWorkspaceMember({
+                workspaceId: created.id,
+                userId: actingUser,
+              });
+              const deleted = yield* deleteWorkspace(actorMember);
+              assert.deepStrictEqual(
+                deleted.memberUserIds.toSorted(),
+                [ada, grace, linus].toSorted(),
+              );
+              // Account user token + workspace bot token + holding attempt user token + bot-only attempt bot token = 4.
+              assert.strictEqual(deleted.revokedSlackTokens.length, 4);
+
+              // Workspace row and cascaded rows are gone; sibling remains.
+              assert.isUndefined(yield* storedName(created.id));
+              assert.deepStrictEqual(
+                (yield* listWorkspacesOf(ada)).map((ws) => ws.id),
+                [sibling.id],
+              );
+
+              // Files are detached (messageId, position, attachedAt all null) and marked removing for sweep.
+              const filesAfter = yield* drizzle
+                .select({
+                  id: messageFiles.id,
+                  status: messageFiles.status,
+                  messageId: messageFiles.messageId,
+                  position: messageFiles.position,
+                  attachedAt: messageFiles.attachedAt,
+                  removingAt: messageFiles.removingAt,
+                })
+                .from(messageFiles)
+                .where(eq(messageFiles.workspaceId, created.id));
+              assert.strictEqual(filesAfter.length, 2);
+              for (const row of filesAfter) {
+                assert.strictEqual(row.status, "removing");
+                assert.isNull(row.messageId);
+                assert.isNull(row.position);
+                assert.isNull(row.attachedAt);
+                assert.isNotNull(row.removingAt);
+              }
+
+              // Emoji names & imports are gone and custom_emoji is marked removing for sweep.
+              const emojiNamesAfter = yield* drizzle
+                .select({ name: customEmojiNames.name })
+                .from(customEmojiNames)
+                .where(eq(customEmojiNames.workspaceId, created.id));
+              assert.deepStrictEqual(emojiNamesAfter, []);
+              const emojiImportsAfter = yield* drizzle
+                .select({ id: slackEmojiImports.id })
+                .from(slackEmojiImports)
+                .where(eq(slackEmojiImports.workspaceId, created.id));
+              assert.deepStrictEqual(emojiImportsAfter, []);
+              const emojiAfter = yield* drizzle
+                .select({ status: customEmoji.status, removingAt: customEmoji.removingAt })
+                .from(customEmoji)
+                .where(eq(customEmoji.workspaceId, created.id));
+              assert.strictEqual(emojiAfter.length, 1);
+              assert.strictEqual(emojiAfter[0]?.status, "removing");
+              assert.isNotNull(emojiAfter[0]?.removingAt);
+
+              // All Slack attempts were deleted and all 4 tokens survived in slack_tokens_to_revoke.
+              const attemptsAfter = yield* drizzle
+                .select({ id: slackOAuthAttempts.id })
+                .from(slackOAuthAttempts)
+                .where(eq(slackOAuthAttempts.workspaceId, created.id));
+              assert.deepStrictEqual(attemptsAfter, []);
+              const queued = yield* drizzle
+                .select({ kind: slackTokensToRevoke.kind })
+                .from(slackTokensToRevoke)
+                .where(eq(slackTokensToRevoke.workspaceId, created.id));
+              assert.deepStrictEqual(queued.map((row) => row.kind).toSorted(), [
+                "bot",
+                "bot",
+                "user",
+                "user",
+              ]);
+
+              // Sibling workspace's files, emoji, and Slack tokens were untouched.
+              const siblingFilesAfter = yield* drizzle
+                .select({ status: messageFiles.status })
+                .from(messageFiles)
+                .where(eq(messageFiles.workspaceId, sibling.id));
+              assert.deepStrictEqual(siblingFilesAfter, [{ status: "ready" }]);
+              const siblingEmojiAfter = yield* drizzle
+                .select({ status: customEmoji.status })
+                .from(customEmoji)
+                .where(eq(customEmoji.workspaceId, sibling.id));
+              assert.deepStrictEqual(siblingEmojiAfter, [{ status: "ready" }]);
+              const siblingSlackAfter = yield* drizzle
+                .select({ status: slackAccounts.status })
+                .from(slackAccounts)
+                .where(eq(slackAccounts.workspaceId, sibling.id));
+              assert.deepStrictEqual(siblingSlackAfter, [{ status: "connected" }]);
+            }
+          }).pipe(
+            Effect.ensuring(
+              Effect.forEach(
+                createdIds,
+                (workspaceId) =>
+                  Effect.gen(function* () {
+                    yield* drizzle
+                      .delete(messageFiles)
+                      .where(eq(messageFiles.workspaceId, workspaceId));
+                    yield* drizzle
+                      .delete(customEmoji)
+                      .where(eq(customEmoji.workspaceId, workspaceId));
+                    yield* drizzle
+                      .delete(slackTokensToRevoke)
+                      .where(eq(slackTokensToRevoke.workspaceId, workspaceId));
+                  }),
+                { discard: true },
+              ).pipe(Effect.orDie),
+            ),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses a member, a guest, or a removed actor, leaving the workspace intact",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const created = yield* createWorkspace({ name: "Protected", userId: ada });
+          for (const role of ["member", "guest"] as const) {
+            const other = yield* insertUser(role);
+            yield* addWorkspaceMemberForTests({ workspaceId: created.id, userId: other, role });
+            const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: other });
+            const error = yield* Effect.flip(deleteWorkspace(member));
+            assert.instanceOf(error, WorkspaceRoleNotAllowed);
+          }
+          assert.strictEqual(yield* storedName(created.id), "Protected");
+
+          const owner = yield* findWorkspaceMember({ workspaceId: created.id, userId: ada });
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .delete(workspaceMembers)
+            .where(
+              and(eq(workspaceMembers.workspaceId, created.id), eq(workspaceMembers.userId, ada)),
+            );
+          const goneError = yield* Effect.flip(deleteWorkspace(owner));
+          assert.instanceOf(goneError, NotAWorkspaceMember);
+          assert.strictEqual(yield* storedName(created.id), "Protected");
         }),
       ),
     timeout,

@@ -15,6 +15,7 @@ import {
   canChangeLinkPreviews,
   canChangeMessageRetention,
   canDeleteMessage,
+  canDeleteWorkspace,
   canRemoveLinkPreview,
   deleteAsOf,
   canEditMessage,
@@ -70,6 +71,15 @@ describe("the one-role permissions", () => {
     assert.deepStrictEqual(answers(canRenameWorkspace), {
       owner: true,
       admin: false,
+      member: false,
+      guest: false,
+    });
+  });
+
+  it("delete workspace: the owner and admins", () => {
+    assert.deepStrictEqual(answers(canDeleteWorkspace), {
+      owner: true,
+      admin: true,
       member: false,
       guest: false,
     });

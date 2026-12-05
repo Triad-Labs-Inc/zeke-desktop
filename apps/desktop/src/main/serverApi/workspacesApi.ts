@@ -168,6 +168,12 @@ export interface WorkspacesApi {
     name: string,
   ): Effect.Effect<Workspace, WorkspaceCallFailure>;
 
+  /** Permanently deletes a workspace, at `DELETE /api/workspaces/<id>`. Owners and admins only. */
+  deleteWorkspace(
+    token: string,
+    workspaceId: string,
+  ): Effect.Effect<WorkspaceList, WorkspaceCallFailure>;
+
   /**
    * Turns the workspace's "Show link previews" on or off, at `PUT
    * …/link-previews` with `{ "on": … }`, answered with the workspace.
@@ -482,6 +488,14 @@ export const makeWorkspacesApi = ({
         jsonRequest("PATCH", JSON.stringify({ name }), bearer(token)),
         [noSuchWorkspace],
         decodeWorkspace,
+      ),
+
+    deleteWorkspace: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspacePath(workspaceId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        [noSuchWorkspace],
+        decodeWorkspaceList,
       ),
 
     setWorkspaceLinkPreviews: (token, workspaceId, on) =>
