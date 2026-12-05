@@ -1,6 +1,6 @@
 # Zeke Desktop
 
-A desktop workspace where people and agents work together. Private while it is being built.
+A desktop workspace where people and agents work together.
 
 Read [AGENTS.md](AGENTS.md) before changing anything.
 
@@ -22,3 +22,10 @@ and migrate their own, `zeke_desktop_test`, on the same Postgres.
 `pnpm alchemy dev` needs an Alchemy profile signed in to Cloudflare and
 Infisical. `curl http://localhost:1337/health` then answers with
 `"database":"ok"`.
+
+## License & Contributing
+
+- **Code license:** GNU Affero General Public License v3.0 — see [LICENSE](LICENSE). For commercial or white-label licensing, contact `founders@triadlabs.ai`.
+- **Trademarks:** The Zeke name, logo, and brand assets are reserved — see [TRADEMARK.md](TRADEMARK.md).
+- **Contributions:** External contributions are covered by our Contributor License Agreement — see [CLA.md](CLA.md).
+- **Security:** Please report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
