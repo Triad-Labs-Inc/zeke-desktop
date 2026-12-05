@@ -1,5 +1,5 @@
 import { canDeleteWorkspace } from "@zeke/shared/workspacePermissions";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { lockEmojiOf } from "./customEmoji.ts";
 import {
@@ -14,6 +14,7 @@ import {
   customEmoji,
   customEmojiNames,
   messageFiles,
+  messages,
   slackEmojiImportItems,
   slackEmojiImports,
   workspaceInvites,
@@ -45,7 +46,7 @@ export interface DeletedWorkspace {
  * Inside one transaction (following canonical lock order across the package:
  * `workspace_invites` in id order -> all `workspace_members` in user_id order
  * -> all `channels` in id order -> `lockSlackOf` -> `lockEmojiOf` ->
- * `workspaces` -> `message_files`):
+ * `workspaces` -> deleted `messages` with files -> `message_files`):
  * 1. Locks all `workspace_invites`, `workspace_members`, and `channels` up
  *    front so the final `DELETE FROM workspaces` cascade never acquires locks
  *    out of order against concurrent member, invite, or channel writes.
@@ -56,11 +57,14 @@ export interface DeletedWorkspace {
  *    name)` order, locks and marks `custom_emoji` `removing` in `id` order,
  *    deletes `custom_emoji_names`, and deletes `slack_emoji_imports` (matching
  *    the lock order of `claimSlackEmojiItems`, `failCustomEmojiStore`, and
- *    `markStaleCustomEmojiRemoving`).
- * 4. Locks the `workspaces` row, detaches and marks every `message_files` row
- *    `removing` (in `id` order), releasing the `ON DELETE RESTRICT` foreign key
- *    to `messages` so the hourly R2 sweep deletes all stored bytes with zero
- *    orphans.
+ *    `markStaleCustomEmojiRemoving`), using single-parameter CTEs with no
+ *    parameter-count ceiling.
+ * 4. Locks the `workspaces` row, locks deleted `messages` with `file_count > 0`
+ *    (matching `markFilesOfDeletedRemoving`'s `messages -> message_files` lock
+ *    order), then detaches and marks every `message_files` row `removing` in
+ *    `id` order via a single-parameter CTE, releasing the `ON DELETE RESTRICT`
+ *    foreign key to `messages` so the hourly R2 sweep deletes all stored bytes
+ *    with zero orphans.
  * 5. Deletes the `workspaces` row, cascading channels, messages, members,
  *    invites, and Slack metadata rows.
  */
@@ -120,51 +124,37 @@ export const deleteWorkspace = (
         // Step 5: emoji lock -> slack_emoji_import_items -> custom_emoji -> custom_emoji_names -> slack_emoji_imports.
         yield* lockEmojiOf(tx, member.workspaceId);
 
-        const lockedImportItems = yield* tx
-          .select({
-            importId: slackEmojiImportItems.importId,
-            name: slackEmojiImportItems.name,
-          })
-          .from(slackEmojiImportItems)
-          .innerJoin(slackEmojiImports, eq(slackEmojiImports.id, slackEmojiImportItems.importId))
-          .where(eq(slackEmojiImports.workspaceId, member.workspaceId))
-          .orderBy(asc(slackEmojiImportItems.importId), asc(slackEmojiImportItems.name))
-          .for("update", { of: slackEmojiImportItems })
+        yield* tx
+          .execute(
+            sql`with locked as materialized (
+                  select item.import_id, item.name
+                  from ${slackEmojiImportItems} as item
+                  join ${slackEmojiImports} as imp on imp.id = item.import_id
+                  where imp.workspace_id = ${member.workspaceId}::uuid
+                  order by item.import_id, item.name
+                  for update of item
+                )
+                delete from ${slackEmojiImportItems} as item
+                using locked
+                where item.import_id = locked.import_id and item.name = locked.name`,
+          )
           .pipe(Effect.mapError(toDatabaseError));
-        if (lockedImportItems.length > 0) {
-          yield* tx
-            .delete(slackEmojiImportItems)
-            .where(
-              inArray(
-                slackEmojiImportItems.importId,
-                Array.from(new Set(lockedImportItems.map((row) => row.importId))),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
 
-        const lockedEmoji = yield* tx
-          .select({ id: customEmoji.id })
-          .from(customEmoji)
-          .where(eq(customEmoji.workspaceId, member.workspaceId))
-          .orderBy(asc(customEmoji.id))
-          .for("update")
+        yield* tx
+          .execute(
+            sql`with locked as materialized (
+                  select id from ${customEmoji}
+                  where workspace_id = ${member.workspaceId}::uuid
+                  order by id
+                  for update
+                )
+                update ${customEmoji} as emoji
+                set status = 'removing',
+                    removing_at = coalesce(emoji.removing_at, now())
+                from locked
+                where emoji.id = locked.id`,
+          )
           .pipe(Effect.mapError(toDatabaseError));
-        if (lockedEmoji.length > 0) {
-          yield* tx
-            .update(customEmoji)
-            .set({
-              status: "removing",
-              removingAt: sql`coalesce(${customEmoji.removingAt}, now())`,
-            })
-            .where(
-              inArray(
-                customEmoji.id,
-                lockedEmoji.map((row) => row.id),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
 
         yield* tx
           .delete(customEmojiNames)
@@ -176,7 +166,11 @@ export const deleteWorkspace = (
           .where(eq(slackEmojiImports.workspaceId, member.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
 
-        // Step 6: lock workspaces row, detach and mark message_files removing, then delete workspace.
+        // Step 6: lock workspaces row, lock deleted messages that still have
+        // file_count > 0 before locking message_files (matching
+        // markFilesOfDeletedRemoving's lock order), detach and mark every
+        // message_files row removing via a single-parameter CTE, then delete
+        // the workspace.
         const [lockedWorkspace] = yield* tx
           .select({ id: workspaces.id })
           .from(workspaces)
@@ -187,31 +181,38 @@ export const deleteWorkspace = (
           return yield* new NotAWorkspaceMember();
         }
 
-        const lockedFiles = yield* tx
-          .select({ id: messageFiles.id })
-          .from(messageFiles)
-          .where(eq(messageFiles.workspaceId, member.workspaceId))
-          .orderBy(asc(messageFiles.id))
+        yield* tx
+          .select({ id: messages.id })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.workspaceId, member.workspaceId),
+              isNotNull(messages.deletedAt),
+              gt(messages.fileCount, 0),
+            ),
+          )
+          .orderBy(asc(messages.deletedAt), asc(messages.id))
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
-        if (lockedFiles.length > 0) {
-          yield* tx
-            .update(messageFiles)
-            .set({
-              status: "removing",
-              removingAt: sql`coalesce(${messageFiles.removingAt}, now())`,
-              messageId: null,
-              position: null,
-              attachedAt: null,
-            })
-            .where(
-              inArray(
-                messageFiles.id,
-                lockedFiles.map((row) => row.id),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
+
+        yield* tx
+          .execute(
+            sql`with locked as materialized (
+                  select id from ${messageFiles}
+                  where workspace_id = ${member.workspaceId}::uuid
+                  order by id
+                  for update
+                )
+                update ${messageFiles} as file
+                set status = 'removing',
+                    removing_at = coalesce(file.removing_at, now()),
+                    message_id = null,
+                    position = null,
+                    attached_at = null
+                from locked
+                where file.id = locked.id`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
 
         yield* tx
           .delete(workspaces)

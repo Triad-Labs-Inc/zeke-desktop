@@ -20,6 +20,7 @@ import {
   customEmoji,
   customEmojiNames,
   messageFiles,
+  messages,
   slackAccounts,
   slackEmojiImportItems,
   slackEmojiImports,
@@ -391,7 +392,7 @@ describe("deleteWorkspace", () => {
           const [siblingGeneral] = yield* drizzle
             .select({ id: channels.id })
             .from(channels)
-            .where(eq(channels.workspaceId, sibling.id));
+            .where(and(eq(channels.workspaceId, sibling.id), eq(channels.name, "general")));
           assert.isDefined(siblingGeneral);
           const [siblingFile] = yield* drizzle
             .insert(messageFiles)
@@ -479,7 +480,7 @@ describe("deleteWorkspace", () => {
               const [general] = yield* drizzle
                 .select({ id: channels.id })
                 .from(channels)
-                .where(eq(channels.workspaceId, created.id));
+                .where(and(eq(channels.workspaceId, created.id), eq(channels.name, "general")));
               assert.isDefined(general);
               const ownerMember = yield* findWorkspaceMember({
                 workspaceId: created.id,
@@ -491,6 +492,18 @@ describe("deleteWorkspace", () => {
                 clientMessageId: crypto.randomUUID(),
                 reply: null,
               });
+              // Also simulate a deleted message that still has file_count > 0
+              // (matching markFilesOfDeletedRemoving's target set) so Step 6's
+              // message lock path is exercised with real rows.
+              const deletedMsg = yield* sendMessage(generalAccess, {
+                text: "Deleted with file",
+                clientMessageId: crypto.randomUUID(),
+                reply: null,
+              });
+              yield* drizzle
+                .update(messages)
+                .set({ deletedAt: new Date(), fileCount: 1 })
+                .where(eq(messages.id, deletedMsg.message.id));
               const [attachedFile] = yield* drizzle
                 .insert(messageFiles)
                 .values({
@@ -501,6 +514,20 @@ describe("deleteWorkspace", () => {
                   size: 1024,
                   status: "ready",
                   messageId: sent.message.id,
+                  position: 0,
+                  attachedAt: new Date(),
+                })
+                .returning({ id: messageFiles.id });
+              const [deletedMsgFile] = yield* drizzle
+                .insert(messageFiles)
+                .values({
+                  workspaceId: created.id,
+                  channelId: general.id,
+                  uploaderUserId: ada,
+                  name: "deleted-msg.pdf",
+                  size: 256,
+                  status: "ready",
+                  messageId: deletedMsg.message.id,
                   position: 0,
                   attachedAt: new Date(),
                 })
@@ -520,6 +547,7 @@ describe("deleteWorkspace", () => {
                 })
                 .returning({ id: messageFiles.id });
               assert.isDefined(attachedFile);
+              assert.isDefined(deletedMsgFile);
               assert.isDefined(unsentFile);
 
               const [emoji] = yield* drizzle
@@ -677,7 +705,7 @@ describe("deleteWorkspace", () => {
                 })
                 .from(messageFiles)
                 .where(eq(messageFiles.workspaceId, created.id));
-              assert.strictEqual(filesAfter.length, 2);
+              assert.strictEqual(filesAfter.length, 3);
               for (const row of filesAfter) {
                 assert.strictEqual(row.status, "removing");
                 assert.isNull(row.messageId);
