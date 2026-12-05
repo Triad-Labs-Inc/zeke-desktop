@@ -7,8 +7,8 @@ import {
   type SlackSync,
   slackPostStatement,
   slackReactionAs,
-} from "../src/slackOutbound.ts";
-import { storedSlackEventStatement } from "../src/slackInbox.ts";
+} from "../src/slack/slackOutbound.ts";
+import { storedSlackEventStatement } from "../src/slack/slackInbox.ts";
 import { analyzePlanDatabase, atPlanDatabase, planTestTimeout } from "./testDatabase.ts";
 
 /**

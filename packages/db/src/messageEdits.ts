@@ -58,7 +58,7 @@ import {
   type SlackBotPostOff,
   slackSyncOf,
   type SlackTextTooLong,
-} from "./slackOutbound.ts";
+} from "./slack/slackOutbound.ts";
 
 /**
  * Editing a message: its author replaces its text. Nothing keeps the

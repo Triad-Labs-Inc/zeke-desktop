@@ -290,7 +290,7 @@ export {
   spendSlackConnectState,
   startSlackConnectAttempt,
   sweepSlackConnectAttempts,
-} from "./slackConnections.ts";
+} from "./slack/slackConnections.ts";
 export {
   matchSlackPerson,
   saveSlackPersonFromEvent,
@@ -300,15 +300,15 @@ export {
   type SlackPersonInput,
   type SlackPersonChoice,
   SlackPersonMissing,
-} from "./slackPeople.ts";
-export { type SlackPersonRow } from "./slackPeopleRows.ts";
+} from "./slack/slackPeople.ts";
+export { type SlackPersonRow } from "./slack/slackPeopleRows.ts";
 export {
   findSlackPeopleSummary,
   listSlackPeople,
   type SlackPeopleCursor,
   type SlackPeopleListing,
   type SlackPeopleSummary,
-} from "./slackPeopleTabs.ts";
+} from "./slack/slackPeopleTabs.ts";
 export {
   claimSlackPeopleRead,
   knownSlackCompanyNames,
@@ -320,7 +320,7 @@ export {
   saveSlackPeoplePage,
   type SlackPeopleLease,
   type SlackReadToken,
-} from "./slackPeopleReads.ts";
+} from "./slack/slackPeopleReads.ts";
 export {
   applySlackChannelEvent,
   countSlackChannels,
@@ -334,7 +334,7 @@ export {
   type SlackChannelsCursor,
   SlackChannelsNotConnected,
   type SlackLinkAttention,
-} from "./slackChannels.ts";
+} from "./slack/slackChannels.ts";
 export {
   canInviteSlackBot,
   findSlackBotReader,
@@ -349,8 +349,8 @@ export {
   slackBotCheckStart,
   type SlackBotJoinFailure,
   type SlackBotTarget,
-} from "./slackBotMembership.ts";
-export { ensureSlackIcon, findSlackIconPicture } from "./slackIcons.ts";
+} from "./slack/slackBotMembership.ts";
+export { ensureSlackIcon, findSlackIconPicture } from "./slack/slackIcons.ts";
 export {
   claimSlackChannelsRead,
   dropSlackChannelsPersonRead,
@@ -368,8 +368,8 @@ export {
   type SlackChannelsPageSaved,
   type SlackChannelsPersonPageSaved,
   type SlackChannelsPersonRead,
-} from "./slackChannelReads.ts";
-export { saveSlackChannelSeen, startSlackChannelSeen } from "./slackChannelSeen.ts";
+} from "./slack/slackChannelReads.ts";
+export { saveSlackChannelSeen, startSlackChannelSeen } from "./slack/slackChannelSeen.ts";
 export {
   findSlackAutoSync,
   listSlackAutoSyncWorkspaces,
@@ -381,23 +381,23 @@ export {
   SlackAutoSyncMissing,
   SlackChannelNameNotValid,
   SlackLinkWidensAccess,
-} from "./slackAutoSync.ts";
+} from "./slack/slackAutoSync.ts";
 export {
   type HeldSlackChannelAction,
   listSlackAutoSyncChannels,
   resolveHeldSlackChannel,
-} from "./slackAutoSyncHeld.ts";
+} from "./slack/slackAutoSyncHeld.ts";
 export {
   continueSlackAutoSyncRemoval,
   listSlackAutoSyncRemovals,
   type SlackAutoSyncUndone,
   undoSlackAutoSync,
-} from "./slackAutoSyncRemoval.ts";
-export { endsAutoSyncUndo, type SlackAutoSyncRowState } from "./slackAutoSyncRows.ts";
+} from "./slack/slackAutoSyncRemoval.ts";
+export { endsAutoSyncUndo, type SlackAutoSyncRowState } from "./slack/slackAutoSyncRows.ts";
 export {
   followSlackAutoSyncMembers,
   type SlackAutoSyncMembersFollowed,
-} from "./slackAutoSyncMembers.ts";
+} from "./slack/slackAutoSyncMembers.ts";
 export {
   emptyChannelBoundary,
   findLinkedChannel,
@@ -419,7 +419,7 @@ export {
   SlackLinkTaken,
   type SlackLinkTarget,
   unlinkSlackChannel,
-} from "./slackLinks.ts";
+} from "./slack/slackLinks.ts";
 export {
   claimSlackInboxRows,
   slackInboxRowsWaiting,
@@ -433,14 +433,14 @@ export {
   type SlackInboxSettled,
   slackPauseLeft,
   storeSlackEvent,
-} from "./slackInbox.ts";
+} from "./slack/slackInbox.ts";
 export {
   listSlackAuthorsDue,
   rewriteSlackAuthors,
   type SlackAuthorsChannel,
   type SlackAuthorsPass,
   slackAuthorsBatchRows,
-} from "./slackAuthors.ts";
+} from "./slack/slackAuthors.ts";
 export { copyLowerTs, type SlackHistoryStatus } from "./historyBand.ts";
 export {
   clearSlackLiveReadWaiting,
@@ -470,7 +470,7 @@ export {
   startSlackHistoryCopy,
   type UnstartedSlackHistoryCopy,
   type UntoldSlackHistoryRows,
-} from "./slackHistory.ts";
+} from "./slack/slackHistory.ts";
 export {
   claimSlackFiles,
   finishSlackFileCopy,
@@ -491,12 +491,12 @@ export {
   type SlackFileSettle,
   type SlackFileSettled,
   startSlackFileCopy,
-} from "./slackFiles.ts";
+} from "./slack/slackFiles.ts";
 export {
   findSlackAuthorReader,
   findSlackFileToDownload,
   type SlackFileToDownload,
-} from "./slackFileDownloads.ts";
+} from "./slack/slackFileDownloads.ts";
 export {
   deleteSlackMessage,
   dropSlackFiles,
@@ -531,7 +531,7 @@ export {
   type SlackSendOutcome,
   type SlackSkipOutcome,
   type SlackWritePlace,
-} from "./slackMessages.ts";
+} from "./slack/slackMessages.ts";
 export {
   adoptSlackPost,
   claimSlackJobForUploads,
@@ -572,7 +572,7 @@ export {
   type SlackPostOut,
   SlackTextTooLong,
   startSlackPosting,
-} from "./slackOutbound.ts";
+} from "./slack/slackOutbound.ts";
 export {
   claimSlackReadMark,
   holdSlackReadMark,
@@ -585,12 +585,12 @@ export {
   type SlackReadMarkFacts,
   type SlackReadMarkKey,
   slackReadMarkWindow,
-} from "./slackReadMarks.ts";
+} from "./slack/slackReadMarks.ts";
 export {
   listSlackReadCandidates,
   markChannelReadFromSlack,
   type SlackReadCandidate,
-} from "./slackReadsFromSlack.ts";
+} from "./slack/slackReadsFromSlack.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,
@@ -661,12 +661,12 @@ export {
   slackEmojiItemLeaseSeconds,
   startSlackEmojiImport,
   startSlackEmojiItem,
-} from "./slackEmojiImports.ts";
+} from "./slack/slackEmojiImports.ts";
 export {
   planSlackEmojiImport,
   type SlackEmojiEntry,
   type SlackEmojiPlan,
-} from "./slackEmojiPlan.ts";
+} from "./slack/slackEmojiPlan.ts";
 export {
   readWorkspaceStorage,
   StoragePoolFull,
@@ -694,7 +694,7 @@ export {
   SlackDmSyncNotAllowed,
   startSlackDmSync,
   stopSlackDmSync,
-} from "./slackDmSync.ts";
+} from "./slack/slackDmSync.ts";
 export {
   type ActiveDmSyncer,
   claimSlackDmDiscovery,
@@ -709,14 +709,14 @@ export {
   releaseSlackDmDiscovery,
   saveSlackDmDiscoveryCursor,
   type SlackDmDiscoveryLease,
-} from "./slackDmDiscovery.ts";
+} from "./slack/slackDmDiscovery.ts";
 export {
   listWorkspacesWithPendingDmPromotion,
   promoteMatchedSlackPeople,
   type PromotedSlackPeopleResult,
-} from "./slackDmPromotion.ts";
+} from "./slack/slackDmPromotion.ts";
 export {
   continueSlackDmRemoval,
   listSlackDmRemovals,
   type RemovedDmChannelChange,
-} from "./slackDmRemoval.ts";
+} from "./slack/slackDmRemoval.ts";

@@ -73,8 +73,8 @@ import {
   countSlackChannelsStatement,
   markPersonReadDue,
   restartChannelsRead,
-} from "../src/slackChannels.ts";
-import { lockSlackOf } from "../src/slackLock.ts";
+} from "../src/slack/slackChannels.ts";
+import { lockSlackOf } from "../src/slack/slackLock.ts";
 import { addWorkspaceMemberForTests, slackMessageMapForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,

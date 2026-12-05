@@ -69,7 +69,7 @@ import {
   type SlackAccountNeeded,
   slackSyncOf,
   type SlackTextTooLong,
-} from "./slackOutbound.ts";
+} from "./slack/slackOutbound.ts";
 import {
   countReply,
   findReplyParent,

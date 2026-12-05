@@ -40,7 +40,7 @@ import {
   type WorkspaceRole,
 } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
-import { maxWaitingSlackAttempts } from "../src/slackConnections.ts";
+import { maxWaitingSlackAttempts } from "../src/slack/slackConnections.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**

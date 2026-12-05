@@ -306,7 +306,7 @@ events.
 Zeke links new Slack channels by itself, on by default once a workspace
 is connected; an owner or admin turns it off in Settings › Slack. What
 counts as new, and what it does, is the header of
-`packages/db/src/slackAutoSync.ts`. It works with the settings file as it
+`packages/db/src/slack/slackAutoSync.ts`. It works with the settings file as it
 was before it: new channels are then found by the next read of the
 channels (once a day, at Refresh, or when an event makes a read due),
 and a channel the person who connected Slack joins comes through

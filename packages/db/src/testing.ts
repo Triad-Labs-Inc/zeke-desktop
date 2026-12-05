@@ -56,8 +56,8 @@ import {
   customEmoji,
   slackEmojiImports,
 } from "./schema.ts";
-import { maxSlackHistoryHolds } from "./slackHistory.ts";
-import { lockSlackOf } from "./slackLock.ts";
+import { maxSlackHistoryHolds } from "./slack/slackHistory.ts";
+import { lockSlackOf } from "./slack/slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
 export { makeScopedAuthDatabaseForTests } from "./scopedAuthTestDatabase.ts";

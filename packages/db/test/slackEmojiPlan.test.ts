@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { maxCustomEmoji } from "@zeke/shared/customEmojiNames";
-import { planSlackEmojiImport } from "../src/slackEmojiPlan.ts";
+import { planSlackEmojiImport } from "../src/slack/slackEmojiPlan.ts";
 
 /** What an import of Slack's emoji adds, leaves out and attaches (`slackEmojiPlan.ts`). */
 

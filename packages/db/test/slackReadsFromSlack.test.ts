@@ -5,7 +5,7 @@ import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Data
 import {
   markReadFromSlackStatement,
   slackReadCandidatesStatement,
-} from "../src/slackReadsFromSlack.ts";
+} from "../src/slack/slackReadsFromSlack.ts";
 import { analyzePlanDatabase, atPlanDatabase, planTestTimeout } from "./testDatabase.ts";
 
 /**

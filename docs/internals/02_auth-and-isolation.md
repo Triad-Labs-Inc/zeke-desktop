@@ -12,7 +12,7 @@ values that only its own lookups can construct:
   visibility (non-guests can see public channels before joining; writes verify channel membership
   separately).
 - **`LinkedChannel`** (`findLinkedChannel` / `findLinkedChannelOfLink` in
-  `packages/db/src/slackLinks.ts`): required by Slack-to-Zeke writers; built only from an active
+  `packages/db/src/slack/slackLinks.ts`): required by Slack-to-Zeke writers; built only from an active
   link on a connected Slack workspace whose Slack channel is not deleted, archived, or gone.
 
 Never trust a workspace ID, channel ID, or user ID from a request payload, WebSocket message, or

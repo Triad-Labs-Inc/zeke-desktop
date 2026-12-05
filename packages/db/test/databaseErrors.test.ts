@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { drizzleOf, toDatabaseError } from "../src/Database.ts";
 import { Database, DatabaseError, isDeterministicDatabaseError } from "../src/index.ts";
-import { jsonbSafe } from "../src/slackInbox.ts";
+import { jsonbSafe } from "../src/slack/slackInbox.ts";
 import { constraintFailureForTests } from "../src/testing.ts";
 import { atLocalDatabase, timeout } from "./testDatabase.ts";
 

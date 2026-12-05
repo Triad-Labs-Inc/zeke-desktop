@@ -38,7 +38,7 @@ import {
   slackPostOf,
   type SlackSync,
   slackSyncOf,
-} from "./slackOutbound.ts";
+} from "./slack/slackOutbound.ts";
 
 /**
  * Deleting a message. The row stays, as a tombstone: the channel's latest
