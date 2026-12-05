@@ -607,7 +607,7 @@ export const makeMessagesCatchUp = (deps: {
         if (!(yield* onScreenOrLog(key, "load older messages"))) {
           return;
         }
-        const started = yield* modifyState(startOlderLoad);
+        const started = yield* modifyState((current) => startOlderLoad(current, key));
         if (started === undefined) {
           return;
         }
@@ -628,9 +628,12 @@ export const makeMessagesCatchUp = (deps: {
           yield* modifyState((current) => finishOlderLoad(current, started, { kind: "failed" }));
           return;
         }
-        const channelSavesBefore = yield* cache.channelSaves(started.accountId, workspaceId);
+        const channelSavesBefore = yield* cache.channelSaves(
+          started.accountId,
+          started.workspaceId,
+        );
         const answer = yield* server
-          .listMessagesByPosition(token, workspaceId, channelId, {
+          .listMessagesByPosition(token, started.workspaceId, started.channelId, {
             beforePosition: started.before,
             limit: messagePageSize,
           })

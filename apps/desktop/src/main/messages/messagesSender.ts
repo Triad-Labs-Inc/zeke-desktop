@@ -442,8 +442,8 @@ export const makeMessagesSender = (deps: {
       preferred?: ChannelKey,
     ): Effect.Effect<boolean> =>
       Effect.gen(function* () {
-        const running = draining.get(accountId) ?? new Set<string>();
-        const runsPreferred = () => preferred !== undefined && running.has(slotOf(preferred));
+        const runsPreferred = () =>
+          preferred !== undefined && (draining.get(accountId)?.has(slotOf(preferred)) ?? false);
         const queue = yield* cache.unsentMessages(accountId);
         if ((yield* sendControl.sendingSession(accountId, byPerson)) === undefined) {
           return runsPreferred();
@@ -456,23 +456,26 @@ export const makeMessagesSender = (deps: {
           return runsPreferred();
         }
         yield* sendControl.clearUnreadWait(accountId);
+        const offline = (yield* Ref.get(state)).offline.has(accountId);
+        const currentRunning = draining.get(accountId);
         const waiting = channelsWaiting(queue).filter(
           (key) =>
-            !running.has(slotOf(key)) &&
+            !(currentRunning?.has(slotOf(key)) ?? false) &&
             sendPauses.mayFlush(key.accountId, key.workspaceId, key.channelId),
         );
         if (waiting.length === 0) {
           return runsPreferred();
         }
         let toStart: ReadonlyArray<ChannelKey> = waiting;
-        if ((yield* Ref.get(state)).offline.has(accountId)) {
+        if (offline) {
           // The channel the person just acted in goes first; otherwise the
           // channels take turns.
           const turn = probeTurns.get(accountId) ?? 0;
           const wanted = waiting.find(
             (key) => preferred !== undefined && isSameChannel(key, preferred),
           );
-          const probe = running.size > 0 ? undefined : (wanted ?? probeChannel(waiting, turn));
+          const probe =
+            (currentRunning?.size ?? 0) > 0 ? undefined : (wanted ?? probeChannel(waiting, turn));
           if (probe !== undefined && wanted === undefined) {
             probeTurns.set(accountId, turn + 1);
           }
@@ -480,11 +483,18 @@ export const makeMessagesSender = (deps: {
         }
         for (const key of toStart) {
           // Marked and started in one step that cannot be interrupted, so a
-          // channel is never left marked with no loop to clear it.
+          // channel is never left marked with no loop to clear it. Re-read
+          // `draining` here so concurrent `flushAccount` calls never reserve
+          // two drains for one channel or two probes while offline.
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
-              running.add(slotOf(key));
-              draining.set(accountId, running);
+              const slot = slotOf(key);
+              const active = draining.get(accountId) ?? new Set<string>();
+              if (active.has(slot) || (offline && active.size > 0)) {
+                return;
+              }
+              active.add(slot);
+              draining.set(accountId, active);
               yield* Effect.forkIn(runDrain(key, byPerson), scope);
             }),
           );

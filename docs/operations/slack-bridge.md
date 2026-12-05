@@ -84,11 +84,11 @@ select state, count(*) from slack_auto_syncs group by state;
 
 ## 4. Rolling back
 
-- **Disabling the bot safely:** set `SLACK_BOT=off` and wait 10 minutes (pending connect attempts) plus one hourly sweep before rolling the Worker back to a pre-bot version. With `SLACK_BOT=off`, the bot stops joining, reading, and posting; edits/deletes of existing bot posts are refused cleanly until it is re-enabled.
+- **Disabling the bot safely:** set `SLACK_BOT=off` in Infisical, redeploy the Worker, and then wait 10 minutes (pending connect attempts) plus one hourly sweep before rolling the Worker back to a pre-bot version. With `SLACK_BOT=off`, the bot stops joining, reading, and posting; edits/deletes of existing bot posts are refused cleanly until it is re-enabled.
 - **Rolling back the Worker** ([production-deploy.md](production-deploy.md)):
   - Queued rows in `slack_inbox`, `slack_outbound`, `slack_history_copies`, `slack_files`, and `slack_read_marks` wait in Postgres and resume when the newer Worker returns.
-  - While an older Worker without live message handling runs, Slack events are not stored and Slack does not replay them; toggle links off and back on after restoring to backfill any gap.
-  - Outbound jobs are fenced by `claim_seq` so overlapping old/new Workers cannot double-apply a step.
+  - While an older Worker without live message handling runs, Slack events are not stored and Slack does not replay them; toggling links off and back on after restoring backfills missed new messages only (edits, deletes, and reaction changes on messages Zeke already stored are not replayed).
+  - Outbound jobs are fenced by `claim_seq` (`packages/db/src/slack/slackOutbound.ts`): a Worker whose claim was taken over cannot write its results or start a new Slack call. A call already in flight when its lease expires is not fenced, so a post can still show twice.
 
 ## 5. OAuth scopes
 

@@ -434,11 +434,13 @@ export const finishNewestLoad = (
  */
 export const startOlderLoad = (
   state: MessagesState,
+  expectedKey?: ChannelKey,
 ): readonly [StartedOlderLoad | undefined, MessagesState] => {
   const { channel } = state;
   const first = channel?.run?.first;
   if (
     channel === undefined ||
+    (expectedKey !== undefined && !isSameChannel(channel.target, expectedKey)) ||
     channel.olderLoad !== undefined ||
     !channel.hasOlder ||
     first === undefined

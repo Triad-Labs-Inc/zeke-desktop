@@ -259,7 +259,11 @@ export const makeSlackLinkBoundary = (deps: SlackLinkBoundaryDeps) => {
             ? "Reading a linked Slack channel's newest message waits for Slack's rate limit."
             : "Reading a linked Slack channel's newest message failed.",
         );
-        yield* run(markSlackLinkBoundaryFailed(ids));
+        yield* run(markSlackLinkBoundaryFailed(ids)).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Could not record a failed Slack channel boundary read."),
+          ),
+        );
         return { saved: false, paused: read.kind === "paused" };
       }
       return {

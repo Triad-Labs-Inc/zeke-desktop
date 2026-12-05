@@ -8,7 +8,7 @@ The update feed address is baked into every installed app and must never change.
 
 ## Trust boundaries (operator summary)
 
-- **Who can release:** anyone who can push a `v*` tag on `main` (restricted by the `release tags` ruleset and the `release` GitHub environment's required reviewers).
+- **Who can release:** anyone who can push a `v*` tag (a tag can point to any commit, not only `main`, and runs the workflow from that commit). The `release tags` ruleset restricts who can push `v*` tags, and the `release` GitHub environment's required reviewers gate every run.
 - **What an installed app requires:** HTTPS to `work.zeke.so` (no redirects, uncompressed with `content-length`), a strictly newer `X.Y.Z` version, a 404 on the permanent withdrawal marker (`Zeke-<version>-withdrawn`), SHA-512 match, archive structure/size/`Info.plist` checks (`updateRules.ts`), and Squirrel.Mac's Developer ID team signature + downgrade check.
 - **Immutability:** the R2 bucket lock prevents overwriting or deleting any `mac/Zeke-…` archive or withdrawal marker. Once any file for a version is uploaded, that version number is permanently spent. Only `latest-mac.yml` and `release-notes.json` are replaced on release.
 - **If the R2 upload token leaks:** an attacker cannot ship arbitrary code (Squirrel.Mac enforces our Developer ID team signature), but they can rewrite `latest-mac.yml`, withdraw versions, or upload a sentinel high version that blocks future releases until the bucket lock is temporarily lifted in `apps/server/src/downloads/releasesBucket.ts`.
@@ -123,8 +123,8 @@ git push origin v1.2.0
   ```
 - **Archive verification (`release-verify.sh`, `release-feed.ts archives`):** verifies Developer ID signatures, Gatekeeper, stapled tickets, entitlements, SHA-512, `Info.plist`, and architecture match before uploading.
 - **Upload order (`scripts/release-upload.sh`):** writes `release-notes.json`, uploads archives and DMGs, marks any skipped intermediate versions withdrawn, archives the previous `latest-mac.yml`, and finally replaces `latest-mac.yml` and reads everything back from `https://work.zeke.so`.
-- **If a failure happens _before_ upload:** transient Apple/network failures can use **Re-run failed jobs**; code fixes require a new commit.
-- **If a failure happens _after_ any upload:** the version is permanently spent. Bump to a higher version (and if you aborted on purpose due to a defect, immediately run **Withdraw release** with `action=mark`).
+- **If a failure happens _before_ any versioned archive or DMG is uploaded** (including after replacing `release-notes.json`): the version is not spent, so transient Apple/network failures can use **Re-run failed jobs** on the same tag; code fixes require a new commit.
+- **If a failure happens _after_ uploading any archive or DMG:** the version is permanently spent. Bump to a higher version (and if you aborted deliberately due to a defect, immediately run **Withdraw release** with `action=mark`).
 
 ## Verify a release
 

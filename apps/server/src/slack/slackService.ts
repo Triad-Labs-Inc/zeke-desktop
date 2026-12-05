@@ -293,9 +293,11 @@ export interface SlackService {
    * "Add Zeke Sync": puts the bot in the link's Slack channel again,
    * owners and admins only, even one someone took it out of in Slack (a
    * private channel with the member's own token, if they can invite).
-   * Answers the tab's row after the try, or `None` on a server with
-   * `SLACK_BOT=off` (asked first, before the role) or no ready bot: the
-   * route answers 404 for any signed-in member of the workspace.
+   * Answers the tab's row after the try, or `None` (which the route answers
+   * with 404): when `SLACK_BOT=off`, checked first before the role for any
+   * signed-in member; when `SLACK_BOT=on`, after checking owner/admin role
+   * (non-admins receive `WorkspaceActionNotAllowed` / 403), if no ready bot
+   * exists for the workspace.
    */
   readonly addBot: (
     member: WorkspaceMember,

@@ -400,12 +400,20 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
       yield* tokens.revokeQueuedSoon(finished.revokeIds);
       // Connecting one's own account matches them to their Slack person.
       yield* afterMatchChanged(member.workspaceId);
-      const current = yield* connection(member);
-      if (finished.dmSyncActivated) {
-        yield* inBackground(
-          runDmDiscoveryForMember({ workspaceId: member.workspaceId, userId: member.userId }),
-        );
-      }
+      // Read the status snapshot before kicking off discovery (so callers see
+      // `discovering: true`), while still scheduling discovery if the read fails.
+      const current = yield* connection(member).pipe(
+        Effect.ensuring(
+          finished.dmSyncActivated
+            ? inBackground(
+                runDmDiscoveryForMember({
+                  workspaceId: member.workspaceId,
+                  userId: member.userId,
+                }),
+              )
+            : Effect.void,
+        ),
+      );
       return {
         workspaceId: member.workspaceId,
         connection: current,

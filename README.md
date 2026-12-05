@@ -29,6 +29,11 @@ Tests never touch `zeke_desktop`: they create and migrate an isolated `zeke_desk
 
 ```sh
 pnpm alchemy dev                    # Local Worker at http://localhost:1337
+```
+
+In a second terminal (while `pnpm alchemy dev` stays running in the foreground):
+
+```sh
 pnpm --filter @zeke/desktop dev     # Electron desktop app
 ```
 
