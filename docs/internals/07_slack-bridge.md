@@ -35,8 +35,8 @@ workspace, both ways. Never call the Slack app "Zeke" (to avoid confusion with t
   connecting person creates/joins (private auto-synced channels follow Slack membership both ways).
   Name clashes are held for an admin to Link or Create new; Slack Connect shared channels never
   auto-sync.
-- **Files:** Copied into R2 (counting toward the workspace storage pool) unless over 1 GB, blocked
-  executable, or pool full — in which case they stay in Slack and stream on demand through
+- **Files:** Copied into R2 (counting toward the workspace storage pool) unless over 1 GiB,
+  blocked executable, or pool full — in which case they stay in Slack and stream on demand through
   `slackFileRoutes.ts`. External Slack Connect files with `file_access: "check_file_info"` call
   `files.info` first and fall back to "Open in Slack" if refused.
 - **Read marks:** Synced both ways (`conversations.mark` outbound, `conversations.info` `last_read`

@@ -25,7 +25,8 @@ Every message has two monotonic coordinates inside its channel:
   `last_read_sequence`, catch-up, and cache gaps.
 - **`position`**: Never-changing chronological display order (`packages/db/src/messagePositions.ts`)
   so Slack history copied later merges cleanly by timestamp with Zeke messages (Zeke rows take odd
-  values `2 * now_us + 1` clamped upward; Slack rows take even values `2 * ts_us`). Main list
+  values `2 * now_us + 1` clamped upward; copied Slack history rows take even values clamped to
+  `least(2 * ts_us, top_position - 1)` so history never lands past the link boundary). Main list
   pagination reads by `position`.
 
 ## Edits, deletes, threads, reactions, and mentions

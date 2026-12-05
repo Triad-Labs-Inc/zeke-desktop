@@ -9,6 +9,6 @@ reviews:
     drafts: false
   path_filters:
     - "!pnpm-lock.yaml"
-    - "!packages/db/migrations/**"
+    - "!packages/db/migrations/**/snapshot.json"
     - "!apps/server/src/pageFonts/fontData.ts"
     - "!packages/shared/src/topLevelDomains.ts"

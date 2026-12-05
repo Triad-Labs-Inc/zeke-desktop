@@ -5,8 +5,9 @@
 Files live in a private Cloudflare R2 bucket (`MessageFilesBucket`) and always pass through the
 Worker so channel access checks and limits cannot be bypassed:
 
-- **Limits (`packages/shared/src/messageFileRules.ts`):** Up to **1 GB** per file, **10 files** per
-  message. Files upload in pieces as soon as they are attached, and attach to a message on send.
+- **Limits (`packages/shared/src/messageFileRules.ts`):** Up to **1 GiB** (`1,073,741,824` bytes)
+  per file, **10 files** per message. Files upload in pieces as soon as they are attached, and
+  attach to a message on send.
 - **Executable blocking:** Blocked both by extension/name and by magic bytes (`detectExecutable` in
   `packages/shared/src/messageFileRules.ts` — MZ/PE, Mach-O, ELF, scripts, shortcuts, disk images).
   Piece 1's leading bytes are sniffed **before** storing any byte in R2 (`readHead` in

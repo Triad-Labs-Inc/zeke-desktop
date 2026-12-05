@@ -8,8 +8,9 @@ values that only its own lookups can construct:
 - **`WorkspaceMember`** (`findWorkspaceMember` in `packages/db/src/workspaces.ts`): required by
   workspace-scoped operations; verifies active membership (including guest end dates).
 - **`ChannelAccess`** (`findChannelAccess` in `packages/db/src/channels.ts`): required by
-  channel- and conversation-scoped operations; verifies active membership in both the workspace and
-  the channel.
+  channel- and conversation-scoped operations; verifies active workspace membership and channel
+  visibility (non-guests can see public channels before joining; writes verify channel membership
+  separately).
 - **`LinkedChannel`** (`findLinkedChannel` / `findLinkedChannelOfLink` in
   `packages/db/src/slackLinks.ts`): required by Slack-to-Zeke writers; built only from an active
   link on a connected Slack workspace whose Slack channel is not deleted, archived, or gone.
@@ -62,9 +63,10 @@ Roles are `owner`, `admin`, `member`, and `guest` (permission rules live in
   `guest`, Slack-person, and **email** invites are single-use.
 - **Email invites (`apps/server/src/email/`):** Sent through PostHog Transactional Email behind an
   isolated `Email` service (`POSTHOG_PROJECT_SECRET_API_KEY`, optional `POSTHOG_HOST` and
-  `EMAIL_FROM`). Always send with **`sensitive: true`** so PostHog stores no body/subject and never
-  rewrites one-time invite links through click-tracking redirects, and pass a deterministic
-  `idempotencyKey` derived from the invite row ID.
+  `EMAIL_FROM`). Always send with **`sensitive: true`** and click tracking disabled (never override
+  tracking back on) so PostHog stores no body/subject and never rewrites one-time invite links
+  through click-tracking redirects, and pass a deterministic `idempotencyKey` derived from the
+  invite row ID.
 - Accepting an email invite does **not** require the recipient's Google account email to match the
   invited address; the email only delivers the one-use link. Manual **Resend** creates a fresh
   invite row and revokes the old one immediately (no automatic resending). Failed sends revoke or

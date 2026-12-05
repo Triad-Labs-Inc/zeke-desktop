@@ -2,9 +2,10 @@
 
 ## Test database isolation
 
-- Tests **always** run against `zeke_desktop_test` on the local Postgres 18 container
+- Standard tests run against `zeke_desktop_test` on the local Postgres 18 container
   (`127.0.0.1:54320`), created and migrated automatically by
-  `packages/db/src/prepareTestDatabase.ts`.
+  `packages/db/src/prepareTestDatabase.ts` (query-plan `EXPLAIN` tests use their own dedicated
+  migrated database via `atPlanDatabase`).
 - Tests **never** touch the development database `zeke_desktop` (`refuseDevelopmentDatabase` in
   `@zeke/db/testing` enforces this).
 - Every git worktree on a machine shares `zeke_desktop_test`. If two worktrees run `pnpm check`

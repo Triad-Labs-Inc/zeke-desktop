@@ -36,7 +36,7 @@
   running when closing the window" (`windowClosing.ts`).
 - **Auto-updates (`src/main/updates`):** Checks `latest-mac.yml` at `/download` hourly (and on
   demand in Settings › Updates), refuses downgraded versions, redirected feeds, or withdrawn
-  releases (`release-markers.ts`), and installs only when the user restarts.
+  releases (`updateRules.ts`), and installs only when the user restarts.
 - **Releases:** Always bump PATCH versions (`0.1.15` → `0.1.16`), add
   `release-notes/<version>.md` (validated by `apps/desktop/scripts/release-notes.ts check <version>`),
   and push tag `v<version>`. Never reuse a version number. See

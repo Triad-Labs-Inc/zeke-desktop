@@ -69,7 +69,7 @@ pnpm --filter @zeke/desktop dev             # Electron dev app
 pnpm --filter @zeke/desktop electron-check  # Real Electron SQLite + WebSocket check
 ```
 
-Iterate with targeted `vitest run <file>` and `pnpm typecheck` (`effect-tsgo`) rather than waiting on full-repo runs; run `pnpm check` before opening a PR. See [08_testing.md](docs/internals/08_testing.md) for test-suite constraints and `docs/operations/` for tunnel, deploy, and release commands.
+Iterate with targeted `pnpm --filter <pkg> exec vitest run <file>` and `pnpm typecheck` (`effect-tsgo`) rather than waiting on full-repo runs; run `pnpm check` before opening a PR. See [08_testing.md](docs/internals/08_testing.md) for test-suite constraints and `docs/operations/` for tunnel, deploy, and release commands.
 
 ## Pull requests and workflow
 
