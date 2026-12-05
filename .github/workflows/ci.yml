@@ -34,7 +34,11 @@ jobs:
           POSTGRES_USER: zeke_desktop
           POSTGRES_PASSWORD: local-dev-only
           POSTGRES_DB: zeke_desktop
+        # Data and WAL in tmpfs: this container is thrown away when the job
+        # ends, so disk fsyncs during parallel @zeke/db + @zeke/server runs
+        # only stall WAL checkpoints and time out heavy tests.
         options: >-
+          --tmpfs /var/lib/postgresql:rw,size=2g
           --health-cmd "pg_isready -h 127.0.0.1 -U zeke_desktop -d zeke_desktop"
           --health-interval 2s
           --health-timeout 5s

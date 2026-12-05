@@ -310,18 +310,24 @@ export const insertMessagesForTests = (input: {
   readonly parentMessageId?: string;
   /** Marks them as the Slack history copy's rows (`copied_from_slack`). */
   readonly copiedFromSlack?: boolean;
+  /** Backdates `created_at` on insert instead of running a second full-channel UPDATE. */
+  readonly ageDays?: number;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const parentMessageId = input.parentMessageId ?? null;
     const copiedFromSlack = input.copiedFromSlack ?? false;
+    const createdAt =
+      input.ageDays === undefined
+        ? sql`now()`
+        : sql`now() - make_interval(days => ${input.ageDays})`;
     yield* drizzle
       .execute(
         sql`with ${latestForTests(input.channelId)}
-          insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position)
+          insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position, created_at)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
             ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
-            ${copiedFromSlack}::boolean, latest.first_position + 2 * (n - 1)
+            ${copiedFromSlack}::boolean, latest.first_position + 2 * (n - 1), ${createdAt}
           from generate_series(1, ${input.count}::int) as n, latest`,
       )
       .pipe(Effect.mapError(toDatabaseError));
