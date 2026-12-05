@@ -418,7 +418,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     channels: database.prepare(
       `SELECT channel_id AS id, name, visibility, is_general AS isGeneral,
          is_in_channel AS isInChannel, is_creator AS isCreator, member_count AS memberCount,
-         conversation, message_retention AS messageRetention
+         conversation, slack, message_retention AS messageRetention
        FROM channels WHERE workspace_id = ? ORDER BY position`,
     ),
     runsOf: database.prepare(
@@ -439,13 +439,14 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     // a row filed under another (a channel belongs to one workspace).
     saveChannel: database.prepare(
       `INSERT INTO channels (channel_id, workspace_id, position, name, visibility, is_general,
-         is_in_channel, is_creator, member_count, run_id, conversation, message_retention)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         is_in_channel, is_creator, member_count, run_id, conversation, slack, message_retention)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (channel_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, visibility = excluded.visibility,
          is_general = excluded.is_general, is_in_channel = excluded.is_in_channel,
          is_creator = excluded.is_creator, member_count = excluded.member_count,
-         conversation = excluded.conversation, message_retention = excluded.message_retention
+         conversation = excluded.conversation, slack = excluded.slack,
+         message_retention = excluded.message_retention
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare(
@@ -744,12 +745,14 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      */
     channels: (workspaceId: string): ReadonlyArray<ChannelView> =>
       decodeChannels(
-        statements.channels.all(workspaceId).map(({ messageRetention, ...row }) => ({
+        statements.channels.all(workspaceId).map(({ slack, messageRetention, ...row }) => ({
           ...row,
           isGeneral: row["isGeneral"] === 1,
           isInChannel: row["isInChannel"] === 1,
           isCreator: row["isCreator"] === 1,
           conversation: jsonColumn(row["conversation"]),
+          // NULL: unlinked channel, conversation, or not said; the view leaves it out.
+          ...(slack === null || slack === undefined ? {} : { slack: jsonColumn(slack) }),
           // NULL: a conversation, or not said; the view leaves it out.
           ...(messageRetention === null || messageRetention === undefined
             ? {}
@@ -775,6 +778,19 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           new Set(channels.map((channel) => channel.id)),
         );
         for (const [position, channel] of channels.entries()) {
+          const cachedSlack =
+            channel.slack === undefined || channel.slack === null
+              ? null
+              : JSON.stringify({
+                  channelName: channel.slack.channelName,
+                  ...(channel.slack.synced === undefined ? {} : { synced: channel.slack.synced }),
+                  ...(channel.slack.botPosts === undefined
+                    ? {}
+                    : { botPosts: channel.slack.botPosts }),
+                  ...(channel.slack.sharedInvite === undefined
+                    ? {}
+                    : { sharedInvite: channel.slack.sharedInvite }),
+                });
           statements.saveChannel.run(
             channel.id,
             workspaceId,
@@ -789,6 +805,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             channel.conversation === null
               ? null
               : JSON.stringify(encodeConversation(channel.conversation)),
+            cachedSlack,
             channel.messageRetention === undefined
               ? null
               : JSON.stringify(channel.messageRetention),

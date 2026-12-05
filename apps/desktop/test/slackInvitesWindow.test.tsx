@@ -97,6 +97,8 @@ const connectedSlack = (people: SlackPeopleView | null = null): SlackViewEncoded
     dmPolicyFailure: null,
     switchingDmSync: false,
     dmSyncFailure: null,
+    switchingSharedChannels: false,
+    sharedChannelsFailure: null,
     people,
     channels: null,
   },

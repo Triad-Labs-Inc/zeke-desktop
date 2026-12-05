@@ -32,6 +32,7 @@ interface FakeAttempt {
   readonly userId: string;
   readonly code: string;
   readonly purpose: "workspace" | "own";
+  readonly sharedChannels?: boolean;
   used: boolean;
 }
 
@@ -198,6 +199,23 @@ export const installSlackRoutes = (server: FakeServer) => {
     /** A refusal `POST …/slack/dms/start` answers with while set. */
     dmStartRefusal: undefined as
       undefined | { readonly status: number; readonly tag: string; readonly message?: string },
+    /** Workspace Slack Connect shared channels state, once a test sets it. */
+    sharedChannels: new Map<string, { enabled: boolean; hasScopes: boolean }>(),
+    /** A refusal `PUT`/`POST …/slack/shared-channels` answers with while set. */
+    sharedChannelsRefusal: undefined as
+      undefined | { readonly status: number; readonly tag: string; readonly message?: string },
+    /** Optional callback invoked when `POST …/slack/shared-channels` creates a channel. */
+    onSharedChannelCreated: undefined as
+      | undefined
+      | ((created: {
+          readonly id: string;
+          readonly workspaceId: string;
+          readonly name: string;
+          readonly visibility: "public" | "private";
+          readonly recipientEmail: string;
+          readonly creatorId: string;
+          readonly createdAt: string;
+        }) => void),
     /** The held and auto-synced channels per workspace, as `GET …/auto-sync` answers them. */
     autoSyncChannels: new Map<string, Array<FakeSlackChannel>>(),
     /** Each auto-sync decision's body, as sent. */
@@ -227,6 +245,7 @@ export const installSlackRoutes = (server: FakeServer) => {
     const known = connections.get(workspaceId);
     const autoSyncOn = routes.autoSyncOn.get(workspaceId);
     const dmSyncAllowed = routes.dmSyncAllowed.get(workspaceId);
+    const sharedChannels = routes.sharedChannels.get(workspaceId);
     const role = server.workspaces
       .find((candidate) => candidate.id === workspaceId)
       ?.roles.get(userId);
@@ -250,6 +269,17 @@ export const installSlackRoutes = (server: FakeServer) => {
               : {
                   dmSync: {
                     allowed: dmSyncAllowed,
+                    ...(role !== undefined && canManageSlack(role)
+                      ? { canChange: true as const }
+                      : {}),
+                  },
+                }),
+            ...(sharedChannels === undefined
+              ? {}
+              : {
+                  sharedChannels: {
+                    enabled: sharedChannels.enabled,
+                    hasScopes: sharedChannels.hasScopes,
                     ...(role !== undefined && canManageSlack(role)
                       ? { canChange: true as const }
                       : {}),
@@ -297,7 +327,7 @@ export const installSlackRoutes = (server: FakeServer) => {
   server.answer = async (input, init) => {
     const url = requestUrl(input);
     const workspaceMatch =
-      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot|auto-sync|auto-sync\/[^/]+|dms|dms\/start|dms\/stop))?$/.exec(
+      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+|links\/[^/]+\/bot|auto-sync|auto-sync\/[^/]+|dms|dms\/start|dms\/stop|shared-channels))?$/.exec(
         url.pathname,
       );
     if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
@@ -330,12 +360,21 @@ export const installSlackRoutes = (server: FakeServer) => {
       }
       attempt.used = true;
       if (attempt.purpose === "workspace") {
+        const existing = connections.get(attempt.workspaceId);
         connections.set(attempt.workspaceId, {
-          teamName: "Example Team",
+          teamName: existing?.teamName ?? "Example Team",
           status: "connected",
           connectedByName: user.name,
           disconnectedBy: null,
+          ...(attempt.sharedChannels
+            ? { bot: { state: "ready" as const } }
+            : existing?.bot === undefined
+              ? {}
+              : { bot: existing.bot }),
         });
+        if (attempt.sharedChannels) {
+          routes.sharedChannels.set(attempt.workspaceId, { enabled: true, hasScopes: true });
+        }
       }
       accounts.set(`${attempt.workspaceId}/${user.id}`, "connected");
       return json(200, {
@@ -714,6 +753,106 @@ export const installSlackRoutes = (server: FakeServer) => {
       });
       return json(200, connectionOf(workspaceId, user.id));
     }
+    if (action === "shared-channels") {
+      if (!routes.botOn) {
+        return new Response("Not found", { status: 404 });
+      }
+      if (
+        (method !== "PUT" && method !== "POST") ||
+        headers["content-type"] !== "application/json"
+      ) {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      if (routes.sharedChannelsRefusal !== undefined) {
+        return json(routes.sharedChannelsRefusal.status, {
+          _tag: routes.sharedChannelsRefusal.tag,
+          message: routes.sharedChannelsRefusal.message ?? "No.",
+        });
+      }
+      if (connections.get(workspaceId)?.status !== "connected") {
+        return json(409, { _tag: "SlackNotConnected", message: "Not connected." });
+      }
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      if (method === "PUT") {
+        const enabled = field(parsed, "enabled");
+        if (typeof enabled !== "boolean") {
+          return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+        }
+        const current = routes.sharedChannels.get(workspaceId) ?? {
+          enabled: false,
+          hasScopes: false,
+        };
+        if (enabled && !current.hasScopes) {
+          return json(409, {
+            _tag: "SlackSharedChannelsScopesMissing",
+            message: "Approve Zeke Sync with shared-channel permissions in Settings › Slack first.",
+          });
+        }
+        routes.sharedChannels.set(workspaceId, { ...current, enabled });
+        return json(200, connectionOf(workspaceId, user.id));
+      }
+      const current = routes.sharedChannels.get(workspaceId) ?? {
+        enabled: false,
+        hasScopes: false,
+      };
+      if (!current.enabled) {
+        return json(403, {
+          _tag: "SlackSharedChannelsDisabled",
+          message: "Turn on shared channels in Settings › Slack first.",
+        });
+      }
+      if (!current.hasScopes) {
+        return json(409, {
+          _tag: "SlackSharedChannelsScopesMissing",
+          message: "Approve Zeke Sync with shared-channel permissions in Settings › Slack first.",
+        });
+      }
+      const name = field(parsed, "name");
+      const recipientEmail = field(parsed, "recipientEmail");
+      const rawVisibility = field(parsed, "visibility");
+      const visibility = rawVisibility === "public" ? "public" : "private";
+      if (typeof name !== "string" || typeof recipientEmail !== "string") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      const channelId = crypto.randomUUID();
+      routes.onSharedChannelCreated?.({
+        id: channelId,
+        workspaceId,
+        name,
+        visibility,
+        recipientEmail,
+        creatorId: user.id,
+        createdAt: connectedAt,
+      });
+      return json(200, {
+        _tag: "SlackSharedChannelCreated",
+        linkId: crypto.randomUUID(),
+        channel: {
+          _tag: "Channel",
+          id: channelId,
+          name,
+          visibility,
+          isGeneral: false,
+          isInChannel: true,
+          isCreator: true,
+          memberCount: 1,
+          slack: {
+            channelName: name,
+            synced: true,
+            botPosts: true,
+            sharedInvite: {
+              recipientEmail,
+              status: "pending",
+              createdAt: connectedAt,
+              resolvedAt: null,
+            },
+          },
+        },
+      });
+    }
     if (method !== "POST" || headers["content-type"] !== "application/json") {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
     }
@@ -759,7 +898,17 @@ export const installSlackRoutes = (server: FakeServer) => {
       const number = attempts.length + 1;
       const code = `FakeFinishCode${String(number).padStart(29, "0")}`;
       const id = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-      attempts.push({ id, workspaceId, userId: user.id, code, purpose, used: false });
+      const sharedChannels =
+        purpose === "workspace" && field(parsedStart, "sharedChannels") === true;
+      attempts.push({
+        id,
+        workspaceId,
+        userId: user.id,
+        code,
+        purpose,
+        sharedChannels,
+        used: false,
+      });
       return json(200, {
         _tag: "SlackConnectStarted",
         authorizeUrl: `https://slack.com/oauth/v2/authorize?client_id=0000.0001&state=fake-state-${number}`,

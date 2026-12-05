@@ -112,8 +112,13 @@ const api: ZekeApi = {
   getSlack: () => ipcRenderer.invoke(IpcChannel.getSlack),
   refreshSlack: () => ipcRenderer.invoke(IpcChannel.refreshSlack),
   reloadSlack: () => ipcRenderer.invoke(IpcChannel.reloadSlack),
-  connectSlack: (accountId, workspaceId) =>
-    ipcRenderer.invoke(IpcChannel.connectSlack, { accountId, workspaceId }),
+  connectSlack: (accountId, workspaceId, sharedChannels) =>
+    ipcRenderer.invoke(
+      IpcChannel.connectSlack,
+      sharedChannels === true
+        ? { accountId, workspaceId, sharedChannels: true }
+        : { accountId, workspaceId },
+    ),
   pasteSlackCode: (text, purpose) =>
     ipcRenderer.invoke(
       IpcChannel.pasteSlackCode,
@@ -143,6 +148,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.startSlackDmSync, { accountId, workspaceId }),
   stopSlackDmSync: (accountId, workspaceId, removeCopies) =>
     ipcRenderer.invoke(IpcChannel.stopSlackDmSync, { accountId, workspaceId, removeCopies }),
+  setSlackSharedChannels: (accountId, workspaceId, enabled) =>
+    ipcRenderer.invoke(IpcChannel.setSlackSharedChannels, { accountId, workspaceId, enabled }),
   refreshSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshSlackPeople, { accountId, workspaceId }),
   searchSlackPeople: (accountId, workspaceId, query, show) =>
@@ -222,6 +229,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.viewChannel, { accountId, workspaceId, channelId }),
   createChannel: (accountId, workspaceId, name, visibility) =>
     ipcRenderer.invoke(IpcChannel.createChannel, { accountId, workspaceId, name, visibility }),
+  createSharedChannel: (accountId, workspaceId, name, visibility, recipientEmail) =>
+    ipcRenderer.invoke(IpcChannel.createSharedChannel, {
+      accountId,
+      workspaceId,
+      name,
+      visibility,
+      recipientEmail,
+    }),
   renameChannel: (accountId, workspaceId, channelId, name) =>
     ipcRenderer.invoke(IpcChannel.renameChannel, { accountId, workspaceId, channelId, name }),
   browseChannels: (accountId, workspaceId) =>

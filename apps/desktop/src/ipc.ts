@@ -123,6 +123,7 @@ export const IpcChannel = {
   setSlackDmPolicy: "slack:set-dm-policy",
   startSlackDmSync: "slack:start-dm-sync",
   stopSlackDmSync: "slack:stop-dm-sync",
+  setSlackSharedChannels: "slack:set-shared-channels",
   slackLinkChoices: "slack:link-choices",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
@@ -138,6 +139,7 @@ export const IpcChannel = {
   selectChannel: "channels:select",
   viewChannel: "channels:view",
   createChannel: "channels:create",
+  createSharedChannel: "channels:create-shared",
   renameChannel: "channels:rename",
   browseChannels: "channels:browse",
   joinChannel: "channels:join",
@@ -336,6 +338,7 @@ export const slackChannels = [
   IpcChannel.setSlackDmPolicy,
   IpcChannel.startSlackDmSync,
   IpcChannel.stopSlackDmSync,
+  IpcChannel.setSlackSharedChannels,
   IpcChannel.slackLinkChoices,
 ] as const;
 
@@ -362,6 +365,7 @@ export const channelsChannels = [
   IpcChannel.selectChannel,
   IpcChannel.viewChannel,
   IpcChannel.createChannel,
+  IpcChannel.createSharedChannel,
   IpcChannel.renameChannel,
   IpcChannel.browseChannels,
   IpcChannel.joinChannel,
@@ -729,8 +733,16 @@ export interface ZekeApi {
   refreshSlack(): Promise<SlackViewEncoded>;
   /** Loads it again, quietly, for the window's focus: the notice stays. */
   reloadSlack(): Promise<SlackViewEncoded>;
-  /** Starts connecting the workspace on screen: Slack opens in the system browser. Owners and admins. */
-  connectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /**
+   * Starts connecting the workspace on screen: Slack opens in the system
+   * browser. Owners and admins. `sharedChannels` asks Slack for incremental
+   * Slack Connect bot scopes and enables shared channels once approved.
+   */
+  connectSlack(
+    accountId: string,
+    workspaceId: string,
+    sharedChannels?: boolean,
+  ): Promise<SlackViewEncoded>;
   /**
    * Finishes with the code Slack's page showed, pasted; only the code is
    * read from the text. `purpose`: what the row it was pasted in connects
@@ -777,6 +789,12 @@ export interface ZekeApi {
     accountId: string,
     workspaceId: string,
     removeCopies: boolean,
+  ): Promise<SlackViewEncoded>;
+  /** Turns workspace "Shared channels (Slack Connect)" on or off (owners and admins). */
+  setSlackSharedChannels(
+    accountId: string,
+    workspaceId: string,
+    enabled: boolean,
   ): Promise<SlackViewEncoded>;
   /** Reads the people from Slack again. Owners and admins. */
   refreshSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
@@ -937,6 +955,17 @@ export interface ZekeApi {
     workspaceId: string,
     name: string,
     visibility: ChannelVisibility,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Creates a Slack Connect shared channel, invites `recipientEmail`, links
+   * it to a new Zeke channel, and selects it. Owners and admins.
+   */
+  createSharedChannel(
+    accountId: string,
+    workspaceId: string,
+    name: string,
+    visibility: ChannelVisibility,
+    recipientEmail: string,
   ): Promise<ChannelsViewEncoded>;
   renameChannel(
     accountId: string,

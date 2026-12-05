@@ -100,9 +100,10 @@ export const ChannelView = Schema.Struct({
   conversation: Schema.NullOr(ConversationView),
   /**
    * The Slack channel it is synced with: the window shows Slack's mark
-   * after its name. Left out (or `null`) for none; a channel read from the
-   * local cache leaves it out until the server answers, since the cache
-   * does not keep it.
+   * after its name, and any pending or declined Slack Connect external
+   * invite. Left out (or `null`) for none; a channel read from the local
+   * cache keeps these fields (without transient `history` copy progress)
+   * until the server answers.
    */
   slack: Schema.optionalKey(
     Schema.NullOr(

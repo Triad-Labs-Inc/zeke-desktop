@@ -11,6 +11,7 @@ import { DmPolicySwitchRow, JustForYouHeader, PersonalDmSyncRow } from "./slack-
 import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { OwnAccountRow } from "./slack-own-account.tsx";
+import { SharedChannelsSwitchRow } from "./slack-shared-channels.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -150,6 +151,7 @@ export function ConnectedRows({
       </div>
       {workspace.canApproveBot === true ? <ApproveBotCard view={view} slack={slack} /> : null}
       <DmPolicySwitchRow key={`dm-policy ${keyOf(view)}`} view={view} slack={slack} />
+      <SharedChannelsSwitchRow key={`shared-channels ${keyOf(view)}`} view={view} slack={slack} />
       {workspace.dmSync !== undefined ||
       (view.connection?.dmSync !== undefined && view.connection.dmSync !== null) ? (
         <JustForYouHeader />
@@ -202,6 +204,7 @@ function ApproveBotCard({ view, slack }: { view: SlackWorkspace; slack: SlackCon
   const approved = slackBotReady(view);
   const waiting =
     view.connectingPurpose === "workspace" &&
+    view.connectingSharedChannels !== true &&
     (view.connecting === "waiting" || view.connecting === "finishing");
   const approvedBy =
     approved && bot?.approvedByName !== undefined ? ` Approved by ${bot.approvedByName}.` : "";

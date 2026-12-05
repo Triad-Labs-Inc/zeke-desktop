@@ -79,6 +79,8 @@ const slackView = (
     dmPolicyFailure: null,
     switchingDmSync: false,
     dmSyncFailure: null,
+    switchingSharedChannels: false,
+    sharedChannelsFailure: null,
     people: null,
     channels: null,
     ...workspace,

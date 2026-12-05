@@ -2233,3 +2233,166 @@ describe("ServerApi live calls", () => {
     }),
   );
 });
+
+describe("ServerApi Slack Connect shared channels", () => {
+  const sharedChannelId = "00000000-0000-4000-8000-000000000077";
+  const sharedInvite = {
+    recipientEmail: "partner@example.invalid",
+    status: "pending" as const,
+    createdAt: "2026-12-05T12:00:00.000Z",
+    resolvedAt: null,
+  };
+
+  it.effect(
+    "sends sharedChannels on workspace connect only when requested and toggles PUT shared-channels",
+    () =>
+      Effect.gen(function* () {
+        const { fetch, requests } = recording((url) => {
+          if (url.pathname.endsWith("/slack/connect")) {
+            return {
+              status: 200,
+              body: {
+                _tag: "SlackConnectStarted",
+                authorizeUrl: "https://slack.com/oauth/v2/authorize?client_id=1&state=abc",
+                attemptId: "00000000-0000-4000-8000-000000000009",
+              },
+            };
+          }
+          return {
+            status: 200,
+            body: {
+              _tag: "SlackConnection",
+              available: true,
+              workspace: {
+                teamName: "Acme",
+                status: "connected",
+                connectedByName: "Ada",
+                connectedAt: "2026-12-05T12:00:00.000Z",
+                disconnectedBy: null,
+                sharedChannels: { enabled: true, hasScopes: true, canChange: true },
+              },
+              account: null,
+            },
+          };
+        });
+        const [, , connection] = yield* withFetch(fetch, (api) =>
+          Effect.all([
+            api.startSlackConnect("token", workspaceId, "installed", "workspace", false, false),
+            api.startSlackConnect(
+              "token",
+              workspaceId,
+              "installed",
+              "workspace",
+              false,
+              false,
+              true,
+            ),
+            api.setSlackSharedChannels("token", workspaceId, true),
+          ]),
+        );
+        assert.deepStrictEqual(connection.workspace?.sharedChannels, {
+          enabled: true,
+          hasScopes: true,
+          canChange: true,
+        });
+        assert.deepStrictEqual(
+          JSON.parse(typeof requests[0]?.init?.body === "string" ? requests[0].init.body : "{}"),
+          { purpose: "workspace", desktopBuild: "installed" },
+        );
+        assert.deepStrictEqual(
+          JSON.parse(typeof requests[1]?.init?.body === "string" ? requests[1].init.body : "{}"),
+          { purpose: "workspace", desktopBuild: "installed", sharedChannels: true },
+        );
+        assert.strictEqual(requests[2]?.init?.method, "PUT");
+        assert.strictEqual(
+          requests[2]?.url.pathname,
+          `/api/workspaces/${workspaceId}/slack/shared-channels`,
+        );
+        assert.deepStrictEqual(
+          JSON.parse(typeof requests[2]?.init?.body === "string" ? requests[2].init.body : "{}"),
+          { enabled: true },
+        );
+      }),
+  );
+
+  it.effect("creates a shared channel and decodes every typed refusal status", () =>
+    Effect.gen(function* () {
+      const { fetch, requests } = recording(() => ({
+        status: 200,
+        body: {
+          _tag: "SlackSharedChannelCreated",
+          linkId: "link-1",
+          channel: {
+            _tag: "Channel",
+            id: sharedChannelId,
+            name: "partner-acme",
+            visibility: "private",
+            isGeneral: false,
+            isInChannel: true,
+            isCreator: true,
+            memberCount: 1,
+            slack: {
+              channelName: "partner-acme",
+              synced: true,
+              botPosts: true,
+              sharedInvite,
+            },
+          },
+        },
+      }));
+      const created = yield* withFetch(fetch, (api) =>
+        api.createSlackSharedChannel("token", workspaceId, {
+          name: "partner-acme",
+          visibility: "private",
+          recipientEmail: "partner@example.invalid",
+        }),
+      );
+      assert.strictEqual(created.channel.id, sharedChannelId);
+      assert.deepStrictEqual(created.channel.slack?.sharedInvite, sharedInvite);
+      assert.strictEqual(requests[0]?.init?.method, "POST");
+      assert.strictEqual(
+        requests[0]?.url.pathname,
+        `/api/workspaces/${workspaceId}/slack/shared-channels`,
+      );
+
+      const refusals = [
+        [403, "SlackSharedChannelsDisabled", "Turn on shared channels first."],
+        [409, "SlackSharedChannelsScopesMissing", "Approve Zeke Sync first."],
+        [409, "SlackSharedChannelPlanRequired", "Paid plan required."],
+        [403, "SlackSharedChannelRestricted", "Restricted by Slack."],
+        [
+          400,
+          "SlackSharedChannelInvalidEmail",
+          "That email belongs to someone already in your Slack workspace.",
+        ],
+        [429, "SlackSharedChannelTryLater", "Slow down."],
+        [409, "SlackSharedChannelFailed", "Slack did not accept that channel name."],
+        [409, "ChannelNameTaken", "A channel with that name already exists in Slack."],
+      ] as const;
+      for (const [status, tag, message] of refusals) {
+        const failure = yield* withFetch(answering(status, { _tag: tag, message }), (api) =>
+          api
+            .createSlackSharedChannel("token", workspaceId, {
+              name: "partner-acme",
+              visibility: "private",
+              recipientEmail: "partner@example.invalid",
+            })
+            .pipe(Effect.flip),
+        );
+        assert.deepInclude(failure, { _tag: tag });
+        if (
+          tag === "SlackSharedChannelInvalidEmail" ||
+          tag === "SlackSharedChannelFailed" ||
+          tag === "ChannelNameTaken"
+        ) {
+          assert.strictEqual("message" in failure ? failure.message : "", message);
+        }
+      }
+
+      const botOff = yield* withFetch(answeringPage(404), (api) =>
+        api.setSlackSharedChannels("token", workspaceId, true).pipe(Effect.flip),
+      );
+      assert.deepInclude(botOff, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+    }),
+  );
+});

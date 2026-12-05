@@ -1,5 +1,9 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
-import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
+import {
+  canBrowseChannels,
+  canCreateChannels,
+  canManageSlack,
+} from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
@@ -77,10 +81,17 @@ export function Sidebar({
   slack: SlackController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
-  const slackConnected =
+  const slackWorkspace =
+    selected === undefined
+      ? undefined
+      : slackOf(slack.view, selected.accountId, selected.workspace.id)?.connection?.workspace;
+  const slackConnected = slackWorkspace?.status === "connected";
+  const canCreateSharedChannel =
     selected !== undefined &&
-    slackOf(slack.view, selected.accountId, selected.workspace.id)?.connection?.workspace
-      ?.status === "connected";
+    slackConnected &&
+    canManageSlack(selected.workspace.role) &&
+    slackWorkspace.sharedChannels?.enabled === true &&
+    slackWorkspace.sharedChannels.hasScopes;
   const reconnecting =
     selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
@@ -130,6 +141,7 @@ export function Sidebar({
             pages={pages}
             unread={unread}
             slackConnected={slackConnected}
+            canCreateSharedChannel={canCreateSharedChannel}
           />
           <SidebarConversations
             entry={selected}
@@ -186,6 +198,7 @@ function SidebarChannels({
   pages,
   unread,
   slackConnected,
+  canCreateSharedChannel,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -193,6 +206,8 @@ function SidebarChannels({
   unread: UnreadViewEncoded | undefined;
   /** Whether the workspace is connected to Slack, so Create channel says the channel stays in Zeke. */
   slackConnected: boolean;
+  /** Whether the person may create a Slack Connect shared channel from Create channel. */
+  canCreateSharedChannel: boolean;
 }) {
   const headingId = useId();
   const shown = channelsOf(channels, entry);
@@ -202,10 +217,12 @@ function SidebarChannels({
       <SectionHeading id={headingId} title="Channels">
         {canCreateChannels(role) ? (
           <CreateChannelButton
+            key={`${entry.accountId} ${entry.workspace.id}`}
             entry={entry}
             channels={channels}
             pages={pages}
             slackConnected={slackConnected}
+            canCreateSharedChannel={canCreateSharedChannel}
           />
         ) : null}
         {canBrowseChannels(role) ? (

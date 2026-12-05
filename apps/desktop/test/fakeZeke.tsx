@@ -253,6 +253,7 @@ type SlackCall =
   | "setSlackDmPolicy"
   | "startSlackDmSync"
   | "stopSlackDmSync"
+  | "setSlackSharedChannels"
   | "slackLinkChoices";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
@@ -282,6 +283,7 @@ type ChannelsCall =
   | "selectChannel"
   | "viewChannel"
   | "createChannel"
+  | "createSharedChannel"
   | "renameChannel"
   | "browseChannels"
   | "joinChannel"
@@ -882,7 +884,10 @@ export function stubZeke(
     getSlack: () => Promise.resolve(currentSlack),
     refreshSlack: () => respondSlack("refreshSlack"),
     reloadSlack: () => respondSlack("reloadSlack"),
-    connectSlack: (accountId, workspaceId) => respondSlack("connectSlack", accountId, workspaceId),
+    connectSlack: (accountId, workspaceId, sharedChannels) =>
+      sharedChannels === true
+        ? respondSlack("connectSlack", accountId, workspaceId, true)
+        : respondSlack("connectSlack", accountId, workspaceId),
     pasteSlackCode: (text, purpose) =>
       respondSlack("pasteSlackCode", ...withOptional([text], purpose)),
     retrySlackConnect: () => respondSlack("retrySlackConnect"),
@@ -943,6 +948,8 @@ export function stubZeke(
       respondSlack("startSlackDmSync", accountId, workspaceId),
     stopSlackDmSync: (accountId, workspaceId, removeCopies) =>
       respondSlack("stopSlackDmSync", accountId, workspaceId, removeCopies),
+    setSlackSharedChannels: (accountId, workspaceId, enabled) =>
+      respondSlack("setSlackSharedChannels", accountId, workspaceId, enabled),
     slackLinkChoices: (accountId, workspaceId, slackChannelId) => {
       slackCalls.push({
         name: "slackLinkChoices",
@@ -974,6 +981,15 @@ export function stubZeke(
       respondChannels("viewChannel", accountId, workspaceId, channelId),
     createChannel: (accountId, workspaceId, name, visibility) =>
       respondChannels("createChannel", accountId, workspaceId, name, visibility),
+    createSharedChannel: (accountId, workspaceId, name, visibility, recipientEmail) =>
+      respondChannels(
+        "createSharedChannel",
+        accountId,
+        workspaceId,
+        name,
+        visibility,
+        recipientEmail,
+      ),
     renameChannel: (accountId, workspaceId, channelId, name) =>
       respondChannels("renameChannel", accountId, workspaceId, channelId, name),
     browseChannels: (accountId, workspaceId) =>

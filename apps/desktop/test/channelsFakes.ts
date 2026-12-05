@@ -12,6 +12,7 @@ import {
   canRemoveFromChannel,
   canRenameChannel,
   canSeeChannel,
+  type Channel,
   type ChannelKind,
   type ChannelsView,
   type ChannelVisibility,
@@ -78,6 +79,8 @@ export interface FakeChannel {
   readonly createdAt: number;
   /** Its own "Keep messages", answered only once set; `null` follows the workspace. */
   messageRetention?: string | null;
+  /** Linked Slack metadata (including `sharedInvite`), answered only once set. */
+  slack?: Channel["slack"];
 }
 
 /**
@@ -323,6 +326,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     isInChannel: channel.members.has(userId),
     isCreator: channel.createdBy === userId,
     memberCount: [...channel.members].filter((member) => isActiveMember(workspace, member)).length,
+    ...(channel.slack === undefined ? {} : { slack: channel.slack }),
     ...(channel.messageRetention === undefined
       ? {}
       : {

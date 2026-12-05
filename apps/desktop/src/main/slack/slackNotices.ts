@@ -24,6 +24,13 @@ import {
   SlackNotSetUp,
   SlackOtherTeam,
   SlackPersonNotFound,
+  SlackSharedChannelFailed,
+  SlackSharedChannelInvalidEmail,
+  SlackSharedChannelPlanRequired,
+  SlackSharedChannelRestricted,
+  SlackSharedChannelsDisabled,
+  SlackSharedChannelsScopesMissing,
+  SlackSharedChannelTryLater,
   SlackTeamTaken,
   SlackTooManyAttempts,
   WorkspaceActionNotAllowed,
@@ -81,6 +88,18 @@ export const slackNotices = {
   dmScopesMissing: "Reconnect your Slack account to grant permission for direct messages.",
   dmSyncRemoving:
     "Zeke is still removing your earlier Slack direct message copies. Try again in a moment.",
+  notAllowedSharedChannels: "Only owners and admins can manage shared channels.",
+  sharedChannelsDisabled: "Turn on shared channels in Settings › Slack first.",
+  sharedChannelsScopesMissing:
+    "Approve Zeke Sync with shared-channel permissions in Settings › Slack first.",
+  sharedChannelPlanRequired: "Slack Connect shared channels require a paid Slack plan.",
+  sharedChannelRestricted:
+    "Slack did not allow creating or sharing this channel. Check your Slack workspace's Slack Connect permissions.",
+  sharedChannelInvalidEmail: "Slack could not send an invite to that email address.",
+  sharedChannelTryLater: "Slack asked Zeke to slow down. Try again in a moment.",
+  sharedChannelFailed: "Slack could not create or share that channel.",
+  sharedChannelsUnavailable: "Shared channels are not available on this server.",
+  sharedChannelInvalidRequest: "Enter a valid channel name and email address.",
 } as const;
 
 /**
@@ -114,6 +133,23 @@ export const noticeFor = (
   if (failure instanceof SlackDmSyncDisabled) return slackNotices.dmSyncDisabled;
   if (failure instanceof SlackDmScopesMissing) return slackNotices.dmScopesMissing;
   if (failure instanceof SlackDmSyncRemoving) return slackNotices.dmSyncRemoving;
+  if (failure instanceof SlackSharedChannelsDisabled) return slackNotices.sharedChannelsDisabled;
+  if (failure instanceof SlackSharedChannelsScopesMissing) {
+    return slackNotices.sharedChannelsScopesMissing;
+  }
+  if (failure instanceof SlackSharedChannelPlanRequired) {
+    return slackNotices.sharedChannelPlanRequired;
+  }
+  if (failure instanceof SlackSharedChannelRestricted) {
+    return slackNotices.sharedChannelRestricted;
+  }
+  if (failure instanceof SlackSharedChannelInvalidEmail) {
+    return failure.message === "" ? slackNotices.sharedChannelInvalidEmail : failure.message;
+  }
+  if (failure instanceof SlackSharedChannelTryLater) return slackNotices.sharedChannelTryLater;
+  if (failure instanceof SlackSharedChannelFailed) {
+    return failure.message === "" ? slackNotices.sharedChannelFailed : failure.message;
+  }
   if (failure instanceof ChannelNotFound) return slackNotices.zekeChannelGone;
   if (failure instanceof ChannelNameTaken) return slackNotices.noFreeName;
   if (failure instanceof WorkspaceActionNotAllowed) {
@@ -156,4 +192,32 @@ export const autoSyncNoticeFor = (failure: SlackCallFailure, action: SlackAutoSy
     return channelNameRule;
   }
   return noticeFor(failure, slackNotices.notAllowedAutoSync);
+};
+
+/**
+ * The notice for a failed shared-channels toggle (`PUT …/slack/shared-channels`):
+ * maps a 404 (`SLACK_BOT=off`) to a plain notice and falls back to the general
+ * Slack notice rules (never asking for a channel name or email on a boolean toggle).
+ */
+export const sharedChannelsToggleNoticeFor = (failure: SlackCallFailure): string => {
+  if (failure instanceof ServerUnreachable && failure.reason === "unexpected-answer") {
+    return slackNotices.sharedChannelsUnavailable;
+  }
+  return noticeFor(failure, slackNotices.notAllowedSharedChannels);
+};
+
+/**
+ * The notice for a failed shared-channel creation (`POST …/slack/shared-channels`):
+ * preserves the server's plain sentence when it distinguishes Zeke vs Slack name
+ * clashes or same-workspace vs invalid emails, and maps a 404 (`SLACK_BOT=off`)
+ * to a plain notice.
+ */
+export const createSharedChannelNoticeFor = (failure: SlackCallFailure): string => {
+  if (failure instanceof ChannelNameTaken) {
+    return failure.message;
+  }
+  if (failure instanceof InvalidWorkspaceRequest) {
+    return slackNotices.sharedChannelInvalidRequest;
+  }
+  return sharedChannelsToggleNoticeFor(failure);
 };

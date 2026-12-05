@@ -9,7 +9,10 @@ import {
   type SlackConnectPurpose,
   type SlackLinkChoicesView,
   type SlackLinkTarget,
+  SlackNotConnected,
+  SlackSharedChannelsScopesMissing,
   type SlackView,
+  WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
@@ -33,6 +36,7 @@ import {
   type ReceivedCode,
   type SlackState,
   slackForView,
+  type StartedConnect,
   type StartedSlackLoad,
   startLoad,
   withActionFailed,
@@ -41,12 +45,13 @@ import {
   withConnection,
   withFinished,
   withFinishFailed,
+  withoutActionFailure,
   withoutHeldCode,
   workspaceKey,
 } from "./slackLists.ts";
 import { makeAutoSyncActions } from "./slackAutoSyncActions.ts";
 import { makeChannelsActions } from "./slackChannelsActions.ts";
-import { noticeFor, slackNotices } from "./slackNotices.ts";
+import { noticeFor, sharedChannelsToggleNoticeFor, slackNotices } from "./slackNotices.ts";
 import { makePeopleActions } from "./slackPeopleActions.ts";
 import type { PeopleShow } from "./slackPeopleLists.ts";
 
@@ -328,16 +333,23 @@ const makeSlack = ({ build }: SlackSettings) =>
       purpose: SlackConnectPurpose = "workspace",
       emoji = false,
       dms = false,
+      sharedChannels = false,
     ) =>
       Effect.gen(function* () {
-        /** Whether the connection in progress is still this start's. */
-        const isThisStart = (current: SlackState) =>
-          current.started?.accountId === accountId &&
-          current.started.workspaceId === workspaceId &&
-          current.started.stage === "opening";
+        const askSharedChannels = purpose === "workspace" && sharedChannels;
+        const openingStart: StartedConnect = {
+          accountId,
+          workspaceId,
+          attemptId: undefined,
+          stage: "opening",
+          purpose,
+          ...(askSharedChannels ? { sharedChannels: true } : {}),
+        };
+        /** Whether the connection in progress is still this start's exact instance. */
+        const isThisStart = (current: SlackState) => current.started === openingStart;
         /**
          * Ends this start's connection, and only it: a connection started
-         * for another workspace meanwhile keeps going.
+         * for another workspace (or a newer start for the same one) keeps going.
          */
         const endThisStart = (current: SlackState): SlackState =>
           isThisStart(current) ? { ...current, started: undefined } : current;
@@ -346,12 +358,25 @@ const makeSlack = ({ build }: SlackSettings) =>
         if (session === undefined) {
           return;
         }
-        yield* updateState((current) => ({
-          ...withoutHeldCode(current, workspaceKey(accountId, workspaceId)),
-          started: { accountId, workspaceId, attemptId: undefined, stage: "opening", purpose },
-        }));
+        yield* updateState((current) => {
+          const cleared = askSharedChannels
+            ? withoutActionFailure(current, "switchingSharedChannels", accountId, workspaceId)
+            : current;
+          return {
+            ...withoutHeldCode(cleared, workspaceKey(accountId, workspaceId)),
+            started: openingStart,
+          };
+        });
         const answer = yield* server
-          .startSlackConnect(session.token, workspaceId, build, purpose, emoji, dms)
+          .startSlackConnect(
+            session.token,
+            workspaceId,
+            build,
+            purpose,
+            emoji,
+            dms,
+            askSharedChannels,
+          )
           .pipe(Effect.result);
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(
@@ -367,8 +392,10 @@ const makeSlack = ({ build }: SlackSettings) =>
           yield* afterRefusal(session, workspaceId, answer.failure);
           return;
         }
-        // A late answer, for a workspace no longer on screen, opens nothing.
-        if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+        // A late answer, for a workspace no longer on screen or a superseded
+        // start, opens nothing.
+        const beforeOpen = yield* Ref.get(state);
+        if (!isThisStart(beforeOpen) || !isOnScreen(beforeOpen, accountId, workspaceId)) {
           yield* updateState(endThisStart);
           return;
         }
@@ -387,6 +414,7 @@ const makeSlack = ({ build }: SlackSettings) =>
           accountId,
           workspaceId,
           purpose,
+          ...(askSharedChannels ? { sharedChannels: true } : {}),
         };
         yield* updateState((current) => {
           if (!isThisStart(current)) {
@@ -597,7 +625,8 @@ const makeSlack = ({ build }: SlackSettings) =>
         | "refreshing"
         | "switchingAutoSync"
         | "switchingDmPolicy"
-        | "switchingDmSync",
+        | "switchingDmSync"
+        | "switchingSharedChannels",
       accountId: string,
       workspaceId: string,
       call: (token: string) => Effect.Effect<SlackConnection, SlackCallFailure>,
@@ -649,13 +678,29 @@ const makeSlack = ({ build }: SlackSettings) =>
                   : current.notice,
               };
             }
+            const sharedChannelsMissing =
+              action === "switchingSharedChannels" &&
+              answer.failure instanceof ServerUnreachable &&
+              answer.failure.reason === "unexpected-answer";
             return withActionFailed(cleared, action, accountId, workspaceId, {
-              notice: noticeFor(answer.failure, failed.notAllowed),
-              canRetry: answer.failure instanceof ServerUnreachable,
+              notice:
+                action === "switchingSharedChannels"
+                  ? sharedChannelsToggleNoticeFor(answer.failure)
+                  : noticeFor(answer.failure, failed.notAllowed),
+              canRetry: answer.failure instanceof ServerUnreachable && !sharedChannelsMissing,
               ...(failed.on === undefined ? {} : { on: failed.on }),
               ...(failed.removeCopies === undefined ? {} : { removeCopies: failed.removeCopies }),
             });
           });
+          if (
+            action === "switchingSharedChannels" &&
+            (answer.failure instanceof SlackSharedChannelsScopesMissing ||
+              answer.failure instanceof SlackNotConnected ||
+              answer.failure instanceof WorkspaceActionNotAllowed) &&
+            isOnScreen(yield* Ref.get(state), accountId, workspaceId)
+          ) {
+            yield* reload;
+          }
           yield* afterRefusal(session, workspaceId, answer.failure);
         }),
       );
@@ -766,6 +811,19 @@ const makeSlack = ({ build }: SlackSettings) =>
         { log: "Stopping Slack DM sync failed", on: false, removeCopies },
       );
 
+    const setSharedChannels = (accountId: string, workspaceId: string, enabled: boolean) =>
+      runWorkspaceAction(
+        "switchingSharedChannels",
+        accountId,
+        workspaceId,
+        (token) => server.setSlackSharedChannels(token, workspaceId, enabled),
+        {
+          log: "Changing Slack shared channels failed",
+          notAllowed: slackNotices.notAllowedSharedChannels,
+          on: enabled,
+        },
+      );
+
     const refresh = Effect.gen(function* () {
       yield* setNotice(null);
       const { target } = yield* Ref.get(state);
@@ -825,6 +883,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       setDmPolicy,
       startDmSync,
       stopDmSync,
+      setSharedChannels,
       followBot: (follower: Effect.Effect<void>) =>
         Effect.sync(() => {
           botFollowers.push(follower);
@@ -852,6 +911,7 @@ export class Slack extends Context.Service<
       purpose?: SlackConnectPurpose,
       emoji?: boolean,
       dms?: boolean,
+      sharedChannels?: boolean,
     ): Effect.Effect<void>;
     /** A finish code, with its attempt, from a `<scheme>://slack` link (`appLinks.ts`). */
     receiveCode(code: SlackFinishCode): Effect.Effect<void>;
@@ -937,6 +997,12 @@ export class Slack extends Context.Service<
     startDmSync(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Stops personal Slack DM sync for the signed-in member, optionally removing copies. */
     stopDmSync(accountId: string, workspaceId: string, removeCopies: boolean): Effect.Effect<void>;
+    /** Turns workspace "Shared channels (Slack Connect)" on or off (owners and admins). */
+    setSharedChannels(
+      accountId: string,
+      workspaceId: string,
+      enabled: boolean,
+    ): Effect.Effect<void>;
     /**
      * Decides for a held or auto-synced Slack channel (the tab's `id`):
      * link, create under a name, dismiss, or Undo (owners and admins).
