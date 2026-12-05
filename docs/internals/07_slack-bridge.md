@@ -1,0 +1,69 @@
+# Slack Bridge (Zeke Sync)
+
+**Zeke Sync** keeps chosen Slack channels and opted-in personal direct messages in sync with a Zeke
+workspace, both ways. Never call the Slack app "Zeke" (to avoid confusion with the Zeke AI agent).
+
+## Trust model and tokens
+
+- **Slack Web API:** Called with plain `fetch` in `apps/server/src/slack/slackApi.ts` plus
+  `@slack/types`, with Web Crypto request signature verification (`slackSignature.ts`).
+- **Token encryption & revocation:** Every Slack user token and bot token is AES-256-GCM encrypted
+  with `SLACK_TOKEN_ENCRYPTION_KEY` using workspace/user additional data (`slackTokens.ts`). Any
+  path that drops a token moves the ciphertext into `slack_tokens_to_revoke` inside the same
+  transaction so the sweep revokes it at Slack (`auth.revoke`) unless that same Slack grant is still
+  live elsewhere.
+- **People (`user` tokens) vs Zeke Sync bot (`SLACK_BOT=on`):**
+  - Connected members read and post as themselves (no APP tag).
+  - With `SLACK_BOT=on`, the Zeke Sync bot joins linked channels and posts for members without a
+    connected Slack account under their Zeke name and picture (via unguessable public icon tokens at
+    `GET /api/slack/icons/<token>`). The bot **never** posts as itself, **never** rejoins a channel
+    it was removed from without an explicit admin click, and **never** touches direct messages.
+- **Optional scopes (`user_optional`):** Scopes for read marks (`channels:write`, `groups:write`),
+  private bot invites (`groups:write.invites`), custom emoji import (`emoji:read`), and DM sync
+  (`im:*`, `mpim:*`) are optional so nobody reconnects workspace-wide until they use that feature.
+
+## Channels, history, live queues, and auto-sync
+
+- **One link per pair (`slack_links`):** Each active link records `boundary_ts` (newest Slack `ts`
+  at link time): `slackHistoryQueue` copies up to 180 days of history at or before `boundary_ts`
+  (respecting workspace/channel `Keep messages` retention and Slack's non-Marketplace slow tier),
+  while `slackLiveQueue` handles live events after it. Merge-by-time `position` interleaves copied
+  history cleanly with existing Zeke messages.
+- **Channel ID changes:** Slack Connect can change a channel's ID (`channel_id_changed`); foreign
+  keys on `slack_channels(workspace_id, slack_channel_id)` use `ON UPDATE CASCADE`.
+- **Auto-sync (`slackAutoSync.ts`):** On by default for new public channels and channels the
+  connecting person creates/joins (private auto-synced channels follow Slack membership both ways).
+  Name clashes are held for an admin to Link or Create new; Slack Connect shared channels never
+  auto-sync.
+- **Files:** Copied into R2 (counting toward the workspace storage pool) unless over 1 GB, blocked
+  executable, or pool full — in which case they stay in Slack and stream on demand through
+  `slackFileRoutes.ts`. External Slack Connect files with `file_access: "check_file_info"` call
+  `files.info` first and fall back to "Open in Slack" if refused.
+- **Read marks:** Synced both ways (`conversations.mark` outbound, `conversations.info` `last_read`
+  inbound) when optional write scopes are granted.
+
+## Direct messages and group DMs (`slack_channels.kind = 'im' | 'mpim'`)
+
+Synced Slack DMs reuse the same bridge pipeline (`slack_channels`, `slack_links`, `slack_messages`,
+`slack_history_copies`, `slack_outbound`, `slack_files`, `slack_reactions`, `slack_read_marks`)
+while remaining strictly excluded from the Channels tab, auto-sync, moderator deletes, and the Zeke
+Sync bot:
+
+- **Per-person opt-in & admin off-switch:** Each member enables DM sync for themselves with their
+  own Slack token (`dms: true` OAuth). Owners/admins can disable `slack_workspaces.allow_dm_sync`
+  for the workspace, but can never enable DM sync for someone else or read anyone's DMs.
+- **Privacy & merging:** A newly synced Slack DM is visible only to opted-in participants (only they
+  get `channel_members` rows). Exception: if teammates **already** have an existing Zeke DM with
+  that exact participant set, the Slack DM merges into it by time immediately so there is always one
+  conversation per set of people. Slack self-DMs merge into the person's Zeke notes space.
+- **External & Slack-only participants:** Teammates not in Zeke and Slack Connect external users
+  appear as Slack-only participants (`conversation_slack_people`) under **Direct messages** with
+  their company name (detected via participant `team_id` / `is_stranger` + `team.info`, not by
+  trusting `im.is_ext_shared`). Bot/app DMs are skipped. Matching a Slack-only teammate later
+  promotes them into `conversation_people`.
+- **Events API multi-user routing trap:** When multiple opted-in teammates share a Slack DM, Slack
+  sends one `message.im` / `message.mpim` event with only one user in `authorizations`. Inbound DM
+  handling must route by `(workspaceId, slackChannelId)` + active opted-in participants, not solely
+  `authorizations[0]`.
+- **Stopping:** Keeps copies by default; optional "Also remove copies" deletes Slack-origin
+  messages/files in batches only for DMs where no other participant still has DM sync active.

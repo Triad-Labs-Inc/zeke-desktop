@@ -1,0 +1,41 @@
+# Window UI, Tokens, and Composer
+
+## Design philosophy
+
+Zeke Desktop aims for a calm, plain-language interface:
+
+- **Quiet copy:** Plain words, no internal jargon (say Task/Working/Summary, not run/harness; show
+  status only when unusual).
+- **No colored left-border accent stripes** on cards or callouts — use 1px borders, spacing, and
+  typography only.
+- **No bundled Effect in the renderer:** Import pure helpers only from Effect-free lowercase modules
+  in `@zeke/shared`.
+
+## Tokens and component primitives
+
+- **shadcn token conventions:** `apps/desktop/src/renderer/theme.css` holds standard shadcn/Tailwind
+  4 `:root`, `.dark`, and `@theme inline` tokens so themes exported from tweakcn paste cleanly.
+  Extra tokens (`--online`, `--away`, `--avatar-1`..`--avatar-6`, `--thread-tint`,
+  `--border-strong`, `--clay`) live in `styles.css` so theme pastes never overwrite them. Always
+  pick avatar tints deterministically via `lib/avatarTint.ts`.
+- **UI SDK (`@ui-sdk/react`):** Owned component wrappers live in
+  `apps/desktop/src/renderer/components/ui/`. Never import `@ui-sdk/*` outside `components/ui`, and
+  never add Radix, Base UI, React Aria, or shadcn CLI primitives.
+- **Emoji picker:** `frimousse` + bundled `emojibase-data` is the one allowed third-party widget
+  library beside UI SDK, also confined to `components/ui`.
+
+## Layout and composer traps
+
+- **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
+  workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state
+  survive. Any layout measurement in those columns must tolerate a measured size of `0`
+  (`isLaidOut` in `lib/useListScroll.ts`).
+- **Plain `<textarea>` composer with chip overlay:** The message box (`message-composer.tsx`) stays
+  a plain `<textarea>` rather than `contenteditable` so undo/redo, IME composition, clipboard, and
+  accessibility stay reliable; mention chips render in a synchronized underlay
+  (`composer-chips.tsx`, `lib/mentionChips.ts`, `lib/usePickHistory.ts`).
+- **Message action bar focus & `content-visibility`:** Only one message row shows its floating bar
+  at a time (`lib/messageBar.ts`), disabling `content-visibility` on that row while shown so the bar
+  and its More menu are never clipped.
+- **Single shared pickers/viewers:** Lists share one emoji picker, one reaction tooltip, one image
+  viewer, and one PDF reader rather than mounting per-row instances.

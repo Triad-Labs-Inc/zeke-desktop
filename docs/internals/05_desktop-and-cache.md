@@ -1,0 +1,43 @@
+# Desktop Shell, SQLite Cache, and Releases
+
+## Electron process and security boundary
+
+- **Main process (`apps/desktop/src/main`):** Effect services holding per-account session tokens
+  (encrypted via async `safeStorage`), WebSockets (`LiveSocket.ts` is the only module touching
+  `WebSocket`), local SQLite cache, file downloads, notifications, and auto-updates.
+- **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
+  Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
+- **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,
+  and zero Effect imports. Media, previews, Slack avatars, link preview images, and custom emoji
+  load through the custom `zeke-file:` protocol handled in main (`fileProtocol.ts`).
+- **Coalescing & token doubts:** Concurrent reloads coalesce via `coalesced.ts` (at most one
+  follow-up run while a load is in flight). `tokenDoubts.ts` pauses background queues/uploads on
+  401s until the session is verified.
+
+## Local SQLite cache (`apps/desktop/src/main/cache`)
+
+- Uses Electron's built-in `node:sqlite`. A lint rule restricts `node:sqlite` imports strictly to
+  `src/main/cache/`, which imports from no feature folder.
+- **Per-account file:** Unencrypted owner-only file (`privateFile.ts`), deleted on sign-out,
+  workspace leave, or removal. Only image/PDF previews (not full files) are cached beside it.
+- **Message runs (`messageRuns.ts`):** Tracks contiguous cached spans per channel and thread so
+  scrolling, catch-up, retention drops (`retentionRuns.ts`), and Slack DM copy removal never invent
+  gaps or serve expired messages.
+- **Offline send queue (`unsentMessages.ts`, `queueKeeper.ts`):** Persisted with `fullfsync`. When
+  offline or paused by repeated server errors (`sendPauses.ts`), messages queue locally and send in
+  order when back online (or on "Retry all"); sign-out warns about unsent messages.
+- **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
+  change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
+
+## macOS shell, updates, and releases
+
+- **Title bar & window lifecycle:** macOS columns reach the top with traffic lights over the rail
+  (`windowFrame.ts`, `src/titleBar.ts`). Settings › On this Mac controls login item and "keep
+  running when closing the window" (`windowClosing.ts`).
+- **Auto-updates (`src/main/updates`):** Checks `latest-mac.yml` at `/download` hourly (and on
+  demand in Settings › Updates), refuses downgraded versions, redirected feeds, or withdrawn
+  releases (`release-markers.ts`), and installs only when the user restarts.
+- **Releases:** Always bump PATCH versions (`0.1.15` → `0.1.16`), add
+  `release-notes/<version>.md` (validated by `apps/desktop/scripts/release-notes.ts check <version>`),
+  and push tag `v<version>`. Never reuse a version number. See
+  [docs/operations/releases.md](../operations/releases.md).
