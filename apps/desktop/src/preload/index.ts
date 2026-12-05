@@ -216,6 +216,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.viewChannel, { accountId, workspaceId, channelId }),
   createChannel: (accountId, workspaceId, name, visibility) =>
     ipcRenderer.invoke(IpcChannel.createChannel, { accountId, workspaceId, name, visibility }),
+  documents: (accountId, workspaceId, channelId, request) =>
+    ipcRenderer.invoke(IpcChannel.documents, { accountId, workspaceId, channelId, request }),
   renameChannel: (accountId, workspaceId, channelId, name) =>
     ipcRenderer.invoke(IpcChannel.renameChannel, { accountId, workspaceId, channelId, name }),
   browseChannels: (accountId, workspaceId) =>

@@ -11,6 +11,7 @@ import {
   canPostInConversation,
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
+import type { useChannelDocuments } from "./use-channel-documents.tsx";
 import { EllipsisIcon } from "lucide-react";
 import {
   Fragment,
@@ -149,6 +150,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * replaces the text box.
  */
 export function ChannelPage({
+  docs,
   entry,
   channels,
   members,
@@ -172,6 +174,7 @@ export function ChannelPage({
   slack: SlackController;
   /** Opens Settings › Slack, for a synced DM's composer hint. */
   onOpenSlackSettings?: (() => void) | undefined;
+  docs: ReturnType<typeof useChannelDocuments>;
   /** The notices to show above the page. */
   notices: ReactNode;
 }) {
@@ -331,6 +334,7 @@ export function ChannelPage({
             <SlackDmSyncedMark external={syncedDm.conversation.slack.external} />
           ) : null}
         </div>
+        {docs.button}
         {conversation === undefined ? null : (
           <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />
         )}
@@ -380,13 +384,14 @@ export function ChannelPage({
         </div>
       ) : (
         <MentionPeopleContext value={mentionPeople}>
-          <div className="flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 flex-1">
             {/* At least 360 wide, so an open thread's panel shrinks before the
               list does when the window is narrower than its minimum
               (`createWindow`; macOS split view can ignore it). */}
             {/* A list of messages and its text box (`listTextBox`). */}
             {/* Files dropped anywhere on it go to its text box (`useFileDrop`). */}
             <div
+              inert={docs.expanded}
               data-message-column=""
               className="flex min-w-[360px] flex-1 flex-col"
               {...fileDrop}
@@ -451,6 +456,7 @@ export function ChannelPage({
                 />
               )}
             </div>
+            {docs.panel}
             {thread === null ? null : (
               <ThreadPanel
                 key={`thread ${channelKey(entry, channel)} ${thread.parentMessageId}`}

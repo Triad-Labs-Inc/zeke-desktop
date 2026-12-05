@@ -1,4 +1,5 @@
 import {
+  channelDocuments,
   addChannelMember,
   type ChannelAccess,
   type ChannelMemberDetails,
@@ -19,6 +20,8 @@ import {
   type WorkspaceMember,
 } from "@zeke/db";
 import {
+  type DocumentRequest,
+  type DocumentAnswer,
   ChannelNameTaken,
   ChannelNotFound,
   type ChannelVisibility,
@@ -150,6 +153,10 @@ export class Channels extends Context.Service<
     /** The person leaves the channel. Nobody leaves "general". */
     readonly leave: (access: ChannelAccess) => Effect.Effect<void, ChannelWriteFailure>;
 
+    readonly documents: (
+      access: ChannelAccess,
+      request: DocumentRequest,
+    ) => Effect.Effect<DocumentAnswer, ChannelWriteFailure>;
     /** The people in the channel. */
     readonly listMembers: (
       access: ChannelAccess,
@@ -183,6 +190,7 @@ export class Channels extends Context.Service<
     estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
     join: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
+    documents: () => Effect.fail(workspacesUnavailable),
     listMembers: () => Effect.fail(workspacesUnavailable),
     addMember: () => Effect.fail(workspacesUnavailable),
     removeMember: () => Effect.fail(workspacesUnavailable),
@@ -252,6 +260,8 @@ export class Channels extends Context.Service<
 
       leave: (access) => run(leaveChannel(access)).pipe(Effect.catchTags(channelFailures)),
 
+      documents: (access, request) =>
+        run(channelDocuments(access, request)).pipe(Effect.catchTags(channelFailures)),
       listMembers: (access) =>
         run(listChannelMembers(access)).pipe(Effect.catchTags(databaseFailures)),
 

@@ -1,4 +1,6 @@
 import {
+  type DocumentRequest,
+  type DocumentAnswer,
   type AddConversationPeopleHistory,
   type AddConversationPeopleOutcome,
   canAddPeopleToConversation,
@@ -1239,6 +1241,20 @@ const makeChannels = Effect.gen(function* () {
   yield* selectionChanged;
 
   return Channels.of({
+    documents: (accountId, workspaceId, channelId, request) =>
+      Effect.gen(function* () {
+        const session = yield* sessionFor(accountId, workspaceId);
+        if (!session) return null;
+        return Option.getOrNull(
+          yield* callFor(
+            session,
+            workspaceId,
+            channelId,
+            (token) => server.documents(token, workspaceId, channelId, request),
+            channelWords(),
+          ),
+        );
+      }),
     view,
     onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
     listOnScreen: Ref.get(state).pipe(
@@ -1335,6 +1351,12 @@ export interface ListOnScreen {
 export class Channels extends Context.Service<
   Channels,
   {
+    documents(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      request: DocumentRequest,
+    ): Effect.Effect<DocumentAnswer | null>;
     readonly view: Effect.Effect<ChannelsView>;
     /**
      * The channel on screen, with its workspace and the account's token, if

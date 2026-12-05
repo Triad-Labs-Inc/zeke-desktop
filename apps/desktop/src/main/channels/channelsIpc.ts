@@ -1,4 +1,6 @@
 import {
+  DocumentRequest,
+  type DocumentAnswer,
   AccountId,
   AddConversationPeopleAnswer,
   type AddConversationPeopleAnswerEncoded,
@@ -23,7 +25,7 @@ import { Channels } from "./Channels.ts";
  *
  * The window is not trusted. Its arguments arrive as one object, whose
  * shape and every field are decoded before use; a bad one changes nothing.
- * Every answer is the encoded `ChannelsView`.
+ * Most actions answer the encoded `ChannelsView`.
  */
 
 /** The view as it crosses IPC, for answers and for pushes. */
@@ -42,6 +44,9 @@ const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(onWorkspace));
 const decodeChannel = Schema.decodeUnknownOption(Schema.Struct(onChannel));
 const decodeCreate = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace, name: ChannelName, visibility: ChannelVisibility }),
+);
+const decodeDocument = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, request: DocumentRequest }),
 );
 const decodeRename = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, name: ChannelName }));
 const decodePerson = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, userId: UserId }));
@@ -65,8 +70,10 @@ const encodeAddPeopleAnswer = Schema.encodeSync(AddConversationPeopleAnswer);
 const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
-export type ChannelsIpcHandlers = Record<
-  Exclude<ChannelsChannel, typeof IpcChannel.addConversationPeople>,
+export type ChannelsIpcHandlers = {
+  [IpcChannel.documents]: (input: unknown) => Effect.Effect<DocumentAnswer | null>;
+} & Record<
+  Exclude<ChannelsChannel, typeof IpcChannel.addConversationPeople | typeof IpcChannel.documents>,
   (input: unknown) => Effect.Effect<ChannelsViewEncoded>
 > &
   Record<
@@ -98,6 +105,12 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
     };
 
   const handlers: ChannelsIpcHandlers = {
+    [IpcChannel.documents]: (input) => {
+      const decoded = decodeDocument(input);
+      if (Option.isNone(decoded)) return Effect.succeed(null);
+      const { accountId, workspaceId, channelId, request } = decoded.value;
+      return channels.documents(accountId, workspaceId, channelId, request);
+    },
     [IpcChannel.getChannels]: () => answer(Effect.void),
     [IpcChannel.refreshChannels]: () => answer(channels.refresh),
     [IpcChannel.selectChannel]: withRequest(decodeChannel, "a channel to select", (request) =>

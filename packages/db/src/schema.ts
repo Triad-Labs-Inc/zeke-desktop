@@ -3878,3 +3878,24 @@ export const slackDmSyncLinks = pgTable(
     check("slack_dm_sync_links_channel_check", sql`char_length(${table.slackChannelId}) <= 64`),
   ],
 );
+
+export const documentVersions = pgTable(
+  "document_versions",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    documentId: uuid("document_id").notNull(),
+    version: integer("version").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.channelId, table.documentId, table.version] }),
+    foreignKey({
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+  ],
+);

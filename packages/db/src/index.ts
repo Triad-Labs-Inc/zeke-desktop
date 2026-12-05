@@ -720,3 +720,5 @@ export {
   listSlackDmRemovals,
   type RemovedDmChannelChange,
 } from "./slackDmRemoval.ts";
+
+export { channelDocuments } from "./documents.ts";

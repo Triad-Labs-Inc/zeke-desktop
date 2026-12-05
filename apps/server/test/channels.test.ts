@@ -1,10 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  DocumentAnswer,
   Channel,
   ChannelList,
   PublicChannelList,
   ChannelMemberList,
   channelMemberPath,
+  channelDocumentsPath,
   channelMembersPath,
   ChannelNameTaken,
   ChannelNotFound,
@@ -124,6 +126,54 @@ const memberNames = (response: Response) =>
   );
 
 describe("the channel routes", () => {
+  it.live(
+    "shares channel docs, rejects stale saves and keeps earlier versions",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const channel = yield* createChannel(team, team.linus, "docs", "public");
+          const path = channelDocumentsPath(team.workspaceId, channel.id);
+          const send = (session: TestSession, request: unknown) =>
+            team.fetch(path, jsonRequest("POST", session.token, request));
+          const call = (request: unknown) =>
+            send(team.linus, request).pipe(
+              Effect.flatMap((response) => expectJson(response, 200, DocumentAnswer)),
+            );
+          const documentId = crypto.randomUUID();
+          const save = { kind: "Save", documentId, base: null, title: "Launch", body: "First" };
+          yield* expectJson(yield* send(team.grace, save), 403, WorkspaceActionNotAllowed);
+          yield* expectJson(yield* send(team.mary, { kind: "List" }), 404, ChannelNotFound);
+          yield* expectJson(
+            yield* send(team.linus, { ...save, title: " " }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.strictEqual((yield* call(save)).kind, "Document");
+          const retry = yield* call(save);
+          assert.isTrue(retry.kind === "Document" && retry.version === 1);
+          const edits = yield* Effect.forEach(
+            ["One", "Two"],
+            (body) => call({ ...save, base: 1, body }),
+            { concurrency: 2 },
+          );
+          assert.deepStrictEqual(edits.map((edit) => edit.kind).toSorted(), [
+            "Conflict",
+            "Document",
+          ]);
+          const original = yield* call({ kind: "Read", documentId, version: 1 });
+          assert.isTrue(
+            original.kind === "Document" && original.body === "First" && original.latest === 2,
+          );
+          const restored = yield* call({ ...save, base: 2 });
+          assert.isTrue(restored.kind === "Document" && restored.version === 3);
+          const list = yield* call({ kind: "List" });
+          assert.isTrue(
+            list.kind === "Documents" && list.items.length === 1 && list.items[0]?.version === 3,
+          );
+        }),
+      ),
+    timeout,
+  );
   it.live(
     "create, list, browse, join, rename, add, remove and leave",
     () =>

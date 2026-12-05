@@ -1,5 +1,7 @@
 import type { ChannelMemberDetails } from "@zeke/db";
 import {
+  DocumentRequest,
+  DocumentAnswer,
   AddChannelMemberRequest,
   Channel,
   ChannelMemberList,
@@ -9,7 +11,7 @@ import {
   PublicChannelList,
   RenameChannelRequest,
 } from "@zeke/shared";
-import { DateTime, Effect } from "effect";
+import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { channelListResponse, toChannel } from "./channelLists.ts";
 import { Channels } from "./Channels.ts";
@@ -77,6 +79,18 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  * `conversationRoutes.ts`.
  */
 
+const encodeDocumentAnswer = HttpServerResponse.schemaJson(DocumentAnswer);
+const documents = (workspaceId: string, channelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(workspaceId, channelId);
+    const request = yield* decodeJsonBody(
+      DocumentRequest,
+      new InvalidWorkspaceRequest({ message: "Check the document title and contents." }),
+      { maxBodySize: ByteSize.kibibytes(640) },
+    );
+    const result = yield* (yield* Channels).documents(access, request);
+    return yield* encodeDocumentAnswer(result, privateResponse);
+  });
 const encodeChannel = HttpServerResponse.schemaJson(Channel);
 const encodePublicChannelList = HttpServerResponse.schemaJson(PublicChannelList);
 const encodeChannelMemberList = HttpServerResponse.schemaJson(ChannelMemberList);
@@ -248,6 +262,8 @@ export const routeChannels = (
   if (item === undefined) {
     return method === "PATCH" ? answerFailures(renameChannel(workspaceId, channelId)) : undefined;
   }
+  if (item === "documents" && rawUserId === undefined && method === "POST")
+    return answerFailures(documents(workspaceId, channelId));
   if (item === "read" && rawUserId === undefined) {
     return routeChannelRead(method, workspaceId, channelId);
   }

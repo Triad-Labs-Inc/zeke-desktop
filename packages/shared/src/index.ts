@@ -7,6 +7,7 @@ export {
   ChannelMember,
   ChannelMemberList,
   channelMemberPath,
+  channelDocumentsPath,
   channelMembersPath,
   ChannelName,
   ChannelNameTaken,
@@ -848,3 +849,5 @@ export {
   MessageRetentionSaveAnswer,
   type MessageRetentionSaveAnswerEncoded,
 } from "./DesktopMessageRetention.ts";
+
+export { DocumentRequest, DocumentAnswer } from "./Documents.ts";

@@ -1,4 +1,6 @@
 import type {
+  DocumentRequest,
+  DocumentAnswer,
   AccountsViewEncoded,
   AddConversationPeopleAnswerEncoded,
   AddConversationPeopleHistory,
@@ -137,6 +139,7 @@ export const IpcChannel = {
   selectChannel: "channels:select",
   viewChannel: "channels:view",
   createChannel: "channels:create",
+  documents: "channels:documents",
   renameChannel: "channels:rename",
   browseChannels: "channels:browse",
   joinChannel: "channels:join",
@@ -360,6 +363,7 @@ export const channelsChannels = [
   IpcChannel.selectChannel,
   IpcChannel.viewChannel,
   IpcChannel.createChannel,
+  IpcChannel.documents,
   IpcChannel.renameChannel,
   IpcChannel.browseChannels,
   IpcChannel.joinChannel,
@@ -923,6 +927,12 @@ export interface ZekeApi {
     name: string,
     visibility: ChannelVisibility,
   ): Promise<ChannelsViewEncoded>;
+  documents(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    request: DocumentRequest,
+  ): Promise<DocumentAnswer | null>;
   renameChannel(
     accountId: string,
     workspaceId: string,

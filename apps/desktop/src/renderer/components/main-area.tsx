@@ -1,3 +1,4 @@
+import { useChannelDocuments } from "./use-channel-documents.tsx";
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
@@ -74,9 +75,13 @@ export function MainArea({
   const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
   const channelPageShown =
     signedIn && selected !== undefined && pages.page === "channel" && !coveredBySettings;
-  useReportChannelPageShown(channelPageShown);
+  const docs = useChannelDocuments(workspaces.view, channels, messages);
+  useReportChannelPageShown(channelPageShown && !docs.expanded);
   // A notification's click shows the channel's page, from Members too.
-  useNotificationTarget(messages, pages, closeSettings);
+  useNotificationTarget(messages, pages, () => {
+    docs.close();
+    closeSettings();
+  });
   // The notices outlive what they are about ("You are no longer in …"),
   // so they show above every page.
   const notice = signedIn ? (
@@ -94,6 +99,7 @@ export function MainArea({
   if (signedIn && selected !== undefined && pages.page === "channel") {
     return (
       <ChannelPage
+        docs={docs}
         entry={selected}
         channels={channels}
         members={members}

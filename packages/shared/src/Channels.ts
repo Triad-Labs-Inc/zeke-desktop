@@ -32,6 +32,9 @@ export const leaveChannelPath = (workspaceId: string, channelId: string) =>
 export const channelMembersPath = (workspaceId: string, channelId: string) =>
   `${channelPath(workspaceId, channelId)}/members`;
 
+export const channelDocumentsPath = (workspaceId: string, channelId: string) =>
+  channelPath(workspaceId, channelId) + "/documents";
+
 /** One person in a channel: `DELETE` removes them from it. */
 export const channelMemberPath = (workspaceId: string, channelId: string, userId: string) =>
   `${channelMembersPath(workspaceId, channelId)}/${encodeURIComponent(userId)}`;

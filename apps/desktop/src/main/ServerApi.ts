@@ -1,4 +1,6 @@
 import {
+  DocumentRequest,
+  DocumentAnswer,
   AcceptedInvite,
   acceptInvitePath,
   AccountId,
@@ -9,6 +11,7 @@ import {
   ChannelList,
   ChannelMemberList,
   channelMemberPath,
+  channelDocumentsPath,
   channelMembersPath,
   ChannelNameTaken,
   ChannelNotFound,
@@ -382,6 +385,8 @@ const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
 const decodeChannel = Schema.decodeUnknownEffect(Channel);
 const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
 const decodePublicChannelList = Schema.decodeUnknownEffect(PublicChannelList);
+const encodeDocumentRequest = Schema.encodeEffect(DocumentRequest);
+const decodeDocumentAnswer = Schema.decodeUnknownEffect(DocumentAnswer);
 const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
@@ -912,6 +917,12 @@ export class ServerApi extends Context.Service<
       channelId: string,
     ): Effect.Effect<ChannelList, ChannelsCallFailure>;
 
+    documents(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      request: DocumentRequest,
+    ): Effect.Effect<DocumentAnswer, ChannelsCallFailure>;
     /** The people in a channel, from `GET …/channels/<channelId>/members`. */
     listChannelMembers(
       token: string,
@@ -2606,6 +2617,16 @@ const makeServerApi = ({
         decodeChannelList,
       ),
 
+    documents: (token, workspaceId, channelId, request) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeDocumentRequest(request));
+        return yield* sendReadingRefusals(
+          channelDocumentsPath(workspaceId, channelId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel],
+          decodeDocumentAnswer,
+        );
+      }),
     listChannelMembers: (token, workspaceId, channelId) =>
       sendReadingRefusals(
         channelMembersPath(workspaceId, channelId),

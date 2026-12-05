@@ -970,6 +970,7 @@ export function stubZeke(
       respondChannels("viewChannel", accountId, workspaceId, channelId),
     createChannel: (accountId, workspaceId, name, visibility) =>
       respondChannels("createChannel", accountId, workspaceId, name, visibility),
+    documents: async () => null,
     renameChannel: (accountId, workspaceId, channelId, name) =>
       respondChannels("renameChannel", accountId, workspaceId, channelId, name),
     browseChannels: (accountId, workspaceId) =>
