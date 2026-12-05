@@ -1,10 +1,12 @@
 import type { SlackSharedInvite } from "@zeke/shared";
+import { ChevronRightIcon } from "lucide-react";
 import { useId } from "react";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
-import { WaitingForBrowser } from "./slack-connect-card.tsx";
+import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
 import { Switch } from "./ui/switch.tsx";
 
@@ -111,7 +113,27 @@ export function SharedChannelsSwitchRow({
           Opening Slack in your browser…
         </p>
       ) : null}
-      {waitingOAuth ? <WaitingForBrowser view={view} slack={slack} purpose="workspace" /> : null}
+      {waitingOAuth ? (
+        <WaitingForBrowser view={view} slack={slack} purpose="workspace" />
+      ) : openingOAuth || sharedChannels.hasScopes ? null : (
+        // Folded away until asked for: lets an admin paste a completed
+        // shared-channel approval code if Zeke restarted while Slack was open.
+        <Collapsible>
+          <CollapsibleTrigger variant="disclosure">
+            <ChevronRightIcon aria-hidden="true" />
+            Have a code?
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <CodeForm
+              slack={slack}
+              purpose="workspace"
+              disabled={view.connecting !== "idle"}
+              label="Code from Slack's page"
+              help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+            />
+          </CollapsiblePanel>
+        </Collapsible>
+      )}
       {failure === null ? null : (
         <FailureLine
           text={failure.notice}

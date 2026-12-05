@@ -210,8 +210,30 @@ describe("Settings › Slack shared channels UI", () => {
       name: "Shared channels (Slack Connect)",
     });
     expect(within(sharedSection).getByLabelText("Paste code")).toBeTruthy();
+    expect(within(sharedSection).queryByRole("button", { name: "Have a code?" })).toBeNull();
 
-    // Once scopes are granted and enabled, turning it off calls setSlackSharedChannels directly.
+    // If Zeke restarts while approving in Slack (idle, still missing scopes),
+    // "Have a code?" lets the admin paste the workspace approval code directly.
+    act(() =>
+      zeke.pushSlack(
+        slackViewOf({
+          sharedChannels: { enabled: false, hasScopes: false, canChange: true },
+        }),
+      ),
+    );
+    const haveCode = within(sharedSection).getByRole("button", { name: "Have a code?" });
+    await user.click(haveCode);
+    await user.type(
+      within(sharedSection).getByRole("textbox", { name: "Code from Slack's page" }),
+      "RestartedApprovalCode00000000000000000000001",
+    );
+    await user.click(within(sharedSection).getByRole("button", { name: "Continue" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "pasteSlackCode",
+      arguments: ["RestartedApprovalCode00000000000000000000001", "workspace"],
+    });
+
+    // Once scopes are granted and enabled, "Have a code?" disappears and turning off calls setSlackSharedChannels directly.
     act(() =>
       zeke.pushSlack(
         slackViewOf({
@@ -219,6 +241,7 @@ describe("Settings › Slack shared channels UI", () => {
         }),
       ),
     );
+    expect(within(sharedSection).queryByRole("button", { name: "Have a code?" })).toBeNull();
     const toggleOn = within(main).getByRole("switch", {
       name: "Shared channels (Slack Connect)",
     });
