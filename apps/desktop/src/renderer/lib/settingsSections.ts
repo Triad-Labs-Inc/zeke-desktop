@@ -1,7 +1,12 @@
 import type { WorkspaceRole } from "@zeke/shared";
-import { canAddCustomEmoji, canChangeLinkPreviews } from "@zeke/shared/workspacePermissions";
+import {
+  canAddCustomEmoji,
+  canChangeLinkPreviews,
+  canDeleteWorkspace,
+} from "@zeke/shared/workspacePermissions";
 import {
   BellIcon,
+  Building2Icon,
   CircleArrowUpIcon,
   MessageSquareIcon,
   SettingsIcon,
@@ -49,6 +54,14 @@ const settingsSections = {
     description: "The Google accounts signed in to Zeke on this computer.",
   },
   updates: { label: "Updates", icon: CircleArrowUpIcon },
+  workspace: {
+    label: "Workspace",
+    icon: Building2Icon,
+    description: "Manage this workspace.",
+    group: "workspace",
+    // Deleting the workspace is for owners and admins.
+    listedFor: canDeleteWorkspace,
+  },
   slack: {
     label: "Slack",
     icon: SlackMark,

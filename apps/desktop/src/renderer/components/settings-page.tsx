@@ -32,6 +32,7 @@ import { EmojiSettings } from "./emoji-settings.tsx";
 import type { CustomEmojiController } from "../lib/useCustomEmoji.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { UpdatesSettings } from "./updates-settings.tsx";
+import { WorkspaceSettings } from "./workspace-settings.tsx";
 
 /**
  * The main column while Settings is open: the section's title and its
@@ -150,6 +151,13 @@ export function SettingsPage({
               accounts={accounts}
               members={members}
               channels={channels}
+            />
+          ) : null}
+          {section === "workspace" ? (
+            <WorkspaceSettings
+              workspaces={workspaces}
+              settings={settings}
+              focusWhenGone={() => title.current}
             />
           ) : null}
           {section === "messages" ? <MessagesSettings workspaces={workspaces} /> : null}

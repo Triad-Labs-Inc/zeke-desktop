@@ -1778,4 +1778,79 @@ describe("Conversations in the cache", () => {
         assert.deepStrictEqual(queue, []);
       }),
   );
+
+  it.effect(
+    "purges cached workspace, channels, messages, and unsent drafts on delete while keeping sibling workspaces",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, compilers, general, routes, messageRoutes } = cachedWorld();
+        const compilersWorkspace = world.server.workspaces.find((w) => w.id === compilers);
+        if (compilersWorkspace === undefined) throw new Error("No compilers workspace");
+        const compilersGeneral = routes.generalOf(compilersWorkspace);
+        messageRoutes.post(compilersGeneral, grace, "Compilers note");
+
+        const result = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            const workspaces = yield* Workspaces;
+            const messages = yield* Messages;
+            const cache = yield* Cache;
+
+            // Visit Compilers so its channels and messages are cached too.
+            yield* workspaces.select(ada.id, compilers);
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.channelId === compilersGeneral.id && view.channel.status === "loaded",
+            );
+
+            // Switch back to Analytical Engine and create an unsent draft (offline).
+            yield* workspaces.select(ada.id, engine);
+            yield* waitForMessages(
+              (view) => view.channel?.channelId === general.id && view.channel.status === "loaded",
+            );
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, general.id, "Unsent before delete", null);
+            yield* waitForCache(cache.unsentMessages(ada.id), (rows) => rows.length === 1);
+            world.server.mode = "up";
+
+            // Delete Analytical Engine.
+            yield* workspaces.delete(ada.id, engine);
+            yield* waitForWorkspaces(
+              (view) =>
+                !view.accounts.some((account) =>
+                  account.workspaces.some((workspace) => workspace.id === engine),
+                ),
+            );
+
+            return {
+              engineChannels: yield* cache.channels(ada.id, engine),
+              engineMessages: cachedMessages(
+                yield* cache.newestMessages(
+                  { accountId: ada.id, workspaceId: engine, channelId: general.id },
+                  10,
+                ),
+              ),
+              unsent: yield* cache.unsentMessages(ada.id),
+              compilersChannels: yield* cache.channels(ada.id, compilers),
+              compilersMessages: cachedMessages(
+                yield* cache.newestMessages(
+                  { accountId: ada.id, workspaceId: compilers, channelId: compilersGeneral.id },
+                  10,
+                ),
+              ),
+            };
+          }),
+        );
+
+        assert.deepStrictEqual(result.engineChannels, []);
+        assert.deepStrictEqual(result.engineMessages, []);
+        assert.deepStrictEqual(result.unsent, []);
+        assert.isAbove(result.compilersChannels.length, 0);
+        assert.deepStrictEqual(
+          result.compilersMessages.map((row) => row.text),
+          ["Compilers note"],
+        );
+      }),
+  );
 });

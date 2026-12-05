@@ -58,6 +58,7 @@ export const IpcChannel = {
   refreshWorkspaces: "workspaces:refresh",
   createWorkspace: "workspaces:create",
   renameWorkspace: "workspaces:rename",
+  deleteWorkspace: "workspaces:delete",
   setWorkspaceLinkPreviews: "workspaces:set-link-previews",
   selectWorkspace: "workspaces:select",
   /** Main to window: the workspaces, the selection or the notice changed. */
@@ -283,6 +284,7 @@ export const workspacesChannels = [
   IpcChannel.refreshWorkspaces,
   IpcChannel.createWorkspace,
   IpcChannel.renameWorkspace,
+  IpcChannel.deleteWorkspace,
   IpcChannel.setWorkspaceLinkPreviews,
   IpcChannel.selectWorkspace,
 ] as const;
@@ -641,6 +643,8 @@ export interface ZekeApi {
     workspaceId: string,
     name: string,
   ): Promise<WorkspacesViewEncoded>;
+  /** Permanently deletes a workspace (owners and admins; the server decides). */
+  deleteWorkspace(accountId: string, workspaceId: string): Promise<WorkspacesViewEncoded>;
   /**
    * Turns the workspace's "Show link previews" on or off (owners and
    * admins: `canChangeLinkPreviews`; the server decides). A refusal or a

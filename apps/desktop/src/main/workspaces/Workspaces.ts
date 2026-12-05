@@ -69,6 +69,7 @@ export class WorkspacesListener extends Context.Service<
 export const notices = {
   ...sessionNotices,
   notAllowed: "Only the owner of this workspace can rename it.",
+  deleteNotAllowed: "Only owners and admins can delete this workspace.",
   linkPreviewsNotAllowed: "Only owners and admins can change link previews for this workspace.",
   retentionNotAllowed: "Only owners and admins can change how long messages are kept.",
   gone: "That workspace no longer exists, or you are no longer in it.",
@@ -99,6 +100,17 @@ const toView = ({ id, name, role, linkPreviews, messageRetention }: Workspace): 
   ...(linkPreviews === undefined ? {} : { linkPreviews }),
   ...(messageRetention === undefined ? {} : { messageRetention }),
 });
+
+/** The notice for a failed delete of a workspace. */
+const deleteNoticeFor = (failure: WorkspaceCallFailure) => {
+  if (failure instanceof WorkspaceActionNotAllowed) {
+    return notices.deleteNotAllowed;
+  }
+  if (failure instanceof InvalidWorkspaceRequest) {
+    return notices.unreachable;
+  }
+  return noticeFor(failure);
+};
 
 /** The notice for a failed change of "Show link previews". */
 const linkPreviewsNoticeFor = (failure: WorkspaceCallFailure) =>
@@ -413,6 +425,26 @@ const makeWorkspaces = Effect.gen(function* () {
     });
 
   /**
+   * Permanently deletes a workspace (owners and admins; the server decides).
+   * On success, drops unsent drafts, forgets its local cache rows, removes it
+   * from the account's list, and lets selection move to the next workspace.
+   */
+  const remove = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId);
+      if (session === undefined) {
+        return;
+      }
+      const answer = yield* server.deleteWorkspace(session.token, workspaceId).pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* actionFailed(session, answer.failure, workspaceId, deleteNoticeFor);
+        return;
+      }
+      yield* left(session, workspaceId);
+    });
+
+  /**
    * Turns the workspace's "Show link previews" on or off. The server
    * decides who may (owners and admins); its answer, the workspace, goes
    * into the list as a rename's does, and every app hears
@@ -553,6 +585,7 @@ const makeWorkspaces = Effect.gen(function* () {
     reload,
     create,
     rename,
+    delete: remove,
     setLinkPreviews,
     setMessageRetention,
     estimateMessageRetention,
@@ -585,6 +618,8 @@ export class Workspaces extends Context.Service<
     /** Creates a workspace for the account, and selects it. */
     create(accountId: string, name: string): Effect.Effect<void>;
     rename(accountId: string, workspaceId: string, name: string): Effect.Effect<void>;
+    /** Permanently deletes a workspace (owners and admins; the server decides). */
+    delete(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Turns the workspace's "Show link previews" on or off (owners and admins; the server decides). */
     setLinkPreviews(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
     /**

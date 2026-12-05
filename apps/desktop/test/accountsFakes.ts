@@ -414,6 +414,26 @@ export const makeFakeServer = () => {
       workspace.name = request.value.name;
       return json(200, workspaceOf(workspace, user));
     }
+    if (init?.method === "DELETE") {
+      if (workspace === undefined) return json(404, { _tag: "WorkspaceNotFound" });
+      if (headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest" });
+      }
+      const role = workspace.roles.get(user.id);
+      if (role !== "owner" && role !== "admin") {
+        return json(403, { _tag: "WorkspaceActionNotAllowed" });
+      }
+      const index = workspaces.indexOf(workspace);
+      if (index !== -1) {
+        workspaces.splice(index, 1);
+      }
+      return json(200, {
+        _tag: "WorkspaceList",
+        workspaces: workspaces
+          .filter((candidate) => isActiveMember(candidate, user.id))
+          .map((candidate) => workspaceOf(candidate, user)),
+      });
+    }
     return new Response("Not found", { status: 404 });
   };
 

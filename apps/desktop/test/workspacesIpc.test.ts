@@ -39,7 +39,8 @@ const withHandlers = <A, E>(
 /** The requests that would create or rename something. */
 const writes = (world: TestWorld) =>
   world.server.requests.filter(
-    (request) => request.method === "POST" || request.method === "PATCH",
+    (request) =>
+      request.method === "POST" || request.method === "PATCH" || request.method === "DELETE",
   );
 
 describe("Workspace IPC handlers", () => {
@@ -147,6 +148,18 @@ describe("Workspace IPC handlers", () => {
             yield* handlers[IpcChannel.renameWorkspace](input);
             yield* handlers[IpcChannel.selectWorkspace](input);
           }
+          for (const input of [
+            undefined,
+            null,
+            "Babbage",
+            [ada.id, engine],
+            { accountId: ada.id },
+            { accountId: "../../etc", workspaceId: engine },
+            { accountId: 7, workspaceId: engine },
+            ...badWorkspace,
+          ]) {
+            yield* handlers[IpcChannel.deleteWorkspace](input);
+          }
           // An account that is not signed in here.
           yield* handlers[IpcChannel.selectWorkspace]({ accountId: grace.id, workspaceId: engine });
           return yield* handlers[IpcChannel.getWorkspaces](undefined);
@@ -172,6 +185,47 @@ describe("Workspace IPC handlers", () => {
         view.accounts[0]?.workspaces.map((workspace) => workspace.name),
         ["Analytical Engine", "Notes"],
       );
+    }),
+  );
+
+  it.effect("deletes a workspace for owners and admins, refuses members with a notice", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const adminWs = world.server.addWorkspace("Admin Team", [[ada, "admin"]]);
+      const memberWs = world.server.addWorkspace("Member Team", [[ada, "member"]]);
+      const view = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          // Member cannot delete.
+          const refused = yield* handlers[IpcChannel.deleteWorkspace]({
+            accountId: ada.id,
+            workspaceId: memberWs,
+          });
+          assert.strictEqual(refused.notice, notices.deleteNotAllowed);
+
+          // Admin deletes adminWs.
+          const afterAdminDelete = yield* handlers[IpcChannel.deleteWorkspace]({
+            accountId: ada.id,
+            workspaceId: adminWs,
+          });
+          assert.isNull(afterAdminDelete.notice);
+          assert.deepStrictEqual(
+            afterAdminDelete.accounts[0]?.workspaces.map((ws) => ws.id),
+            [engine, memberWs],
+          );
+
+          // Owner deletes engine -> selection moves to memberWs.
+          return yield* handlers[IpcChannel.deleteWorkspace]({
+            accountId: ada.id,
+            workspaceId: engine,
+          });
+        }),
+      );
+      assert.isNull(view.notice);
+      assert.deepStrictEqual(
+        view.accounts[0]?.workspaces.map((ws) => ws.id),
+        [memberWs],
+      );
+      assert.deepStrictEqual(view.selected, { accountId: ada.id, workspaceId: memberWs });
     }),
   );
 });

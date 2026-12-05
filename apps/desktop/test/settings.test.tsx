@@ -316,6 +316,8 @@ describe("The Settings sidebar", () => {
       "Notifications",
       "Accounts",
       "Updates",
+      // An owner's or admin's: workspace management and deletion.
+      "Workspace",
       "Slack",
       // Everyone's but a guest's: the workspace's custom emoji.
       "Emoji",
@@ -330,9 +332,10 @@ describe("The Settings sidebar", () => {
       null,
       null,
       null,
+      null,
     ]);
     expect(within(sectionList()).getByRole("list", { name: engine.name }).textContent).toBe(
-      "SlackEmojiMessages",
+      "WorkspaceSlackEmojiMessages",
     );
 
     await user.click(row("Accounts"));
@@ -361,6 +364,8 @@ describe("The Settings sidebar", () => {
     expect(document.activeElement).toBe(row("Updates"));
     // On into the workspace's group, whose last row stays the last.
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Workspace"));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Slack"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Emoji"));
@@ -368,13 +373,13 @@ describe("The Settings sidebar", () => {
     expect(document.activeElement).toBe(row("Messages"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Messages"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(row("Messages"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
 

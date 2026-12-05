@@ -51,6 +51,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.createWorkspace, { accountId, name }),
   renameWorkspace: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.renameWorkspace, { accountId, workspaceId, name }),
+  deleteWorkspace: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.deleteWorkspace, { accountId, workspaceId }),
   setWorkspaceLinkPreviews: (accountId, workspaceId, on) =>
     ipcRenderer.invoke(IpcChannel.setWorkspaceLinkPreviews, { accountId, workspaceId, on }),
   selectWorkspace: (accountId, workspaceId) =>

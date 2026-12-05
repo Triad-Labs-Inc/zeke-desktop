@@ -569,6 +569,7 @@ export {
   canChangeMessageRetention,
   canSeeStorage,
   canDeleteMessage,
+  canDeleteWorkspace,
   canRemoveLinkPreview,
   linkPreviewRefusals,
   type LinkPreviewRefusal,

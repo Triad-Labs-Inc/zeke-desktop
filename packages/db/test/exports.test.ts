@@ -115,6 +115,7 @@ describe("@zeke/db exports", () => {
       "deleteExpiredMessages",
       "deleteMessage",
       "deleteSlackMessage",
+      "deleteWorkspace",
       "disconnectOwnSlackAccount",
       "disconnectSlackWorkspace",
       "dropSlackChannelsPersonRead",

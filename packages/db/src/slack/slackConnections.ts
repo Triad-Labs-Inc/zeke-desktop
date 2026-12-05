@@ -1808,6 +1808,55 @@ export const takeSlackTokensOf = (
   });
 
 /**
+ * Moves every Slack token belonging to `workspaceId` (all OAuth attempts,
+ * connected user accounts, and any ready bot token) to `slack_tokens_to_revoke`
+ * inside an existing transaction whose caller already holds `lockSlackOf`.
+ *
+ * Follows the header's lock order:
+ * - Step 4: deletes every `slack_oauth_attempts` row for `workspaceId` locked
+ *   in `id` order, so any in-flight OAuth callback sees zero rows in
+ *   `holdSlackConnectResult` and revokes its freshly exchanged tokens at once,
+ *   bot-only attempt tokens are captured too, and zero attempt rows are left
+ *   for the workspace FK cascade.
+ * - Step 5: unconditionally locks the `slack_workspaces` row before
+ *   {@link releaseBotOf} and before deleting `slack_accounts`, so we never
+ *   invert the Step 5 -> Step 6 order of `markSlackAccountDead` or
+ *   `markSlackTokensRevoked` when no ready bot token is present.
+ * - Step 6: deletes every `slack_accounts` row for `workspaceId`.
+ *
+ * Used by {@link deleteWorkspace} before the workspace row is deleted.
+ */
+export const queueWorkspaceSlackTokensInTx = (
+  tx: Transaction,
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
+  Effect.gen(function* () {
+    const attempts = yield* tx
+      .delete(slackOAuthAttempts)
+      .where(
+        inArray(
+          slackOAuthAttempts.id,
+          attemptsLockedInOrder(tx, eq(slackOAuthAttempts.workspaceId, workspaceId)),
+        ),
+      )
+      .returning(attemptReleasedColumns)
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .select({ workspaceId: slackWorkspaces.workspaceId })
+      .from(slackWorkspaces)
+      .where(eq(slackWorkspaces.workspaceId, workspaceId))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    const bot = yield* releaseBotOf(tx, workspaceId);
+    const accounts = yield* tx
+      .delete(slackAccounts)
+      .where(eq(slackAccounts.workspaceId, workspaceId))
+      .returning(releasedColumns(slackAccounts))
+      .pipe(Effect.mapError(toDatabaseError));
+    return yield* queueReleased(tx, [...attempts, ...accounts], bot);
+  });
+
+/**
  * Disconnects the member's workspace from Slack: an owner or admin only,
  * by the role locked now. Every attempt of the workspace still holding a
  * token ends, so none finishes after; the workspace's row turns

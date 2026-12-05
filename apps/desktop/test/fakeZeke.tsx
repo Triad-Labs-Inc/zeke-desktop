@@ -157,6 +157,7 @@ type WorkspacesCall =
   | "refreshWorkspaces"
   | "createWorkspace"
   | "renameWorkspace"
+  | "deleteWorkspace"
   | "setWorkspaceLinkPreviews"
   | "selectWorkspace";
 
@@ -803,6 +804,8 @@ export function stubZeke(
     createWorkspace: (accountId, name) => respondWorkspaces("createWorkspace", accountId, name),
     renameWorkspace: (accountId, workspaceId, name) =>
       respondWorkspaces("renameWorkspace", accountId, workspaceId, name),
+    deleteWorkspace: (accountId, workspaceId) =>
+      respondWorkspaces("deleteWorkspace", accountId, workspaceId),
     setWorkspaceLinkPreviews: (accountId, workspaceId, on) =>
       respondWorkspaces("setWorkspaceLinkPreviews", accountId, workspaceId, String(on)),
     selectWorkspace: (accountId, workspaceId) =>
