@@ -32,7 +32,9 @@ import {
   NotSignedIn,
   SaveNotificationSettingsRequest,
   SendEmailInvitesRequest,
+  SendSlackInvitesRequest,
   signOutPath,
+  SlackInvitesSent,
   Workspace,
   workspaceEmailInvitesPath,
   workspaceEmojiAddPath,
@@ -48,6 +50,7 @@ import {
   workspaceMessageRetentionEstimatePath,
   workspaceMessageRetentionPath,
   workspacePath,
+  workspaceSlackInvitesPath,
   workspacesPath,
   WorkspaceStorage,
   workspaceStoragePath,
@@ -92,6 +95,7 @@ import {
   type NewEmailInvites,
   type NewInvite,
   type NewSession,
+  type NewSlackInvite,
   ServerUnreachable,
   SignInCodeRejected,
   type WorkspaceCallFailure,
@@ -118,12 +122,14 @@ const decodeMemberList = Schema.decodeUnknownEffect(MemberList);
 const decodeInviteList = Schema.decodeUnknownEffect(InviteList);
 const decodeCreatedInvite = Schema.decodeUnknownEffect(CreatedInvite);
 const decodeEmailInvitesSent = Schema.decodeUnknownEffect(EmailInvitesSent);
+const decodeSlackInvitesSent = Schema.decodeUnknownEffect(SlackInvitesSent);
 const decodeInviteResent = Schema.decodeUnknownEffect(InviteResent);
 const decodeInvitePreview = Schema.decodeUnknownEffect(InvitePreview);
 const decodeAcceptedInvite = Schema.decodeUnknownEffect(AcceptedInvite);
 const encodeChangeMember = Schema.encodeEffect(ChangeMemberRequest);
 const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
 const encodeSendEmailInvites = Schema.encodeEffect(SendEmailInvitesRequest);
+const encodeSendSlackInvites = Schema.encodeEffect(SendSlackInvitesRequest);
 const decodeNotificationSettings = Schema.decodeUnknownEffect(NotificationSettings);
 const encodeSaveNotificationSettings = Schema.encodeEffect(SaveNotificationSettingsRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
@@ -234,6 +240,13 @@ export interface WorkspacesApi {
     workspaceId: string,
     input: NewEmailInvites,
   ): Effect.Effect<EmailInvitesSent, MembersCallFailure>;
+
+  /** Sends single-use email invites to Slack roster people, at `POST …/invites/slack`. */
+  sendSlackInvites(
+    token: string,
+    workspaceId: string,
+    people: ReadonlyArray<NewSlackInvite>,
+  ): Effect.Effect<SlackInvitesSent, MembersCallFailure>;
 
   /** Manually resends a live email invite, at `POST …/invites/<id>/resend`. */
   resendInvite(
@@ -563,6 +576,27 @@ export const makeWorkspacesApi = ({
           { ...jsonRequest("POST", body, bearer(token)), timeout: emailInvitesTimeout },
           [noSuchWorkspace, emailInvitesDisabled, tooManyEmailInvites],
           decodeEmailInvitesSent,
+        );
+      }),
+
+    sendSlackInvites: (token, workspaceId, people) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(
+          encodeSendSlackInvites({
+            people: people.map((person) => ({
+              slackPersonId: person.slackPersonId,
+              role: person.role,
+              ...(person.guestAccessEndsAt === null
+                ? {}
+                : { guestAccessEndsAt: person.guestAccessEndsAt }),
+            })),
+          }),
+        );
+        return yield* sendReadingRefusals(
+          workspaceSlackInvitesPath(workspaceId),
+          { ...jsonRequest("POST", body, bearer(token)), timeout: emailInvitesTimeout },
+          [noSuchWorkspace, slackPersonNotFound, emailInvitesDisabled, tooManyEmailInvites],
+          decodeSlackInvitesSent,
         );
       }),
 

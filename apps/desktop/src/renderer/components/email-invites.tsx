@@ -6,17 +6,14 @@ import {
 } from "@zeke/shared/desktopInvites";
 import { maxEmailInvitesPerBatch, parseInviteEmailInput } from "@zeke/shared/inviteEmails";
 import { canCreateInvite } from "@zeke/shared/workspacePermissions";
-import { type FormEvent, useId, useRef, useState } from "react";
-import { todayInputValue } from "../lib/days.ts";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { inviteRoleOrder, roleName } from "../lib/roles.ts";
 import type { Member, MembersPageController, WorkspaceMembers } from "../lib/useMembers.ts";
+import { GuestEndDateField } from "./guest-end-date.tsx";
 import { Button } from "./ui/button.tsx";
-import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { Textarea } from "./ui/textarea.tsx";
-
-const maxEndDay = `${pickableEndYears.last}-12-31`;
 
 /**
  * The "Invite by email" section of the members page, for the owner and admins:
@@ -28,14 +25,15 @@ export function InviteByEmail({
   workspace,
   you,
   members,
+  headerAction,
 }: {
   workspace: WorkspaceMembers;
   you: Member;
   members: MembersPageController;
+  headerAction?: ReactNode;
 }) {
   const titleId = useId();
   const emailsId = useId();
-  const endDayId = useId();
   const choices = inviteRoleOrder.filter((role) => canCreateInvite(you.role, role));
   const [rawEmails, setRawEmails] = useState("");
   const [role, setRole] = useState<GrantableRole>("member");
@@ -108,14 +106,17 @@ export function InviteByEmail({
 
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 id={titleId} className="font-display text-base/5 font-bold">
-          Invite by email
-        </h2>
-        <p className="text-muted-foreground">
-          Each person gets their own single-use link by email. Links stop working{" "}
-          {inviteLifetimeDays} days after they are sent.
-        </p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h2 id={titleId} className="font-display text-base/5 font-bold">
+            Invite by email
+          </h2>
+          <p className="text-muted-foreground">
+            Each person gets their own single-use link by email. Links stop working{" "}
+            {inviteLifetimeDays} days after they are sent.
+          </p>
+        </div>
+        {headerAction === undefined ? null : <div className="shrink-0">{headerAction}</div>}
       </div>
 
       {workspace.emailEnabled !== true ? (
@@ -182,24 +183,16 @@ export function InviteByEmail({
             </div>
 
             {chosen === "guest" ? (
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={endDayId}>Last day of access (optional)</Label>
-                <Input
-                  id={endDayId}
-                  type="date"
-                  min={todayInputValue()}
-                  max={maxEndDay}
-                  disabled={pending}
-                  value={endDay}
-                  onValueChange={(value) => {
-                    setEndDay(value);
-                    if (validationError !== null) {
-                      setValidationError(null);
-                    }
-                  }}
-                  className="w-44"
-                />
-              </div>
+              <GuestEndDateField
+                value={endDay}
+                disabled={pending}
+                onChange={(value) => {
+                  setEndDay(value);
+                  if (validationError !== null) {
+                    setValidationError(null);
+                  }
+                }}
+              />
             ) : null}
 
             <Button type="submit" disabled={pending}>

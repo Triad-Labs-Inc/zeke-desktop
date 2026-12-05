@@ -236,6 +236,9 @@ export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra
   const tab = kind.get(state);
   const { list } = tab;
   if (target === undefined || target.token === undefined || !tab.shown) {
+    if (request.kind === "reload" && list?.reloadWanted === true) {
+      return [undefined, withList(kind, state, { ...list, reloadWanted: false })];
+    }
     return [undefined, state];
   }
   const token = target.token;
@@ -329,7 +332,7 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
         status: "unreachable",
         refused: answer.refused,
         load: undefined,
-        reloadWanted: false,
+        reloadWanted: reloadNow,
       }),
     ];
   }
@@ -354,7 +357,7 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
       nextCursor: page.nextCursor,
       extra: page.extra,
       load: undefined,
-      reloadWanted: false,
+      reloadWanted: reloadNow,
     }),
   ];
 };

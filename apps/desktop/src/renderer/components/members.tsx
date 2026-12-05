@@ -1,5 +1,6 @@
 import {
   canChangeMemberRole,
+  canCreateInvite,
   canLeaveWorkspace,
   canRemoveMember,
   canSetGuestAccessEnd,
@@ -18,6 +19,7 @@ import type {
   MembersPageController,
   WorkspaceMembers,
 } from "../lib/useMembers.ts";
+import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
@@ -27,6 +29,7 @@ import {
   messageableIds,
 } from "./conversations.tsx";
 import { InviteByEmail } from "./email-invites.tsx";
+import { InviteFromSlackDialog } from "./invite-from-slack-dialog.tsx";
 import { InviteLinks } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
 import { PersonAvatar } from "./person-avatar.tsx";
@@ -75,6 +78,7 @@ export function MembersPage({
   channels,
   pages,
   live,
+  slack,
   unsentCounts,
   unsentUnchecked,
 }: {
@@ -83,6 +87,7 @@ export function MembersPage({
   channels: ChannelsController;
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
+  slack?: SlackController;
   /** The counts of unsent messages: leaving the workspace deletes its own. */
   unsentCounts: MessagesViewEncoded["unsentCounts"] | undefined;
   /** Whether Zeke could not read this account's unsent messages (`uncheckedAccounts`). */
@@ -122,6 +127,13 @@ export function MembersPage({
   }
 
   const you = shown.members.find((member) => member.isYou);
+  const slackWorkspace =
+    slack === undefined ? undefined : slackOf(slack.view, shown.accountId, shown.workspaceId);
+  const canInviteFromSlack =
+    you !== undefined &&
+    slack !== undefined &&
+    slackWorkspace?.connection?.workspace?.status === "connected" &&
+    canCreateInvite(you.role, "member");
   return (
     <div className="flex flex-col gap-10">
       <section aria-labelledby={peopleTitleId} className="flex flex-col gap-3">
@@ -164,6 +176,16 @@ export function MembersPage({
             workspace={shown}
             you={you}
             members={members}
+            headerAction={
+              canInviteFromSlack && slack !== undefined && slackWorkspace !== undefined ? (
+                <InviteFromSlackDialog
+                  workspace={shown}
+                  slackWorkspace={slackWorkspace}
+                  slack={slack}
+                  members={members}
+                />
+              ) : undefined
+            }
           />
           <InviteLinks
             key={`links:${shown.accountId}:${shown.workspaceId}`}

@@ -490,6 +490,7 @@ export {
   MembersView,
   type MembersViewEncoded,
   MemberView,
+  SlackInvitesOutcomeView,
   WorkspaceMembersView,
 } from "./DesktopMembers.ts";
 export {

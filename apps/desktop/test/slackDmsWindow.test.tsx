@@ -45,6 +45,7 @@ const testController = <View,>(view: View) => ({
     await run();
     return true;
   },
+  actView: async (run: () => Promise<View>) => run(),
 });
 
 const workspacesAs = (role: WorkspaceRole): WorkspacesViewEncoded => ({

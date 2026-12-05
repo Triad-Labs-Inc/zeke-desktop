@@ -106,6 +106,9 @@ export const peopleForView = (people: PeopleList | undefined): SlackPeopleView |
     ? null
     : {
         ...listForView(people),
+        ...((people.load !== undefined && !people.load.more) || people.reloadWanted
+          ? { refreshing: true }
+          : {}),
         show: people.filter,
         counts: people.extra.counts,
         people: people.rows,

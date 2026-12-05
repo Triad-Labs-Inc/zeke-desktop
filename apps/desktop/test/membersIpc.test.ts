@@ -23,7 +23,7 @@ import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 /** Ada signed in, owning a workspace with Grace as a guest. */
 const adaWorld = () => {
   const world = makeWorld();
-  installMemberRoutes(world.server);
+  const routes = installMemberRoutes(world.server);
   const token = world.server.addSession(ada);
   world.file.contents = JSON.stringify({
     version: 1,
@@ -33,7 +33,7 @@ const adaWorld = () => {
     [ada, "owner"],
     [grace, "guest"],
   ]);
-  return { world, token, engine };
+  return { world, routes, token, engine };
 };
 
 const withHandlers = <A, E>(
@@ -70,7 +70,12 @@ describe("Members IPC handlers", () => {
 
   it.effect("act with the window's arguments", () =>
     Effect.gen(function* () {
-      const { world, engine } = adaWorld();
+      const { world, routes, engine } = adaWorld();
+      const slackPerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000201",
+        name: "Dana Example",
+        email: "dana@test.invalid",
+      });
       const view = yield* withHandlers(world, ({ members }) =>
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine };
@@ -84,6 +89,16 @@ describe("Members IPC handlers", () => {
             emails: ["new@test.invalid"],
             role: "member",
             guestAccessEndDay: null,
+          });
+          yield* members[IpcChannel.sendSlackInvites]({
+            ...onScreen,
+            people: [
+              {
+                slackPersonId: slackPerson.id,
+                role: "guest",
+                guestAccessEndDay: "2099-01-01",
+              },
+            ],
           });
           const emailInviteId = sent.workspace?.invites?.find(
             (invite) => invite.email === "new@test.invalid",
@@ -112,7 +127,8 @@ describe("Members IPC handlers", () => {
         view.workspace?.invites?.some((invite) => invite.email === "new@test.invalid"),
         true,
       );
-      assert.strictEqual(writes(world).length, 5);
+      assert.strictEqual(view.workspace?.slackInviteOutcome?.sentCount, 1);
+      assert.strictEqual(writes(world).length, 6);
     }),
   );
 
@@ -140,6 +156,7 @@ describe("Members IPC handlers", () => {
               IpcChannel.leaveWorkspace,
               IpcChannel.createInvite,
               IpcChannel.sendEmailInvites,
+              IpcChannel.sendSlackInvites,
               IpcChannel.resendInvite,
               IpcChannel.revokeInvite,
               IpcChannel.copyInviteLink,
@@ -196,6 +213,33 @@ describe("Members IPC handlers", () => {
             emails: ["valid@test.invalid"],
             role: "owner",
             guestAccessEndDay: null,
+          });
+          const validPersonId = "00000000-0000-4000-8000-000000000201";
+          yield* members[IpcChannel.sendSlackInvites]({
+            ...onScreen,
+            people: [],
+          });
+          yield* members[IpcChannel.sendSlackInvites]({
+            ...onScreen,
+            people: [{ slackPersonId: "not-a-uuid", role: "member", guestAccessEndDay: null }],
+          });
+          yield* members[IpcChannel.sendSlackInvites]({
+            ...onScreen,
+            people: Array.from({ length: 51 }, (_, index) => ({
+              slackPersonId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+              role: "member",
+              guestAccessEndDay: null,
+            })),
+          });
+          yield* members[IpcChannel.sendSlackInvites]({
+            ...onScreen,
+            people: [
+              { slackPersonId: validPersonId, role: "member", guestAccessEndDay: "2099-01-01" },
+            ],
+          });
+          yield* members[IpcChannel.sendSlackInvites]({
+            ...onScreen,
+            people: [{ slackPersonId: validPersonId, role: "owner", guestAccessEndDay: null }],
           });
           yield* members[IpcChannel.resendInvite]({ ...onScreen, inviteId: "not-a-uuid" });
           yield* members[IpcChannel.revokeInvite]({ ...onScreen, inviteId: "not-a-uuid" });

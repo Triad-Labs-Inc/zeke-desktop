@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Schema } from "effect";
-import { CalendarDate, MembersView } from "../src/index.ts";
+import { CalendarDate, MembersView, SlackInvitesOutcomeView } from "../src/index.ts";
 
 const isCalendarDate = Schema.is(CalendarDate);
 
@@ -57,5 +57,38 @@ describe("MembersView", () => {
       }),
     );
     assert.strictEqual(encoded.workspace?.members[0]?.accessEndsAt, "2026-12-01T23:59:59.999Z");
+  });
+
+  it("round-trips SlackInvitesOutcomeView on WorkspaceMembersView", () => {
+    const outcome = Schema.decodeSync(SlackInvitesOutcomeView)({
+      sentCount: 2,
+      alreadyMembers: ["Grace"],
+      noEmail: ["No Mail"],
+      duplicateEmail: ["Twin"],
+      failed: [
+        {
+          slackPersonId: "00000000-0000-4000-8000-000000000099",
+          name: "Bounce",
+          message: "Could not deliver email.",
+        },
+      ],
+    });
+    const encoded = Schema.encodeSync(MembersView)(
+      Schema.decodeSync(MembersView)({
+        _tag: "MembersView",
+        workspace: {
+          accountId: "ada",
+          workspaceId: "00000000-0000-4000-8000-000000000001",
+          status: "loaded",
+          members: [],
+          invites: [],
+          createdInvite: null,
+          emailEnabled: true,
+          slackInviteOutcome: outcome,
+        },
+        notice: null,
+      }),
+    );
+    assert.deepStrictEqual(encoded.workspace?.slackInviteOutcome, outcome);
   });
 });

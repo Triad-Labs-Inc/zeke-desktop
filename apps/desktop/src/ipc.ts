@@ -70,6 +70,7 @@ export const IpcChannel = {
   leaveWorkspace: "members:leave",
   createInvite: "members:create-invite",
   sendEmailInvites: "members:send-email-invites",
+  sendSlackInvites: "members:send-slack-invites",
   resendInvite: "members:resend-invite",
   revokeInvite: "members:revoke-invite",
   copyInviteLink: "members:copy-invite-link",
@@ -296,6 +297,7 @@ export const membersChannels = [
   IpcChannel.leaveWorkspace,
   IpcChannel.createInvite,
   IpcChannel.sendEmailInvites,
+  IpcChannel.sendSlackInvites,
   IpcChannel.resendInvite,
   IpcChannel.revokeInvite,
   IpcChannel.copyInviteLink,
@@ -581,6 +583,13 @@ export type MessagePdfAnswer =
   | { readonly status: "gone" }
   | { readonly status: "unavailable" };
 
+/** One Slack person to invite by email over IPC. */
+export interface SlackInviteInput {
+  readonly slackPersonId: string;
+  readonly role: GrantableRole;
+  readonly guestAccessEndDay: string | null;
+}
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
@@ -689,6 +698,12 @@ export interface ZekeApi {
     emails: ReadonlyArray<string>,
     role: GrantableRole,
     guestAccessEndDay: string | null,
+  ): Promise<MembersViewEncoded>;
+  /** Sends single-use 7-day email invites to up to 50 Slack roster people. */
+  sendSlackInvites(
+    accountId: string,
+    workspaceId: string,
+    people: ReadonlyArray<SlackInviteInput>,
   ): Promise<MembersViewEncoded>;
   /** Manually resends a live email invite with a fresh link, revoking the old one. */
   resendInvite(

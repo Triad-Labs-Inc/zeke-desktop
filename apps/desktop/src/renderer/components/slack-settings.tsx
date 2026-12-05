@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { connectionKeyOf, keyOf } from "../lib/slackFocus.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
-import type { MembersController } from "../lib/useMembers.ts";
+import type { MembersPageController } from "../lib/useMembers.ts";
 import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
@@ -67,7 +67,7 @@ export function SlackSettings({
   slack: SlackController;
   workspaces: WorkspacesController;
   accounts: AccountsController;
-  members: MembersController;
+  members: MembersPageController;
   channels: ChannelsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);

@@ -1,5 +1,5 @@
 import type { SlackViewEncoded } from "@zeke/shared";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import type { SlackController } from "./useSlack.ts";
 
 /** How long typing pauses before the search goes to the server. */
@@ -49,6 +49,12 @@ export const useSlackTabLoads = <Filter>({
   search: (query: string) => Promise<SlackViewEncoded>;
 }) => {
   const { act } = slack;
+  const mountedRef = useRef(true);
+  const latestRef = useRef({ query, filter, search });
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLayoutEffect(() => {
+    latestRef.current = { query, filter, search };
+  });
   // What was last asked for: the filter and the search.
   const lastAsked = useRef<{ readonly query: string; readonly filter: Filter } | undefined>(
     heldQuery === undefined || heldFilter === undefined
@@ -61,14 +67,19 @@ export const useSlackTabLoads = <Filter>({
   );
   const reportNow = useEffectEvent(report);
   const searchNow = useEffectEvent((asked: string) => {
+    if (!mountedRef.current) return;
     lastAsked.current = { query: asked, filter };
     void act(() => search(asked));
   });
 
   // The main process holds the tab only while it is on screen.
   useEffect(() => {
+    mountedRef.current = true;
     void act(() => reportNow(true));
     return () => {
+      mountedRef.current = false;
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = undefined;
       reportNow(false).catch((error: unknown) => {
         console.error("Could not say a Slack tab closed", error);
       });
@@ -91,18 +102,37 @@ export const useSlackTabLoads = <Filter>({
     if (!held || (asked?.query === query && sameFilterAsked)) {
       return undefined;
     }
+    clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = undefined;
     if (!sameFilterAsked) {
       searchNow(query);
       return undefined;
     }
-    const timer = setTimeout(() => searchNow(query), searchPauseMillis);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => {
+      debounceTimerRef.current = undefined;
+      searchNow(query);
+    }, searchPauseMillis);
+    debounceTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (debounceTimerRef.current === timer) {
+        debounceTimerRef.current = undefined;
+      }
+    };
   }, [held, query, filter]);
 
-  return {
-    searchAgain: () => {
-      lastAsked.current = { query, filter };
-      void act(() => search(query));
-    },
-  };
+  const reloadNow = useCallback(() => {
+    if (!mountedRef.current) return Promise.resolve(false);
+    clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = undefined;
+    const current = latestRef.current;
+    lastAsked.current = { query: current.query, filter: current.filter };
+    return act(() => current.search(current.query));
+  }, [act]);
+
+  const searchAgain = useCallback(() => {
+    void reloadNow();
+  }, [reloadNow]);
+
+  return { searchAgain, reloadNow };
 };
