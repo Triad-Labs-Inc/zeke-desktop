@@ -854,3 +854,4 @@ export {
   MessageRetentionSaveAnswer,
   type MessageRetentionSaveAnswerEncoded,
 } from "./DesktopMessageRetention.ts";
+export * from "./PersonalAgent.ts";

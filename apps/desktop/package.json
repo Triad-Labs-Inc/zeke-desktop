@@ -13,6 +13,7 @@
     "dist:dir": "electron-vite build && node scripts/make-icon.ts && electron-builder --mac dir --arm64 --x64 --publish never",
     "typecheck": "effect-tsgo tsc -p tsconfig.node.json && effect-tsgo tsc -p tsconfig.web.json",
     "test": "vitest run",
+    "runner-check": "install-electron && electron scripts/runner-check.mjs",
     "electron-check": "install-electron && node scripts/electron-check.mjs",
     "cache-benchmark": "node scripts/cache-benchmark.ts"
   },

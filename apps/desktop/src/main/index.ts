@@ -1,3 +1,4 @@
+import { personalRunnerClient } from "./personalRunnerClient.ts";
 import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
 import {
   app,
@@ -279,12 +280,20 @@ const checkForUpdatesFromMenu = (checkNow: () => void) => () => {
   checkNow();
 };
 
-/** Starts the runner, the utility process that will run agent tasks. */
-const startRunner = Effect.sync(() =>
-  utilityProcess.fork(path.join(import.meta.dirname, "runner.js"), [], {
+const startRunner = Effect.sync(() => {
+  const runner = utilityProcess.fork(path.join(import.meta.dirname, "runner.js"), [], {
     serviceName: "Zeke runner",
-  }),
-);
+  });
+  const client = personalRunnerClient((command) => runner.postMessage(command, []));
+  runner.on("message", (event: unknown) => client.receive(event));
+  runner.once("exit", client.disconnected);
+  app.on("will-quit", (event) => {
+    if (!client.busy()) return;
+    event.preventDefault();
+    client.shutdown(() => app.quit());
+  });
+  return client;
+});
 
 /**
  * Sign-in, accounts, workspaces, members, channels, messages, invites and
