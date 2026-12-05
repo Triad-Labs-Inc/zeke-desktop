@@ -44,7 +44,7 @@ import { channelNameRule } from "@zeke/shared/channelNames";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { Effect, type Redacted, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
-import type { SlackChange } from "../Slack.ts";
+import type { SlackChange } from "./slackTypes.ts";
 import { databaseFailures, workspaceActionNotAllowed, writeFailures } from "../Workspaces.ts";
 import {
   linkNotPrivate,
