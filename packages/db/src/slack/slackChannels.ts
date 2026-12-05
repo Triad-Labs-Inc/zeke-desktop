@@ -36,6 +36,12 @@ import {
   type SlackHistoryStatus,
   stopSlackHistoryCopies,
 } from "../historyBand.ts";
+import {
+  acceptSharedInvitesForChannelInTx,
+  latestSharedInviteOf,
+  sharedInviteOf,
+  type SlackSharedInviteDetails,
+} from "./slackSharedInviteRows.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { clearAllSlackDmSyncsInTx } from "./slackDmSync.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "../workspaces.ts";
@@ -152,6 +158,8 @@ export interface SlackChannelRow {
      * in it with a scope that invites. Only beside `bot`.
      */
     readonly canAddBot?: true;
+    /** Latest Slack Connect external invite sent from Zeke; left out when none exists. */
+    readonly sharedInvite?: SlackSharedInviteDetails;
   } | null;
   /**
    * For a channel with no active link: why Zeke turned its link off
@@ -614,6 +622,8 @@ interface EventPlan {
   readonly memberWrites: Array<Effect.Effect<boolean, DatabaseError>>;
   /** The Slack channels found private: their public links go last. */
   readonly privateIds: Array<string>;
+  /** Step 12b (`slack_shared_invites`): answers whether an invite state changed. */
+  readonly sharedInviteWrites: Array<Effect.Effect<boolean, DatabaseError>>;
   /** Auto-sync's rows (`slack_auto_syncs`), the last step of the lock order. */
   readonly autoSyncWrites: Array<Effect.Effect<void, DatabaseError>>;
   changed: boolean;
@@ -760,6 +770,7 @@ export const applySlackChannelEvent = (input: {
           channelWrites: [],
           memberWrites: [],
           privateIds: [],
+          sharedInviteWrites: [],
           autoSyncWrites: [],
           changed: false,
           linksChanged: false,
@@ -973,6 +984,11 @@ export const applySlackChannelEvent = (input: {
                 sharedEventTime: newest(slackChannels.sharedEventTime),
               }),
             );
+            if (event.shared) {
+              plan.sharedInviteWrites.push(
+                acceptSharedInvitesForChannelInTx(tx, workspaceId, event.slackChannelId),
+              );
+            }
             plan.changed = true;
             break;
           }
@@ -1212,14 +1228,18 @@ export const applySlackChannelEvent = (input: {
           changed = (yield* write) || changed;
         }
         const unlinked = yield* unlinkNowPrivateLinks(tx, workspaceId, plan.privateIds);
+        let sharedInviteChanged = false;
+        for (const write of plan.sharedInviteWrites) {
+          sharedInviteChanged = (yield* write) || sharedInviteChanged;
+        }
         for (const write of plan.autoSyncWrites) {
           yield* write;
         }
         return {
           workspaceId,
-          changed: changed || unlinked.length > 0,
+          changed: changed || unlinked.length > 0 || sharedInviteChanged,
           readDue: plan.read !== "none" || plan.personReads.size > 0,
-          linksChanged: plan.linksChanged || unlinked.length > 0,
+          linksChanged: plan.linksChanged || unlinked.length > 0 || sharedInviteChanged,
         };
       }),
     );
@@ -2010,10 +2030,11 @@ const selectChannelRows = (
 ) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    const canManage = canManageSlack(member.role);
     // An owner's or admin's own scopes (`""` with no connected account), for
     // "Add Zeke Sync"; `null` for anyone else, who may not press it.
     const ownScopes =
-      withBot && canManageSlack(member.role)
+      withBot && canManage
         ? ((yield* drizzle
             .select({ scopes: slackAccounts.scopes })
             .from(slackAccounts)
@@ -2051,6 +2072,7 @@ const selectChannelRows = (
               and ${earlierLinks.slackChannelId} = ${slackChannels.slackChannelId}
               and ${earlierLinks.unlinkedReason} = 'now-private'))`,
           history: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
+          sharedInvite: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestSharedInviteOf(slackLinks.id, slackLinks.workspaceId)} end`,
           botReady: sql<boolean>`(${slackWorkspaces.botState} = 'ready')`,
           botMember: botInNow,
           botRemoved: sql<boolean>`(${slackChannels.botRemovedAt} is not null)`,
@@ -2070,7 +2092,7 @@ const selectChannelRows = (
     const shown = rows.map((row): SlackChannelRow => {
       const autoSync = autoSyncStateOf(row.autoSync, { name: row.name, activeLinkId: row.linkId });
       return {
-        ...shownRowOf(row, withBot, ownScopes),
+        ...shownRowOf(row, withBot, ownScopes, canManage),
         ...(autoSync === undefined ? {} : { autoSync }),
       };
     });
@@ -2097,6 +2119,7 @@ const shownRowOf = (
     readonly hasMember: boolean;
     readonly unlinkedNowPrivate: boolean;
     readonly history: unknown;
+    readonly sharedInvite: unknown;
     readonly botReady: boolean;
     readonly botMember: boolean;
     readonly botRemoved: boolean;
@@ -2105,38 +2128,49 @@ const shownRowOf = (
   },
   withBot: boolean,
   ownScopes: string | null,
-): SlackChannelRow => ({
-  id: row.id,
-  name: row.name,
-  isPrivate: row.isPrivate,
-  isShared: row.isShared,
-  isArchived: row.isArchived,
-  memberCount: row.memberCount,
-  link:
-    row.linkId === null
-      ? null
-      : {
-          id: row.linkId,
-          channel:
-            row.channelId !== null &&
-            row.channelName !== null &&
-            row.channelVisibility !== null &&
-            (row.channelVisibility === "public" || row.inChannel)
-              ? {
-                  id: row.channelId,
-                  name: row.channelName,
-                  visibility: row.channelVisibility,
-                }
-              : null,
-          attention: attentionOf({
-            ...row,
-            botReads: withBot && row.botReady && row.botMember,
-          }),
-          history: historyStatusOf(row.history),
-          ...(withBot && row.botReady ? botOfRow(row, ownScopes) : {}),
-        },
-  unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
-});
+  canManage: boolean,
+): SlackChannelRow => {
+  const visibleChannel =
+    row.channelId !== null &&
+    row.channelName !== null &&
+    row.channelVisibility !== null &&
+    (row.channelVisibility === "public" || row.inChannel)
+      ? {
+          id: row.channelId,
+          name: row.channelName,
+          visibility: row.channelVisibility,
+        }
+      : null;
+  // Never expose external invite metadata when the linked private Zeke channel
+  // is hidden from this caller, or to non-admin members who are not in the channel.
+  const sharedInvite =
+    visibleChannel !== null && (canManage || row.inChannel)
+      ? sharedInviteOf(row.sharedInvite)
+      : null;
+  return {
+    id: row.id,
+    name: row.name,
+    isPrivate: row.isPrivate,
+    isShared: row.isShared,
+    isArchived: row.isArchived,
+    memberCount: row.memberCount,
+    link:
+      row.linkId === null
+        ? null
+        : {
+            id: row.linkId,
+            channel: visibleChannel,
+            attention: attentionOf({
+              ...row,
+              botReads: withBot && row.botReady && row.botMember,
+            }),
+            history: historyStatusOf(row.history),
+            ...(withBot && row.botReady ? botOfRow(row, ownScopes) : {}),
+            ...(sharedInvite === null ? {} : { sharedInvite }),
+          },
+    unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
+  };
+};
 
 /**
  * A linked row's `bot` and `canAddBot`: an owner or admin (`ownScopes`

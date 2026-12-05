@@ -139,6 +139,9 @@ export const fakeSlackSetUp: SlackSetUp = {
 export const fakeBotScopes =
   "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history,users:read";
 
+/** The bot's scopes including incremental Slack Connect shared-channel scopes. */
+export const fakeSharedBotScopes = `${fakeBotScopes},conversations.connect:write,channels:manage,groups:write`;
+
 /** The stand-in's bot user of a team (Zeke Sync's), and the bot's id. */
 export const fakeBotUserId = (teamId: string) => `U0BOT${teamId.slice(-6)}`;
 export const fakeBotId = (teamId: string) => `B0BOT${teamId.slice(-6)}`;
@@ -591,6 +594,14 @@ export const makeFakeSlack = () => {
   /** Full messages by channel, beside a channel's plain `messages` list of `ts`es. */
   const messagesOf = new Map<string, Array<FakeSlackMessage>>();
   const channels: Array<FakeSlackChannel> = [];
+  let createdChannelCount = 0;
+  let sharedInviteCount = 0;
+  const sharedInvites: Array<{
+    readonly inviteId: string;
+    readonly channelId: string;
+    readonly email: string;
+    readonly externalLimited: boolean;
+  }> = [];
   const failing = new Set<string>();
   const losing = new Set<string>();
   const refusing = new Map<string, string>();
@@ -1210,6 +1221,127 @@ export const makeFakeSlack = () => {
             : { ok: true, channel: object },
         );
       }
+      case "conversations.create": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const isPrivate = form.get("is_private") === "true";
+        const requiredScope =
+          known.botId !== undefined
+            ? isPrivate
+              ? "groups:write"
+              : "channels:manage"
+            : isPrivate
+              ? "groups:write"
+              : "channels:write";
+        if (!known.scopes.includes(requiredScope)) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        const name = form.get("name") ?? "";
+        if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(name)) {
+          return json({ ok: false, error: "invalid_name" });
+        }
+        if (channels.some((entry) => entry.teamId === known.teamId && entry.name === name)) {
+          return json({ ok: false, error: "name_taken" });
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        createdChannelCount += 1;
+        const id = `C0SH${String(createdChannelCount).padStart(6, "0")}`;
+        const createdAt = Math.floor(Date.now() / 1000);
+        const createdChannel: FakeSlackChannel = {
+          id,
+          teamId: known.teamId,
+          name,
+          isPrivate,
+          isShared: false,
+          isArchived: false,
+          members: [known.userId],
+          created: createdAt,
+          creator: known.userId,
+        };
+        channels.push(createdChannel);
+        return json({ ok: true, channel: channelObject(createdChannel, known.userId, true) });
+      }
+      case "conversations.archive": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const index = channels.findIndex((entry) => entry.id === form.get("channel"));
+        const channel = channels[index];
+        const isPrivate = channel?.isPrivate ?? false;
+        if (
+          channel === undefined ||
+          channel.teamId !== known.teamId ||
+          (isPrivate && !channel.members.includes(known.userId))
+        ) {
+          return json({ ok: false, error: "channel_not_found" });
+        }
+        const allowedScopes =
+          known.botId !== undefined
+            ? isPrivate
+              ? ["groups:write"]
+              : ["channels:manage", "channels:write"]
+            : isPrivate
+              ? ["groups:write"]
+              : ["channels:write"];
+        if (!allowedScopes.some((scope) => known.scopes.includes(scope))) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        if (channel.isArchived === true) {
+          return json({ ok: false, error: "already_archived" });
+        }
+        channels[index] = { ...channel, isArchived: true };
+        return json({ ok: true });
+      }
+      case "conversations.inviteShared": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        if (known.botId === undefined) {
+          return json({ ok: false, error: "not_allowed_token_type" });
+        }
+        if (!known.scopes.includes("conversations.connect:write")) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        const index = channels.findIndex((entry) => entry.id === form.get("channel"));
+        const channel = channels[index];
+        if (channel === undefined || channel.teamId !== known.teamId) {
+          return json({ ok: false, error: "channel_not_found" });
+        }
+        if (!channel.members.includes(known.userId)) {
+          return json({ ok: false, error: "not_in_channel" });
+        }
+        if (channel.isArchived === true) {
+          return json({ ok: false, error: "is_archived" });
+        }
+        const email = (form.get("emails") ?? "").trim();
+        if (email === "") {
+          return json({ ok: false, error: "restricted_action" });
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        sharedInviteCount += 1;
+        const inviteId = `I0SH${String(sharedInviteCount).padStart(6, "0")}`;
+        const externalLimited = form.get("external_limited") !== "false";
+        sharedInvites.push({ inviteId, channelId: channel.id, email, externalLimited });
+        channels[index] = { ...channel, isShared: true };
+        return json({ ok: true, invite_id: inviteId, is_legacy_shared_channel: false });
+      }
       case "chat.postMessage":
       case "chat.update":
       case "chat.delete":
@@ -1788,6 +1920,12 @@ export const makeFakeSlack = () => {
     },
     /** The Slack user ids in a channel now, as joins and invites leave them. */
     membersOf: (id: string) => channels.find((entry) => entry.id === id)?.members ?? [],
+    /** One channel's current state in the stand-in, by id. */
+    channelOf: (id: string) => channels.find((entry) => entry.id === id),
+    /** Every channel currently in the stand-in. */
+    allChannels: () => [...channels],
+    /** Every `conversations.inviteShared` sent in this stand-in. */
+    sharedInvites,
     /** Removes a channel, as deleting it in Slack would. */
     removeChannel: (id: string) => {
       const index = channels.findIndex((entry) => entry.id === id);
@@ -2104,5 +2242,47 @@ export const slackEvents = {
     type: "event_callback",
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     event_time: 1_700_000_000,
+  }),
+  /** `shared_channel_invite_accepted` or `shared_channel_invite_declined` (top-level `event.channel`). */
+  sharedChannelInvite: (
+    teamId: string,
+    input: {
+      readonly type: "shared_channel_invite_accepted" | "shared_channel_invite_declined";
+      readonly inviteId?: string;
+      readonly channelId?: string;
+      readonly approvalRequired?: boolean;
+    },
+  ) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: {
+      type: input.type,
+      ...(input.type === "shared_channel_invite_accepted"
+        ? { approval_required: input.approvalRequired ?? false }
+        : {}),
+      invite: input.inviteId === undefined ? {} : { id: input.inviteId },
+      ...(input.channelId === undefined
+        ? {}
+        : {
+            channel: {
+              id: input.channelId,
+              is_channel: false,
+              is_private: true,
+              name: "shared",
+            },
+          }),
+    },
+    type: "event_callback",
+    authorizations: [
+      {
+        team_id: teamId,
+        user_id: fakeBotUserId(teamId),
+        is_bot: true,
+        is_enterprise_install: false,
+      },
+    ],
+    event_id: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+    event_time: 1_800_000_100,
   }),
 };

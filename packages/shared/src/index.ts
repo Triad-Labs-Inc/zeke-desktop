@@ -26,6 +26,7 @@ export {
   RenameChannelRequest,
   SlackHistory,
   SlackHistoryFailure,
+  SlackSharedInvite,
   workspaceChannelsPath,
 } from "./Channels.ts";
 export {
@@ -690,6 +691,17 @@ export {
   workspaceSlackDmsPath,
   workspaceSlackDmsStartPath,
   workspaceSlackDmsStopPath,
+  CreateSlackSharedChannelRequest,
+  SetSlackSharedChannelsRequest,
+  SlackSharedChannelCreated,
+  SlackSharedChannelFailed,
+  SlackSharedChannelInvalidEmail,
+  SlackSharedChannelPlanRequired,
+  SlackSharedChannelRestricted,
+  SlackSharedChannelTryLater,
+  SlackSharedChannelsDisabled,
+  SlackSharedChannelsScopesMissing,
+  workspaceSlackSharedChannelsPath,
   SlackLinkTaken,
   SlackLinkTarget,
   SlackUnlinkReason,
@@ -755,6 +767,15 @@ export {
   slackDmSyncStates,
   slackDmWriteScopes,
 } from "./slackDms.ts";
+export {
+  grantsBotChannelCreate,
+  grantsSharedChannelBotScopes,
+  grantsSharedChannelInvite,
+  grantsUserChannelCreate,
+  slackSharedChannelBotScopes,
+  type SlackSharedInviteStatus,
+  slackSharedInviteStatuses,
+} from "./slackSharedChannels.ts";
 export {
   SlackAutoSyncView,
   SlackChannelsView,

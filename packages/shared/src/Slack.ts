@@ -20,7 +20,15 @@ import { slackBotChannelStates } from "./slackBot.ts";
 import { slackLinkAttentions, slackUnlinkReasons } from "./slackChannelLimits.ts";
 import { slackAutoSyncHeldReasons } from "./slackAutoSync.ts";
 import { slackDmRevokedReasons, slackDmSyncStates } from "./slackDms.ts";
-import { ChannelId, ChannelName, ChannelVisibility, SlackHistory } from "./Channels.ts";
+import {
+  Channel,
+  ChannelId,
+  ChannelName,
+  ChannelVisibility,
+  SlackHistory,
+  SlackSharedInvite,
+} from "./Channels.ts";
+import { InviteEmail } from "./Invites.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -224,6 +232,18 @@ export const workspaceSlackDmsStartPath = (workspaceId: string) =>
 export const workspaceSlackDmsStopPath = (workspaceId: string) =>
   `${workspaceSlackDmsPath(workspaceId)}/stop`;
 
+/**
+ * Slack Connect shared channels:
+ * - `PUT`: owners and admins turn shared channels on or off for the workspace
+ *   ({@link SetSlackSharedChannelsRequest}, answering {@link SlackConnection}).
+ * - `POST`: owners and admins create a new Slack Connect shared channel and
+ *   send its external invite ({@link CreateSlackSharedChannelRequest},
+ *   answering {@link SlackSharedChannelCreated}).
+ * 404 on a server with `SLACK_BOT=off`.
+ */
+export const workspaceSlackSharedChannelsPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/shared-channels`;
+
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
 
@@ -262,6 +282,14 @@ export const StartSlackConnectRequest = Schema.Struct({
    * `workspace` connection, and by a server from before it.
    */
   dms: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Also ask Slack for the incremental Slack Connect bot scopes
+   * (`conversations.connect:write`, `channels:manage`, `groups:write`) on a
+   * `workspace` connection (`SLACK_BOT=on`), and enable shared channels once
+   * finished with those scopes. Ignored for `own`, when `SLACK_BOT=off`, and
+   * by a server from before it.
+   */
+  sharedChannels: Schema.optionalKey(Schema.Boolean),
 });
 
 export type StartSlackConnectRequest = typeof StartSlackConnectRequest.Type;
@@ -396,6 +424,21 @@ export const slackConnectionFields = {
       dmSync: Schema.optionalKey(
         Schema.Struct({
           allowed: Schema.Boolean,
+          canChange: Schema.optionalKey(Schema.Literal(true)),
+        }),
+      ),
+      /**
+       * "Shared channels (Slack Connect)", while connected on a server with
+       * `SLACK_BOT=on`: whether shared channels are enabled for this workspace,
+       * whether the Zeke Sync bot currently holds the required Slack Connect
+       * scopes, and whether this member may change the setting (an owner or
+       * admin). Left out when `SLACK_BOT=off`, while disconnected, and by a
+       * server before it.
+       */
+      sharedChannels: Schema.optionalKey(
+        Schema.Struct({
+          enabled: Schema.Boolean,
+          hasScopes: Schema.Boolean,
           canChange: Schema.optionalKey(Schema.Literal(true)),
         }),
       ),
@@ -706,6 +749,11 @@ export const SlackChannel = Schema.Struct({
        * (`grantsBotInvites`). Left out otherwise.
        */
       canAddBot: Schema.optionalKey(Schema.Literal(true)),
+      /**
+       * Latest Slack Connect external invite sent from Zeke for this link, or
+       * `null` for none; missing from a server before it.
+       */
+      sharedInvite: Schema.optionalKey(Schema.NullOr(SlackSharedInvite)),
     }),
   ),
   /**
@@ -1086,3 +1134,75 @@ export class SlackDmSyncRemoving extends Schema.TaggedError<
   SlackDmSyncRemoving,
   { readonly brand: unique symbol }
 >()("SlackDmSyncRemoving", { message: Schema.String }) {}
+
+/** The JSON body of `PUT workspaceSlackSharedChannelsPath` (owners and admins). */
+export const SetSlackSharedChannelsRequest = Schema.Struct({ enabled: Schema.Boolean });
+
+export type SetSlackSharedChannelsRequest = typeof SetSlackSharedChannelsRequest.Type;
+
+/**
+ * The JSON body of `POST workspaceSlackSharedChannelsPath` (owners and admins):
+ * creates a new Slack channel (private by default), sends a Slack Connect invite
+ * to `recipientEmail`, and links it to a new Zeke channel immediately.
+ */
+export const CreateSlackSharedChannelRequest = Schema.Struct({
+  name: ChannelName,
+  visibility: Schema.optionalKey(ChannelVisibility),
+  recipientEmail: InviteEmail,
+  externalLimited: Schema.optionalKey(Schema.Boolean),
+});
+
+export type CreateSlackSharedChannelRequest = typeof CreateSlackSharedChannelRequest.Type;
+
+/** `POST workspaceSlackSharedChannelsPath`: the new linked Zeke channel and its link id. */
+export const SlackSharedChannelCreated = Schema.TaggedStruct("SlackSharedChannelCreated", {
+  channel: Channel,
+  linkId: Schema.String,
+});
+
+export type SlackSharedChannelCreated = typeof SlackSharedChannelCreated.Type;
+
+/** Shared channels (Slack Connect) are turned off for this workspace. */
+export class SlackSharedChannelsDisabled extends Schema.TaggedError<
+  SlackSharedChannelsDisabled,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelsDisabled", { message: Schema.String }) {}
+
+/**
+ * The Zeke Sync bot is not approved or lacks the required Slack Connect scopes:
+ * re-approve Zeke Sync with `sharedChannels: true`.
+ */
+export class SlackSharedChannelsScopesMissing extends Schema.TaggedError<
+  SlackSharedChannelsScopesMissing,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelsScopesMissing", { message: Schema.String }) {}
+
+/** Slack Connect requires a paid Slack plan (`paid_only` / `free_team_not_allowed`). */
+export class SlackSharedChannelPlanRequired extends Schema.TaggedError<
+  SlackSharedChannelPlanRequired,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelPlanRequired", { message: Schema.String }) {}
+
+/** Slack policy or workspace restrictions refused creating or sharing the channel. */
+export class SlackSharedChannelRestricted extends Schema.TaggedError<
+  SlackSharedChannelRestricted,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelRestricted", { message: Schema.String }) {}
+
+/** Slack refused the external invite email address (invalid or same workspace). */
+export class SlackSharedChannelInvalidEmail extends Schema.TaggedError<
+  SlackSharedChannelInvalidEmail,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelInvalidEmail", { message: Schema.String }) {}
+
+/** Slack rate-limited creating or inviting the shared channel: try again shortly. */
+export class SlackSharedChannelTryLater extends Schema.TaggedError<
+  SlackSharedChannelTryLater,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelTryLater", { message: Schema.String }) {}
+
+/** Slack refused creating or sharing the channel for another reason. */
+export class SlackSharedChannelFailed extends Schema.TaggedError<
+  SlackSharedChannelFailed,
+  { readonly brand: unique symbol }
+>()("SlackSharedChannelFailed", { message: Schema.String }) {}

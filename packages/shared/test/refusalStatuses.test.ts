@@ -54,6 +54,13 @@ import {
   SlackNotSetUp,
   SlackOtherTeam,
   SlackPersonNotFound,
+  SlackSharedChannelFailed,
+  SlackSharedChannelInvalidEmail,
+  SlackSharedChannelPlanRequired,
+  SlackSharedChannelRestricted,
+  SlackSharedChannelTryLater,
+  SlackSharedChannelsDisabled,
+  SlackSharedChannelsScopesMissing,
   SlackTeamTaken,
   SlackTooManyAttempts,
 } from "../src/Slack.ts";
@@ -120,6 +127,13 @@ describe("refusalStatuses", () => {
       new SlackDmSyncDisabled({ message: "" }),
       new SlackDmScopesMissing({ message: "" }),
       new SlackDmSyncRemoving({ message: "" }),
+      new SlackSharedChannelsDisabled({ message: "" }),
+      new SlackSharedChannelsScopesMissing({ message: "" }),
+      new SlackSharedChannelPlanRequired({ message: "" }),
+      new SlackSharedChannelRestricted({ message: "" }),
+      new SlackSharedChannelInvalidEmail({ message: "" }),
+      new SlackSharedChannelTryLater({ message: "" }),
+      new SlackSharedChannelFailed({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

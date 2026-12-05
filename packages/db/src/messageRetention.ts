@@ -333,13 +333,11 @@ export const setChannelMessageRetention = (
             )
             .pipe(Effect.mapError(toDatabaseError));
         }
-        const read = yield* readChannel(
-          tx,
-          access.workspaceId,
-          actor.userId,
-          access.channelId,
-          options,
-        );
+        const read = yield* readChannel(tx, access.workspaceId, actor.userId, access.channelId, {
+          ...options,
+          // `canChangeMessageRetention` already limits this write to owners and admins.
+          includeSharedInvite: true,
+        });
         return { channel: read, changed };
       }),
     );

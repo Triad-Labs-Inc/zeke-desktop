@@ -28,6 +28,7 @@ import {
 } from "@zeke/shared/customEmojiNames";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
 import { slackDmRevokedReasons, slackDmSyncStates } from "@zeke/shared/slackDms";
+import { slackSharedInviteStatuses } from "@zeke/shared/slackSharedChannels";
 import {
   slackAutoSyncHeldReasons,
   slackAutoSyncReasons,
@@ -1852,6 +1853,12 @@ export const slackWorkspaces = pgTable(
      * DMs.
      */
     allowDmSync: boolean("allow_dm_sync").default(true).notNull(),
+    /**
+     * "Shared channels (Slack Connect)": off by default until an owner or
+     * admin enables it in Settings › Slack (after approving the incremental
+     * Slack Connect bot scopes).
+     */
+    allowSharedChannels: boolean("allow_shared_channels").default(false).notNull(),
   },
   (table) => [
     // One Zeke workspace per Slack workspace while connected; it also finds
@@ -2010,6 +2017,12 @@ export const slackOAuthAttempts = pgTable(
      * when `slack_workspaces.allow_dm_sync` is on.
      */
     requestDms: boolean("request_dms").default(false).notNull(),
+    /**
+     * Whether this `workspace` attempt was started to turn Slack Connect
+     * shared channels on (`sharedChannels: true`): finishing with the bot's
+     * Slack Connect scopes enables `slack_workspaces.allow_shared_channels`.
+     */
+    requestSharedChannels: boolean("request_shared_channels").default(false).notNull(),
     stateHash: text("state_hash").notNull().unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true })
@@ -3884,5 +3897,57 @@ export const slackDmSyncLinks = pgTable(
       sql`${table.state} in ${valueList(slackDmSyncLinkStates)}`,
     ),
     check("slack_dm_sync_links_channel_check", sql`char_length(${table.slackChannelId}) <= 64`),
+  ],
+);
+
+/**
+ * External Slack Connect invitations sent from Zeke (`conversations.inviteShared`),
+ * linked to the newly created channel's `slack_links` row.
+ *
+ * - `status`: `pending` while waiting for the external company to accept,
+ *   `accepted` once Slack reports `shared_channel_invite_accepted` or
+ *   `channel_shared`, or `declined` on `shared_channel_invite_declined`.
+ * - `slack_invite_id` is Slack's own invite id (`I…`), used only for matching
+ *   incoming Slack events and never exposed on Zeke's wire API.
+ * - Lock order: step 12b (after `slack_links` (12), under `lockSlackOf`).
+ */
+export const slackSharedInvites = pgTable(
+  "slack_shared_invites",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => slackLinks.id, { onDelete: "cascade" }),
+    slackInviteId: text("slack_invite_id").notNull(),
+    recipientEmail: text("recipient_email").notNull(),
+    status: text("status", { enum: slackSharedInviteStatuses }).notNull(),
+    invitedBy: text("invited_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // Matching `shared_channel_invite_accepted` / `_declined` events by Slack's invite id.
+    uniqueIndex("slack_shared_invites_workspace_invite_idx").on(
+      table.workspaceId,
+      table.slackInviteId,
+    ),
+    // Reading the latest invite for a link in `channelListQuery` and `selectChannelRows`.
+    index("slack_shared_invites_link_idx").on(table.linkId, table.createdAt, table.id),
+    check(
+      "slack_shared_invites_status_check",
+      sql`${table.status} in ${valueList(slackSharedInviteStatuses)}`,
+    ),
+    check(
+      "slack_shared_invites_resolved_check",
+      sql`(${table.status} = 'pending') = (${table.resolvedAt} is null)`,
+    ),
+    check(
+      "slack_shared_invites_lengths_check",
+      sql`char_length(${table.slackInviteId}) between 1 and 64 and char_length(${table.recipientEmail}) between 3 and 254`,
+    ),
   ],
 );

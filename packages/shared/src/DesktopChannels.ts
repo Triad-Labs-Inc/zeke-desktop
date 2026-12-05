@@ -4,6 +4,7 @@ import {
   ConversationSlack,
   ConversationSlackPerson,
   SlackHistory,
+  SlackSharedInvite,
 } from "./Channels.ts";
 import { ConversationHistory } from "./Conversations.ts";
 import { RetentionChoice, WorkspaceRole } from "./Workspaces.ts";
@@ -123,6 +124,11 @@ export const ChannelView = Schema.Struct({
          * before it, which reads as no: nothing may promise the bot.
          */
         botPosts: Schema.optionalKey(Schema.Boolean),
+        /**
+         * Latest Slack Connect external invite sent from Zeke for this channel,
+         * or `null` for none; missing from older servers or cached views.
+         */
+        sharedInvite: Schema.optionalKey(Schema.NullOr(SlackSharedInvite)),
       }),
     ),
   ),

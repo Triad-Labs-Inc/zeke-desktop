@@ -5,12 +5,14 @@ import type {
   SlackLinkMade,
   SlackPeopleListing,
   SlackReadMarkKey,
+  SlackSharedChannelLinkMade,
   WorkspaceMember,
 } from "@zeke/db";
 import type {
   ChannelNameTaken,
   ChannelNotFound,
   ChannelVisibility,
+  CreateSlackSharedChannelRequest,
   InvalidWorkspaceRequest,
   LinkSlackChannelRequest,
   MatchSlackPersonRequest,
@@ -43,6 +45,7 @@ import type {
   SlackPeoplePage,
   SlackPerson,
   SlackPersonNotFound,
+  SlackSharedChannelsScopesMissing,
   SlackTeamTaken,
   SlackTooManyAttempts,
   StartSlackConnectRequest,
@@ -66,6 +69,7 @@ import type { HistoryStepResult } from "./slackHistory.ts";
 import type { InboxResult } from "./slackInbound.ts";
 import type { OutboundResult } from "./slackOutbound.ts";
 import type { ReadMarkResult, ReadsFromSlack } from "./slackReadMarks.ts";
+import type { CreateSlackSharedChannelFailure } from "./slackSharedChannels.ts";
 import type { SlackCallbackOutcome, SlackChange, SlackChannelCreated } from "./slackTypes.ts";
 
 /**
@@ -717,4 +721,38 @@ export interface SlackService {
   readonly takeDmPromotionStep: (
     target: SlackDmPromotionTarget,
   ) => Effect.Effect<DmPromotionStepResult>;
+
+  /** Owners and admins: turn Slack Connect shared channels on or off for the workspace. */
+  readonly setSharedChannels: (
+    member: WorkspaceMember,
+    enabled: boolean,
+  ) => Effect.Effect<
+    { readonly changed: boolean },
+    | SlackNotConnected
+    | SlackSharedChannelsScopesMissing
+    | WorkspaceNotFound
+    | WorkspaceActionNotAllowed
+    | WorkspacesUnavailable
+  >;
+
+  /**
+   * Owners and admins: create a new Slack channel (admin's own Slack account
+   * first, Zeke Sync fallback), send a Slack Connect invite to `recipientEmail`,
+   * and link it to a new Zeke channel with a pending external invite.
+   */
+  readonly createSharedChannel: (
+    member: WorkspaceMember,
+    request: CreateSlackSharedChannelRequest,
+  ) => Effect.Effect<SlackSharedChannelLinkMade, CreateSlackSharedChannelFailure>;
+
+  /**
+   * Slack's `shared_channel_invite_accepted` or `shared_channel_invite_declined`:
+   * updates the stored external invite status and returns workspace room changes.
+   */
+  readonly sharedInviteResolved: (input: {
+    readonly teamId: string;
+    readonly slackInviteId?: string;
+    readonly slackChannelId?: string;
+    readonly outcome: "accepted" | "declined";
+  }) => Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable>;
 }

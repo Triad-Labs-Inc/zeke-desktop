@@ -1,4 +1,5 @@
 import { grantsDmSync } from "@zeke/shared/slackDms";
+import { grantsSharedChannelBotScopes } from "@zeke/shared/slackSharedChannels";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import {
   and,
@@ -154,6 +155,8 @@ import {
  * 11b. `slack_dm_syncs` rows;
  * 12. `slack_links` rows, then `slack_dm_sync_links` rows (whose `link_id`
  *     references `slack_links.id`, and every writer holds the Slack lock);
+ * 12b. `slack_shared_invites` rows (whose `link_id` references `slack_links.id`,
+ *     under the Slack lock);
  * 13. `slack_history_copies` rows (a link's history copies);
  * 14. the revocation queue's rows;
  * 15. `slack_messages` rows (the map of a linked channel's messages);
@@ -626,6 +629,10 @@ export interface SlackConnectionDetails {
     readonly botApprovedByName: string | null;
     /** Whether the workspace allows members to sync their Slack DMs (`allow_dm_sync`). */
     readonly allowDmSync: boolean;
+    /** Whether the workspace has Slack Connect shared channels enabled (`allow_shared_channels`). */
+    readonly allowSharedChannels: boolean;
+    /** Whether the ready Zeke Sync bot holds all required Slack Connect bot scopes. */
+    readonly hasSharedChannelScopes: boolean;
   } | null;
   readonly account: {
     readonly status: "connected" | "revoked";
@@ -704,11 +711,13 @@ export const findSlackConnection = (
         connectedAt: slackWorkspaces.connectedAt,
         disconnectedBy: slackWorkspaces.disconnectReason,
         botState: slackWorkspaces.botState,
+        botScopes: slackWorkspaces.botScopes,
         // By the user's primary key, only while ready.
         botApprovedByName: sql<
           string | null
         >`(select approver.name from ${users} as approver where approver.id = ${slackWorkspaces.botApprovedBy} and ${slackWorkspaces.botState} = 'ready')`,
         allowDmSync: slackWorkspaces.allowDmSync,
+        allowSharedChannels: slackWorkspaces.allowSharedChannels,
       })
       .from(slackWorkspaces)
       .leftJoin(users, eq(users.id, slackWorkspaces.connectedBy))
@@ -753,6 +762,11 @@ export const findSlackConnection = (
               botState: workspace.botState,
               botApprovedByName: workspace.botApprovedByName,
               allowDmSync: workspace.allowDmSync,
+              allowSharedChannels: workspace.allowSharedChannels,
+              hasSharedChannelScopes:
+                workspace.botState === "ready" &&
+                workspace.botScopes !== null &&
+                grantsSharedChannelBotScopes(workspace.botScopes),
             },
       account:
         account === undefined
@@ -969,6 +983,8 @@ export const startSlackConnectAttempt = (
     readonly stateHash: string;
     /** Only with `purpose: "own"`: request DM scopes and activate DM sync on finish. */
     readonly requestDms?: boolean;
+    /** Only with `purpose: "workspace"`: request Slack Connect bot scopes and enable shared channels on finish. */
+    readonly requestSharedChannels?: boolean;
   },
 ): Effect.Effect<
   {
@@ -977,6 +993,8 @@ export const startSlackConnectAttempt = (
     readonly grantedScopes: string | null;
     readonly allowDmSync: boolean;
     readonly dmSyncActiveOrRevoked: boolean;
+    readonly allowSharedChannels: boolean;
+    readonly botHasSharedChannelScopes: boolean;
   },
   | NotAWorkspaceMember
   | WorkspaceRoleNotAllowed
@@ -995,11 +1013,16 @@ export const startSlackConnectAttempt = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         const requestDms = input.purpose === "own" && input.requestDms === true;
+        const requestSharedChannels =
+          input.purpose === "workspace" && input.requestSharedChannels === true;
         yield* lockSlackOf(tx, member.workspaceId);
         const [connected] = yield* tx
           .select({
             slackTeamId: slackWorkspaces.slackTeamId,
             allowDmSync: slackWorkspaces.allowDmSync,
+            allowSharedChannels: slackWorkspaces.allowSharedChannels,
+            botState: slackWorkspaces.botState,
+            botScopes: slackWorkspaces.botScopes,
           })
           .from(slackWorkspaces)
           .where(
@@ -1017,6 +1040,12 @@ export const startSlackConnectAttempt = (
         }
         const connectedTeamId = connected?.slackTeamId ?? null;
         const allowDmSync = connected?.allowDmSync ?? false;
+        const allowSharedChannels = connected?.allowSharedChannels ?? false;
+        const botHasSharedChannelScopes =
+          connected !== undefined &&
+          connected.botState === "ready" &&
+          connected.botScopes !== null &&
+          grantsSharedChannelBotScopes(connected.botScopes);
         const [account] = yield* tx
           .select({ scopes: slackAccounts.scopes })
           .from(slackAccounts)
@@ -1070,6 +1099,7 @@ export const startSlackConnectAttempt = (
             purpose: input.purpose,
             desktopBuild: input.desktopBuild,
             requestDms,
+            requestSharedChannels,
             stateHash: input.stateHash,
           })
           .returning({ id: slackOAuthAttempts.id })
@@ -1081,6 +1111,8 @@ export const startSlackConnectAttempt = (
               grantedScopes,
               allowDmSync,
               dmSyncActiveOrRevoked,
+              allowSharedChannels,
+              botHasSharedChannelScopes,
             })),
           );
       }),
@@ -1315,6 +1347,7 @@ export const finishSlackConnect = (
             id: slackOAuthAttempts.id,
             purpose: slackOAuthAttempts.purpose,
             requestDms: slackOAuthAttempts.requestDms,
+            requestSharedChannels: slackOAuthAttempts.requestSharedChannels,
             slackTeamId: slackOAuthAttempts.slackTeamId,
             slackTeamName: slackOAuthAttempts.slackTeamName,
             slackUserId: slackOAuthAttempts.slackUserId,
@@ -1392,7 +1425,9 @@ export const finishSlackConnect = (
             slackTeamId: slackWorkspaces.slackTeamId,
             status: slackWorkspaces.status,
             allowDmSync: slackWorkspaces.allowDmSync,
+            allowSharedChannels: slackWorkspaces.allowSharedChannels,
             botState: slackWorkspaces.botState,
+            botScopes: slackWorkspaces.botScopes,
             botUserId: slackWorkspaces.botUserId,
             botCiphertext: slackWorkspaces.botTokenCiphertext,
             botIv: slackWorkspaces.botTokenIv,
@@ -1520,12 +1555,32 @@ export const finishSlackConnect = (
             current.status === "connected" &&
             current.slackTeamId === teamId &&
             current.connectorStays;
+          const botGrantsShared = bot !== undefined && grantsSharedChannelBotScopes(bot.scopes);
+          const nextBotScopes =
+            bot !== undefined
+              ? bot.scopes
+              : previousBotGoes || current?.botState !== "ready"
+                ? null
+                : current.botScopes;
+          const staysConnectedSameTeam =
+            current !== undefined &&
+            current.status === "connected" &&
+            current.slackTeamId === teamId;
+          const nextAllowSharedChannels =
+            attempt.requestSharedChannels && botGrantsShared
+              ? true
+              : staysConnectedSameTeam &&
+                  nextBotScopes !== null &&
+                  grantsSharedChannelBotScopes(nextBotScopes)
+                ? current.allowSharedChannels
+                : false;
           const connected = {
             slackTeamId: teamId,
             slackTeamName: attempt.slackTeamName,
             status: "connected" as const,
             disconnectedAt: null,
             disconnectReason: null,
+            allowSharedChannels: nextAllowSharedChannels,
             ...botColumns,
           };
           const connector = { connectedBy: member.userId, connectedAt: sql`now()` };
@@ -1784,7 +1839,12 @@ export const disconnectSlackWorkspace = (
         );
         const ended = yield* tx
           .update(slackWorkspaces)
-          .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "admin" })
+          .set({
+            status: "disconnected",
+            disconnectedAt: sql`now()`,
+            disconnectReason: "admin",
+            allowSharedChannels: false,
+          })
           .where(
             and(
               eq(slackWorkspaces.workspaceId, member.workspaceId),
@@ -2058,7 +2118,12 @@ const revokedInConnectedWorkspace = (
     }
     yield* tx
       .update(slackWorkspaces)
-      .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
+      .set({
+        status: "disconnected",
+        disconnectedAt: sql`now()`,
+        disconnectReason: "slack",
+        allowSharedChannels: false,
+      })
       .where(eq(slackWorkspaces.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
     const bots = yield* releaseBotOf(tx, workspaceId);
@@ -2092,7 +2157,12 @@ export const markSlackAppUninstalled = (input: {
         yield* endHoldingAttempts(tx, eq(slackOAuthAttempts.slackTeamId, input.teamId));
         const [ended] = yield* tx
           .update(slackWorkspaces)
-          .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
+          .set({
+            status: "disconnected",
+            disconnectedAt: sql`now()`,
+            disconnectReason: "slack",
+            allowSharedChannels: false,
+          })
           .where(
             and(
               eq(slackWorkspaces.slackTeamId, input.teamId),
@@ -2211,7 +2281,12 @@ export const markSlackAccountDead = (input: {
         }
         yield* tx
           .update(slackWorkspaces)
-          .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
+          .set({
+            status: "disconnected",
+            disconnectedAt: sql`now()`,
+            disconnectReason: "slack",
+            allowSharedChannels: false,
+          })
           .where(eq(slackWorkspaces.workspaceId, input.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
         // The bot's token goes with the connection (the row is held: step 5).

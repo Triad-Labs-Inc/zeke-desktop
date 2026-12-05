@@ -26,6 +26,13 @@ import {
   SlackDmScopesMissing,
   SlackDmSyncDisabled,
   SlackDmSyncRemoving,
+  SlackSharedChannelFailed,
+  SlackSharedChannelInvalidEmail,
+  SlackSharedChannelPlanRequired,
+  SlackSharedChannelRestricted,
+  SlackSharedChannelTryLater,
+  SlackSharedChannelsDisabled,
+  SlackSharedChannelsScopesMissing,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
   SlackLinkNotPublic,
@@ -268,6 +275,13 @@ const routeFailures = [
   routeFailure(SlackDmSyncDisabled, refusalStatuses.SlackDmSyncDisabled),
   routeFailure(SlackDmScopesMissing, refusalStatuses.SlackDmScopesMissing),
   routeFailure(SlackDmSyncRemoving, refusalStatuses.SlackDmSyncRemoving),
+  routeFailure(SlackSharedChannelsDisabled, refusalStatuses.SlackSharedChannelsDisabled),
+  routeFailure(SlackSharedChannelsScopesMissing, refusalStatuses.SlackSharedChannelsScopesMissing),
+  routeFailure(SlackSharedChannelPlanRequired, refusalStatuses.SlackSharedChannelPlanRequired),
+  routeFailure(SlackSharedChannelRestricted, refusalStatuses.SlackSharedChannelRestricted),
+  routeFailure(SlackSharedChannelInvalidEmail, refusalStatuses.SlackSharedChannelInvalidEmail),
+  routeFailure(SlackSharedChannelTryLater, refusalStatuses.SlackSharedChannelTryLater),
+  routeFailure(SlackSharedChannelFailed, refusalStatuses.SlackSharedChannelFailed),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

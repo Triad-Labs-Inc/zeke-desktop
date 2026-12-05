@@ -40,6 +40,7 @@ import { makeSlackOutbound } from "./slack/slackOutbound.ts";
 import { makeSlackPeopleService } from "./slack/slackPeopleService.ts";
 import { makeSlackReadMarks } from "./slack/slackReadMarks.ts";
 import type { SlackService } from "./slack/slackService.ts";
+import { makeSlackSharedChannels } from "./slack/slackSharedChannels.ts";
 import { makeSlackSweepService } from "./slack/slackSweepService.ts";
 import { makeSlackTokenVault } from "./slack/slackTokenVault.ts";
 import type { SlackFromDatabaseOptions } from "./slack/slackTypes.ts";
@@ -376,6 +377,14 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
     });
 
     const dmSync = makeSlackDmSync({ run });
+    const sharedChannels = makeSlackSharedChannels({
+      run,
+      setUp,
+      withBot,
+      slackApi,
+      withAccountToken: tokens.withAccountToken,
+      withBotToken: tokens.withBotToken,
+    });
     const routingNotes = RoutingNotes.fromDatabase(database);
 
     const dmDiscovery = makeSlackDmDiscovery({
@@ -566,6 +575,9 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       takeDmRemovalStep: dmRemoval.step,
       discoverUnseenDm: dmDiscovery.discoverUnseenDm,
       takeDmPromotionStep: dmDiscovery.takePromotionStep,
+      setSharedChannels: sharedChannels.setEnabled,
+      createSharedChannel: sharedChannels.create,
+      sharedInviteResolved: sharedChannels.inviteResolved,
       sweep: sweepService.sweep,
     });
   };

@@ -282,7 +282,7 @@ export interface SlackLinkMade {
 }
 
 /** The names a new channel tries, in order: the name, then `name-2` to `name-20`. */
-const candidateNames = (base: string) => [
+export const candidateNames = (base: string) => [
   base,
   ...Array.from({ length: 19 }, (_, index) => {
     const suffix = `-${index + 2}`;

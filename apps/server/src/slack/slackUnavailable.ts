@@ -62,4 +62,7 @@ export const unavailableSlack: SlackService = {
   stopDmSync: () => Effect.fail(workspacesUnavailable),
   takeDmRemovalStep: () => Effect.succeed({ kind: "done" }),
   takeDmPromotionStep: () => Effect.succeed({ kind: "done" }),
+  setSharedChannels: () => Effect.fail(workspacesUnavailable),
+  createSharedChannel: () => Effect.fail(workspacesUnavailable),
+  sharedInviteResolved: () => Effect.fail(workspacesUnavailable),
 };

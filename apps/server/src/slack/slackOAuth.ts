@@ -2,6 +2,13 @@ import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared";
 import { slackBotInviteScopes } from "@zeke/shared/slackBot";
 import { grantedScopeSet, slackDmReadScopes, slackDmWriteScopes } from "@zeke/shared/slackDms";
 import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
+import {
+  grantsBotChannelCreate,
+  grantsSharedChannelBotScopes,
+  grantsSharedChannelInvite,
+  grantsUserChannelCreate,
+  slackSharedChannelBotScopes,
+} from "@zeke/shared/slackSharedChannels";
 
 /**
  * The OAuth side of connecting Slack: the scopes, Slack's authorize
@@ -118,13 +125,34 @@ export const slackBotScopes = [
   "users:read",
 ] as const;
 
+export {
+  grantsBotChannelCreate,
+  grantsSharedChannelBotScopes,
+  grantsSharedChannelInvite,
+  grantsUserChannelCreate,
+  slackSharedChannelBotScopes,
+};
+
+/**
+ * The bot scopes the authorize address asks for when `SLACK_BOT=on`:
+ * {@link slackBotScopes} normally, plus {@link slackSharedChannelBotScopes}
+ * only when an owner or admin opts in to shared channels (or reconnects a
+ * workspace that already enabled them). `oauth_config.scopes.bot` in
+ * `apps/server/slack/manifest.yaml` equals `slackBotScopesToAsk(true)`
+ * (held equal by a test).
+ */
+export const slackBotScopesToAsk = (askSharedChannels = false): ReadonlyArray<string> => [
+  ...slackBotScopes,
+  ...(askSharedChannels ? slackSharedChannelBotScopes : []),
+];
+
 /**
  * The bot events (`settings.event_subscriptions.bot_events` in the
  * settings file; a test holds them equal): the bot's own membership of the
- * linked channels, their messages where no connected person is, and the
- * app events. `tokens_revoked` and `app_uninstalled` are app events,
- * listed here and among the user events (`slackUserEvents`), so a
- * workspace with no bot still hears them.
+ * linked channels, their messages where no connected person is, Slack Connect
+ * shared-channel events, and the app events. `tokens_revoked` and
+ * `app_uninstalled` are app events, listed here and among the user events
+ * (`slackUserEvents`), so a workspace with no bot still hears them.
  */
 export const slackBotEvents = [
   "member_joined_channel",
@@ -133,6 +161,9 @@ export const slackBotEvents = [
   "group_left",
   "message.channels",
   "message.groups",
+  "channel_shared",
+  "shared_channel_invite_accepted",
+  "shared_channel_invite_declined",
   "tokens_revoked",
   "app_uninstalled",
 ] as const;
