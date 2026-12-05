@@ -60,6 +60,7 @@ import {
   slackLockedReason,
 } from "./slack-connect-bar.tsx";
 import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
+import { SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
@@ -373,6 +374,9 @@ export function ChannelPage({
           focusWhenGone={focusHeading}
         />
       </header>
+      {channel !== undefined && conversation === undefined ? (
+        <SlackSharedInviteBanner sharedInvite={channel.slack?.sharedInvite} />
+      ) : null}
       {channel === undefined ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
           {notices}

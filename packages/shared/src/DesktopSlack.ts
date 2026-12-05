@@ -219,6 +219,14 @@ export const SlackWorkspaceView = Schema.Struct({
   canRetryFinish: Schema.Boolean,
   /** What the connection under way is for, while `connecting` is not `idle`. */
   connectingPurpose: SlackConnectPurpose,
+  /**
+   * Whether the workspace connection under way (`connecting !== "idle"` and
+   * `connectingPurpose === "workspace"`) was started for incremental Slack
+   * Connect shared-channel scopes (`sharedChannels: true`), so Settings ›
+   * Slack shows its waiting prompt in the Shared channels row rather than
+   * duplicating it under Zeke Sync.
+   */
+  connectingSharedChannels: Schema.optionalKey(Schema.Boolean),
   /** Whether a disconnect is out. */
   disconnecting: Schema.Boolean,
   /** Whether a disconnect of the person's own account is out. */
@@ -262,6 +270,12 @@ export const SlackWorkspaceView = Schema.Struct({
       removeCopies: Schema.optionalKey(Schema.Boolean),
       canRetry: Schema.Boolean,
     }),
+  ),
+  /** Whether turning workspace "Shared channels (Slack Connect)" on or off is out. */
+  switchingSharedChannels: Schema.Boolean,
+  /** Why the last workspace shared channels switch failed, shown under its row. */
+  sharedChannelsFailure: Schema.NullOr(
+    Schema.Struct({ notice: Schema.String, enabled: Schema.Boolean, canRetry: Schema.Boolean }),
   ),
 });
 

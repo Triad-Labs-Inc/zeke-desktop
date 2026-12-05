@@ -37,6 +37,7 @@ import {
   ServerUnreachable,
 } from "../ServerApi.ts";
 import { refusalSentence } from "../serverRefusals.ts";
+import { createSharedChannelNoticeFor } from "../slack/slackNotices.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   ChannelSelectionFile,
@@ -847,6 +848,56 @@ const makeChannels = Effect.gen(function* () {
       channelWords(notices.invalidName),
     );
 
+  const createShared = (
+    accountId: string,
+    workspaceId: string,
+    name: string,
+    visibility: ChannelVisibility,
+    recipientEmail: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      const answer = yield* server
+        .createSlackSharedChannel(session.token, workspaceId, {
+          name,
+          visibility,
+          recipientEmail,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        const failure = answer.failure;
+        yield* Effect.logWarning(`Creating a shared channel failed: ${describeFailure(failure)}`);
+        if (failure instanceof WorkspaceNotFound) {
+          yield* workspaceRefused(session, workspaceId);
+          return;
+        }
+        if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+          return;
+        }
+        if (failure instanceof NotSignedIn) {
+          yield* checkAccountsLater;
+        }
+        if (failure instanceof WorkspaceActionNotAllowed) {
+          yield* reload;
+          if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+            return;
+          }
+        }
+        yield* setNotice(createSharedChannelNoticeFor(failure));
+        return;
+      }
+      if (
+        yield* applyAnswer(session, workspaceId, fromChannel(answer.success.channel), addChannel)
+      ) {
+        yield* remember(accountId, workspaceId, answer.success.channel.id);
+        yield* reload;
+      }
+    });
+
   const rename = (accountId: string, workspaceId: string, channelId: string, name: string) =>
     channelAction(
       workspaceId,
@@ -1309,6 +1360,7 @@ const makeChannels = Effect.gen(function* () {
     select,
     viewChannel,
     create,
+    createShared,
     rename,
     setMessageRetention,
     browse,
@@ -1458,6 +1510,17 @@ export class Channels extends Context.Service<
       workspaceId: string,
       name: string,
       visibility: ChannelVisibility,
+    ): Effect.Effect<void>;
+    /**
+     * Creates a Slack Connect shared channel, invites `recipientEmail`, links
+     * it to a new Zeke channel, and selects it (owners and admins).
+     */
+    createShared(
+      accountId: string,
+      workspaceId: string,
+      name: string,
+      visibility: ChannelVisibility,
+      recipientEmail: string,
     ): Effect.Effect<void>;
     rename(
       accountId: string,

@@ -1,6 +1,8 @@
 import {
+  CreateSlackSharedChannelRequest,
   MatchSlackPersonRequest,
   messageSlackRetryPath,
+  SetSlackSharedChannelsRequest,
   SlackAccountNeeded,
   SlackAutoSyncAction,
   SlackAutoSyncDone,
@@ -22,6 +24,7 @@ import {
   type SlackPeopleShow,
   SlackPersonMatched,
   SlackReadsChecked,
+  SlackSharedChannelCreated,
   SlackSyncRetried,
   StartSlackConnectRequest,
   workspaceEmojiImportPath,
@@ -44,6 +47,7 @@ import {
   workspaceSlackPersonMatchPath,
   workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
+  workspaceSlackSharedChannelsPath,
 } from "@zeke/shared";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { Effect, Schema } from "effect";
@@ -79,11 +83,19 @@ import {
   slackNotSetUp,
   slackOtherTeam,
   slackPersonNotFound,
+  slackSharedChannelFailed,
+  slackSharedChannelInvalidEmail,
+  slackSharedChannelPlanRequired,
+  slackSharedChannelRestricted,
+  slackSharedChannelsDisabled,
+  slackSharedChannelsScopesMissing,
+  slackSharedChannelTryLater,
   slackTeamTaken,
   slackTooManyAttempts,
   withEmojiDetails,
   withRetryAfter,
   withSentence,
+  withSharedChannelSentence,
 } from "../serverRefusals.ts";
 import {
   bearer,
@@ -123,6 +135,9 @@ const decodeSlackLinkChoices = Schema.decodeUnknownEffect(SlackLinkChoices);
 const decodeSlackAutoSyncList = Schema.decodeUnknownEffect(SlackAutoSyncList);
 const decodeSlackAutoSyncDone = Schema.decodeUnknownEffect(SlackAutoSyncDone);
 const encodeSlackAutoSyncAction = Schema.encodeEffect(SlackAutoSyncAction);
+const encodeSetSlackSharedChannels = Schema.encodeEffect(SetSlackSharedChannelsRequest);
+const encodeCreateSlackSharedChannel = Schema.encodeEffect(CreateSlackSharedChannelRequest);
+const decodeSlackSharedChannelCreated = Schema.decodeUnknownEffect(SlackSharedChannelCreated);
 const decodeSlackSyncRetried = Schema.decodeUnknownEffect(SlackSyncRetried);
 
 export interface SlackApi {
@@ -201,6 +216,8 @@ export interface SlackApi {
     emoji?: boolean,
     /** Also ask Slack for personal DM sync scopes (`own` purpose only). */
     dms?: boolean,
+    /** Also ask Slack for incremental Slack Connect shared-channel bot scopes (`workspace` purpose only). */
+    sharedChannels?: boolean,
   ): Effect.Effect<SlackConnectStarted, SlackCallFailure>;
 
   /**
@@ -358,6 +375,27 @@ export interface SlackApi {
     removeCopies: boolean,
   ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
+  /**
+   * Turns Slack Connect shared channels on or off for the workspace, at
+   * `PUT …/slack/shared-channels`, answering the connection. Owners and admins.
+   */
+  setSlackSharedChannels(
+    token: string,
+    workspaceId: string,
+    enabled: boolean,
+  ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+  /**
+   * Creates a new Slack Connect shared channel, sends the external invite,
+   * and links it to a new Zeke channel, at `POST …/slack/shared-channels`.
+   * Owners and admins.
+   */
+  createSlackSharedChannel(
+    token: string,
+    workspaceId: string,
+    request: CreateSlackSharedChannelRequest,
+  ): Effect.Effect<SlackSharedChannelCreated, SlackCallFailure>;
+
   /** The held and auto-synced channels, at `GET …/slack/auto-sync`. Owners and admins. */
   listSlackAutoSync(
     token: string,
@@ -396,15 +434,17 @@ export const makeSlackApi = ({
     purpose = "workspace",
     emoji = false,
     dms = false,
+    sharedChannels = false,
   ) =>
     Effect.gen(function* () {
-      // `emoji` and `dms` only when asked: a request without them stays unchanged.
+      // Optional scope flags only when asked: a request without them stays unchanged.
       const body = yield* encodeBody(
         encodeStartSlackConnect({
           purpose,
           desktopBuild,
           ...(emoji ? { emoji: true } : {}),
           ...(dms ? { dms: true } : {}),
+          ...(sharedChannels ? { sharedChannels: true } : {}),
         }),
       );
       return yield* sendReadingRefusals(
@@ -605,6 +645,41 @@ export const makeSlackApi = ({
       [noSuchWorkspace, slackNotConnected],
       decodeSlackConnection,
     ),
+
+  setSlackSharedChannels: (token, workspaceId, enabled) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetSlackSharedChannels({ enabled }));
+      return yield* sendReadingRefusals(
+        workspaceSlackSharedChannelsPath(workspaceId),
+        jsonRequest("PUT", body, bearer(token)),
+        [noSuchWorkspace, slackNotConnected, slackSharedChannelsScopesMissing],
+        decodeSlackConnection,
+      );
+    }),
+
+  createSlackSharedChannel: (token, workspaceId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeCreateSlackSharedChannel(request));
+      return yield* sendReadingRefusals(
+        workspaceSlackSharedChannelsPath(workspaceId),
+        jsonRequest("POST", body, bearer(token)),
+        [
+          noSuchWorkspace,
+          nameTaken,
+          slackNotSetUp,
+          slackNotConnected,
+          slackSharedChannelsDisabled,
+          slackSharedChannelsScopesMissing,
+          slackSharedChannelPlanRequired,
+          slackSharedChannelRestricted,
+          slackSharedChannelInvalidEmail,
+          slackSharedChannelTryLater,
+          slackSharedChannelFailed,
+        ],
+        decodeSlackSharedChannelCreated,
+        withSharedChannelSentence,
+      );
+    }),
 
   listSlackAutoSync: (token, workspaceId) =>
     sendReadingRefusals(

@@ -45,6 +45,13 @@ import {
   SlackNotSetUp,
   SlackOtherTeam,
   SlackPersonNotFound,
+  SlackSharedChannelFailed,
+  SlackSharedChannelInvalidEmail,
+  SlackSharedChannelPlanRequired,
+  SlackSharedChannelRestricted,
+  SlackSharedChannelsDisabled,
+  SlackSharedChannelsScopesMissing,
+  SlackSharedChannelTryLater,
   SlackTeamTaken,
   SlackTextTooLong,
   SlackTooManyAttempts,
@@ -362,6 +369,72 @@ export const slackDmScopesMissing = new SlackDmScopesMissing({
 export const slackDmSyncRemoving = new SlackDmSyncRemoving({
   message: "Still removing your earlier Slack direct message copies.",
 });
+
+/** Shared channels (Slack Connect) are turned off for this workspace. */
+export const slackSharedChannelsDisabled = new SlackSharedChannelsDisabled({
+  message: "Turn on shared channels in Settings › Slack first.",
+});
+
+/** The Zeke Sync bot is not approved or lacks the required Slack Connect scopes. */
+export const slackSharedChannelsScopesMissing = new SlackSharedChannelsScopesMissing({
+  message: "Approve Zeke Sync with shared-channel permissions in Settings › Slack first.",
+});
+
+/** Slack Connect shared channels require a paid Slack plan. */
+export const slackSharedChannelPlanRequired = new SlackSharedChannelPlanRequired({
+  message: "Slack Connect shared channels require a paid Slack plan.",
+});
+
+/** Slack policy or workspace restrictions refused creating or sharing the channel. */
+export const slackSharedChannelRestricted = new SlackSharedChannelRestricted({
+  message:
+    "Slack did not allow creating or sharing this channel. Check your Slack workspace's Slack Connect permissions.",
+});
+
+/** Slack refused the external invite email address (invalid or same workspace). */
+export const slackSharedChannelInvalidEmail = new SlackSharedChannelInvalidEmail({
+  message: "",
+});
+
+/** Slack rate-limited creating or inviting the shared channel. */
+export const slackSharedChannelTryLater = new SlackSharedChannelTryLater({
+  message: "Slack asked Zeke to slow down. Try again in a moment.",
+});
+
+/** Slack refused creating or sharing the channel for another reason. */
+export const slackSharedChannelFailed = new SlackSharedChannelFailed({
+  message: "",
+});
+
+/**
+ * `refusal`, with the server's own plain sentence when it is one of the
+ * shared-channel refusals whose message distinguishes causes (Zeke vs Slack
+ * name clash, same-workspace vs invalid email, invalid channel name vs other
+ * failure). Used only by `createSlackSharedChannel`.
+ */
+export const withSharedChannelSentence = <Failure>(refusal: Failure, body: unknown): Failure => {
+  if (
+    !(refusal instanceof SlackSharedChannelInvalidEmail) &&
+    !(refusal instanceof SlackSharedChannelFailed) &&
+    !(refusal instanceof ChannelNameTaken)
+  ) {
+    return refusal;
+  }
+  const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
+  if (Option.isNone(sentence)) {
+    return refusal;
+  }
+  if (refusal instanceof SlackSharedChannelInvalidEmail) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with the server's sentence
+    return new SlackSharedChannelInvalidEmail({ message: sentence.value.message }) as Failure;
+  }
+  if (refusal instanceof SlackSharedChannelFailed) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with the server's sentence
+    return new SlackSharedChannelFailed({ message: sentence.value.message }) as Failure;
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with the server's sentence
+  return new ChannelNameTaken({ message: sentence.value.message }) as Failure;
+};
 
 /** Only the custom emoji routes answer it: no such emoji of the workspace (gone, never there). */
 export const customEmojiNotFound = new CustomEmojiNotFound({ message: "No such emoji." });

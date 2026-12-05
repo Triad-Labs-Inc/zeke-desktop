@@ -5,6 +5,11 @@ import {
   isChannelName,
   spacedChannelName,
 } from "@zeke/shared/channelNames";
+import {
+  isInviteEmail,
+  maxInviteEmailLength,
+  normalizeInviteEmail,
+} from "@zeke/shared/inviteEmails";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { BellOffIcon, LockIcon, PlusIcon } from "lucide-react";
@@ -26,6 +31,7 @@ import { Notice } from "./notice.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
+import { Checkbox } from "./ui/checkbox.tsx";
 import {
   Dialog,
   DialogClose,
@@ -292,30 +298,43 @@ export function CreateChannelButton({
   channels,
   pages,
   slackConnected,
+  canCreateSharedChannel = false,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
   pages: WorkspacePageController;
   slackConnected: boolean;
+  canCreateSharedChannel?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [visibility, setVisibility] = useState<ChannelVisibility>("public");
+  const [shared, setShared] = useState(false);
+  const [recipientEmail, setRecipientEmail] = useState("");
   const [triedName, setTriedName] = useState(false);
+  const [triedEmail, setTriedEmail] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
   const visibilityLabelId = useId();
+  const emailId = useId();
+  const emailHintId = useId();
+  const emailProblemId = useId();
   const mounted = useMounted();
   // Counts the openings, so an answer to a Create from an earlier opening
   // neither closes nor blocks this one.
   const openings = useRef(0);
+  const isShared = shared;
+  const emailInvalid = isShared && triedEmail && !isInviteEmail(recipientEmail);
 
   const changeOpen = (next: boolean) => {
     if (next) {
       openings.current += 1;
       setName("");
       setVisibility("public");
+      setShared(false);
+      setRecipientEmail("");
       setTriedName(false);
+      setTriedEmail(false);
       setSubmitted(false);
       setPending(false);
     }
@@ -324,18 +343,33 @@ export function CreateChannelButton({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || name === "") {
+    if (pending || name === "" || (isShared && recipientEmail.trim() === "")) {
       return;
     }
-    if (!isChannelName(name)) {
+    const nameValid = isChannelName(name);
+    const emailValid = !isShared || isInviteEmail(recipientEmail);
+    if (!nameValid) {
       setTriedName(true);
+    }
+    if (!emailValid) {
+      setTriedEmail(true);
+    }
+    if (!nameValid || !emailValid) {
       return;
     }
     const opening = openings.current;
     setSubmitted(true);
     setPending(true);
     const created = await channels.act(() =>
-      window.zeke.createChannel(entry.accountId, entry.workspace.id, name, visibility),
+      isShared
+        ? window.zeke.createSharedChannel(
+            entry.accountId,
+            entry.workspace.id,
+            name,
+            visibility,
+            normalizeInviteEmail(recipientEmail),
+          )
+        : window.zeke.createChannel(entry.accountId, entry.workspace.id, name, visibility),
     );
     if (!mounted.current || opening !== openings.current) {
       return;
@@ -359,8 +393,53 @@ export function CreateChannelButton({
             A place in {entry.workspace.name} for one topic, team or project.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
+        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4" noValidate>
           <ChannelNameField value={name} onChange={setName} showProblem={triedName} />
+          {canCreateSharedChannel || shared ? (
+            <label className="flex items-start gap-2.5">
+              <Checkbox
+                checked={shared}
+                onCheckedChange={(checked) => {
+                  const next = checked === true;
+                  setShared(next);
+                  setVisibility(next ? "private" : "public");
+                  setTriedEmail(false);
+                }}
+                className="mt-0.5"
+              />
+              <span className="min-w-0">
+                <span className="block text-[13px]/4 font-medium">Shared with another company</span>
+                <span className="block text-xs/[18px] text-muted-foreground">
+                  Creates a Slack Connect channel and invites someone outside your workspace.
+                </span>
+              </span>
+            </label>
+          ) : null}
+          {isShared ? (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={emailId}>External person&apos;s email</Label>
+              <Input
+                id={emailId}
+                type="email"
+                value={recipientEmail}
+                onValueChange={setRecipientEmail}
+                placeholder="name@company.com"
+                maxLength={maxInviteEmailLength}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={emailInvalid ? true : undefined}
+                aria-describedby={emailInvalid ? `${emailHintId} ${emailProblemId}` : emailHintId}
+              />
+              <p id={emailHintId} className="text-xs/[18px] text-muted-foreground">
+                Slack sends a Slack Connect invite to this address.
+              </p>
+              {emailInvalid ? (
+                <p id={emailProblemId} role="alert" className="text-xs/[18px] text-destructive">
+                  Enter a valid email address.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex flex-col gap-1.5">
             <span id={visibilityLabelId} className="text-[13px]/4 font-medium">
               Who can find it
@@ -391,7 +470,7 @@ export function CreateChannelButton({
             </RadioGroup>
             <p className="text-xs/[18px] text-muted-foreground">This cannot be changed later.</p>
           </div>
-          {slackConnected ? (
+          {slackConnected && !isShared ? (
             <p className="text-xs/[18px] text-muted-foreground">
               {zekeOnlyChannelLine(entry.workspace.role)}
             </p>
@@ -399,8 +478,11 @@ export function CreateChannelButton({
           {submitted ? <Notice text={channels.notice} /> : null}
           <DialogFooter>
             <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
-            <Button type="submit" disabled={name === "" || pending}>
-              Create
+            <Button
+              type="submit"
+              disabled={name === "" || (isShared && recipientEmail.trim() === "") || pending}
+            >
+              {pending ? "Creating…" : "Create"}
             </Button>
           </DialogFooter>
         </form>

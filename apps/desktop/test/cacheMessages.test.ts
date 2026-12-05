@@ -785,6 +785,7 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE channels DROP COLUMN slack;
       ALTER TABLE messages DROP COLUMN only_in_zeke;
       ALTER TABLE workspaces DROP COLUMN message_retention;
       ALTER TABLE channels DROP COLUMN message_retention;

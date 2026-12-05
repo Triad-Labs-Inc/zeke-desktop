@@ -178,6 +178,8 @@ const slackView = (channels: SlackWorkspace["channels"] = null): SlackViewEncode
     dmPolicyFailure: null,
     switchingDmSync: false,
     dmSyncFailure: null,
+    switchingSharedChannels: false,
+    sharedChannelsFailure: null,
     people: null,
     channels,
   },

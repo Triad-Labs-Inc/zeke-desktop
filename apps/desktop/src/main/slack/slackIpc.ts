@@ -30,6 +30,12 @@ export const encodeSlackView = Schema.encodeSync(SlackView);
 
 const onWorkspace = Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId });
 const decodeWorkspace = Schema.decodeUnknownOption(onWorkspace);
+const decodeWorkspaceConnect = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    sharedChannels: Schema.optionalKey(Schema.Boolean),
+  }),
+);
 /** The person's own account to connect, optionally requesting emoji or DM scopes. */
 const decodeOwnConnect = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -49,6 +55,9 @@ const decodeDmPolicy = Schema.decodeUnknownOption(
 );
 const decodeStopDmSync = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace.fields, removeCopies: Schema.Boolean }),
+);
+const decodeSharedChannels = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, enabled: Schema.Boolean }),
 );
 const decodePasted = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -151,8 +160,18 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
     [IpcChannel.getSlack]: () => answer(Effect.void),
     [IpcChannel.refreshSlack]: () => answer(slack.refresh),
     [IpcChannel.reloadSlack]: () => answer(slack.refreshQuietly),
-    [IpcChannel.connectSlack]: withWorkspace("a Slack connect request", (accountId, workspaceId) =>
-      slack.connect(accountId, workspaceId, "workspace"),
+    [IpcChannel.connectSlack]: decoded(
+      decodeWorkspaceConnect,
+      "a Slack connect request",
+      (request) =>
+        slack.connect(
+          request.accountId,
+          request.workspaceId,
+          "workspace",
+          false,
+          false,
+          request.sharedChannels === true,
+        ),
     ),
     [IpcChannel.connectOwnSlack]: decoded(
       decodeOwnConnect,
@@ -333,6 +352,11 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
       decodeStopDmSync,
       "a Slack DM sync stop request",
       (request) => slack.stopDmSync(request.accountId, request.workspaceId, request.removeCopies),
+    ),
+    [IpcChannel.setSlackSharedChannels]: decoded(
+      decodeSharedChannels,
+      "a Slack shared channels request",
+      (request) => slack.setSharedChannels(request.accountId, request.workspaceId, request.enabled),
     ),
     [IpcChannel.slackLinkChoices]: (input) => {
       const request = decodeChoices(input);

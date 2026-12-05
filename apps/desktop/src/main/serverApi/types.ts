@@ -43,6 +43,13 @@ import type {
   SlackNotSetUp,
   SlackOtherTeam,
   SlackPersonNotFound,
+  SlackSharedChannelFailed,
+  SlackSharedChannelInvalidEmail,
+  SlackSharedChannelPlanRequired,
+  SlackSharedChannelRestricted,
+  SlackSharedChannelsDisabled,
+  SlackSharedChannelsScopesMissing,
+  SlackSharedChannelTryLater,
   SlackTeamTaken,
   SlackTextTooLong,
   SlackTooManyAttempts,
@@ -155,6 +162,13 @@ export type SlackCallFailure =
   | SlackDmSyncDisabled
   | SlackDmScopesMissing
   | SlackDmSyncRemoving
+  | SlackSharedChannelsDisabled
+  | SlackSharedChannelsScopesMissing
+  | SlackSharedChannelPlanRequired
+  | SlackSharedChannelRestricted
+  | SlackSharedChannelInvalidEmail
+  | SlackSharedChannelTryLater
+  | SlackSharedChannelFailed
   | ChannelNotFound
   | ChannelNameTaken
   | MemberNotFound

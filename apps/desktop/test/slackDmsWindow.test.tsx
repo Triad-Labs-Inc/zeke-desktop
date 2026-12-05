@@ -127,6 +127,8 @@ const slackConnected = (
     dmPolicyFailure: null,
     switchingDmSync: false,
     dmSyncFailure: null,
+    switchingSharedChannels: false,
+    sharedChannelsFailure: null,
     people: null,
     channels: null,
     ...options.workspace,

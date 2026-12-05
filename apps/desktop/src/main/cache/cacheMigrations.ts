@@ -502,6 +502,18 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN only_in_zeke INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  (database) => {
+    // Linked Slack metadata on channels (including Slack Connect external
+    // invite status `sharedInvite`, without transient `history` copy progress).
+    // Kept so offline restarts preserve the channel's Slack mark and pending
+    // or declined Slack Connect invite banner until the next server load.
+    //
+    // Runs and the send queue are kept: existing rows leave `slack` NULL
+    // until the next channel list load fills them.
+    database.exec(`
+      ALTER TABLE channels ADD COLUMN slack TEXT;
+    `);
+  },
 ];
 
 /**

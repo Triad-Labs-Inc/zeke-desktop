@@ -97,6 +97,8 @@ export interface StartedConnect {
   readonly stage: "opening" | "waiting";
   /** The workspace, or the person's own account. */
   readonly purpose: SlackConnectPurpose;
+  /** Whether this workspace attempt asked for incremental Slack Connect shared-channel scopes. */
+  readonly sharedChannels?: boolean;
 }
 
 /** A start of this run, by its attempt's id. */
@@ -105,6 +107,7 @@ export interface KnownAttempt {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly purpose: SlackConnectPurpose;
+  readonly sharedChannels?: boolean;
 }
 
 /** A finish being sent: whose attempt it is for, when that is known. */
@@ -172,6 +175,8 @@ export interface SlackState {
   readonly switchingDmPolicy: ReadonlyArray<string>;
   /** The workspaces a personal DM sync start or stop is out for. */
   readonly switchingDmSync: ReadonlyArray<string>;
+  /** The workspaces a turn of workspace shared channels is out for. */
+  readonly switchingSharedChannels: ReadonlyArray<string>;
   readonly notice: string | null;
 }
 
@@ -181,7 +186,8 @@ export type FailingAction =
   | "disconnectingAccount"
   | "switchingAutoSync"
   | "switchingDmPolicy"
-  | "switchingDmSync";
+  | "switchingDmSync"
+  | "switchingSharedChannels";
 
 export interface ActionFailure {
   /** The workspace, as a {@link workspaceKey}. */
@@ -218,6 +224,7 @@ export const noSlack: SlackState = {
   switchingAutoSync: [],
   switchingDmPolicy: [],
   switchingDmSync: [],
+  switchingSharedChannels: [],
   notice: null,
 };
 
@@ -256,6 +263,7 @@ const keptAcrossTargets = (state: SlackState) => ({
   switchingAutoSync: state.switchingAutoSync,
   switchingDmPolicy: state.switchingDmPolicy,
   switchingDmSync: state.switchingDmSync,
+  switchingSharedChannels: state.switchingSharedChannels,
 });
 
 /** One key per workspace through one account. */
@@ -436,6 +444,9 @@ export const withFinished = (
     heldCodes: state.heldCodes.filter(
       (held) => held.key !== connected && held.key !== code.key && held.code !== code.code,
     ),
+    failures: state.failures.filter(
+      (failure) => failure.key !== connected || failure.action !== "switchingSharedChannels",
+    ),
     lastFinishedCode: code.code,
     notice: null,
   };
@@ -510,7 +521,22 @@ export type WorkspaceAction =
   | "refreshing"
   | "switchingAutoSync"
   | "switchingDmPolicy"
-  | "switchingDmSync";
+  | "switchingDmSync"
+  | "switchingSharedChannels";
+
+/** Drops a recorded failure for one action on one workspace. */
+export const withoutActionFailure = (
+  state: SlackState,
+  action: FailingAction,
+  accountId: string,
+  workspaceId: string,
+): SlackState => {
+  const key = workspaceKey(accountId, workspaceId);
+  const failures = state.failures.filter(
+    (failure) => failure.key !== key || failure.action !== action,
+  );
+  return failures.length === state.failures.length ? state : { ...state, failures };
+};
 
 /** Marks an action out, or no longer out, for one workspace. */
 export const withActionOut = (
@@ -572,7 +598,11 @@ const failureOf = (state: SlackState, key: string, action: FailingAction) =>
 const connectingOf = (
   state: SlackState,
   target: SlackTarget,
-): { readonly stage: SlackConnecting; readonly purpose: SlackConnectPurpose } => {
+): {
+  readonly stage: SlackConnecting;
+  readonly purpose: SlackConnectPurpose;
+  readonly sharedChannels: boolean;
+} => {
   const { finishing } = state;
   const started = startedFor(state, target.accountId, target.workspaceId)
     ? state.started
@@ -583,15 +613,24 @@ const connectingOf = (
       return {
         stage: "finishing",
         purpose: finishing.purpose ?? started?.purpose ?? "workspace",
+        sharedChannels: started?.sharedChannels === true,
       };
     }
     if (attempt.accountId === target.accountId && attempt.workspaceId === target.workspaceId) {
-      return { stage: "finishing", purpose: attempt.purpose };
+      return {
+        stage: "finishing",
+        purpose: attempt.purpose,
+        sharedChannels: attempt.sharedChannels === true,
+      };
     }
   }
   return started === undefined
-    ? { stage: "idle", purpose: "workspace" }
-    : { stage: started.stage, purpose: started.purpose };
+    ? { stage: "idle", purpose: "workspace", sharedChannels: false }
+    : {
+        stage: started.stage,
+        purpose: started.purpose,
+        sharedChannels: started.sharedChannels === true,
+      };
 };
 
 /** The window's view of the target, with a connection started for it. */
@@ -610,6 +649,11 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     connection: state.connection,
     connecting: connecting.stage,
     connectingPurpose: connecting.purpose,
+    ...(connecting.stage !== "idle" &&
+    connecting.purpose === "workspace" &&
+    connecting.sharedChannels
+      ? { connectingSharedChannels: true }
+      : {}),
     canRetryFinish: heldCodeOnScreen(state) !== undefined,
     disconnecting: state.disconnecting.includes(key),
     disconnectingAccount: state.disconnectingAccount.includes(key),
@@ -626,6 +670,10 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     dmPolicyFailure: dmPolicyFailureOf(failureOf(state, key, "switchingDmPolicy")),
     switchingDmSync: state.switchingDmSync.includes(key),
     dmSyncFailure: dmSyncFailureOf(failureOf(state, key, "switchingDmSync")),
+    switchingSharedChannels: state.switchingSharedChannels.includes(key),
+    sharedChannelsFailure: sharedChannelsFailureOf(
+      failureOf(state, key, "switchingSharedChannels"),
+    ),
   };
 };
 
@@ -651,6 +699,12 @@ const dmSyncFailureOf = (failure: ActionFailure | undefined) =>
         ...(failure.removeCopies === undefined ? {} : { removeCopies: failure.removeCopies }),
         canRetry: failure.canRetry,
       };
+
+/** A failed turn of workspace shared channels as the window gets it, or `null`. */
+const sharedChannelsFailureOf = (failure: ActionFailure | undefined) =>
+  failure === undefined
+    ? null
+    : { notice: failure.notice, enabled: failure.on ?? false, canRetry: failure.canRetry };
 
 /**
  * Whether the Zeke Sync bot's state changed in the workspace's connection

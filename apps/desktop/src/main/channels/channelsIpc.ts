@@ -10,6 +10,7 @@ import {
   ChannelVisibility,
   conversationPeopleLimit,
   distinctUserIds,
+  InviteEmail,
   WorkspaceId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
@@ -42,6 +43,14 @@ const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(onWorkspace));
 const decodeChannel = Schema.decodeUnknownOption(Schema.Struct(onChannel));
 const decodeCreate = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace, name: ChannelName, visibility: ChannelVisibility }),
+);
+const decodeCreateShared = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace,
+    name: ChannelName,
+    visibility: ChannelVisibility,
+    recipientEmail: InviteEmail,
+  }),
 );
 const decodeRename = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, name: ChannelName }));
 const decodePerson = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, userId: UserId }));
@@ -108,6 +117,18 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
     ),
     [IpcChannel.createChannel]: withRequest(decodeCreate, "a new channel", (request) =>
       channels.create(request.accountId, request.workspaceId, request.name, request.visibility),
+    ),
+    [IpcChannel.createSharedChannel]: withRequest(
+      decodeCreateShared,
+      "a new shared channel",
+      (request) =>
+        channels.createShared(
+          request.accountId,
+          request.workspaceId,
+          request.name,
+          request.visibility,
+          request.recipientEmail,
+        ),
     ),
     [IpcChannel.renameChannel]: withRequest(decodeRename, "a channel rename", (request) =>
       channels.rename(request.accountId, request.workspaceId, request.channelId, request.name),

@@ -311,6 +311,15 @@ function ChannelRows({
             history={history}
             unlinkedReason={canManage ? row.unlinkedReason : null}
           />
+          {link?.sharedInvite?.status === "pending" ? (
+            <div className="pl-3.5 text-xs/4 text-muted-foreground wrap-anywhere">
+              Waiting for {link.sharedInvite.recipientEmail} to accept
+            </div>
+          ) : link?.sharedInvite?.status === "declined" ? (
+            <div className="pl-3.5 text-xs/4 text-destructive wrap-anywhere">
+              Invite to {link.sharedInvite.recipientEmail} declined
+            </div>
+          ) : null}
           {link?.bot === undefined ? null : (
             <BotStatus
               state={link.bot}

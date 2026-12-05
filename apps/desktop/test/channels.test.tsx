@@ -456,6 +456,8 @@ const slackView = (connected: boolean): SlackViewEncoded => ({
     dmPolicyFailure: null,
     switchingDmSync: false,
     dmSyncFailure: null,
+    switchingSharedChannels: false,
+    sharedChannelsFailure: null,
     people: null,
     channels: null,
   },
