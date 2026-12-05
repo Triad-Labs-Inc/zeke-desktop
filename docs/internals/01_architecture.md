@@ -1,0 +1,52 @@
+# Architecture
+
+Zeke Desktop splits cleanly into an Electron client (`apps/desktop`) and a Cloudflare Worker service
+(`apps/server`), sharing typed Effect `Schema` contracts (`packages/shared`) and isolating all
+Postgres access inside `packages/db`.
+
+## Ownership boundaries
+
+- **Server (`apps/server`).** Cloudflare Worker serving Better Auth sign-in, HTTP APIs, file
+  uploads/downloads, Slack webhooks, scheduled sweeps, and Cloudflare Queue consumers. Product rules
+  depend on Effect services; Cloudflare bindings live in Layer implementations.
+- **Database (`packages/db`).** Owns Drizzle schema, generated migrations, and all SQL queries.
+  Tables and the raw client stay private so isolation checks cannot be bypassed. `apps/desktop`
+  never imports `@zeke/db`.
+- **Shared contracts (`packages/shared`).** Effect `Schema` definitions for every wire payload and
+  event. Pure helpers with lowercase filenames import **no** Effect so `apps/desktop/src/renderer`
+  can import them without bundling Effect.
+- **Desktop (`apps/desktop`).** Electron main process holds session tokens (`safeStorage`),
+  WebSockets, and the local `node:sqlite` cache. Preload exposes a narrow typed bridge (`src/ipc.ts`).
+  Renderer is plain React + Tailwind + UI SDK with zero logins or direct database access.
+- **Infrastructure (`alchemy.run.ts`).** Declares the Worker, Durable Objects, R2 buckets, Queues,
+  Cron triggers, PlanetScale Postgres, Hyperdrive, and Cloudflare for SaaS routing in one Stack.
+
+## Single source of truth and room scaling
+
+Postgres is the single source of truth for all durable state. A Durable Object `Room` holds only
+ephemeral WebSocket connections, presence/typing state, and cached routing notes, and can be evicted
+at any time while hibernating sockets remain open.
+
+Message `sequence` numbers are allocated per channel by Postgres inside the write transaction, and
+the server tells clients where to connect, so an individual hot channel can later move to its own
+Durable Object room without changing message semantics.
+
+## Environments, secrets, and bundling
+
+- **Database selection (`apps/server/src/serverDatabase.ts`).** Local `alchemy dev` uses Docker
+  Postgres 18 (`127.0.0.1:54320`) via Hyperdrive's `dev` origin; `prod` uses PlanetScale Postgres
+  and runs committed Drizzle migrations during deploy; other preview stages run without a database
+  and report `database: "none"` from `/health`.
+- **Secrets.** Read from Infisical project `zeke-desktop` (`prod` for the deployed `prod` stage,
+  `dev` everywhere else). Optional subsystems (Slack, PostHog email invites) read optional Config
+  values so a developer without those accounts can still run the server locally.
+- **Workspace packages export TypeScript source.** Bundlers include them directly; desktop main and
+  preload set `externalizeDeps: false` (`apps/desktop/electron.vite.config.ts`) so packaged builds
+  ship `out/` with no `node_modules` (desktop dependencies live in `devDependencies`).
+
+## Dependency pinning
+
+Beta/RC packages and packages whose internals we couple to must stay pinned to exact versions and be
+upgraded deliberately: `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`,
+`better-auth`, `@better-auth/*`, and `pdfjs-dist` (whose text-layer CSS is copied into
+`apps/desktop/src/renderer/styles.css`).

@@ -1,0 +1,79 @@
+# Messaging, Retention, and Live Delivery
+
+## Channels and conversations
+
+Channels and direct messages share the `channels` table (`kind = 'channel' | 'conversation'`):
+
+- **Channels** have unique workspace-scoped names and fixed visibility (`public` or `private`).
+  Every workspace has one public `general` channel.
+- **Conversations (DMs)** are private, unnamed, and hold 1 to 9 people (including a person's notes
+  space with only themselves). `channels.people_key` enforces one conversation per fixed set of
+  people in a workspace (supporting both Zeke users and Slack-only/external participants).
+  - `conversation_people` keeps the permanent participant set even after someone leaves the
+    workspace; `channel_members` controls live access (cascading on workspace departure and restored
+    on rejoin).
+  - Adding people creates or opens a _new_ conversation for the larger set (with an explicit choice
+    to copy history or start fresh); the original conversation is never mutated.
+  - Hiding sets `hidden_after_sequence` to the latest sequence so the next message un-hides it with
+    no extra write in the send path.
+
+## Ordering: `sequence` vs `position`
+
+Every message has two monotonic coordinates inside its channel:
+
+- **`sequence`**: Issued strictly by Postgres in the insert transaction. Drives unread marks,
+  `last_read_sequence`, catch-up, and cache gaps.
+- **`position`**: Never-changing chronological display order (`packages/db/src/messagePositions.ts`)
+  so Slack history copied later merges cleanly by timestamp with Zeke messages (Zeke rows take odd
+  values `2 * now_us + 1` clamped upward; copied Slack history rows take even values clamped to
+  `least(2 * ts_us, top_position - 1)` so history never lands past the link boundary). Main list
+  pagination reads by `position`.
+
+## Edits, deletes, threads, reactions, and mentions
+
+- **Edits and deletes** stamp a per-channel monotonic `change` number so desktop clients catch up on
+  mutations incrementally (`?changedAfter=`) without re-fetching whole histories. Deleted parents
+  with replies keep a bodiless tombstone (`This message was deleted.`) until their last reply goes.
+- **Author-only edits** anytime; **deletes** by the author, plus owners/admins in channels (never in
+  DMs).
+- **Threads** keep `reply_count`, `last_reply_at`, `last_reply_sequence`, and recent replier IDs on
+  the parent row, with per-user seen positions in `thread_reads`.
+- **Mentions** (`@person`, `@channel`, `@here`) are parsed through one shared Markdown rule
+  (`packages/shared/src/messageMarkdown.ts` + `mentionClaims.ts`) so code blocks and inline code
+  never trigger mentions. `@name` in a DM never adds or notifies people outside the conversation.
+- **Reactions** support Unicode and workspace custom `:name:` emoji (capped per message), with
+  separate `slack_reactions` rows keyed by Slack person so revoking/re-matching stays idempotent.
+
+## Link previews
+
+Fetched server-side after a message send or edit (`apps/server/src/LinkPreviews.ts`) with strict
+SSRF defenses (`otherSiteFetch.ts` / `publicFetch.ts` checks every redirect hop against private
+ranges and DNS-over-HTTPS, refuses our own zone, skips notes spaces and token-like URLs such as
+reset/verify/magic/login/unsubscribe links or token/code/otp query keys), per-user cross-workspace
+rate limits, and workspace-isolated page caching (`link_preview_pages`).
+
+## Message retention ("Keep messages")
+
+Workspaces default to `forever` and may choose `7d` to `2y`; named channels may override (DMs
+follow the workspace).
+
+- **Postgres clock only:** Every retention cutoff (estimate, hourly sweep, and Slack inbound/history
+  guards) is computed in SQL from Postgres' `now()` — never from JavaScript `Date.now()`.
+- Shortening retention asks for confirmation with an estimate of messages/files to be deleted.
+- The hourly sweep deletes in bounded batches (sharing the sweep's external call budget with R2
+  removals), leaves Slack copies untouched in Slack, and Slack history/live paths refuse to
+  re-import messages older than the active retention cutoff.
+
+## Live delivery (Durable Object `Room`)
+
+One `Room` Durable Object per workspace (`apps/server/src/live/Room.ts`) holds hibernating
+WebSockets:
+
+- **Bodiless notices only:** The room never receives or stores message text; it broadcasts small
+  notices (`channelId`, `sequence`, `change`, typing, presence, unread/settings changes) and clients
+  fetch data through authenticated Worker routes.
+- **Routing notes (`packages/db/src/routingNotes.ts`):** Authoritative membership snapshots handed
+  to the room so private-channel and DM notices reach only authorized sockets.
+- **Presence & rate limits:** Online = connected and active within 5 minutes, else away; guests see
+  presence only for people who share a channel. Fixed-window rate limits (`windowLimits.ts`) guard
+  typing, reactions, link preview fetches, Slack download starts, email invites, and read polls.
