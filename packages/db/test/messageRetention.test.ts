@@ -299,7 +299,9 @@ describe("the estimate", () => {
   it.live(
     "stops counting past the cap and says so",
     () =>
-      atLocalDatabase(
+      // Isolated database: dropping it skips cascading 100k-row DELETEs and
+      // keeps 100k dead tuples out of the shared test database's indexes.
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const channel = yield* createChannel(yield* team.memberOf(team.owner), {
@@ -311,8 +313,8 @@ describe("the estimate", () => {
             channelId: channel.id,
             authorUserId: team.ada,
             count: retentionEstimateCap + 5,
+            ageDays: 10,
           });
-          yield* ageMessagesForTests({ channelId: channel.id, days: 10 });
           const estimate = yield* estimateChannelRetention(
             yield* team.accessOf(team.owner, channel.id),
             "7d",
@@ -325,7 +327,7 @@ describe("the estimate", () => {
           });
         }),
       ),
-    timeout * 3,
+    planTestTimeout,
   );
 });
 
