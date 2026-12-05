@@ -58,7 +58,7 @@ import {
   slackLinks,
   slackPeople,
 } from "../src/schema.ts";
-import { classifyDmLinks, decideDmSyncOnFinish } from "../src/slackDmSync.ts";
+import { classifyDmLinks, decideDmSyncOnFinish } from "../src/slack/slackDmSync.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import {
   conversationPeopleKey,

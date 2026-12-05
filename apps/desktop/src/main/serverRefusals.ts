@@ -184,7 +184,7 @@ export const withRetryAfter = (refusal: SlackFileTryLater, body: unknown): Slack
 /**
  * Our server's refusals, one value each. A call lists the ones its route
  * can answer, and a refusal fails with the one whose tag is in its body
- * (see `failureFor` in `ServerApi.ts`).
+ * (see `failureFor` in `serverApi/transport.ts`).
  */
 // Without the server's sentence: see {@link refusalSentence}.
 export const notAllowed = new WorkspaceActionNotAllowed({ message: "" });

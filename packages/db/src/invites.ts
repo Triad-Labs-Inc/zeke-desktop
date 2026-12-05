@@ -29,7 +29,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
-import { endSlackMatchesOf, SlackPersonMissing } from "./slackPeople.ts";
+import { endSlackMatchesOf, SlackPersonMissing } from "./slack/slackPeople.ts";
 import {
   activeMember,
   addToGeneralChannel,

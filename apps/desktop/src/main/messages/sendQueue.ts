@@ -59,7 +59,7 @@ import { fileViewOf } from "./messageViews.ts";
  *   no connection, a timeout, a 502, 503, 504 or 429 keeps the message
  *   waiting for as long as it takes; any other answer the app does not
  *   expect (a 500, a 413, a body it cannot read, a 403 or 400 without
- *   our server's tag, see `failureFor` in `ServerApi.ts`) counts against
+ *   our server's tag, see `failureFor` in `serverApi/transport.ts`) counts against
  *   the message only while the server answers other calls
  *   ({@link unexpectedAnswerCounts}); while nothing else succeeds it is
  *   taken for the server being down. After {@link maxUnexpectedAnswers}
@@ -393,7 +393,7 @@ const problemSentenceFor = (entry: UnsentMessage) => {
  * The one notice when a channel or workspace turned out to be gone while
  * sending: how many messages were not sent, and where. The window offers
  * the "Messages not sent" dialog beside it, which says why; the channels'
- * own notice stays quiet then (see `refuseAllIn` in `Messages.ts`). `name`
+ * own notice stays quiet then (see `refuseAllIn` in `messagesSender.ts`). `name`
  * is the channel's or the workspace's name as the message kept it, if any
  * (a conversation's is its title after a mark: `placeOfRememberedName`).
  */

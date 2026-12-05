@@ -1,7 +1,7 @@
 import { desktopLinkScheme, desktopSlackLink, slackOAuthCallbackPath } from "@zeke/shared";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
-import type { SlackCallbackOutcome } from "../Slack.ts";
+import type { SlackCallbackOutcome } from "./slackTypes.ts";
 
 /**
  * The page Slack sends the browser back to (the app's redirect URL), in

@@ -172,8 +172,10 @@ again once it is on, and the server refuses an expiring token
   Zeke. A bot post is edited and deleted by the bot, even once its author
   connects; someone who posted as themselves and disconnected is asked to
   connect again to change it. Who posts is decided when the message is
-  written and kept ([slack-bridge.md](slack-bridge.md#writing-to-slack)
-  has the whole table). Untried with a real Slack: the event shape of a
+  written and kept (retrying a post that never reached Slack re-evaluates who
+  posts, whereas retrying one that may have gone keeps its original poster; see
+  [07_slack-bridge.md](../internals/07_slack-bridge.md) and
+  `packages/db/src/slack/slackOutbound.ts`). Untried with a real Slack: the event shape of a
   bot post with a name and a picture, whether `chat.update` keeps them,
   whether a person's own post through our app carries our `app_id`,
   `conversations.join` after a bot post's `not_in_channel`, and which
@@ -306,7 +308,7 @@ events.
 Zeke links new Slack channels by itself, on by default once a workspace
 is connected; an owner or admin turns it off in Settings › Slack. What
 counts as new, and what it does, is the header of
-`packages/db/src/slackAutoSync.ts`. It works with the settings file as it
+`packages/db/src/slack/slackAutoSync.ts`. It works with the settings file as it
 was before it: new channels are then found by the next read of the
 channels (once a day, at Refresh, or when an event makes a read due),
 and a channel the person who connected Slack joins comes through
@@ -416,7 +418,8 @@ The people's tokens have user scopes, and the bot has its own. Why each
 one is there, how to drop the two broad, optional scopes of read marks
 (`channels:write`, `groups:write`) with `SLACK_READ_MARKS=off`, and why
 `groups:write.invites` is optional, is the
-[Scopes section of slack-bridge.md](slack-bridge.md#scopes).
+[Setup](slack-bridge.md#1-setup) and
+[OAuth scopes](slack-bridge.md#5-oauth-scopes) sections of `slack-bridge.md`.
 
 ## Events
 

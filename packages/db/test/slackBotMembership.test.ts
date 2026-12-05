@@ -38,7 +38,7 @@ import { slackChannels, slackLinks, type WorkspaceRole } from "../src/schema.ts"
 import {
   findSlackBotReaderStatement,
   listSlackBotTargetsDueStatement,
-} from "../src/slackBotMembership.ts";
+} from "../src/slack/slackBotMembership.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import {
   analyzePlanDatabase,

@@ -28,7 +28,7 @@ import {
   type SlackAccountNeeded,
   slackReactionAs,
   slackSyncOf,
-} from "./slackOutbound.ts";
+} from "./slack/slackOutbound.ts";
 
 /**
  * Reactions on messages: one `message_reactions` row per message, emoji and

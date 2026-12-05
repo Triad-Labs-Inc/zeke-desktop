@@ -1,5 +1,5 @@
 import { Config, Effect, Option, Redacted } from "effect";
-import type { SlackSetUp } from "../Slack.ts";
+import type { SlackSetUp } from "./slackTypes.ts";
 import { readTokenKeyBytes, tokenKeyConfigName } from "./slackTokens.ts";
 
 /**

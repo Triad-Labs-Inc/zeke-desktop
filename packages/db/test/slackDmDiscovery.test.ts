@@ -31,7 +31,7 @@ import {
   startSlackConnectAttempt,
   stopSlackDmSync,
 } from "../src/index.ts";
-import { planDmParticipants } from "../src/slackDmPlan.ts";
+import { planDmParticipants } from "../src/slack/slackDmPlan.ts";
 import {
   channels,
   messageFiles,

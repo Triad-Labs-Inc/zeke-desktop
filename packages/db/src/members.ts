@@ -19,8 +19,8 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
-import { takeSlackTokensOf } from "./slackConnections.ts";
-import { endSlackMatchesOf } from "./slackPeople.ts";
+import { takeSlackTokensOf } from "./slack/slackConnections.ts";
+import { endSlackMatchesOf } from "./slack/slackPeople.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
