@@ -76,6 +76,7 @@ const personRow = (input: {
   email: null,
   emailTold: false,
   fullMember: !(input.isExternal ?? false),
+  isGuest: false,
   imageUrl: null,
 });
 

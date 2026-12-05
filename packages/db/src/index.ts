@@ -143,6 +143,12 @@ export {
   type WorkspaceInviteDetails,
   WorkspaceInviteNotFound,
 } from "./invites.ts";
+export {
+  type CreatedSlackInvite,
+  type CreatedWorkspaceSlackInvites,
+  createWorkspaceSlackInvites,
+  type SlackInviteRecipient,
+} from "./slack/slackInvites.ts";
 export type {
   ChannelMessage,
   ChannelMessageEvent,

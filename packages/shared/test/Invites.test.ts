@@ -16,10 +16,13 @@ import {
   InviteResent,
   maxEmailInvitesPerBatch,
   SendEmailInvitesRequest,
+  SendSlackInvitesRequest,
+  SlackInvitesSent,
   workspaceEmailInvitesPath,
   workspaceInvitePath,
   workspaceInviteResendPath,
   workspaceInvitesPath,
+  workspaceSlackInvitesPath,
 } from "../src/index.ts";
 
 const fails = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -45,6 +48,10 @@ describe("the invite paths", () => {
       `/api/workspaces/${workspaceId}/invites/email`,
     );
     assert.strictEqual(
+      workspaceSlackInvitesPath(workspaceId),
+      `/api/workspaces/${workspaceId}/invites/slack`,
+    );
+    assert.strictEqual(
       workspaceInviteResendPath(workspaceId, inviteId),
       `/api/workspaces/${workspaceId}/invites/${inviteId}/resend`,
     );
@@ -52,6 +59,10 @@ describe("the invite paths", () => {
 
   it("percent-encode every value into its own segment", () => {
     assert.strictEqual(workspaceInvitesPath("a/b?c"), "/api/workspaces/a%2Fb%3Fc/invites");
+    assert.strictEqual(
+      workspaceSlackInvitesPath("a/b?c"),
+      "/api/workspaces/a%2Fb%3Fc/invites/slack",
+    );
     assert.strictEqual(
       workspaceInvitePath("a/b", "../x#y"),
       "/api/workspaces/a%2Fb/invites/..%2Fx%23y",
@@ -229,6 +240,28 @@ describe("the invite responses", () => {
           ),
           resent,
         );
+        const slackEmailInvite = { ...emailInvite, forSlackPerson: true } as const;
+        const slackSent = {
+          _tag: "SlackInvitesSent",
+          sent: [slackEmailInvite],
+          alreadyMembers: ["Bob Example"],
+          noEmail: ["No Mail"],
+          duplicateEmail: ["Alice Second Account"],
+          failed: [
+            {
+              slackPersonId: inviteId,
+              name: "Carol Example",
+              message: "Couldn't send now, try again later.",
+            },
+          ],
+          invites: [slackEmailInvite],
+        } as const;
+        assert.deepStrictEqual(
+          yield* Schema.encodeEffect(SlackInvitesSent)(
+            yield* Schema.decodeEffect(SlackInvitesSent)(slackSent),
+          ),
+          slackSent,
+        );
       }),
   );
 });
@@ -275,6 +308,83 @@ describe("SendEmailInvitesRequest", () => {
             guestAccessEndsAt: "2026-12-01T00:00:00Z",
           }),
         );
+      }),
+  );
+});
+
+describe("SendSlackInvitesRequest", () => {
+  const decode = Schema.decodeUnknownEffect(SendSlackInvitesRequest);
+
+  it.effect("accepts 1 to 50 Slack people with per-person roles and optional guest end dates", () =>
+    Effect.gen(function* () {
+      const decoded = yield* decode({
+        people: [
+          { slackPersonId: inviteId, role: "member", guestAccessEndsAt: null },
+          {
+            slackPersonId: workspaceId,
+            role: "guest",
+            guestAccessEndsAt: "2026-12-01T00:00:00Z",
+          },
+        ],
+      });
+      assert.strictEqual(decoded.people.length, 2);
+      assert.strictEqual(decoded.people[0]?.role, "member");
+      assert.isDefined(decoded.people[1]?.guestAccessEndsAt);
+
+      const maxBatch = Array.from({ length: maxEmailInvitesPerBatch }, () => ({
+        slackPersonId: crypto.randomUUID(),
+        role: "admin" as const,
+      }));
+      assert.strictEqual((yield* decode({ people: maxBatch })).people.length, 50);
+    }),
+  );
+
+  it.effect(
+    "refuses empty, oversized, non-UUID ids, owner role, non-guest end dates, or unstorable dates",
+    () =>
+      Effect.gen(function* () {
+        yield* fails(decode({ people: [] }));
+        const overMax = Array.from({ length: maxEmailInvitesPerBatch + 1 }, () => ({
+          slackPersonId: crypto.randomUUID(),
+          role: "member" as const,
+        }));
+        yield* fails(decode({ people: overMax }));
+        yield* fails(decode({ people: [{ slackPersonId: "not-a-uuid", role: "member" }] }));
+        yield* fails(decode({ people: [{ slackPersonId: inviteId, role: "owner" }] }));
+        yield* fails(
+          decode({
+            people: [
+              {
+                slackPersonId: inviteId,
+                role: "member",
+                guestAccessEndsAt: "2026-12-01T00:00:00Z",
+              },
+            ],
+          }),
+        );
+        yield* fails(
+          decode({
+            people: [
+              {
+                slackPersonId: inviteId,
+                role: "admin",
+                guestAccessEndsAt: "2026-12-01T00:00:00Z",
+              },
+            ],
+          }),
+        );
+        for (const guestAccessEndsAt of unstorableDates) {
+          yield* fails(
+            decode({
+              people: [{ slackPersonId: inviteId, role: "guest", guestAccessEndsAt }],
+            }),
+          );
+        }
+        for (const guestAccessEndsAt of storableEdgeDates) {
+          yield* decode({
+            people: [{ slackPersonId: inviteId, role: "guest", guestAccessEndsAt }],
+          });
+        }
       }),
   );
 });

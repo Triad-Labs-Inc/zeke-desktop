@@ -828,26 +828,33 @@ describe("the Members and Apps tabs' routes", () => {
 
           const members = yield* expectJson(yield* tabOf({ tab: "members" }), 200, SlackPeoplePage);
           assert.strictEqual(members.tab, "members");
-          // No app, no partner, no guest of either kind, no one deactivated.
+          // Full members and Slack guests (single- and multi-channel); no app,
+          // no partner, no unjoined invitee, no one deactivated.
           assert.deepStrictEqual(namesOf(members), [
             "Ada Example",
             "Eve Example",
+            "Gum Example",
+            "Gus Example",
             "linus",
             "Mary Example",
             "Nomail Example",
           ]);
+          const memberByName = new Map(members.people.map((person) => [person.name, person]));
+          assert.isTrue(memberByName.get("Gus Example")?.isGuest);
+          assert.isTrue(memberByName.get("Gum Example")?.isGuest);
+          assert.isFalse(memberByName.get("Ada Example")?.isGuest);
           // Ada and Linus by email; Mary, a Zeke guest, by email too.
           assert.deepStrictEqual(members.counts, {
-            all: 5,
+            all: 7,
             inZeke: 3,
             invited: 0,
-            notInZeke: 2,
+            notInZeke: 4,
           });
           const apps = yield* expectJson(yield* tabOf({ tab: "apps" }), 200, SlackPeoplePage);
           assert.deepStrictEqual(namesOf(apps), ["Alerts Example"]);
           assert.isUndefined(apps.counts);
           const connection = yield* getConnection(team, team.grace);
-          assert.strictEqual(connection.people?.members, 5);
+          assert.strictEqual(connection.people?.members, 7);
           assert.strictEqual(connection.people?.apps, 1);
 
           // Invite to Zeke from Nomail's row: Invited, and the apps are told.
@@ -872,10 +879,10 @@ describe("the Members and Apps tabs' routes", () => {
           assert.deepStrictEqual(namesOf(invited), ["Nomail Example"]);
           assert.isTrue(invited.people[0]?.invited);
           assert.deepStrictEqual(invited.counts, {
-            all: 5,
+            all: 7,
             inZeke: 3,
             invited: 1,
-            notInZeke: 1,
+            notInZeke: 3,
           });
           assert.deepStrictEqual(
             namesOf(
@@ -885,7 +892,7 @@ describe("the Members and Apps tabs' routes", () => {
                 SlackPeoplePage,
               ),
             ),
-            ["Eve Example"],
+            ["Eve Example", "Gum Example", "Gus Example"],
           );
           // A link for someone off the roster (another company's) or unknown
           // is refused with one answer, and nothing is made or told.

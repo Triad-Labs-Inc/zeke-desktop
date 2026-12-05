@@ -1,4 +1,4 @@
-import { canMatchSlackPeople } from "@zeke/shared/workspacePermissions";
+import { canManageInvites, canMatchSlackPeople } from "@zeke/shared/workspacePermissions";
 import { and, eq, ne, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -149,6 +149,12 @@ export interface SlackPersonInput {
    * missing email does.
    */
   readonly fullMember: boolean | null;
+  /**
+   * Whether Slack says they are a Slack guest (`is_restricted` or
+   * `is_ultra_restricted`, and not `is_invited_user`: `slack_people.is_guest`),
+   * or `null` when this read does not say: the stored value then stays.
+   */
+  readonly isGuest: boolean | null;
 }
 
 /** No such Slack person to match here, or one never matched (an app, another company's, deleted). */
@@ -230,6 +236,7 @@ const toRow = (workspaceId: string, person: SlackPersonInput) => {
     companyName: cleanOptional(person.companyName, slackPersonNameMaxLength),
     deleted: person.deleted,
     fullMember: person.fullMember,
+    isGuest: person.isGuest,
     match: "none" as const,
     adminUnmatched: false,
     // Not a column: whether this read says the email (`SlackPersonInput`).
@@ -284,9 +291,10 @@ const renamed = sql`((${slackPeople.name}, ${slackPeople.displayName}, ${slackPe
 
 /**
  * What a read may leave out and the row then keeps (a company name,
- * whether a full member) changed: only when the read told it.
+ * whether a full member, whether a Slack guest) changed: only when the read
+ * told it.
  */
-const changedWhenTold = sql`((excluded.company_name is not null and excluded.company_name is distinct from ${slackPeople.companyName}) or (excluded.full_member is not null and excluded.full_member is distinct from ${slackPeople.fullMember}))`;
+const changedWhenTold = sql`((excluded.company_name is not null and excluded.company_name is distinct from ${slackPeople.companyName}) or (excluded.full_member is not null and excluded.full_member is distinct from ${slackPeople.fullMember}) or (excluded.is_guest is not null and excluded.is_guest is distinct from ${slackPeople.isGuest}))`;
 
 const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: boolean) => {
   const emailMatchKept = emailTold
@@ -317,6 +325,7 @@ const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: 
         deleted: sql`excluded.deleted`,
         // Not told (`null`): the stored fact stays.
         fullMember: sql`coalesce(excluded.full_member, ${slackPeople.fullMember})`,
+        isGuest: sql`coalesce(excluded.is_guest, ${slackPeople.isGuest})`,
         // A told email other than the stored one (or none now) ends an email
         // match at once, not at the next rematch.
         matchedUserId: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.matchedUserId} end`,
@@ -721,8 +730,9 @@ export const saveSlackPersonFromEvent = (input: {
           .select({
             matchedUserId: slackPeople.matchedUserId,
             match: slackPeople.match,
-            onRoster: sql<boolean>`${isSlackRosterMember}`,
+            onRoster: sql<boolean | null>`${isSlackRosterMember}`,
             listedApp: sql<boolean>`${isSlackListedApp}`,
+            isGuest: slackPeople.isGuest,
           })
           .from(slackPeople)
           .where(
@@ -745,7 +755,9 @@ export const saveSlackPersonFromEvent = (input: {
         const matchChanged =
           before?.matchedUserId !== after?.matchedUserId || before?.match !== after?.match;
         const listedChanged =
-          before?.onRoster !== after?.onRoster || before?.listedApp !== after?.listedApp;
+          Boolean(before?.onRoster) !== Boolean(after?.onRoster) ||
+          Boolean(before?.listedApp) !== Boolean(after?.listedApp) ||
+          (Boolean(after?.onRoster) && (before?.isGuest === true) !== (after?.isGuest === true));
         return {
           workspaceId: connected.workspaceId,
           shownChanged: matchChanged || listedChanged || written.some((entry) => entry.isNew),
@@ -863,7 +875,7 @@ export const matchSlackPerson = (
           input.choice,
           namedActive,
         );
-        const [row] = yield* peopleWithMembers(tx)
+        const [row] = yield* peopleWithMembers(tx, canManageInvites(actor.role))
           .where(eq(slackPeople.id, person.id))
           .pipe(Effect.mapError(toDatabaseError));
         if (row === undefined) {

@@ -542,14 +542,30 @@ export const SlackPerson = Schema.Struct({
    * leaves it out.
    */
   invited: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Whether Slack marks this person as a Slack guest (single- or
+   * multi-channel). Optional: a server before it leaves it out.
+   */
+  isGuest: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Whether Zeke has a confirmed Slack email on file for this person (so an
+   * owner or admin can email them an invite). Sent only to owners and admins.
+   */
+  hasEmail: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The newest live email invite id for this Slack person while unmatched
+   * (so an owner or admin can resend it). Sent only to owners and admins.
+   */
+  emailInviteId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type SlackPerson = typeof SlackPerson.Type;
 
 /**
  * The people tab a page lists (`?tab=`): the connected Slack workspace's
- * own active members (`members`: no app, no one of another company, no
- * guest, no one deactivated) or its apps and bots (`apps`).
+ * own active members and Slack guests (`members`: no app, no one of another
+ * company, no unjoined invitee, no one deactivated) or its apps and bots
+ * (`apps`).
  */
 export const SlackPeopleTab = Schema.Literals(slackPeopleTabs);
 

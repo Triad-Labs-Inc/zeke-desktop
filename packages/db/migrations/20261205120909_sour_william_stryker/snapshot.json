@@ -1,0 +1,79 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "33ee3879-a7da-4a6f-adb6-7970a2f9eb50",
+  "prevIds": [
+    "8d9f39c7-7074-415f-9720-8165d658faaa",
+    "59a21d2b-824c-4547-842a-3ab4627024e6"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people",
+        "is_guest"
+      ],
+      "writes": [
+        "s|col|public.slack_people.is_guest",
+        "n|col|public.slack_people.is_guest",
+        "e|col|public.slack_people.is_guest"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_people",
+        "slack_people_roster_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_people_roster_idx",
+        "n|idx|public.slack_people_roster_idx",
+        "e|idx|public.slack_people_roster_idx",
+        "n|rel|public.slack_people_roster_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public",
+        "n|col|public.slack_people.workspace_id",
+        "n|col|public.slack_people.sort_key",
+        "n|col|public.slack_people.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "e27cbf1256c6d49b"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "is_guest",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"slack_people_roster_idx\"]",
+      "set": {
+        "where": "(\"kind\" = 'person' and not \"is_external\" and not \"deleted\" and (\"full_member\" or \"is_guest\"))"
+      }
+    }
+  ]
+}

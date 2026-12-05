@@ -106,6 +106,7 @@ describe("@zeke/db exports", () => {
       "createWorkspace",
       "createWorkspaceEmailInvites",
       "createWorkspaceInvite",
+      "createWorkspaceSlackInvites",
       "customEmojiStoringMinutes",
       "deleteExpiredMessages",
       "deleteMessage",

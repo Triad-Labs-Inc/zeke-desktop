@@ -19,6 +19,7 @@ import {
   claimSlackPeopleRead,
   createWorkspace,
   createWorkspaceInvite,
+  createWorkspaceSlackInvites,
   disconnectOwnSlackAccount,
   disconnectSlackWorkspace,
   findSlackConnection,
@@ -158,6 +159,7 @@ const person = (
   deleted: false,
   emailTold: true,
   fullMember: true,
+  isGuest: false,
   ...fields,
 });
 
@@ -829,7 +831,7 @@ const namesOf = (rows: { readonly people: ReadonlyArray<{ readonly name: string 
 
 describe("the Members and Apps tabs", () => {
   it.live(
-    "lists the roster without apps, guests, invitees, unread people, other companies or the deactivated, with its filter and counts",
+    "lists full members and Slack guests without apps, invitees, unread people, other companies or the deactivated, with its filter, counts, hasEmail and emailInviteId",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -844,15 +846,20 @@ describe("the Members and Apps tabs", () => {
           yield* readPages(team.workspaceId, [
             [
               person("U0000ADA01", { name: "Ada Example", email: yield* emailOf(inZeke) }),
-              person("U0000BEA01", { name: "Bea Example" }),
+              person("U0000BEA01", { name: "Bea Example", email: "bea@example.invalid" }),
               person("U0000CAL01", { name: "Cal Example" }),
-              person("U0000DEE01", { name: "Dee Example" }),
+              person("U0000DEE01", { name: "Dee Example", email: "dee@example.invalid" }),
               // Never told (a person kept while not read yet, a row from
               // before the column): off the roster until a read tells.
-              person("U0000OLD01", { name: "Old Example", fullMember: null }),
-              // A guest, and an invitee who has not joined.
-              person("U0000GUS01", { name: "Gus Guest", fullMember: false }),
-              person("U0000IVY01", { name: "Ivy Invitee", fullMember: false }),
+              person("U0000OLD01", { name: "Old Example", fullMember: null, isGuest: null }),
+              // A Slack guest (on the roster) and an unjoined invitee (stays off).
+              person("U0000GUS01", {
+                name: "Gus Guest",
+                fullMember: false,
+                isGuest: true,
+                email: "gus@example.invalid",
+              }),
+              person("U0000IVY01", { name: "Ivy Invitee", fullMember: false, isGuest: false }),
               person("U0000EXT01", {
                 name: "Ext Example",
                 isExternal: true,
@@ -886,9 +893,8 @@ describe("the Members and Apps tabs", () => {
               limit: 50,
             });
 
-          // A link made for Cal from their row, which works once; one for
-          // someone off the roster is refused; one for Bea, revoked, no
-          // longer counts.
+          // A copyable link for Cal, an email invite for Gus Guest, a revoked
+          // link for Bea, and a refused link for off-roster people (Ext, Ivy).
           const idOf = new Map(
             (yield* page({ listing: "everyone" })).people.map((row) => [row.name, row.id]),
           );
@@ -900,13 +906,39 @@ describe("the Members and Apps tabs", () => {
             slackPersonId: idOf.get("Cal Example") ?? null,
           });
           assert.strictEqual(forCal.slackPersonId, idOf.get("Cal Example"));
-          const forExt = yield* createWorkspaceInvite(owner, {
-            role: "member",
-            codeHash: `code-${crypto.randomUUID()}`,
-            guestAccessEndsAt: null,
-            slackPersonId: idOf.get("Ext Example") ?? null,
-          }).pipe(Effect.flip);
-          assert.instanceOf(forExt, SlackPersonMissing, "only a person of the roster");
+          const gusId = idOf.get("Gus Guest") ?? "";
+          const forGusFirst = yield* createWorkspaceSlackInvites(owner, {
+            people: [
+              {
+                slackPersonId: gusId,
+                role: "guest",
+                guestAccessEndsAt: null,
+                codeHash: `code-${crypto.randomUUID()}`,
+              },
+            ],
+          });
+          const forGusSecond = yield* createWorkspaceSlackInvites(owner, {
+            people: [
+              {
+                slackPersonId: gusId,
+                role: "guest",
+                guestAccessEndsAt: null,
+                codeHash: `code-${crypto.randomUUID()}`,
+              },
+            ],
+          });
+          const gusLatestInviteId = forGusSecond.created[0]?.invite.id ?? null;
+          assert.isNotNull(gusLatestInviteId);
+          assert.notStrictEqual(forGusFirst.created[0]?.invite.id, gusLatestInviteId);
+          for (const offRoster of ["Ext Example", "Ivy Invitee"]) {
+            const refused = yield* createWorkspaceInvite(owner, {
+              role: "member",
+              codeHash: `code-${crypto.randomUUID()}`,
+              guestAccessEndsAt: null,
+              slackPersonId: idOf.get(offRoster) ?? null,
+            }).pipe(Effect.flip);
+            assert.instanceOf(refused, SlackPersonMissing, `${offRoster} stays off the roster`);
+          }
           const forBea = yield* createWorkspaceInvite(owner, {
             role: "member",
             codeHash: `code-${crypto.randomUUID()}`,
@@ -939,19 +971,35 @@ describe("the Members and Apps tabs", () => {
             "Bea Example",
             "Cal Example",
             "Dee Example",
+            "Gus Guest",
           ]);
-          assert.deepStrictEqual(members.counts, { all: 4, inZeke: 1, invited: 1, notInZeke: 2 });
+          assert.deepStrictEqual(members.counts, { all: 5, inZeke: 1, invited: 2, notInZeke: 2 });
           const rows = new Map(members.people.map((row) => [row.name, row]));
           assert.strictEqual(rows.get("Ada Example")?.match?.userId, inZeke);
           assert.isFalse(rows.get("Ada Example")?.invited);
+          assert.isFalse(rows.get("Ada Example")?.isGuest);
+          assert.isTrue(rows.get("Ada Example")?.hasEmail);
+          assert.isNull(rows.get("Ada Example")?.emailInviteId);
+          // Copyable link: invited is true, emailInviteId is null; Cal has no email.
           assert.isTrue(rows.get("Cal Example")?.invited);
+          assert.isFalse(rows.get("Cal Example")?.hasEmail);
+          assert.isNull(rows.get("Cal Example")?.emailInviteId);
+          // Email invite to a Slack guest: isGuest, hasEmail, invited, and newest emailInviteId.
+          assert.isTrue(rows.get("Gus Guest")?.isGuest);
+          assert.isTrue(rows.get("Gus Guest")?.hasEmail);
+          assert.isTrue(rows.get("Gus Guest")?.invited);
+          assert.strictEqual(rows.get("Gus Guest")?.emailInviteId, gusLatestInviteId);
+          // Bea's link was revoked.
           assert.isFalse(rows.get("Bea Example")?.invited);
+          assert.isTrue(rows.get("Bea Example")?.hasEmail);
+          assert.isNull(rows.get("Bea Example")?.emailInviteId);
 
           assert.deepStrictEqual(namesOf(yield* page({ listing: "members", filter: "inZeke" })), [
             "Ada Example",
           ]);
           assert.deepStrictEqual(namesOf(yield* page({ listing: "members", filter: "invited" })), [
             "Cal Example",
+            "Gus Guest",
           ]);
           assert.deepStrictEqual(
             namesOf(yield* page({ listing: "members", filter: "notInZeke" })),
@@ -960,7 +1008,7 @@ describe("the Members and Apps tabs", () => {
           // The filter counts the whole roster, whatever the search.
           const searched = yield* page({ listing: "members", query: "bea" });
           assert.deepStrictEqual(namesOf(searched), ["Bea Example"]);
-          assert.strictEqual(searched.counts?.all, 4);
+          assert.strictEqual(searched.counts?.all, 5);
           // A next page carries no counts.
           const next = yield* listSlackPeople(owner, {
             listing: { kind: "members", filter: "all" },
@@ -981,7 +1029,7 @@ describe("the Members and Apps tabs", () => {
 
           const summary = yield* findSlackPeopleSummary(owner);
           assert.strictEqual(summary.count, 10);
-          assert.strictEqual(summary.members, 4);
+          assert.strictEqual(summary.members, 5);
           assert.strictEqual(summary.apps, 2);
 
           // Cal joins with the link: it is spent, so no one else gets in
@@ -998,13 +1046,21 @@ describe("the Members and Apps tabs", () => {
             teamId,
             person: person("U0000CAL01", { name: "Cal Example", email: yield* emailOf(cal) }),
           });
+          // Matching Gus to an active member clears emailInviteId even while an email invite is live.
+          const gusUser = yield* team.add("Gus", "guest");
+          yield* matchSlackPerson(owner, {
+            personId: gusId,
+            choice: { kind: "member", userId: gusUser },
+          });
           const afterJoin = yield* page({ listing: "members" });
           assert.deepStrictEqual(afterJoin.counts, {
-            all: 4,
-            inZeke: 2,
+            all: 5,
+            inZeke: 3,
             invited: 0,
             notInZeke: 2,
           });
+          const gusAfter = afterJoin.people.find((row) => row.name === "Gus Guest");
+          assert.isNull(gusAfter?.emailInviteId);
         }),
       ),
   );
@@ -1047,50 +1103,72 @@ describe("the Members and Apps tabs", () => {
     ),
   );
 
-  it.live("keeps the full-member fact a read does not tell, and says when the roster changes", () =>
-    atLocalDatabase(
-      Effect.gen(function* () {
-        const team = yield* makeTeam;
-        const teamId = newTeamId();
-        yield* connect(team, team.owner, {
-          purpose: "workspace",
-          teamId,
-          slackUserId: "U0000OWN01",
-        });
-        yield* readPages(team.workspaceId, [
-          [person("U0000GUS01", { name: "Gus", fullMember: false })],
-        ]);
-        const owner = yield* team.memberOf(team.owner);
-        const roster = () =>
-          listSlackPeople(owner, {
-            listing: { kind: "members", filter: "all" },
-            query: "",
-            after: null,
-            limit: 50,
-          }).pipe(Effect.map(namesOf));
-        assert.deepStrictEqual(yield* roster(), []);
-        // Not told (a read that leaves the flags out): still not a full member.
-        const untold = yield* saveSlackPersonFromEvent({
-          teamId,
-          person: person("U0000GUS01", { name: "Gus", fullMember: null }),
-        });
-        assert.isFalse(untold?.shownChanged);
-        assert.deepStrictEqual(yield* roster(), []);
-        // Told a full member (made one in Slack): on the roster.
-        const promoted = yield* saveSlackPersonFromEvent({
-          teamId,
-          person: person("U0000GUS01", { name: "Gus", fullMember: true }),
-        });
-        assert.isTrue(promoted?.shownChanged);
-        assert.deepStrictEqual(yield* roster(), ["Gus"]);
-        // A whole read's page that does not tell keeps it too.
-        yield* requestSlackPeopleRefresh(owner);
-        yield* readPages(team.workspaceId, [
-          [person("U0000GUS01", { name: "Gus", fullMember: null })],
-        ]);
-        assert.deepStrictEqual(yield* roster(), ["Gus"]);
-      }),
-    ),
+  it.live(
+    "keeps the full-member and guest facts a read does not tell, and says when the roster changes",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const teamId = newTeamId();
+          yield* connect(team, team.owner, {
+            purpose: "workspace",
+            teamId,
+            slackUserId: "U0000OWN01",
+          });
+          yield* readPages(team.workspaceId, [
+            [person("U0000GUS01", { name: "Gus", fullMember: false, isGuest: false })],
+          ]);
+          const owner = yield* team.memberOf(team.owner);
+          const roster = () =>
+            listSlackPeople(owner, {
+              listing: { kind: "members", filter: "all" },
+              query: "",
+              after: null,
+              limit: 50,
+            });
+          assert.deepStrictEqual(namesOf(yield* roster()), []);
+          // Not told (a read that leaves the flags out): still off the roster.
+          const untold = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", { name: "Gus", fullMember: null, isGuest: null }),
+          });
+          assert.isFalse(untold?.shownChanged);
+          assert.deepStrictEqual(namesOf(yield* roster()), []);
+          // Joins as a Slack guest: appears on the roster with isGuest: true.
+          const asGuest = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", { name: "Gus", fullMember: false, isGuest: true }),
+          });
+          assert.isTrue(asGuest?.shownChanged);
+          const guestPage = yield* roster();
+          assert.deepStrictEqual(namesOf(guestPage), ["Gus"]);
+          assert.isTrue(guestPage.people[0]?.isGuest);
+          // Untold read keeps isGuest: true.
+          const untoldGuest = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", { name: "Gus", fullMember: null, isGuest: null }),
+          });
+          assert.isFalse(untoldGuest?.shownChanged);
+          assert.isTrue((yield* roster()).people[0]?.isGuest);
+          // Promoted to a full member: stays on roster, isGuest flips to false, shownChanged: true.
+          const promoted = yield* saveSlackPersonFromEvent({
+            teamId,
+            person: person("U0000GUS01", { name: "Gus", fullMember: true, isGuest: false }),
+          });
+          assert.isTrue(promoted?.shownChanged);
+          const promotedPage = yield* roster();
+          assert.deepStrictEqual(namesOf(promotedPage), ["Gus"]);
+          assert.isFalse(promotedPage.people[0]?.isGuest);
+          // A whole read's page that does not tell keeps it too.
+          yield* requestSlackPeopleRefresh(owner);
+          yield* readPages(team.workspaceId, [
+            [person("U0000GUS01", { name: "Gus", fullMember: null, isGuest: null })],
+          ]);
+          const afterRefresh = yield* roster();
+          assert.deepStrictEqual(namesOf(afterRefresh), ["Gus"]);
+          assert.isFalse(afterRefresh.people[0]?.isGuest);
+        }),
+      ),
   );
 
   it.live(
@@ -1100,15 +1178,16 @@ describe("the Members and Apps tabs", () => {
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const drizzle = drizzleOf(yield* Database);
-          // Many people off the roster (people of another company, guests,
-          // the deactivated) and few on it, few apps: each tab's own index
-          // wins clearly over the index of every person.
+          // Many people off the roster (people of another company, invitees,
+          // the deactivated) and few on it (full members and Slack guests),
+          // few apps: each tab's own index wins clearly over the index of
+          // every person.
           yield* drizzle.execute(
             sql`insert into slack_people (workspace_id, slack_user_id, name, sort_key, kind,
-              is_external, deleted, full_member, match, admin_unmatched)
+              is_external, deleted, full_member, is_guest, match, admin_unmatched)
             select ${team.workspaceId}::uuid, 'U0000PLAN' || n, 'Plan ' || n, 'plan ' || n,
               case when n <= 10 then 'app' else 'person' end,
-              n > 40 and n % 3 = 0, n > 40 and n % 3 = 1, n <= 40,
+              n > 50 and n % 3 = 0, n > 50 and n % 3 = 1, n <= 40, n > 40 and n <= 50,
               'none', false
             from generate_series(1, 2000) as n`,
           );
@@ -1122,12 +1201,17 @@ describe("the Members and Apps tabs", () => {
                 return JSON.stringify(result.rows);
               }),
             );
-          const page = (listing: "members" | "apps", filter: "all" | "notInZeke") =>
+          const page = (
+            listing: "members" | "apps",
+            filter: "all" | "notInZeke",
+            includeInviteDetails = true,
+          ) =>
             peoplePageQuery(drizzle, team.workspaceId, {
               listing: listing === "members" ? { kind: "members", filter } : { kind: "apps" },
               query: "",
               after: null,
               limit: 50,
+              includeInviteDetails,
             });
           assert.include(
             yield* explain(page("members", "all")),

@@ -6,12 +6,15 @@ import {
   requestSlackPeopleRefresh,
   saveSlackPersonFromEvent,
   type SlackPeopleListing,
+  type SlackPersonRow,
   type WorkspaceMember,
 } from "@zeke/db";
 import {
+  canManageInvites,
   type MatchSlackPersonRequest,
   MemberNotFound,
   SlackMatchTaken,
+  type SlackPerson,
   SlackPersonNotFound,
 } from "@zeke/shared";
 import { Effect, Option } from "effect";
@@ -45,6 +48,20 @@ const matchTaken = new SlackMatchTaken({
 
 const matchMemberNotFound = new MemberNotFound({
   message: "That person is not a member of this workspace.",
+});
+
+/** Projects a DB person row to the wire shape; invite fields stay hidden from non-admins. */
+const toSlackPerson = (row: SlackPersonRow, includeInviteInfo: boolean): SlackPerson => ({
+  id: row.id,
+  name: row.name,
+  kind: row.kind,
+  company: row.company,
+  external: row.external,
+  match: row.match,
+  pinned: row.pinned,
+  invited: row.invited,
+  isGuest: row.isGuest,
+  ...(includeInviteInfo ? { hasEmail: row.hasEmail, emailInviteId: row.emailInviteId } : {}),
 });
 
 export interface SlackPeopleServiceDeps {
@@ -98,9 +115,10 @@ export const makeSlackPeopleService = (deps: SlackPeopleServiceDeps) => {
       if (page.rematched) {
         yield* afterMatchChanged(member.workspaceId);
       }
+      const includeInviteInfo = canManageInvites(member.role);
       return {
         _tag: "SlackPeoplePage" as const,
-        people: page.people,
+        people: page.people.map((row) => toSlackPerson(row, includeInviteInfo)),
         nextCursor: page.next === null ? null : encodePeopleCursor(page.next),
         matchedUserIds: page.matchedUserIds,
         // Only for a request that named a tab: an answer to an app before
@@ -127,6 +145,10 @@ export const makeSlackPeopleService = (deps: SlackPeopleServiceDeps) => {
   ) =>
     run(matchSlackPerson(member, input)).pipe(
       Effect.tap(() => afterMatchChanged(member.workspaceId)),
+      Effect.map((result) => ({
+        ...result,
+        person: toSlackPerson(result.person, canManageInvites(member.role)),
+      })),
       Effect.catchTags({
         ...writeFailures,
         SlackPersonMissing: () => Effect.fail(personNotFound),

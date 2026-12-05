@@ -1,5 +1,5 @@
 import type { SlackMembersCounts, SlackMembersFilter } from "@zeke/shared";
-import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
+import { canManageInvites, canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -88,10 +88,11 @@ export const peoplePageQuery = (
     readonly query: string;
     readonly after: SlackPeopleCursor | null;
     readonly limit: number;
+    readonly includeInviteDetails: boolean;
   },
 ) => {
   const { after, query } = input;
-  return peopleWithMembers(drizzle)
+  return peopleWithMembers(drizzle, input.includeInviteDetails)
     .where(
       and(
         eq(slackPeople.workspaceId, workspaceId),
@@ -277,6 +278,7 @@ export const listSlackPeople = (
       query,
       after: input.after,
       limit: input.limit,
+      includeInviteDetails: canManageInvites(member.role),
     }).pipe(Effect.mapError(toDatabaseError));
     const page = rows.slice(0, input.limit);
     const last = page.at(-1);
