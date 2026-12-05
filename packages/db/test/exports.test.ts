@@ -85,6 +85,7 @@ describe("@zeke/db exports", () => {
       "applySlackChannelEvent",
       "canInviteSlackBot",
       "changeMemberRole",
+      "channelDocuments",
       "checkDatabase",
       "claimLinkPreviewPages",
       "claimSlackChannelsRead",
