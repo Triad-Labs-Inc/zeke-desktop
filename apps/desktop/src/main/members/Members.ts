@@ -19,6 +19,11 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { Clock, Context, DateTime, Effect, Layer, Ref, Result, Schema, Semaphore } from "effect";
+import {
+  inviteGoneNotice,
+  resendCancelledSuffix,
+  slackPersonGoneNotice,
+} from "../../memberNotices.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
 import { type MembersCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
@@ -26,6 +31,7 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   addCreatedInvite,
   clearEmailInviteOutcome,
+  clearSlackInviteOutcome,
   endOfLocalDay,
   finishLoad,
   followSelection,
@@ -37,6 +43,8 @@ import {
   noMembers,
   pickableEndYears,
   recordEmailInvitesSent,
+  recordSlackInvitesSent,
+  replaceInvites,
   replaceMember,
   shareableInviteLink,
   type StartedMembersLoad,
@@ -78,16 +86,22 @@ export interface MembersSettings {
   readonly build: DesktopBuild;
 }
 
+/** One Slack person to invite by email, decoded from IPC. */
+export interface SlackInviteChoiceInput {
+  readonly slackPersonId: string;
+  readonly role: GrantableRole;
+  readonly guestAccessEndDay: CalendarDate | null;
+}
+
 /** What people read when a members action goes wrong. No ids, codes or jargon. */
 export const notices = {
   ...sessionNotices,
   notAllowed: "Your role in this workspace does not allow that.",
   memberGone: "That person is no longer in this workspace.",
-  inviteGone: "That invite is no longer valid.",
+  inviteGone: inviteGoneNotice,
   emailInvitesDisabled: "Email invites are not set up on this server.",
   emailInviteTryLater: emailInviteTryLaterMessage,
-  slackPersonGone:
-    "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
+  slackPersonGone: slackPersonGoneNotice,
   dateHasPassed: "Pick an end date that has not passed yet.",
   dateOutOfRange: `Pick an end date between the years ${pickableEndYears.first} and ${pickableEndYears.last}.`,
   notDone: "Zeke could not do that. Try again.",
@@ -139,7 +153,7 @@ const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
     return notices.emailInviteTryLater;
   }
   if (failure instanceof EmailInviteSendFailed) {
-    return `${failure.message} The previous invite was cancelled. Send a new invite to try again.`;
+    return `${failure.message}${resendCancelledSuffix}`;
   }
   if (failure instanceof SlackPersonNotFound) {
     return notices.slackPersonGone;
@@ -177,6 +191,9 @@ const makeMembers = ({ build }: MembersSettings) =>
     // selection. Nothing that holds it calls another service's actions:
     // those tell their followers, which would wait for it.
     const followLock = yield* Semaphore.make(1);
+    // Invite mutations run one at a time so an earlier response's invite list
+    // can never overwrite a later mutation's live invites.
+    const inviteWriteLock = yield* Semaphore.make(1);
 
     const view: Effect.Effect<MembersView> = Effect.gen(function* () {
       const current = yield* Ref.get(state);
@@ -515,20 +532,63 @@ const makeMembers = ({ build }: MembersSettings) =>
           applyAnswer(workspaceId, addCreatedInvite),
           badRequestNotice(guestAccessEndsAt !== null),
         );
-      });
+      }).pipe(Semaphore.withPermit(inviteWriteLock));
 
     const revokeInvite = (accountId: string, workspaceId: string, inviteId: string) =>
       act(
         accountId,
         workspaceId,
         (token) => server.revokeInvite(token, workspaceId, inviteId),
-        applyAnswer(workspaceId, (current, answer) => ({
-          ...current,
-          invites: answer.invites,
-          emailEnabled: answer.emailEnabled ?? current.emailEnabled,
-          createdInvite: current.createdInvite?.id === inviteId ? null : current.createdInvite,
-        })),
-      );
+        applyAnswer(workspaceId, (current, answer) =>
+          replaceInvites(current, answer.invites, {
+            ...(answer.emailEnabled === undefined ? {} : { emailEnabled: answer.emailEnabled }),
+            clearCreatedId: inviteId,
+          }),
+        ),
+      ).pipe(Semaphore.withPermit(inviteWriteLock));
+
+    /**
+     * Validates local guest end dates, clears any prior outcome, and sends a
+     * batch of email or Slack invites, sharing refusal and off-screen handling.
+     */
+    const sendBatchInvites = <A>(input: {
+      readonly accountId: string;
+      readonly workspaceId: string;
+      readonly endDays: ReadonlyArray<CalendarDate | null>;
+      readonly clearOutcome: (current: MembersState) => MembersState;
+      readonly recordOutcome: (current: MembersState, answer: A) => MembersState;
+      readonly send: (
+        token: string,
+        resolvedEnds: ReadonlyArray<DateTime.Utc | null>,
+      ) => Effect.Effect<A, MembersCallFailure>;
+    }) =>
+      Effect.gen(function* () {
+        if (!isOnScreen(yield* Ref.get(state), input.accountId, input.workspaceId)) {
+          return;
+        }
+        const resolvedEnds: Array<DateTime.Utc | null> = [];
+        for (const day of input.endDays) {
+          const resolved = yield* resolveAccessEnd(day);
+          if (!resolved.ok) {
+            yield* updateState((current) =>
+              isOnScreen(current, input.accountId, input.workspaceId)
+                ? { ...input.clearOutcome(current), notice: resolved.notice }
+                : current,
+            );
+            return;
+          }
+          resolvedEnds.push(resolved.value);
+        }
+        const sentADate = resolvedEnds.some((endsAt) => endsAt !== null);
+        yield* act(
+          input.accountId,
+          input.workspaceId,
+          (token) => input.send(token, resolvedEnds),
+          applyAnswer(input.workspaceId, input.recordOutcome),
+          badRequestNotice(sentADate),
+          input.clearOutcome,
+        );
+      }).pipe(Semaphore.withPermit(inviteWriteLock));
 
     const sendEmailInvites = (
       accountId: string,
@@ -537,29 +597,37 @@ const makeMembers = ({ build }: MembersSettings) =>
       role: GrantableRole,
       guestAccessEndDay: CalendarDate | null,
     ) =>
-      Effect.gen(function* () {
-        if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
-          return;
-        }
-        const resolved = yield* resolveAccessEnd(guestAccessEndDay);
-        if (!resolved.ok) {
-          yield* updateState((current) =>
-            isOnScreen(current, accountId, workspaceId)
-              ? { ...clearEmailInviteOutcome(current), notice: resolved.notice }
-              : current,
-          );
-          return;
-        }
-        const guestAccessEndsAt = resolved.value;
-        yield* act(
-          accountId,
-          workspaceId,
-          (token) =>
-            server.sendEmailInvites(token, workspaceId, { emails, role, guestAccessEndsAt }),
-          applyAnswer(workspaceId, recordEmailInvitesSent),
-          badRequestNotice(guestAccessEndsAt !== null),
-          clearEmailInviteOutcome,
-        );
+      sendBatchInvites({
+        accountId,
+        workspaceId,
+        endDays: [guestAccessEndDay],
+        clearOutcome: clearEmailInviteOutcome,
+        recordOutcome: recordEmailInvitesSent,
+        send: (token, [guestAccessEndsAt = null]) =>
+          server.sendEmailInvites(token, workspaceId, { emails, role, guestAccessEndsAt }),
+      });
+
+    const sendSlackInvites = (
+      accountId: string,
+      workspaceId: string,
+      people: ReadonlyArray<SlackInviteChoiceInput>,
+    ) =>
+      sendBatchInvites({
+        accountId,
+        workspaceId,
+        endDays: people.map((person) => person.guestAccessEndDay),
+        clearOutcome: clearSlackInviteOutcome,
+        recordOutcome: recordSlackInvitesSent,
+        send: (token, resolvedEnds) =>
+          server.sendSlackInvites(
+            token,
+            workspaceId,
+            people.map((person, index) => ({
+              slackPersonId: person.slackPersonId,
+              role: person.role,
+              guestAccessEndsAt: resolvedEnds[index] ?? null,
+            })),
+          ),
       });
 
     const resendInvite = (accountId: string, workspaceId: string, inviteId: string) =>
@@ -567,11 +635,8 @@ const makeMembers = ({ build }: MembersSettings) =>
         accountId,
         workspaceId,
         (token) => server.resendInvite(token, workspaceId, inviteId),
-        applyAnswer(workspaceId, (current, answer) => ({
-          ...current,
-          invites: answer.invites,
-        })),
-      );
+        applyAnswer(workspaceId, (current, answer) => replaceInvites(current, answer.invites)),
+      ).pipe(Semaphore.withPermit(inviteWriteLock));
 
     const copyInviteLink = (accountId: string, workspaceId: string) =>
       Effect.gen(function* () {
@@ -603,6 +668,7 @@ const makeMembers = ({ build }: MembersSettings) =>
       leave,
       createInvite,
       sendEmailInvites,
+      sendSlackInvites,
       resendInvite,
       revokeInvite,
       copyInviteLink,
@@ -654,6 +720,11 @@ export class Members extends Context.Service<
       emails: ReadonlyArray<string>,
       role: GrantableRole,
       guestAccessEndDay: CalendarDate | null,
+    ): Effect.Effect<void>;
+    sendSlackInvites(
+      accountId: string,
+      workspaceId: string,
+      people: ReadonlyArray<SlackInviteChoiceInput>,
     ): Effect.Effect<void>;
     resendInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     revokeInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;

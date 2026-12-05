@@ -360,6 +360,13 @@ export interface NewEmailInvites {
   readonly guestAccessEndsAt: DateTime.Utc | null;
 }
 
+/** One Slack person to invite by email: their roster id, role, and optional guest end date. */
+export interface NewSlackInvite {
+  readonly slackPersonId: string;
+  readonly role: GrantableRole;
+  readonly guestAccessEndsAt: DateTime.Utc | null;
+}
+
 export interface ServerApiOptions {
   readonly serverAddress: string | undefined;
   readonly scheme: string;

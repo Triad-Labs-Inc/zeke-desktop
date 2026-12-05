@@ -71,6 +71,20 @@ const decodeSendEmailInvites = Schema.decodeUnknownOption(
     guestAccessEndDay: Schema.NullOr(CalendarDate),
   }).check(onlyGuestEndDay),
 );
+const SlackInviteRequestPerson = Schema.Struct({
+  slackPersonId: SlackPersonId,
+  role: GrantableRole,
+  guestAccessEndDay: Schema.NullOr(CalendarDate),
+}).check(onlyGuestEndDay);
+const decodeSendSlackInvites = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace,
+    people: Schema.Array(SlackInviteRequestPerson).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(maxEmailInvitesPerBatch),
+    ),
+  }),
+);
 
 const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
@@ -143,6 +157,11 @@ export const makeMembersIpcHandlers = Effect.gen(function* () {
           request.role,
           request.guestAccessEndDay,
         ),
+    ),
+    [IpcChannel.sendSlackInvites]: withRequest(
+      decodeSendSlackInvites,
+      "a Slack invite request",
+      (request) => members.sendSlackInvites(request.accountId, request.workspaceId, request.people),
     ),
     [IpcChannel.resendInvite]: withRequest(decodeInvite, "a resend request", (request) =>
       members.resendInvite(request.accountId, request.workspaceId, request.inviteId),

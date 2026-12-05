@@ -158,6 +158,7 @@ const controller = <View,>(view: View) => ({
   view,
   notice: null,
   act: () => Promise.resolve(true),
+  actView: () => Promise.resolve(view),
 });
 
 /** `view`'s workspace with `connecting` set, for the workspace unless said. */
@@ -1119,8 +1120,7 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     // The server refuses: the view comes back as it was, with why.
     const refused: MembersViewEncoded = {
       ...older,
-      notice:
-        "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
+      notice: "That person is no longer among the members of the Slack workspace.",
     };
     stubZeke({
       view: oneAccount,
@@ -1138,7 +1138,7 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     const dialog = await screen.findByRole("dialog", { name: "Invite Dana Example to Zeke" });
     expect(
       await within(dialog).findByText(
-        "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
+        "That person is no longer among the members of the Slack workspace.",
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByDisplayValue("http://localhost:1337/invite#older")).toBeNull();

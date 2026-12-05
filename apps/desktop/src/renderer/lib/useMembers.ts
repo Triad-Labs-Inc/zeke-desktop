@@ -10,7 +10,7 @@ export type MembersController = MainProcessActions<MembersViewEncoded>;
 
 /**
  * {@link MembersController} plus `actView`, which resolves to the returned
- * view so the email invite form can inspect `emailInviteOutcome` directly.
+ * view so invite forms can inspect batch outcomes directly.
  */
 export interface MembersPageController extends MembersController {
   readonly actView: (

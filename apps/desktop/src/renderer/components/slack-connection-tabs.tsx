@@ -3,7 +3,7 @@ import { slackChannelsQueryMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackMembersFilters, slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
 import { useState } from "react";
 import type { WorkspaceChannels } from "../lib/useChannels.ts";
-import type { MembersController } from "../lib/useMembers.ts";
+import type { MembersPageController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { SlackChannels } from "./slack-channels.tsx";
 import { SlackApps } from "./slack-apps.tsx";
@@ -67,7 +67,7 @@ export function ConnectionTabs({
 }: {
   view: SlackWorkspace;
   slack: SlackController;
-  members: MembersController;
+  members: MembersPageController;
   /** The workspace's Zeke channels, whose history copies the rooms keep current. */
   zekeChannels: WorkspaceChannels | undefined;
   canManage: boolean;

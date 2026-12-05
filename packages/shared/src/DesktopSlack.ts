@@ -67,6 +67,8 @@ export const SlackPeopleView = Schema.Struct({
   hasMore: Schema.Boolean,
   /** Whether the next page is loading. */
   loadingMore: Schema.Boolean,
+  /** Whether a same-query reload of the current page is in flight. */
+  refreshing: Schema.optionalKey(Schema.Boolean),
   /** Every member matched to someone, so the match picker offers the others. */
   matchedUserIds: Schema.Array(Schema.String),
   /** The people whose match is being saved. */

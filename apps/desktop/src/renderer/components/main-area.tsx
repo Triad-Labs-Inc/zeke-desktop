@@ -120,6 +120,7 @@ export function MainArea({
               channels={channels}
               pages={pages}
               live={live}
+              slack={slack}
               unsentCounts={messages.view?.unsentCounts}
               unsentUnchecked={
                 messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false

@@ -39,7 +39,7 @@ import type {
 import { screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
-import type { ZekeApi } from "../src/ipc.ts";
+import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 
 /**
@@ -265,6 +265,7 @@ type MembersCall =
   | "leaveWorkspace"
   | "createInvite"
   | "sendEmailInvites"
+  | "sendSlackInvites"
   | "resendInvite"
   | "revokeInvite"
   | "copyInviteLink"
@@ -388,6 +389,7 @@ type CallArgument =
   | boolean
   | null
   | ReadonlyArray<string>
+  | ReadonlyArray<SlackInviteInput>
   | SendReplyRequest
   | MatchSlackPersonRequest
   | { readonly kind: "new" }
@@ -863,6 +865,8 @@ export function stubZeke(
           ),
     sendEmailInvites: (accountId, workspaceId, emails, role, guestAccessEndDay) =>
       respondMembers("sendEmailInvites", accountId, workspaceId, emails, role, guestAccessEndDay),
+    sendSlackInvites: (accountId, workspaceId, people) =>
+      respondMembers("sendSlackInvites", accountId, workspaceId, people),
     resendInvite: (accountId, workspaceId, inviteId) =>
       respondMembers("resendInvite", accountId, workspaceId, inviteId),
     revokeInvite: (accountId, workspaceId, inviteId) =>

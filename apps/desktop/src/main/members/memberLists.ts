@@ -11,6 +11,8 @@ import {
   type Member,
   type MembersStatus,
   type MemberView,
+  type SlackInvitesOutcomeView,
+  type SlackInvitesSent,
   type WorkspaceMembersView,
 } from "@zeke/shared";
 import { isPickableEndDay, pickableEndYears } from "@zeke/shared/desktopInvites";
@@ -61,10 +63,18 @@ export interface MembersState {
   /** Whether this server is configured to send email invites. */
   readonly emailEnabled: boolean;
   readonly createdInvite: CreatedInvite | null;
+  /** Invites created before the initial invite list loaded, so dismissing `createdInvite` never loses them. */
+  readonly pendingCreatedInvites: ReadonlyArray<Invite>;
   /** Outcome of the last batch email invite send in this workspace, if any. */
   readonly emailInviteOutcome: EmailInvitesOutcomeView | null;
+  /** Outcome of the last batch Slack invite send in this workspace, if any. */
+  readonly slackInviteOutcome: SlackInvitesOutcomeView | null;
   /** The number of the load still out, if any. */
   readonly load: number | undefined;
+  /** `invitesVersion` when the in-flight load started, so a stale load never clobbers a newer write. */
+  readonly loadInvitesVersion: number;
+  /** Monotonic counter bumped by every invite write in this workspace. */
+  readonly invitesVersion: number;
   /** The number of the last load started, to number the next one. */
   readonly lastLoad: number;
   readonly notice: string | null;
@@ -77,8 +87,12 @@ export const noMembers: MembersState = {
   invites: null,
   emailEnabled: false,
   createdInvite: null,
+  pendingCreatedInvites: [],
   emailInviteOutcome: null,
+  slackInviteOutcome: null,
   load: undefined,
+  loadInvitesVersion: 0,
+  invitesVersion: 0,
   lastLoad: 0,
   notice: null,
 };
@@ -120,7 +134,7 @@ export const startLoad = (
   const load = state.lastLoad + 1;
   return [
     { accountId: target.accountId, workspaceId: target.workspaceId, token: target.token, load },
-    { ...state, load, lastLoad: load },
+    { ...state, load, loadInvitesVersion: state.invitesVersion, lastLoad: load },
   ];
 };
 
@@ -168,6 +182,11 @@ export type MembersLoadOutcome =
     }
   | { readonly kind: "failed" };
 
+const inviteFromCreated = (created: CreatedInvite): Invite => {
+  const { link: _link, ...fields } = created;
+  return { ...fields, _tag: "Invite" };
+};
+
 /** Records the answer of load number `load`, if it is still the latest. */
 export const finishLoad = (
   state: MembersState,
@@ -178,12 +197,26 @@ export const finishLoad = (
     return state;
   }
   if (outcome.kind === "loaded") {
+    const keepNewerInvites =
+      outcome.invites !== null &&
+      state.invites !== null &&
+      state.invitesVersion !== state.loadInvitesVersion;
+    const loadedInvites =
+      outcome.invites !== null && state.invites === null && state.pendingCreatedInvites.length > 0
+        ? [
+            ...state.pendingCreatedInvites.filter(
+              (pending) => !outcome.invites!.some((candidate) => candidate.id === pending.id),
+            ),
+            ...outcome.invites,
+          ]
+        : outcome.invites;
     return {
       ...state,
       status: "loaded",
       members: outcome.members,
-      invites: outcome.invites,
-      emailEnabled: outcome.emailEnabled,
+      invites: keepNewerInvites ? state.invites : loadedInvites,
+      emailEnabled: keepNewerInvites ? state.emailEnabled : outcome.emailEnabled,
+      pendingCreatedInvites: [],
       load: undefined,
     };
   }
@@ -200,11 +233,18 @@ export const replaceMember = (state: MembersState, member: Member): MembersState
 
 /** Keeps the link just created, and lists it first among the live links. */
 export const addCreatedInvite = (state: MembersState, created: CreatedInvite): MembersState => {
-  const { link: _link, ...fields } = created;
-  const invite: Invite = { ...fields, _tag: "Invite" };
+  const invite = inviteFromCreated(created);
   return {
     ...state,
     createdInvite: created,
+    invitesVersion: state.invites === null ? state.invitesVersion : state.invitesVersion + 1,
+    pendingCreatedInvites:
+      state.invites === null
+        ? [
+            invite,
+            ...state.pendingCreatedInvites.filter((candidate) => candidate.id !== created.id),
+          ]
+        : [],
     invites:
       state.invites === null
         ? null
@@ -212,13 +252,29 @@ export const addCreatedInvite = (state: MembersState, created: CreatedInvite): M
   };
 };
 
+/** Replaces the live invites list from an invite mutation (revoke or resend). */
+export const replaceInvites = (
+  state: MembersState,
+  invites: ReadonlyArray<Invite>,
+  options?: { readonly emailEnabled?: boolean; readonly clearCreatedId?: string },
+): MembersState => ({
+  ...state,
+  invites,
+  invitesVersion: state.invitesVersion + 1,
+  pendingCreatedInvites: [],
+  emailEnabled: options?.emailEnabled ?? state.emailEnabled,
+  createdInvite:
+    options?.clearCreatedId !== undefined && state.createdInvite?.id === options.clearCreatedId
+      ? null
+      : state.createdInvite,
+});
+
 /** Applies the server's answer to a batch of email invites. */
 export const recordEmailInvitesSent = (
   state: MembersState,
   answer: EmailInvitesSent,
 ): MembersState => ({
-  ...state,
-  invites: answer.invites,
+  ...replaceInvites(state, answer.invites),
   emailInviteOutcome: {
     sentEmails: answer.sent.flatMap((invite) => (invite.email != null ? [invite.email] : [])),
     alreadyMembers: answer.alreadyMembers,
@@ -229,6 +285,25 @@ export const recordEmailInvitesSent = (
 /** Clears the last email invite batch summary when a new send starts or fails locally. */
 export const clearEmailInviteOutcome = (state: MembersState): MembersState =>
   state.emailInviteOutcome === null ? state : { ...state, emailInviteOutcome: null };
+
+/** Applies the server's answer to a batch of Slack email invites. */
+export const recordSlackInvitesSent = (
+  state: MembersState,
+  answer: SlackInvitesSent,
+): MembersState => ({
+  ...replaceInvites(state, answer.invites),
+  slackInviteOutcome: {
+    sentCount: answer.sent.length,
+    alreadyMembers: answer.alreadyMembers,
+    noEmail: answer.noEmail,
+    duplicateEmail: answer.duplicateEmail,
+    failed: answer.failed,
+  },
+});
+
+/** Clears the last Slack invite batch summary when a new send starts or fails locally. */
+export const clearSlackInviteOutcome = (state: MembersState): MembersState =>
+  state.slackInviteOutcome === null ? state : { ...state, slackInviteOutcome: null };
 
 /**
  * The link to share. A development build adds `?desktop_build=development`
@@ -297,5 +372,6 @@ export const membersForView = (
       state.createdInvite === null ? null : toCreatedInviteView(state.createdInvite, build),
     emailEnabled: state.emailEnabled,
     ...(state.emailInviteOutcome === null ? {} : { emailInviteOutcome: state.emailInviteOutcome }),
+    ...(state.slackInviteOutcome === null ? {} : { slackInviteOutcome: state.slackInviteOutcome }),
   };
 };

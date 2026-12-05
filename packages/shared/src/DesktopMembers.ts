@@ -1,5 +1,10 @@
 import { Schema } from "effect";
-import { createdInviteFields, EmailInviteFailure, inviteFields } from "./Invites.ts";
+import {
+  createdInviteFields,
+  EmailInviteFailure,
+  inviteFields,
+  SlackInviteFailure,
+} from "./Invites.ts";
 import { memberFields } from "./WorkspaceMembers.ts";
 
 /**
@@ -87,6 +92,20 @@ export const EmailInvitesOutcomeView = Schema.Struct({
 export type EmailInvitesOutcomeView = typeof EmailInvitesOutcomeView.Type;
 
 /**
+ * The summary of the last batch Slack invite send in this workspace, kept in
+ * memory until the next send or switching workspace.
+ */
+export const SlackInvitesOutcomeView = Schema.Struct({
+  sentCount: Schema.Int,
+  alreadyMembers: Schema.Array(Schema.String),
+  noEmail: Schema.Array(Schema.String),
+  duplicateEmail: Schema.Array(Schema.String),
+  failed: Schema.Array(SlackInviteFailure),
+});
+
+export type SlackInvitesOutcomeView = typeof SlackInvitesOutcomeView.Type;
+
+/**
  * Where the members list of the selected workspace stands.
  *
  * - `loading`: it has not loaded yet for this workspace.
@@ -121,6 +140,8 @@ export const WorkspaceMembersView = Schema.Struct({
   emailEnabled: Schema.optionalKey(Schema.Boolean),
   /** The outcome of the last batch email invite send in this workspace, when present. */
   emailInviteOutcome: Schema.optionalKey(EmailInvitesOutcomeView),
+  /** The outcome of the last batch Slack invite send in this workspace, when present. */
+  slackInviteOutcome: Schema.optionalKey(SlackInvitesOutcomeView),
 });
 
 export type WorkspaceMembersView = typeof WorkspaceMembersView.Type;

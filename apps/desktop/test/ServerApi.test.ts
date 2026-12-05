@@ -575,6 +575,15 @@ describe("ServerApi member calls", () => {
               guestAccessEndsAt: null,
             })
             .pipe(Effect.flip),
+          api
+            .sendSlackInvites("token", workspaceId, [
+              {
+                slackPersonId: workspaceId,
+                role: "member",
+                guestAccessEndsAt: null,
+              },
+            ])
+            .pipe(Effect.flip),
           api.resendInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
           api.revokeInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
         ]),
@@ -739,6 +748,127 @@ describe("ServerApi invite calls", () => {
           .pipe(Effect.flip),
       );
       assert.instanceOf(failure, RequestNotEncoded);
+      assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+
+  it.effect("send Slack invites, reading outcomes and every refusal tag", () =>
+    Effect.gen(function* () {
+      const { server, routes, token, id } = membersServer();
+      const memberPerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000101",
+        name: "Dana",
+        email: "dana@test.invalid",
+      });
+      const guestPerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000102",
+        name: "Eli",
+        email: "eli@test.invalid",
+      });
+      const alreadyPerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000103",
+        name: "Grace",
+        email: grace.email,
+      });
+      const noMailPerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000104",
+        name: "No Mail",
+        email: null,
+      });
+      const dupPerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000105",
+        name: "Twin",
+        email: "dana@test.invalid",
+      });
+      const bouncePerson = routes.addSlackPerson({
+        id: "00000000-0000-4000-8000-000000000106",
+        name: "Bounce",
+        email: "bounce@test.invalid",
+      });
+      routes.emailControls.failEmails.add("bounce@test.invalid");
+      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+
+      const sent = yield* withFetch(server.fetch, (api) =>
+        api.sendSlackInvites(token, id, [
+          { slackPersonId: memberPerson.id, role: "member", guestAccessEndsAt: null },
+          { slackPersonId: guestPerson.id, role: "guest", guestAccessEndsAt: endsAt },
+          { slackPersonId: alreadyPerson.id, role: "member", guestAccessEndsAt: null },
+          { slackPersonId: noMailPerson.id, role: "member", guestAccessEndsAt: null },
+          { slackPersonId: dupPerson.id, role: "member", guestAccessEndsAt: null },
+          { slackPersonId: bouncePerson.id, role: "member", guestAccessEndsAt: null },
+        ]),
+      );
+      assert.strictEqual(sent.sent.length, 2);
+      assert.strictEqual(sent.sent[0]?.email, "dana@test.invalid");
+      assert.deepStrictEqual(sent.sent[1]?.guestAccessEndsAt, endsAt);
+      assert.deepStrictEqual(sent.alreadyMembers, ["Grace"]);
+      assert.deepStrictEqual(sent.noEmail, ["No Mail"]);
+      assert.deepStrictEqual(sent.duplicateEmail, ["Twin"]);
+      assert.deepStrictEqual(sent.failed, [
+        {
+          slackPersonId: bouncePerson.id,
+          name: "Bounce",
+          message: "Could not deliver email.",
+        },
+      ]);
+      assert.strictEqual(server.requests[0]?.method, "POST");
+      assert.strictEqual(server.requests[0]?.path, `/api/workspaces/${id}/invites/slack`);
+
+      const missing = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendSlackInvites(token, id, [
+            {
+              slackPersonId: "00000000-0000-4000-8000-000000000999",
+              role: "member",
+              guestAccessEndsAt: null,
+            },
+          ])
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(missing, { _tag: "SlackPersonNotFound" });
+
+      routes.emailControls.rateLimitEmails = true;
+      const limited = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendSlackInvites(token, id, [
+            { slackPersonId: memberPerson.id, role: "member", guestAccessEndsAt: null },
+          ])
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(limited, { _tag: "TooManyEmailInvites" });
+      routes.emailControls.rateLimitEmails = false;
+
+      routes.emailControls.emailEnabled = false;
+      const disabled = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendSlackInvites(token, id, [
+            { slackPersonId: memberPerson.id, role: "member", guestAccessEndsAt: null },
+          ])
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(disabled, { _tag: "EmailInvitesDisabled" });
+    }),
+  );
+
+  it.effect("refuse an unencodable Slack invite request without calling the server", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = membersServer();
+      const emptyFailure = yield* withFetch(server.fetch, (api) =>
+        api.sendSlackInvites(token, id, []).pipe(Effect.flip),
+      );
+      const nonGuestDateFailure = yield* withFetch(server.fetch, (api) =>
+        api
+          .sendSlackInvites(token, id, [
+            {
+              slackPersonId: "00000000-0000-4000-8000-000000000101",
+              role: "member",
+              guestAccessEndsAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+            },
+          ])
+          .pipe(Effect.flip),
+      );
+      assert.instanceOf(emptyFailure, RequestNotEncoded);
+      assert.instanceOf(nonGuestDateFailure, RequestNotEncoded);
       assert.strictEqual(server.requests.length, 0);
     }),
   );
@@ -1706,6 +1836,15 @@ describe("ServerApi message calls", () => {
                 role: "member",
                 guestAccessEndsAt: null,
               })
+              .pipe(Effect.flip),
+            api
+              .sendSlackInvites("token", id, [
+                {
+                  slackPersonId: id,
+                  role: "member",
+                  guestAccessEndsAt: null,
+                },
+              ])
               .pipe(Effect.flip),
             api.resendInvite("token", id, id).pipe(Effect.flip),
             api.revokeInvite("token", id, id).pipe(Effect.flip),

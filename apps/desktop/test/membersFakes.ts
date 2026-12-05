@@ -14,6 +14,7 @@ import {
   type MembersView,
   normalizeInviteEmail,
   SendEmailInvitesRequest,
+  SendSlackInvitesRequest,
 } from "@zeke/shared";
 import { DateTime, Effect, Layer, Option, Schema } from "effect";
 import { Clipboard, CopyFailed, Members, MembersListener } from "../src/main/members/Members.ts";
@@ -106,13 +107,25 @@ const memberList = (workspace: FakeWorkspace) => ({
  * Adds the member and invite routes to `server`. Returns the invites it
  * keeps, and `addInvite` to make one as if someone created it elsewhere.
  */
+export interface FakeSlackPerson {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string | null;
+}
+
 export const installMemberRoutes = (server: FakeServer) => {
   const invites: Array<FakeInvite> = [];
+  const slackPeople = new Map<string, FakeSlackPerson>();
   const emailControls = {
     emailEnabled: true,
     rateLimitEmails: false,
     failResend: false,
     failEmails: new Set<string>(),
+  };
+
+  const addSlackPerson = (person: FakeSlackPerson) => {
+    slackPeople.set(person.id, person);
+    return person;
   };
 
   const addInvite = (
@@ -317,6 +330,84 @@ export const installMemberRoutes = (server: FakeServer) => {
         invites: inviteList(workspace.id).invites,
       });
     }
+    if (rest === "/invites/slack" && method === "POST") {
+      const request = saysJson ? decodeBody(SendSlackInvitesRequest, body) : Option.none();
+      if (Option.isNone(request)) return badRequest();
+      const { people } = request.value;
+      for (const item of people) {
+        if (!canCreateInvite(actorRole, item.role)) return notAllowed();
+        if (
+          item.guestAccessEndsAt != null &&
+          (item.role !== "guest" || !isInFuture(item.guestAccessEndsAt))
+        ) {
+          return badRequest();
+        }
+      }
+      if (!emailControls.emailEnabled) {
+        return json(409, {
+          _tag: "EmailInvitesDisabled",
+          message: "Email invites are not configured on this server.",
+        });
+      }
+      if (emailControls.rateLimitEmails) {
+        return json(429, {
+          _tag: "TooManyEmailInvites",
+          message: "Too many email invites sent. Try again later.",
+        });
+      }
+      const existingEmails = new Set(
+        [...workspace.people.entries()]
+          .filter(([userId]) => isActiveMember(workspace, userId))
+          .map(([, member]) => normalizeInviteEmail(member.email)),
+      );
+      const seenPersonIds = new Set<string>();
+      const seenEmails = new Set<string>();
+      const sent: Array<ReturnType<typeof inviteOf>> = [];
+      const alreadyMembers: Array<string> = [];
+      const noEmail: Array<string> = [];
+      const duplicateEmail: Array<string> = [];
+      const failed: Array<{ slackPersonId: string; name: string; message: string }> = [];
+      for (const item of people) {
+        if (seenPersonIds.has(item.slackPersonId)) continue;
+        seenPersonIds.add(item.slackPersonId);
+        const rosterPerson = slackPeople.get(item.slackPersonId);
+        if (rosterPerson === undefined) return notFound("SlackPersonNotFound");
+        if (rosterPerson.email === null) {
+          noEmail.push(rosterPerson.name);
+          continue;
+        }
+        const normalized = normalizeInviteEmail(rosterPerson.email);
+        if (existingEmails.has(normalized)) {
+          alreadyMembers.push(rosterPerson.name);
+          continue;
+        }
+        if (seenEmails.has(normalized)) {
+          duplicateEmail.push(rosterPerson.name);
+          continue;
+        }
+        seenEmails.add(normalized);
+        if (emailControls.failEmails.has(normalized)) {
+          failed.push({
+            slackPersonId: rosterPerson.id,
+            name: rosterPerson.name,
+            message: "Could not deliver email.",
+          });
+          continue;
+        }
+        const endsAtIso =
+          item.guestAccessEndsAt == null ? null : DateTime.formatIso(item.guestAccessEndsAt);
+        sent.push(inviteOf(addInvite(workspace.id, actor, item.role, endsAtIso, normalized)));
+      }
+      return json(200, {
+        _tag: "SlackInvitesSent",
+        sent,
+        alreadyMembers,
+        noEmail,
+        duplicateEmail,
+        failed,
+        invites: inviteList(workspace.id).invites,
+      });
+    }
     const resendMatch = /^\/invites\/([^/]+)\/resend$/.exec(rest);
     if (resendMatch !== null && method === "POST") {
       if (!saysJson) return badRequest();
@@ -473,7 +564,7 @@ export const installMemberRoutes = (server: FakeServer) => {
     );
   };
 
-  return { invites, addInvite, emailControls };
+  return { invites, addInvite, addSlackPerson, emailControls };
 };
 
 /** Collects every members view the window would have been sent. */

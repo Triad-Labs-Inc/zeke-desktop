@@ -88,6 +88,12 @@ const api: ZekeApi = {
       role,
       guestAccessEndDay,
     }),
+  sendSlackInvites: (accountId, workspaceId, people) =>
+    ipcRenderer.invoke(IpcChannel.sendSlackInvites, {
+      accountId,
+      workspaceId,
+      people,
+    }),
   resendInvite: (accountId, workspaceId, inviteId) =>
     ipcRenderer.invoke(IpcChannel.resendInvite, { accountId, workspaceId, inviteId }),
   revokeInvite: (accountId, workspaceId, inviteId) =>
