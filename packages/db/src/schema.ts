@@ -2130,24 +2130,25 @@ export const slackTokensToRevoke = pgTable(
 );
 
 /**
- * Whether a `slack_people` row is one of the Members tab's roster: a
- * person (no app or bot) of the connected Slack workspace (no one of
- * another company), not deactivated, and a full member there by a read's
- * word (`full_member`: no guest, no invitee who has not joined). A row no
- * read has told (`full_member` null: a person kept while not read yet,
- * and rows from before the column until the next read) is left out. The
- * partial index `slack_people_roster_idx` is built on this condition, and
- * every roster query repeats it through {@link isSlackRosterMember}:
- * Postgres uses a partial index only for a query whose condition implies
- * the index's.
+ * Whether a `slack_people` row is one of the Members tab's roster: a person
+ * (not an app or bot) of the connected Slack workspace (not someone of
+ * another company), not deactivated, and either a full member or a Slack
+ * guest there by a read's word (`full_member` or `is_guest`: no invitee who
+ * has not joined). A row no read has told (both `full_member` and `is_guest`
+ * null: a person kept while not read yet, and rows from before the columns
+ * until the next read) is left out. The partial index
+ * `slack_people_roster_idx` is built on this condition, and every roster
+ * query repeats it through {@link isSlackRosterMember}: Postgres uses a
+ * partial index only for a query whose condition implies the index's.
  */
 const rosterMemberCondition = (table: {
   readonly kind: AnyPgColumn;
   readonly isExternal: AnyPgColumn;
   readonly deleted: AnyPgColumn;
   readonly fullMember: AnyPgColumn;
+  readonly isGuest: AnyPgColumn;
 }) =>
-  sql`(${table.kind} = 'person' and not ${table.isExternal} and not ${table.deleted} and ${table.fullMember})`;
+  sql`(${table.kind} = 'person' and not ${table.isExternal} and not ${table.deleted} and (${table.fullMember} or ${table.isGuest}))`;
 
 /** Whether a `slack_people` row is one of the Apps tab's: an app or bot, not deactivated. */
 const listedAppCondition = (table: { readonly kind: AnyPgColumn; readonly deleted: AnyPgColumn }) =>
@@ -2210,6 +2211,13 @@ export const slackPeople = pgTable(
      * and messages never do.
      */
     fullMember: boolean("full_member"),
+    /**
+     * Whether a read of Slack said they are a Slack guest (`is_restricted` or
+     * `is_ultra_restricted`, and not `is_invited_user`): `true` for a Slack
+     * guest, `false` for a full member or unjoined invitee, `null` while no
+     * read has said. A read that does not say keeps the stored value.
+     */
+    isGuest: boolean("is_guest"),
     matchedUserId: text("matched_user_id").references(() => users.id, { onDelete: "set null" }),
     match: text("match", { enum: slackMatchKinds }).notNull(),
     adminUnmatched: boolean("admin_unmatched").notNull(),

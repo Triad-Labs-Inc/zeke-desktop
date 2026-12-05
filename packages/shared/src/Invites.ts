@@ -20,6 +20,10 @@ export const workspaceInvitePath = (workspaceId: string, inviteId: string) =>
 export const workspaceEmailInvitesPath = (workspaceId: string) =>
   `${workspaceInvitesPath(workspaceId)}/email`;
 
+/** The server path for sending email invites to Slack roster people in a workspace: `POST`. */
+export const workspaceSlackInvitesPath = (workspaceId: string) =>
+  `${workspaceInvitesPath(workspaceId)}/slack`;
+
 /** The server path for manually resending a live email invite: `POST`. */
 export const workspaceInviteResendPath = (workspaceId: string, inviteId: string) =>
   `${workspaceInvitePath(workspaceId, inviteId)}/resend`;
@@ -187,6 +191,65 @@ export const EmailInvitesSent = Schema.TaggedStruct("EmailInvitesSent", {
 });
 
 export type EmailInvitesSent = typeof EmailInvitesSent.Type;
+
+/** One Slack person to invite by email, with the Zeke role they will receive. */
+export const SlackInviteChoice = Schema.Struct({
+  slackPersonId: Schema.String.check(Schema.isUUID()),
+  role: GrantableRole,
+  guestAccessEndsAt: Schema.optionalKey(Schema.NullOr(GuestAccessEndsAt)),
+}).check(
+  Schema.makeFilter((body) =>
+    body.role !== "guest" && body.guestAccessEndsAt != null
+      ? "Only a guest invite can have an end date."
+      : undefined,
+  ),
+);
+
+export type SlackInviteChoice = typeof SlackInviteChoice.Type;
+
+/**
+ * The JSON body of `POST /api/workspaces/<id>/invites/slack`: 1 to
+ * {@link maxEmailInvitesPerBatch} Slack roster people with per-person roles
+ * and optional future `guestAccessEndsAt` for guest invites only.
+ */
+export const SendSlackInvitesRequest = Schema.Struct({
+  people: Schema.Array(SlackInviteChoice).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxEmailInvitesPerBatch),
+  ),
+});
+
+export type SendSlackInvitesRequest = typeof SendSlackInvitesRequest.Type;
+
+/** One Slack person whose invite email could not be sent. */
+export const SlackInviteFailure = Schema.Struct({
+  slackPersonId: Schema.String,
+  name: Schema.String,
+  message: Schema.String,
+});
+
+export type SlackInviteFailure = typeof SlackInviteFailure.Type;
+
+/**
+ * `POST /api/workspaces/<id>/invites/slack`: the outcome for every unique
+ * Slack person in the batch, plus the workspace's live invites after the call.
+ */
+export const SlackInvitesSent = Schema.TaggedStruct("SlackInvitesSent", {
+  /** Invites created and emailed. */
+  sent: Schema.Array(Invite),
+  /** Names skipped because they are already active Zeke members. */
+  alreadyMembers: Schema.Array(Schema.String),
+  /** Names skipped because Slack has no confirmed email on file for them. */
+  noEmail: Schema.Array(Schema.String),
+  /** Names skipped because another selected person in this batch shares their email. */
+  duplicateEmail: Schema.Array(Schema.String),
+  /** People whose email failed to send (their invite rows were cleaned up). */
+  failed: Schema.Array(SlackInviteFailure),
+  /** The workspace's live invites after this call, newest first. */
+  invites: Schema.Array(Invite),
+});
+
+export type SlackInvitesSent = typeof SlackInvitesSent.Type;
 
 /**
  * `POST /api/workspaces/<id>/invites/<inviteId>/resend`: the fresh email

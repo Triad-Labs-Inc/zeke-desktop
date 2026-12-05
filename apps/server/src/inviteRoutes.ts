@@ -14,6 +14,8 @@ import {
   invitePreviewPath,
   maxEmailInvitesPerBatch,
   SendEmailInvitesRequest,
+  SendSlackInvitesRequest,
+  SlackInvitesSent,
 } from "@zeke/shared";
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -44,6 +46,8 @@ import { Workspaces } from "./Workspaces.ts";
  *   the `CreatedInvite` with its whole `link`, shown only this once.
  * - `POST invites/email` with `{ "emails": […], "role": …, "guestAccessEndsAt"?: … }`:
  *   sends single-use email invites and answers `EmailInvitesSent`.
+ * - `POST invites/slack` with `{ "people": [{ "slackPersonId": …, "role": …, "guestAccessEndsAt"?: … }] }`:
+ *   sends single-use email invites to Slack roster people and answers `SlackInvitesSent`.
  * - `POST invites/<inviteId>/resend`: revokes the old live email invite,
  *   sends a fresh single-use link, and answers `InviteResent`.
  * - `DELETE invites/<inviteId>`: answers the `InviteList` without it. No
@@ -64,6 +68,7 @@ import { Workspaces } from "./Workspaces.ts";
 const encodeInviteList = HttpServerResponse.schemaJson(InviteList);
 const encodeCreatedInvite = HttpServerResponse.schemaJson(CreatedInvite);
 const encodeEmailInvitesSent = HttpServerResponse.schemaJson(EmailInvitesSent);
+const encodeSlackInvitesSent = HttpServerResponse.schemaJson(SlackInvitesSent);
 const encodeInviteResent = HttpServerResponse.schemaJson(InviteResent);
 const encodeInvitePreview = HttpServerResponse.schemaJson(InvitePreview);
 const encodeAcceptedInvite = HttpServerResponse.schemaJson(AcceptedInvite);
@@ -75,6 +80,10 @@ const invalidCreateRequest = new InvalidWorkspaceRequest({
 
 const invalidSendEmailRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "emails": ["name@example.com"], "role": "admin" | "member" | "guest" } with 1 to ${maxEmailInvitesPerBatch} valid email addresses, and "guestAccessEndsAt": "<ISO date-time>" only for a guest.`,
+});
+
+const invalidSendSlackRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "people": [{ "slackPersonId": "…", "role": "admin" | "member" | "guest" }] } with 1 to ${maxEmailInvitesPerBatch} people, and "guestAccessEndsAt": "<ISO date-time>" only for a guest.`,
 });
 
 const invalidCodeRequest = new InvalidWorkspaceRequest({
@@ -193,6 +202,46 @@ export const sendEmailInvites = (rawWorkspaceId: string) =>
     );
   });
 
+/** `POST /api/workspaces/<id>/invites/slack`. */
+export const sendSlackInvites = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+    const body = yield* decodeJsonBody(SendSlackInvitesRequest, invalidSendSlackRequest, {
+      maxBodySize: sendEmailMaxBodySize,
+    });
+    const invites = yield* Invites;
+    const rooms = yield* Rooms;
+    const outcome = yield* invites.sendToSlackPeople(
+      member,
+      {
+        people: body.people.map((person) => ({
+          slackPersonId: person.slackPersonId,
+          role: person.role,
+          guestAccessEndsAt:
+            person.guestAccessEndsAt == null ? null : DateTime.toDate(person.guestAccessEndsAt),
+        })),
+      },
+      (count) => rooms.admitEmailInvites(member.workspaceId, count),
+    );
+    if (outcome.sent.length > 0) {
+      yield* tellSlackChanged(member.workspaceId, false);
+    }
+    const live = yield* invites.list(member);
+    return yield* encodeSlackInvitesSent(
+      {
+        _tag: "SlackInvitesSent",
+        sent: outcome.sent.map(toInvite),
+        alreadyMembers: [...outcome.alreadyMembers],
+        noEmail: [...outcome.noEmail],
+        duplicateEmail: [...outcome.duplicateEmail],
+        failed: [...outcome.failed],
+        invites: live.map(toInvite),
+      },
+      privateResponse,
+    );
+  });
+
 /** `POST /api/workspaces/<id>/invites/<inviteId>/resend`. */
 export const resendInvite = (rawWorkspaceId: string, rawInviteId: string) =>
   Effect.gen(function* () {
@@ -236,6 +285,9 @@ export const routeWorkspaceInvites = (
   if (second === undefined) {
     if (first === "email" && method === "POST") {
       return answerFailures(sendEmailInvites(workspaceId));
+    }
+    if (first === "slack" && method === "POST") {
+      return answerFailures(sendSlackInvites(workspaceId));
     }
     if (method === "DELETE") {
       return answerFailures(revokeInvite(workspaceId, decodeSegment(first)));

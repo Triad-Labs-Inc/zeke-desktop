@@ -45,33 +45,55 @@ describe("reading a Slack user", () => {
         isExternal: false,
         companyName: null,
         deleted: false,
-        // No `is_restricted`: Slack said nothing of a full member.
+        // No `is_restricted`: Slack said nothing of a full member or guest.
         fullMember: null,
+        isGuest: null,
       },
     );
   });
 
-  it("reads a full member from the guest and invitee flags, and nothing when not told", () => {
+  it("reads full member and guest flags, and nothing when not told", () => {
     const base = { id: "U0000GST01", team_id: teamId, real_name: "Gus Example" };
     // https://docs.slack.dev/reference/objects/user-object: a multi-channel
     // guest is `is_restricted`, a single-channel one both, and an invitee
     // who has not joined `is_invited_user`.
-    assert.isFalse(read({ ...base, is_restricted: true, is_ultra_restricted: false })?.fullMember);
-    assert.isFalse(read({ ...base, is_restricted: true, is_ultra_restricted: true })?.fullMember);
-    assert.isFalse(read({ ...base, is_ultra_restricted: true })?.fullMember);
-    assert.isFalse(read({ ...base, is_restricted: false, is_invited_user: true })?.fullMember);
-    assert.isFalse(read({ ...base, is_invited_user: true })?.fullMember);
+    const multiGuest = read({ ...base, is_restricted: true, is_ultra_restricted: false });
+    assert.isFalse(multiGuest?.fullMember);
+    assert.isTrue(multiGuest?.isGuest);
+    const singleGuest = read({ ...base, is_restricted: true, is_ultra_restricted: true });
+    assert.isFalse(singleGuest?.fullMember);
+    assert.isTrue(singleGuest?.isGuest);
+    const ultraOnly = read({ ...base, is_ultra_restricted: true });
+    assert.isFalse(ultraOnly?.fullMember);
+    assert.isTrue(ultraOnly?.isGuest);
+    // Unjoined invitees are neither full members nor guests (even if marked restricted).
+    const invitee = read({ ...base, is_restricted: false, is_invited_user: true });
+    assert.isFalse(invitee?.fullMember);
+    assert.isFalse(invitee?.isGuest);
+    const guestInvitee = read({ ...base, is_restricted: true, is_invited_user: true });
+    assert.isFalse(guestInvitee?.fullMember);
+    assert.isFalse(guestInvitee?.isGuest);
+    const plainInvitee = read({ ...base, is_invited_user: true });
+    assert.isFalse(plainInvitee?.fullMember);
+    assert.isFalse(plainInvitee?.isGuest);
     // A full member says `is_restricted` false.
-    assert.isTrue(read({ ...base, is_restricted: false, is_ultra_restricted: false })?.fullMember);
-    assert.isTrue(read({ ...base, is_restricted: false, is_invited_user: false })?.fullMember);
+    const full = read({ ...base, is_restricted: false, is_ultra_restricted: false });
+    assert.isTrue(full?.fullMember);
+    assert.isFalse(full?.isGuest);
+    const fullNotInvited = read({ ...base, is_restricted: false, is_invited_user: false });
+    assert.isTrue(fullNotInvited?.fullMember);
+    assert.isFalse(fullNotInvited?.isGuest);
     // Not told: the stored fact stays.
     assert.isNull(read(base)?.fullMember);
+    assert.isNull(read(base)?.isGuest);
     assert.isNull(read({ ...base, is_restricted: null, is_ultra_restricted: false })?.fullMember);
+    assert.isNull(read({ ...base, is_restricted: null, is_ultra_restricted: false })?.isGuest);
     // The bot's read says it too: the flags need no email scope.
     const byBot = toPersonInput({ ...base, is_restricted: true }, teamId, false, {
       tellsNoEmail: true,
     });
     assert.isFalse(Option.getOrUndefined(byBot)?.fullMember);
+    assert.isTrue(Option.getOrUndefined(byBot)?.isGuest);
   });
 
   it("tells an email only when Slack marks it confirmed, and none when Slack marks it unconfirmed", () => {
@@ -139,7 +161,9 @@ describe("reading a Slack user", () => {
     assert.strictEqual(bot?.botId, "B0000APP01");
     assert.strictEqual(bot?.appId, "A0000APP01");
     assert.isNull(bot?.email);
+    assert.isFalse(bot?.isGuest);
     assert.strictEqual(read({ id: "USLACKBOT", team_id: teamId, is_bot: false })?.kind, "app");
+    assert.isFalse(read({ id: "USLACKBOT", team_id: teamId, is_restricted: true })?.isGuest);
     assert.strictEqual(read({ id: "U0000WF001", is_workflow_bot: true })?.kind, "app");
   });
 

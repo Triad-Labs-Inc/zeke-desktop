@@ -29,6 +29,15 @@ export interface SlackPersonRow {
    * link for them from their row that is still live ("Invited").
    */
   readonly invited: boolean;
+  /** Whether Slack marks them as a Slack guest (single- or multi-channel). */
+  readonly isGuest: boolean;
+  /** Whether Zeke has a confirmed Slack email on file for them. */
+  readonly hasEmail: boolean;
+  /**
+   * The newest live email invite id for this Slack person while unmatched,
+   * through `workspace_invites_slack_person_idx`, or `null`.
+   */
+  readonly emailInviteId: string | null;
 }
 
 /** The name the tabs show: the display name, else the name. */
@@ -50,6 +59,14 @@ export const inZekeNow = sql<boolean>`(${users.id} is not null)`;
 export const invitedNow = sql<boolean>`(${users.id} is null and exists (select 1 from ${workspaceInvites} where ${workspaceInvites.slackPersonId} = ${slackPeople.id} and ${workspaceInvites.workspaceId} = ${slackPeople.workspaceId} and ${isLiveInvite}))`;
 
 /**
+ * The newest live email invite id for an unmatched Slack person in this
+ * workspace, through `workspace_invites_slack_person_idx`, or `null`.
+ */
+export const emailInviteIdNow = sql<
+  string | null
+>`(case when ${users.id} is not null then null else (select ${workspaceInvites.id} from ${workspaceInvites} where ${workspaceInvites.slackPersonId} = ${slackPeople.id} and ${workspaceInvites.workspaceId} = ${slackPeople.workspaceId} and ${workspaceInvites.email} is not null and ${isLiveInvite} order by ${workspaceInvites.createdAt} desc, ${workspaceInvites.id} desc limit 1) end)`;
+
+/**
  * The join of a person to their matched member while that member is
  * active now, then to that member's user (`users` is none for a person in
  * Zeke as no one: "Not in Zeke"). Every read of the tabs' people takes
@@ -67,15 +84,17 @@ export const matchedMemberOn = and(
 export const matchedUserOn = eq(users.id, workspaceMembers.userId);
 
 /** The tabs' rows ({@link personColumns}) with their matched members. */
-export const peopleWithMembers = (drizzle: ReturnType<typeof drizzleOf> | Transaction) =>
+export const peopleWithMembers = (
+  drizzle: ReturnType<typeof drizzleOf> | Transaction,
+  includeInviteDetails: boolean,
+) =>
   drizzle
-    .select(personColumns)
+    .select(personColumns(includeInviteDetails))
     .from(slackPeople)
     .leftJoin(workspaceMembers, matchedMemberOn)
     .leftJoin(users, matchedUserOn);
 
-/** The columns a row of the tabs shows, for {@link toPersonRow}. */
-export const personColumns = {
+const personBaseColumns = {
   id: slackPeople.id,
   name: slackPeople.name,
   displayName: slackPeople.displayName,
@@ -88,7 +107,20 @@ export const personColumns = {
   matchedUserId: users.id,
   matchedName: users.name,
   invited: invitedNow,
+  isGuest: slackPeople.isGuest,
+  hasEmail: sql<boolean>`(${slackPeople.email} is not null)`,
 };
+
+/**
+ * The columns a row of the tabs shows, for {@link toPersonRow}. Only includes
+ * the `emailInviteId` correlated subquery when `includeInviteDetails` is `true`
+ * (owners and admins), so regular members never pay for the extra
+ * `workspace_invites` lookup.
+ */
+export const personColumns = (includeInviteDetails: boolean) => ({
+  ...personBaseColumns,
+  emailInviteId: includeInviteDetails ? emailInviteIdNow : sql<string | null>`null`,
+});
 
 interface PersonColumns {
   readonly id: string;
@@ -102,6 +134,9 @@ interface PersonColumns {
   readonly matchedUserId: string | null;
   readonly matchedName: string | null;
   readonly invited: boolean;
+  readonly isGuest: boolean | null;
+  readonly hasEmail: boolean;
+  readonly emailInviteId: string | null;
 }
 
 /** A row of {@link personColumns} as the tabs show it. */
@@ -117,6 +152,9 @@ export const toPersonRow = (row: PersonColumns): SlackPersonRow => ({
       : { userId: row.matchedUserId, name: row.matchedName, how: row.match },
   pinned: row.adminUnmatched,
   invited: row.invited,
+  isGuest: row.isGuest === true,
+  hasEmail: row.hasEmail,
+  emailInviteId: row.emailInviteId,
 });
 
 /** Every member matched to someone in the workspace, through `slack_people_matched_idx`. */

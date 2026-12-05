@@ -249,7 +249,7 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Members, team.members),
             Effect.provideService(
               Invites,
-              Invites.fromDatabase(team.database, "http://localhost:1337"),
+              Invites.fromDatabase(team.database, localServerOrigin, team.fakeEmail.email),
             ),
             Effect.provideService(
               Channels,

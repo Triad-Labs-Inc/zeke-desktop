@@ -2,10 +2,12 @@ import {
   acceptInvite,
   createWorkspaceEmailInvites,
   createWorkspaceInvite,
+  createWorkspaceSlackInvites,
   type Database,
   type EmailWorkspaceInviteDetails,
   findInviteByCodeHash,
   listLiveWorkspaceInvites,
+  planWorkspaceSlackInvites,
   resendWorkspaceInvite,
   revokeFailedEmailInvites,
   revokeWorkspaceInvite,
@@ -96,6 +98,19 @@ export interface EmailInvitesBatchOutcome {
   readonly failed: ReadonlyArray<{ readonly email: string; readonly message: string }>;
 }
 
+/** Outcome of sending a batch of email invites to Slack roster people. */
+export interface SlackInvitesBatchOutcome {
+  readonly sent: ReadonlyArray<EmailWorkspaceInviteDetails>;
+  readonly alreadyMembers: ReadonlyArray<string>;
+  readonly noEmail: ReadonlyArray<string>;
+  readonly duplicateEmail: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<{
+    readonly slackPersonId: string;
+    readonly name: string;
+    readonly message: string;
+  }>;
+}
+
 /**
  * Invite links and email invites. The routes in `inviteRoutes.ts` use this
  * service; `Server.ts` picks the implementation, and tests provide their own.
@@ -151,6 +166,34 @@ export class Invites extends Context.Service<
       | WorkspaceNotFound
       | WorkspaceActionNotAllowed
       | InvalidWorkspaceRequest
+      | EmailInvitesDisabled
+      | TooManyEmailInvites
+      | WorkspacesUnavailable
+    >;
+
+    /**
+     * Creates and emails single-use 7-day invites to requested Slack roster
+     * people (with per-person roles and optional guest end dates) who are not
+     * already active members and have a confirmed Slack email on file.
+     * Revokes any freshly created invite row whose email fails to send or is
+     * interrupted mid-batch so no phantom live invite remains.
+     */
+    readonly sendToSlackPeople: (
+      member: WorkspaceMember,
+      input: {
+        readonly people: ReadonlyArray<{
+          readonly slackPersonId: string;
+          readonly role: GrantableRole;
+          readonly guestAccessEndsAt: Date | null;
+        }>;
+      },
+      admit: (count: number) => Effect.Effect<boolean>,
+    ) => Effect.Effect<
+      SlackInvitesBatchOutcome,
+      | WorkspaceNotFound
+      | WorkspaceActionNotAllowed
+      | InvalidWorkspaceRequest
+      | SlackPersonNotFound
       | EmailInvitesDisabled
       | TooManyEmailInvites
       | WorkspacesUnavailable
@@ -229,6 +272,7 @@ export class Invites extends Context.Service<
     emailEnabled: false,
     create: () => Effect.fail(invitesUnavailable),
     sendByEmail: () => Effect.fail(invitesUnavailable),
+    sendToSlackPeople: () => Effect.fail(invitesUnavailable),
     resend: () => Effect.fail(invitesUnavailable),
     list: () => Effect.fail(invitesUnavailable),
     revoke: () => Effect.fail(invitesUnavailable),
@@ -280,6 +324,70 @@ export class Invites extends Context.Service<
               Effect.logWarning("Revoking failed email invite rows after send failure failed."),
             ),
           );
+
+    const deliverCreatedEmailInvites = <TItem, TFailure>(input: {
+      readonly member: WorkspaceMember;
+      readonly items: ReadonlyArray<TItem>;
+      readonly workspaceName: string;
+      readonly inviterName: string | null;
+      readonly inviteOf: (item: TItem) => EmailWorkspaceInviteDetails;
+      readonly codeOf: (item: TItem) => string | undefined;
+      readonly toFailure: (item: TItem, message: string) => TFailure;
+    }) =>
+      Effect.gen(function* () {
+        const sentIds = new Set<string>();
+        const allIds = input.items.map((item) => input.inviteOf(item).id);
+        return yield* Effect.gen(function* () {
+          const deliveryResults = yield* Effect.forEach(
+            input.items,
+            (item) => {
+              const invite = input.inviteOf(item);
+              const code = input.codeOf(item);
+              if (code === undefined) {
+                return Effect.die(new Error("Created email invite is missing its code."));
+              }
+              return deliverInvite({
+                invite,
+                workspaceName: input.workspaceName,
+                inviterName: input.inviterName,
+                code,
+              }).pipe(
+                Effect.tap(() => Effect.sync(() => void sentIds.add(invite.id))),
+                Effect.as({ ok: true as const, invite }),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    ok: false as const,
+                    failure: input.toFailure(item, emailSendErrorMessage[error.kind]),
+                  }),
+                ),
+              );
+            },
+            { concurrency: emailSendConcurrency },
+          );
+
+          const sent: Array<EmailWorkspaceInviteDetails> = [];
+          const failed: Array<TFailure> = [];
+          for (const result of deliveryResults) {
+            if (result.ok) {
+              sent.push(result.invite);
+            } else {
+              failed.push(result.failure);
+            }
+          }
+          return { sent, failed };
+        }).pipe(
+          // Runs uninterruptibly after both normal completion (cleaning failed
+          // rows) and interruption at any point during or right after delivery.
+          Effect.ensuring(
+            Effect.suspend(() =>
+              cleanUpFailed(
+                input.member,
+                allIds.filter((id) => !sentIds.has(id)),
+              ),
+            ),
+          ),
+        );
+      });
 
     return Invites.of({
       emailEnabled: email.enabled,
@@ -342,61 +450,100 @@ export class Invites extends Context.Service<
             }),
           );
 
-          const sentIds = new Set<string>();
-          const deliveryResults = yield* Effect.forEach(
-            batch.created,
-            (invite) => {
-              const code = codeByEmail.get(invite.email);
-              if (code === undefined) {
-                return Effect.die(new Error("Created email invite is missing its code."));
-              }
-              return deliverInvite({
-                invite,
-                workspaceName: batch.workspaceName,
-                inviterName: batch.inviterName,
-                code,
-              }).pipe(
-                Effect.tap(() => Effect.sync(() => void sentIds.add(invite.id))),
-                Effect.as({ ok: true as const, invite }),
-                Effect.catch((error) =>
-                  Effect.succeed({
-                    ok: false as const,
-                    inviteId: invite.id,
-                    email: invite.email,
-                    message: emailSendErrorMessage[error.kind],
-                  }),
-                ),
-              );
-            },
-            { concurrency: emailSendConcurrency },
-          ).pipe(
-            Effect.onInterrupt(() =>
-              cleanUpFailed(
-                member,
-                batch.created
-                  .filter((invite) => !sentIds.has(invite.id))
-                  .map((invite) => invite.id),
-              ),
-            ),
-          );
-
-          const sent: Array<EmailWorkspaceInviteDetails> = [];
-          const failed: Array<{ readonly email: string; readonly message: string }> = [];
-          const failedIds: Array<string> = [];
-          for (const result of deliveryResults) {
-            if (result.ok) {
-              sent.push(result.invite);
-            } else {
-              failedIds.push(result.inviteId);
-              failed.push({ email: result.email, message: result.message });
-            }
-          }
-
-          yield* cleanUpFailed(member, failedIds);
+          const { sent, failed } = yield* deliverCreatedEmailInvites({
+            member,
+            items: batch.created,
+            workspaceName: batch.workspaceName,
+            inviterName: batch.inviterName,
+            inviteOf: (invite) => invite,
+            codeOf: (invite) => codeByEmail.get(invite.email),
+            toFailure: (invite, message) => ({ email: invite.email, message }),
+          });
 
           return {
             sent,
             alreadyMembers: batch.alreadyMembers,
+            failed,
+          };
+        }),
+
+      sendToSlackPeople: (member, input, admit) =>
+        Effect.gen(function* () {
+          if (!canManageInvites(member.role)) {
+            return yield* workspaceActionNotAllowed;
+          }
+          if (!email.enabled) {
+            return yield* emailInvitesDisabled;
+          }
+
+          // Preflight dedupe, roles, guest dates, roster membership, and sender
+          // hourly cap read-only so neither a workspace denial nor a sender-cap
+          // denial burns the other quota, and only the planned sendable set is
+          // admitted and inserted.
+          const plan = yield* run(planWorkspaceSlackInvites(member, { people: input.people })).pipe(
+            Effect.catchTags({
+              ...databaseFailures,
+              WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+              InvalidGuestAccessEnd: () => Effect.fail(invalidGuestAccessEnd),
+              SlackPersonMissing: () => Effect.fail(slackPersonNotFound),
+              EmailInviteLimitReached: () => Effect.fail(tooManyEmailInvites),
+            }),
+          );
+          if (plan.toSend.length === 0) {
+            return {
+              sent: [],
+              alreadyMembers: plan.alreadyMembers,
+              noEmail: plan.noEmail,
+              duplicateEmail: plan.duplicateEmail,
+              failed: [],
+            };
+          }
+          if (!(yield* admit(plan.toSend.length))) {
+            return yield* tooManyEmailInvites;
+          }
+
+          const codeBySlackPersonId = new Map<string, string>();
+          const people: Array<{
+            readonly slackPersonId: string;
+            readonly role: GrantableRole;
+            readonly guestAccessEndsAt: Date | null;
+            readonly codeHash: string;
+          }> = [];
+          for (const item of plan.toSend) {
+            const code = yield* generateOneTimeValue;
+            const codeHash = yield* hashOneTimeValue(code);
+            codeBySlackPersonId.set(item.slackPersonId, code);
+            people.push({ ...item, codeHash });
+          }
+
+          const batch = yield* run(createWorkspaceSlackInvites(member, { people })).pipe(
+            Effect.catchTags({
+              ...writeFailures,
+              InvalidGuestAccessEnd: () => Effect.fail(invalidGuestAccessEnd),
+              SlackPersonMissing: () => Effect.fail(slackPersonNotFound),
+              EmailInviteLimitReached: () => Effect.fail(tooManyEmailInvites),
+            }),
+          );
+
+          const { sent, failed } = yield* deliverCreatedEmailInvites({
+            member,
+            items: batch.created,
+            workspaceName: batch.workspaceName,
+            inviterName: batch.inviterName,
+            inviteOf: (entry) => entry.invite,
+            codeOf: (entry) => codeBySlackPersonId.get(entry.slackPersonId),
+            toFailure: (entry, message) => ({
+              slackPersonId: entry.slackPersonId,
+              name: entry.name,
+              message,
+            }),
+          });
+
+          return {
+            sent,
+            alreadyMembers: [...plan.alreadyMembers, ...batch.alreadyMembers],
+            noEmail: [...plan.noEmail, ...batch.noEmail],
+            duplicateEmail: [...plan.duplicateEmail, ...batch.duplicateEmail],
             failed,
           };
         }),

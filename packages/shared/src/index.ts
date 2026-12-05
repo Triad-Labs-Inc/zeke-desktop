@@ -522,11 +522,16 @@ export {
   InviteResent,
   invitePreviewPath,
   SendEmailInvitesRequest,
+  SendSlackInvitesRequest,
+  SlackInviteChoice,
+  SlackInviteFailure,
+  SlackInvitesSent,
   TooManyEmailInvites,
   workspaceEmailInvitesPath,
   workspaceInvitePath,
   workspaceInviteResendPath,
   workspaceInvitesPath,
+  workspaceSlackInvitesPath,
 } from "./Invites.ts";
 export {
   emailInvitesPerUserWindow,
