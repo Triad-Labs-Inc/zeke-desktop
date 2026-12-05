@@ -5,7 +5,7 @@ reviews:
   profile: "chill"
   poem: false
   auto_review:
-    enabled: true
+    enabled: false
     drafts: false
   path_filters:
     - "!pnpm-lock.yaml"
