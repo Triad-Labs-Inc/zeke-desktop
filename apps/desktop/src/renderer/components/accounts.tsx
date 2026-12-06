@@ -427,7 +427,11 @@ export function AccountsSettings({
         </SettingsGroup>
       )}
 
-      {signInWaiting ? <PendingSignIn accounts={accounts} /> : <Notice text={accounts.notice} />}
+      {signInWaiting ? (
+        <PendingSignIn accounts={accounts} titleAs="h3" />
+      ) : (
+        <Notice text={accounts.notice} />
+      )}
       <NotRememberedNote accounts={accounts} />
 
       <div className="flex gap-2">

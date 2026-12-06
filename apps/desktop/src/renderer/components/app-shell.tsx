@@ -21,10 +21,14 @@ import { SlackInviteContext } from "./slack-profile.tsx";
 import { canCreateInvite } from "@zeke/shared/workspacePermissions";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
+import { onboardingScreen, useFreshSignIn } from "../lib/onboarding.ts";
 import { JoinDialog } from "./join.tsx";
+import { AccountMenu } from "./accounts.tsx";
+import { AppStatus } from "./app-status.tsx";
 import { AttachmentsProvider } from "./attachments-provider.tsx";
 import { MessageFilesProvider } from "./message-files-provider.tsx";
 import { MainArea } from "./main-area.tsx";
+import { Onboarding } from "./onboarding.tsx";
 import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
@@ -43,6 +47,12 @@ import { UpdatedNotice } from "./updated-notice.tsx";
  * workspace's, which stay mounted and `hidden`, so an open form, the
  * message list's scroll and an open thread are as they were after Back;
  * the rail stays.
+ *
+ * With no workspace to show (signing in, loading, a problem, the first
+ * workspace to create, "Choose where to start" after a fresh sign-in, or
+ * an invite then), the window is the onboarding canvas instead: no rail
+ * and no sidebar. Settings, opened from the app's menu, still shows the
+ * usual frame.
  */
 export function AppShell() {
   const accounts = useAccounts();
@@ -80,6 +90,43 @@ export function AppShell() {
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   const pasteInvite = () => setPastingInvite(true);
+  const invite = join.view?.invite ?? null;
+  const freshSignIn = useFreshSignIn(accounts.view, workspaces.view, invite);
+  const onboarding = settingsOpen
+    ? null
+    : onboardingScreen({
+        accounts: accounts.view,
+        workspaces: workspaces.view,
+        workspacesNotice: workspaces.notice,
+        hasInvite: invite !== null,
+        pasting: pastingInvite,
+        fresh: freshSignIn.state,
+      });
+  if (onboarding !== null) {
+    return (
+      <Onboarding
+        screen={onboarding}
+        accounts={accounts}
+        workspaces={workspaces}
+        join={join}
+        unread={unread}
+        onPastingChange={setPastingInvite}
+        onLauncherDone={freshSignIn.dismiss}
+        corner={
+          <>
+            <AccountMenu
+              accounts={accounts}
+              workspaces={workspaces}
+              messages={messages}
+              settings={settings}
+              updates={updates}
+            />
+            <AppStatus />
+          </>
+        }
+      />
+    );
+  }
   return (
     <CustomEmojiContext value={customEmoji.set}>
       <div className="flex h-screen overflow-hidden">
@@ -155,7 +202,6 @@ export function AppShell() {
                     coveredBySettings={settingsOpen}
                     closeSettings={settings.close}
                     openSlackSettings={() => settings.open("slack")}
-                    onJoinWithCode={pasteInvite}
                   />
                 </SlackInviteContext>
               </ComposerChoicesContext>

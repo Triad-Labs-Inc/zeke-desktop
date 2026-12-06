@@ -150,6 +150,24 @@ export const emptyWorkspaces: WorkspacesViewEncoded = {
   notice: null,
 };
 
+/**
+ * Ada's one workspace, the Analytical Engine, loaded and on screen: the
+ * usual window, with the rail and the sidebar, rather than onboarding.
+ */
+export const adaInEngine: WorkspacesViewEncoded = {
+  _tag: "WorkspacesView",
+  activeAccountId: adaAccount.id,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: "w-engine", name: "Analytical Engine", role: "owner" }],
+    },
+  ],
+  selected: { accountId: adaAccount.id, workspaceId: "w-engine" },
+  notice: null,
+};
+
 type AccountsCall =
   "startSignIn" | "cancelSignIn" | "pasteSignInCode" | "checkAccounts" | "signOut";
 

@@ -6,7 +6,13 @@ import {
   sidebarKeySaveDelayMillis,
   sidebarWidthAfterKey,
 } from "../src/renderer/lib/useSidebarWidth.ts";
-import { adaAccount, emptyView, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import {
+  adaAccount,
+  emptyView,
+  emptyWorkspaces,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
 
 /**
  * The sidebar's right edge: its width from the main process, the keys and
@@ -21,13 +27,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const show = (sidebarWidth?: number) => {
+const engineId = "w-engine";
+
+/** Ada in the Analytical Engine: the sidebar shows only beside a workspace. */
+const show = async (sidebarWidth?: number) => {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: {
+      ...emptyWorkspaces,
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [{ id: engineId, name: "Analytical Engine", role: "owner" }],
+        },
+      ],
+      selected: { accountId: adaAccount.id, workspaceId: engineId },
+    },
     ...(sidebarWidth === undefined ? {} : { sidebarWidth }),
   });
   render(<App />);
-  const handle = screen.getByRole("separator", { name: "Resize sidebar" });
+  const handle = await screen.findByRole("separator", { name: "Resize sidebar" });
   // The handle sits on the sidebar column's edge.
   const column = handle.parentElement!;
   return { zeke, handle, column };
@@ -47,8 +67,8 @@ describe("sidebarWidthAfterKey", () => {
 });
 
 describe("The sidebar's edge", () => {
-  it("opens at 300, a focusable vertical separator that says its width and limits", () => {
-    const { handle, column } = show();
+  it("opens at 300, a focusable vertical separator that says its width and limits", async () => {
+    const { handle, column } = await show();
     expect(column.style.width).toBe("300px");
     expect(handle.getAttribute("aria-orientation")).toBe("vertical");
     expect(handle.getAttribute("aria-valuenow")).toBe("300");
@@ -57,15 +77,15 @@ describe("The sidebar's edge", () => {
     expect(handle.tabIndex).toBe(0);
   });
 
-  it("opens at the width remembered on this computer", () => {
-    const { column } = show(332);
+  it("opens at the width remembered on this computer", async () => {
+    const { column } = await show(332);
     expect(column.style.width).toBe("332px");
   });
 
-  it("moves with the keys, and remembers the width a moment after the last key", () => {
+  it("moves with the keys, and remembers the width a moment after the last key", async () => {
+    const { zeke, handle, column } = await show();
     vi.useFakeTimers();
     try {
-      const { zeke, handle, column } = show();
       act(() => handle.focus());
       fireEvent.keyDown(handle, { key: "ArrowRight" });
       fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
@@ -94,10 +114,10 @@ describe("The sidebar's edge", () => {
     }
   });
 
-  it("lets a drag that ends before a key's save win, the key's save never coming", () => {
+  it("lets a drag that ends before a key's save win, the key's save never coming", async () => {
+    const { zeke, handle, column } = await show();
     vi.useFakeTimers();
     try {
-      const { zeke, handle, column } = show();
       handle.setPointerCapture = () => {};
       handle.releasePointerCapture = () => {};
       handle.hasPointerCapture = () => true;
@@ -115,8 +135,8 @@ describe("The sidebar's edge", () => {
     }
   });
 
-  it("follows a drag within its limits, and remembers the width only when the press ends", () => {
-    const { zeke, handle, column } = show();
+  it("follows a drag within its limits, and remembers the width only when the press ends", async () => {
+    const { zeke, handle, column } = await show();
     // jsdom has no pointer capture.
     handle.setPointerCapture = () => {};
     handle.releasePointerCapture = () => {};
@@ -140,8 +160,8 @@ describe("The sidebar's edge", () => {
     expect(zeke.sidebarWidthCalls).toEqual([280, 300]);
   });
 
-  it("ends a drag back where it started at that width, remembering nothing new", () => {
-    const { zeke, handle, column } = show();
+  it("ends a drag back where it started at that width, remembering nothing new", async () => {
+    const { zeke, handle, column } = await show();
     handle.setPointerCapture = () => {};
     handle.releasePointerCapture = () => {};
     handle.hasPointerCapture = () => true;

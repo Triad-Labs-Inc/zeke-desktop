@@ -8,29 +8,17 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportChannelPageShown } from "../lib/useUnread.ts";
-import { activeAccountLists, allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
-import { SignInPanel } from "./sign-in.tsx";
-import { Button } from "./ui/button.tsx";
-import { createWorkspaceDescription, CreateWorkspaceForm } from "./workspace-form.tsx";
 
 /**
- * The main column: a header with the page title, and the page itself:
- *
- * 1. no usable account: sign-in;
- * 2. a workspace selected: its members page, or its selected channel's
- *    page;
- * 3. no workspace at all, and every list loaded: "Create a workspace", and
- *    "Join with a code";
- * 4. lists still loading: a quiet line saying so;
- * 5. no workspace known, and a list whose account the server has not
- *    confirmed: why, and "Try again";
- * 6. no workspace known, and a list that could not load, or no answer from
- *    the main process at all: "Try again". A list that failed is not "no
- *    workspaces", so never the create screen.
+ * The main column: the selected workspace's members page, or its selected
+ * channel's page. Without a usable account or a selected workspace the
+ * window shows the onboarding canvas (`onboardingScreen`), so this column
+ * is then only an empty header under Settings.
  */
 export function MainArea({
   accounts,
@@ -45,7 +33,6 @@ export function MainArea({
   coveredBySettings,
   closeSettings,
   openSlackSettings,
-  onJoinWithCode,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
@@ -68,7 +55,6 @@ export function MainArea({
   closeSettings: () => void;
   /** Opens Settings › Slack, for a synced DM's composer hint. */
   openSlackSettings?: () => void;
-  onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
@@ -131,13 +117,11 @@ export function MainArea({
       </main>
     );
   }
+  // No workspace to show: the onboarding canvas covers the window, unless
+  // Settings is open over this column, which then stays hidden.
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      <Header title={selected?.workspace.name ?? "Zeke"} />
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-        {notice}
-        <Page accounts={accounts} workspaces={workspaces} onJoinWithCode={onJoinWithCode} />
-      </div>
+      <Header title="Zeke" />
     </main>
   );
 }
@@ -149,98 +133,5 @@ function Header({ title }: { title: string }) {
         {title}
       </h1>
     </header>
-  );
-}
-
-/**
- * A problem with the lists, and "Try again". The main process decides what
- * trying again takes (checking an account again, then loading the lists),
- * and the button stays pending until it is done.
- */
-function TryAgain({ problem, workspaces }: { problem: string; workspaces: WorkspacesController }) {
-  return (
-    <section className="flex w-full max-w-sm flex-col items-center gap-3">
-      <p role="alert">{problem}</p>
-      <Button
-        variant="outline"
-        pendingAnnouncement="Loading"
-        onClick={() => workspaces.act(() => window.zeke.refreshWorkspaces())}
-      >
-        Try again
-      </Button>
-    </section>
-  );
-}
-
-const couldNotLoad = "Zeke could not load your workspaces.";
-
-function Page({
-  accounts,
-  workspaces,
-  onJoinWithCode,
-}: {
-  accounts: AccountsController;
-  workspaces: WorkspacesController;
-  onJoinWithCode: () => void;
-}) {
-  if (accounts.view === undefined) {
-    // The first answer is on its way; nothing to say yet.
-    return null;
-  }
-  if (!hasUsableAccount(accounts.view)) {
-    return <SignInPanel accounts={accounts} />;
-  }
-  if (workspaces.view === undefined) {
-    // Without a view, a notice can only mean the main process did not
-    // answer the first ask.
-    return workspaces.notice === null ? (
-      <Loading />
-    ) : (
-      <TryAgain problem={couldNotLoad} workspaces={workspaces} />
-    );
-  }
-  const lists = activeAccountLists(workspaces.view);
-  const noneKnown = allWorkspaces(workspaces.view).length === 0;
-  if (noneKnown && lists.length > 0 && lists.every((list) => list.status === "loaded")) {
-    return (
-      <section
-        aria-labelledby="create-workspace-title"
-        className="flex w-full max-w-sm flex-col gap-3 text-left"
-      >
-        <h2 id="create-workspace-title" className="font-display text-base/5 font-bold">
-          Create a workspace
-        </h2>
-        <p className="text-muted-foreground">{createWorkspaceDescription}</p>
-        <CreateWorkspaceForm accounts={accounts} workspaces={workspaces} />
-        <p className="border-t pt-4 text-muted-foreground">
-          Have an invite?{" "}
-          <Button variant="link" className="h-auto p-0 text-[14px]/[22px]" onClick={onJoinWithCode}>
-            Join with a code
-          </Button>
-        </p>
-      </section>
-    );
-  }
-  if (noneKnown && lists.length > 0 && lists.every((list) => list.status !== "loading")) {
-    const unconfirmed = lists.some((list) => list.status === "unconfirmed");
-    return (
-      <TryAgain
-        problem={
-          unconfirmed
-            ? "Zeke could not confirm your account with the server, so it cannot show or create workspaces yet."
-            : couldNotLoad
-        }
-        workspaces={workspaces}
-      />
-    );
-  }
-  return <Loading />;
-}
-
-function Loading() {
-  return (
-    <p role="status" className="text-muted-foreground">
-      Loading your workspaces…
-    </p>
   );
 }

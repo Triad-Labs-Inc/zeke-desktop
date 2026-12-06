@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
   adaAccount,
+  adaInEngine,
   emptyChannels,
   emptyMessages,
   emptyView,
@@ -78,7 +79,7 @@ const checkButton = (page: HTMLElement) =>
 
 describe("Settings › Updates' card", () => {
   it("claims nothing before the feed has answered, then says Zeke is up to date", async () => {
-    const zeke = stubZeke({ view: signedIn });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
     const page = await openUpdates(zeke);
     expect(card(page, "Zeke has not checked for updates yet").textContent).toContain(
       "You have 0.1.0.",
@@ -95,7 +96,7 @@ describe("Settings › Updates' card", () => {
   });
 
   it("keeps the card and its lines in one live region that stays, the bytes left quiet", async () => {
-    const zeke = stubZeke({ view: signedIn, updates: checking });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine, updates: checking });
     const page = await openUpdates(zeke);
     const live = card(page, "Checking for updates…").closest("[aria-live]");
     expect(live?.getAttribute("aria-live")).toBe("polite");
@@ -118,7 +119,9 @@ describe("Settings › Updates' card", () => {
   });
 
   it("says it is checking, with Check now disabled", async () => {
-    const page = await openUpdates(stubZeke({ view: signedIn, updates: checking }));
+    const page = await openUpdates(
+      stubZeke({ view: signedIn, workspaces: adaInEngine, updates: checking }),
+    );
     expect(card(page, "Checking for updates…").textContent).toContain("You have 0.1.0.");
     expect(checkButton(page).hasAttribute("disabled")).toBe(true);
   });
@@ -126,6 +129,7 @@ describe("Settings › Updates' card", () => {
   it("shows a download's progress in whole megabytes, with a named bar", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: { ...downloading, download: { receivedBytes: 0, totalBytes: null } },
     });
     const page = await openUpdates(zeke);
@@ -147,6 +151,7 @@ describe("Settings › Updates' card", () => {
   it("offers to download the version available, and Check now stays", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: available,
       answerUpdates: { downloadUpdate: { ...checking, newVersion: "0.2.0" } },
     });
@@ -164,6 +169,7 @@ describe("Settings › Updates' card", () => {
   it("offers Restart to update when ready, and restarts at once with nothing typed", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: ready,
       answerUpdates: { installUpdate: restarting },
     });
@@ -187,7 +193,7 @@ describe("Settings › Updates' card", () => {
   });
 
   it("says why the check failed, and Check now reads Try again", async () => {
-    const zeke = stubZeke({ view: signedIn, updates: checkFailed });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine, updates: checkFailed });
     const user = userEvent.setup();
     const page = await openUpdates(zeke);
     expect(card(page, "Zeke could not check for updates").textContent).toContain(
@@ -199,20 +205,26 @@ describe("Settings › Updates' card", () => {
   });
 
   it("says a download failed", async () => {
-    const page = await openUpdates(stubZeke({ view: signedIn, updates: downloadFailed }));
+    const page = await openUpdates(
+      stubZeke({ view: signedIn, workspaces: adaInEngine, updates: downloadFailed }),
+    );
     expect(card(page, "Zeke could not download the update")).toBeTruthy();
     expect(within(page).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
   it("says why the restart did not happen under a card that is still ready", async () => {
     const notice = "Zeke could not confirm the update. Check your connection and try again.";
-    const page = await openUpdates(stubZeke({ view: signedIn, updates: { ...ready, notice } }));
+    const page = await openUpdates(
+      stubZeke({ view: signedIn, workspaces: adaInEngine, updates: { ...ready, notice } }),
+    );
     expect(card(page, "Zeke 0.2.0 is ready")).toBeTruthy();
     expect(within(page).getByText(notice)).toBeTruthy();
   });
 
   it("offers nothing after a failed install, Check now included", async () => {
-    const page = await openUpdates(stubZeke({ view: signedIn, updates: stopped }));
+    const page = await openUpdates(
+      stubZeke({ view: signedIn, workspaces: adaInEngine, updates: stopped }),
+    );
     const region = card(page, "Zeke could not install the update");
     expect(region.textContent).toContain("Quit Zeke and open it again to try once more.");
     expect(within(region).queryByRole("button")).toBeNull();
@@ -220,7 +232,9 @@ describe("Settings › Updates' card", () => {
   });
 
   it("shows a quiet line and no card in a copy that does not update itself", async () => {
-    const page = await openUpdates(stubZeke({ view: signedIn, updates: unavailable }));
+    const page = await openUpdates(
+      stubZeke({ view: signedIn, workspaces: adaInEngine, updates: unavailable }),
+    );
     expect(within(page).getByText("This copy of Zeke does not update itself.")).toBeTruthy();
     expect(within(page).queryAllByRole("region")).toHaveLength(0);
     expect(checkButton(page).hasAttribute("disabled")).toBe(true);
@@ -234,7 +248,11 @@ describe("Settings › Updates' card", () => {
 
 describe("Settings › Updates' rows", () => {
   it("checks now with the one Check now button", async () => {
-    const zeke = stubZeke({ view: signedIn, answerUpdates: { checkForUpdates: checking } });
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      answerUpdates: { checkForUpdates: checking },
+    });
     const user = userEvent.setup();
     const page = await openUpdates(zeke);
     await user.click(checkButton(page));
@@ -246,6 +264,7 @@ describe("Settings › Updates' rows", () => {
   it("turns automatic downloads off and on with the switch", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       answerUpdates: { setAutomaticDownloads: { ...idleUpdates, automaticDownloads: false } },
     });
     const user = userEvent.setup();
@@ -260,7 +279,7 @@ describe("Settings › Updates' rows", () => {
   });
 
   it("names the version running and its chip", async () => {
-    const zeke = stubZeke({ view: signedIn });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
     const page = await openUpdates(zeke);
     expect(within(page).getByText("Zeke 0.1.0 for Mac (Apple silicon)")).toBeTruthy();
     act(() => zeke.pushUpdates({ ...idleUpdates, chip: "x64" }));
@@ -279,7 +298,7 @@ const accountMenuDescription = () => {
 
 describe("An update seen from everywhere", () => {
   it("marks the account menu and the Updates section while ready or available", async () => {
-    const zeke = stubZeke({ view: signedIn });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
     render(<App />);
     expect(await screen.findByRole("button", { name: "Account menu" })).toBeTruthy();
 
@@ -302,6 +321,7 @@ describe("An update seen from everywhere", () => {
   it("restarts from the account menu's row when nothing is typed", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: ready,
       answerUpdates: { installUpdate: restarting },
     });
@@ -354,7 +374,7 @@ describe("An update seen from everywhere", () => {
   });
 
   it("opens Settings at Updates from the account menu's row while one is available", async () => {
-    const zeke = stubZeke({ view: signedIn, updates: available });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine, updates: available });
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
@@ -367,7 +387,7 @@ describe("An update seen from everywhere", () => {
   });
 
   it("offers no Check for updates… in a copy that does not update itself", async () => {
-    stubZeke({ view: signedIn, updates: unavailable });
+    stubZeke({ view: signedIn, workspaces: adaInEngine, updates: unavailable });
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
@@ -377,7 +397,11 @@ describe("An update seen from everywhere", () => {
   });
 
   it("opens Settings at Updates and checks from the account menu's Check for updates…", async () => {
-    const zeke = stubZeke({ view: signedIn, answerUpdates: { checkForUpdates: checking } });
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      answerUpdates: { checkForUpdates: checking },
+    });
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
