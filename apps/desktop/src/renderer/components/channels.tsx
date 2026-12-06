@@ -293,18 +293,45 @@ export function HeadingIconTrigger({ label, children }: { label: string; childre
  * channel is made in Zeke alone (the server never creates one in Slack),
  * and who can link it there.
  */
-export function CreateChannelButton({
-  entry,
-  channels,
-  pages,
-  slackConnected,
-  canCreateSharedChannel = false,
-}: {
+export function CreateChannelButton(props: CreateChannelProps) {
+  return (
+    <CreateChannelDialog
+      {...props}
+      trigger={
+        <HeadingIconTrigger label="Create channel">
+          <PlusIcon aria-hidden="true" />
+        </HeadingIconTrigger>
+      }
+    />
+  );
+}
+
+interface CreateChannelProps {
   entry: AccountWorkspace;
   channels: ChannelsController;
   pages: WorkspacePageController;
   slackConnected: boolean;
   canCreateSharedChannel?: boolean;
+}
+
+/**
+ * Create channel's dialog, with its own `trigger` (the sidebar's button)
+ * or opened through `ref` from elsewhere, such as #general's first-run
+ * card. Closing it puts focus on `finalFocus` when given.
+ */
+export function CreateChannelDialog({
+  ref,
+  trigger,
+  finalFocus,
+  entry,
+  channels,
+  pages,
+  slackConnected,
+  canCreateSharedChannel = false,
+}: CreateChannelProps & {
+  ref?: Ref<DialogOpener>;
+  trigger?: ReactNode;
+  finalFocus?: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -340,6 +367,8 @@ export function CreateChannelButton({
     }
     setOpen(next);
   };
+
+  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -383,10 +412,8 @@ export function CreateChannelButton({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <HeadingIconTrigger label="Create channel">
-        <PlusIcon aria-hidden="true" />
-      </HeadingIconTrigger>
-      <DialogContent className="sm:max-w-md">
+      {trigger}
+      <DialogContent className="sm:max-w-md" {...(finalFocus === undefined ? {} : { finalFocus })}>
         <DialogHeader>
           <DialogTitle>Create channel</DialogTitle>
           <DialogDescription className="wrap-anywhere">
