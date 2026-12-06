@@ -361,10 +361,9 @@ describe("Reply in thread", () => {
     await barAt(user, rowOf(list, "Shall we ship it?"));
     expect(allBars(list)).toHaveLength(1);
     expect(within(rowOf(list, "Lunch?")).queryByRole("toolbar")).toBeNull();
-    // The row with the bar takes the background, and is drawn whole, as
-    // the bar reaches above it.
-    expect(rowOf(list, "Shall we ship it?").className).toContain("[content-visibility:visible]");
-    expect(rowOf(list, "Lunch?").className).toContain("[content-visibility:auto]");
+    // Rows stay laid out without `content-visibility: auto`, so the bar is never clipped.
+    expect(rowOf(list, "Shall we ship it?").className).not.toContain("content-visibility");
+    expect(rowOf(list, "Lunch?").className).not.toContain("content-visibility");
     await user.unhover(rowOf(list, "Shall we ship it?"));
     await waitFor(() => expect(allBars(list)).toEqual([]));
   });
@@ -531,7 +530,7 @@ describe("The bar over a message", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 
-  it("keeps the row drawn whole and the bar shown while its menu is open", async () => {
+  it("keeps the bar shown while its menu is open", async () => {
     renderThreads({ messages: messagesView() });
     const list = await mainList();
     const row = rowOf(list, "Lunch?");
@@ -541,7 +540,6 @@ describe("The bar over a message", () => {
     // The pointer goes to another row: the bar stays with the open menu.
     await user.hover(rowOf(list, "Shall we ship it?"));
     expect(allBars(list)).toEqual([barOf(row)]);
-    expect(row.className).toContain("[content-visibility:visible]");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
@@ -797,6 +795,97 @@ describe("The thread panel", () => {
     );
     await user.click(within(panel()).getByRole("button", { name: "Try again" }));
     expect(callsNamed(zeke, "loadOlderReplies")).toHaveLength(2);
+  });
+
+  it("anchors to a reply rather than the parent when older replies prepend", async () => {
+    let scrollHeight = 800;
+    const scrollTops = new WeakMap<Element, number>();
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-list-scroller") && this.closest("aside") !== null ? 400 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-list-scroller") && this.closest("aside") !== null
+          ? scrollHeight
+          : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return scrollTops.get(this) ?? 0;
+      },
+      set(this: HTMLElement, value: number) {
+        if (!this.hasAttribute("data-list-scroller") || this.closest("aside") === null) return;
+        scrollTops.set(this, Math.min(Math.max(0, value), Math.max(0, scrollHeight - 400)));
+      },
+    });
+    try {
+      const newestReplies = Array.from({ length: 12 }, (_, index) =>
+        reply(20 + index, `Reply ${20 + index}`, shipIt),
+      );
+      const zeke = renderThreads({
+        messages: withThread({ replies: newestReplies, hasOlder: true }),
+      });
+      const shown = await findPanel();
+      const scroller = shown.querySelector<HTMLElement>("[data-list-scroller]")!;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element,
+      ) {
+        if (this === scroller) {
+          return DOMRect.fromRect({ x: 0, y: 0, width: 400, height: 400 });
+        }
+        const rows = [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")];
+        const row = this.closest<HTMLElement>("[data-message-id]");
+        if (row === null) {
+          return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+        }
+        const index = rows.indexOf(row);
+        if (index === -1) {
+          return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+        }
+        // Parent row sits at y=0..150, replies start at y=200 (50px each).
+        const top = index === 0 ? 0 : 200 + (index - 1) * 50;
+        const height = index === 0 ? 150 : 50;
+        if (this.hasAttribute("data-message-body")) {
+          return DOMRect.fromRect({
+            x: 0,
+            y: top + 10 - scroller.scrollTop,
+            width: 350,
+            height: 30,
+          });
+        }
+        if (this === row) {
+          return DOMRect.fromRect({ x: 0, y: top - scroller.scrollTop, width: 400, height });
+        }
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      });
+
+      // Scroll near the top while parent is still visible (scrollTop=50 < parent bottom 150).
+      scroller.scrollTop = 50;
+      fireEvent.scroll(scroller);
+
+      // 4 older replies (200px) prepend below the parent.
+      const olderReplies = Array.from({ length: 4 }, (_, index) =>
+        reply(16 + index, `Reply ${16 + index}`, shipIt),
+      );
+      scrollHeight = 1000;
+      act(() =>
+        zeke.pushMessages(
+          withThread({ replies: [...olderReplies, ...newestReplies], hasOlder: false }),
+        ),
+      );
+      // Reply 20 moved down by 200px (from 210 to 410), so scrollTop shifts 50 -> 250.
+      expect(scroller.scrollTop).toBe(250);
+    } finally {
+      for (const name of ["scrollHeight", "clientHeight", "scrollTop"]) {
+        Reflect.deleteProperty(HTMLElement.prototype, name);
+      }
+    }
   });
 
   it("says plainly while it loads, when it is not on this computer, and when there is no such thread", async () => {

@@ -10,9 +10,7 @@ import {
   useState,
 } from "react";
 import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
-import { FilesWidthContext, useFilesWidthStore } from "../lib/filesWidth.ts";
 import { DownloadAnnouncements } from "./message-files.tsx";
-import { filesColumnWidth } from "../lib/messageFiles.ts";
 import { MessagePlaceContext, useMessagePlace } from "../lib/useMessageFiles.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
 import {
@@ -52,9 +50,6 @@ import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 
 type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
-
-/** The panel's width (`w-[400px]` below), for its files' estimate before it is measured. */
-const threadPanelWidth = 400;
 
 /**
  * The thread open beside the main list (`channel.thread` in the messages
@@ -544,7 +539,6 @@ function ThreadReplies({
   // tells that a view arrived.
   const rows = useMemo(() => [parent, ...thread.replies], [parent, thread.replies]);
   const bar = useMessageBarStore();
-  const filesWidth = useFilesWidthStore(content, filesColumnWidth(threadPanelWidth));
   const filesPlace = useMessagePlace(entry, channel, thread.parentMessageId);
   const moderates = messages.view?.channel?.moderates ?? false;
   const droppedIds = messages.view?.channel?.droppedIds;
@@ -607,88 +601,86 @@ function ThreadReplies({
         {...bar.handlers}
       >
         <MessagePlaceContext value={filesPlace}>
-          <FilesWidthContext value={filesWidth}>
-            <DownloadAnnouncements>
-              <SlackProfiles>
-                <MessageBarContext value={bar}>
-                  {/* Each list that can hold the edit box reads it from here. */}
-                  <EditBoxContext value={place}>
-                    <ol className={messageListClass}>
-                      <MessageRows
-                        messages={[parent]}
-                        // The panel draws no day lines: each time says its day.
-                        days="in-times"
-                        viewerId={entry.accountId}
-                        threadOf={offersNoThread}
-                        editing={listEditing}
-                        deleting={listDeleting}
-                        reacting={listReacting}
-                        previewing={listPreviewing}
-                        onOpenLink={messages.openLink}
-                        onOpenInSlack={actions.openInSlack}
-                        onOpenSlackFile={actions.openSlackFile}
-                        onRetrySlack={actions.retrySlackSync}
-                        slackRetrying={messages.view?.channel?.slackRetrying}
-                        slackSent={messages.view?.channel?.slackSent}
-                        onOpenThread={actions.openThread}
-                      />
-                    </ol>
-                  </EditBoxContext>
-                  {replyCount === 0 ? null : (
-                    <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
-                      {repliesCount(replyCount)}
-                      <span aria-hidden="true" className="h-px flex-1 bg-muted" />
-                    </p>
-                  )}
-                  <OlderMessages
-                    hasOlder={thread.hasOlder}
-                    olderStatus={thread.olderStatus}
-                    noun="replies"
-                    start={null}
-                    onLoad={loadOlder}
-                  />
-                  {loadingReplies ? (
-                    <p role="status" className="px-6 pt-2 text-muted-foreground">
-                      Loading the replies…
-                    </p>
-                  ) : null}
-                  {/* Right under the count: a group brings its 12 pixels above
-              itself, so the first reply sits 12 under the count, as the
-              count does under the message. */}
-                  <EditBoxContext value={place}>
-                    <ol aria-label="Replies" className={messageListClass}>
-                      <MessageRows
-                        messages={thread.replies}
-                        days="in-times"
-                        viewerId={entry.accountId}
-                        threadOf={offersNoThread}
-                        editing={listEditing}
-                        deleting={listDeleting}
-                        reacting={listReacting}
-                        previewing={listPreviewing}
-                        onOpenLink={messages.openLink}
-                        onOpenInSlack={actions.openInSlack}
-                        onOpenSlackFile={actions.openSlackFile}
-                        onRetrySlack={actions.retrySlackSync}
-                        slackRetrying={messages.view?.channel?.slackRetrying}
-                        slackSent={messages.view?.channel?.slackSent}
-                        onOpenThread={actions.openThread}
-                      />
-                      <UnsentRows
-                        viewerId={entry.accountId}
-                        rows={thread.unsent}
-                        marksReplies={false}
-                        onRetry={actions.retryUnsent}
-                        onDelete={actions.deleteUnsent}
-                        onOpenLink={messages.openLink}
-                        onOpenThread={actions.openThread}
-                      />
-                    </ol>
-                  </EditBoxContext>
-                </MessageBarContext>
-              </SlackProfiles>
-            </DownloadAnnouncements>
-          </FilesWidthContext>
+          <DownloadAnnouncements>
+            <SlackProfiles>
+              <MessageBarContext value={bar}>
+                {/* Each list that can hold the edit box reads it from here. */}
+                <EditBoxContext value={place}>
+                  <ol className={messageListClass}>
+                    <MessageRows
+                      messages={[parent]}
+                      // The panel draws no day lines: each time says its day.
+                      days="in-times"
+                      viewerId={entry.accountId}
+                      threadOf={offersNoThread}
+                      editing={listEditing}
+                      deleting={listDeleting}
+                      reacting={listReacting}
+                      previewing={listPreviewing}
+                      onOpenLink={messages.openLink}
+                      onOpenInSlack={actions.openInSlack}
+                      onOpenSlackFile={actions.openSlackFile}
+                      onRetrySlack={actions.retrySlackSync}
+                      slackRetrying={messages.view?.channel?.slackRetrying}
+                      slackSent={messages.view?.channel?.slackSent}
+                      onOpenThread={actions.openThread}
+                    />
+                  </ol>
+                </EditBoxContext>
+                {replyCount === 0 ? null : (
+                  <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
+                    {repliesCount(replyCount)}
+                    <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+                  </p>
+                )}
+                <OlderMessages
+                  hasOlder={thread.hasOlder}
+                  olderStatus={thread.olderStatus}
+                  noun="replies"
+                  start={null}
+                  onLoad={loadOlder}
+                />
+                {loadingReplies ? (
+                  <p role="status" className="px-6 pt-2 text-muted-foreground">
+                    Loading the replies…
+                  </p>
+                ) : null}
+                {/* Right under the count: a group brings its 12 pixels above
+            itself, so the first reply sits 12 under the count, as the
+            count does under the message. */}
+                <EditBoxContext value={place}>
+                  <ol aria-label="Replies" className={messageListClass}>
+                    <MessageRows
+                      messages={thread.replies}
+                      days="in-times"
+                      viewerId={entry.accountId}
+                      threadOf={offersNoThread}
+                      editing={listEditing}
+                      deleting={listDeleting}
+                      reacting={listReacting}
+                      previewing={listPreviewing}
+                      onOpenLink={messages.openLink}
+                      onOpenInSlack={actions.openInSlack}
+                      onOpenSlackFile={actions.openSlackFile}
+                      onRetrySlack={actions.retrySlackSync}
+                      slackRetrying={messages.view?.channel?.slackRetrying}
+                      slackSent={messages.view?.channel?.slackSent}
+                      onOpenThread={actions.openThread}
+                    />
+                    <UnsentRows
+                      viewerId={entry.accountId}
+                      rows={thread.unsent}
+                      marksReplies={false}
+                      onRetry={actions.retryUnsent}
+                      onDelete={actions.deleteUnsent}
+                      onOpenLink={messages.openLink}
+                      onOpenThread={actions.openThread}
+                    />
+                  </ol>
+                </EditBoxContext>
+              </MessageBarContext>
+            </SlackProfiles>
+          </DownloadAnnouncements>
         </MessagePlaceContext>
         {thread.status === "unreachable" && !offlineLineShown ? (
           <CouldNotLoadMessages

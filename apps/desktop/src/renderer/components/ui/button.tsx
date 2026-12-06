@@ -28,8 +28,7 @@ const buttonVariants = cva(
         // keyboard focus show it on the surface colour, so it never
         // changes size. Its text is normal weight (a part that should
         // stand out sets its own), and the focus outline is drawn inside
-        // its border, so a row that clips what is drawn outside it (a
-        // message's row, with `content-visibility`) still shows all of it.
+        // its border so tight row layouts never clip it.
         row: [
           "border border-transparent text-left font-normal whitespace-normal",
           "hover:border-border hover:bg-background focus-visible:border-border focus-visible:bg-background",

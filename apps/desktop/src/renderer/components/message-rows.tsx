@@ -74,16 +74,12 @@ import { FileTileList } from "./file-tile.tsx";
 import {
   filePlaceOf,
   filesKeyOf,
-  filesNotCarriedOverHeight,
   filesOfKey,
   shapeOf,
-  slackFilesHeightOf,
   slackFilesKeyOf,
-  slackFilesOfKey,
 } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
 import { MessagePlaceContext, useMessageFileActions } from "../lib/useMessageFiles.ts";
-import { useFilesHeight, useLinkPreviewsHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { LinkPreviews, type ListPreviewing, type PreviewActions } from "./link-preview.tsx";
@@ -455,14 +451,16 @@ export function OlderMessages({
 }) {
   if (olderStatus === "loading") {
     return (
-      <p role="status" className="px-6 py-1.5 text-center text-muted-foreground">
-        Loading older {noun}…
-      </p>
+      <div className="flex min-h-10 items-center justify-center px-6">
+        <p role="status" className="text-center text-muted-foreground">
+          Loading older {noun}…
+        </p>
+      </div>
     );
   }
   if (olderStatus === "failed") {
     return (
-      <div className="flex flex-wrap items-center justify-center gap-3 px-6 py-1.5">
+      <div className="flex min-h-10 flex-wrap items-center justify-center gap-3 px-6 py-1">
         <p role="alert">Zeke could not load older {noun}.</p>
         <Button variant="outline" pendingAnnouncement="Loading" onClick={onLoad}>
           Try again
@@ -472,7 +470,7 @@ export function OlderMessages({
   }
   if (hasOlder) {
     return (
-      <div className="flex justify-center px-6">
+      <div className="flex min-h-10 items-center justify-center px-6">
         <Button
           variant="ghost"
           className="text-muted-foreground"
@@ -524,8 +522,7 @@ export function CouldNotLoadMessages({
 
 /**
  * The "NEW" line above the first unread message: a 1-pixel clay rule
- * across the list with "NEW" at its right end. 30 pixels high with its
- * space above, which `MessageRow` adds to its estimated height.
+ * across the list with "NEW" at its right end.
  */
 function NewLine() {
   return (
@@ -607,19 +604,12 @@ function DayHeading({ label }: { label: string }) {
  * one); the layout makes such a message start a group, so its author
  * shows.
  *
- * `content-visibility: auto` lets Chromium skip the row while it is off
- * screen. Until it has been drawn once, it counts as the estimated height
- * in `contain-intrinsic-size` (one line of text, a group's first message,
- * or one with a day above it, each 30 pixels more under the "NEW" line,
- * {@link threadLineHeight} more with the line under it, and
- * {@link reactionsHeight} more with reactions; its files' reserved boxes
- * (`useFilesHeight`, in the list's measured column) and the "not carried over" line add theirs, and a
- * message of files alone has no line of text); `auto` then
- * remembers the real height. An estimate short of the real height makes
- * the list grow as the rows near the bottom are first drawn, so keep each
- * one exact for its usual case. It also clips what the row draws
- * outside itself, so the row turns it off while it mounts the bar (the bar
- * reaches 14 pixels above the message); nothing else in it sticks out.
+ * Rows stay laid out without `content-visibility: auto` so scrolling past
+ * multi-line messages never triggers lazy height expansion above the
+ * viewport. Its content below the optional author/time heading is wrapped
+ * in `[data-message-body]` so `useListScroll` anchors to the message body
+ * even if an older prepend merges the row into a same-author group and
+ * removes its day heading or author header.
  */
 const MessageRow = memo(function MessageRow({
   messageId,
@@ -832,37 +822,10 @@ const MessageRow = memo(function MessageRow({
   const previewFailedShown = previewChange?.status === "failed" && !deleting;
   const announcePreviewFailed = useAnnouncedLine(previewFailedShown);
   const rowPreviews = useMemo(() => rowPreviewsOfKey(previewsKey), [previewsKey]);
-  // In the list's column: renders the row only when the cards' height changes.
-  const linkPreviewsHeight = useLinkPreviewsHeight(rowPreviews.previews);
-  const hasThreadLine =
-    openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   // Nothing about reactions while it is being deleted: it is on its way out.
   const showsReactions = reactionsKey !== null && !deleting;
-  const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
-  // In the list's column: renders the row only when its files' height changes.
-  const filesHeight = useFilesHeight(files);
-  const slackFileCount = useMemo(() => slackFilesOfKey(slackFilesKey).length, [slackFilesKey]);
   // A message with files and no text draws no line of text.
   const showsText = text !== "" || pendingText !== null || edited !== null;
-  const estimatedHeight =
-    (startsNew
-      ? (dayLabel !== null ? 112 : 74) + messageGroupGap
-      : dayLabel !== null
-        ? 82 + messageGroupGap
-        : startsGroup
-          ? 44 + messageGroupGap
-          : 22) -
-    (showsText || isEditing ? 0 : 22) +
-    filesHeight +
-    slackFilesHeightOf(slackFileCount) +
-    (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
-    linkPreviewsHeight +
-    (previewFailedShown ? failedChangeLineHeight : 0) +
-    (opensInSlack ? openInSlackHeight : 0) +
-    (slackLineKey !== null && !deleting ? slackNotSentHeight : 0) +
-    (onlyInZeke && !deleting ? onlyInZekeHeight : 0) +
-    (hasThreadLine ? threadLineHeight : 0) +
-    (showsReactions ? reactionsHeight : 0);
   return (
     <li
       data-message-id={messageId}
@@ -876,24 +839,14 @@ const MessageRow = memo(function MessageRow({
       // For tests: the mention band is the only sign on screen.
       data-mentions-reader={mentionsReader ? "true" : undefined}
       aria-busy={deleting ? true : undefined}
-      className={cn(
-        "isolate px-6",
-        // `content-visibility: auto` clips what the row draws outside
-        // itself, and the bar over the message reaches above the row: while
-        // the bar shows, the row is drawn whole. On screen, it is the same
-        // height either way. So is it while its edit box is open, whose
-        // popovers open above it.
-        bar !== null || isEditing ? "[content-visibility:visible]" : "[content-visibility:auto]",
-      )}
-      style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
+      className="isolate px-6"
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       {startsNew ? <NewLine /> : null}
       {/* The band of a message whose thread is open reaches over the row's
           padding, edge to edge, and leaves the day above out. It has 6
           pixels of its own above and below the message; a group's gap
-          stays outside it, the same 12 pixels in all
-          ({@link messageGroupGap}). */}
+          stays outside it, 12 pixels in all (`pt-3` / `mt-1.5` + `py-1.5`). */}
       <div
         className={cn(
           "relative flex gap-3",
@@ -952,132 +905,143 @@ const MessageRow = memo(function MessageRow({
               </time>
             </p>
           ) : null}
-          {openThreadId !== null && replyExcerpt !== null ? (
-            <ReplyMark
-              parentMessageId={openThreadId}
-              excerpt={replyExcerpt}
-              onOpenThread={onOpenThread}
-            />
-          ) : null}
-          {isEditing ? (
-            <MessageEditBox
+          <div data-message-body="" className="flex min-w-0 flex-col">
+            {openThreadId !== null && replyExcerpt !== null ? (
+              <ReplyMark
+                parentMessageId={openThreadId}
+                excerpt={replyExcerpt}
+                onOpenThread={onOpenThread}
+              />
+            ) : null}
+            {isEditing ? (
+              <MessageEditBox
+                messageId={messageId}
+                savedText={text}
+                pendingText={pendingText}
+                mentionsKey={mentionsKey}
+                readerId={readerId}
+                isPlainReply={isPlainReply}
+                savesEmpty={savesEmpty}
+              />
+            ) : pendingText === null ? (
+              showsText ? (
+                <MessageText
+                  text={text}
+                  onOpenLink={onOpenLink}
+                  mentions={mentions}
+                  after={edited}
+                />
+              ) : null
+            ) : (
+              <PendingEditText
+                text={pendingText}
+                label={deleting ? deletingLabel : editStatus === "saving" ? savingLabel : null}
+                mentionsKey={mentionsKey}
+                readerId={readerId}
+                onOpenLink={onOpenLink}
+              />
+            )}
+            <MessageFiles
+              filesKey={filesKey}
+              slackFilesKey={slackFilesKey}
               messageId={messageId}
-              savedText={text}
-              pendingText={pendingText}
-              mentionsKey={mentionsKey}
-              readerId={readerId}
-              isPlainReply={isPlainReply}
-              savesEmpty={savesEmpty}
+              // Someone only in Slack has no member: their Slack name.
+              authorName={authorName ?? slackAuthor?.name ?? null}
+              sentAt={sentAt}
+              onOpenSlackFile={onOpenSlackFile}
             />
-          ) : pendingText === null ? (
-            showsText ? (
-              <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
-            ) : null
-          ) : (
-            <PendingEditText
-              text={pendingText}
-              label={deleting ? deletingLabel : editStatus === "saving" ? savingLabel : null}
-              mentionsKey={mentionsKey}
-              readerId={readerId}
+            <FilesNotCarriedOver count={filesNotCopied} />
+            <LinkPreviews
+              messageId={messageId}
+              previews={rowPreviews.previews}
+              canRemove={rowPreviews.mayChange && !deleting}
+              onRemove={previewActions.onRemove}
               onOpenLink={onOpenLink}
             />
-          )}
-          <MessageFiles
-            filesKey={filesKey}
-            slackFilesKey={slackFilesKey}
-            messageId={messageId}
-            // Someone only in Slack has no member: their Slack name.
-            authorName={authorName ?? slackAuthor?.name ?? null}
-            sentAt={sentAt}
-            onOpenSlackFile={onOpenSlackFile}
-          />
-          <FilesNotCarriedOver count={filesNotCopied} />
-          <LinkPreviews
-            messageId={messageId}
-            previews={rowPreviews.previews}
-            canRemove={rowPreviews.mayChange && !deleting}
-            onRemove={previewActions.onRemove}
-            onOpenLink={onOpenLink}
-          />
-          {previewFailedShown ? (
-            <FailedChangeLine
+            {previewFailedShown ? (
+              <FailedChangeLine
+                messageId={messageId}
+                line={previewChangeLine(previewChange.action, previewChange.problem)}
+                announce={announcePreviewFailed}
+                retrying={previewChange.action === "remove" ? "Removing" : "Showing"}
+                onRetry={previewActions.onRetry}
+                onCancel={previewActions.onDismiss}
+                cancelLabel="Dismiss"
+                cancelling="Dismissing"
+              />
+            ) : null}
+            {opensInSlack ? (
+              <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} />
+            ) : null}
+            {slackLineKey !== null && !deleting ? (
+              <SlackNotSentLine
+                messageId={messageId}
+                state={slackLineOfKey(slackLineKey)}
+                onRetry={onRetrySlack}
+              />
+            ) : null}
+            {onlyInZeke && !deleting ? (
+              <p data-only-in-zeke="" className="mt-0.5 text-xs/[18px] text-muted-foreground">
+                Only in Zeke
+              </p>
+            ) : null}
+            {editFailedShown ? (
+              <FailedChangeLine
+                messageId={messageId}
+                line={editProblemLine(editProblem, editRefusal)}
+                announce={announceEditFailed}
+                retrying="Saving"
+                onRetry={onRetryEdit}
+                onEdit={onEdit}
+                onCancel={onCancelEdit}
+              />
+            ) : draftLineShown ? (
+              <DraftNotSavedLine
+                messageId={messageId}
+                announce={announceDraftLine}
+                onEdit={onEdit}
+              />
+            ) : null}
+            {deleteFailedShown ? (
+              <FailedChangeLine
+                messageId={messageId}
+                line={deleteProblemLine(deleteProblem, deleteServerRefusal)}
+                announce={announceDeleteFailed}
+                retrying="Deleting"
+                onRetry={deleteFinal ? undefined : onRetryDelete}
+                onCancel={onCancelDelete}
+                {...(deleteFinal ? { cancelLabel: "Dismiss", cancelling: "Dismissing" } : {})}
+              />
+            ) : null}
+            {showsReactions ? (
+              <ReactionPills
+                messageId={messageId}
+                reactionsKey={reactionsKey}
+                canReact={canReact}
+                onAddReaction={onAddReaction}
+                onReact={onReact}
+              />
+            ) : null}
+            <ReactionFailureLines
               messageId={messageId}
-              line={previewChangeLine(previewChange.action, previewChange.problem)}
-              announce={announcePreviewFailed}
-              retrying={previewChange.action === "remove" ? "Removing" : "Showing"}
-              onRetry={previewActions.onRetry}
-              onCancel={previewActions.onDismiss}
-              cancelLabel="Dismiss"
-              cancelling="Dismissing"
+              failuresKey={deleting ? null : reactionFailuresKey}
+              onRetry={onRetryReaction}
+              onDismiss={onDismissReaction}
             />
-          ) : null}
-          {opensInSlack ? (
-            <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} />
-          ) : null}
-          {slackLineKey !== null && !deleting ? (
-            <SlackNotSentLine
-              messageId={messageId}
-              state={slackLineOfKey(slackLineKey)}
-              onRetry={onRetrySlack}
-            />
-          ) : null}
-          {onlyInZeke && !deleting ? (
-            <p data-only-in-zeke="" className="mt-0.5 text-xs/[18px] text-muted-foreground">
-              Only in Zeke
-            </p>
-          ) : null}
-          {editFailedShown ? (
-            <FailedChangeLine
-              messageId={messageId}
-              line={editProblemLine(editProblem, editRefusal)}
-              announce={announceEditFailed}
-              retrying="Saving"
-              onRetry={onRetryEdit}
-              onEdit={onEdit}
-              onCancel={onCancelEdit}
-            />
-          ) : draftLineShown ? (
-            <DraftNotSavedLine messageId={messageId} announce={announceDraftLine} onEdit={onEdit} />
-          ) : null}
-          {deleteFailedShown ? (
-            <FailedChangeLine
-              messageId={messageId}
-              line={deleteProblemLine(deleteProblem, deleteServerRefusal)}
-              announce={announceDeleteFailed}
-              retrying="Deleting"
-              onRetry={deleteFinal ? undefined : onRetryDelete}
-              onCancel={onCancelDelete}
-              {...(deleteFinal ? { cancelLabel: "Dismiss", cancelling: "Dismissing" } : {})}
-            />
-          ) : null}
-          {showsReactions ? (
-            <ReactionPills
-              messageId={messageId}
-              reactionsKey={reactionsKey}
-              canReact={canReact}
-              onAddReaction={onAddReaction}
-              onReact={onReact}
-            />
-          ) : null}
-          <ReactionFailureLines
-            messageId={messageId}
-            failuresKey={deleting ? null : reactionFailuresKey}
-            onRetry={onRetryReaction}
-            onDismiss={onDismissReaction}
-          />
-          {openThreadId === null ? null : (
-            <ThreadLine
-              parentMessageId={openThreadId}
-              replyCount={replyCount}
-              lastReplyAt={lastReplyAt}
-              repliersKey={repliersKey}
-              hasNew={hasNew}
-              onBand={onBand}
-              waiting={unsentWaiting}
-              notSent={unsentNotSent}
-              onOpenThread={onOpenThread}
-            />
-          )}
+            {openThreadId === null ? null : (
+              <ThreadLine
+                parentMessageId={openThreadId}
+                replyCount={replyCount}
+                lastReplyAt={lastReplyAt}
+                repliersKey={repliersKey}
+                hasNew={hasNew}
+                onBand={onBand}
+                waiting={unsentWaiting}
+                notSent={unsentNotSent}
+                onOpenThread={onOpenThread}
+              />
+            )}
+          </div>
         </div>
         {mentionsReader && !onBand ? (
           // The faint clay band of a message that mentions the person
@@ -1367,27 +1331,8 @@ const copyText = (text: string) => {
     });
 };
 
-/** The height of a failed change's line with its buttons, for the row's estimate. */
-const failedChangeLineHeight = 28;
-
-/** The height of "Open in Slack" under an app's message, for the row's estimate. */
-const openInSlackHeight = 20;
-
-/** The height of "Not sent to Slack" with its Try again, for the row's estimate. */
-const slackNotSentHeight = 28;
-/** "Only in Zeke" under a message written in a synced Slack DM without going to Slack. */
-const onlyInZekeHeight = 20;
-
 /** No ids: the default of a list's Slack lines, one array for every render. */
 const noIds: ReadonlyArray<string> = [];
-
-/**
- * The gap above the first message of an author's group, `pt-3` on the
- * row. The hover background starts 6 pixels into it (`top-1.5`), and an
- * open thread's band takes 6 of it as its own padding (`mt-1.5` with
- * `py-1.5`): change those classes with it. The rows' estimates add it.
- */
-const messageGroupGap = 12;
 
 /**
  * The class of every list of message rows (the main list, the thread
@@ -1396,19 +1341,6 @@ const messageGroupGap = 12;
  * keeps the body's 14.
  */
 export const messageListClass = "text-message";
-
-/**
- * The height of {@link ReactionPills} in one line: 6 pixels above it and
- * its 26-pixel pills. Many reactions in a narrow column wrap, taller.
- */
-const reactionsHeight = 32;
-
-/**
- * The height of {@link ThreadLine}: 2 pixels above it, its 1px border and
- * 4px padding on each side, and its 20-pixel parts (the avatars, and text
- * on a 20-pixel line). A line that wraps, at a narrow window, is taller.
- */
-const threadLineHeight = 32;
 
 /**
  * The line under a message with replies: the avatars of its last three
@@ -1427,7 +1359,7 @@ const threadLineHeight = 32;
  * to "View thread", and a chevron shows at its right. The border and the
  * padding are always there, the border transparent until then, both texts
  * are always drawn (one hidden) and every part is 20 pixels high, so the
- * line is always {@link threadLineHeight} and never changes height.
+ * line keeps a constant height on hover and focus.
  */
 function ThreadLine({
   parentMessageId,
@@ -1561,14 +1493,7 @@ const HistoryLine = memo(function HistoryLine({
   dayLabel: string | null;
 }) {
   return (
-    <li
-      className={cn(
-        "px-6 [content-visibility:auto]",
-        dayLabel === null
-          ? "[contain-intrinsic-size:auto_42px]"
-          : "[contain-intrinsic-size:auto_82px]",
-      )}
-    >
+    <li className="px-6">
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       <p className="pt-5 text-center text-[13px]/5 text-muted-foreground">
         {text}{" "}
@@ -1602,15 +1527,7 @@ const SlackLinkedLine = memo(function SlackLinkedLine({
   dayLabel: string | null;
 }) {
   return (
-    <li
-      className={cn(
-        "px-6 [content-visibility:auto]",
-        dayLabel === null
-          ? "[contain-intrinsic-size:auto_42px]"
-          : "[contain-intrinsic-size:auto_82px]",
-      )}
-      data-slack-linked-line=""
-    >
+    <li className="px-6" data-slack-linked-line="">
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       <p className="flex items-center justify-center gap-[7px] pt-5 text-[13px]/5 text-muted-foreground">
         <SlackMark className="size-[11px] shrink-0 text-slack-mark" />
@@ -1650,18 +1567,12 @@ const DeletedRow = memo(function DeletedRow({
   dayLabel: string | null;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
-  const hasThreadLine =
-    openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
-  // The group's gap above, the 32-pixel line, a day's 38, the line under it.
-  const estimatedHeight =
-    messageGroupGap + 32 + (dayLabel !== null ? 38 : 0) + (hasThreadLine ? threadLineHeight : 0);
   return (
     <li
       data-message-id={messageId}
       data-thread-open={threadIsOpen ? "true" : undefined}
       data-deleted="true"
-      className="px-6 [content-visibility:auto]"
-      style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
+      className="px-6"
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       <div
@@ -1676,7 +1587,7 @@ const DeletedRow = memo(function DeletedRow({
         >
           <TrashIcon className="size-[15px]" />
         </span>
-        <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
+        <div data-message-body="" className="flex max-w-[720px] min-w-0 flex-1 flex-col">
           <p className="flex h-8 items-center text-muted-foreground">{deletedMessageText}</p>
           {openThreadId === null ? null : (
             <ThreadLine

@@ -787,6 +787,159 @@ describe("Scrolling the messages", () => {
     expect(list.textContent).toContain("This is the start of #general.");
   });
 
+  it("anchors to the visible message body across an older prepend that merges its group", async () => {
+    installFakeLayout(1072, 400);
+    // Oldest loaded message starts a group (day heading + author header above its body).
+    const newest = manyMessages(20, 51);
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: newest, hasOlder: true }),
+    });
+    render(<App />);
+    const list = await messageList();
+
+    // Non-overlapping row layout: each row's header height is computed from its
+    // rendered DayHeading (`h2`), so merging "m-51" into a prepended same-author,
+    // same-day group drops its 72px header automatically.
+    const bodyHeight = 50;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === list) {
+        return DOMRect.fromRect({ x: 0, y: 0, width: 600, height: 400 });
+      }
+      const rows = [...list.querySelectorAll<HTMLElement>("[data-message-id]")];
+      const row = this.closest<HTMLElement>("[data-message-id]");
+      if (row === null) {
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      }
+      const index = rows.indexOf(row);
+      if (index === -1) {
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      }
+      let rowTop = 0;
+      for (let i = 0; i < index; i += 1) {
+        rowTop += (rows[i]!.querySelector("h2") !== null ? 72 : 0) + bodyHeight;
+      }
+      const headerHeight = row.querySelector("h2") !== null ? 72 : 0;
+      if (this.hasAttribute("data-message-body")) {
+        return DOMRect.fromRect({
+          x: 0,
+          y: rowTop + headerHeight - list.scrollTop,
+          width: 500,
+          height: bodyHeight,
+        });
+      }
+      if (this === row) {
+        return DOMRect.fromRect({
+          x: 0,
+          y: rowTop - list.scrollTop,
+          width: 600,
+          height: headerHeight + bodyHeight,
+        });
+      }
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    });
+
+    // User scrolls near the top so "m-51" is the anchor: its body starts at 72px,
+    // which is 52px below the viewport top when scrollTop is 20.
+    scrollTo(list, 20);
+    // 5 older messages from Grace on the same day prepend (72px header on "m-46" + 5*50px = 322px)
+    // and "m-51" merges into Grace's group, losing its own 72px header.
+    // An unrelated +40px change below the viewport is also included in scrollHeight.
+    fakeLayout.scrollHeight = 1072 + 250 + 40;
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [...manyMessages(5, 46), ...newest], hasOlder: false }),
+      ),
+    );
+    // "m-51"'s body moved from content y=72 to y=322 (+250px), so scrollTop moves from
+    // 20 to 270 — keeping its body at exact viewport offset 322 - 270 = 52px, ignoring
+    // the +40px change below.
+    expect(list.scrollTop).toBe(270);
+  });
+
+  it("keeps the visible message anchored when content above expands while scrolled up", async () => {
+    installFakeLayout(1000, 400);
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const messages = manyMessages(20);
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages }),
+    });
+    render(<App />);
+    const list = await messageList();
+
+    // Row positions shift down by `aboveGrowth` when an image/preview or reaction above grows.
+    let aboveGrowth = 0;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === list) {
+        return DOMRect.fromRect({ x: 0, y: 0, width: 600, height: 400 });
+      }
+      const rows = [...list.querySelectorAll<HTMLElement>("[data-message-id]")];
+      const row = this.closest<HTMLElement>("[data-message-id]");
+      if (row === null) {
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      }
+      const index = rows.indexOf(row);
+      if (index === -1) {
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+      }
+      const shift = index >= 4 ? aboveGrowth : 0;
+      const top = index * 50 + shift - list.scrollTop;
+      if (this.hasAttribute("data-message-body")) {
+        return DOMRect.fromRect({ x: 0, y: top + 10, width: 500, height: 22 });
+      }
+      if (this === row) {
+        return DOMRect.fromRect({ x: 0, y: top, width: 600, height: 50 });
+      }
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    });
+
+    // Scrolled up to m-7 (scrollTop=300, m-7 body at content y=310).
+    scrollTo(list, 300);
+    // An image in m-3 (above viewport) finishes loading and adds 180px via ResizeObserver.
+    aboveGrowth = 180;
+    fakeLayout.scrollHeight = 1180;
+    act(() => resizeAll());
+    // scrollTop compensates by +180 so m-7's body stays at viewport y=10.
+    expect(list.scrollTop).toBe(480);
+
+    // A reaction pill added to m-2 (above viewport) grows it by 32px in the same render.
+    const withReactionAbove = messages.map((entry) =>
+      entry.id === "m-2"
+        ? { ...entry, reactions: [{ emoji: "🎉", count: 1, reacted: false, people: [] }] }
+        : entry,
+    );
+    aboveGrowth = 212;
+    fakeLayout.scrollHeight = 1212;
+    act(() => zeke.pushMessages(messagesView({ messages: withReactionAbove })));
+    // useLayoutEffect compensates by +32 so m-7's body stays pinned at viewport y=10.
+    expect(list.scrollTop).toBe(512);
+  });
+
+  it("does not trigger unsolicited older-message loads while still at the bottom", async () => {
+    installFakeLayout(1000, 400);
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: manyMessages(20, 51), hasOlder: true }),
+    });
+    render(<App />);
+    const list = await messageList();
+    // Initial scrollToBottom sets scrollTop = 600 (<= 1200) and fires a scroll event in Chromium.
+    expect(list.scrollTop).toBe(600);
+    fireEvent.scroll(list);
+    expect(zeke.messageCalls).toEqual([]);
+  });
+
   describe("when a row leaves", () => {
     it("keeps what is being read in place when the first loaded row leaves", async () => {
       const { zeke, list, messages } = await showTwenty();

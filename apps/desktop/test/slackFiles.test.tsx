@@ -220,10 +220,8 @@ describe("files from Slack", () => {
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     const row = within(list).getAllByRole("listitem")[0]!;
     expect(within(row).getByRole("button", { name: "Open deck.pdf in Slack" })).toBeTruthy();
-    // No empty line of text, and its height counts the card: a group's
-    // start with no line of text (56 less 22), the gap of 6 and the card's 56.
+    // No empty line of text.
     expect(row.querySelector(".wrap-anywhere")).toBeNull();
-    expect(row.style.containIntrinsicSize).toBe(`auto ${94 - 22 + 6 + 56}px`);
   });
 });
 
@@ -374,13 +372,11 @@ describe("downloading a Slack file left in Slack", () => {
     const row = within(list).getAllByRole("listitem")[0]!;
     expect(within(row).queryByRole("button", { name: "Download recording.mov" })).toBeNull();
     expect(within(row).getByRole("button", { name: "Open recording.mov in Slack" })).toBeTruthy();
-    expect(row.style.containIntrinsicSize).toBe(`auto ${94 - 22 + 6 + 56}px`);
     cleanup();
     showing([fromSlack([recording])]);
     render(<App />);
     const again = await screen.findByRole("region", { name: "Messages in #general" });
     const downloadable = within(again).getAllByRole("listitem")[0]!;
-    expect(downloadable.style.containIntrinsicSize).toBe(`auto ${94 - 22 + 6 + 56}px`);
     const card = downloadable.querySelector("[data-file-card]");
     expect(card?.className).toContain("h-14");
   });

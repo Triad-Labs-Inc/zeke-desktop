@@ -3,8 +3,36 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 /** At or within this many pixels of the bottom counts as being at the bottom. */
 const nearBottomPx = 8;
-/** Scrolling to within this many pixels of the top loads the older messages. */
-const loadOlderWithinPx = 300;
+
+/**
+ * Scrolling to within this many pixels of the top loads older messages:
+ * at least 1200 px, or 1.5 viewports on taller windows, so the next page
+ * arrives before the person reaches the top.
+ */
+export const loadOlderWithinPx = (clientHeight: number): number =>
+  Math.max(1200, Math.round(clientHeight * 1.5));
+
+/**
+ * Where the scroller moves when the anchored row's body shifts from
+ * `wasAnchorTop` to `nowAnchorTop` in content coordinates, so the same
+ * content stays at the same position in the viewport.
+ */
+export const scrollAfterAnchorMove = (
+  wasScrollTop: number,
+  wasAnchorTop: number,
+  nowAnchorTop: number,
+): number => Math.max(0, wasScrollTop + (nowAnchorTop - wasAnchorTop));
+
+/**
+ * The element inside `row` to anchor to: its `[data-message-body]` when it
+ * has laid-out height (ignoring any author header or day heading above it
+ * that disappears if an older prepend merges the row into a group), else
+ * `row` itself (for `DeletedRow` and tests that size only `[data-message-id]`).
+ */
+const anchorTargetOf = (row: HTMLElement): HTMLElement => {
+  const body = row.querySelector<HTMLElement>("[data-message-body]");
+  return body !== null && body.getBoundingClientRect().height > 0 ? body : row;
+};
 
 /**
  * The row at the view's top: the first whose bottom is below where the
@@ -28,22 +56,32 @@ interface ScrollSnapshot {
 
 /**
  * The row at the top of `scroller`'s view among the rows in `content`
- * ({@link RowAnchor}), found by halving: a few measurements whatever the
- * number of rows.
+ * belonging to `allowedIds` ({@link RowAnchor}), found by halving: a few
+ * measurements whatever the number of rows. Restricting to `allowedIds`
+ * keeps `ThreadReplies`'s parent message (rendered above `<OlderMessages>`
+ * inside `content`) from being chosen as the anchor for older-reply prepends.
  */
-const anchorAt = (scroller: HTMLElement, content: HTMLElement | null): RowAnchor | undefined => {
-  if (content === null) {
+const anchorAt = (
+  scroller: HTMLElement,
+  content: HTMLElement | null,
+  allowedIds: ReadonlySet<string>,
+): RowAnchor | undefined => {
+  if (content === null || allowedIds.size === 0) {
     return undefined;
   }
-  const rows = content.querySelectorAll<HTMLElement>("[data-message-id]");
-  // Where the content's top is, in the window's coordinates.
-  const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
+  const allRows = content.querySelectorAll<HTMLElement>("[data-message-id]");
+  const rows: ArrayLike<HTMLElement> =
+    allRows.length === allowedIds.size &&
+    (allRows.length === 0 || allowedIds.has(allRows[0]!.dataset["messageId"] ?? ""))
+      ? allRows
+      : [...allRows].filter((row) => allowedIds.has(row.dataset["messageId"] ?? ""));
+  const scrollerTop = scroller.getBoundingClientRect().top;
   let low = 0;
   let high = rows.length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     const row = rows[middle];
-    if (row !== undefined && row.getBoundingClientRect().bottom - origin > scroller.scrollTop) {
+    if (row !== undefined && row.getBoundingClientRect().bottom - scrollerTop > 0) {
       high = middle;
     } else {
       low = middle + 1;
@@ -53,17 +91,24 @@ const anchorAt = (scroller: HTMLElement, content: HTMLElement | null): RowAnchor
   const id = row?.dataset["messageId"];
   return row === undefined || id === undefined
     ? undefined
-    : { id, top: row.getBoundingClientRect().top - origin };
+    : {
+        id,
+        top: anchorTargetOf(row).getBoundingClientRect().top - scrollerTop + scroller.scrollTop,
+      };
 };
 
-const measure = (scroller: HTMLElement, content: HTMLElement | null): ScrollSnapshot => {
+const measure = (
+  scroller: HTMLElement,
+  content: HTMLElement | null,
+  allowedIds: ReadonlySet<string>,
+): ScrollSnapshot => {
   const atBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= nearBottomPx;
   return {
     scrollTop: scroller.scrollTop,
     scrollHeight: scroller.scrollHeight,
     atBottom,
-    anchor: atBottom ? undefined : anchorAt(scroller, content),
+    anchor: atBottom ? undefined : anchorAt(scroller, content, allowedIds),
   };
 };
 
@@ -86,12 +131,50 @@ const isLaidOut = (scroller: HTMLElement) => scroller.clientHeight > 0;
  */
 type OwedMove = "bottom" | "keep-first";
 
+/**
+ * Adjusts `scroller.scrollTop` so the anchored row from `was` stays at the
+ * same viewport offset. Returns `false` when no live anchor with geometry is
+ * available (so callers like `makeMove("keep-first")` can fall back).
+ */
+const keepAnchorInPlace = (
+  scroller: HTMLElement,
+  content: HTMLElement | null,
+  was: ScrollSnapshot,
+): boolean => {
+  if (was.anchor === undefined) {
+    return false;
+  }
+  const anchorRow = rowOf(content, was.anchor.id);
+  if (anchorRow === undefined) {
+    return false;
+  }
+  const body = anchorRow.querySelector<HTMLElement>("[data-message-body]");
+  const bodyRect = body?.getBoundingClientRect();
+  const rect =
+    bodyRect !== undefined && bodyRect.height > 0 ? bodyRect : anchorRow.getBoundingClientRect();
+  if (rect.height <= 0) {
+    return false;
+  }
+  const nowTop = rect.top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  // Ignore sub-half-pixel float noise so steady renders never cancel momentum scroll.
+  if (Math.abs(nowTop - was.anchor.top) >= 0.5) {
+    scroller.scrollTop = scrollAfterAnchorMove(was.scrollTop, was.anchor.top, nowTop);
+  }
+  return true;
+};
+
 /** Makes `move` on `scroller`; `was` is the snapshot from before the messages changed. */
-const makeMove = (scroller: HTMLElement, move: OwedMove, was: ScrollSnapshot) => {
+const makeMove = (
+  scroller: HTMLElement,
+  content: HTMLElement | null,
+  move: OwedMove,
+  was: ScrollSnapshot,
+) => {
   if (move === "bottom") {
     scrollToBottom(scroller);
-  } else {
-    // Older messages were added above: keep the same message in view.
+  } else if (!keepAnchorInPlace(scroller, content, was)) {
+    // Older messages were added above without live anchor geometry: fall back
+    // to the total height delta.
     scroller.scrollTop = was.scrollTop + (scroller.scrollHeight - was.scrollHeight);
   }
 };
@@ -104,9 +187,9 @@ const scrollToBottom = (scroller: HTMLElement) => {
  * Whether the list is still to follow the bottom, from where it stood
  * (`was`) and stands (`now`): at the bottom now, or at it before and not
  * scrolled up since. Only scrolling up leaves the bottom: content that
- * grew below (a row drawn for the first time taller than its estimate, a
- * thread's line appearing under a message) moves the end down without the
- * person doing anything, and must not count as leaving it.
+ * grew below (a late image, a link preview, or a thread's line appearing
+ * under a message) moves the end down without the person doing anything,
+ * and must not count as leaving it.
  */
 const followsBottom = (was: ScrollSnapshot, now: ScrollSnapshot) =>
   now.atBottom || (was.atBottom && now.scrollTop >= was.scrollTop);
@@ -304,9 +387,10 @@ const revealIfDue = (
  *   id, and can be tested; Chromium's anchoring picks its own anchor node.
  * - Near the top, it loads the older messages, once per first message,
  *   and never while a load is out or after one failed (then Try again).
- * - A row drawn for the first time, a code block, a font that loads late
- *   or a window resized all change heights without a new message: someone
- *   at the bottom stays there. Only a scroll upwards leaves the bottom
+ * - Late media, link previews, a code block, a font that loads late or a
+ *   window resized all change heights without a new message: someone at
+ *   the bottom stays there, and someone scrolled up stays anchored to the
+ *   visible message body. Only a scroll upwards leaves the bottom
  *   (`followsBottom`): a render or a scroll event that comes with such a
  *   change does not.
  * - When rows leave (a message deleted, here or elsewhere: `removalOf`,
@@ -359,9 +443,10 @@ export function useListScroll({
   // position was last set for.
   const shown = useRef<{
     messages: ReadonlyArray<{ readonly id: string }>;
+    ids: ReadonlySet<string>;
     firstId: string | undefined;
     lastId: string | undefined;
-  }>({ messages: [], firstId: undefined, lastId: undefined });
+  }>({ messages: [], ids: new Set(), firstId: undefined, lastId: undefined });
   // A move the rules asked for while the list was hidden (see `isLaidOut`).
   const owed = useRef<OwedMove | undefined>(undefined);
   // The first message id when older messages were last asked for.
@@ -403,7 +488,8 @@ export function useListScroll({
       }
     }
     toReveal.current = { reveal, onRevealed };
-    shown.current = { messages, firstId, lastId };
+    const afterIdSet = new Set(afterIds);
+    shown.current = { messages, ids: afterIdSet, firstId, lastId };
     // With a move still owed from while the list was hidden, both count
     // (the snapshot is still from before it was hidden).
     const due = owed.current === "bottom" || move === "bottom" ? "bottom" : (move ?? owed.current);
@@ -415,7 +501,7 @@ export function useListScroll({
     }
     owed.current = undefined;
     if (due !== undefined) {
-      makeMove(element, due, was);
+      makeMove(element, content.current, due, was);
     } else if (removed) {
       // The row that now stands where the first one that left stood.
       const keptId = keptAfterRemoved(beforeIds, removal.kept);
@@ -433,7 +519,7 @@ export function useListScroll({
         anchorMoved:
           was.anchor === undefined || anchorRow === undefined
             ? undefined
-            : was.anchor.top - topInContent(element, anchorRow),
+            : was.anchor.top - topInContent(element, anchorTargetOf(anchorRow)),
         removedTop: keptRow === undefined ? undefined : topInContent(element, keptRow),
         removedHeight: was.scrollHeight - element.scrollHeight + appendedHeight,
       });
@@ -444,13 +530,16 @@ export function useListScroll({
       }
     }
     const revealedNow = revealIfDue(content.current, toReveal.current, revealed);
+    if (!revealedNow && due === undefined && !removed && !was.atBottom) {
+      keepAnchorInPlace(element, content.current, was);
+    }
     // Rows that grew in this render (a thread's line appeared) moved the
     // end down: someone at the bottom stays there.
-    const now = measure(element, content.current);
+    const now = measure(element, content.current, afterIdSet);
     if (!revealedNow && !now.atBottom && followsBottom(was, now)) {
       scrollToBottom(element);
     }
-    snapshot.current = measure(element, content.current);
+    snapshot.current = measure(element, content.current, afterIdSet);
   }, [messages, firstId, lastId, lastIsOwn, reveal, onRevealed]);
 
   useEffect(() => {
@@ -465,13 +554,15 @@ export function useListScroll({
       }
       if (owed.current !== undefined) {
         // Shown again: make the move asked for while hidden.
-        makeMove(element, owed.current, snapshot.current);
+        makeMove(element, content.current, owed.current, snapshot.current);
         owed.current = undefined;
       } else if (snapshot.current.atBottom) {
         scrollToBottom(element);
+      } else {
+        keepAnchorInPlace(element, content.current, snapshot.current);
       }
       revealIfDue(content.current, toReveal.current, revealed);
-      snapshot.current = measure(element, content.current);
+      snapshot.current = measure(element, content.current, shown.current.ids);
     });
     observer.observe(inner);
     observer.observe(element);
@@ -485,14 +576,14 @@ export function useListScroll({
     if (element === null || owed.current !== undefined) {
       return;
     }
-    const now = measure(element, content.current);
-    // A scroll event can come after the content grew below: setting the
-    // scroll position draws the rows near the bottom for the first time
-    // (`content-visibility`). Read as "not at the bottom", the resize that
-    // follows would leave the newest row clipped (`followsBottom`).
+    const now = measure(element, content.current, shown.current.ids);
+    // A scroll event can come after the content grew below (late image,
+    // link preview, or thread line). Read as "not at the bottom", the resize
+    // that follows would leave the newest row clipped (`followsBottom`).
     snapshot.current = { ...now, atBottom: followsBottom(snapshot.current, now) };
     if (
-      element.scrollTop <= loadOlderWithinPx &&
+      !snapshot.current.atBottom &&
+      element.scrollTop <= loadOlderWithinPx(element.clientHeight) &&
       older.hasOlder &&
       older.status === "idle" &&
       askedOlderBefore.current !== firstId
