@@ -389,6 +389,21 @@ describe("The focus", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: /^Updated to/ })).toBeNull());
     expect(document.activeElement).toBe(sidebar());
   });
+
+  it("goes to the Settings sidebar when Dismiss takes the Updated to card away in Settings", async () => {
+    const zeke = renderShell({
+      releaseNotes: { ...runningReleaseNotes, justUpdated: true },
+      answerReleaseNotes: { dismissUpdatedNotice: runningReleaseNotes },
+    });
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushOpenSettings("general"));
+    await screen.findByRole("main", { name: "General" });
+    const card = await screen.findByRole("region", { name: "Updated to Zeke 0.1.0" });
+    await user.click(within(card).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: /^Updated to/ })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("complementary", { name: "Settings" }));
+  });
 });
 
 describe("Agents", () => {

@@ -75,6 +75,7 @@ export function AppShell() {
   // The picker names the workspace's own emoji after the workspace.
   const customEmoji = useCustomEmoji(selectedEntry?.workspace.name);
   const workspaceSidebar = useRef<HTMLElement>(null);
+  const settingsSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Every move in the workspace closes Settings, which covers its pages.
   const pages = useWorkspacePage(selectedEntry, channels, settings.close);
@@ -208,6 +209,7 @@ export function AppShell() {
             />
             {settingsOpen ? (
               <SettingsSidebar
+                ref={settingsSidebar}
                 section={settingsSection}
                 settings={settings}
                 workspaces={workspaces}
@@ -225,7 +227,9 @@ export function AppShell() {
               hasDrafts={messages.hasDrafts}
               onSeeWhatsNew={() => settings.open("updates", "release-notes")}
               focusWhenGone={() =>
-                workspaceSidebar.current?.hidden === false ? workspaceSidebar.current : null
+                workspaceSidebar.current?.hidden === false
+                  ? workspaceSidebar.current
+                  : settingsSidebar.current
               }
             />
             {dmsColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}

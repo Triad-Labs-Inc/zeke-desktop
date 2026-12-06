@@ -1,5 +1,5 @@
 import { ChevronLeftIcon } from "lucide-react";
-import { type KeyboardEvent, useId } from "react";
+import { type KeyboardEvent, type RefObject, useId } from "react";
 import {
   isWorkspaceSectionListed,
   type SettingsSection,
@@ -28,11 +28,13 @@ import { UpdateDot } from "./update-dot.tsx";
  * beside it.
  */
 export function SettingsSidebar({
+  ref,
   section,
   settings,
   workspaces,
   updates,
 }: {
+  ref: RefObject<HTMLElement | null>;
   /** The section on screen. */
   section: SettingsSection;
   settings: SettingsController;
@@ -43,7 +45,7 @@ export function SettingsSidebar({
   const updateBadge = updateBadgeOf(updates.view);
   const workspaceGroupId = useId();
   return (
-    <aside aria-label="Settings" className={sidebarBodyClass}>
+    <aside ref={ref} tabIndex={-1} aria-label="Settings" className={sidebarBodyClass}>
       <div className="flex flex-col gap-3">
         <button
           type="button"
