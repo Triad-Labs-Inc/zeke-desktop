@@ -116,13 +116,21 @@ export const makePendingRemovals = () => {
       }
     },
 
-    /** As {@link noteWorkspaceList}, for the list of a workspace's channels. */
-    noteChannelList: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+    /** As {@link noteWorkspaceList}, for the list of a workspace's channels and hidden DMs. */
+    noteChannelList: (
+      accountId: string,
+      workspaceId: string,
+      kept: ReadonlySet<string>,
+      keptHidden: ReadonlySet<string>,
+    ) => {
       const removals = of(accountId);
       removals.keepOnly.set(workspaceId, kept);
-      removals.keepOnlyHidden.delete(workspaceId);
+      removals.keepOnlyHidden.set(workspaceId, keptHidden);
       const removedHere = removals.channels.get(workspaceId);
       for (const channelId of kept) {
+        removedHere?.delete(channelId);
+      }
+      for (const channelId of keptHidden) {
         removedHere?.delete(channelId);
       }
       if (removedHere?.size === 0) {
@@ -130,8 +138,13 @@ export const makePendingRemovals = () => {
       }
     },
 
-    /** As {@link workspaceListSaved}, for the list of a workspace's channels. */
-    channelListSaved: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+    /** As {@link workspaceListSaved}, for the list of a workspace's channels and hidden DMs. */
+    channelListSaved: (
+      accountId: string,
+      workspaceId: string,
+      kept: ReadonlySet<string>,
+      keptHidden: ReadonlySet<string>,
+    ) => {
       const removals = pending.get(accountId);
       if (removals === undefined) {
         return;
@@ -139,6 +152,9 @@ export const makePendingRemovals = () => {
       removals.channels.delete(workspaceId);
       if (removals.keepOnly.get(workspaceId) === kept) {
         removals.keepOnly.delete(workspaceId);
+      }
+      if (removals.keepOnlyHidden.get(workspaceId) === keptHidden) {
+        removals.keepOnlyHidden.delete(workspaceId);
       }
     },
 

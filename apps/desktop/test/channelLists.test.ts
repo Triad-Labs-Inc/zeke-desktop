@@ -839,10 +839,14 @@ const file = (id: string): MessageFile => ({
 const saved = (
   text: string,
   files: ReadonlyArray<MessageFile> = [],
-): Pick<Message, "text" | "author" | "files"> => ({
+  reply: { readonly alsoInChannel: boolean } | null = null,
+): Pick<Message, "text" | "author" | "files"> & {
+  readonly reply: { readonly alsoInChannel: boolean } | null;
+} => ({
   text,
   author: { _tag: "Person", userId: "ada", name: "Ada", image: null },
   files,
+  reply,
 });
 
 describe("a conversation's preview after a move", () => {
@@ -860,6 +864,13 @@ describe("a conversation's preview after a move", () => {
       "Shared 2 files",
     );
     expect(savedEntryPreview(state, "id-design", saved("hello"))).toBeUndefined();
+    // Thread-only replies never replace the main-list preview; also-in-channel replies do.
+    expect(
+      savedEntryPreview(state, "id-grace", saved("side note", [], { alsoInChannel: false })),
+    ).toBeUndefined();
+    expect(
+      savedEntryPreview(state, "id-grace", saved("broadcast", [], { alsoInChannel: true }))?.text,
+    ).toBe("broadcast");
     if (preview === undefined) throw new Error("No preview");
     const moved = bumpConversation(state, "id-grace", 4, now, { preview });
     expect(moved.channels.find((entry) => entry.id === "id-grace")?.conversation).toMatchObject({

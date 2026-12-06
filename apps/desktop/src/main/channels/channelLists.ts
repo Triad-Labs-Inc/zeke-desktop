@@ -827,8 +827,15 @@ export const bumpConversation = (
 export const savedEntryPreview = (
   state: ChannelsState,
   channelId: string,
-  message: Pick<Message, "text" | "author" | "files">,
+  message: Pick<Message, "text" | "author" | "files"> & {
+    readonly reply: { readonly alsoInChannel: boolean } | null;
+  },
 ): ConversationLastEntryPreview | undefined => {
+  // Thread-only replies never appear in a channel's main list, so they never
+  // replace the directory's main-list preview (matching the server's query).
+  if (message.reply !== null && !message.reply.alsoInChannel) {
+    return undefined;
+  }
   const conversation = channelOf(state, channelId)?.conversation;
   if (conversation === null || conversation === undefined) {
     return undefined;

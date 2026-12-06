@@ -1275,12 +1275,15 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           const key = channelSavesKey(accountId, workspaceId);
           channelSaves.set(key, (channelSaves.get(key) ?? 0) + 1);
           // Noted first, as for the workspaces: a skipped save still takes
-          // away the channels the list leaves out.
+          // away the channels and hidden conversations the list leaves out.
           const kept: ReadonlySet<string> = new Set(channels.map((channel) => channel.id));
-          pending.noteChannelList(accountId, workspaceId, kept);
+          const keptHidden: ReadonlySet<string> = new Set(
+            hiddenConversations.map((conversation) => conversation.id),
+          );
+          pending.noteChannelList(accountId, workspaceId, kept, keptHidden);
           yield* write(accountId, false, (database) => {
             const removed = database.replaceChannels(workspaceId, channels, hiddenConversations);
-            pending.channelListSaved(accountId, workspaceId, kept);
+            pending.channelListSaved(accountId, workspaceId, kept, keptHidden);
             return removed;
           });
           // The messages of a channel the list leaves out cannot be sent,
