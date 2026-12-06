@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
   adaAccount,
+  adaInEngine,
   emptyMessages,
   emptyView,
   emptyWorkspaces,
@@ -73,7 +74,7 @@ describe("The account menu", () => {
   });
 
   it("offers Settings with its shortcut, Notifications, Accounts, Add account, Check for updates… and Sign out, and no theme", async () => {
-    stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+    stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, workspaces: adaInEngine });
     const user = userEvent.setup();
     render(<App />);
 
@@ -98,7 +99,10 @@ describe("The account menu", () => {
   });
 
   it("opens Settings at Accounts and starts sign-in from Add account", async () => {
-    const zeke = stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: adaInEngine,
+    });
     const user = userEvent.setup();
     render(<App />);
 
@@ -129,7 +133,11 @@ describe("The account menu", () => {
   });
 
   it("shows ⌘, on macOS", async () => {
-    stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, titleBar: "inset" });
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: adaInEngine,
+      titleBar: "inset",
+    });
     const user = userEvent.setup();
     render(<App />);
 
@@ -140,7 +148,7 @@ describe("The account menu", () => {
   });
 
   it("opens Settings once the menu has closed, and Escape gives the focus back to the button", async () => {
-    stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+    stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, workspaces: adaInEngine });
     const user = userEvent.setup();
     render(<App />);
 
@@ -156,7 +164,7 @@ describe("The account menu", () => {
   });
 
   it("opens Settings at Accounts from its Accounts row", async () => {
-    stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+    stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, workspaces: adaInEngine });
     const user = userEvent.setup();
     render(<App />);
 

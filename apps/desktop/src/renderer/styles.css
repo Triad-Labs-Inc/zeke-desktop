@@ -195,6 +195,15 @@
    * together.
    */
   --title-bar-height: 28px;
+  /*
+   * Onboarding (onboarding-layout.tsx): the warm paper canvas the
+   * sign-in, launcher and invite cards sit on, the crisp card itself and
+   * its hairline. Apart from --background and --card, which the dark
+   * theme gives one colour, so the card stands off the canvas in both.
+   */
+  --onboarding-canvas: #f7f6f3;
+  --onboarding-surface: #ffffff;
+  --onboarding-border: #e9e9e7;
   color-scheme: light;
 }
 
@@ -239,6 +248,9 @@
   --message-hover: #2b2724;
   --pressed: #34312f;
   --media-played: var(--mention);
+  --onboarding-canvas: #191816;
+  --onboarding-surface: #22211f;
+  --onboarding-border: #2e2c2a;
   color-scheme: dark;
 }
 
@@ -267,6 +279,9 @@
   --color-video-bar: var(--video-bar);
   --color-reader-stage: var(--reader-stage);
   --color-media-played: var(--media-played);
+  --color-onboarding-canvas: var(--onboarding-canvas);
+  --color-onboarding-surface: var(--onboarding-surface);
+  --color-onboarding-border: var(--onboarding-border);
   /*
    * The size of a message's text, in the message list, the thread panel
    * and the message box: 15 on 22. The rest of the window keeps the

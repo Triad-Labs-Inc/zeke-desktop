@@ -95,7 +95,8 @@ describe("Opening and closing Settings", () => {
       workspaces: { ...adaWorkspaces, selected: null },
     });
     render(<App />);
-    await screen.findByRole("navigation", { name: "Workspaces" });
+    // No workspace on screen yet: the onboarding canvas, until Settings opens.
+    await screen.findByText("Loading your workspaces…");
     act(() => zeke.pushOpenSettings("slack"));
     expect(await settingsPage("General")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Slack" })).toBeNull();
@@ -604,7 +605,7 @@ describe("Settings with nobody signed in", () => {
     const zeke = stubZeke();
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("button", { name: "Sign in with Google" });
+    await screen.findByRole("button", { name: "Continue with Google" });
 
     await user.click(screen.getByRole("button", { name: "Account menu" }));
     await user.click(await screen.findByRole("button", { name: "Settings" }));
@@ -623,6 +624,6 @@ describe("Settings with nobody signed in", () => {
     expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
 
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
   });
 });

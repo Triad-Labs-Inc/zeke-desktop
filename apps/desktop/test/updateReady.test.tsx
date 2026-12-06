@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { UpdateReady } from "../src/renderer/components/update-ready.tsx";
 import { useUpdates } from "../src/renderer/lib/useUpdates.ts";
-import { idleUpdates, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import {
+  adaAccount,
+  adaInEngine,
+  emptyView,
+  idleUpdates,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
 
 installDialogShims();
 
@@ -26,9 +33,12 @@ function Control({ hasDrafts }: { hasDrafts: boolean }) {
 
 describe("Update ready", () => {
   it("shows in the sidebar only while an update is ready", async () => {
-    const zeke = stubZeke();
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: adaInEngine,
+    });
     render(<App />);
-    expect(await screen.findByText("No workspace yet")).toBeTruthy();
+    expect(await screen.findByRole("complementary", { name: "Workspace" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Update ready" })).toBeNull();
 
     act(() => zeke.pushUpdates(ready));

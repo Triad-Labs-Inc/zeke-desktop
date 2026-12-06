@@ -159,6 +159,7 @@ describe("The rail's workspaces", () => {
             workspaces: names.map((name, index) => ({ id: `w-${index}`, name, role: "member" })),
           },
         ],
+        selected: { accountId: adaAccount.id, workspaceId: "w-0" },
       },
     });
     render(<App />);
@@ -177,16 +178,20 @@ describe("The rail's workspaces", () => {
   it("offers Create a workspace while an account is being checked, not when none is signed in", async () => {
     stubZeke({
       view: { ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] },
-      workspaces: listsOf(["loading"]),
+      workspaces: {
+        ...emptyWorkspaces,
+        accounts: [{ accountId: adaAccount.id, status: "unconfirmed", workspaces: [engine] }],
+        selected: { accountId: adaAccount.id, workspaceId: engine.id },
+      },
     });
     render(<App />);
-    expect(await screen.findByText("Loading your workspaces…")).toBeTruthy();
+    await railButtons();
     expect(screen.getByRole("button", { name: "Create a workspace" })).toBeTruthy();
     cleanup();
 
     stubZeke({ view: { ...emptyView, accounts: [{ ...adaAccount, status: "signed-out" }] } });
     render(<App />);
-    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create a workspace" })).toBeNull();
   });
 });
@@ -195,7 +200,7 @@ describe("The main area", () => {
   it("offers sign-in when no account can be used", async () => {
     stubZeke({ view: { ...emptyView, accounts: [{ ...adaAccount, status: "signed-out" }] } });
     render(<App />);
-    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
   });
 
   it("shows the selected workspace's name while its channels load", async () => {
@@ -605,15 +610,6 @@ describe("Renaming a workspace", () => {
         selected: { accountId: adaAccount.id, workspaceId: notes.id },
       },
     },
-    {
-      moved: "no workspace at all",
-      sidebarText: "No workspace yet",
-      reloaded: {
-        ...emptyWorkspaces,
-        accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [] }],
-        selected: null,
-      },
-    },
   ] satisfies ReadonlyArray<{
     moved: string;
     sidebarText: string;
@@ -652,6 +648,31 @@ describe("Renaming a workspace", () => {
       await waitFor(() => expect(document.activeElement).toBe(sidebar));
     },
   );
+
+  it("gives way to the create screen when the selection moves to no workspace at all", async () => {
+    const gone = "That workspace no longer exists, or you are no longer in it.";
+    const reloaded: WorkspacesViewEncoded = {
+      ...emptyWorkspaces,
+      accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [] }],
+      selected: null,
+      notice: gone,
+    };
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: owned,
+      answerWorkspaces: { renameWorkspace: reloaded },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Rename workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    act(() => zeke.pushWorkspaces(reloaded));
+    // No workspace is left to show: onboarding's create screen, without the rail.
+    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
+  });
 
   it("puts focus back on the Rename button when it closes", async () => {
     stubZeke({ view: oneAccount, workspaces: owned });

@@ -16,9 +16,14 @@ export function useAccounts(): AccountsController {
   return useMainProcessView("accounts", getAccounts, onAccountsChanged);
 }
 
+/** The accounts that hold a sign-in (even while confirming or unreachable). */
+export function usableAccounts(view: AccountsViewEncoded | undefined): Array<Account> {
+  return (view?.accounts ?? []).filter((account) => account.status !== "signed-out");
+}
+
 /** Whether any account can be used now: it has a sign-in the app holds. */
 export function hasUsableAccount(view: AccountsViewEncoded | undefined) {
-  return view?.accounts.some((account) => account.status !== "signed-out") ?? false;
+  return usableAccounts(view).length > 0;
 }
 
 /** The accounts that can create a workspace now: the server confirmed them. */

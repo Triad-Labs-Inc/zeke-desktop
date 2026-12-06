@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
   adaAccount,
+  adaInEngine,
   emptyView,
   graceAccount,
   installDialogShims,
@@ -22,19 +23,80 @@ afterEach(() => {
 
 const waiting = { ...emptyView, signIn: "waiting" } as const;
 
-describe("Sign-in in the main area", () => {
-  it("starts a sign-in, then offers Paste code and Cancel while the browser is open", async () => {
+const isDisabled = (element: HTMLElement) =>
+  element.hasAttribute("disabled") || element.hasAttribute("data-disabled");
+
+describe("Sign-in on the onboarding canvas", () => {
+  it("shows one card, with no rail and no sidebar: Continue with Google and Join team", async () => {
+    stubZeke();
+    render(<App />);
+
+    const heading = await screen.findByRole("heading", { level: 1, name: "Sign in to Zeke" });
+    const card = heading.closest("section");
+    if (card === null) throw new Error("no card");
+    expect(card.textContent).toContain("Team chat for humans and agents.");
+    expect(card.textContent).toContain("Opens your browser to choose your Google account.");
+    expect(card.textContent).toContain("Have an invite link or code?");
+    expect(card.textContent).not.toMatch(/only way to sign in/i);
+
+    // Google's G, in its four colours.
+    const google = within(card).getByRole("button", { name: "Continue with Google" });
+    const fills = [...google.querySelectorAll("path")].map((path) => path.getAttribute("fill"));
+    expect(fills.toSorted((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual([
+      "#34A853",
+      "#4285F4",
+      "#EA4335",
+      "#FBBC05",
+    ]);
+    // Words only: no ticket icon.
+    expect(within(card).getByRole("button", { name: "Join team" }).querySelector("svg")).toBeNull();
+
+    expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Workspace" })).toBeNull();
+    expect(screen.queryByText("No workspace yet")).toBeNull();
+  });
+
+  it("opens Join with a code from Join team, and Back returns to sign-in", async () => {
+    stubZeke();
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Join team" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Join with a code" })).toBeTruthy();
+    expect(screen.getByText("Paste the invite link or code someone sent you.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to Zeke" })).toBeTruthy();
+  });
+
+  it("starts a sign-in, then waits for the browser with Paste code, Re-open browser and Cancel", async () => {
     const zeke = stubZeke({ answer: { startSignIn: waiting } });
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Sign in with Google" }));
+    await user.click(await screen.findByRole("button", { name: "Continue with Google" }));
     expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
 
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Finish signing in in your browser" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Waiting for browser")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("Your browser is open");
+    expect(screen.getByText(/Didn.t open automatically\?/)).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Paste code" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Re-open browser" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+  });
+
+  it("opens the browser again with Re-open browser, starting the sign-in afresh", async () => {
+    const zeke = stubZeke({ view: waiting, answer: { startSignIn: waiting } });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Re-open browser" }));
+    expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
+    expect(screen.getByRole("textbox", { name: "Paste code" })).toBeTruthy();
   });
 
   it("sends the pasted code, from the keyboard", async () => {
@@ -58,14 +120,15 @@ describe("Sign-in in the main area", () => {
 
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(zeke.calls).toEqual([{ name: "cancelSignIn" }]);
-    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
   });
 
-  it("offers no Cancel while the code is with the server", async () => {
+  it("offers no Cancel and no Re-open browser while the code is with the server", async () => {
     stubZeke({ view: { ...emptyView, signIn: "finishing" } });
     render(<App />);
-    const cancel = await screen.findByRole("button", { name: "Cancel" });
-    expect(cancel.hasAttribute("disabled") || cancel.hasAttribute("data-disabled")).toBe(true);
+    expect(isDisabled(await screen.findByRole("button", { name: "Cancel" }))).toBe(true);
+    expect(isDisabled(screen.getByRole("button", { name: "Re-open browser" }))).toBe(true);
+    expect(screen.getByText("Finishing sign-in")).toBeTruthy();
   });
 
   it("does not paint a slow first answer over a newer pushed view", async () => {
@@ -84,6 +147,7 @@ describe("Sign-in in the main area", () => {
   it("does not paint a slow action answer over a newer pushed view", async () => {
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] },
+      workspaces: adaInEngine,
     });
     const answer = Promise.withResolvers<typeof emptyView>();
     window.zeke.checkAccounts = () => answer.promise;
@@ -120,8 +184,8 @@ describe("Sign-in in the main area", () => {
   it("says so when there is no server, and when sign-ins are not remembered", async () => {
     stubZeke({ view: { ...emptyView, server: "none", remembersAccounts: false } });
     render(<App />);
-    const button = await screen.findByRole("button", { name: "Sign in with Google" });
-    expect(button.hasAttribute("disabled") || button.hasAttribute("data-disabled")).toBe(true);
+    const button = await screen.findByRole("button", { name: "Continue with Google" });
+    expect(isDisabled(button)).toBe(true);
     expect(screen.getByText("This copy of Zeke has no server to sign in to.")).toBeTruthy();
     expect(screen.getByText(/cannot keep your sign-ins safely/)).toBeTruthy();
   });
@@ -138,6 +202,7 @@ describe("Settings' Accounts section", () => {
   it("lists each account with its status, and signs one out", async () => {
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount, graceAccount] },
+      workspaces: adaInEngine,
       answer: { signOut: { ...emptyView, accounts: [graceAccount] } },
     });
     const user = userEvent.setup();
@@ -160,6 +225,7 @@ describe("Settings' Accounts section", () => {
   it("adds an account, and offers Remove for one that is signed out", async () => {
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount, { ...graceAccount, status: "signed-out" }] },
+      workspaces: adaInEngine,
       answer: { startSignIn: { ...waiting, accounts: [adaAccount] } },
     });
     const user = userEvent.setup();

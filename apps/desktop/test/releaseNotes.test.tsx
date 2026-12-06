@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
   adaAccount,
+  adaInEngine,
   emptyView,
   idleUpdates,
   installDialogShims,
@@ -76,7 +77,12 @@ async function openReleaseNotes(zeke: ReturnType<typeof stubZeke>) {
 
 describe("What's new on the Updates card", () => {
   it("lists the first three changes of the update ready", async () => {
-    const zeke = stubZeke({ view: signedIn, updates: ready, releaseNotes: readyNotes });
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      updates: ready,
+      releaseNotes: readyNotes,
+    });
     const page = await openUpdates(zeke);
     // Found, not read at once: the updates view and the notes reach the page
     // a moment after it opens on a busy machine.
@@ -92,6 +98,7 @@ describe("What's new on the Updates card", () => {
   it("lists them on the card of an update available too", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: available,
       releaseNotes: readyNotes,
     });
@@ -103,6 +110,7 @@ describe("What's new on the Updates card", () => {
   it("shows nothing in its place while the notes are not known", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: ready,
       releaseNotes: { ...runningReleaseNotes, announcedVersion: "0.2.0", published: "loading" },
     });
@@ -118,7 +126,12 @@ describe("What's new on the Updates card", () => {
 
 describe("The release notes page", () => {
   it("lists every release with its pill, day, headline, changes and fixes, and asks for the notes", async () => {
-    const zeke = stubZeke({ view: signedIn, updates: ready, releaseNotes: readyNotes });
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      updates: ready,
+      releaseNotes: readyNotes,
+    });
     const page = await openReleaseNotes(zeke);
     // Updates stays selected in the list.
     const sections = screen.getByRole("navigation", { name: "Settings sections" });
@@ -152,7 +165,7 @@ describe("The release notes page", () => {
   });
 
   it("leaves out the day it does not know", async () => {
-    const zeke = stubZeke({ view: signedIn });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
     const page = await openReleaseNotes(zeke);
     const [release] = within(page).getAllByRole("article");
     if (release === undefined) {
@@ -170,6 +183,7 @@ describe("The release notes page", () => {
     };
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: ready,
       releaseNotes: { ...readyNotes, releases: [hostile, firstRelease] },
     });
@@ -186,7 +200,12 @@ describe("The release notes page", () => {
       announcedVersion: "0.2.0",
       published: "loading",
     };
-    const zeke = stubZeke({ view: signedIn, updates: ready, releaseNotes: loading });
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      updates: ready,
+      releaseNotes: loading,
+    });
     const page = await openReleaseNotes(zeke);
     expect(within(page).getByText("Loading the notes for Zeke 0.2.0…")).toBeTruthy();
     // The bundled notes show meanwhile.
@@ -205,6 +224,7 @@ describe("The release notes page", () => {
     };
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       updates: ready,
       releaseNotes: failed,
       answerReleaseNotes: { refreshReleaseNotes: failed },
@@ -222,7 +242,7 @@ describe("The release notes page", () => {
   });
 
   it("goes back to Updates with its back row, and Escape closes Settings", async () => {
-    const zeke = stubZeke({ view: signedIn });
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
     const user = userEvent.setup();
     const page = await openReleaseNotes(zeke);
     expect(document.activeElement).toBe(
@@ -246,6 +266,7 @@ describe("Updated to", () => {
   it("shows once after a restart into a new version, and Dismiss hides it", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       releaseNotes: justUpdated,
       answerReleaseNotes: { dismissUpdatedNotice: runningReleaseNotes },
     });
@@ -263,6 +284,7 @@ describe("Updated to", () => {
   it("opens the release notes with See what's new, and hides for good", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       releaseNotes: justUpdated,
       answerReleaseNotes: { dismissUpdatedNotice: runningReleaseNotes },
     });
@@ -278,6 +300,7 @@ describe("Updated to", () => {
   it("is dismissed by opening the release notes from Settings › Updates", async () => {
     const zeke = stubZeke({
       view: signedIn,
+      workspaces: adaInEngine,
       releaseNotes: justUpdated,
       answerReleaseNotes: { dismissUpdatedNotice: runningReleaseNotes },
     });
@@ -293,14 +316,19 @@ describe("Updated to", () => {
   });
 
   it("is not shown on a first install", async () => {
-    stubZeke({ view: signedIn });
+    stubZeke({ view: signedIn, workspaces: adaInEngine });
     render(<App />);
     expect(await screen.findByRole("button", { name: "Account menu" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: /^Updated to/ })).toBeNull();
   });
 
   it("gives way to Update ready", async () => {
-    stubZeke({ view: signedIn, updates: ready, releaseNotes: justUpdated });
+    stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      updates: ready,
+      releaseNotes: justUpdated,
+    });
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Update ready" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: /^Updated to/ })).toBeNull();

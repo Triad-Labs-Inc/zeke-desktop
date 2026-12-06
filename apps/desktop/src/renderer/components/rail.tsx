@@ -27,6 +27,7 @@ export function Rail({
   updates,
   unread,
   onJoinWithCode,
+  onWorkspaceChosen,
 }: {
   accounts: AccountsController;
   /** For the unsent messages, which signing out deletes, and "Messages not sent". */
@@ -40,6 +41,8 @@ export function Rail({
   /** Which workspaces have unread messages, for their dots. */
   unread: UnreadViewEncoded | undefined;
   onJoinWithCode: () => void;
+  /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
+  onWorkspaceChosen?: () => void;
 }) {
   return (
     <aside
@@ -52,10 +55,17 @@ export function Rail({
         workspaces={workspaces}
         pages={pages}
         unread={unread}
-        onPick={settings.close}
+        onPick={() => {
+          onWorkspaceChosen?.();
+          settings.close();
+        }}
       />
       <div className="flex flex-col items-center gap-1">
-        <CreateWorkspaceButton accounts={accounts} workspaces={workspaces} />
+        <CreateWorkspaceButton
+          accounts={accounts}
+          workspaces={workspaces}
+          onCreated={onWorkspaceChosen}
+        />
         <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
       </div>
       <div className="flex-1" />
