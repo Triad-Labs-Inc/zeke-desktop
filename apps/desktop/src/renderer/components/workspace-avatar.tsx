@@ -1,8 +1,19 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
 import { workspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
+
+/** Bounded backoff delays before retrying a picture that failed while signed in. */
+const retryDelaysMs = [2_000, 8_000, 30_000] as const;
+
+interface FailureState {
+  readonly src: string;
+  /** True while showing the initial fallback; cleared by a retry timer or `online`. */
+  readonly hidden: boolean;
+  /** How many load errors have occurred for `src` without a successful load. */
+  readonly attempts: number;
+}
 
 /**
  * The `<img>` address of a workspace's picture, reached through
@@ -45,14 +56,42 @@ export function WorkspaceAvatar({
   src?: string | undefined;
   className?: string;
 }) {
-  // Kept by address, so a new picture is tried again without an effect.
-  const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
-  // A picture withheld (`workspaceIconSrc`: its account not signed in) is
-  // tried again when it comes back: a failure while offline never sticks.
-  if (src === undefined && failedSrc !== undefined) {
-    setFailedSrc(undefined);
+  // Kept by address, so a new picture or a withheld-then-restored address
+  // starts fresh without an effect.
+  const [failure, setFailure] = useState<FailureState | null>(null);
+  if (failure !== null && failure.src !== src) {
+    setFailure(null);
   }
-  const showsPicture = src !== undefined && src !== failedSrc;
+  const activeFailure = failure !== null && failure.src === src ? failure : null;
+  const hidden = activeFailure?.hidden === true;
+  const attempts = activeFailure?.attempts ?? 0;
+
+  // Retry a failed load with bounded backoff (for transient server outages
+  // that keep the account `signed-in`), and immediately when back online.
+  useEffect(() => {
+    if (!hidden || src === undefined) {
+      return undefined;
+    }
+    const retryOnOnline = () => setFailure(null);
+    window.addEventListener("online", retryOnOnline);
+    const delay = retryDelaysMs[attempts - 1];
+    const timer =
+      delay === undefined
+        ? undefined
+        : window.setTimeout(() => {
+            setFailure((prev) =>
+              prev?.src === src && prev.hidden ? { ...prev, hidden: false } : prev,
+            );
+          }, delay);
+    return () => {
+      window.removeEventListener("online", retryOnOnline);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [hidden, attempts, src]);
+
+  const showsPicture = src !== undefined && !hidden;
   return (
     <span
       aria-hidden="true"
@@ -69,7 +108,14 @@ export function WorkspaceAvatar({
             alt=""
             draggable={false}
             className="size-full object-cover"
-            onError={() => setFailedSrc(src)}
+            onLoad={() => setFailure(null)}
+            onError={() =>
+              setFailure((prev) => ({
+                src,
+                hidden: true,
+                attempts: prev?.src === src ? prev.attempts + 1 : 1,
+              }))
+            }
           />
           {/* An image paints over an inset shadow of its own, so the ring sits above it. */}
           <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-black/6 ring-inset dark:ring-white/8" />

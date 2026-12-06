@@ -11,6 +11,7 @@ installDialogShims();
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -79,6 +80,43 @@ describe("WorkspaceAvatar", () => {
     // Its account went offline, then signed in again.
     rerender(<WorkspaceAvatar name="Analytical Engine" />);
     rerender(<WorkspaceAvatar name="Analytical Engine" src={engineIcon} />);
+    expect(avatarOf(container).querySelector("img")?.getAttribute("src")).toBe(engineIcon);
+  });
+
+  it("retries with bounded backoff while signed in, and recovers immediately when online", () => {
+    vi.useFakeTimers();
+    const { container } = render(<WorkspaceAvatar name="Analytical Engine" src={engineIcon} />);
+
+    // Fails 4 times (initial + 3 bounded retries): stops scheduling timers after the 3rd retry.
+    for (const delay of [2_000, 8_000, 30_000]) {
+      fireEvent.error(avatarOf(container).querySelector("img")!);
+      expect(avatarOf(container).querySelector("img")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(delay);
+      });
+      expect(avatarOf(container).querySelector("img")?.getAttribute("src")).toBe(engineIcon);
+    }
+
+    fireEvent.error(avatarOf(container).querySelector("img")!);
+    expect(avatarOf(container).querySelector("img")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(avatarOf(container).querySelector("img")).toBeNull();
+
+    // Connection recovers while account stayed signed in: tries again immediately.
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    const img = avatarOf(container).querySelector("img");
+    expect(img?.getAttribute("src")).toBe(engineIcon);
+    // A successful load resets the retry budget for any future transient error.
+    fireEvent.load(img!);
+    fireEvent.error(img!);
+    expect(avatarOf(container).querySelector("img")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
     expect(avatarOf(container).querySelector("img")?.getAttribute("src")).toBe(engineIcon);
   });
 });

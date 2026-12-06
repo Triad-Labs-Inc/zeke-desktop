@@ -384,9 +384,7 @@ function SignInFirst({
   if (waiting) {
     const context = (
       <p className="flex items-center gap-2.5 text-muted-foreground">
-        {badge === undefined ? null : (
-          <WorkspaceAvatar name={badge} className="size-7 text-sm" />
-        )}
+        {badge === undefined ? null : <WorkspaceAvatar name={badge} className="size-7 text-sm" />}
         <span className="min-w-0 wrap-anywhere">
           Joining {workspaceTitle(invite)}
           {role}
