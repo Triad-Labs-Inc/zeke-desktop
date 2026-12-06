@@ -4,6 +4,8 @@ import {
   canAddPeopleToConversation,
   canBrowseChannels,
   canChangeMessageRetention,
+  canCreateChannels,
+  canCreateInvite,
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
@@ -36,7 +38,7 @@ import {
   otherOfOneToOne,
   placeName,
 } from "../lib/conversations.ts";
-import { slackOf, type SlackController } from "../lib/useSlack.ts";
+import { canCreateSharedChannelIn, slackOf, type SlackController } from "../lib/useSlack.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
 import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
@@ -44,7 +46,7 @@ import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
 import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
-import type { MembersController } from "../lib/useMembers.ts";
+import type { MembersController, MembersPageController } from "../lib/useMembers.ts";
 import { useMessageEditing } from "../lib/useMessageEditing.ts";
 import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -67,10 +69,13 @@ import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
   ChannelLabel,
+  CreateChannelDialog,
   type DialogOpener,
   RenameChannelDialog,
   SlackSyncedMark,
 } from "./channels.tsx";
+import { GeneralSlackStrip, GeneralWelcome } from "./general-welcome.tsx";
+import { SlackHistoryPill } from "./slack-history.tsx";
 import {
   AddConversationPeopleButton,
   candidatesOf,
@@ -163,7 +168,8 @@ export function ChannelPage({
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
-  members: MembersController;
+  /** The workspace's people: #general's welcome names them, and its Slack strip invites. */
+  members: MembersPageController;
   messages: MessagesController;
   live: LiveViewEncoded | undefined;
   /** What is unread, for the "NEW" line; `undefined` until the main process answers. */
@@ -171,13 +177,15 @@ export function ChannelPage({
   pages: WorkspacePageController;
   /** The selected workspace's Slack connection, for a channel synced with Slack. */
   slack: SlackController;
-  /** Opens Settings › Slack, for a synced DM's composer hint. */
+  /** Opens Settings › Slack, for a synced DM's composer hint and #general's first-run card. */
   onOpenSlackSettings?: (() => void) | undefined;
   /** The notices to show above the page. */
   notices: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
+  const createChannel = useRef<DialogOpener>(null);
+  const createChannelFrom = useRef<HTMLElement | null>(null);
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
@@ -270,6 +278,30 @@ export function ChannelPage({
       <SlackBotHint slack={slack} view={slackView} />
     ) : null;
   const reactionNote = throughSlackBot ? slackBotReactionNote : null;
+  const slackConnection = slackView?.connection?.workspace;
+  const slackConnected = slackConnection?.status === "connected";
+  const role = entry.workspace.role;
+  const inGeneral = channel !== undefined && conversation === undefined && channel.isGeneral;
+  const linkedCount =
+    shown?.channels.filter((each) => each.conversation === null && isSyncedWithSlack(each))
+      .length ?? 0;
+  const slackStripShown =
+    inGeneral && slackConnected && linkedCount > 0 && canCreateInvite(role, "member");
+  const generalWelcome = inGeneral ? (
+    <GeneralWelcome
+      entry={entry}
+      channel={channel}
+      members={members}
+      canPost={canPost}
+      slackConnected={slackConnected}
+      onInviteTeammates={() => pages.show("members")}
+      onCreateChannel={(from) => {
+        createChannelFrom.current = from;
+        createChannel.current?.open();
+      }}
+      onOpenSlackSettings={onOpenSlackSettings}
+    />
+  ) : undefined;
   const editBlocked = slackLocked
     ? slackLockedReason
     : editBlockedReason(shownMessages?.editAvailability, shownLive?.connection === "reconnecting");
@@ -331,6 +363,9 @@ export function ChannelPage({
           {syncedDm !== undefined ? (
             <SlackDmSyncedMark external={syncedDm.conversation.slack.external} />
           ) : null}
+          {conversation === undefined ? (
+            <SlackHistoryPill history={channel?.slack?.history} />
+          ) : null}
         </div>
         {conversation === undefined ? null : (
           <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />
@@ -377,6 +412,32 @@ export function ChannelPage({
       {channel !== undefined && conversation === undefined ? (
         <SlackSharedInviteBanner sharedInvite={channel.slack?.sharedInvite} />
       ) : null}
+      {slackStripShown ? (
+        <GeneralSlackStrip
+          key={`slack strip ${entry.accountId} ${entry.workspace.id}`}
+          entry={entry}
+          linkedCount={linkedCount}
+          members={members}
+          slack={slack}
+          pages={pages}
+        />
+      ) : null}
+      {canCreateChannels(role) ? (
+        <CreateChannelDialog
+          key={`create channel ${entry.accountId} ${entry.workspace.id}`}
+          ref={createChannel}
+          entry={entry}
+          channels={channels}
+          pages={pages}
+          slackConnected={slackConnected}
+          canCreateSharedChannel={canCreateSharedChannelIn(role, slackConnection)}
+          finalFocus={() =>
+            createChannelFrom.current?.isConnected === true
+              ? createChannelFrom.current
+              : focusHeading()
+          }
+        />
+      ) : null}
       {channel === undefined ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
           {notices}
@@ -422,6 +483,7 @@ export function ChannelPage({
                   editBlocked={editBlocked}
                   reactionNote={reactionNote}
                   mentions={composerMentions}
+                  emptyState={generalWelcome}
                 />
               </div>
               <SlackNotDeletedList

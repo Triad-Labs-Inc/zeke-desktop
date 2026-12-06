@@ -44,19 +44,29 @@ const sameNotInZekeShow = (one: SlackPeopleShow, other: SlackPeopleShow) =>
  * when email invites are off and closed; if email invites turn off while open,
  * unmounts the roster body (stopping Slack people loads) and shows one quiet
  * sentence until closed.
+ *
+ * Given `open` and `onOpenChange`, the caller owns whether it is open and
+ * shows its own button (#general's Slack strip): no trigger renders then.
  */
 export function InviteFromSlackDialog({
   workspace,
   slackWorkspace,
   slack,
   members,
+  open: openFromCaller,
+  onOpenChange,
 }: {
   workspace: WorkspaceMembers;
   slackWorkspace: SlackWorkspace;
   slack: SlackController;
   members: MembersPageController;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const controlled = openFromCaller !== undefined;
+  const open = openFromCaller ?? ownOpen;
+  const setOpen = onOpenChange ?? setOwnOpen;
   const emailEnabled = workspace.emailEnabled === true;
 
   if (!emailEnabled && !open) {
@@ -65,7 +75,7 @@ export function InviteFromSlackDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      {emailEnabled ? (
+      {emailEnabled && !controlled ? (
         <DialogTrigger render={<Button type="button" variant="outline" />}>
           Invite from Slack
         </DialogTrigger>

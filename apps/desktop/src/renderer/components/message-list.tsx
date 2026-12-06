@@ -87,6 +87,7 @@ export function MessagePane({
   editBlocked,
   reactionNote = null,
   mentions,
+  emptyState,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -107,6 +108,8 @@ export function MessagePane({
   reactionNote?: string | null;
   /** Who the edit box's picker offers. */
   mentions: ComposerMentions;
+  /** What stands in for "No messages yet." (#general's welcome, `general-welcome.tsx`). */
+  emptyState?: ReactNode;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -133,6 +136,9 @@ export function MessagePane({
   // Older messages may exist even when none is loaded (the newest are
   // replies in threads): the list then offers them, never "No messages yet".
   if (!hasUnsent && view.messages.length === 0 && !view.hasOlder) {
+    if (emptyState !== undefined && emptyState !== null) {
+      return <Centered>{emptyState}</Centered>;
+    }
     return (
       <Centered>
         <p className="font-medium">No messages yet.</p>

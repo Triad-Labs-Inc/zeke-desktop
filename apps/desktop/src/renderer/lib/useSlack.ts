@@ -1,4 +1,5 @@
-import type { SlackViewEncoded } from "@zeke/shared";
+import type { SlackViewEncoded, WorkspaceRole } from "@zeke/shared";
+import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { useEffect } from "react";
 import { type MainProcessActions, useMainProcessActions } from "./useMainProcessView.ts";
 
@@ -64,3 +65,17 @@ export function connectedSlackOf(
   const workspace = slackOf(view, accountId, workspaceId);
   return workspace?.connection?.workspace?.status === "connected" ? workspace : undefined;
 }
+
+/**
+ * Whether Create channel may offer a Slack Connect shared channel: the
+ * workspace is connected, shared channels are on with their scopes, and
+ * the person may manage Slack.
+ */
+export const canCreateSharedChannelIn = (
+  role: WorkspaceRole,
+  connection: SlackConnectionFields["workspace"] | undefined,
+) =>
+  connection?.status === "connected" &&
+  canManageSlack(role) &&
+  connection.sharedChannels?.enabled === true &&
+  connection.sharedChannels.hasScopes;
