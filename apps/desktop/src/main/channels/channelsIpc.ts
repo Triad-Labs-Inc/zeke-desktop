@@ -52,6 +52,9 @@ const decodeCreateShared = Schema.decodeUnknownOption(
     recipientEmail: InviteEmail,
   }),
 );
+const decodeFavorite = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, favorite: Schema.Boolean }),
+);
 const decodeRename = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, name: ChannelName }));
 const decodePerson = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, userId: UserId }));
 
@@ -186,6 +189,14 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
     },
     [IpcChannel.hideConversation]: withRequest(decodeChannel, "a conversation to hide", (request) =>
       channels.hideConversation(request.accountId, request.workspaceId, request.channelId),
+    ),
+    [IpcChannel.setChannelFavorite]: withRequest(decodeFavorite, "a favorite to set", (request) =>
+      channels.setFavorite(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.favorite,
+      ),
     ),
     [IpcChannel.loadConversationCandidates]: withRequest(
       decodeWorkspace,

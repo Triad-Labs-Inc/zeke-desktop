@@ -329,6 +329,11 @@ describe("Selecting a channel", () => {
   );
 });
 
+const favoritesOf = (view: ChannelsView) =>
+  view.workspace?.channels
+    .filter((channel) => channel.isFavorite === true)
+    .map((channel) => channel.name);
+
 describe("Channel actions", () => {
   it.effect("creates a channel, selects it and remembers it", () =>
     Effect.gen(function* () {
@@ -384,6 +389,47 @@ describe("Channel actions", () => {
         }),
       );
       assert.deepStrictEqual(namesOf(view), ["general", "art"]);
+    }),
+  );
+
+  it.effect("stars and unstars a channel at once, and the next load agrees", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const [starred, reloaded, unstarred] = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.setFavorite(ada.id, engine, design.id, true);
+          const afterStar = yield* channels.view;
+          yield* channels.refresh;
+          const afterLoad = yield* channels.view;
+          yield* channels.setFavorite(ada.id, engine, design.id, false);
+          return [afterStar, afterLoad, yield* channels.view] as const;
+        }),
+      );
+      assert.deepStrictEqual(favoritesOf(starred), ["design"]);
+      assert.deepStrictEqual(favoritesOf(reloaded), ["design"]);
+      assert.deepStrictEqual(favoritesOf(unstarred), []);
+      assert.isNull(unstarred.notice);
+      assert.lengthOf(
+        requestsTo(world, "PUT", `/api/workspaces/${engine}/channels/${design.id}/favorite`),
+        2,
+      );
+    }),
+  );
+
+  it.effect("puts a star back, with the notice, when the server cannot be reached", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          world.server.mode = "down";
+          yield* channels.setFavorite(ada.id, engine, design.id, true);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.unreachable);
+      assert.isFalse(
+        view.workspace?.channels.find((channel) => channel.id === design.id)?.isFavorite === true,
+      );
     }),
   );
 

@@ -489,6 +489,7 @@ export const fromConversation = (conversation: Conversation, accountId: string):
   isCreator: false,
   // Includes Slack-only participants so group size and header counts match everyone in the DM.
   memberCount: conversation.people.length + (conversation.slackPeople?.length ?? 0),
+  ...(conversation.isFavorite === undefined ? {} : { isFavorite: conversation.isFavorite }),
   conversation: {
     people: conversation.people.map((person) => ({
       userId: person.userId,
@@ -607,6 +608,29 @@ export const replaceChannel = (state: ChannelsState, channel: ChannelView): Chan
           ),
         },
 });
+
+/**
+ * Marks `channelId` of the person's list starred (`favorite`) or not, as
+ * the person asked or the server answered; the same state when it already
+ * is, or when the list lacks it. Nothing else moves: Favorites is the
+ * window's grouping of the same list.
+ */
+export const setFavoriteHere = (
+  state: ChannelsState,
+  channelId: string,
+  favorite: boolean,
+): ChannelsState => {
+  const channel = state.channels.find((candidate) => candidate.id === channelId);
+  if (channel === undefined || (channel.isFavorite === true) === favorite) {
+    return state;
+  }
+  return {
+    ...state,
+    channels: state.channels.map((candidate) =>
+      candidate.id === channelId ? { ...candidate, isFavorite: favorite } : candidate,
+    ),
+  };
+};
 
 /** The person asked to hide `channelId`: its hide is out (see {@link ChannelsState.hidesOut}). */
 export const startHide = (state: ChannelsState, channelId: string): ChannelsState => ({

@@ -130,10 +130,27 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 23, as an app before
+ * favorites (`channels.is_favorite`) left it.
+ */
+export const toLayout23 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE channels DROP COLUMN is_favorite;
+      PRAGMA user_version = 23;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 22, as an app before
  * workspace pictures (`workspaces.icon_version`) left it.
  */
 export const toLayout22 = (filePath: string) => {
+  toLayout23(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

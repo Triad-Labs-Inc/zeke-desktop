@@ -349,6 +349,7 @@ describe("@zeke/db exports", () => {
       "saveUnreadSlackPerson",
       "sendMessage",
       "sendSlackMessage",
+      "setChannelFavorite",
       "setChannelMessageRetention",
       "setChannelNotify",
       "setGuestAccessEnd",

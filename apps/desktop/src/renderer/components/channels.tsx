@@ -130,6 +130,17 @@ export function ChannelLabel({
       >
         {channel.name}
       </span>
+      {!inHeading && channel.slack?.shared === true ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="shrink-0 rounded-[4px] border border-border px-1 font-mono text-[10px]/[14px] font-medium tracking-[0.04em] text-muted-foreground"
+          >
+            EXT
+          </span>
+          <span className="sr-only">, shared with another company</span>
+        </>
+      ) : null}
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
       {slackName === undefined ? null : <span className="sr-only">, synced with Slack</span>}
       {unread ? <span className="sr-only">, unread</span> : null}

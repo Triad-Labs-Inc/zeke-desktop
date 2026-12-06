@@ -155,6 +155,7 @@ export const IpcChannel = {
   startConversation: "channels:start-conversation",
   addConversationPeople: "channels:add-conversation-people",
   hideConversation: "channels:hide-conversation",
+  setChannelFavorite: "channels:set-favorite",
   loadConversationCandidates: "channels:load-conversation-candidates",
   /** Main to window: the channels, the selected channel or the notice changed. */
   channelsChanged: "channels:changed",
@@ -385,6 +386,7 @@ export const channelsChannels = [
   IpcChannel.startConversation,
   IpcChannel.addConversationPeople,
   IpcChannel.hideConversation,
+  IpcChannel.setChannelFavorite,
   IpcChannel.loadConversationCandidates,
 ] as const;
 
@@ -1085,6 +1087,17 @@ export interface ZekeApi {
     accountId: string,
     workspaceId: string,
     channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Stars (`favorite`) or unstars a channel or conversation the person is
+   * in, shown at once and put back, with the channels notice, if the
+   * server refuses.
+   */
+  setChannelFavorite(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    favorite: boolean,
   ): Promise<ChannelsViewEncoded>;
   /** Loads the people the person may message into `workspace.candidates`. */
   loadConversationCandidates(accountId: string, workspaceId: string): Promise<ChannelsViewEncoded>;

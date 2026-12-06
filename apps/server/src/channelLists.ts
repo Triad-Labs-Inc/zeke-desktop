@@ -40,6 +40,7 @@ export const toConversation = (conversation: ConversationOfMember): Conversation
   lastEntryAt:
     conversation.lastEntryAt === null ? null : DateTime.fromDateUnsafe(conversation.lastEntryAt),
   isNotes: conversation.isNotes,
+  isFavorite: conversation.isFavorite,
 });
 
 /**

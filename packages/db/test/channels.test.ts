@@ -163,6 +163,7 @@ describe("general", () => {
             isInChannel: true,
             isCreator: true,
             memberCount: 1,
+            isFavorite: false,
             slack: null,
             messageRetention: { own: null, keep: "forever" },
           });
@@ -531,6 +532,7 @@ describe("createChannel", () => {
                 isInChannel: true,
                 isCreator: true,
                 memberCount: 1,
+                isFavorite: false,
                 slack: null,
                 messageRetention: { own: null, keep: "forever" },
               },

@@ -75,6 +75,7 @@ import {
   removeChannel,
   replaceChannel,
   setChannels,
+  setFavoriteHere,
   setPeople,
   type StartedChannelsLoad,
   startBrowseLoad,
@@ -1275,6 +1276,53 @@ const makeChannels = Effect.gen(function* () {
       );
     });
 
+  const setFavorite = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    favorite: boolean,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const current = yield* Ref.get(state);
+      const channel = current.channels.find((candidate) => candidate.id === channelId);
+      if (!isOnScreen(current, accountId, workspaceId) || channel === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to star a channel that is not in the list on screen; nothing was done.",
+        );
+        return;
+      }
+      const before = channel.isFavorite === true;
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      // Shown at once; put back below if the server refuses.
+      yield* updateState((latest) => setFavoriteHere(latest, channelId, favorite));
+      const answer = yield* callFor(
+        session,
+        workspaceId,
+        channelId,
+        (token) => server.setChannelFavorite(token, workspaceId, channelId, favorite),
+        channelWords(),
+      );
+      if (Option.isNone(answer)) {
+        yield* applyAnswer(session, workspaceId, before, (latest, stored) =>
+          setFavoriteHere(latest, channelId, stored),
+        );
+        return;
+      }
+      if (
+        yield* applyAnswer(session, workspaceId, answer.value, (latest, saved) =>
+          setFavoriteHere(latest, saved.channelId, saved.favorite),
+        )
+      ) {
+        // A load sent before the star could answer without it: this one
+        // replaces it, and saves the list in the cache.
+        yield* reload;
+      }
+    });
+
   const loadConversationCandidates = (accountId: string, workspaceId: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -1373,6 +1421,7 @@ const makeChannels = Effect.gen(function* () {
     startConversation,
     addConversationPeople,
     hideConversation,
+    setFavorite,
     loadConversationCandidates,
   });
 });
@@ -1605,6 +1654,16 @@ export class Channels extends Context.Service<
       accountId: string,
       workspaceId: string,
       channelId: string,
+    ): Effect.Effect<void>;
+    /**
+     * Stars or unstars a channel or conversation of the list on screen:
+     * shown at once, and put back with the notice if the server refuses.
+     */
+    setFavorite(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      favorite: boolean,
     ): Effect.Effect<void>;
     /** Loads the people the person may message into the view's `candidates`. */
     loadConversationCandidates(accountId: string, workspaceId: string): Effect.Effect<void>;

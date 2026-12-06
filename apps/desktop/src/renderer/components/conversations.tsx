@@ -1,8 +1,8 @@
 import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
 import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/conversationTitles";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import { conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
-import { SquarePenIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react";
+import { canHideConversation, conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
+import { SquarePenIcon, UserPlusIcon, UsersRoundIcon, XIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import {
   type ConversationEntry,
@@ -47,6 +47,7 @@ import {
 import { Input } from "./ui/input.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
  * The screens of conversations (direct messages): how one is named in the
@@ -114,6 +115,8 @@ export function ConversationLabel({
   const company = conversationCompanyOf(conversation.conversation.slackPeople);
   const syncedWithSlack = isSyncedSlackDm(conversation);
   const {
+    others,
+    slackPeople,
     otherCount,
     otherZeke: other,
     otherSlack,
@@ -155,18 +158,51 @@ export function ConversationLabel({
       </>
     ) : null;
   if (otherCount > 1) {
+    const named = [
+      ...others.map((person) => ({ id: person.userId, name: person.name })),
+      ...slackPeople.map((person) => ({ id: person.id, name: person.name })),
+    ];
+    // Past two others, the first two names and "+N": the count never wraps
+    // or runs under the row's badges, and the whole title stays in `title`
+    // and for screen readers.
+    const more = otherCount - 2;
+    const shortTitle =
+      more > 0
+        ? named
+            .slice(0, 2)
+            .map((person) => person.name)
+            .join(", ")
+        : title;
     return (
       <>
-        <UsersRoundIcon aria-hidden="true" />
-        <span title={fullTitle} className={cn("min-w-0 flex-1 truncate", nameClass)}>
-          {titleText}
+        <GroupAvatars first={named[0]} second={named[1]} />
+        <span title={fullTitle} className={cn("min-w-0 truncate", nameClass)}>
+          {more > 0 ? (
+            <>
+              <span aria-hidden="true">
+                {shortTitle}
+                {company === null ? null : (
+                  <span className="font-normal text-muted-foreground"> · {company}</span>
+                )}
+              </span>
+              <span className="sr-only">{fullTitle}</span>
+            </>
+          ) : (
+            titleText
+          )}
         </span>
-        <span aria-hidden="true" className="shrink-0 text-xs/4 text-muted-foreground">
-          {conversation.memberCount}
-        </span>
+        {more > 0 ? (
+          <span aria-hidden="true" className="shrink-0 text-xs/4 text-muted-foreground">
+            +{more}
+          </span>
+        ) : null}
         <span className="sr-only">, {peopleCount(conversation.memberCount)}</span>
-        {slackBadge}
-        {count}
+        {count === null && slackBadge === null ? null : (
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+            {slackBadge}
+            {count}
+          </span>
+        )}
       </>
     );
   }
@@ -191,6 +227,29 @@ export function ConversationLabel({
         </span>
       )}
     </>
+  );
+}
+
+/**
+ * A group's first two other people as two small circles, one up and left,
+ * the other down and right over it, in the room of one sidebar avatar.
+ */
+function GroupAvatars({
+  first,
+  second,
+}: {
+  first: { readonly id: string; readonly name: string } | undefined;
+  second: { readonly id: string; readonly name: string } | undefined;
+}) {
+  return (
+    <span aria-hidden="true" data-group-avatars="" className="relative size-[18px] shrink-0">
+      <span className="absolute top-0 left-0">
+        <InitialAvatar userId={first?.id ?? null} name={first?.name ?? null} size="stack" />
+      </span>
+      <span className="absolute right-0 bottom-0 rounded-full ring-[1.5px] ring-sidebar">
+        <InitialAvatar userId={second?.id ?? null} name={second?.name ?? null} size="stack" />
+      </span>
+    </span>
   );
 }
 
@@ -807,6 +866,56 @@ export function HideConversationButton({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/**
+ * The small × at the right of a direct message's row in the sidebar,
+ * shown while the row is hovered or has the keyboard's focus: hides the
+ * conversation from the person's list at once, with no question (it comes
+ * back with its next message, and nothing is deleted). Never for the
+ * notes, which cannot be hidden. A button beside the row's own, never
+ * inside it, so a press on the row still opens the conversation.
+ */
+export function HideConversationRowButton({
+  entry,
+  conversation,
+  channels,
+}: {
+  entry: AccountWorkspace;
+  conversation: ConversationEntry;
+  channels: ChannelsController;
+}) {
+  if (!canHideConversation({ isNotes: conversation.conversation.isNotes })) {
+    return null;
+  }
+  const label = `Hide conversation with ${conversationTitleOf(conversation.conversation, entry.accountId)}`;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={label}
+            onClick={() => {
+              void channels.act(() =>
+                window.zeke.hideConversation(entry.accountId, entry.workspace.id, conversation.id),
+              );
+            }}
+            className={cn(
+              "absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground",
+              "invisible group-focus-within/row:visible group-hover/row:visible",
+              "bg-accent group-has-aria-[current=page]/row:bg-sidebar-accent hover:text-foreground",
+              "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+              "[&_svg]:size-3.5",
+            )}
+          />
+        }
+      >
+        <XIcon aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipContent side="right">Hide from sidebar until a new message</TooltipContent>
+    </Tooltip>
   );
 }
 

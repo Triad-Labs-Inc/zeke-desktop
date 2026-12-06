@@ -1,5 +1,6 @@
 import {
   Menu as MenuPrimitive,
+  MenuCheckboxItem as MenuCheckboxItemPrimitive,
   MenuContent as MenuContentPrimitive,
   MenuGroup as MenuGroupPrimitive,
   MenuGroupLabel as MenuGroupLabelPrimitive,
@@ -206,6 +207,43 @@ function DropdownMenuRadioItem({ className, children, ...props }: DropdownMenuRa
   );
 }
 
+type DropdownMenuCheckboxItemProps = Omit<
+  ComponentProps<typeof MenuCheckboxItemPrimitive>,
+  "className" | "children"
+> & {
+  className?: string;
+  children?: ReactNode;
+};
+
+/**
+ * An item that turns one setting on or off, shadcn's
+ * `DropdownMenuCheckboxItem`: a check at its left while on (`data-checked`),
+ * the room for it kept while off. ui-sdk keeps the menu open when it is
+ * pressed, unless it says `closeOnSelect`.
+ */
+function DropdownMenuCheckboxItem({
+  className,
+  children,
+  ...props
+}: DropdownMenuCheckboxItemProps) {
+  return (
+    <MenuCheckboxItemPrimitive
+      className={cn(
+        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-[13px]/4 outline-hidden select-none",
+        "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+        "data-disabled:pointer-events-none data-disabled:opacity-50",
+        className,
+      )}
+      {...props}
+    >
+      <MenuItemIndicatorPrimitive className="absolute left-2 flex size-3.5 items-center justify-center [&_svg]:size-3.5">
+        <CheckIcon aria-hidden="true" />
+      </MenuItemIndicatorPrimitive>
+      {children}
+    </MenuCheckboxItemPrimitive>
+  );
+}
+
 /**
  * Items that belong together, shadcn's `DropdownMenuGroup`: name it with
  * a {@link DropdownMenuLabel} inside, which needs a group around it.
@@ -337,6 +375,7 @@ function DropdownMenuSubContent({
 
 export {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,

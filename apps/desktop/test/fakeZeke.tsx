@@ -316,6 +316,7 @@ type ChannelsCall =
   | "startConversation"
   | "addConversationPeople"
   | "hideConversation"
+  | "setChannelFavorite"
   | "loadConversationCandidates";
 
 export const emptyMessages: MessagesViewEncoded = {
@@ -1077,6 +1078,8 @@ export function stubZeke(
       }),
     hideConversation: (accountId, workspaceId, channelId) =>
       respondChannels("hideConversation", accountId, workspaceId, channelId),
+    setChannelFavorite: (accountId, workspaceId, channelId, favorite) =>
+      respondChannels("setChannelFavorite", accountId, workspaceId, channelId, favorite),
     loadConversationCandidates: (accountId, workspaceId) =>
       respondChannels("loadConversationCandidates", accountId, workspaceId),
     onChannelsChanged: (listener) => {

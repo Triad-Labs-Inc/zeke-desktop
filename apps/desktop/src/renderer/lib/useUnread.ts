@@ -87,6 +87,37 @@ export function isMutedIn(
 }
 
 /**
+ * Every row's unread state in one workspace, read once (two passes over
+ * the view, not one search per row): for the sidebar, which groups and
+ * counts many rows at a time. A channel the view lists nothing for is read
+ * and follows the account's setting.
+ */
+export function rowUnreadsIn(
+  view: UnreadViewEncoded | undefined,
+  workspace: WorkspaceOf,
+): (channelId: string) => {
+  readonly unreadCount: number;
+  readonly mentionCount: number;
+  readonly muted: boolean;
+} {
+  const shown = workspaceIn(view, workspace);
+  const counts = new Map(shown?.channels.map((channel) => [channel.channelId, channel]));
+  const muted = new Set(
+    shown?.notifySettings
+      .filter((entry) => isMutedSetting(entry.setting))
+      .map((entry) => entry.channelId),
+  );
+  return (channelId) => {
+    const channel = counts.get(channelId);
+    return {
+      unreadCount: channel?.unreadCount ?? 0,
+      mentionCount: channel?.mentionCount ?? 0,
+      muted: muted.has(channelId),
+    };
+  };
+}
+
+/**
  * Whether anything in the workspace is unread: the rail's dot. A muted
  * channel or conversation counts only for a mention of the person, as its
  * row's badge and the Dock's do, so a number on the Dock always points at

@@ -551,6 +551,7 @@ describe("linking", () => {
           // Its history copy is queued: no step has run yet.
           assert.deepStrictEqual(forLinus?.slack, {
             channelName: "general",
+            shared: false,
             history: { state: "copying", percent: 0, since: null },
             synced: true,
           });
@@ -569,6 +570,7 @@ describe("linking", () => {
           // An empty Slack channel: the copy's band is reserved, and its first step ends it.
           assert.deepStrictEqual(created?.slack, {
             channelName: "design",
+            shared: false,
             history: { state: "copying", percent: 0, since: null },
             synced: true,
           });
@@ -987,6 +989,7 @@ const linkDesign = (team: SlackTeam) =>
         ?.slack,
       {
         channelName: "design",
+        shared: false,
         history: { state: "copying", percent: 0, since: null },
         synced: true,
       },
