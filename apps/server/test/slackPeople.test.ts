@@ -327,14 +327,15 @@ describe("reading Slack's people", () => {
           Effect.gen(function* () {
             fillDirectory(team);
             yield* connectWorkspace(team, team.ada);
-            // Eight people in pages of three; the partner's company once.
+            // Eight people in pages of three; the partner's company once, and
+            // the workspace's own picture once (`slackTeamIcon.ts`).
             assert.deepStrictEqual(
               team.slack.calls.filter((call) => call === "users.list").length,
               3,
             );
             assert.deepStrictEqual(
               team.slack.calls.filter((call) => call === "team.info").length,
-              1,
+              2,
             );
 
             const page = yield* expectJson(yield* peopleOf(team, team.linus), 200, SlackPeoplePage);

@@ -922,6 +922,27 @@ export const tellSlackChange = (change: SlackChange) =>
   }).pipe(Effect.ignore);
 
 /**
+ * Runs `work` in the background and, when it answers `true`, refreshes
+ * the room's notes with `membersChanged: true` so every app in the
+ * workspace reloads its list (for example, after Slack's workspace
+ * picture is imported).
+ */
+export const tellMembersChangedAfter = (member: WorkspaceMember, work: Effect.Effect<boolean>) =>
+  inBackground(
+    work.pipe(
+      Effect.flatMap((changed) =>
+        changed
+          ? refreshNotes(member, [], {
+              membersChanged: true,
+              inChannel: null,
+              onFailedRead: "reload",
+            })
+          : Effect.void,
+      ),
+    ),
+  );
+
+/**
  * The workspace's custom emoji changed (one added or removed): every
  * connection in the workspace hears `CustomEmojiChanged` and reads the
  * list again. It notifies nobody. `workspaceId` comes from our rows (a

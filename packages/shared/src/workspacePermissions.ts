@@ -92,6 +92,12 @@ const runsWorkspace = (role: WorkspaceRole) => role === "owner" || role === "adm
 /** Renaming the workspace is the owner's alone. */
 export const canRenameWorkspace = (role: WorkspaceRole) => role === "owner";
 
+/**
+ * Adding, replacing or removing the workspace's picture: the owner and
+ * admins. Everyone in it sees the picture.
+ */
+export const canChangeWorkspaceIcon = (role: WorkspaceRole) => runsWorkspace(role);
+
 /** Deleting the workspace permanently: the owner and admins. */
 export const canDeleteWorkspace = (role: WorkspaceRole) => runsWorkspace(role);
 

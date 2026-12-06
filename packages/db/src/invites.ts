@@ -33,6 +33,7 @@ import { endSlackMatchesOf, SlackPersonMissing } from "./slack/slackPeople.ts";
 import {
   activeMember,
   addToGeneralChannel,
+  iconVersionOf,
   InvalidGuestAccessEnd,
   isInTheFuture,
   lockActor,
@@ -809,6 +810,7 @@ export const acceptInvite = (input: {
             workspaceName: workspaces.name,
             linkPreviews: workspaces.linkPreviews,
             messageRetention: workspaces.messageRetention,
+            iconVersion: iconVersionOf,
             role: workspaceInvites.role,
             guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
             slackPersonId: workspaceInvites.slackPersonId,
@@ -828,6 +830,7 @@ export const acceptInvite = (input: {
           name: invite.workspaceName,
           linkPreviews: invite.linkPreviews,
           messageRetention: invite.messageRetention ?? retentionForever,
+          iconVersion: invite.iconVersion,
         };
 
         const [existing] = yield* lockMemberRows(tx, invite.workspaceId, [input.userId]);

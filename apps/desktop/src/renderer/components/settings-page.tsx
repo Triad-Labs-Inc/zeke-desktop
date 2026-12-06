@@ -155,6 +155,7 @@ export function SettingsPage({
           ) : null}
           {section === "workspace" ? (
             <WorkspaceSettings
+              accounts={accounts}
               workspaces={workspaces}
               settings={settings}
               focusWhenGone={() => title.current}

@@ -61,6 +61,7 @@ import { signedInMember } from "../signedInRequests.ts";
 import { type SlackChange, type SlackChannelCreated, Slack } from "../Slack.ts";
 import {
   tellChannelRead,
+  tellMembersChangedAfter,
   tellNotesChanged,
   tellSlackChanged,
   tellSlackChangedAfter,
@@ -840,6 +841,7 @@ const finishConnect = Effect.gen(function* () {
   // A workspace connects only while disconnected, so with no link on;
   // an Approve changes the channel list's `botPosts` (`SLACK_BOT=on`).
   yield* tellSlackChanged(finished.workspaceId, finished.botApproved);
+  yield* tellMembersChangedAfter(finished.member, finished.importTeamIcon);
   yield* readInBackground(finished.workspaceId, finished.readPeople);
   // The channels' read, then (Zeke Sync approved, `SLACK_BOT=on`) the bot
   // into the linked channels: the approver's memberships are read first,

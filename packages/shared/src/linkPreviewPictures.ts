@@ -1,4 +1,5 @@
 import { uuidPattern } from "./uuids.ts";
+import { parseZekeFileUrl } from "./zekeFileUrl.ts";
 import {
   linkPreviewIconMaxBytes,
   linkPreviewImageMaxBytes,
@@ -86,9 +87,6 @@ export const linkPreviewPictureUrl = (place: LinkPreviewPicturePlace) =>
     .map(encodeURIComponent)
     .join("/")}/${place.picture}`;
 
-/** An account id as `AccountId` in `DesktopAccounts.ts` allows it. */
-const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
-
 /** A position as a preview has it: one digit, below the cap, never with a sign or a leading zero. */
 const positionPattern = /^\d$/;
 
@@ -101,31 +99,12 @@ const positionPattern = /^\d$/;
  * to decode.
  */
 export const readLinkPreviewPictureUrl = (address: string): LinkPreviewPicturePlace | undefined => {
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
-    return undefined;
-  }
-  if (
-    url.protocol !== "zeke-file:" ||
-    url.hostname !== linkPreviewPictureHost ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.port !== ""
-  ) {
-    return undefined;
-  }
-  const parts = url.pathname.split("/");
-  if (parts.length !== 7 || parts[0] !== "") {
-    return undefined;
-  }
-  const [, accountId = "", workspaceId = "", channelId = "", messageId = "", at = "", name = ""] =
-    parts;
+  const read = parseZekeFileUrl(address, linkPreviewPictureHost, 5);
+  const [workspaceId = "", channelId = "", messageId = "", at = "", name = ""] = read?.parts ?? [];
   const picture = linkPreviewPictures.find((candidate) => candidate === name);
   if (
+    read === undefined ||
     picture === undefined ||
-    !accountIdPattern.test(accountId) ||
     !uuidPattern.test(workspaceId) ||
     !uuidPattern.test(channelId) ||
     !uuidPattern.test(messageId) ||
@@ -134,5 +113,12 @@ export const readLinkPreviewPictureUrl = (address: string): LinkPreviewPicturePl
   ) {
     return undefined;
   }
-  return { accountId, workspaceId, channelId, messageId, position: Number(at), picture };
+  return {
+    accountId: read.accountId,
+    workspaceId,
+    channelId,
+    messageId,
+    position: Number(at),
+    picture,
+  };
 };

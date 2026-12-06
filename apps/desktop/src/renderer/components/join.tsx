@@ -7,12 +7,7 @@ import type { JoinController, PendingInvite } from "../lib/useJoin.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { activeAccountIdOf } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
-import {
-  OnboardingCard,
-  OnboardingDivider,
-  OnboardingTitle,
-  WorkspaceBadge,
-} from "./onboarding-layout.tsx";
+import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
 import {
   ContinueWithGoogle,
   NotRememberedNote,
@@ -20,6 +15,7 @@ import {
   PendingSignInCard,
 } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
+import { WorkspaceAvatar } from "./workspace-avatar.tsx";
 import {
   Dialog,
   DialogContent,
@@ -334,7 +330,9 @@ function Layout({
     return (
       <OnboardingCard labelledBy={titleId}>
         <div className="flex flex-col gap-3">
-          {badge === undefined ? null : <WorkspaceBadge name={badge} className="size-11 text-lg" />}
+          {badge === undefined ? null : (
+            <WorkspaceAvatar name={badge} className="size-11 text-lg" />
+          )}
           <div className="flex flex-col gap-1.5">
             <OnboardingTitle id={titleId}>{title}</OnboardingTitle>
             {description === undefined ? null : (
@@ -351,7 +349,7 @@ function Layout({
   return (
     <>
       <DialogHeader>
-        {badge === undefined ? null : <WorkspaceBadge name={badge} className="mb-1" />}
+        {badge === undefined ? null : <WorkspaceAvatar name={badge} className="mb-1" />}
         <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
         {description === undefined ? null : <DialogDescription>{description}</DialogDescription>}
       </DialogHeader>
@@ -386,7 +384,7 @@ function SignInFirst({
   if (waiting) {
     const context = (
       <p className="flex items-center gap-2.5 text-muted-foreground">
-        {badge === undefined ? null : <WorkspaceBadge name={badge} className="size-7 text-sm" />}
+        {badge === undefined ? null : <WorkspaceAvatar name={badge} className="size-7 text-sm" />}
         <span className="min-w-0 wrap-anywhere">
           Joining {workspaceTitle(invite)}
           {role}

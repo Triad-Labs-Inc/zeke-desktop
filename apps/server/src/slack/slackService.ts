@@ -128,12 +128,21 @@ export interface SlackService {
   ) => Effect.Effect<
     {
       readonly workspaceId: string;
+      /** Whoever finished it, as a member of the workspace. */
+      readonly member: WorkspaceMember;
       readonly connection: SlackConnection;
       /**
        * For a workspace connection, the first read of Slack's people,
        * for the route to run in the background; nothing otherwise.
        */
       readonly readPeople: Effect.Effect<PeopleReadOutcome>;
+      /**
+       * For a workspace connection, the Slack workspace's picture taken as
+       * the workspace's own (`slackTeamIcon.ts`), for the route to run in
+       * the background, since it waits on Slack twice; answers whether it
+       * was taken. Nothing otherwise. Never fails.
+       */
+      readonly importTeamIcon: Effect.Effect<boolean>;
       /**
        * The read of Slack's channels the connection made due (which
        * channels this account is in), for the route to run in the

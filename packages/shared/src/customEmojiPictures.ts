@@ -1,4 +1,5 @@
 import { uuidPattern } from "./uuids.ts";
+import { parseZekeFileUrl } from "./zekeFileUrl.ts";
 
 /**
  * How the desktop window shows a workspace's custom emoji, in a file that
@@ -32,9 +33,6 @@ export const customEmojiPictureUrl = (place: CustomEmojiPicturePlace) =>
     .map(encodeURIComponent)
     .join("/")}`;
 
-/** An account id as `AccountId` in `DesktopAccounts.ts` allows it. */
-const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
-
 /**
  * {@link customEmojiPictureUrl}'s address read back, or `undefined` for
  * anything else: another scheme or host, a user, password or port, a part
@@ -42,32 +40,10 @@ const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
  * not a UUID. Nothing in it is decoded: no part has a character to decode.
  */
 export const readCustomEmojiPictureUrl = (address: string): CustomEmojiPicturePlace | undefined => {
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
+  const read = parseZekeFileUrl(address, customEmojiPictureHost, 2);
+  const [workspaceId = "", emojiId = ""] = read?.parts ?? [];
+  if (read === undefined || !uuidPattern.test(workspaceId) || !uuidPattern.test(emojiId)) {
     return undefined;
   }
-  if (
-    url.protocol !== "zeke-file:" ||
-    url.hostname !== customEmojiPictureHost ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.port !== ""
-  ) {
-    return undefined;
-  }
-  const parts = url.pathname.split("/");
-  if (parts.length !== 4 || parts[0] !== "") {
-    return undefined;
-  }
-  const [, accountId = "", workspaceId = "", emojiId = ""] = parts;
-  if (
-    !accountIdPattern.test(accountId) ||
-    !uuidPattern.test(workspaceId) ||
-    !uuidPattern.test(emojiId)
-  ) {
-    return undefined;
-  }
-  return { accountId, workspaceId, emojiId };
+  return { accountId: read.accountId, workspaceId, emojiId };
 };

@@ -273,3 +273,65 @@ describe("Delete workspace in Settings › Workspace", () => {
     expect(await within(dialog).findByText(failureNotice)).toBeTruthy();
   });
 });
+
+/** `view` with the Analytical Engine's picture at `iconVersion`. */
+const withPicture = (view: WorkspacesViewEncoded, iconVersion: number): WorkspacesViewEncoded => ({
+  ...view,
+  accounts: view.accounts.map((account) => ({
+    ...account,
+    workspaces: account.workspaces.map((workspace) =>
+      workspace.id === engineId ? { ...workspace, iconVersion } : workspace,
+    ),
+  })),
+});
+
+describe("Workspace picture in Settings › Workspace", () => {
+  it("uploads a chosen picture for an owner, then offers Change and Remove", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("owner"),
+      answerWorkspaces: { setWorkspaceIcon: withPicture(workspacesAs("owner"), 1) },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+    const user = userEvent.setup();
+
+    expect(within(page).queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(page.querySelector('[data-slot="workspace-avatar"]')?.textContent).toBe("A");
+    expect(within(page).getByRole("button", { name: "Upload picture…" })).toBeTruthy();
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "logo.png", {
+      type: "image/png",
+    });
+    await user.upload(within(page).getByLabelText("Workspace picture"), file);
+
+    await waitFor(() =>
+      expect(zeke.workspaceCalls.filter((call) => call.name === "setWorkspaceIcon")).toEqual([
+        { name: "setWorkspaceIcon", arguments: [adaAccount.id, engineId, "logo.png"] },
+      ]),
+    );
+    expect(await within(page).findByRole("button", { name: "Change…" })).toBeTruthy();
+    expect(page.querySelector('[data-slot="workspace-avatar"] img')).not.toBeNull();
+  });
+
+  it("removes the picture for an admin", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: withPicture(workspacesAs("admin"), 2),
+      answerWorkspaces: { removeWorkspaceIcon: workspacesAs("admin") },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+    const user = userEvent.setup();
+
+    await user.click(within(page).getByRole("button", { name: "Remove" }));
+    expect(zeke.workspaceCalls.filter((call) => call.name === "removeWorkspaceIcon")).toEqual([
+      { name: "removeWorkspaceIcon", arguments: [adaAccount.id, engineId] },
+    ]);
+    expect(await within(page).findByRole("button", { name: "Upload picture…" })).toBeTruthy();
+    expect(within(page).queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+});

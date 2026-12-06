@@ -217,6 +217,8 @@ export interface SlackConnectServiceDeps {
     readonly userId: string;
   }) => Effect.Effect<void>;
   readonly enqueueDmRemoval: SlackWork["enqueueDmRemoval"];
+  /** Takes the Slack workspace's picture as the workspace's own (`slackTeamIcon.ts`). Never fails. */
+  readonly importTeamIcon: (member: WorkspaceMember) => Effect.Effect<boolean>;
 }
 
 export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
@@ -234,6 +236,7 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
     afterMatchChanged,
     runDmDiscoveryForMember,
     enqueueDmRemoval,
+    importTeamIcon,
   } = deps;
   const redirectUri = slackRedirectUri(publicOrigin);
 
@@ -434,11 +437,14 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
       );
       return {
         workspaceId: member.workspaceId,
+        member,
         connection: current,
         readPeople:
           finished.purpose === "workspace"
             ? readPeopleSoon(member.workspaceId)
             : Effect.succeed<PeopleReadOutcome>({ ended: false }),
+        importTeamIcon:
+          finished.purpose === "workspace" ? importTeamIcon(member) : Effect.succeed(false),
         readChannels: readChannelsSoon(member.workspaceId),
         addBot:
           finished.botApproved && withBot

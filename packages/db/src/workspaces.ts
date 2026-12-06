@@ -63,7 +63,21 @@ export interface WorkspaceOfMember {
   readonly linkPreviews: boolean;
   /** How long it keeps messages (`messageRetention.ts`). */
   readonly messageRetention: RetentionChoice;
+  /**
+   * Its picture's version while it has one (`workspaceIcons.ts`), or
+   * `null` for none.
+   */
+  readonly iconVersion: number | null;
 }
+
+/**
+ * A workspace's `iconVersion` as {@link WorkspaceOfMember} has it: `null`
+ * while it has no picture, so a counter left by a removed picture never
+ * names one.
+ */
+export const iconVersionOf = sql<
+  number | null
+>`case when ${workspaces.iconKey} is null then null else ${workspaces.iconVersion} end`;
 
 /**
  * Proof that a person is a member of a workspace, with their role, as our
@@ -170,6 +184,7 @@ export const createWorkspace = (input: {
           role: "owner",
           linkPreviews: true,
           messageRetention: retentionForever,
+          iconVersion: null,
         };
         return created;
       }),
@@ -194,6 +209,7 @@ export const listWorkspacesOf = (
           role: workspaceMembers.role,
           linkPreviews: workspaces.linkPreviews,
           messageRetention: sql<RetentionChoice>`coalesce(${workspaces.messageRetention}, 'forever')`,
+          iconVersion: iconVersionOf,
         })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
@@ -572,6 +588,7 @@ export const renameWorkspace = (
               name: workspaces.name,
               linkPreviews: workspaces.linkPreviews,
               messageRetention: workspaces.messageRetention,
+              iconVersion: iconVersionOf,
             })
             .pipe(Effect.mapError(toDatabaseError))
         );
@@ -584,6 +601,7 @@ export const renameWorkspace = (
           role: actor.role,
           linkPreviews: workspace.linkPreviews,
           messageRetention: workspace.messageRetention ?? retentionForever,
+          iconVersion: workspace.iconVersion,
         };
       }),
     );

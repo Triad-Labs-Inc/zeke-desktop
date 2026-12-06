@@ -56,6 +56,7 @@ import {
   workspaceStoragePath,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
+import { workspaceIconPath } from "@zeke/shared/workspaceIcons";
 import { type DateTime, Effect, Schema } from "effect";
 import type { SignInCodeContents } from "../accounts/signInCode.ts";
 import {
@@ -69,16 +70,21 @@ import {
   noSuchInvite,
   noSuchMember,
   noSuchWorkspace,
+  noWorkspaceIcon,
   notAllowedOrInvalid,
   slackPersonNotFound,
   tooManyEmailInvites,
   withEmojiDetails,
+  withIconReason,
+  workspaceIconRefused,
 } from "../serverRefusals.ts";
 import {
   bearer,
   bodylessJsonRequest,
+  bytesRequest,
   emailInvitesTimeout,
   encodeBody,
+  fileStepTimeout,
   jsonRequest,
   type ServerApiTransport,
   unexpectedAnswer,
@@ -99,6 +105,8 @@ import {
   ServerUnreachable,
   SignInCodeRejected,
   type WorkspaceCallFailure,
+  type WorkspaceIconCallFailure,
+  type WorkspaceIconReadFailure,
 } from "./types.ts";
 
 /**
@@ -184,6 +192,34 @@ export interface WorkspacesApi {
     workspaceId: string,
     on: boolean,
   ): Effect.Effect<Workspace, WorkspaceCallFailure>;
+
+  /**
+   * Replaces the workspace's picture with `bytes` (checked first by
+   * `workspaceIconOf`), at `PUT …/icon`, answered with the workspace.
+   * Owners and admins only (403 `WorkspaceActionNotAllowed`).
+   */
+  setWorkspaceIcon(
+    token: string,
+    workspaceId: string,
+    bytes: Uint8Array,
+  ): Effect.Effect<Workspace, WorkspaceIconCallFailure>;
+
+  /** Removes the workspace's picture, at `DELETE …/icon`, answered with the workspace. */
+  deleteWorkspaceIcon(
+    token: string,
+    workspaceId: string,
+  ): Effect.Effect<Workspace, WorkspaceCallFailure>;
+
+  /**
+   * Starts reading the workspace's picture at `version`, at
+   * `GET …/icon?v=`, as `readFile` does: the answer's headers, the body
+   * still to read.
+   */
+  readWorkspaceIcon(
+    token: string,
+    workspaceId: string,
+    version: number,
+  ): Effect.Effect<FileBody, WorkspaceIconReadFailure>;
 
   /** Everyone in the workspace, from `GET /api/workspaces/<id>/members`. */
   listMembers(token: string, workspaceId: string): Effect.Effect<MemberList, MembersCallFailure>;
@@ -505,6 +541,30 @@ export const makeWorkspacesApi = ({
         [noSuchWorkspace],
         decodeWorkspace,
       ),
+
+    setWorkspaceIcon: (token, workspaceId, bytes) =>
+      sendReadingRefusals(
+        workspaceIconPath(workspaceId),
+        bytesRequest(bytes, bearer(token), fileStepTimeout),
+        [noSuchWorkspace, workspaceIconRefused],
+        decodeWorkspace,
+        withIconReason,
+      ),
+
+    deleteWorkspaceIcon: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceIconPath(workspaceId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        [noSuchWorkspace],
+        decodeWorkspace,
+      ),
+
+    readWorkspaceIcon: (token, workspaceId, version) =>
+      openFileBody(workspaceIconPath(workspaceId, version), token, [
+        ...notAllowedOrInvalid,
+        noSuchWorkspace,
+        noWorkspaceIcon,
+      ]),
 
     listMembers: (token, workspaceId) =>
       sendReadingRefusals(

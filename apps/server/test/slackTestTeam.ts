@@ -245,7 +245,7 @@ export const withSlackTeam = <A, E>(
           handleRequest.pipe(
             Effect.provideService(DatabaseHealth, DatabaseHealth.none),
             Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
-            Effect.provideService(Workspaces, team.workspaces),
+            Effect.provideService(Workspaces, Workspaces.fromDatabase(team.database, files.store)),
             Effect.provideService(Members, team.members),
             Effect.provideService(
               Invites,

@@ -4,6 +4,7 @@ import { isSlackFileAddress } from "@zeke/shared/slackFiles";
 import { slackPictureMaxBytes } from "@zeke/shared/slackPictures";
 import { Duration, Effect, Option, Redacted, Schema } from "effect";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
+import { workspaceIconKinds, workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 import { readAtMost } from "../files/fileBodies.ts";
 import {
   allowedBy,
@@ -813,6 +814,39 @@ const TeamInfoAnswer = Schema.Struct({
   team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
 });
 
+/**
+ * `team.info`'s `team.icon` (https://docs.slack.dev/reference/methods/team.info):
+ * the picture's addresses by size, and `image_default` when it is Slack's
+ * own picture for a workspace that chose none. Every field is optional:
+ * an answer without them means no picture.
+ */
+const TeamIconAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  team: Schema.Struct({
+    icon: Schema.optional(
+      Schema.Struct({
+        image_default: Schema.optional(Schema.Boolean),
+        image_230: Schema.optional(Schema.String),
+        image_132: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+});
+
+/**
+ * How a Slack workspace's picture is fetched ({@link fetchPicture}): from
+ * {@link slackPictureHosts} alone (`avatars.slack-edge.com` serves
+ * workspace pictures), at most two redirects, ten seconds,
+ * `workspaceIconMaxBytes`, a PNG, JPEG or WebP by its bytes.
+ */
+const slackTeamIconRules: PictureRules = {
+  isAllowed: allowedBy(isSlackPictureAddress),
+  kinds: workspaceIconKinds,
+  maxBytes: workspaceIconMaxBytes,
+  redirects: 2,
+  timeout: Duration.seconds(10),
+};
+
 const ConversationMembersAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   members: Schema.Array(Schema.String),
@@ -933,6 +967,22 @@ export interface SlackApi {
     token: Redacted.Redacted,
     teamId: string,
   ) => Effect.Effect<string | null, SlackCallFailure>;
+  /**
+   * `team.info` without `team`: the address of the token's own Slack
+   * workspace's picture, its 230-pixel one or else its 132-pixel one, or
+   * `null` when it has none or only Slack's default (`image_default`).
+   * Tier 3, `team:read`.
+   */
+  readonly teamIconAddress: (
+    token: Redacted.Redacted,
+  ) => Effect.Effect<string | null, SlackCallFailure>;
+  /**
+   * A Slack workspace's picture at `address`, as `teamIconAddress` gave
+   * it: only from {@link slackPictureHosts}, redirects followed by hand
+   * within them, at most `workspaceIconMaxBytes`, a PNG, JPEG or WebP by
+   * its bytes, no token.
+   */
+  readonly teamIconImage: (address: string) => Effect.Effect<Picture, SlackPictureRefused>;
   /**
    * `conversations.list` with `types=public_channel,private_channel` and
    * `exclude_archived=true`: one page of the public channels, and the
@@ -1487,6 +1537,18 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
   teamName: (token, teamId) =>
     callSlack(fetch, "team.info", { kind: "token", token }, { team: teamId }, TeamInfoAnswer).pipe(
       Effect.map((answer) => answer.team.name ?? null),
+    ),
+  teamIconAddress: (token) =>
+    callSlack(fetch, "team.info", { kind: "token", token }, {}, TeamIconAnswer).pipe(
+      Effect.map(({ team: { icon } }) =>
+        icon === undefined || icon.image_default === true
+          ? null
+          : (icon.image_230 ?? icon.image_132 ?? null),
+      ),
+    ),
+  teamIconImage: (address) =>
+    fetchPicture(fetch, address, slackTeamIconRules).pipe(
+      Effect.mapError(() => new SlackPictureRefused()),
     ),
   listChannels: (token, page) =>
     callSlack(

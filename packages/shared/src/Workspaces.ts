@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { retentionChoices } from "./messageRetention.ts";
+import { workspaceIconProblems } from "./workspaceIcons.ts";
 import { workspaceNameMaxLength } from "./workspaceNames.ts";
 
 export { workspaceNameMaxLength };
@@ -23,6 +24,12 @@ export const workspacePath = (id: string) => `${workspacesPath}/${encodeURICompo
  * the {@link Workspace}.
  */
 export const workspaceLinkPreviewsPath = (id: string) => `${workspacePath(id)}/link-previews`;
+
+/**
+ * A workspace picture's version (`Workspace.iconVersion`): a positive whole
+ * number.
+ */
+export const WorkspaceIconVersion = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** A workspace id: a UUID, in lower or upper case hex. */
 export const WorkspaceId = Schema.String.check(Schema.isUUID());
@@ -96,6 +103,10 @@ export const RetentionChoice = Schema.Literals(retentionChoices);
  * conversations and every channel without a choice of its own follow;
  * everyone sees it. Missing from a server from before it, which keeps
  * everything.
+ * `iconVersion` names its picture (`workspaceIcons.ts`): a positive whole
+ * number while it has one, which changes with every new picture, or
+ * `null` for none. Missing from a server from before pictures, which has
+ * none.
  */
 export const Workspace = Schema.TaggedStruct("Workspace", {
   id: WorkspaceId,
@@ -103,6 +114,7 @@ export const Workspace = Schema.TaggedStruct("Workspace", {
   role: WorkspaceRole,
   linkPreviews: Schema.optionalKey(Schema.Boolean),
   messageRetention: Schema.optionalKey(RetentionChoice),
+  iconVersion: Schema.optionalKey(Schema.NullOr(WorkspaceIconVersion)),
 });
 
 export type Workspace = typeof Workspace.Type;
@@ -152,6 +164,28 @@ export class InvalidWorkspaceRequest extends Schema.TaggedError<
   InvalidWorkspaceRequest,
   { readonly brand: unique symbol }
 >()("InvalidWorkspaceRequest", { message: Schema.String }) {}
+
+/**
+ * The workspace has no picture right now. The server answers 404; unlike
+ * `WorkspaceNotFound`, the workspace itself is fine.
+ */
+export class WorkspaceIconNotFound extends Schema.TaggedError<
+  WorkspaceIconNotFound,
+  { readonly brand: unique symbol }
+>()("WorkspaceIconNotFound", { message: Schema.String }) {}
+
+/**
+ * The bytes sent as the workspace's picture are not one it may have
+ * (`workspaceIconOf`'s problem in `workspaceIcons.ts`). The server answers
+ * 400.
+ */
+export class WorkspaceIconRefused extends Schema.TaggedError<
+  WorkspaceIconRefused,
+  { readonly brand: unique symbol }
+>()("WorkspaceIconRefused", {
+  message: Schema.String,
+  reason: Schema.Literals(workspaceIconProblems),
+}) {}
 
 /**
  * The server has a database, but the workspace query failed or timed out.

@@ -135,7 +135,7 @@ const makeDatabaseServices = (
       retentionSweep: makeRetentionSweep(database),
       linkPreviews,
       auth: authFromBetterAuth(betterAuth),
-      workspaces: Workspaces.fromDatabase(database),
+      workspaces: Workspaces.fromDatabase(database, fileStore),
       members: Members.fromDatabase(database),
       invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),

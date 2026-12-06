@@ -637,6 +637,14 @@ export {
 } from "./workspaces.ts";
 export { type DeletedWorkspace, deleteWorkspace } from "./deleteWorkspace.ts";
 export {
+  clearWorkspaceIcon,
+  findWorkspaceIcon,
+  setWorkspaceIcon,
+  setWorkspaceIconFromSlack,
+  type WorkspaceIconChanged,
+  type WorkspaceIconRow,
+} from "./workspaceIcons.ts";
+export {
   CustomEmojiGone,
   type CustomEmojiImageFacts,
   CustomEmojiLimit,

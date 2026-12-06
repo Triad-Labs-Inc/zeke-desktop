@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
 
 /**
@@ -85,21 +84,6 @@ export function OnboardingTitle({ id, children }: { id: string; children: ReactN
 /** The hairline between a card's main part and its quieter way out. */
 export function OnboardingDivider() {
   return <div aria-hidden="true" className="border-t border-onboarding-border" />;
-}
-
-/** A workspace's initial on a rounded square, as the rail draws it. */
-export function WorkspaceBadge({ name, className }: { name: string; className?: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "flex size-9 shrink-0 items-center justify-center rounded-md bg-sidebar-accent font-display text-base/5 font-bold text-sidebar-accent-foreground",
-        className,
-      )}
-    >
-      {initialOf(name)}
-    </span>
-  );
 }
 
 /** The clay ring that turns while Zeke waits on something outside it. */

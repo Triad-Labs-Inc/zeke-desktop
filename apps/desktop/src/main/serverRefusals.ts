@@ -60,6 +60,8 @@ import {
   TooManyReactions,
   TooManyUploads,
   WorkspaceActionNotAllowed,
+  WorkspaceIconNotFound,
+  WorkspaceIconRefused,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import {
@@ -197,6 +199,16 @@ export const withRetryAfter = (refusal: SlackFileTryLater, body: unknown): Slack
 export const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
 export const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
 export const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
+/** Only reading a workspace's picture answers it: the workspace has none now. */
+export const noWorkspaceIcon = new WorkspaceIconNotFound({ message: "No picture." });
+/**
+ * Only setting a workspace's picture answers it: the bytes are not one it
+ * may have. Its `reason` is read from the body ({@link withIconReason}).
+ */
+export const workspaceIconRefused = new WorkspaceIconRefused({
+  message: "Not a workspace picture.",
+  reason: "not-an-image",
+});
 export const noSuchMember = new MemberNotFound({ message: "No such member." });
 export const noSuchInvite = new InviteNotFound({ message: "No such invite." });
 export const emailInvitesDisabled = new EmailInvitesDisabled({
@@ -505,6 +517,24 @@ export const withEmojiDetails = <Failure>(refusal: Failure, body: unknown): Fail
     ) as Failure;
   }
   return refusal;
+};
+
+const IconRefusedBody = Schema.Struct({
+  reason: WorkspaceIconRefused.fields.reason,
+});
+
+/** `refusal`, with the `reason` its body says when it is a `WorkspaceIconRefused`; any other as it is. */
+export const withIconReason = <Failure>(refusal: Failure, body: unknown): Failure => {
+  if (!(refusal instanceof WorkspaceIconRefused)) {
+    return refusal;
+  }
+  const read = Schema.decodeUnknownOption(IconRefusedBody)(body);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with its body's reason
+  return (
+    Option.isSome(read)
+      ? new WorkspaceIconRefused({ message: refusal.message, reason: read.value.reason })
+      : refusal
+  ) as Failure;
 };
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */

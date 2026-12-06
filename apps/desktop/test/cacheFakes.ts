@@ -130,10 +130,27 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 22, as an app before
+ * workspace pictures (`workspaces.icon_version`) left it.
+ */
+export const toLayout22 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE workspaces DROP COLUMN icon_version;
+      PRAGMA user_version = 22;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 21, as an app before
  * caching linked Slack channel metadata (`channels.slack`) left it.
  */
 export const toLayout21 = (filePath: string) => {
+  toLayout22(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`
