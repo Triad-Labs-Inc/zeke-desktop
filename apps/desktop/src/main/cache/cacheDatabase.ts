@@ -401,17 +401,19 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
   const statements = {
     workspaces: database.prepare(
-      `SELECT workspace_id AS id, name, role, link_previews, message_retention
+      `SELECT workspace_id AS id, name, role, link_previews, message_retention, icon_version
        FROM workspaces ORDER BY position`,
     ),
     workspaceIds: database.prepare("SELECT workspace_id AS id FROM workspaces"),
     hasWorkspace: database.prepare("SELECT 1 AS found FROM workspaces WHERE workspace_id = ?"),
     saveWorkspace: database.prepare(
-      `INSERT INTO workspaces (workspace_id, position, name, role, link_previews, message_retention)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO workspaces
+         (workspace_id, position, name, role, link_previews, message_retention, icon_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (workspace_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, role = excluded.role,
-         link_previews = excluded.link_previews, message_retention = excluded.message_retention`,
+         link_previews = excluded.link_previews, message_retention = excluded.message_retention,
+         icon_version = excluded.icon_version`,
     ),
     deleteWorkspace: database.prepare("DELETE FROM workspaces WHERE workspace_id = ?"),
 
@@ -692,6 +694,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             ({
               link_previews: linkPreviews,
               message_retention: messageRetention,
+              icon_version: iconVersion,
               ...workspace
             }) => ({
               ...workspace,
@@ -704,6 +707,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
               ...(messageRetention === null || messageRetention === undefined
                 ? {}
                 : { messageRetention }),
+              ...(iconVersion === null || iconVersion === undefined ? {} : { iconVersion }),
             }),
           ),
       ),
@@ -725,6 +729,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             workspace.role,
             workspace.linkPreviews === undefined ? null : workspace.linkPreviews ? 1 : 0,
             workspace.messageRetention ?? null,
+            workspace.iconVersion ?? null,
           );
         }
         return removed;

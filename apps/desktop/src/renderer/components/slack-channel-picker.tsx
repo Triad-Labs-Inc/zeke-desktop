@@ -12,6 +12,7 @@ import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
 import { Switch } from "./ui/switch.tsx";
+import { WorkspaceAvatar } from "./workspace-avatar.tsx";
 
 type LinkTarget = Parameters<typeof window.zeke.linkSlackChannel>[3];
 
@@ -59,12 +60,15 @@ export function SlackChannelPicker({
   view,
   slack,
   zekeGeneralId,
+  importedIcon,
   onDone,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
   /** Zeke's #general in this workspace, when the channel list has it. */
   zekeGeneralId: string | undefined;
+  /** The workspace's picture, when connecting brought the Slack workspace's. */
+  importedIcon?: { readonly name: string; readonly src: string } | undefined;
   onDone: () => void;
 }) {
   const titleId = useId();
@@ -245,12 +249,25 @@ export function SlackChannelPicker({
   const teamName = view.connection?.workspace?.teamName ?? "";
   return (
     <OnboardingCard labelledBy={titleId}>
-      <div data-slack-status="" className="flex flex-col gap-1.5">
+      <div data-slack-status="" className="flex flex-wrap items-center gap-1.5">
         <p className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs/4 font-medium">
           <SlackColorMark className="size-3.5" />
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
           {teamName.trim() === "" ? "Connected to Slack" : `Connected to ${teamName} Slack`}
         </p>
+        {importedIcon === undefined ? null : (
+          <p
+            data-workspace-icon-imported=""
+            className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas py-1 pr-2.5 pl-1.5 text-xs/4 font-medium"
+          >
+            <WorkspaceAvatar
+              name={importedIcon.name}
+              src={importedIcon.src}
+              className="size-4 rounded-[4px] text-[10px]/none"
+            />
+            Workspace icon imported
+          </p>
+        )}
       </div>
       <OnboardingTitle id={titleId}>Choose channels to bring into Zeke</OnboardingTitle>
       {phase === "dms" ? (

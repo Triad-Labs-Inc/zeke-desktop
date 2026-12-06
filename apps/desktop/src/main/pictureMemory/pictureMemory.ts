@@ -1,6 +1,7 @@
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { detectFileKind, type FileKind } from "@zeke/shared/messageFileRules";
 import { Clock, Deferred, Effect, Semaphore } from "effect";
+import type { WorkspacesView } from "@zeke/shared";
 import { Accounts } from "../accounts/Accounts.ts";
 import type { FileBody } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -23,9 +24,9 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
  *   `maxEntries`, the least recently used out. A picture the server has
  *   not (or one refused) is remembered as none for `noneLifetimeMillis`
  *   when given, else not at all; a failure of the connection never is.
- *   Only the workspace on screen keeps any: what is kept goes when
- *   another is selected or it is left, and with the account when it signs
- *   out (or is no longer confirmed). One request per picture at a time,
+ *   By default only the workspace on screen keeps any (`keepKey` says
+ *   otherwise): what is kept goes when another is selected or it is left,
+ *   and with the account when it signs out (or is no longer confirmed). One request per picture at a time,
  *   however many `<img>` ask, and at most `readsAtOnce` requests of the
  *   memory at a time (a page of many pictures, such as Settings › Emoji's
  *   list, queues the rest rather than opening hundreds at once).
@@ -161,6 +162,15 @@ const sizeOf = (entry: Entry) => ("bytes" in entry ? entry.bytes.length : 0);
 const workspacePrefixOf = (accountId: string, workspaceId: string) =>
   `${accountId}/${workspaceId}/`;
 
+/** The key memory keeps the picture `name` of `place`'s workspace under. */
+export const pictureKeyOf = (place: PicturePlace, name: string) =>
+  `${workspacePrefixOf(place.accountId, place.workspaceId)}${name}`;
+
+/** The default of `keepKey`: only the workspace on screen keeps pictures. */
+export const keepsWorkspaceOnScreen = (view: WorkspacesView, key: string) =>
+  view.selected !== null &&
+  key.startsWith(workspacePrefixOf(view.selected.accountId, view.selected.workspaceId));
+
 /**
  * One memory of pictures (see the top of this file). `serve(place, key,
  * fetch)` answers the picture `key` names in `place`'s workspace (the
@@ -177,6 +187,14 @@ export const makePictureMemory = (options: {
   readonly readsAtOnce?: number;
   /** How long one read may take; {@link defaultReadTimeoutMillis} when not given. */
   readonly readTimeoutMillis?: number;
+  /**
+   * Whether the picture `key` names ({@link pictureKeyOf}) is kept while
+   * the workspaces are `view`, asked after every change of it and when a
+   * read ends; {@link keepsWorkspaceOnScreen} when not given. Pictures the
+   * rail shows for every workspace keep only those it lists now
+   * (`WorkspaceIconPictures.ts`).
+   */
+  readonly keepKey?: (view: WorkspacesView, key: string) => boolean;
 }) =>
   Effect.gen(function* () {
     const accounts = yield* Accounts;
@@ -243,28 +261,25 @@ export const makePictureMemory = (options: {
         return "none" in entry ? notFound : ({ status: "ok", ...entry } as const);
       });
 
-    /** Whether `place`'s account is signed in and its workspace on screen. */
-    const stillWanted = (place: PicturePlace) =>
+    const keepKey = options.keepKey ?? keepsWorkspaceOnScreen;
+
+    /** Whether `place`'s account is signed in and `key` still kept (`keepKey`). */
+    const stillWanted = (place: PicturePlace, key: string) =>
       Effect.gen(function* () {
-        const { selected } = yield* workspaces.view;
+        const view = yield* workspaces.view;
         const sessions = yield* accounts.signedInSessions;
         return (
-          selected !== null &&
-          selected.accountId === place.accountId &&
-          selected.workspaceId === place.workspaceId &&
-          sessions.some((session) => session.accountId === place.accountId)
+          keepKey(view, key) && sessions.some((session) => session.accountId === place.accountId)
         );
       });
 
-    // Only the workspace on screen keeps pictures: another selected, or
-    // this one left, and what it kept goes. Run inside every change, so
-    // nothing here waits.
+    // What `keepKey` no longer keeps goes with every change: by default,
+    // another workspace selected or this one left. Run inside every
+    // change, so nothing here waits.
     yield* workspaces.follow(
       Effect.gen(function* () {
-        const { selected } = yield* workspaces.view;
-        const prefix =
-          selected === null ? null : workspacePrefixOf(selected.accountId, selected.workspaceId);
-        forgetUnless((key) => prefix !== null && key.startsWith(prefix));
+        const view = yield* workspaces.view;
+        forgetUnless((key) => keepKey(view, key));
       }),
     );
     // An account signed out, removed or no longer confirmed keeps none.
@@ -292,7 +307,7 @@ export const makePictureMemory = (options: {
         if (session === undefined) {
           return unavailable;
         }
-        const key = `${workspacePrefixOf(place.accountId, place.workspaceId)}${name}`;
+        const key = pictureKeyOf(place, name);
         const entry = yield* keptFor(key);
         if (entry !== undefined) {
           return entry;
@@ -322,8 +337,8 @@ export const makePictureMemory = (options: {
                 ? notFound
                 : { status: "ok", kind: read.kind, bytes: read.bytes };
           // Kept only while it is still wanted: the account signed in
-          // and the workspace on screen, as when it was asked.
-          if (read !== undefined && (yield* stillWanted(place))) {
+          // and the picture kept (`keepKey`), as when it was asked.
+          if (read !== undefined && (yield* stillWanted(place, key))) {
             yield* keep(key, read);
           }
           yield* Deferred.succeed(done, answer);

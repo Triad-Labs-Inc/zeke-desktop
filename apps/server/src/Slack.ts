@@ -27,6 +27,7 @@ import { makeSlackDmDiscovery } from "./slack/slackDmDiscovery.ts";
 import { makeSlackDmRemoval } from "./slack/slackDmRemoval.ts";
 import { makeSlackDmSync } from "./slack/slackDmSync.ts";
 import { makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
+import { makeSlackTeamIconImport } from "./slack/slackTeamIcon.ts";
 import { makeSlackFileDownloads } from "./slack/slackFileDownloads.ts";
 import { slackFileReaderSources } from "./slack/slackFileReaders.ts";
 import { makeSlackFiles } from "./slack/slackFiles.ts";
@@ -472,6 +473,12 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       afterMatchChanged,
       runDmDiscoveryForMember: (target) => dmDiscovery.runForMember(target).pipe(Effect.asVoid),
       enqueueDmRemoval: options.work.enqueueDmRemoval,
+      importTeamIcon: makeSlackTeamIconImport({
+        run,
+        slackApi,
+        store,
+        withAccountToken: tokens.withAccountToken,
+      }),
     });
 
     const sweepService = makeSlackSweepService({

@@ -38,6 +38,7 @@ import {
   storedLinkPreviewsOfRow,
 } from "./linkPreviewRows.ts";
 import {
+  iconVersionOf,
   lockActor,
   type NotAWorkspaceMember,
   uuidShape,
@@ -131,6 +132,7 @@ export const setWorkspaceLinkPreviews = (
             readonly id: string;
             readonly name: string;
             readonly message_retention: RetentionChoice | null;
+            readonly icon_version: number | null;
             readonly changed: boolean;
           }>(
             sql`with before as (
@@ -139,6 +141,7 @@ export const setWorkspaceLinkPreviews = (
               update ${workspaces} set link_previews = ${on}
               where id = ${member.workspaceId}::uuid
               returning id, name, message_retention,
+                ${iconVersionOf} as icon_version,
                 (select link_previews from before) <> ${on} as changed`,
             "objects",
           )
@@ -154,6 +157,7 @@ export const setWorkspaceLinkPreviews = (
             role: actor.role,
             linkPreviews: on,
             messageRetention: row.message_retention ?? retentionForever,
+            iconVersion: row.icon_version,
           },
           changed: row.changed,
         };

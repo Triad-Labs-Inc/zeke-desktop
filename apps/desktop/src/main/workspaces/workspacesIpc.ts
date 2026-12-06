@@ -5,8 +5,10 @@ import {
   WorkspacesView,
   type WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type WorkspacesChannel } from "../../ipc.ts";
+import { handedFileOf } from "../attachments/attachmentsIpc.ts";
 import { notices, Workspaces } from "./Workspaces.ts";
 
 /**
@@ -32,6 +34,13 @@ const decodeRename = Schema.decodeUnknownOption(
 );
 const decodeLinkPreviews = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId, on: Schema.Boolean }),
+);
+const decodeIcon = Schema.decodeUnknownOption(
+  Schema.Struct({
+    accountId: AccountId,
+    workspaceId: WorkspaceId,
+    image: handedFileOf(workspaceIconMaxBytes),
+  }),
 );
 const decodeSelect = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId }),
@@ -99,6 +108,20 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
       : refused("a link previews request");
   };
 
+  const setIcon = (input: unknown) => {
+    const request = decodeIcon(input);
+    return Option.isSome(request)
+      ? workspaces.setIcon(request.value.accountId, request.value.workspaceId, request.value.image)
+      : refused("a workspace picture");
+  };
+
+  const removeIcon = (input: unknown) => {
+    const request = decodeSelect(input);
+    return Option.isSome(request)
+      ? workspaces.removeIcon(request.value.accountId, request.value.workspaceId)
+      : refused("a workspace picture removal");
+  };
+
   const select = (input: unknown) => {
     const request = decodeSelect(input);
     return Option.isSome(request)
@@ -120,6 +143,8 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
     [IpcChannel.renameWorkspace]: (input) => answer(rename(input)),
     [IpcChannel.deleteWorkspace]: (input) => answer(remove(input)),
     [IpcChannel.setWorkspaceLinkPreviews]: (input) => answer(setLinkPreviews(input)),
+    [IpcChannel.setWorkspaceIcon]: (input) => answer(setIcon(input)),
+    [IpcChannel.removeWorkspaceIcon]: (input) => answer(removeIcon(input)),
     [IpcChannel.selectWorkspace]: (input) => answer(select(input)),
     [IpcChannel.selectAccount]: (input) => answer(selectAccount(input)),
   };

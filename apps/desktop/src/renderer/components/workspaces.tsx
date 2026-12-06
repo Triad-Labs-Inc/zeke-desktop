@@ -5,7 +5,6 @@ import { type AccountsController, hasUsableAccount, signedInAccounts } from "../
 import { hasUnreadIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
 import { type AccountWorkspace, allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
@@ -21,6 +20,7 @@ import {
   DialogTrigger,
 } from "./ui/dialog.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 import {
   CreateWorkspaceForm,
   createWorkspaceDescription,
@@ -79,6 +79,7 @@ export function WorkspaceRailList({
                   ? accounts.view?.accounts.find((account) => account.id === entry.accountId)?.email
                   : undefined
               }
+              iconSrc={workspaceIconSrc(accounts.view, entry.accountId, entry.workspace)}
               workspaces={workspaces}
               pages={pages}
               onPick={onPick}
@@ -95,6 +96,7 @@ function WorkspaceSquare({
   selected,
   hasUnread,
   email,
+  iconSrc,
   workspaces,
   pages,
   onPick,
@@ -104,6 +106,8 @@ function WorkspaceSquare({
   /** Whether anything in it is unread; shown only when it is not the one on screen. */
   hasUnread: boolean;
   email: string | undefined;
+  /** Its picture's address (`workspaceIconSrc`), or `undefined` for its initial. */
+  iconSrc: string | undefined;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
   onPick: () => void;
@@ -134,7 +138,12 @@ function WorkspaceSquare({
           />
         }
       >
-        <span aria-hidden="true">{initialOf(workspace.name)}</span>
+        {/* Inherits the square's colours, so its initial reads as before. */}
+        <WorkspaceAvatar
+          name={workspace.name}
+          src={iconSrc}
+          className="size-full rounded-[inherit] bg-transparent text-inherit"
+        />
         {showsDot ? (
           // 12 pixels at the square's corner, ringed in the rail's colour
           // so it stands clear of the square.

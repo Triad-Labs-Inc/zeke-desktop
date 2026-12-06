@@ -1,4 +1,5 @@
 import { maxPreviewWrites } from "@zeke/shared/messageFileRules";
+import { type WorkspaceIconKind, workspaceIconKinds } from "@zeke/shared/workspaceIcons";
 import { Context, Effect, type Option, Schema } from "effect";
 import type { ByteSpan } from "./byteSpans.ts";
 
@@ -59,6 +60,20 @@ export const fileKeys = (workspaceId: string, fileId: string) => {
  */
 export const customEmojiKey = (workspaceId: string, emojiId: string) =>
   `emoji/${workspaceId}/${emojiId}`;
+
+/**
+ * The key of a workspace's picture (`workspaceIconRoutes.ts`): in the same
+ * store, under a prefix of its own, from ids only, a new `iconId` for every
+ * picture so nothing is ever written over bytes a row names. It ends with
+ * the picture's kind, which the server answers it as
+ * ({@link workspaceIconKindOfKey}).
+ */
+export const workspaceIconKey = (workspaceId: string, iconId: string, kind: WorkspaceIconKind) =>
+  `workspaces/${workspaceId}/icon/${iconId}.${kind}`;
+
+/** The kind {@link workspaceIconKey} wrote at the end of `key`, or `undefined`. */
+export const workspaceIconKindOfKey = (key: string): WorkspaceIconKind | undefined =>
+  workspaceIconKinds.find((kind) => key.endsWith(`.${kind}`));
 
 export class FileStore extends Context.Service<
   FileStore,

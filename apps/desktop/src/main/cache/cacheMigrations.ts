@@ -514,6 +514,19 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE channels ADD COLUMN slack TEXT;
     `);
   },
+  (database) => {
+    // Workspace pictures. `icon_version`, on a workspace's row, is the
+    // version of its picture (`WorkspaceView.iconVersion`), NULL for none,
+    // so a start lists the same version the server will. The picture
+    // itself is fetched only once the account's sign-in is confirmed (the
+    // initial shows until then): nothing keeps its bytes on the disk.
+    //
+    // Runs and the send queue are kept: existing rows show no picture
+    // until the next workspace list load fills them.
+    database.exec(`
+      ALTER TABLE workspaces ADD COLUMN icon_version INTEGER;
+    `);
+  },
 ];
 
 /**

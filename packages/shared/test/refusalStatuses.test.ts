@@ -68,6 +68,8 @@ import { MemberNotFound } from "../src/WorkspaceMembers.ts";
 import {
   InvalidWorkspaceRequest,
   WorkspaceActionNotAllowed,
+  WorkspaceIconNotFound,
+  WorkspaceIconRefused,
   WorkspaceNotFound,
 } from "../src/Workspaces.ts";
 
@@ -77,6 +79,8 @@ describe("refusalStatuses", () => {
       new InvalidWorkspaceRequest({ message: "" }),
       new WorkspaceActionNotAllowed({ message: "" }),
       new WorkspaceNotFound({ message: "" }),
+      new WorkspaceIconRefused({ message: "", reason: "too-large" }),
+      new WorkspaceIconNotFound({ message: "" }),
       new MemberNotFound({ message: "" }),
       new InviteNotFound({ message: "" }),
       new EmailInvitesDisabled({ message: "" }),

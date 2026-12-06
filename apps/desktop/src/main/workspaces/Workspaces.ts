@@ -10,12 +10,19 @@ import {
   WorkspaceNotFound,
   type WorkspaceSelection,
   type WorkspacesView,
+  WorkspaceIconRefused,
   type WorkspaceView,
 } from "@zeke/shared";
+import {
+  workspaceIconMaxBytes,
+  workspaceIconOf,
+  workspaceIconSentences,
+} from "@zeke/shared/workspaceIcons";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { retentionNotSaved, retentionSaved } from "../messageRetention/retentionSaves.ts";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
+import { type HandedImage, readHandedImage } from "../attachments/handedImage.ts";
 import {
   describeFailure,
   findSession,
@@ -79,6 +86,8 @@ export const notices = {
   deleteNotAllowed: "Only owners and admins can delete this workspace.",
   linkPreviewsNotAllowed: "Only owners and admins can change link previews for this workspace.",
   retentionNotAllowed: "Only owners and admins can change how long messages are kept.",
+  iconNotAllowed: "Only owners and admins can change this workspace's picture.",
+  iconUnreadable: "That file could not be read. Choose a PNG, JPEG or WebP picture.",
   gone: "That workspace no longer exists, or you are no longer in it.",
   invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with at least one letter, number or symbol, and no tabs, line breaks or invisible control characters.`,
 } as const;
@@ -100,12 +109,20 @@ const noticeFor = (failure: WorkspaceCallFailure) => {
   return notices.unreachable;
 };
 
-const toView = ({ id, name, role, linkPreviews, messageRetention }: Workspace): WorkspaceView => ({
+const toView = ({
+  id,
+  name,
+  role,
+  linkPreviews,
+  messageRetention,
+  iconVersion,
+}: Workspace): WorkspaceView => ({
   id,
   name,
   role,
   ...(linkPreviews === undefined ? {} : { linkPreviews }),
   ...(messageRetention === undefined ? {} : { messageRetention }),
+  ...(iconVersion === undefined || iconVersion === null ? {} : { iconVersion }),
 });
 
 /** The notice for a failed delete of a workspace. */
@@ -124,6 +141,20 @@ const linkPreviewsNoticeFor = (failure: WorkspaceCallFailure) =>
   failure instanceof WorkspaceActionNotAllowed
     ? notices.linkPreviewsNotAllowed
     : noticeFor(failure);
+
+/**
+ * The notice for a failed change of the workspace's picture. Its route
+ * refuses a request only as malformed, never for a name.
+ */
+const iconNoticeFor = (failure: WorkspaceCallFailure) => {
+  if (failure instanceof WorkspaceActionNotAllowed) {
+    return notices.iconNotAllowed;
+  }
+  if (failure instanceof InvalidWorkspaceRequest) {
+    return notices.unreachable;
+  }
+  return noticeFor(failure);
+};
 
 /** The notice for a failed change of "Keep messages". */
 const retentionNoticeFor = (failure: WorkspaceCallFailure) =>
@@ -553,6 +584,59 @@ const makeWorkspaces = Effect.gen(function* () {
     });
 
   /**
+   * Sends a change of the workspace's picture: `bytes` replace it, `null`
+   * removes it. The server decides who may (owners and admins) and whether
+   * the bytes are a picture; its answer goes into the list as a rename's
+   * does, and every app hears `MembersChanged`.
+   */
+  const changeIcon = (accountId: string, workspaceId: string, bytes: Uint8Array | null) =>
+    Effect.gen(function* () {
+      const session = yield* sessionFor(accountId);
+      if (session === undefined) {
+        return;
+      }
+      const answer = yield* (
+        bytes === null
+          ? server.deleteWorkspaceIcon(session.token, workspaceId)
+          : server.setWorkspaceIcon(session.token, workspaceId, bytes)
+      ).pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
+      } else if (answer.failure instanceof WorkspaceIconRefused) {
+        yield* setNotice(workspaceIconSentences[answer.failure.reason]);
+      } else {
+        yield* actionFailed(session, answer.failure, workspaceId, iconNoticeFor);
+      }
+    });
+
+  /**
+   * Replaces the workspace's picture with `image`, read as an attachment's
+   * file is, never past `workspaceIconMaxBytes`, and checked by the
+   * server's own rule first (`workspaceIconOf`), so a file it would refuse
+   * is never sent; the view's notice says why.
+   */
+  const setIcon = (accountId: string, workspaceId: string, image: HandedImage) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const read = yield* readHandedImage(image, workspaceIconMaxBytes);
+      if (read === "unreadable") {
+        return yield* setNotice(notices.iconUnreadable);
+      }
+      if (read === "too-large") {
+        return yield* setNotice(workspaceIconSentences["too-large"]);
+      }
+      const icon = workspaceIconOf(read);
+      if ("problem" in icon) {
+        return yield* setNotice(workspaceIconSentences[icon.problem]);
+      }
+      return yield* changeIcon(accountId, workspaceId, read);
+    });
+
+  /** Removes the workspace's picture; the view's notice says why when it cannot. */
+  const removeIcon = (accountId: string, workspaceId: string) =>
+    setNotice(null).pipe(Effect.andThen(changeIcon(accountId, workspaceId, null)));
+
+  /**
    * Sets how long the workspace keeps its messages ("Keep messages"). The
    * server decides who may (owners and admins); its answer goes into the
    * list as a rename's does, and every app hears `MembersChanged`. Never
@@ -698,6 +782,8 @@ const makeWorkspaces = Effect.gen(function* () {
     rename,
     delete: remove,
     setLinkPreviews,
+    setIcon,
+    removeIcon,
     setMessageRetention,
     estimateMessageRetention,
     select,
@@ -734,6 +820,14 @@ export class Workspaces extends Context.Service<
     delete(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Turns the workspace's "Show link previews" on or off (owners and admins; the server decides). */
     setLinkPreviews(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
+    /**
+     * Replaces the workspace's picture with the image the preload handed
+     * (owners and admins; the server decides). When it cannot, the view's
+     * notice says why.
+     */
+    setIcon(accountId: string, workspaceId: string, image: HandedImage): Effect.Effect<void>;
+    /** Removes the workspace's picture (owners and admins); as `setIcon`. */
+    removeIcon(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
      * Sets how long the workspace keeps its messages (owners and admins;
      * the server decides). Answers whether the server saved it, and when

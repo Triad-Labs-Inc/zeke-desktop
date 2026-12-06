@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { ChannelsViewEncoded, SlackViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import { workspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { nextWorkspaceSetup, type WorkspaceSetup } from "../src/renderer/lib/onboarding.ts";
@@ -508,6 +509,21 @@ describe("Choose channels to bring into Zeke", () => {
     const dms = within(card).getByRole("switch", { name: "Sync active direct messages" });
     expect(dms.getAttribute("aria-checked")).toBe("true");
     expect(card.textContent).toContain("Focuses on DMs active in the last 30 days.");
+  });
+
+  it("says the Slack workspace's picture was imported only once the workspace has one", async () => {
+    const { zeke, card } = await reachPicker();
+    expect(card.querySelector("[data-workspace-icon-imported]")).toBeNull();
+    expect(card.textContent).not.toContain("Workspace icon imported");
+
+    // Connecting brought Slack's picture: the main process loads the list again.
+    const pictured = { ...babbage, iconVersion: 1 };
+    act(() => zeke.pushWorkspaces(adaIn(pictured)));
+    const badge = await within(card).findByText("Workspace icon imported");
+    expect(badge.closest("[data-workspace-icon-imported]")).not.toBeNull();
+    expect(badge.querySelector("img")?.getAttribute("src")).toBe(
+      workspaceIconPictureUrl({ accountId: adaAccount.id, workspaceId: newId, version: 1 }),
+    );
   });
 
   it("says Connected to Slack when Slack gave no team name", async () => {

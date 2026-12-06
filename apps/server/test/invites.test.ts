@@ -200,6 +200,7 @@ describe("previewing and accepting an invite", () => {
               role: "member",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
             alreadyMember: false,
           });
@@ -331,6 +332,7 @@ describe("previewing and accepting an invite", () => {
                 role: "member",
                 linkPreviews: true,
                 messageRetention: "forever",
+                iconVersion: null,
               },
               alreadyMember: true,
             });

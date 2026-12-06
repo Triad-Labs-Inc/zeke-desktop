@@ -1,4 +1,5 @@
 import { uuidPattern } from "./uuids.ts";
+import { parseZekeFileUrl } from "./zekeFileUrl.ts";
 
 /**
  * How the desktop window shows the Slack picture of someone only in Slack,
@@ -47,9 +48,6 @@ export const slackPictureUrl = (place: SlackPicturePlace) =>
     .map(encodeURIComponent)
     .join("/")}`;
 
-/** An account id as `AccountId` in `DesktopAccounts.ts` allows it. */
-const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
-
 /**
  * {@link slackPictureUrl}'s address read back, or `undefined` for anything
  * else: another scheme or host, a part missing or extra, an account id
@@ -57,31 +55,10 @@ const accountIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
  * path is ignored.
  */
 export const readSlackPictureUrl = (address: string): SlackPicturePlace | undefined => {
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
+  const read = parseZekeFileUrl(address, slackPictureHost, 2);
+  const [workspaceId = "", slackPersonId = ""] = read?.parts ?? [];
+  if (read === undefined || !uuidPattern.test(workspaceId) || !uuidPattern.test(slackPersonId)) {
     return undefined;
   }
-  if (
-    url.protocol !== "zeke-file:" ||
-    url.hostname !== slackPictureHost ||
-    url.username !== "" ||
-    url.port !== ""
-  ) {
-    return undefined;
-  }
-  const parts = url.pathname.split("/");
-  if (parts.length !== 4 || parts[0] !== "") {
-    return undefined;
-  }
-  const [, accountId = "", workspaceId = "", slackPersonId = ""] = parts;
-  if (
-    !accountIdPattern.test(accountId) ||
-    !uuidPattern.test(workspaceId) ||
-    !uuidPattern.test(slackPersonId)
-  ) {
-    return undefined;
-  }
-  return { accountId, workspaceId, slackPersonId };
+  return { accountId: read.accountId, workspaceId, slackPersonId };
 };

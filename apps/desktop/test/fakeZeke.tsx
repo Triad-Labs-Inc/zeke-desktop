@@ -177,6 +177,8 @@ type WorkspacesCall =
   | "renameWorkspace"
   | "deleteWorkspace"
   | "setWorkspaceLinkPreviews"
+  | "setWorkspaceIcon"
+  | "removeWorkspaceIcon"
   | "selectWorkspace"
   | "selectAccount";
 
@@ -827,6 +829,10 @@ export function stubZeke(
       respondWorkspaces("deleteWorkspace", accountId, workspaceId),
     setWorkspaceLinkPreviews: (accountId, workspaceId, on) =>
       respondWorkspaces("setWorkspaceLinkPreviews", accountId, workspaceId, String(on)),
+    setWorkspaceIcon: (accountId, workspaceId, file) =>
+      respondWorkspaces("setWorkspaceIcon", accountId, workspaceId, file.name),
+    removeWorkspaceIcon: (accountId, workspaceId) =>
+      respondWorkspaces("removeWorkspaceIcon", accountId, workspaceId),
     selectWorkspace: (accountId, workspaceId) =>
       respondWorkspaces("selectWorkspace", accountId, workspaceId),
     selectAccount: (accountId) => respondWorkspaces("selectAccount", accountId),

@@ -25,6 +25,7 @@ import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
+import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -55,6 +56,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.deleteWorkspace, { accountId, workspaceId }),
   setWorkspaceLinkPreviews: (accountId, workspaceId, on) =>
     ipcRenderer.invoke(IpcChannel.setWorkspaceLinkPreviews, { accountId, workspaceId, on }),
+  setWorkspaceIcon: (accountId, workspaceId, file) =>
+    // The same hand-over as an attachment's: its path, or a pasted image's bytes.
+    handedFilesOf([file], (chosen) => webUtils.getPathForFile(chosen), workspaceIconMaxBytes).then(
+      ([image]) =>
+        ipcRenderer.invoke(IpcChannel.setWorkspaceIcon, { accountId, workspaceId, image }),
+    ),
+  removeWorkspaceIcon: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.removeWorkspaceIcon, { accountId, workspaceId }),
   selectWorkspace: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.selectWorkspace, { accountId, workspaceId }),
   selectAccount: (accountId) => ipcRenderer.invoke(IpcChannel.selectAccount, { accountId }),

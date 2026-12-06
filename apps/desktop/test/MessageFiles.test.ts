@@ -9,6 +9,7 @@ import {
 } from "@zeke/shared";
 import { linkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { mediaSourceMaxSize } from "@zeke/shared/messageFileRules";
+import { workspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -40,6 +41,7 @@ import { Messages } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { noneLifetimeMillis, SlackPictures } from "../src/main/slackPictures/SlackPictures.ts";
 import { LinkPreviewPictures } from "../src/main/linkPreviewPictures/LinkPreviewPictures.ts";
+import { WorkspaceIconPictures } from "../src/main/workspaceIcons/WorkspaceIconPictures.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import {
@@ -238,6 +240,7 @@ const filesLayer = (setup: AdaWorld) => {
     MessageFiles.layer.pipe(Layer.provide([server, setup.views.layer, setup.downloads.layer])),
     SlackPictures.layer.pipe(Layer.provide(server)),
     LinkPreviewPictures.layer.pipe(Layer.provide(server)),
+    WorkspaceIconPictures.layer.pipe(Layer.provide(server)),
     noCustomEmoji,
   ).pipe(
     Layer.provideMerge(
@@ -263,6 +266,7 @@ const run = <A, E>(
     | MessageFiles
     | SlackPictures
     | LinkPreviewPictures
+    | WorkspaceIconPictures
     | CustomEmoji
     | Messages
     | Accounts
@@ -1621,6 +1625,41 @@ const slackWorld = () => {
 const addressOf = (setup: AdaWorld, slackPersonId: string) =>
   slackPictureUrl({ accountId: ada.id, workspaceId: setup.engine, slackPersonId });
 
+describe("Workspace pictures through the app's scheme", () => {
+  it.effect("serves the picture the list names, as an image only, and nothing but a GET", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const picture = pngBytes(400, 72, 72);
+      const workspace = setup.world.server.workspaces.find((one) => one.id === setup.engine);
+      if (workspace === undefined) throw new Error("No workspace");
+      workspace.iconVersions = 2;
+      workspace.icon = { version: 2, kind: "png", bytes: picture };
+      const address = (version: number) =>
+        workspaceIconPictureUrl({ accountId: ada.id, workspaceId: setup.engine, version });
+      const [listed, older, posted] = yield* run(setup, () =>
+        Effect.all([
+          askScheme(address(2)),
+          askScheme(address(1)),
+          askScheme(address(2), { method: "POST" }),
+        ]),
+      );
+      assert.strictEqual(listed.status, 200);
+      assert.strictEqual(listed.headers.get("content-type"), "image/png");
+      assert.strictEqual(listed.headers.get("x-content-type-options"), "nosniff");
+      assert.strictEqual(listed.headers.get("cache-control"), "no-store");
+      assert.deepStrictEqual(bytesOf(listed), Array.from(picture));
+      assert.strictEqual(older.status, 404);
+      assert.strictEqual(posted.status, 404);
+      assert.lengthOf(
+        setup.world.server.requests.filter(
+          (request) => request.path === `/api/workspaces/${setup.engine}/icon`,
+        ),
+        1,
+      );
+    }),
+  );
+});
+
 describe("Slack pictures through the app's scheme", () => {
   it.effect("serves a shown Slack author's picture, asked once, then from memory", () =>
     Effect.gen(function* () {
@@ -2076,6 +2115,7 @@ const runWithSlack = <A, E>(
     | MessageFiles
     | SlackPictures
     | LinkPreviewPictures
+    | WorkspaceIconPictures
     | CustomEmoji
     | Messages
     | Accounts

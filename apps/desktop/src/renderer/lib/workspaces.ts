@@ -41,16 +41,23 @@ export function allWorkspaces(view: WorkspacesViewEncoded | undefined): Array<Ac
   );
 }
 
+/** The active account's workspace `place` names, if its list has it. */
+export function findWorkspaceEntry(
+  view: WorkspacesViewEncoded | undefined,
+  place: { readonly accountId: string; readonly workspaceId: string },
+): AccountWorkspace | undefined {
+  const workspace = activeAccountLists(view)
+    .find((list) => list.accountId === place.accountId)
+    ?.workspaces.find((candidate) => candidate.id === place.workspaceId);
+  return workspace === undefined ? undefined : { accountId: place.accountId, workspace };
+}
+
 /** The workspace on screen, if any. */
 export function findSelectedEntry(
   view: WorkspacesViewEncoded | undefined,
 ): AccountWorkspace | undefined {
   const selected = view?.selected;
-  if (selected === null || selected === undefined) {
-    return undefined;
-  }
-  return allWorkspaces(view).find(
-    (entry) =>
-      entry.accountId === selected.accountId && entry.workspace.id === selected.workspaceId,
-  );
+  return selected === null || selected === undefined
+    ? undefined
+    : findWorkspaceEntry(view, selected);
 }
