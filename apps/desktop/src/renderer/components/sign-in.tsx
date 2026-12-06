@@ -57,7 +57,7 @@ export function ContinueWithGoogle({
 /**
  * The onboarding card when no account is signed in: Continue with Google,
  * and the way to an invite. While that sign-in waits for the browser, the
- * card is the wait itself.
+ * canvas switches to `PendingSignInCard` (`signing-in`).
  */
 export function SignInPanel({
   accounts,
@@ -69,15 +69,6 @@ export function SignInPanel({
 }) {
   const { view } = accounts;
   const titleId = useId();
-
-  if (view !== undefined && view.signIn !== "idle") {
-    return (
-      <OnboardingCard labelledBy={titleId}>
-        <PendingSignIn accounts={accounts} titleAs="h1" titleId={titleId} />
-        <NotRememberedNote accounts={accounts} />
-      </OnboardingCard>
-    );
-  }
 
   return (
     <OnboardingCard labelledBy={titleId}>
@@ -106,6 +97,27 @@ export function SignInPanel({
           Join team
         </Button>
       </div>
+      <NotRememberedNote accounts={accounts} />
+    </OnboardingCard>
+  );
+}
+
+/**
+ * The onboarding card while a sign-in waits for the browser (from sign-in,
+ * "Switch account", or an invite), with its accessible landmark and
+ * not-remembered note.
+ */
+export function PendingSignInCard({
+  accounts,
+  context,
+}: {
+  accounts: AccountsController;
+  context?: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <OnboardingCard labelledBy={titleId}>
+      <PendingSignIn accounts={accounts} titleAs="h1" titleId={titleId} context={context} />
       <NotRememberedNote accounts={accounts} />
     </OnboardingCard>
   );

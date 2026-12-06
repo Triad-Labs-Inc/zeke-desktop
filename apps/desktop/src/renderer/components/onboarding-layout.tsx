@@ -12,9 +12,12 @@ import { cn } from "../lib/utils.ts";
  * the card, never clips it.
  */
 export function OnboardingLayout({
+  banner,
   corner,
   children,
 }: {
+  /** Outlived notices and unsent-message recovery shown above the card when present. */
+  banner?: ReactNode;
   /** The account menu and App status, quiet in the bottom corner. */
   corner?: ReactNode;
   children: ReactNode;
@@ -23,7 +26,14 @@ export function OnboardingLayout({
     <div className="relative flex h-screen flex-col bg-onboarding-canvas text-foreground">
       <div aria-hidden="true" className="window-drag h-10 shrink-0" />
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-14">
-        <div className="my-auto w-full max-w-[432px] self-center">{children}</div>
+        <div className="my-auto flex w-full max-w-[432px] flex-col gap-4 self-center">
+          {banner === undefined || banner === null ? null : (
+            <div className="flex flex-col items-center gap-2 text-center empty:hidden">
+              {banner}
+            </div>
+          )}
+          {children}
+        </div>
       </main>
       {corner === undefined ? null : (
         <div className="absolute bottom-3 left-3 flex items-center gap-1">{corner}</div>

@@ -8,11 +8,13 @@ import { nextFreshSignIn, onboardingScreen } from "../src/renderer/lib/onboardin
 import {
   adaAccount,
   emptyJoin,
+  emptyMessages,
   emptyUnread,
   emptyView,
   emptyWorkspaces,
   graceAccount,
   installDialogShims,
+  openAccountsSettings,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -229,6 +231,21 @@ describe("Choose where to start", () => {
     expect(await launcher()).toBeTruthy();
   });
 
+  it("shows sign-in errors on the launcher when Switch account fails", async () => {
+    const problem = "Zeke could not open your browser.";
+    const zeke = stubZeke({
+      view: emptyView,
+      answer: { startSignIn: { ...oneAccount, notice: problem } },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sign in to Zeke" });
+    signIn(zeke, adaIn(engine, notes));
+
+    await user.click(within(await launcher()).getByRole("button", { name: "Switch account" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(problem);
+  });
+
   it("offers the other accounts from Switch account, and picking one leaves the launcher", async () => {
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [{ ...grace, status: "signed-out" }] },
@@ -286,6 +303,37 @@ describe("The onboarding canvas", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Create a workspace" });
     expect(screen.getByText(/cannot keep your sign-ins safely/)).toBeTruthy();
+  });
+
+  it("keeps outlived notices and See messages not sent visible after losing the last workspace", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: adaIn(),
+      messages: {
+        ...emptyMessages,
+        notice: "You are no longer in Analytical Engine.",
+        goneUnsent: [
+          {
+            accountId: adaAccount.id,
+            workspaceId: engine.id,
+            workspaceName: engine.name,
+            channelId: "c-general",
+            channelName: "general",
+            clientMessageId: "m-unsent-1",
+            text: "Draft that did not send",
+            problem: null,
+            canTryAgain: false,
+            reply: null,
+          },
+        ],
+      },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Create a workspace" });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "You are no longer in Analytical Engine.",
+    );
+    expect(screen.getByRole("button", { name: "See messages not sent" })).toBeTruthy();
   });
 });
 
@@ -379,5 +427,117 @@ describe("nextFreshSignIn", () => {
     const afterFail = nextFreshSignIn("pending", oneAccount, failed, null);
     expect(afterFail).toBe("pending");
     expect(nextFreshSignIn(afterFail, oneAccount, adaIn(engine, notes), null)).toBe("launcher");
+
+    // Switching account from the launcher also holds across a failed initial load.
+    const afterSwitchFail = nextFreshSignIn("launcher", oneAccount, failed, null);
+    expect(afterSwitchFail).toBe("launcher");
+    expect(nextFreshSignIn(afterSwitchFail, oneAccount, adaIn(engine, notes), null)).toBe(
+      "launcher",
+    );
+  });
+});
+
+describe("Settings transitions during onboarding", () => {
+  it("does not pop a modal JoinDialog over Settings opened from an onboarding invite, and keeps the invite on Back", async () => {
+    stubZeke({
+      view: emptyView,
+      join: {
+        ...emptyJoin,
+        invite: {
+          status: "sign-in-first",
+          workspaceName: "Babbage",
+          role: "member",
+          alreadyMember: false,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("region", { name: "Join Babbage" });
+
+    // Open Settings via the corner account menu.
+    await openAccountsSettings(user);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Closing Settings returns to the preserved invite card.
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("region", { name: "Join Babbage" })).toBeTruthy();
+  });
+
+  it("picking a workspace from the Rail while Settings is open leaves the launcher instead of bouncing back", async () => {
+    const zeke = stubZeke({ view: emptyView });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sign in to Zeke" });
+    signIn(zeke, adaIn(engine, notes));
+    await launcher();
+
+    // Open Settings from the corner menu, then pick a workspace in the Rail.
+    await openAccountsSettings(user);
+    await user.click(screen.getByRole("button", { name: "notes" }));
+    expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Choose where to start" })).toBeNull();
+  });
+
+  it("closes Settings and shows Join with a code when clicked in the Rail during onboarding", async () => {
+    stubZeke({ view: oneAccount, workspaces: adaIn() });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Create a workspace" });
+
+    await openAccountsSettings(user);
+    await user.click(screen.getByRole("button", { name: "Join with a code" }));
+    expect(await screen.findByRole("region", { name: "Join with a code" })).toBeTruthy();
+  });
+
+  it("opens JoinDialog when a new invite link arrives while Settings is open over onboarding", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: adaIn() });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Create a workspace" });
+
+    await openAccountsSettings(user);
+    act(() =>
+      zeke.pushJoin({
+        ...emptyJoin,
+        invite: {
+          status: "ready",
+          workspaceName: "Babbage",
+          role: "member",
+          alreadyMember: false,
+        },
+      }),
+    );
+    expect(await screen.findByRole("dialog", { name: "Join Babbage as a member" })).toBeTruthy();
+  });
+
+  it("leaves the launcher immediately when a new workspace selection push arrives from Rail creation", async () => {
+    const zeke = stubZeke({ view: emptyView });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sign in to Zeke" });
+    signIn(zeke, adaIn(engine, notes));
+    await launcher();
+
+    // Open Settings on General (non-Accounts), then simulate the main process
+    // pushing a newly created workspace selection before invoke resolves.
+    await user.click(await screen.findByRole("button", { name: "Account menu" }));
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await screen.findByRole("heading", { level: 1, name: "General" });
+
+    const babbage = { id: "w-babbage", name: "Babbage", role: "owner" } as const;
+    act(() =>
+      zeke.pushWorkspaces({
+        _tag: "WorkspacesView",
+        activeAccountId: adaAccount.id,
+        accounts: [
+          { accountId: adaAccount.id, status: "loaded", workspaces: [engine, notes, babbage] },
+        ],
+        selected: { accountId: adaAccount.id, workspaceId: babbage.id },
+        notice: null,
+      }),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Babbage" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Choose where to start" })).toBeNull();
   });
 });

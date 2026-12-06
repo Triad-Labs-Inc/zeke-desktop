@@ -6,13 +6,7 @@ import {
   sidebarKeySaveDelayMillis,
   sidebarWidthAfterKey,
 } from "../src/renderer/lib/useSidebarWidth.ts";
-import {
-  adaAccount,
-  emptyView,
-  emptyWorkspaces,
-  installDialogShims,
-  stubZeke,
-} from "./fakeZeke.tsx";
+import { adaAccount, adaInEngine, emptyView, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 /**
  * The sidebar's right edge: its width from the main process, the keys and
@@ -27,23 +21,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const engineId = "w-engine";
-
 /** Ada in the Analytical Engine: the sidebar shows only beside a workspace. */
 const show = async (sidebarWidth?: number) => {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
-    workspaces: {
-      ...emptyWorkspaces,
-      accounts: [
-        {
-          accountId: adaAccount.id,
-          status: "loaded",
-          workspaces: [{ id: engineId, name: "Analytical Engine", role: "owner" }],
-        },
-      ],
-      selected: { accountId: adaAccount.id, workspaceId: engineId },
-    },
+    workspaces: adaInEngine,
     ...(sidebarWidth === undefined ? {} : { sidebarWidth }),
   });
   render(<App />);

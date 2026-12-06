@@ -64,7 +64,7 @@ export function CreateWorkspaceForm({
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
-  onCreated?: () => void;
+  onCreated?: (() => void) | undefined;
 }) {
   const usable = (accounts.view?.accounts ?? []).filter(
     (account) => account.status !== "signed-out",

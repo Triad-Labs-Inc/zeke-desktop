@@ -42,12 +42,13 @@ export function nextFreshSignIn(
     return current;
   }
   const count = allWorkspaces(workspaces).length;
+  // Keep waiting if a post-sign-in load (initial or after switching account
+  // from the launcher) failed or was unconfirmed with no workspaces, so
+  // clicking "Try again" still reaches the launcher once workspaces load.
+  if (count === 0 && lists.some((list) => list.status !== "loaded")) {
+    return current;
+  }
   if (current === "pending") {
-    // Keep waiting if the initial load after sign-in failed or was unconfirmed
-    // with no workspaces, so clicking "Try again" still lands on the launcher.
-    if (count === 0 && lists.some((list) => list.status !== "loaded")) {
-      return "pending";
-    }
     return invite !== null || count < 2 ? "idle" : "launcher";
   }
   return count < 2 || invite?.status === "joined" ? "idle" : "launcher";
@@ -65,9 +66,33 @@ export function useFreshSignIn(
   invite: PendingInvite | null,
 ): { readonly state: FreshSignIn; readonly dismiss: () => void } {
   const [state, setState] = useState<FreshSignIn>("idle");
-  const next = nextFreshSignIn(state, accounts, workspaces, invite);
+  const [launcherSelected, setLauncherSelected] = useState<{
+    readonly accountId: string;
+    readonly workspaceId: string;
+  } | null>(null);
+  let next = nextFreshSignIn(state, accounts, workspaces, invite);
+  const selected = workspaces?.selected ?? null;
+  // If a workspace in the same account was created or selected while the
+  // launcher was active (for example from the Rail while Settings was open),
+  // leave the launcher immediately before the IPC invoke even resolves.
+  if (
+    next === "launcher" &&
+    launcherSelected !== null &&
+    selected !== null &&
+    selected.accountId === launcherSelected.accountId &&
+    selected.workspaceId !== launcherSelected.workspaceId
+  ) {
+    next = "idle";
+  }
   if (next !== state) {
     setState(next);
+  }
+  const nextSelected = next === "launcher" ? selected : null;
+  if (
+    nextSelected?.accountId !== launcherSelected?.accountId ||
+    nextSelected?.workspaceId !== launcherSelected?.workspaceId
+  ) {
+    setLauncherSelected(nextSelected);
   }
   const dismiss = useCallback(() => setState("idle"), []);
   return { state: next, dismiss };
@@ -109,9 +134,12 @@ export interface OnboardingInput {
  * workspaces", so it never leads to the create screen.
  */
 export function onboardingScreen(input: OnboardingInput): OnboardingScreen | null {
-  const base = baseScreen(input);
-  if (base === null || base.kind === "starting") {
-    return base;
+  if (input.accounts === undefined) {
+    return { kind: "starting" };
+  }
+  const base = baseScreen(input.accounts, input);
+  if (base === null) {
+    return null;
   }
   if (input.hasInvite) {
     return { kind: "invite" };
@@ -119,23 +147,16 @@ export function onboardingScreen(input: OnboardingInput): OnboardingScreen | nul
   if (input.pasting) {
     return { kind: "paste-invite" };
   }
-  // Another account is being added, from "Switch account" (the sign-in
-  // screen shows its own wait).
-  if (base.kind !== "sign-in" && input.accounts?.signIn !== "idle") {
+  if (input.accounts.signIn !== "idle") {
     return { kind: "signing-in" };
   }
   return base;
 }
 
-function baseScreen({
-  accounts,
-  workspaces,
-  workspacesNotice,
-  fresh,
-}: OnboardingInput): OnboardingScreen | null {
-  if (accounts === undefined) {
-    return { kind: "starting" };
-  }
+function baseScreen(
+  accounts: AccountsViewEncoded,
+  { workspaces, workspacesNotice, fresh }: OnboardingInput,
+): OnboardingScreen | null {
   if (!hasUsableAccount(accounts)) {
     return { kind: "sign-in" };
   }

@@ -3,7 +3,7 @@ import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import type { OnboardingScreen } from "../lib/onboarding.ts";
 import { roleName } from "../lib/roles.ts";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, usableAccounts } from "../lib/useAccounts.ts";
 import type { JoinController } from "../lib/useJoin.ts";
 import { hasUnreadIn } from "../lib/useUnread.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -17,7 +17,7 @@ import {
   OnboardingTitle,
   WorkspaceBadge,
 } from "./onboarding-layout.tsx";
-import { NotRememberedNote, PendingSignIn, SignInPanel } from "./sign-in.tsx";
+import { NotRememberedNote, PendingSignInCard, SignInPanel } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -41,6 +41,7 @@ export function Onboarding({
   unread,
   onPastingChange,
   onLauncherDone,
+  banner,
   corner,
 }: {
   screen: OnboardingScreen;
@@ -51,62 +52,100 @@ export function Onboarding({
   onPastingChange: (pasting: boolean) => void;
   /** Ends "Choose where to start": a workspace was picked or created, or another account chosen. */
   onLauncherDone: () => void;
+  /** Notices and unsent-message recovery kept visible after losing the last workspace. */
+  banner?: ReactNode;
   /** See `OnboardingLayout`. */
   corner: ReactNode;
 }) {
   const joinWithCode = () => onPastingChange(true);
-  const signingInTitleId = useId();
   return (
     // Nothing in the corner while Zeke is still starting or loading, so a
     // usual launch does not flash it before the workspace.
     <OnboardingLayout
+      banner={screen.kind === "starting" ? undefined : banner}
       corner={screen.kind === "starting" || screen.kind === "loading" ? undefined : corner}
     >
-      {screen.kind === "starting" ? null : screen.kind === "invite" ||
-        screen.kind === "paste-invite" ? (
+      <OnboardingContent
+        screen={screen}
+        accounts={accounts}
+        workspaces={workspaces}
+        join={join}
+        unread={unread}
+        onPastingChange={onPastingChange}
+        onJoinWithCode={joinWithCode}
+        onLauncherDone={onLauncherDone}
+      />
+    </OnboardingLayout>
+  );
+}
+
+function OnboardingContent({
+  screen,
+  accounts,
+  workspaces,
+  join,
+  unread,
+  onPastingChange,
+  onJoinWithCode,
+  onLauncherDone,
+}: {
+  screen: OnboardingScreen;
+  accounts: AccountsController;
+  workspaces: WorkspacesController;
+  join: JoinController;
+  unread: UnreadViewEncoded | undefined;
+  onPastingChange: (pasting: boolean) => void;
+  onJoinWithCode: () => void;
+  onLauncherDone: () => void;
+}) {
+  switch (screen.kind) {
+    case "starting":
+      return null;
+    case "invite":
+    case "paste-invite":
+      return (
         <JoinCard
           accounts={accounts}
           workspaces={workspaces}
           join={join}
           onPastingChange={onPastingChange}
         />
-      ) : screen.kind === "sign-in" ? (
-        <SignInPanel accounts={accounts} onJoinTeam={joinWithCode} />
-      ) : screen.kind === "signing-in" ? (
-        <OnboardingCard labelledBy={signingInTitleId}>
-          <PendingSignIn accounts={accounts} titleAs="h1" titleId={signingInTitleId} />
-          <NotRememberedNote accounts={accounts} />
-        </OnboardingCard>
-      ) : screen.kind === "loading" ? (
-        <Loading />
-      ) : screen.kind === "problem" ? (
-        <Problem problem={screen.problem} accounts={accounts} workspaces={workspaces} />
-      ) : screen.kind === "create" ? (
+      );
+    case "sign-in":
+      return <SignInPanel accounts={accounts} onJoinTeam={onJoinWithCode} />;
+    case "signing-in":
+      return <PendingSignInCard accounts={accounts} />;
+    case "loading":
+      return <Loading />;
+    case "problem":
+      return <Problem problem={screen.problem} accounts={accounts} workspaces={workspaces} />;
+    case "create":
+      return (
         <CreateFirstWorkspace
           accounts={accounts}
           workspaces={workspaces}
-          // The main process selects the new workspace, which ends onboarding.
-          onCreated={() => {}}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-muted-foreground">Have an invite?</span>
-              <Button variant="outline" onClick={joinWithCode}>
+              <Button variant="outline" onClick={onJoinWithCode}>
                 Join with a code
               </Button>
             </div>
           }
         />
-      ) : (
+      );
+    case "launcher":
+      return (
         <ChooseWhereToStart
           accounts={accounts}
           workspaces={workspaces}
           unread={unread}
-          onJoinWithCode={joinWithCode}
+          onJoinWithCode={onJoinWithCode}
           onDone={onLauncherDone}
         />
-      )}
-    </OnboardingLayout>
-  );
+      );
+  }
+  return screen satisfies never;
 }
 
 function Loading() {
@@ -159,7 +198,7 @@ function CreateFirstWorkspace({
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
-  onCreated: () => void;
+  onCreated?: () => void;
   /** Under the hairline: "Join with a code", or Back to "Choose where to start". */
   footer: ReactNode;
 }) {
@@ -225,6 +264,7 @@ function ChooseWhereToStart({
     <OnboardingCard labelledBy={titleId}>
       <AccountPill accounts={accounts} workspaces={workspaces} onSwitched={onDone} />
       <OnboardingTitle id={titleId}>Choose where to start</OnboardingTitle>
+      <Notice text={accounts.notice} />
       <Notice text={workspaces.notice} />
       <ul aria-labelledby={titleId} className="-mt-1 flex flex-col gap-1.5">
         {entries.map((entry) => {
@@ -288,7 +328,7 @@ function AccountPill({
   onSwitched: () => void;
 }) {
   const { view } = accounts;
-  const usable = (view?.accounts ?? []).filter((account) => account.status !== "signed-out");
+  const usable = usableAccounts(view);
   const activeId = activeAccountIdOf(workspaces.view);
   const active = usable.find((account) => account.id === activeId);
   const others = usable.filter((account) => account.id !== activeId);

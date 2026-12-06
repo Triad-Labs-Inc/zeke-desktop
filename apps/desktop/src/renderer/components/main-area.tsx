@@ -1,4 +1,5 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import type { ReactNode } from "react";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
@@ -11,8 +12,6 @@ import { useReportChannelPageShown } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
-import { MessagesNotSentButton } from "./messages-not-sent.tsx";
-import { Notice } from "./notice.tsx";
 
 /**
  * The main column: the selected workspace's members page, or its selected
@@ -33,6 +32,7 @@ export function MainArea({
   coveredBySettings,
   closeSettings,
   openSlackSettings,
+  notices,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
@@ -55,28 +55,16 @@ export function MainArea({
   closeSettings: () => void;
   /** Opens Settings › Slack, for a synced DM's composer hint. */
   openSlackSettings?: () => void;
+  /** Outlived workspace notices and unsent-message recovery built once in `AppShell`. */
+  notices: ReactNode;
 }) {
   const selected = findSelectedEntry(workspaces.view);
-  const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
+  const signedIn = hasUsableAccount(accounts.view);
   const channelPageShown =
     signedIn && selected !== undefined && pages.page === "channel" && !coveredBySettings;
   useReportChannelPageShown(channelPageShown);
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages, closeSettings);
-  // The notices outlive what they are about ("You are no longer in …"),
-  // so they show above every page.
-  const notice = signedIn ? (
-    <>
-      <Notice text={members.notice} />
-      <Notice text={channels.notice} />
-      <Notice text={messages.notice} />
-      {/*
-       * The way to the messages whose channel or workspace is gone, which no
-       * channel shows: there while there are any (it renders nothing otherwise).
-       */}
-      <MessagesNotSentButton messages={messages} label="See messages not sent" />
-    </>
-  ) : null;
   if (signedIn && selected !== undefined && pages.page === "channel") {
     return (
       <ChannelPage
@@ -89,7 +77,7 @@ export function MainArea({
         pages={pages}
         slack={slack}
         onOpenSlackSettings={openSlackSettings}
-        notices={notice}
+        notices={notices}
       />
     );
   }
@@ -99,7 +87,7 @@ export function MainArea({
         <Header title="Members" />
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-            {notice}
+            {notices}
             <MembersPage
               entry={selected}
               members={members}

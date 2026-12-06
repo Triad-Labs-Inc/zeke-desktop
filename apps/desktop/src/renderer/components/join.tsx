@@ -13,7 +13,12 @@ import {
   OnboardingTitle,
   WorkspaceBadge,
 } from "./onboarding-layout.tsx";
-import { ContinueWithGoogle, NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
+import {
+  ContinueWithGoogle,
+  NotRememberedNote,
+  PendingSignIn,
+  PendingSignInCard,
+} from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -67,21 +72,14 @@ export function JoinDialog({
       }}
     >
       <DialogContent className="sm:max-w-md">
-        {invite === null ? (
-          <PasteInviteCode
-            join={join}
-            onAccepted={() => onPastingChange(false)}
-            onCancel={() => onPastingChange(false)}
-          />
-        ) : (
-          <InviteStatus
-            invite={invite}
-            accounts={accounts}
-            workspaces={workspaces}
-            join={join}
-            dismiss={dismiss}
-          />
-        )}
+        <JoinBody
+          invite={invite}
+          accounts={accounts}
+          workspaces={workspaces}
+          join={join}
+          onClosePaste={() => onPastingChange(false)}
+          dismiss={dismiss}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -107,22 +105,43 @@ export function JoinCard({
   const dismiss = dismissWith(join, invite, onPastingChange);
   return (
     <InCard value={true}>
-      {invite === null ? (
-        <PasteInviteCode
-          join={join}
-          onAccepted={() => onPastingChange(false)}
-          onCancel={() => onPastingChange(false)}
-        />
-      ) : (
-        <InviteStatus
-          invite={invite}
-          accounts={accounts}
-          workspaces={workspaces}
-          join={join}
-          dismiss={dismiss}
-        />
-      )}
+      <JoinBody
+        invite={invite}
+        accounts={accounts}
+        workspaces={workspaces}
+        join={join}
+        onClosePaste={() => onPastingChange(false)}
+        dismiss={dismiss}
+      />
     </InCard>
+  );
+}
+
+function JoinBody({
+  invite,
+  accounts,
+  workspaces,
+  join,
+  onClosePaste,
+  dismiss,
+}: {
+  invite: PendingInvite | null;
+  accounts: AccountsController;
+  workspaces: WorkspacesController;
+  join: JoinController;
+  onClosePaste: () => void;
+  dismiss: () => Promise<unknown> | undefined;
+}) {
+  return invite === null ? (
+    <PasteInviteCode join={join} onClose={onClosePaste} />
+  ) : (
+    <InviteStatus
+      invite={invite}
+      accounts={accounts}
+      workspaces={workspaces}
+      join={join}
+      dismiss={dismiss}
+    />
   );
 }
 
@@ -145,15 +164,7 @@ function dismissWith(
  * only after it was submitted, so an old notice does not greet a fresh
  * opening. A code that works turns the screen into the invite itself.
  */
-function PasteInviteCode({
-  join,
-  onAccepted,
-  onCancel,
-}: {
-  join: JoinController;
-  onAccepted: () => void;
-  onCancel: () => void;
-}) {
+function PasteInviteCode({ join, onClose }: { join: JoinController; onClose: () => void }) {
   const [text, setText] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const fieldId = useId();
@@ -162,13 +173,7 @@ function PasteInviteCode({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setSubmitted(true);
-    void join
-      .act(() => window.zeke.pasteInviteCode(text))
-      .then((next) => {
-        if (next?.invite !== null && next?.invite !== undefined) {
-          onAccepted();
-        }
-      });
+    void join.act(() => window.zeke.pasteInviteCode(text));
   };
 
   return (
@@ -177,7 +182,7 @@ function PasteInviteCode({
       description="Paste the invite link or code someone sent you."
       footer={
         <>
-          <Button variant="outline" type="button" onClick={onCancel}>
+          <Button variant="outline" type="button" onClick={onClose}>
             {inCard ? "Back" : "Cancel"}
           </Button>
           <Button type="submit" form={`${fieldId}-form`} disabled={text.trim() === ""}>
@@ -373,39 +378,29 @@ function SignInFirst({
 }) {
   const { view } = accounts;
   const inCard = use(InCard);
-  const waitingTitleId = useId();
   const waiting = view !== undefined && view.signIn !== "idle";
   const role = invite.role === null ? "" : ` as ${roleInSentence[invite.role]}`;
   const title = `Join ${workspaceTitle(invite)}`;
   const badge = invite.workspaceName ?? undefined;
 
   if (waiting) {
-    const pending = (
-      <PendingSignIn
-        accounts={accounts}
-        titleAs={inCard ? "h1" : "h2"}
-        titleId={inCard ? waitingTitleId : undefined}
-        context={
-          <p className="flex items-center gap-2.5 text-muted-foreground">
-            {badge === undefined ? null : (
-              <WorkspaceBadge name={badge} className="size-7 text-sm" />
-            )}
-            <span className="min-w-0 wrap-anywhere">
-              Joining {workspaceTitle(invite)}
-              {role}
-            </span>
-          </p>
-        }
-      />
+    const context = (
+      <p className="flex items-center gap-2.5 text-muted-foreground">
+        {badge === undefined ? null : <WorkspaceBadge name={badge} className="size-7 text-sm" />}
+        <span className="min-w-0 wrap-anywhere">
+          Joining {workspaceTitle(invite)}
+          {role}
+        </span>
+      </p>
     );
     return inCard ? (
-      <OnboardingCard labelledBy={waitingTitleId}>{pending}</OnboardingCard>
+      <PendingSignInCard accounts={accounts} context={context} />
     ) : (
       <>
         <DialogHeader>
           <DialogTitle className="sr-only">{title}</DialogTitle>
         </DialogHeader>
-        {pending}
+        <PendingSignIn accounts={accounts} titleAs="h2" context={context} />
       </>
     );
   }

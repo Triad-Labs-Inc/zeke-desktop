@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { useAccounts } from "../lib/useAccounts.ts";
+import { hasUsableAccount, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
@@ -28,6 +28,8 @@ import { AppStatus } from "./app-status.tsx";
 import { AttachmentsProvider } from "./attachments-provider.tsx";
 import { MessageFilesProvider } from "./message-files-provider.tsx";
 import { MainArea } from "./main-area.tsx";
+import { MessagesNotSentButton } from "./messages-not-sent.tsx";
+import { Notice } from "./notice.tsx";
 import { Onboarding } from "./onboarding.tsx";
 import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
@@ -91,17 +93,46 @@ export function AppShell() {
   const sidebarWidth = useSidebarWidth();
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
+  // Once an invite is active (pasted or from a link), clear the paste-form
+  // flag synchronously so it never reopens after the invite ends.
+  if (pastingInvite && invite !== null) {
+    setPastingInvite(false);
+  }
   const freshSignIn = useFreshSignIn(accounts.view, workspaces.view, invite);
-  const onboarding = settingsOpen
-    ? null
-    : onboardingScreen({
-        accounts: accounts.view,
-        workspaces: workspaces.view,
-        workspacesNotice: workspaces.notice,
-        hasInvite: invite !== null,
-        pasting: pastingInvite,
-        fresh: freshSignIn.state,
-      });
+  const canvasScreen = onboardingScreen({
+    accounts: accounts.view,
+    workspaces: workspaces.view,
+    workspacesNotice: workspaces.notice,
+    hasInvite: invite !== null,
+    pasting: pastingInvite,
+    fresh: freshSignIn.state,
+  });
+  // Remember whether Settings was opened from an active onboarding invite so
+  // we don't pop modal JoinDialog over Settings (whose dismissal would discard
+  // the invite), while still showing a newly arriving invite link over Settings.
+  const [prevSettingsOpen, setPrevSettingsOpen] = useState(false);
+  const [inviteBehindSettings, setInviteBehindSettings] = useState(false);
+  let hideJoinOverSettings = inviteBehindSettings;
+  if (settingsOpen !== prevSettingsOpen) {
+    hideJoinOverSettings = settingsOpen && canvasScreen !== null && invite !== null;
+    setPrevSettingsOpen(settingsOpen);
+    setInviteBehindSettings(hideJoinOverSettings);
+  } else if (hideJoinOverSettings && invite === null) {
+    hideJoinOverSettings = false;
+    setInviteBehindSettings(false);
+  }
+  const onboarding = settingsOpen ? null : canvasScreen;
+  // The notices outlive what they are about ("You are no longer in …"),
+  // so they show above every page and on the onboarding canvas after
+  // losing the last workspace.
+  const outlivedNotices = hasUsableAccount(accounts.view) ? (
+    <>
+      <Notice text={members.notice} />
+      <Notice text={channels.notice} />
+      <Notice text={messages.notice} />
+      <MessagesNotSentButton messages={messages} label="See messages not sent" />
+    </>
+  ) : null;
   if (onboarding !== null) {
     return (
       <Onboarding
@@ -112,6 +143,7 @@ export function AppShell() {
         unread={unread}
         onPastingChange={setPastingInvite}
         onLauncherDone={freshSignIn.dismiss}
+        banner={outlivedNotices}
         corner={
           <>
             <AccountMenu
@@ -151,7 +183,13 @@ export function AppShell() {
               settings={settings}
               updates={updates}
               unread={unread}
-              onJoinWithCode={pasteInvite}
+              onJoinWithCode={() => {
+                if (canvasScreen !== null) {
+                  settings.close();
+                }
+                pasteInvite();
+              }}
+              onWorkspaceChosen={freshSignIn.dismiss}
             />
             <div className={sidebarColumnClass} style={{ width: sidebarWidth.width }}>
               <Sidebar
@@ -202,6 +240,7 @@ export function AppShell() {
                     coveredBySettings={settingsOpen}
                     closeSettings={settings.close}
                     openSlackSettings={() => settings.open("slack")}
+                    notices={outlivedNotices}
                   />
                 </SlackInviteContext>
               </ComposerChoicesContext>
@@ -225,13 +264,21 @@ export function AppShell() {
             customEmoji={customEmoji}
           />
         ) : null}
-        <JoinDialog
-          accounts={accounts}
-          workspaces={workspaces}
-          join={join}
-          pasting={pastingInvite}
-          onPastingChange={setPastingInvite}
-        />
+        {/*
+         * Suppress JoinDialog only when Settings was opened over an existing
+         * onboarding invite or paste card (so Back returns to it untouched).
+         * A new invite link arriving while Settings is open still opens here.
+         */}
+        {settingsOpen &&
+        (hideJoinOverSettings || (canvasScreen !== null && invite === null)) ? null : (
+          <JoinDialog
+            accounts={accounts}
+            workspaces={workspaces}
+            join={join}
+            pasting={pastingInvite}
+            onPastingChange={setPastingInvite}
+          />
+        )}
       </div>
     </CustomEmojiContext>
   );

@@ -159,7 +159,11 @@ function WorkspaceSquare({
  * workspace yet. An open dialog stays open, with what was typed, whatever
  * the accounts do meanwhile.
  */
-export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
+export function CreateWorkspaceButton({
+  accounts,
+  workspaces,
+  onCreated,
+}: Controllers & { onCreated?: (() => void) | undefined }) {
   const [open, setOpen] = useState(false);
   if (!open && !hasUsableAccount(accounts.view)) {
     return null;
@@ -198,7 +202,10 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
         <CreateWorkspaceForm
           accounts={accounts}
           workspaces={workspaces}
-          onCreated={() => setOpen(false)}
+          onCreated={() => {
+            onCreated?.();
+            setOpen(false);
+          }}
         />
       </DialogContent>
     </Dialog>
