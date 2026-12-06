@@ -16,7 +16,9 @@ export const createWorkspaceDescription =
  * Why the form cannot create a workspace now, when the active account is not
  * `signed-in`; `null` when it is.
  */
-function noAccountReason(activeAccount: { readonly status: string } | undefined): string | null {
+export function noAccountReason(
+  activeAccount: { readonly status: string } | undefined,
+): string | null {
   if (activeAccount?.status === "signed-in") {
     return null;
   }
@@ -49,8 +51,8 @@ export function WorkspaceNameField({
 }
 
 /**
- * The form that creates a workspace in the active account. The rail's dialog
- * and the main area's "Create a workspace" screen both use it.
+ * The form that creates a workspace in the active account, used by the
+ * rail's "Create a workspace" dialog. (Onboarding uses `WorkspaceSetupFlow`.)
  *
  * It shows a problem only after it was submitted, so a notice left from an
  * earlier action does not appear in a fresh form. While the active account is

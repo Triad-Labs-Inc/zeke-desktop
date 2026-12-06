@@ -330,7 +330,7 @@ describe("An invite with no workspace on screen", () => {
 });
 
 describe("Join with a code", () => {
-  it("is offered beside Create a workspace, and a working code turns into the invite", async () => {
+  it("is offered beside Name your workspace, and a working code turns into the invite", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: noWorkspaces,
@@ -338,7 +338,7 @@ describe("Join with a code", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("heading", { name: "Create a workspace" });
+    await screen.findByRole("heading", { name: "Name your workspace" });
     await user.click(
       within(screen.getByRole("main")).getByRole("button", { name: "Join with a code" }),
     );
