@@ -14,9 +14,7 @@ import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
 import { MessageBarContext, useMessageBarStore } from "../lib/messageBar.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
-import { FilesWidthContext, useFilesWidthStore } from "../lib/filesWidth.ts";
 import { DownloadAnnouncements } from "./message-files.tsx";
-import { filesColumnMaxWidth } from "../lib/messageFiles.ts";
 import { MessagePlaceContext, useMessagePlace } from "../lib/useMessageFiles.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -174,14 +172,12 @@ function Centered({ children }: { children: ReactNode }) {
  * loads them for the keyboard and screen readers, as scrolling near the
  * top does.
  *
- * A long history stays responsive without a virtual list: a list that
- * mounts only the rows on screen must guess the height of the others,
- * and with rows of every height those guesses fight the scroll position
- * kept by hand. Each row instead sets `content-visibility: auto`, so
- * Chromium skips the layout and paint of rows off screen, with an
- * estimated height (`contain-intrinsic-size`) until a row has been drawn
- * once. And each row is memoised on the plain values it draws, because
- * every push from the main process carries fresh objects.
+ * A long history stays responsive without a virtual list or
+ * `content-visibility: auto`: each row is laid out at its true height so
+ * scrolling up past multi-line messages never triggers lazy height
+ * expansion above the viewport, and each row is memoised on the plain
+ * values it draws because every push from the main process carries fresh
+ * objects.
  */
 function MessageList({
   entry,
@@ -241,7 +237,6 @@ function MessageList({
     onRevealed,
   });
   const bar = useMessageBarStore();
-  const filesWidth = useFilesWidthStore(content, filesColumnMaxWidth);
   const filesPlace = useMessagePlace(entry, channel, null);
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
@@ -365,44 +360,42 @@ function MessageList({
         <MessageBarContext value={bar}>
           <EditBoxContext value={place}>
             <MessagePlaceContext value={filesPlace}>
-              <FilesWidthContext value={filesWidth}>
-                <DownloadAnnouncements>
-                  <SlackProfiles>
-                    <SlackHistoryContext value={slackHistory}>
-                      <ol className={messageListClass}>
-                        <MessageRows
-                          messages={view.messages}
-                          newAfterSequence={newAfterSequence}
-                          olderToLoad={view.hasOlder}
-                          slackHistoryLine={syncedDm === null}
-                          viewerId={entry.accountId}
-                          threadOf={threadOf}
-                          editing={listEditing}
-                          deleting={listDeleting}
-                          reacting={listReacting}
-                          previewing={listPreviewing}
-                          onOpenLink={messages.openLink}
-                          onOpenInSlack={actions.openInSlack}
-                          onOpenSlackFile={actions.openSlackFile}
-                          onRetrySlack={actions.retrySlackSync}
-                          slackRetrying={view.slackRetrying}
-                          slackSent={view.slackSent}
-                          onOpenThread={actions.openThread}
-                        />
-                        <UnsentRows
-                          viewerId={entry.accountId}
-                          rows={view.unsent}
-                          marksReplies
-                          onRetry={actions.retryUnsent}
-                          onDelete={actions.deleteUnsent}
-                          onOpenLink={messages.openLink}
-                          onOpenThread={actions.openThread}
-                        />
-                      </ol>
-                    </SlackHistoryContext>
-                  </SlackProfiles>
-                </DownloadAnnouncements>
-              </FilesWidthContext>
+              <DownloadAnnouncements>
+                <SlackProfiles>
+                  <SlackHistoryContext value={slackHistory}>
+                    <ol className={messageListClass}>
+                      <MessageRows
+                        messages={view.messages}
+                        newAfterSequence={newAfterSequence}
+                        olderToLoad={view.hasOlder}
+                        slackHistoryLine={syncedDm === null}
+                        viewerId={entry.accountId}
+                        threadOf={threadOf}
+                        editing={listEditing}
+                        deleting={listDeleting}
+                        reacting={listReacting}
+                        previewing={listPreviewing}
+                        onOpenLink={messages.openLink}
+                        onOpenInSlack={actions.openInSlack}
+                        onOpenSlackFile={actions.openSlackFile}
+                        onRetrySlack={actions.retrySlackSync}
+                        slackRetrying={view.slackRetrying}
+                        slackSent={view.slackSent}
+                        onOpenThread={actions.openThread}
+                      />
+                      <UnsentRows
+                        viewerId={entry.accountId}
+                        rows={view.unsent}
+                        marksReplies
+                        onRetry={actions.retryUnsent}
+                        onDelete={actions.deleteUnsent}
+                        onOpenLink={messages.openLink}
+                        onOpenThread={actions.openThread}
+                      />
+                    </ol>
+                  </SlackHistoryContext>
+                </SlackProfiles>
+              </DownloadAnnouncements>
             </MessagePlaceContext>
           </EditBoxContext>
         </MessageBarContext>

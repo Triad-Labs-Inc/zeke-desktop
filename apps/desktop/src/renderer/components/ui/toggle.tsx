@@ -25,8 +25,8 @@ const toggleVariants = cva(
         // its emoji then its count in 12px medium. Pressed (the person's
         // own), a 1px clay outline on a light clay tint, the count in the
         // mention ink, semibold. The emoji is text, drawn by the system's
-        // font. Its focus outline is drawn inside its border, so a row that
-        // clips what is drawn outside it (`content-visibility`) shows all of it.
+        // font. Its focus outline is drawn inside its border so tight row
+        // layouts never clip it.
         // Off, it still takes the pointer, so its tooltip shows who reacted,
         // and the pointer changes nothing of its look. Reacting off in a
         // whole list (`data-reacting-blocked` on the list, which the

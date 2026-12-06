@@ -848,44 +848,6 @@ describe("where files show", () => {
     expect(within(panel).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
   });
 
-  it("counts the thread panel's narrower column in its rows' estimate", async () => {
-    const parent = message("m-1", "Ship it?");
-    const replyTo = {
-      parentMessageId: "m-1",
-      parentSequence: 1,
-      parentExcerpt: "Ship it?",
-      parentExcerptCut: false,
-      alsoInChannel: false,
-    };
-    const alan = { userId: "u-alan", name: "Alan Turing" };
-    const replies = [
-      message("m-2", "Here", { author: alan, reply: replyTo }),
-      message("m-3", "Four", {
-        author: alan,
-        reply: replyTo,
-        files: ["f-1", "f-2", "f-3", "f-4"].map((id) => photo(id, `${id}.jpg`)),
-      }),
-      message("m-4", "One", { author: alan, reply: replyTo, files: [photo("f-5", "one.jpg")] }),
-    ];
-    renderFiles([parent], {
-      thread: {
-        parentMessageId: "m-1",
-        parent,
-        replies,
-        status: "loaded",
-        hasOlder: false,
-        olderStatus: "idle",
-        unsent: [],
-      },
-    });
-    const panel = await screen.findByRole("complementary", { name: "Thread" });
-    // The panel's column is 400 less the row's 92: two tiles a row, so
-    // four tiles take two rows.
-    expect(rowOf(panel, "m-3").style.containIntrinsicSize).toBe(`auto ${22 + 6 + 110 * 2 + 6}px`);
-    // A 360 by 240 box scales down whole to 308 wide: 205 high.
-    expect(rowOf(panel, "m-4").style.containIntrinsicSize).toBe(`auto ${22 + 6 + 205}px`);
-  });
-
   it("shows just the files of a message with no text, and files under an edited one", async () => {
     renderFiles([
       message("m-1", "", { files: [photo("f-1", "alone.jpg")] }),
@@ -929,24 +891,7 @@ describe("where files show", () => {
     expect(within(list).queryByRole("button", { name: "Open deleted.jpg" })).toBeNull();
   });
 
-  it("counts the files in the row's estimated height", async () => {
-    renderFiles([
-      message("m-1", "Text", { files: [photo("f-1", "a.jpg")] }),
-      message("m-2", "", {
-        author: { userId: "u-alan", name: "Alan Turing" },
-        files: [photo("f-2", "b.jpg"), photo("f-3", "c.jpg"), report],
-      }),
-    ]);
-    const list = await mainList();
-    // A first message under its day (94), its picture's 240 and the gap of 6.
-    expect(rowOf(list, "m-1").style.containIntrinsicSize).toBe("auto 340px");
-    // No line of text (56 less 22), a row of tiles (110), a card (56), two gaps.
-    expect(rowOf(list, "m-2").style.containIntrinsicSize).toBe(
-      `auto ${56 - 22 + 6 + 110 + 6 + 56}px`,
-    );
-  });
-
-  it("gives a message of files alone after one with files its own group, counted in its height", async () => {
+  it("gives a message of files alone after one with files its own group", async () => {
     renderFiles([
       message("m-1", "Text", { files: [photo("f-1", "a.jpg")] }),
       // The same author, a moment later: its own group all the same.
@@ -956,8 +901,6 @@ describe("where files show", () => {
     const row = rowOf(list, "m-2");
     // Its name shows, not only for screen readers.
     expect(within(row).getByText("Grace Hopper").classList.contains("sr-only")).toBe(false);
-    // A group's start with no line of text (56 less 22), its picture's 240 and the gap of 6.
-    expect(row.style.containIntrinsicSize).toBe(`auto ${56 - 22 + 6 + 240}px`);
   });
 
   it("says how many files a copied history left behind, even with no text", async () => {

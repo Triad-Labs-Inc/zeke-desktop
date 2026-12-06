@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   isRemoval,
   keptAfterRemoved,
+  loadOlderWithinPx,
   olderAddedAbove,
   removalOf,
+  scrollAfterAnchorMove,
   scrollAfterRemoval,
 } from "../src/renderer/lib/useListScroll.ts";
 
@@ -131,5 +133,28 @@ describe("Older rows added above", () => {
     expect(olderAddedAbove(["a", "b", "c"], ["x", "y", "z"])).toBe(false);
     expect(olderAddedAbove(["a", "b", "c"], ["b", "c"])).toBe(false);
     expect(olderAddedAbove(["a", "b"], ["a", "b", "x"])).toBe(false);
+  });
+});
+
+describe("Keeping the anchor in place", () => {
+  it("shifts scrollTop by the anchor's exact content-coordinate delta and never below zero", () => {
+    // Anchor moved down by 428px (e.g. 500px prepended minus 72px header dropped on group merge).
+    expect(scrollAfterAnchorMove(100, 72, 500)).toBe(528);
+    // Anchor moved up by 60px (something collapsed above).
+    expect(scrollAfterAnchorMove(200, 300, 240)).toBe(140);
+    // Anchor moved up further than scrollTop: clamps at 0.
+    expect(scrollAfterAnchorMove(30, 100, 20)).toBe(0);
+    // Unchanged anchor leaves scrollTop unchanged.
+    expect(scrollAfterAnchorMove(400, 420, 420)).toBe(400);
+  });
+});
+
+describe("Preload threshold for older messages", () => {
+  it("is at least 1200 px and scales to 1.5 viewports on taller windows", () => {
+    expect(loadOlderWithinPx(0)).toBe(1200);
+    expect(loadOlderWithinPx(400)).toBe(1200);
+    expect(loadOlderWithinPx(800)).toBe(1200);
+    expect(loadOlderWithinPx(1000)).toBe(1500);
+    expect(loadOlderWithinPx(1201)).toBe(1802);
   });
 });

@@ -34,8 +34,11 @@ Zeke Desktop aims for a calm, plain-language interface:
   a plain `<textarea>` rather than `contenteditable` so undo/redo, IME composition, clipboard, and
   accessibility stay reliable; mention chips render in a synchronized underlay
   (`composer-chips.tsx`, `lib/mentionChips.ts`, `lib/usePickHistory.ts`).
-- **Message action bar focus & `content-visibility`:** Only one message row shows its floating bar
-  at a time (`lib/messageBar.ts`), disabling `content-visibility` on that row while shown so the bar
-  and its More menu are never clipped.
+- **Scroll stability without `content-visibility`:** Message rows stay laid out at their true height
+  (never `content-visibility: auto`), and `MessageRow` wraps its content below the optional
+  author/time heading in `[data-message-body]` so `lib/useListScroll.ts` keeps the visible body
+  anchored across older-page prepends (including group merges that drop a day/author header) and
+  upward layout shifts while scrolled up. Only one message row mounts its floating action bar at a
+  time (`lib/messageBar.ts`).
 - **Single shared pickers/viewers:** Lists share one emoji picker, one reaction tooltip, one image
   viewer, and one PDF reader rather than mounting per-row instances.
