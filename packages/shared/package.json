@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./channelNames": "./src/channelNames.ts",
+    "./conversationPreviews": "./src/conversationPreviews.ts",
     "./conversationTitles": "./src/conversationTitles.ts",
     "./customEmojiImages": "./src/customEmojiImages.ts",
     "./customEmojiNames": "./src/customEmojiNames.ts",

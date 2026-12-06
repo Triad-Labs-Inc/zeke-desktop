@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   addChannel,
   addConversation,
-  adoptViewedChannel,
   bumpConversation,
   channelNameOf,
   channelOnScreen,
@@ -19,22 +18,27 @@ import {
   hideConversationHere,
   isConversation,
   loadAgainAfterBump,
-  maxRememberedChannels,
   noChannels,
   placeNameOf,
-  rememberChannel,
-  rememberChoice,
   removeChannel,
   replaceChannel,
-  selectedChannelId,
   setChannels,
   startBrowseLoad,
   startCandidatesLoad,
   startHide,
   startLoad,
   startPeopleLoad,
-  startViewingChannel,
 } from "../src/main/channels/channelLists.ts";
+import {
+  adoptViewedChannel,
+  isListed,
+  maxRememberedChannels,
+  rememberChannel,
+  rememberChoice,
+  selectedChannelId,
+  startViewingChannel,
+  startViewingConversation,
+} from "../src/main/channels/viewedChannels.ts";
 
 const engine = {
   accountId: "ada",
@@ -75,7 +79,7 @@ const loadedWith = (
   return finishLoad(loading, started?.load ?? 0, {
     kind: "loaded",
     list: channels,
-    unlistedConversationIds: [],
+    hiddenConversations: [],
   });
 };
 
@@ -106,7 +110,7 @@ describe("followSelection", () => {
     const late = finishLoad(other, first?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(late).toBe(other);
     expect(other.remembered).toEqual(remembered);
@@ -249,7 +253,7 @@ describe("the lists", () => {
     const late = finishLoad(left, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("design")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
     // A load started afterwards still counts.
@@ -257,7 +261,7 @@ describe("the lists", () => {
     const loaded = finishLoad(loading, next?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("lounge")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(loaded.channels.map((candidate) => candidate.name)).toEqual(["general", "lounge"]);
   });
@@ -269,7 +273,7 @@ describe("the lists", () => {
     const late = finishLoad(gone, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("plans")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
     // No load out, no new one.
@@ -288,7 +292,7 @@ describe("the lists", () => {
     const stale = finishLoad(gone, first?.load ?? 0, {
       kind: "loaded",
       list: cached,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(stale.channels.map((candidate) => candidate.name)).toEqual(["general"]);
     expect(stale.status).toBe("loading");
@@ -297,7 +301,7 @@ describe("the lists", () => {
     const answer = finishLoad(stale, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(answer.status).toBe("loaded");
     expect(answer.channels.map((candidate) => candidate.name)).toEqual(["general"]);
@@ -312,12 +316,12 @@ describe("the lists", () => {
     const [retry, retrying] = startLoad(failed);
     const [fresh, gone] = removeChannel(retrying, "id-plans");
     expect(
-      finishLoad(gone, retry?.load ?? 0, { kind: "loaded", list: [], unlistedConversationIds: [] }),
+      finishLoad(gone, retry?.load ?? 0, { kind: "loaded", list: [], hiddenConversations: [] }),
     ).toBe(gone);
     const answer = finishLoad(gone, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(answer.status).toBe("loaded");
   });
@@ -454,7 +458,7 @@ describe("viewing a channel without joining it", () => {
     const loaded = finishLoad(loading, started?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("design"), channel("lounge")],
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     // Until it is adopted, the viewed channel stays on screen.
     expect(selectedChannelId(loaded)).toBe("id-lounge");
@@ -483,6 +487,9 @@ const conversationOf = (id: string, others: ReadonlyArray<string>): Conversation
   lastEntryAt: null,
   isNotes: others.length === 0,
 });
+
+/** The ids of the hidden conversations, in their order. */
+const hiddenIds = (state: ChannelsState) => state.hiddenConversations.map((entry) => entry.id);
 
 const serverList = (): ChannelList => ({
   _tag: "ChannelList",
@@ -637,14 +644,24 @@ describe("conversations in the list", () => {
     const [started, loading] = startLoad(loadedWith([channel("general")]));
     const loaded = finishLoad(loading, started?.load ?? 0, {
       kind: "loaded",
-      ...fromChannelList(serverList(), "ada"),
+      ...fromChannelList(
+        {
+          ...serverList(),
+          hiddenConversations: [conversationOf("id-hidden", ["Linus"])],
+        },
+        "ada",
+      ),
     });
-    expect(loaded.unlistedConversationIds).toEqual(["id-hidden"]);
-    const answered = setChannels(loaded, loaded.channels, ["id-other"]);
-    expect(answered.unlistedConversationIds).toEqual(["id-other"]);
-    // A failed load keeps the ids the list had.
+    expect(hiddenIds(loaded)).toEqual(["id-hidden"]);
+    const [other] = fromChannelList(
+      { ...serverList(), conversations: [conversationOf("id-other", ["Alan"])] },
+      "ada",
+    ).list.filter((entry) => entry.conversation !== null);
+    const answered = setChannels(loaded, loaded.channels, other === undefined ? [] : [other]);
+    expect(hiddenIds(answered)).toEqual(["id-other"]);
+    // A failed load keeps the ones the list had.
     const failed = finishLoad(...startLoadOf(answered), { kind: "failed" });
-    expect(failed.unlistedConversationIds).toEqual(["id-other"]);
+    expect(hiddenIds(failed)).toEqual(["id-other"]);
   });
 
   it("hides a conversation here as unlisted, and loads the list again with a new number", () => {
@@ -656,21 +673,21 @@ describe("conversations in the list", () => {
     const [out, loading] = startLoad(startHide(state, "id-grace"));
     const [load, hidden] = hideConversationHere(loading, "id-grace");
     expect(hidden.channels.map((entry) => entry.id)).not.toContain("id-grace");
-    expect(hidden.unlistedConversationIds).toEqual(["id-grace"]);
+    expect(hidden.hiddenConversations.map((entry) => entry.id)).toEqual(["id-grace"]);
     expect(selectedChannelId(hidden)).toBe("id-general");
     expect(load?.load).toBeGreaterThan(out?.load ?? 0);
     expect(
       finishLoad(hidden, out?.load ?? 0, {
         kind: "loaded",
         list: state.channels,
-        unlistedConversationIds: [],
+        hiddenConversations: [],
       }),
     ).toBe(hidden);
     // The new load's answer decides, whatever it says.
     const back = finishLoad(hidden, load?.load ?? 0, {
       kind: "loaded",
       list: state.channels,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(back.channels.map((entry) => entry.id)).toContain("id-grace");
   });
@@ -687,14 +704,14 @@ describe("conversations in the list", () => {
     const [afterMove, keptAfterMove] = hideConversationHere(moved, "id-grace");
     expect(idsOf(keptAfterMove)).toContain("id-grace");
     expect(selectedChannelId(keptAfterMove)).toBe("id-grace");
-    expect(keptAfterMove.unlistedConversationIds).not.toContain("id-grace");
+    expect(keptAfterMove.hiddenConversations.map((entry) => entry.id)).not.toContain("id-grace");
     expect(afterMove).toBeDefined();
 
     // A list was put in place, then the answer: likewise.
     const listed = finishLoad(...startLoadOf(hiding), {
       kind: "loaded",
       list: state.channels,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     const [afterList, keptAfterList] = hideConversationHere(listed, "id-grace");
     expect(idsOf(keptAfterList)).toContain("id-grace");
@@ -710,7 +727,7 @@ describe("conversations in the list", () => {
     const back = finishLoad(hidden, load?.load ?? 0, {
       kind: "loaded",
       list: state.channels,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(idsOf(back)).toContain("id-grace");
     expect(selectedChannelId(back)).toBe("id-grace");
@@ -724,7 +741,7 @@ describe("conversations in the list", () => {
     const loaded = finishLoad(...startLoadOf(heard), {
       kind: "loaded",
       list: state.channels,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(loaded.conversationSequences.size).toBe(0);
     expect(setChannels(heard, state.channels, []).conversationSequences.size).toBe(0);
@@ -752,7 +769,7 @@ describe("conversations in the list", () => {
     const answered = finishLoad(moved, number, {
       kind: "loaded",
       list: state.channels,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(answered.channels.map((entry) => entry.id).slice(2)).toEqual([
       "id-notes",
@@ -766,7 +783,7 @@ describe("conversations in the list", () => {
     const settled = finishLoad(reloading, again?.load ?? 0, {
       kind: "loaded",
       list: state.channels,
-      unlistedConversationIds: [],
+      hiddenConversations: [],
     });
     expect(loadAgainAfterBump(settled)[0]).toBeUndefined();
     // A failed load clears it: nothing to correct.
@@ -806,3 +823,122 @@ const startLoadOf = (state: ChannelsState) => {
   const [started, loading] = startLoad(state);
   return [loading, started?.load ?? 0] as const;
 };
+
+/** A conversation hidden from Home, as the server sends it, with its newest entry. */
+const hiddenOf = (id: string, others: ReadonlyArray<string>, lastEntryAt: string) => ({
+  ...conversationOf(id, others),
+  lastEntryAt: DateTime.makeUnsafe(lastEntryAt),
+  lastEntryPreview: {
+    kind: "message" as const,
+    text: "see you",
+    authorName: others[0] ?? null,
+    isSelf: false,
+  },
+});
+
+/** The server's list with one conversation hidden from Home. */
+const withHidden = (): ChannelList => ({
+  ...serverList(),
+  hiddenConversations: [hiddenOf("id-hidden", ["Linus"], "2026-11-02T00:00:00.000Z")],
+});
+
+/** The state after `engine`'s list loaded from the server's `answer`. */
+const loadedFrom = (answer: ChannelList, from: ChannelsState = loadedWith([])) => {
+  const [loading, load] = startLoadOf(from);
+  return finishLoad(loading, load, { kind: "loaded", ...fromChannelList(answer, "ada") });
+};
+
+describe("hidden conversations for the DMs list", () => {
+  it("keeps them apart from the list, with their previews, and shows them to the window", () => {
+    const state = loadedFrom(withHidden());
+    expect(state.channels.map((entry) => entry.id)).not.toContain("id-hidden");
+    expect(state.hiddenConversations.map((entry) => entry.id)).toEqual(["id-hidden"]);
+    expect(state.hiddenConversations[0]?.conversation?.lastEntryPreview?.text).toBe("see you");
+    expect(channelsForView(state)?.hiddenConversations?.map((entry) => entry.id)).toEqual([
+      "id-hidden",
+    ]);
+    expect(isConversation(state, "id-hidden")).toBe(true);
+    // A server before them sends none.
+    expect(loadedFrom(serverList()).hiddenConversations).toEqual([]);
+  });
+
+  it("views a hidden one without bringing it back to the list or remembering it", () => {
+    const state = loadedFrom(withHidden());
+    const viewing = startViewingConversation(state, "id-hidden");
+    expect(viewing?.viewedChannel?.id).toBe("id-hidden");
+    expect(selectedChannelId(viewing ?? state)).toBe("id-hidden");
+    expect(viewing?.channels.map((entry) => entry.id)).toEqual(state.channels.map((e) => e.id));
+    expect(viewing?.remembered).toEqual(state.remembered);
+    // Only what the DMs list offers.
+    expect(startViewingConversation(state, "id-grace")).toBeUndefined();
+    expect(startViewingConversation(state, "id-unknown")).toBeUndefined();
+  });
+
+  it("keeps viewing it across loads and Browse, and adopts it once a message brings it back", () => {
+    const viewing = startViewingConversation(loadedFrom(withHidden()), "id-hidden");
+    if (viewing === undefined) {
+      throw new Error("not viewing");
+    }
+    const [browseStarted, browseLoading] = startBrowseLoad(viewing);
+    const browsed = finishBrowseLoad(browseLoading, browseStarted?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general")],
+    });
+    expect(browsed.viewedChannel?.id).toBe("id-hidden");
+    expect(loadedFrom(withHidden(), browsed).viewedChannel?.id).toBe("id-hidden");
+    const back: ChannelList = {
+      ...serverList(),
+      conversations: [...serverList().conversations, conversationOf("id-hidden", ["Linus"])],
+      unlistedConversationIds: [],
+      hiddenConversations: [],
+    };
+    const loaded = loadedFrom(back, browsed);
+    const [remembered, adopted] = adoptViewedChannel(loaded);
+    expect(remembered?.[0]?.channelId).toBe("id-hidden");
+    expect(adopted.viewedChannel).toBeNull();
+    expect(selectedChannelId(adopted)).toBe("id-hidden");
+    // Gone from both: no longer viewed.
+    const gone = loadedFrom({ ...serverList(), hiddenConversations: [] }, browsed);
+    expect(gone.viewedChannel).toBeNull();
+  });
+
+  it("puts a conversation just hidden among the hidden ones, newest first", () => {
+    const listed = loadedFrom({
+      ...withHidden(),
+      conversations: [
+        ...serverList().conversations,
+        hiddenOf("id-newer", ["Grace"], "2026-11-05T00:00:00.000Z"),
+      ],
+    });
+    const [, hidden] = hideConversationHere(startHide(listed, "id-newer"), "id-newer");
+    expect(hidden.channels.map((entry) => entry.id)).not.toContain("id-newer");
+    expect(hidden.hiddenConversations.map((entry) => entry.id)).toEqual(["id-newer", "id-hidden"]);
+    // Found gone, it leaves the hidden ones too.
+    const [, removed] = removeChannel(hidden, "id-hidden");
+    expect(removed.hiddenConversations.map((entry) => entry.id)).toEqual(["id-newer"]);
+  });
+
+  it("takes a conversation the person hid out of the hidden ones when they start or open it again", () => {
+    const loaded = loadedFrom(withHidden());
+    const [hidden] = loaded.hiddenConversations;
+    if (hidden === undefined) {
+      throw new Error("no hidden conversation");
+    }
+    const started = addConversation(loaded, hidden);
+    expect(started.hiddenConversations).toEqual([]);
+    expect(started.channels.filter((entry) => entry.id === "id-hidden")).toHaveLength(1);
+    expect(isListed(started, "id-hidden")).toBe(true);
+    // Opened while being viewed from the DMs list: listed once, and adopted.
+    const viewing = startViewingConversation(loaded, "id-hidden");
+    if (viewing === undefined) {
+      throw new Error("not viewing");
+    }
+    const [remembered, adopted] = adoptViewedChannel(addConversation(viewing, hidden));
+    expect(remembered?.[0]?.channelId).toBe("id-hidden");
+    expect(adopted.hiddenConversations).toEqual([]);
+    expect(
+      channelsForView(adopted)?.channels.filter((entry) => entry.id === "id-hidden"),
+    ).toHaveLength(1);
+    expect(channelsForView(adopted)?.hiddenConversations).toEqual([]);
+  });
+});

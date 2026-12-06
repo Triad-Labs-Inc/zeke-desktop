@@ -254,6 +254,28 @@ export const ConversationSlack = Schema.Struct({
 export type ConversationSlack = typeof ConversationSlack.Type;
 
 /**
+ * A conversation's last entry as the DMs list shows it
+ * (`conversationPreviews.ts` says the words): the newest message of its
+ * main list that pages show, sent within what the workspace keeps now
+ * (by Postgres' clock), so an expired message never shows here.
+ *
+ * - `kind`: `message` (`text` is its words, plain), `file` (files and no
+ *   words: "Shared a file"), or `deleted` ("Message deleted"; a deleted
+ *   message's words are never sent).
+ * - `authorName`: who sent it, a Zeke person's name or someone only in
+ *   Slack's; `null` when unknown (a deleted account).
+ * - `isSelf`: the signed-in person sent it ("You: …").
+ */
+export const ConversationLastEntryPreview = Schema.Struct({
+  kind: Schema.Literals(["message", "file", "deleted"]),
+  text: Schema.String,
+  authorName: Schema.NullOr(Schema.String),
+  isSelf: Schema.Boolean,
+});
+
+export type ConversationLastEntryPreview = typeof ConversationLastEntryPreview.Type;
+
+/**
  * A conversation as one of its people sees it. `people` is all of them, the
  * signed-in person included, so a person's notes (their conversation with
  * only themselves) has exactly one. Its id is a channel id: its messages
@@ -277,6 +299,12 @@ export const Conversation = Schema.TaggedStruct("Conversation", {
   isNotes: Schema.Boolean,
   /** Whether the signed-in person starred it; optional like `Channel.isFavorite`. */
   isFavorite: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Its last entry for the DMs list, `null` while it has none the person
+   * can read. Optional, so an answer from a server before it still reads
+   * (as no preview), and an app before it ignores it.
+   */
+  lastEntryPreview: Schema.optionalKey(Schema.NullOr(ConversationLastEntryPreview)),
 });
 
 export type Conversation = typeof Conversation.Type;
@@ -297,11 +325,19 @@ export type Conversation = typeof Conversation.Type;
  * hid): out of the list, but not lost, so the desktop app keeps their
  * unsent messages waiting, and sending one brings the conversation back.
  * An empty one is never named, so this stays as bounded as the list.
+ *
+ * `hiddenConversations` are those same conversations in full, by newest
+ * entry, for the DMs list, which shows every conversation the person can
+ * reach: opening one there reads it without bringing it back to Home
+ * (its next message does). Optional, so an answer from a server before it
+ * still reads (as none), and an app before it ignores it, never listing
+ * a hidden conversation.
  */
 export const ChannelList = Schema.TaggedStruct("ChannelList", {
   channels: Schema.Array(Channel),
   conversations: Schema.Array(Conversation),
   unlistedConversationIds: Schema.Array(ChannelId),
+  hiddenConversations: Schema.optionalKey(Schema.Array(Conversation)),
 });
 
 export type ChannelList = typeof ChannelList.Type;

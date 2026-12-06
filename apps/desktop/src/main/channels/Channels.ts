@@ -47,7 +47,6 @@ import {
 import {
   addChannel,
   addConversation,
-  adoptViewedChannel,
   bumpConversation,
   type ChannelOnScreen,
   channelNameOf,
@@ -65,13 +64,11 @@ import {
   fromConversation,
   hideConversationHere,
   isConversation,
-  isListed,
   isOnScreen,
   isTarget,
   loadAgainAfterBump,
   noChannels,
   placeNameOf,
-  rememberChoice,
   removeChannel,
   replaceChannel,
   setChannels,
@@ -83,8 +80,15 @@ import {
   startHide,
   startLoad,
   startPeopleLoad,
-  startViewingChannel,
 } from "./channelLists.ts";
+import {
+  adoptViewedChannel,
+  isListed,
+  isViewingHiddenConversation,
+  rememberChoice,
+  startViewingChannel,
+  startViewingConversation,
+} from "./viewedChannels.ts";
 
 /**
  * The channels of the selected workspace, as the window may know them. It
@@ -319,13 +323,14 @@ const makeChannels = Effect.gen(function* () {
    * what the server answered last: after a load, a join or a leave.
    */
   const saveToCache = Effect.gen(function* () {
-    const { target, status, channels, unlistedConversationIds } = yield* Ref.get(state);
+    const { target, status, channels, hiddenConversations } = yield* Ref.get(state);
     if (target !== undefined && status === "loaded") {
       yield* cache.saveChannels(
         target.accountId,
         target.workspaceId,
         channels,
-        unlistedConversationIds,
+        hiddenConversations.map((conversation) => conversation.id),
+        hiddenConversations,
       );
     }
   });
@@ -503,11 +508,13 @@ const makeChannels = Effect.gen(function* () {
     const selected = workspacesView.selected;
     // Only another workspace starts from the cache; this runs under the
     // lock, so the state cannot change before `followSelection` reads it.
-    const cached =
+    const fromCache =
       selected !== null &&
-      !isOnScreen(yield* Ref.get(state), selected.accountId, selected.workspaceId)
-        ? yield* cache.channels(selected.accountId, selected.workspaceId)
-        : [];
+      !isOnScreen(yield* Ref.get(state), selected.accountId, selected.workspaceId);
+    const cached = fromCache ? yield* cache.channels(selected.accountId, selected.workspaceId) : [];
+    const cachedHidden = fromCache
+      ? yield* cache.hiddenConversations(selected.accountId, selected.workspaceId)
+      : [];
     const started = yield* modifyState((current) => {
       if (selected === null) {
         return followSelection(current, null, []);
@@ -527,6 +534,7 @@ const makeChannels = Effect.gen(function* () {
           accountChecking: status === "checking",
         },
         cached,
+        cachedHidden,
       );
     });
     if (started !== undefined) {
@@ -774,8 +782,9 @@ const makeChannels = Effect.gen(function* () {
       return;
     }
     // A channel being viewed is renamed, or made private, outside the
-    // person's own list, so the public channels load again too.
-    yield* viewedChannel === null
+    // person's own list, so the public channels load again too. A hidden
+    // conversation being viewed comes with the person's own list.
+    yield* viewedChannel === null || viewedChannel.conversation !== null
       ? reload
       : Effect.all([reload, reloadPublic], { concurrency: "unbounded", discard: true });
   });
@@ -793,10 +802,27 @@ const makeChannels = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setNotice(null);
       const current = yield* Ref.get(state);
-      if (!isOnScreen(current, accountId, workspaceId) || !isListed(current, channelId)) {
+      if (!isOnScreen(current, accountId, workspaceId)) {
         yield* Effect.logWarning(
           "The window selected a channel that is not on screen; nothing was done.",
         );
+        return;
+      }
+      if (!isListed(current, channelId)) {
+        // A conversation the person hid, picked in the DMs list: viewed,
+        // not remembered, so Home still leaves it out until its next
+        // message brings it back.
+        const viewing = yield* modifyState((latest) => {
+          const next = startViewingConversation(latest, channelId);
+          return next === undefined ? ([false, latest] as const) : ([true, next] as const);
+        });
+        if (!viewing) {
+          yield* Effect.logWarning(
+            "The window selected a channel that is not on screen; nothing was done.",
+          );
+          return;
+        }
+        yield* refresh;
         return;
       }
       yield* remember(accountId, workspaceId, channelId);
@@ -974,7 +1000,7 @@ const makeChannels = Effect.gen(function* () {
   /** Puts the person's whole list from an action's answer in place, if it still applies. */
   const applyList = (session: SignedInSession, workspaceId: string, answer: ChannelList) =>
     applyAnswer(session, workspaceId, fromChannelList(answer, session.accountId), (current, list) =>
-      setChannels(current, list.list, list.unlistedConversationIds),
+      setChannels(current, list.list, list.hiddenConversations),
     );
 
   const join = (accountId: string, workspaceId: string, channelId: string) =>
@@ -1374,7 +1400,11 @@ const makeChannels = Effect.gen(function* () {
             isOnScreen(current, accountId, workspaceId) &&
             channelIds.some(
               (channelId) =>
-                current.viewedChannel?.id !== channelId && !isListed(current, channelId),
+                // A hidden conversation being viewed comes back to the list
+                // with its next message, which only a load shows.
+                (current.viewedChannel?.id !== channelId ||
+                  isViewingHiddenConversation(current, channelId)) &&
+                !isListed(current, channelId),
             ),
         ),
       ),
@@ -1382,14 +1412,22 @@ const makeChannels = Effect.gen(function* () {
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         // Told to the window only when it moved.
-        const bumped = yield* Ref.modify(state, (current) => {
-          const next = isOnScreen(current, key.accountId, key.workspaceId)
-            ? bumpConversation(current, key.channelId, sequence, now)
-            : current;
-          return [next !== current, next] as const;
+        const [bumped, viewedHidden] = yield* Ref.modify(state, (current) => {
+          const onScreen = isOnScreen(current, key.accountId, key.workspaceId);
+          const next = onScreen ? bumpConversation(current, key.channelId, sequence, now) : current;
+          return [
+            [next !== current, onScreen && isViewingHiddenConversation(current, key.channelId)],
+            next,
+          ] as const;
         });
         if (bumped) {
           yield* publish;
+        }
+        // The person's own message in a hidden conversation they view
+        // brought it back to their list on the server: load it, so Home
+        // shows it again.
+        if (viewedHidden) {
+          yield* Effect.forkIn(reload, scope);
         }
       }),
     channelGone: channelRefused,

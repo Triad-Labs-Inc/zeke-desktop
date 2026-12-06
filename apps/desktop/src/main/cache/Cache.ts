@@ -1253,7 +1253,17 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             channels.filter((channel) => !pending.isHidden(accountId, workspaceId, channel.id)),
           ),
         ),
-      saveChannels: (accountId, workspaceId, channels, unlistedIds) =>
+      hiddenConversations: (accountId, workspaceId) =>
+        withFile(accountId, { ...read, fallback: [] }, (database) =>
+          database.hiddenConversations(workspaceId),
+        ).pipe(
+          Effect.map((conversations) =>
+            conversations.filter(
+              (conversation) => !pending.isHidden(accountId, workspaceId, conversation.id),
+            ),
+          ),
+        ),
+      saveChannels: (accountId, workspaceId, channels, unlistedIds, hiddenConversations) =>
         Effect.gen(function* () {
           const key = channelSavesKey(accountId, workspaceId);
           channelSaves.set(key, (channelSaves.get(key) ?? 0) + 1);
@@ -1262,7 +1272,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           const kept: ReadonlySet<string> = new Set(channels.map((channel) => channel.id));
           pending.noteChannelList(accountId, workspaceId, kept);
           yield* write(accountId, false, (database) => {
-            const removed = database.replaceChannels(workspaceId, channels);
+            const removed = database.replaceChannels(workspaceId, channels, hiddenConversations);
             pending.channelListSaved(accountId, workspaceId, kept);
             return removed;
           });
@@ -1283,7 +1293,9 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             return;
           }
           const kept: ReadonlySet<string> = new Set(channelIds);
-          yield* remove(accountId, () => pending.keepOnlyChannels(accountId, workspaceId, kept));
+          yield* remove(accountId, () =>
+            pending.keepOnlyChannels(accountId, workspaceId, kept, new Set(unlistedIds)),
+          );
           yield* changeStatuses(accountId, (queue) =>
             withChannelList(queue, workspaceId, kept, new Set(unlistedIds)),
           );
@@ -1803,19 +1815,29 @@ export class Cache extends Context.Service<
      */
     channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<ChannelView>>;
     /**
+     * The conversations the person hid in the workspace that the DMs list
+     * shows, as last saved with the channels, newest entry first.
+     */
+    hiddenConversations(
+      accountId: string,
+      workspaceId: string,
+    ): Effect.Effect<ReadonlyArray<ChannelView>>;
+    /**
      * Makes the workspace's channels a list the server just answered; a
      * channel no longer in it loses its messages, and its unsent messages
      * are marked gone unless it is one of the conversations the person can
      * still reach out of the list (`unlistedIds`), while those of a listed
-     * channel marked gone are the person's again (`withChannelList`). Only
-     * for a workspace in the saved list, so nothing a clean-up removed
-     * comes back.
+     * channel marked gone are the person's again (`withChannelList`).
+     * `hiddenConversations` replaces the hidden conversations the DMs
+     * list shows. Only for a workspace in the saved
+     * list, so nothing a clean-up removed comes back.
      */
     saveChannels(
       accountId: string,
       workspaceId: string,
       channels: ReadonlyArray<ChannelView>,
       unlistedIds: ReadonlyArray<string>,
+      hiddenConversations: ReadonlyArray<ChannelView>,
     ): Effect.Effect<void>;
     /**
      * How many times the workspace's channel list was saved this run: read
@@ -1827,7 +1849,8 @@ export class Cache extends Context.Service<
      * the channels `channelIds` names (the latest sequences): every other
      * cached channel goes, with its messages, and so do the unsent
      * messages of a channel in neither that nor `unlistedIds` (as for
-     * `saveChannels`). Nothing happens when the workspace's channel list
+     * `saveChannels`), and a cached hidden conversation `unlistedIds`
+     * leaves out. Nothing happens when the workspace's channel list
      * was saved since `savesBefore` was read (`channelSaves`), since that
      * list may be newer than this answer.
      */
@@ -2149,6 +2172,7 @@ export class Cache extends Context.Service<
         saveWorkspaces: (accountId, workspaces) =>
           change(accountId, (queue) => withWorkspaceList(queue, idsOf(workspaces))),
         channels: () => Effect.succeed([]),
+        hiddenConversations: () => Effect.succeed([]),
         saveChannels: (accountId, workspaceId, channels, unlistedIds) =>
           change(accountId, (queue) =>
             withChannelList(queue, workspaceId, idsOf(channels), new Set(unlistedIds)),

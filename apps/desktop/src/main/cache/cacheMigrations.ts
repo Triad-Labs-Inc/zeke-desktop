@@ -540,6 +540,27 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE channels ADD COLUMN is_favorite INTEGER;
     `);
   },
+  (database) => {
+    // The conversations the person hid that the DMs list still shows
+    // (`ChannelList.hiddenConversations`), each as its encoded
+    // `ChannelView` in `channel`, in the server's order (`position`), so
+    // a start offline lists them too. They hold no messages and no run:
+    // opening one reads it from the server. A conversation's last entry
+    // (`ConversationView.lastEntryPreview`) rides in the JSON of its row,
+    // here or in `channels.conversation`.
+    //
+    // Runs and the send queue are kept: the table starts empty and the
+    // next channel list load fills it.
+    database.exec(`
+      CREATE TABLE hidden_conversations (
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        channel TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, channel_id)
+      ) STRICT;
+    `);
+  },
 ];
 
 /**

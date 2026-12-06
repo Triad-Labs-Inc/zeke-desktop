@@ -821,6 +821,44 @@ describe("Hiding a conversation", () => {
       }),
   );
 
+  it.effect(
+    "opens a hidden one from the DMs list without bringing it back, until its next message",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, general, messageRoutes } = adaWorld();
+        const [afterHide, viewing, back] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            messageRoutes.post(withGrace, grace, "Before hiding");
+            yield* channels.refresh;
+            yield* channels.select(ada.id, engine, general.id);
+            yield* channels.hideConversation(ada.id, engine, withGrace.id);
+            const hidden = yield* channels.view;
+            yield* channels.select(ada.id, engine, withGrace.id);
+            const opened = yield* channels.view;
+            messageRoutes.post(withGrace, grace, "Still there?");
+            // The live notice of a message in a channel the list lacks.
+            yield* channels.refresh;
+            return [hidden, opened, yield* channels.view] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          afterHide.workspace?.hiddenConversations?.map((entry) => entry.id),
+          [withGrace.id],
+        );
+        // On screen, still out of the list Home shows, and not remembered.
+        assert.strictEqual(viewing.workspace?.selectedChannelId, withGrace.id);
+        assert.strictEqual(viewing.workspace?.viewedChannel?.id, withGrace.id);
+        assert.notInclude(titlesOf(viewing), "Grace");
+        // Its next message brings it back to the list, still on screen.
+        assert.include(titlesOf(back), "Grace");
+        assert.isNull(back.workspace?.viewedChannel ?? null);
+        assert.strictEqual(back.workspace?.selectedChannelId, withGrace.id);
+        assert.deepStrictEqual(back.workspace?.hiddenConversations, []);
+      }),
+  );
+
   it.effect("ignores a late hide answer: the list loaded after it decides", () =>
     Effect.gen(function* () {
       const { world, engine, withGrace, messageRoutes } = adaWorld();

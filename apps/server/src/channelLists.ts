@@ -41,30 +41,30 @@ export const toConversation = (conversation: ConversationOfMember): Conversation
     conversation.lastEntryAt === null ? null : DateTime.fromDateUnsafe(conversation.lastEntryAt),
   isNotes: conversation.isNotes,
   isFavorite: conversation.isFavorite,
+  lastEntryPreview: conversation.lastEntryPreview,
 });
 
 /**
- * Reads the member's channels and conversations, the two at once, then the
- * conversations they can reach that the list leaves out, and answers them
- * as their `ChannelList`.
+ * Reads the member's channels and the conversations they can reach, the
+ * two at once, and answers them as their `ChannelList`: the conversations
+ * in their list, and those out of it (hidden), both as ids
+ * (`unlistedConversationIds`) and in full for the DMs list
+ * (`hiddenConversations`). One read of the conversations, so none is in
+ * both or in neither.
  */
 export const channelListResponse = (member: WorkspaceMember) =>
   Effect.gen(function* () {
-    const conversationsService = yield* Conversations;
-    const [channels, conversations] = yield* Effect.all(
-      [(yield* Channels).list(member), conversationsService.list(member)],
+    const [channels, directory] = yield* Effect.all(
+      [(yield* Channels).list(member), (yield* Conversations).directory(member)],
       { concurrency: "unbounded" },
-    );
-    const unlisted = yield* conversationsService.unlisted(
-      member,
-      conversations.map((conversation) => conversation.id),
     );
     return yield* encodeChannelList(
       {
         _tag: "ChannelList",
         channels: channels.map(toChannel),
-        conversations: conversations.map(toConversation),
-        unlistedConversationIds: [...unlisted],
+        conversations: directory.listed.map(toConversation),
+        unlistedConversationIds: directory.hidden.map((conversation) => conversation.id),
+        hiddenConversations: directory.hidden.map(toConversation),
       },
       privateResponse,
     );

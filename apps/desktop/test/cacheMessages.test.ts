@@ -111,7 +111,7 @@ const openFile = () => {
   const filePath = prepareCacheFile(folder, cacheFileName(ada));
   const database = openCacheDatabase(filePath);
   database.replaceWorkspaces([{ id: engine, name: "Analytical Engine", role: "member" }]);
-  database.replaceChannels(engine, [general]);
+  database.replaceChannels(engine, [general], []);
   return { filePath, database };
 };
 
@@ -785,6 +785,7 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      DROP TABLE hidden_conversations;
       ALTER TABLE channels DROP COLUMN is_favorite;
       ALTER TABLE workspaces DROP COLUMN icon_version;
       ALTER TABLE channels DROP COLUMN slack;
@@ -2251,9 +2252,11 @@ describe('layout 20: "Keep messages"', () => {
     reopened.replaceWorkspaces([
       { id: engine, name: "Analytical Engine", role: "member", messageRetention: "1y" },
     ]);
-    reopened.replaceChannels(engine, [
-      { ...general, messageRetention: { own: "30d", keep: "30d" } },
-    ]);
+    reopened.replaceChannels(
+      engine,
+      [{ ...general, messageRetention: { own: "30d", keep: "30d" } }],
+      [],
+    );
     assert.deepStrictEqual(reopened.workspaces(), [
       { id: engine, name: "Analytical Engine", role: "member", messageRetention: "1y" },
     ]);
@@ -2268,23 +2271,27 @@ describe('layout 20: "Keep messages"', () => {
 describe("favorites and Shared channels in the cache", () => {
   it("keeps each channel's star and Slack Connect mark across a reopen", () => {
     const { filePath, database } = openFile();
-    database.replaceChannels(engine, [
-      {
-        ...general,
-        isFavorite: true,
-        slack: { channelName: "general", shared: true, synced: true },
-      },
-    ]);
+    database.replaceChannels(
+      engine,
+      [
+        {
+          ...general,
+          isFavorite: true,
+          slack: { channelName: "general", shared: true, synced: true },
+        },
+      ],
+      [],
+    );
     database.close();
     const reopened = openCacheDatabase(filePath);
     const [cached] = reopened.channels(engine);
     assert.isTrue(cached?.isFavorite);
     assert.isTrue(cached?.slack?.shared);
     // Unstarred: saved as 0, read as not starred.
-    reopened.replaceChannels(engine, [{ ...general, isFavorite: false }]);
+    reopened.replaceChannels(engine, [{ ...general, isFavorite: false }], []);
     assert.isFalse(reopened.channels(engine)[0]?.isFavorite);
     // Not said (an older list): left out of the view.
-    reopened.replaceChannels(engine, [general]);
+    reopened.replaceChannels(engine, [general], []);
     assert.notProperty(reopened.channels(engine)[0] ?? {}, "isFavorite");
     reopened.close();
   });
@@ -2334,7 +2341,7 @@ describe("a cached run past its channel's retention", () => {
 
   it("is dropped whole while it holds a message past the cutoff, and kept for forever", () => {
     const { database } = openFile();
-    database.replaceChannels(engine, [general, notes]);
+    database.replaceChannels(engine, [general, notes], []);
     database.saveMessages(engine, generalId, newestOf([writtenAt(1, 50), writtenAt(2, 150)]));
     database.saveMessages(
       engine,
@@ -2344,10 +2351,11 @@ describe("a cached run past its channel's retention", () => {
     // Everything is kept forever: the workspace and the channel say nothing.
     assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
     // The channel keeps 30 days; the notes follow the workspace, forever.
-    database.replaceChannels(engine, [
-      { ...general, messageRetention: { own: "30d", keep: "30d" } },
-      notes,
-    ]);
+    database.replaceChannels(
+      engine,
+      [{ ...general, messageRetention: { own: "30d", keep: "30d" } }, notes],
+      [],
+    );
     assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), [generalId]);
     assert.isUndefined(database.newestMessages(engine, generalId, 50));
     assert.isTrue(database.hasDroppedRuns());
@@ -2368,9 +2376,11 @@ describe("a cached run past its channel's retention", () => {
     database.replaceWorkspaces([
       { id: engine, name: "Analytical Engine", role: "member", messageRetention: "30d" },
     ]);
-    database.replaceChannels(engine, [
-      { ...general, messageRetention: { own: null, keep: "30d" } },
-    ]);
+    database.replaceChannels(
+      engine,
+      [{ ...general, messageRetention: { own: null, keep: "30d" } }],
+      [],
+    );
     database.saveMessages(engine, generalId, newestOf([writtenAt(1, 50), writtenAt(2, 150)]));
     // The workspace keeps them forever now; its channels were not listed again.
     database.replaceWorkspaces([
@@ -2379,9 +2389,11 @@ describe("a cached run past its channel's retention", () => {
     assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
     assert.lengthOf(cachedMessages(database.newestMessages(engine, generalId, 50)), 2);
     // Shorter again: the run goes, whatever the stale keep says.
-    database.replaceChannels(engine, [
-      { ...general, messageRetention: { own: null, keep: "forever" } },
-    ]);
+    database.replaceChannels(
+      engine,
+      [{ ...general, messageRetention: { own: null, keep: "forever" } }],
+      [],
+    );
     database.replaceWorkspaces([
       { id: engine, name: "Analytical Engine", role: "member", messageRetention: "7d" },
     ]);
@@ -2391,7 +2403,11 @@ describe("a cached run past its channel's retention", () => {
 
   it("is kept while what is past the cutoff is deleted, or newer than it", () => {
     const { database } = openFile();
-    database.replaceChannels(engine, [{ ...general, messageRetention: { own: "7d", keep: "7d" } }]);
+    database.replaceChannels(
+      engine,
+      [{ ...general, messageRetention: { own: "7d", keep: "7d" } }],
+      [],
+    );
     const parent = writtenAt(1, 50);
     database.saveMessages(
       engine,
@@ -2416,7 +2432,7 @@ describe("a cached run past its channel's retention", () => {
 
   it("is kept while what is past the cutoff is a history line, which the server keeps", () => {
     const { database } = openFile();
-    database.replaceChannels(engine, [general, notes]);
+    database.replaceChannels(engine, [general, notes], []);
     database.replaceWorkspaces([
       { id: engine, name: "Analytical Engine", role: "member", messageRetention: "7d" },
     ]);
@@ -2439,7 +2455,11 @@ describe("a cached run past its channel's retention", () => {
 
   it("is kept while what is past the cutoff is a Slack link's line, which the server keeps", () => {
     const { database } = openFile();
-    database.replaceChannels(engine, [{ ...general, messageRetention: { own: "7d", keep: "7d" } }]);
+    database.replaceChannels(
+      engine,
+      [{ ...general, messageRetention: { own: "7d", keep: "7d" } }],
+      [],
+    );
     const line: PlacedMessage = {
       ...writtenAt(1, 50),
       author: null,

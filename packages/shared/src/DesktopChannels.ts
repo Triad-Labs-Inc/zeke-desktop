@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import {
   ChannelVisibility,
+  ConversationLastEntryPreview,
   ConversationSlack,
   ConversationSlackPerson,
   SlackHistory,
@@ -62,6 +63,11 @@ export const ConversationView = Schema.Struct({
   isNotes: Schema.Boolean,
   /** When its newest entry was saved, or `null` while it has none. */
   lastEntryAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  /**
+   * Its last entry for the DMs list (`Conversation.lastEntryPreview`),
+   * `null` for none; left out by a server or cache from before it.
+   */
+  lastEntryPreview: Schema.optionalKey(Schema.NullOr(ConversationLastEntryPreview)),
 });
 
 export type ConversationView = typeof ConversationView.Type;
@@ -219,6 +225,14 @@ export const WorkspaceChannelsView = Schema.Struct({
    */
   channels: Schema.Array(ChannelView),
   /**
+   * The conversations the person can reach that the list leaves out (they
+   * hid them), newest entry first, as channels with `conversation` set:
+   * the DMs list shows them after the listed ones by date, never Home.
+   * Selecting one views it (`viewedChannel`) without bringing it back to
+   * the list; its next message does. Left out reads as none.
+   */
+  hiddenConversations: Schema.optionalKey(Schema.Array(ChannelView)),
+  /**
    * The channel on screen: `viewedChannel`'s id while there is one, else
    * the one the person last chose in this workspace if they are still in
    * it, else "general", else the first, else `null`.
@@ -226,7 +240,8 @@ export const WorkspaceChannelsView = Schema.Struct({
   selectedChannelId: Schema.NullOr(Schema.String),
   /**
    * A public channel the person opened from Browse without joining it, or
-   * `null`. While it is set, it is the channel on screen although it is
+   * a hidden conversation opened from the DMs list (`hiddenConversations`),
+   * or `null`. While it is set, it is the channel on screen although it is
    * not in `channels`: the person reads it, and the window offers "Join"
    * in place of the text box. It is not remembered. It goes away when the
    * person selects a channel of their own, joins it (it is then in

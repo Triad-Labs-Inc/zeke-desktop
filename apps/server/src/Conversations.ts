@@ -2,12 +2,13 @@ import {
   addConversationPeople,
   type ChannelAccess,
   type ConversationCandidateDetails,
+  type ConversationDirectory,
   type ConversationOfMember,
   type Database,
   findConversation,
   hideConversation,
   listConversationCandidates,
-  listConversationsOf,
+  listConversationDirectory,
   listUnlistedConversationIds,
   type PeopleAddedToConversation,
   startConversation,
@@ -82,10 +83,15 @@ type PeopleFailure =
 export class Conversations extends Context.Service<
   Conversations,
   {
-    /** The conversations in the member's list: their notes first, then by newest entry. */
-    readonly list: (
+    /**
+     * The conversations the member can reach for the DMs list, split into
+     * those in their list (their notes first, then by newest entry) and
+     * those they hid, each with its last entry
+     * (`listConversationDirectory`).
+     */
+    readonly directory: (
       member: WorkspaceMember,
-    ) => Effect.Effect<ReadonlyArray<ConversationOfMember>, WorkspacesUnavailable>;
+    ) => Effect.Effect<ConversationDirectory, WorkspacesUnavailable>;
 
     /**
      * The conversations with an entry that the member can reach and that
@@ -136,7 +142,7 @@ export class Conversations extends Context.Service<
    * workspaces' answer, as `Channels.unavailable` does.
    */
   static readonly unavailable = Conversations.of({
-    list: () => Effect.fail(workspacesUnavailable),
+    directory: () => Effect.fail(workspacesUnavailable),
     unlisted: () => Effect.fail(workspacesUnavailable),
     candidates: () => Effect.fail(workspacesUnavailable),
     find: () => Effect.fail(workspacesUnavailable),
@@ -150,7 +156,8 @@ export class Conversations extends Context.Service<
     const run = runOn(database);
 
     return Conversations.of({
-      list: (member) => run(listConversationsOf(member)).pipe(Effect.catchTags(databaseFailures)),
+      directory: (member) =>
+        run(listConversationDirectory(member)).pipe(Effect.catchTags(databaseFailures)),
 
       unlisted: (member, listedIds) =>
         run(listUnlistedConversationIds(member, listedIds)).pipe(

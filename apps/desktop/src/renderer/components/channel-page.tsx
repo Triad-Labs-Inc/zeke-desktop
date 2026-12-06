@@ -207,8 +207,14 @@ export function ChannelPage({
     })
       ? conversation
       : undefined;
+  // A hidden conversation opened from the DMs list is on screen but not in
+  // the list: Star and Hide act on the list only, so neither shows until its
+  // next message brings it back to Home.
+  const isListed =
+    channel !== undefined && (shown?.channels.some((each) => each.id === channel.id) ?? false);
   const hideable =
     conversation !== undefined &&
+    isListed &&
     canHideConversation({ isNotes: conversation.conversation.isNotes })
       ? conversation
       : undefined;
@@ -345,7 +351,7 @@ export function ChannelPage({
           ) : null}
           <FavoriteButton
             entry={entry}
-            channel={channel?.isInChannel === true ? channel : undefined}
+            channel={channel?.isInChannel === true && isListed ? channel : undefined}
             channels={channels}
           />
         </div>

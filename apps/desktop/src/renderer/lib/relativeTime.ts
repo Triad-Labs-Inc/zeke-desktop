@@ -36,3 +36,52 @@ export function relativeTime(then: number, now: number): string {
   }
   return `on ${formatDay(new Date(then).toISOString())}`;
 }
+
+// The DMs list writes month first ("Nov 24"), as its design does.
+const weekdayFormat = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const monthDayFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const monthDayYearFormat = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+/** Midnight starting `date`'s calendar day, in this computer's time zone. */
+const startOfDay = (date: Date) =>
+  new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+
+/**
+ * When `then` was, seen at `now` (both epoch milliseconds), as short as
+ * the DMs list's rows write it: "now" under a minute, "2m", "3h" earlier
+ * today, "Yesterday", the weekday ("Mon") within the last week, "Nov 24"
+ * this year, then "Nov 24, 2025". A time in the future (a clock moved
+ * back) reads as "now".
+ */
+export function shortRelativeTime(then: number, now: number): string {
+  const elapsed = now - then;
+  if (elapsed < minute) {
+    return "now";
+  }
+  if (elapsed < hour) {
+    return `${Math.floor(elapsed / minute)}m`;
+  }
+  const thenDate = new Date(then);
+  const nowDate = new Date(now);
+  const today = startOfDay(nowDate);
+  if (then >= today) {
+    return `${Math.floor(elapsed / hour)}h`;
+  }
+  const yesterday = new Date(nowDate);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (isSameDay(thenDate, yesterday)) {
+    return "Yesterday";
+  }
+  const weekAgo = new Date(nowDate);
+  weekAgo.setDate(weekAgo.getDate() - 6);
+  if (then >= startOfDay(weekAgo)) {
+    return weekdayFormat.format(thenDate);
+  }
+  return thenDate.getFullYear() === nowDate.getFullYear()
+    ? monthDayFormat.format(thenDate)
+    : monthDayYearFormat.format(thenDate);
+}

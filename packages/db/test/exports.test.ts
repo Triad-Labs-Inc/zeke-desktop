@@ -208,6 +208,7 @@ describe("@zeke/db exports", () => {
       "listChannelSequences",
       "listChannelsOf",
       "listConversationCandidates",
+      "listConversationDirectory",
       "listConversationsOf",
       "listCustomEmoji",
       "listDueSlackChannelsReads",

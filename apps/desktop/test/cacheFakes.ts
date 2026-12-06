@@ -130,10 +130,27 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 24, as an app before
+ * the DMs list's hidden conversations (`hidden_conversations`) left it.
+ */
+export const toLayout24 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP TABLE hidden_conversations;
+      PRAGMA user_version = 24;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 23, as an app before
  * favorites (`channels.is_favorite`) left it.
  */
 export const toLayout23 = (filePath: string) => {
+  toLayout24(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

@@ -16,6 +16,7 @@ export {
   channelPath,
   ChannelVisibility,
   Conversation,
+  ConversationLastEntryPreview,
   ConversationPerson,
   ConversationSlack,
   ConversationSlackPerson,

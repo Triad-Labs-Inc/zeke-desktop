@@ -45,6 +45,12 @@ interface PendingRemovals {
    * noted by `saveChannels` before it writes, as for the workspaces.
    */
   readonly keepOnly: Map<string, ReadonlySet<string>>;
+  /**
+   * The only hidden conversations to keep, by workspace: the server's
+   * conversations out of the list, from `keepOnlyChannels`. A channel
+   * list's save replaces them itself.
+   */
+  readonly keepOnlyHidden: Map<string, ReadonlySet<string>>;
   /** Removed rows may still be in the write-ahead log: truncate it. */
   checkpoint: boolean;
 }
@@ -70,6 +76,7 @@ export const makePendingRemovals = () => {
       workspaces: new Set(),
       channels: new Map(),
       keepOnly: new Map(),
+      keepOnlyHidden: new Map(),
       checkpoint: false,
     };
     pending.set(accountId, created);
@@ -113,6 +120,7 @@ export const makePendingRemovals = () => {
     noteChannelList: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
       const removals = of(accountId);
       removals.keepOnly.set(workspaceId, kept);
+      removals.keepOnlyHidden.delete(workspaceId);
       const removedHere = removals.channels.get(workspaceId);
       for (const channelId of kept) {
         removedHere?.delete(channelId);
@@ -134,9 +142,24 @@ export const makePendingRemovals = () => {
       }
     },
 
-    /** Notes the removal of every channel of the workspace but `kept` (`keepOnlyChannels`). */
-    keepOnlyChannels: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
-      of(accountId).keepOnly.set(workspaceId, kept);
+    /**
+     * Notes the removal of every channel of the workspace but `kept`, and,
+     * with `keptHidden`, of every hidden conversation but those
+     * (`keepOnlyChannels`).
+     */
+    keepOnlyChannels: (
+      accountId: string,
+      workspaceId: string,
+      kept: ReadonlySet<string>,
+      keptHidden?: ReadonlySet<string>,
+    ) => {
+      const removals = of(accountId);
+      removals.keepOnly.set(workspaceId, kept);
+      if (keptHidden === undefined) {
+        removals.keepOnlyHidden.delete(workspaceId);
+      } else {
+        removals.keepOnlyHidden.set(workspaceId, keptHidden);
+      }
     },
 
     /** Notes the removal of a channel. */
@@ -245,10 +268,18 @@ export const makePendingRemovals = () => {
         removals.channels.delete(workspaceId);
       }
       for (const [workspaceId, channelIds] of removals.keepOnly) {
-        if (database.keepOnlyChannels(workspaceId, Array.from(channelIds))) {
+        const hiddenIds = removals.keepOnlyHidden.get(workspaceId);
+        if (
+          database.keepOnlyChannels(
+            workspaceId,
+            Array.from(channelIds),
+            hiddenIds === undefined ? undefined : Array.from(hiddenIds),
+          )
+        ) {
           removed();
         }
         removals.keepOnly.delete(workspaceId);
+        removals.keepOnlyHidden.delete(workspaceId);
       }
     },
   };

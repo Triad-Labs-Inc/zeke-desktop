@@ -357,6 +357,11 @@ export const installChannelRoutes = (server: FakeServer) => {
       conversationView(workspace, conversation, userId),
     ),
     unlistedConversationIds: unlistedFor(workspace, userId),
+    hiddenConversations: unlistedFor(workspace, userId)
+      .map((id) => channels.find((channel) => channel.id === id))
+      .filter((channel) => channel !== undefined)
+      .toSorted((left, right) => activityOf(right) - activityOf(left))
+      .map((conversation) => conversationView(workspace, conversation, userId)),
   });
 
   /** The channels and conversations `GET channel-sequences` lists for `userId`. */

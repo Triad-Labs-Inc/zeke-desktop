@@ -3,7 +3,12 @@ import { type ReactNode, useState } from "react";
 import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import { type Location, sameLocation } from "../lib/navigationHistory.ts";
-import { type ChannelsController, channelsOf, type WorkspaceChannels } from "../lib/useChannels.ts";
+import {
+  type ChannelsController,
+  channelsOf,
+  knownChannelOf,
+  type WorkspaceChannels,
+} from "../lib/useChannels.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
@@ -44,10 +49,8 @@ function recentName(
           ? "Members"
           : undefined;
   }
-  const channel =
-    shown?.channels.find((candidate) => candidate.id === location.channelId) ??
-    (shown?.viewedChannel?.id === location.channelId ? shown.viewedChannel : undefined);
-  return channel === undefined || channel === null ? undefined : placeName(channel, viewerId);
+  const channel = knownChannelOf(shown, location.channelId);
+  return channel === undefined ? undefined : placeName(channel, viewerId);
 }
 
 /**

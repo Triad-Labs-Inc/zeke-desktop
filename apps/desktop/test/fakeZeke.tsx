@@ -544,8 +544,9 @@ export function stubZeke(
     answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
     /**
      * Whether `selectChannel` selects the channel asked for when it is
-     * listed, as the main process does (`Channels.ts`), and changes
-     * nothing otherwise; by default it answers as any other call.
+     * listed, or views a direct message hidden from Home, as the main
+     * process does (`Channels.ts`), and changes nothing otherwise; by
+     * default it answers as any other call.
      */
     selectsListedChannels?: boolean;
     /**
@@ -1024,6 +1025,19 @@ export function stubZeke(
           ...currentChannels,
           workspace: { ...shown, selectedChannelId: channelId },
         };
+      } else if (
+        options.selectsListedChannels === true &&
+        shown !== null &&
+        shown.accountId === accountId &&
+        shown.workspaceId === workspaceId
+      ) {
+        const hidden = shown.hiddenConversations?.find((channel) => channel.id === channelId);
+        if (hidden !== undefined) {
+          currentChannels = {
+            ...currentChannels,
+            workspace: { ...shown, selectedChannelId: channelId, viewedChannel: hidden },
+          };
+        }
       }
       return respondChannels("selectChannel", accountId, workspaceId, channelId);
     },

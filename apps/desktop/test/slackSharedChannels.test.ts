@@ -507,7 +507,7 @@ describe("Slack Connect shared channels in desktop main & IPC", () => {
             },
           },
         };
-        db1.replaceChannels(workspaceId, [sharedChannel]);
+        db1.replaceChannels(workspaceId, [sharedChannel], []);
         db1.close();
 
         // Reopen and verify sharedInvite survived while transient history was dropped.

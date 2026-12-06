@@ -160,6 +160,30 @@ const decodeChannelRetention = unusableOnFailure(
   Schema.decodeUnknownSync(Schema.NullOr(ChannelRetentionView)),
 );
 const encodeConversation = Schema.encodeSync(ConversationView);
+const encodeChannelView = Schema.encodeSync(ChannelView);
+
+/**
+ * Each conversation's preview among `views` by its id: when its newest
+ * entry was saved, and the words of its preview. A channel, or a
+ * conversation with no preview, is not in it.
+ */
+const previewsOf = (views: ReadonlyArray<ChannelView>) => {
+  const previews = new Map<
+    string,
+    { readonly lastEntryAt: number | null; readonly text: string }
+  >();
+  for (const view of views) {
+    const preview = view.conversation?.lastEntryPreview;
+    if (view.conversation !== null && preview !== undefined && preview !== null) {
+      previews.set(view.id, {
+        lastEntryAt: view.conversation.lastEntryAt?.epochMilliseconds ?? null,
+        text: preview.text,
+      });
+    }
+  }
+  return previews;
+};
+
 const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
 /**
@@ -433,6 +457,19 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
        FROM channels WHERE channel_id = ? AND workspace_id = ?`,
     ),
     deleteChannelsOf: database.prepare("DELETE FROM channels WHERE workspace_id = ?"),
+    hiddenConversations: database.prepare(
+      "SELECT channel FROM hidden_conversations WHERE workspace_id = ? ORDER BY position",
+    ),
+    saveHiddenConversation: database.prepare(
+      `INSERT INTO hidden_conversations (workspace_id, channel_id, position, channel)
+       VALUES (?, ?, ?, ?)`,
+    ),
+    deleteHiddenConversationsOf: database.prepare(
+      "DELETE FROM hidden_conversations WHERE workspace_id = ?",
+    ),
+    deleteHiddenConversation: database.prepare(
+      "DELETE FROM hidden_conversations WHERE workspace_id = ? AND channel_id = ?",
+    ),
     deleteChannel: database.prepare(
       "DELETE FROM channels WHERE channel_id = ? AND workspace_id = ?",
     ),
@@ -618,6 +655,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       statements.dropRun.run(textOf(row["runId"]));
     }
     statements.deleteChannelsOf.run(workspaceId);
+    statements.deleteHiddenConversationsOf.run(workspaceId);
     return Number(statements.deleteWorkspace.run(workspaceId).changes) > 0;
   };
 
@@ -654,6 +692,36 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     }
     return removed;
   };
+
+  /** The person's cached channels in the workspace (`channels`). */
+  const readChannels = (workspaceId: string): ReadonlyArray<ChannelView> =>
+    decodeChannels(
+      statements.channels
+        .all(workspaceId)
+        .map(({ slack, messageRetention, isFavorite, ...row }) => ({
+          ...row,
+          // NULL: not said (a row from before favorites); the view leaves it out.
+          ...(isFavorite === null || isFavorite === undefined
+            ? {}
+            : { isFavorite: isFavorite === 1 }),
+          isGeneral: row["isGeneral"] === 1,
+          isInChannel: row["isInChannel"] === 1,
+          isCreator: row["isCreator"] === 1,
+          conversation: jsonColumn(row["conversation"]),
+          // NULL: unlinked channel, conversation, or not said; the view leaves it out.
+          ...(slack === null || slack === undefined ? {} : { slack: jsonColumn(slack) }),
+          // NULL: a conversation, or not said; the view leaves it out.
+          ...(messageRetention === null || messageRetention === undefined
+            ? {}
+            : { messageRetention: jsonColumn(messageRetention) }),
+        })),
+    );
+
+  /** The workspace's cached hidden conversations (`hiddenConversations`). */
+  const readHiddenConversations = (workspaceId: string): ReadonlyArray<ChannelView> =>
+    decodeChannels(
+      statements.hiddenConversations.all(workspaceId).map((row) => jsonColumn(row["channel"])),
+    );
 
   return {
     close: () => database.close(),
@@ -749,41 +817,63 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      * The channels the person is in, and their conversations, in the
      * server's order; empty when none are cached.
      */
-    channels: (workspaceId: string): ReadonlyArray<ChannelView> =>
-      decodeChannels(
-        statements.channels
-          .all(workspaceId)
-          .map(({ slack, messageRetention, isFavorite, ...row }) => ({
-            ...row,
-            // NULL: not said (a row from before favorites); the view leaves it out.
-            ...(isFavorite === null || isFavorite === undefined
-              ? {}
-              : { isFavorite: isFavorite === 1 }),
-            isGeneral: row["isGeneral"] === 1,
-            isInChannel: row["isInChannel"] === 1,
-            isCreator: row["isCreator"] === 1,
-            conversation: jsonColumn(row["conversation"]),
-            // NULL: unlinked channel, conversation, or not said; the view leaves it out.
-            ...(slack === null || slack === undefined ? {} : { slack: jsonColumn(slack) }),
-            // NULL: a conversation, or not said; the view leaves it out.
-            ...(messageRetention === null || messageRetention === undefined
-              ? {}
-              : { messageRetention: jsonColumn(messageRetention) }),
-          })),
-      ),
+    channels: readChannels,
+
+    /**
+     * The conversations the person hid that the DMs list shows, as last
+     * saved with the channels, in the server's order; empty when none are
+     * cached.
+     */
+    hiddenConversations: readHiddenConversations,
 
     /**
      * Makes the channels of `workspaceId` `channels`, a list the server
      * just answered: each row is updated in place (keeping its run) or
-     * added, and a channel no longer in it goes with its messages. Nothing
-     * happens when the workspace is not cached: it is gone, or its list
-     * has not been saved yet, and a channel list must not bring back what
-     * a clean-up removed. Returns whether it removed anything.
+     * added, and a channel no longer in it goes with its messages; and its
+     * hidden conversations `hiddenConversations`, in their own table. A
+     * conversation's preview whose words changed while its newest entry
+     * did not (its last message was edited or deleted), or that is gone,
+     * and a hidden conversation that is gone count as text put over older
+     * text (`takeTextOverwritten`). Nothing happens when the
+     * workspace is not cached: it is gone, or its list has not been saved
+     * yet, and a channel list must not bring back what a clean-up removed.
+     * Returns whether it removed anything.
      */
-    replaceChannels: (workspaceId: string, channels: ReadonlyArray<ChannelView>) =>
+    replaceChannels: (
+      workspaceId: string,
+      channels: ReadonlyArray<ChannelView>,
+      hiddenConversations: ReadonlyArray<ChannelView>,
+    ) =>
       inTransaction(database, () => {
         if (statements.hasWorkspace.get(workspaceId) === undefined) {
           return false;
+        }
+        const hiddenBefore = readHiddenConversations(workspaceId);
+        const previewsBefore = previewsOf([...readChannels(workspaceId), ...hiddenBefore]);
+        const previewsAfter = previewsOf([...channels, ...hiddenConversations]);
+        for (const [channelId, before] of previewsBefore) {
+          const after = previewsAfter.get(channelId);
+          if (
+            after === undefined ||
+            (after.lastEntryAt === before.lastEntryAt && after.text !== before.text)
+          ) {
+            textOverwritten = true;
+          }
+        }
+        const hiddenIds = new Set(hiddenConversations.map((conversation) => conversation.id));
+        // A hidden conversation that leaves the table leaves its people's
+        // names in the write-ahead log too.
+        if (hiddenBefore.some((conversation) => !hiddenIds.has(conversation.id))) {
+          textOverwritten = true;
+        }
+        statements.deleteHiddenConversationsOf.run(workspaceId);
+        for (const [position, conversation] of hiddenConversations.entries()) {
+          statements.saveHiddenConversation.run(
+            workspaceId,
+            conversation.id,
+            position,
+            JSON.stringify(encodeChannelView(conversation)),
+          );
         }
         const removed = deleteChannelsNotIn(
           workspaceId,
@@ -831,11 +921,29 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     /**
      * Takes away the workspace's cached channels that `channelIds` does
      * not name, with their messages: the server just said the person is
-     * in only those. Adds nothing (the ids carry no channel's fields).
-     * Returns whether it removed anything.
+     * in only those. With `hiddenIds`, the conversations the server says
+     * they can still reach out of the list, a cached hidden conversation
+     * it does not name goes too. Adds nothing (the ids carry no channel's
+     * fields). Returns whether it removed anything.
      */
-    keepOnlyChannels: (workspaceId: string, channelIds: ReadonlyArray<string>) =>
-      inTransaction(database, () => deleteChannelsNotIn(workspaceId, new Set(channelIds))),
+    keepOnlyChannels: (
+      workspaceId: string,
+      channelIds: ReadonlyArray<string>,
+      hiddenIds?: ReadonlyArray<string>,
+    ) =>
+      inTransaction(database, () => {
+        let removed = deleteChannelsNotIn(workspaceId, new Set(channelIds));
+        if (hiddenIds !== undefined) {
+          const kept = new Set(hiddenIds);
+          for (const conversation of readHiddenConversations(workspaceId)) {
+            if (!kept.has(conversation.id)) {
+              statements.deleteHiddenConversation.run(workspaceId, conversation.id);
+              removed = true;
+            }
+          }
+        }
+        return removed;
+      }),
 
     /** The newest `limit` cached messages of the channel, oldest first. */
     /**
@@ -1164,9 +1272,11 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      */
     forgetChannel: (workspaceId: string, channelId: string) =>
       inTransaction(database, () => {
+        const hiddenRemoved =
+          Number(statements.deleteHiddenConversation.run(workspaceId, channelId).changes) > 0;
         const run = runOf(workspaceId, channelId);
         if (run === undefined) {
-          return false;
+          return hiddenRemoved;
         }
         statements.dropRun.run(run.runId);
         statements.deleteChannel.run(channelId, workspaceId);

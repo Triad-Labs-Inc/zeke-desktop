@@ -410,6 +410,21 @@ describe("the conversation routes", () => {
             pair,
           );
           assert.deepStrictEqual(hidden.unlistedConversationIds, [pair]);
+          // The DMs list gets it in full, with its last entry; Mary, who did
+          // not hide it, lists it as usual, with the same preview.
+          const hiddenEntry = hidden.hiddenConversations?.find((entry) => entry.id === pair);
+          assert.deepStrictEqual(hiddenEntry?.lastEntryPreview, {
+            kind: "message",
+            text: "hello",
+            authorName: team.mary.user.name,
+            isSelf: false,
+          });
+          const marysList = yield* listOf(team, team.mary);
+          assert.deepStrictEqual(marysList.hiddenConversations, []);
+          assert.strictEqual(
+            marysList.conversations.find((entry) => entry.id === pair)?.lastEntryPreview?.isSelf,
+            true,
+          );
           const sequences = yield* expectJson(
             yield* read(team, team.linus, channelSequencesPath(team.workspaceId)),
             200,

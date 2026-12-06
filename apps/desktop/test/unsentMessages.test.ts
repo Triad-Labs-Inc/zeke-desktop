@@ -195,6 +195,7 @@ const seed = (cache: Cache["Service"]) =>
       engine,
       [channel(generalId, "general"), channel(designId, "design")],
       [],
+      [],
     );
   });
 
@@ -348,7 +349,7 @@ describe("the send queue", () => {
             yield* seed(cache);
             // `designId` stands for a conversation hidden on another computer.
             yield* cache.queueUnsent(unsent(1, designId));
-            yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], [designId]);
+            yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], [designId], []);
             const listed = yield* cache.unsentMessages(ada);
             // No list saved since: these answers count.
             const saves = yield* cache.channelSaves(ada, engine);
@@ -2100,7 +2101,7 @@ describe("the queue and recovery", () => {
             return [failed, yield* cache.unsentMessages(ada), keptNow] as const;
           }),
         [],
-        28,
+        29,
       );
       assert.strictEqual(afterFailure.length, 2);
       // Kept while its queue was nowhere else on the disk.
