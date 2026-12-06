@@ -541,9 +541,9 @@ function NewLine() {
 function DayHeading({ label }: { label: string }) {
   return (
     <h2 className="flex items-center gap-3 pt-6 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase">
-      <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
       {label}
-      <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
     </h2>
   );
 }
@@ -885,7 +885,7 @@ const MessageRow = memo(function MessageRow({
             </time>
           </>
         )}
-        <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
           {startsGroup && !isEditing ? (
             <p className="flex min-w-0 items-baseline gap-2">
               {slackAuthor === null ? (
@@ -1587,7 +1587,7 @@ const DeletedRow = memo(function DeletedRow({
         >
           <TrashIcon className="size-[15px]" />
         </span>
-        <div data-message-body="" className="flex max-w-[720px] min-w-0 flex-1 flex-col">
+        <div data-message-body="" className="flex min-w-0 flex-1 flex-col">
           <p className="flex h-8 items-center text-muted-foreground">{deletedMessageText}</p>
           {openThreadId === null ? null : (
             <ThreadLine
@@ -1709,7 +1709,7 @@ const UnsentRow = memo(function UnsentRow({
             <span aria-hidden="true" className="w-8 shrink-0" />
           </>
         )}
-        <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
           {startsGroup ? (
             <p className="flex min-w-0 items-baseline gap-2">
               <span className="truncate font-semibold">{authorName}</span>
