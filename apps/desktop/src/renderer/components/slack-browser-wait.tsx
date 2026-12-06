@@ -6,6 +6,33 @@ import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 
+/** Whether the Slack view is waiting on the browser or finishing for `purpose`. */
+export function isWaitingForSlack(
+  view: SlackWorkspace | undefined,
+  purpose: "workspace" | "own",
+): boolean {
+  return (
+    view !== undefined &&
+    view.connectingPurpose === purpose &&
+    (view.connecting === "waiting" || view.connecting === "finishing")
+  );
+}
+
+/** Cancels a pending Slack connect in the browser (opening or waiting) for `purpose`. */
+export function cancelPendingSlack(
+  view: SlackWorkspace | undefined,
+  slack: SlackController,
+  purpose: "workspace" | "own",
+): void {
+  if (
+    view !== undefined &&
+    view.connectingPurpose === purpose &&
+    (view.connecting === "opening" || view.connecting === "waiting")
+  ) {
+    void slack.act(() => window.zeke.cancelSlackConnect());
+  }
+}
+
 /**
  * A Slack connection waiting for the browser, in the canvas's style: the
  * waiting pill, the code Slack's page shows when Zeke did not open by
@@ -31,6 +58,9 @@ export function SlackBrowserWait({
   const finishing = view.connecting === "finishing";
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (finishing || code.trim() === "") {
+      return;
+    }
     void slack.act(() => window.zeke.pasteSlackCode(code, purpose));
   };
   return (

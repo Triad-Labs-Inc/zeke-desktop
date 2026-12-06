@@ -1,4 +1,3 @@
-import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
 import { ArrowLeftRightIcon, CheckIcon } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
@@ -8,22 +7,27 @@ import type {
   WorkspaceSetupController,
   WorkspaceSetupOrigin,
 } from "../lib/onboarding.ts";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, usableAccounts } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
-import { type SlackController, type SlackWorkspace, slackOf } from "../lib/useSlack.ts";
+import {
+  connectedSlackOf,
+  type SlackController,
+  type SlackWorkspace,
+  slackOf,
+} from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { activeAccountIdOf, findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
 import { NotRememberedNote } from "./sign-in.tsx";
-import { SlackBrowserWait } from "./slack-browser-wait.tsx";
+import { cancelPendingSlack, isWaitingForSlack, SlackBrowserWait } from "./slack-browser-wait.tsx";
 import { SlackChannelPicker } from "./slack-channel-picker.tsx";
 import { SlackColorMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
-import { noAccountReason } from "./workspace-form.tsx";
+import { createWorkspaceDescription, noAccountReason } from "./workspace-form.tsx";
 import { ZekeMark } from "./zeke-mark.tsx";
 
 /**
@@ -66,22 +70,25 @@ export function WorkspaceSetupFlow({
       }
       controller.end();
     };
-    const view = slackOf(slack.view, setup.accountId, setup.workspaceId);
-    if (view !== undefined && view.connection?.workspace?.status === "connected") {
+    const connected = connectedSlackOf(slack.view, setup.accountId, setup.workspaceId);
+    if (connected !== undefined) {
       return (
         <SlackChannelPicker
-          view={view}
+          view={connected}
           slack={slack}
           zekeGeneralId={zekeGeneralOf(channels, setup)?.id}
           onDone={finish}
         />
       );
     }
+    const view = slackOf(slack.view, setup.accountId, setup.workspaceId);
     return <ConnectSlackStep view={view} slack={slack} onSkip={finish} />;
   }
   const origin = setup?.origin ?? "first";
+  const activeAccountId = activeAccountIdOf(workspaces.view) ?? "";
   return (
     <NameStep
+      key={activeAccountId}
       origin={origin}
       accounts={accounts}
       workspaces={workspaces}
@@ -142,9 +149,7 @@ function NameStep({
 }) {
   const titleId = useId();
   const fieldId = useId();
-  const usable = (accounts.view?.accounts ?? []).filter(
-    (account) => account.status !== "signed-out",
-  );
+  const usable = usableAccounts(accounts.view);
   const activeId = activeAccountIdOf(workspaces.view);
   const activeAccount = usable.find((account) => account.id === activeId) ?? usable[0];
   const accountId = activeAccount?.status === "signed-in" ? activeAccount.id : undefined;
@@ -172,19 +177,17 @@ function NameStep({
     setSubmitted(true);
     setPending(true);
     // Held before asking: the main process selects the new workspace,
-    // which would otherwise end onboarding before step 2.
-    controller.begin(origin);
-    let answer: WorkspacesViewEncoded | undefined;
-    const created = await workspaces.act(async () => {
-      answer = await window.zeke.createWorkspace(accountId, name);
-      return answer;
-    });
-    const entry = created ? findSelectedEntry(answer) : undefined;
+    // which would otherwise end onboarding before step 2. The attempt token
+    // ignores this reply if Back or an account switch ended setup meanwhile.
+    const attempt = controller.begin(origin, accountId);
+    const answer = await workspaces.actView(() => window.zeke.createWorkspace(accountId, name));
+    const entry =
+      answer !== undefined && answer.notice === null ? findSelectedEntry(answer) : undefined;
     if (entry !== undefined) {
-      controller.created(origin, entry);
+      controller.created(attempt, entry);
     } else if (origin === "first") {
       // The first-workspace screen shows this same step again.
-      controller.end();
+      controller.end(attempt);
     }
     if (mounted.current) {
       setPending(false);
@@ -196,9 +199,7 @@ function NameStep({
       <SetupProgress step={1} label="Workspace" />
       <div className="flex flex-col gap-1.5">
         <OnboardingTitle id={titleId}>Name your workspace</OnboardingTitle>
-        <p className="text-muted-foreground">
-          A place for your team and its agents. You can rename it later.
-        </p>
+        <p className="text-muted-foreground">{createWorkspaceDescription}</p>
       </div>
       <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4 text-left">
         <div className="flex flex-col gap-1.5">
@@ -247,7 +248,7 @@ function NameStep({
         </div>
       ) : (
         <div>
-          <Button variant="ghost" onClick={controller.end}>
+          <Button variant="ghost" onClick={() => controller.end()}>
             Back
           </Button>
         </div>
@@ -279,16 +280,11 @@ function ConnectSlackStep({
 }) {
   const titleId = useId();
   const connection = view?.connection ?? null;
-  const waiting =
-    view !== undefined &&
-    view.connectingPurpose === "workspace" &&
-    (view.connecting === "waiting" || view.connecting === "finishing");
+  const waiting = isWaitingForSlack(view, "workspace");
   const connect = (accountId: string, workspaceId: string) =>
     slack.act(() => window.zeke.connectSlack(accountId, workspaceId));
   const skip = () => {
-    if (waiting && view.connecting === "waiting") {
-      void slack.act(() => window.zeke.cancelSlackConnect());
-    }
+    cancelPendingSlack(view, slack, "workspace");
     onSkip();
   };
 
@@ -321,8 +317,10 @@ function ConnectSlackStep({
         </p>
       ) : connection === null ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-muted-foreground">Zeke could not reach the server to check Slack.</p>
-          <Button variant="outline" onClick={() => slack.act(() => window.zeke.reloadSlack())}>
+          <p role="alert" className="text-muted-foreground">
+            Zeke could not reach the server to check Slack.
+          </p>
+          <Button variant="outline" onClick={() => slack.act(() => window.zeke.refreshSlack())}>
             Try again
           </Button>
         </div>

@@ -1237,6 +1237,7 @@ const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
           await call();
           return true;
         },
+        actView: (call) => call(),
       }}
       workspaces={controller(twoWorkspacesWith(workspaceId))}
       accounts={{
@@ -1382,6 +1383,7 @@ const adminPage = (slack: SlackViewEncoded) => (
           await call();
           return true;
         },
+        actView: (call) => call(),
       }}
       workspaces={controller({
         ...twoWorkspacesWith(engineId),

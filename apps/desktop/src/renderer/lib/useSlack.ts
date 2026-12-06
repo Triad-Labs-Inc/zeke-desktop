@@ -54,3 +54,13 @@ export function slackOf(
 /** Whether the selected workspace is connected to Slack, as the view says. */
 export const isSlackConnected = (view: SlackViewEncoded | undefined) =>
   view?.workspace?.connection?.workspace?.status === "connected";
+
+/** The workspace's Slack view, only when connected to Slack. */
+export function connectedSlackOf(
+  view: SlackViewEncoded | undefined,
+  accountId: string,
+  workspaceId: string,
+): SlackWorkspace | undefined {
+  const workspace = slackOf(view, accountId, workspaceId);
+  return workspace?.connection?.workspace?.status === "connected" ? workspace : undefined;
+}

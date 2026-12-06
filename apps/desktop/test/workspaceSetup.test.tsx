@@ -388,6 +388,38 @@ describe("Connect Slack", () => {
     expect(await within(card).findByRole("button", { name: "Connect Slack" })).toBeTruthy();
   });
 
+  it("ignores Enter in Paste code when empty or while finishing", async () => {
+    const waiting = slackView({ connecting: "waiting" });
+    const { zeke, user } = startFirstWorkspace({
+      slack: waiting,
+    });
+    const card = await createBabbage(user);
+    const input = await within(card).findByRole("textbox", { name: "Paste code" });
+    await user.type(input, "   {Enter}");
+    expect(zeke.slackCalls.some((call) => call.name === "pasteSlackCode")).toBe(false);
+
+    await user.clear(input);
+    await user.type(input, "abc-123");
+    act(() => zeke.pushSlack(slackView({ connecting: "finishing" })));
+    await user.type(input, "{Enter}");
+    expect(zeke.slackCalls.some((call) => call.name === "pasteSlackCode")).toBe(false);
+  });
+
+  it("uses refreshSlack and role=alert when Slack is unreachable", async () => {
+    const unreachable = slackView({ status: "unreachable", connection: null });
+    const { zeke, user } = startFirstWorkspace({
+      slack: unreachable,
+      answerSlack: { refreshSlack: slackView() },
+    });
+    const card = await createBabbage(user);
+    expect(within(card).getByRole("alert").textContent).toBe(
+      "Zeke could not reach the server to check Slack.",
+    );
+    await user.click(within(card).getByRole("button", { name: "Try again" }));
+    expect(zeke.slackCalls).toContainEqual({ name: "refreshSlack", arguments: [] });
+    expect(await within(card).findByRole("button", { name: "Connect Slack" })).toBeTruthy();
+  });
+
   it("says so when Slack is not set up on the server, with Skip still there", async () => {
     const { user } = startFirstWorkspace({
       slack: slackView({ connection: { available: false, workspace: null, account: null } }),
@@ -666,15 +698,95 @@ describe("Choose channels to bring into Zeke", () => {
     expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
     expect(zeke.slackCalls.some((call) => call.name === "linkSlackChannel")).toBe(false);
   });
+
+  it("does not auto-select an archived #general", async () => {
+    const { card } = await reachPicker(
+      {},
+      connected({ tab: channelsTab([row("general", { isArchived: true }), row("random")]) }),
+    );
+    expect(card.querySelector('[data-channel="general"]')).toBeNull();
+    expect(within(card).getByText("0 selected")).toBeTruthy();
+  });
+
+  it("keeps #general selected for retry when slackLinkChoices fails instead of creating a second general", async () => {
+    const { zeke, user, card } = await reachPicker({
+      channels: emptyChannels,
+    });
+    vi.spyOn(window.zeke, "slackLinkChoices").mockResolvedValueOnce({
+      kind: "failed",
+      notice: "Server unavailable.",
+      canRetry: true,
+    });
+    await user.click(within(card).getByRole("button", { name: "Sync 1 channel & open workspace" }));
+    expect((await within(card).findByRole("alert")).textContent).toContain("#general");
+    expect(within(card).getByText("1 selected")).toBeTruthy();
+    expect(zeke.slackCalls.some((call) => call.name === "linkSlackChannel")).toBe(false);
+  });
+
+  it("shows errors while waiting for the DM browser connection", async () => {
+    const problem = "That code has expired or was already used.";
+    const { zeke, user, card } = await reachPicker({
+      answerSlack: {
+        linkSlackChannel: connected(),
+        connectOwnSlack: {
+          ...connected({}, { connecting: "waiting", connectingPurpose: "own" }),
+          notice: problem,
+        },
+      },
+    });
+    await user.click(within(card).getByRole("button", { name: "Sync 1 channel & open workspace" }));
+    expect(await within(card).findByText("Waiting for browser")).toBeTruthy();
+    expect(within(card).getByRole("alert").textContent).toBe(problem);
+    expect(zeke.slackCalls.some((call) => call.name === "connectOwnSlack")).toBe(true);
+  });
+
+  it("cancels Slack connect when Skip is clicked while connecting is opening", async () => {
+    const opening = slackView({ connecting: "opening" });
+    const { zeke, user } = startFirstWorkspace({
+      slack: opening,
+      answerSlack: { cancelSlackConnect: slackView() },
+      channels: zekeChannels("c-general"),
+    });
+    const card = await createBabbage(user);
+    await user.click(within(card).getByRole("button", { name: "Skip for now — go to #general" }));
+    expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
+    expect(zeke.slackCalls).toContainEqual({ name: "cancelSlackConnect", arguments: [] });
+  });
+
+  it("ignores a late createWorkspace reply after Back was clicked", async () => {
+    const createReply = Promise.withResolvers<WorkspacesViewEncoded>();
+    const zeke = stubZeke({
+      view: emptyView,
+    });
+    window.zeke.createWorkspace = () => createReply.promise;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sign in to Zeke" });
+    act(() => zeke.push({ ...emptyView, signIn: "waiting" }));
+    act(() => {
+      zeke.push(oneAccount);
+      zeke.pushWorkspaces(adaIn(engine, { id: "w-notes", name: "notes", role: "member" }));
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Create a workspace" }));
+    await user.type(screen.getByRole("textbox", { name: "Workspace name" }), "Babbage");
+    await user.click(screen.getByRole("button", { name: "Create workspace" }));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("region", { name: "Choose where to start" })).toBeTruthy();
+
+    await act(async () => createReply.resolve(created()));
+    expect(
+      screen.queryByRole("heading", { name: "Bring your Slack channels into Zeke" }),
+    ).toBeNull();
+    expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
+  });
 });
 
 describe("nextWorkspaceSetup", () => {
   const slackStep: WorkspaceSetup = {
     stage: "slack",
-    origin: "first",
     accountId: adaAccount.id,
     workspaceId: newId,
-    workspaceName: "Babbage",
   };
   const grace = { ...graceAccount, status: "signed-in" } as const;
 
@@ -695,8 +807,16 @@ describe("nextWorkspaceSetup", () => {
     ).toBe(slackStep);
   });
 
-  it("ends when Settings opens, the account signs out or switches, or the workspace goes", () => {
+  it("ends when Settings opens, an invite finishes joining, the account signs out or switches, or the workspace goes", () => {
     expect(nextWorkspaceSetup(slackStep, oneAccount, created(), true)).toBeNull();
+    expect(
+      nextWorkspaceSetup(slackStep, oneAccount, created(), false, {
+        status: "joined",
+        workspaceName: "Babbage",
+        role: "member",
+        alreadyMember: false,
+      }),
+    ).toBeNull();
     expect(nextWorkspaceSetup(slackStep, emptyView, emptyWorkspaces, false)).toBeNull();
     expect(
       nextWorkspaceSetup(
@@ -712,9 +832,22 @@ describe("nextWorkspaceSetup", () => {
     ).toBeNull();
   });
 
-  it("keeps naming while an account can create, whatever is selected", () => {
-    const naming: WorkspaceSetup = { stage: "name", origin: "launcher" };
+  it("keeps naming while the same account can create, and ends if the active account switches", () => {
+    const naming: WorkspaceSetup = {
+      stage: "name",
+      origin: "launcher",
+      accountId: adaAccount.id,
+      attempt: 1,
+    };
     expect(nextWorkspaceSetup(naming, oneAccount, adaIn(engine), false)).toBe(naming);
     expect(nextWorkspaceSetup(naming, emptyView, emptyWorkspaces, false)).toBeNull();
+    expect(
+      nextWorkspaceSetup(
+        naming,
+        { ...emptyView, accounts: [adaAccount, grace] },
+        { ...emptyWorkspaces, activeAccountId: grace.id },
+        false,
+      ),
+    ).toBeNull();
   });
 });

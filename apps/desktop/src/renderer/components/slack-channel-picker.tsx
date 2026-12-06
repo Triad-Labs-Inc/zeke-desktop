@@ -1,11 +1,10 @@
-import type { SlackViewEncoded } from "@zeke/shared";
 import { HashIcon, LockIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { type SlackController, type SlackWorkspace, slackOf } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { Notice } from "./notice.tsx";
 import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
-import { SlackBrowserWait } from "./slack-browser-wait.tsx";
+import { cancelPendingSlack, isWaitingForSlack, SlackBrowserWait } from "./slack-browser-wait.tsx";
 import type { SlackChannelRow } from "./slack-channel-rows.tsx";
 import { SlackColorMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -69,7 +68,6 @@ export function SlackChannelPicker({
   onDone: () => void;
 }) {
   const titleId = useId();
-  const listId = useId();
   const dmLabelId = useId();
   const dmHelpId = useId();
   const { accountId, workspaceId } = view;
@@ -94,9 +92,9 @@ export function SlackChannelPicker({
   });
 
   const rows = (tab?.channels ?? []).filter((row) => !row.isArchived);
-  // #general starts ticked, once, the first time the list has it unlinked.
+  // #general starts ticked, once, the first time the visible list has it unlinked.
   // Adjusted during the render, so the first paint already shows it.
-  const generalRow = tab?.channels.find(isSlackGeneral);
+  const generalRow = rows.find(isSlackGeneral);
   const [generalSeen, setGeneralSeen] = useState(false);
   if (!generalSeen && generalRow !== undefined) {
     setGeneralSeen(true);
@@ -113,7 +111,7 @@ export function SlackChannelPicker({
   );
   const toLink = [...selected.values()].filter((entry) => !linkedNow.has(entry.id));
   const count = toLink.length;
-  const ownWaiting = view.connectingPurpose === "own" && view.connecting !== "idle";
+  const ownWaiting = isWaitingForSlack(view, "own");
   const dmState = view.connection?.dmSync?.state;
 
   // False once the picker is gone, so a slow channel link loop does not
@@ -126,13 +124,15 @@ export function SlackChannelPicker({
     };
   }, []);
 
+  const finishPicker = useEffectEvent(onDone);
+
   // The browser asked Slack for the DM scopes: once the finish turned DM
   // sync on, into the workspace.
   useEffect(() => {
     if (phase === "dms" && !ownWaiting && dmState === "active") {
-      onDone();
+      finishPicker();
     }
-  }, [phase, ownWaiting, dmState, onDone]);
+  }, [phase, ownWaiting, dmState]);
 
   const toggle = (row: SlackChannelRow, on: boolean) =>
     setSelected((current) => {
@@ -142,14 +142,16 @@ export function SlackChannelPicker({
       return next;
     });
 
-  const targetFor = async (row: SlackChannelRow): Promise<LinkTarget> => {
+  const targetFor = async (row: SlackChannelRow): Promise<LinkTarget | null> => {
     if (!isSlackGeneral(row)) {
       return { kind: "new" };
     }
     if (zekeGeneralId !== undefined) {
       return { kind: "existing", channelId: zekeGeneralId };
     }
-    // The channel list has not loaded yet: the server's own choices say.
+    // The channel list has not loaded yet: ask the server for Zeke's #general.
+    // Never fall back to `{ kind: "new" }` on failure — that would create a
+    // second `general-2` channel while setup opens the unlinked `#general`.
     const choices = await window.zeke
       .slackLinkChoices(accountId, workspaceId, row.id)
       .catch((error: unknown) => {
@@ -160,17 +162,19 @@ export function SlackChannelPicker({
       choices?.kind === "choices"
         ? choices.channels.find((channel) => channel.name === "general")
         : undefined;
-    return general === undefined ? { kind: "new" } : { kind: "existing", channelId: general.id };
+    return general === undefined ? null : { kind: "existing", channelId: general.id };
   };
 
   /** Links one row; `true` when the server took it. */
   const link = async (row: SlackChannelRow) => {
     const target = await targetFor(row);
-    let answer: SlackViewEncoded | undefined;
-    const ok = await slack.act(async () => {
-      answer = await window.zeke.linkSlackChannel(accountId, workspaceId, row.id, target);
-      return answer;
-    });
+    if (target === null) {
+      return false;
+    }
+    const answer = await slack.actView(() =>
+      window.zeke.linkSlackChannel(accountId, workspaceId, row.id, target),
+    );
+    const ok = answer !== undefined && answer.notice === null;
     // A refused link is no error to the call: it is the tab's failure for the row.
     const failed =
       slackOf(answer, accountId, workspaceId)?.channels?.linkFailures.some(
@@ -182,11 +186,10 @@ export function SlackChannelPicker({
   const startDms = async () => {
     setProblem(null);
     if (canStartDmsNow(view)) {
-      let answer: SlackViewEncoded | undefined;
-      const ok = await slack.act(async () => {
-        answer = await window.zeke.startSlackDmSync(accountId, workspaceId);
-        return answer;
-      });
+      const answer = await slack.actView(() =>
+        window.zeke.startSlackDmSync(accountId, workspaceId),
+      );
+      const ok = answer !== undefined && answer.notice === null;
       const failure = slackOf(answer, accountId, workspaceId)?.dmSyncFailure ?? null;
       if (!mounted.current) {
         return;
@@ -235,9 +238,7 @@ export function SlackChannelPicker({
   };
 
   const openWorkspace = () => {
-    if (ownWaiting) {
-      void slack.act(() => window.zeke.cancelSlackConnect());
-    }
+    cancelPendingSlack(view, slack, "own");
     onDone();
   };
 
@@ -258,7 +259,7 @@ export function SlackChannelPicker({
           slack={slack}
           problem={problem ?? slack.notice}
           waiting={ownWaiting}
-          onTryAgain={() => void startDms()}
+          onTryAgain={startDms}
           onOpenWorkspace={openWorkspace}
         />
       ) : (
@@ -266,7 +267,6 @@ export function SlackChannelPicker({
           <div className="flex flex-col gap-2">
             <SearchInput label="Filter channels…" value={query} onValueChange={setQuery} />
             <ChannelList
-              listId={listId}
               tab={tab}
               rows={rows}
               query={query}
@@ -328,7 +328,6 @@ export function SlackChannelPicker({
 }
 
 function ChannelList({
-  listId,
   tab,
   rows,
   query,
@@ -338,7 +337,6 @@ function ChannelList({
   onTryAgain,
   onMore,
 }: {
-  listId: string;
   tab: SlackWorkspace["channels"];
   rows: ReadonlyArray<SlackChannelRow>;
   query: string;
@@ -377,7 +375,6 @@ function ChannelList({
   return (
     <div className="flex flex-col gap-2">
       <ul
-        id={listId}
         aria-label="Slack channels"
         className="flex max-h-[264px] flex-col overflow-y-auto rounded-lg border border-onboarding-border py-1"
       >
@@ -463,11 +460,12 @@ function DmsStep({
   slack: SlackController;
   problem: string | null;
   waiting: boolean;
-  onTryAgain: () => void;
+  onTryAgain: () => Promise<void>;
   onOpenWorkspace: () => void;
 }) {
   return (
     <>
+      <Notice text={problem} />
       {waiting ? (
         <SlackBrowserWait
           view={view}
@@ -485,9 +483,12 @@ function DmsStep({
           <p className="text-muted-foreground">
             Your channels are linked. Direct messages are not syncing yet.
           </p>
-          <Notice text={problem} />
           <div>
-            <Button variant="outline" onClick={onTryAgain}>
+            <Button
+              variant="outline"
+              disabled={view.connecting === "opening" || view.switchingDmSync}
+              onClick={onTryAgain}
+            >
               Try again
             </Button>
           </div>

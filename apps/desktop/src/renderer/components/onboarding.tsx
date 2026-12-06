@@ -3,14 +3,10 @@ import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import type { OnboardingScreen, WorkspaceSetupController } from "../lib/onboarding.ts";
 import { roleName } from "../lib/roles.ts";
-<<<<<<< HEAD
 import { type AccountsController, usableAccounts } from "../lib/useAccounts.ts";
-=======
-import type { AccountsController } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
->>>>>>> 36e988c1 (feat(desktop): add 2-step workspace creation wizard and connected Slack channel picker)
 import type { JoinController } from "../lib/useJoin.ts";
-import { type SlackController, slackOf } from "../lib/useSlack.ts";
+import { connectedSlackOf, type SlackController } from "../lib/useSlack.ts";
 import { hasUnreadIn } from "../lib/useUnread.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { activeAccountIdOf, allWorkspaces, type AccountWorkspace } from "../lib/workspaces.ts";
@@ -71,13 +67,11 @@ export function Onboarding({
   corner: ReactNode;
 }) {
   const joinWithCode = () => onPastingChange(true);
-  const current = setup.setup;
   // The channel picker after Slack connected wants a little more room.
   const wide =
     screen.kind === "setup" &&
-    current?.stage === "slack" &&
-    slackOf(slack.view, current.accountId, current.workspaceId)?.connection?.workspace?.status ===
-      "connected";
+    screen.setup.stage === "slack" &&
+    connectedSlackOf(slack.view, screen.setup.accountId, screen.setup.workspaceId) !== undefined;
   return (
     // Nothing in the corner while Zeke is still starting or loading, so a
     // usual launch does not flash it before the workspace.
@@ -155,15 +149,8 @@ function OnboardingContent({
       // the setup once Create is pressed keeps what was typed.
       return (
         <WorkspaceSetupFlow
-          setup={screen.kind === "setup" ? setup.setup : null}
-          controller={{
-            ...setup,
-            // Created from "Choose where to start": the launcher is done.
-            created: (origin, entry) => {
-              if (origin === "launcher") onLauncherDone();
-              setup.created(origin, entry);
-            },
-          }}
+          setup={screen.kind === "setup" ? screen.setup : null}
+          controller={setup}
           accounts={accounts}
           workspaces={workspaces}
           channels={channels}
@@ -178,7 +165,7 @@ function OnboardingContent({
           workspaces={workspaces}
           unread={unread}
           onJoinWithCode={onJoinWithCode}
-          onCreate={() => setup.begin("launcher")}
+          onCreate={() => setup.begin("launcher", activeAccountIdOf(workspaces.view))}
           onDone={onLauncherDone}
         />
       );

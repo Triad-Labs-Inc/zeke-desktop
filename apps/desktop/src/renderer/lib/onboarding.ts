@@ -1,5 +1,5 @@
 import type { AccountsViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { hasUsableAccount } from "./useAccounts.ts";
 import type { PendingInvite } from "./useJoin.ts";
 import {
@@ -70,6 +70,7 @@ export function useFreshSignIn(
   accounts: AccountsViewEncoded | undefined,
   workspaces: WorkspacesViewEncoded | undefined,
   invite: PendingInvite | null,
+  setup: WorkspaceSetup | null = null,
 ): { readonly state: FreshSignIn; readonly dismiss: () => void } {
   const [state, setState] = useState<FreshSignIn>("idle");
   const [launcherSelected, setLauncherSelected] = useState<{
@@ -78,15 +79,16 @@ export function useFreshSignIn(
   } | null>(null);
   let next = nextFreshSignIn(state, accounts, workspaces, invite);
   const selected = workspaces?.selected ?? null;
-  // If a workspace in the same account was created or selected while the
-  // launcher was active (for example from the Rail while Settings was open),
-  // leave the launcher immediately before the IPC invoke even resolves.
+  // Once a new workspace is created from the launcher (entering its Slack
+  // step), or another workspace in the same account is selected (for example
+  // from the Rail while Settings was open), leave the launcher immediately.
   if (
     next === "launcher" &&
-    launcherSelected !== null &&
-    selected !== null &&
-    selected.accountId === launcherSelected.accountId &&
-    selected.workspaceId !== launcherSelected.workspaceId
+    (setup?.stage === "slack" ||
+      (launcherSelected !== null &&
+        selected !== null &&
+        selected.accountId === launcherSelected.accountId &&
+        selected.workspaceId !== launcherSelected.workspaceId))
   ) {
     next = "idle";
   }
@@ -115,7 +117,7 @@ export type OnboardingScreen =
   | { readonly kind: "problem"; readonly problem: string }
   | { readonly kind: "create" }
   | { readonly kind: "launcher" }
-  | { readonly kind: "setup" };
+  | { readonly kind: "setup"; readonly setup: WorkspaceSetup };
 
 const couldNotLoad = "Zeke could not load your workspaces.";
 const couldNotConfirm =
@@ -130,7 +132,7 @@ export interface OnboardingInput {
   readonly pasting: boolean;
   readonly fresh: FreshSignIn;
   /** A workspace being set up from the canvas (`useWorkspaceSetup`), or `null`. */
-  readonly setup?: WorkspaceSetup | null;
+  readonly setup: WorkspaceSetup | null;
 }
 
 /**
@@ -150,11 +152,8 @@ export function onboardingScreen(input: OnboardingInput): OnboardingScreen | nul
   // A setup in progress keeps the canvas over the workspace it created,
   // but never over signing in.
   const base =
-    plain?.kind !== "sign-in" &&
-    input.setup !== undefined &&
-    input.setup !== null &&
-    setupShows(input.setup, input.workspaces)
-      ? ({ kind: "setup" } as const)
+    plain?.kind !== "sign-in" && input.setup !== null && setupShows(input.setup, input.workspaces)
+      ? ({ kind: "setup", setup: input.setup } as const)
       : plain;
   if (base === null) {
     return null;
@@ -219,13 +218,18 @@ export type WorkspaceSetupOrigin = "first" | "launcher";
  *   or skips.
  */
 export type WorkspaceSetup =
-  | { readonly stage: "name"; readonly origin: WorkspaceSetupOrigin }
+  | {
+      readonly stage: "name";
+      readonly origin: WorkspaceSetupOrigin;
+      /** Active account when naming started: switching accounts ends setup. */
+      readonly accountId: string | null;
+      /** Monotonic id so a late create reply after Back/reset cannot reopen setup. */
+      readonly attempt: number;
+    }
   | {
       readonly stage: "slack";
-      readonly origin: WorkspaceSetupOrigin;
       readonly accountId: string;
       readonly workspaceId: string;
-      readonly workspaceName: string;
     };
 
 /** Whether the canvas shows `setup` now; a `slack` setup shows only while its workspace is selected. */
@@ -243,21 +247,22 @@ function setupShows(setup: WorkspaceSetup, workspaces: WorkspacesViewEncoded | u
 
 /**
  * The setup after a change of views: it ends for good when Settings
- * opens, no account can be used, another account becomes active, another
- * workspace is selected, or its workspace is gone from a loaded list, so
- * the canvas never holds someone away from their workspaces. Views still
- * loading decide nothing.
+ * opens, an invite finishes joining, no account can be used, another account
+ * becomes active, another workspace is selected, or its workspace is gone
+ * from a loaded list, so the canvas never holds someone away from their
+ * workspaces. Views still loading decide nothing.
  */
 export function nextWorkspaceSetup(
   current: WorkspaceSetup | null,
   accounts: AccountsViewEncoded | undefined,
   workspaces: WorkspacesViewEncoded | undefined,
   settingsOpen: boolean,
+  invite: PendingInvite | null = null,
 ): WorkspaceSetup | null {
   if (current === null) {
     return null;
   }
-  if (settingsOpen) {
+  if (settingsOpen || invite?.status === "joined") {
     return null;
   }
   if (accounts === undefined) {
@@ -266,12 +271,15 @@ export function nextWorkspaceSetup(
   if (!hasUsableAccount(accounts)) {
     return null;
   }
-  if (current.stage === "name" || workspaces === undefined) {
+  if (workspaces === undefined) {
     return current;
   }
   const activeId = activeAccountIdOf(workspaces);
-  if (activeId !== null && activeId !== current.accountId) {
+  if (current.accountId !== null && activeId !== null && activeId !== current.accountId) {
     return null;
+  }
+  if (current.stage === "name") {
+    return current;
   }
   const selected = findSelectedEntry(workspaces);
   if (
@@ -292,12 +300,12 @@ export function nextWorkspaceSetup(
 
 export interface WorkspaceSetupController {
   readonly setup: WorkspaceSetup | null;
-  /** "Name your workspace" opens, or Create was pressed on it. */
-  readonly begin: (origin: WorkspaceSetupOrigin) => void;
-  /** The create answered with `entry` selected: on to "Connect Slack". */
-  readonly created: (origin: WorkspaceSetupOrigin, entry: AccountWorkspace) => void;
+  /** "Name your workspace" opens, or Create was pressed on it; returns its attempt token. */
+  readonly begin: (origin: WorkspaceSetupOrigin, accountId?: string | null) => number;
+  /** The create for `attempt` answered with `entry` selected: on to "Connect Slack". */
+  readonly created: (attempt: number, entry: AccountWorkspace) => void;
   /** Back, a failed create, finishing or skipping: the canvas lets go. */
-  readonly end: () => void;
+  readonly end: (attempt?: number) => void;
 }
 
 /**
@@ -309,27 +317,33 @@ export function useWorkspaceSetup(
   accounts: AccountsViewEncoded | undefined,
   workspaces: WorkspacesViewEncoded | undefined,
   settingsOpen: boolean,
+  invite: PendingInvite | null = null,
 ): WorkspaceSetupController {
   const [setup, setSetup] = useState<WorkspaceSetup | null>(null);
-  const next = nextWorkspaceSetup(setup, accounts, workspaces, settingsOpen);
+  const nextAttempt = useRef(0);
+  const next = nextWorkspaceSetup(setup, accounts, workspaces, settingsOpen, invite);
   if (next !== setup) {
     setSetup(next);
   }
-  const begin = useCallback(
-    (origin: WorkspaceSetupOrigin) => setSetup({ stage: "name", origin }),
-    [],
-  );
-  const created = useCallback(
-    (origin: WorkspaceSetupOrigin, entry: AccountWorkspace) =>
-      setSetup({
-        stage: "slack",
-        origin,
-        accountId: entry.accountId,
-        workspaceId: entry.workspace.id,
-        workspaceName: entry.workspace.name,
-      }),
-    [],
-  );
-  const end = useCallback(() => setSetup(null), []);
+  const begin = useCallback((origin: WorkspaceSetupOrigin, accountId: string | null = null) => {
+    nextAttempt.current += 1;
+    const attempt = nextAttempt.current;
+    setSetup({ stage: "name", origin, accountId, attempt });
+    return attempt;
+  }, []);
+  const created = useCallback((attempt: number, entry: AccountWorkspace) => {
+    setSetup((current) =>
+      current?.stage === "name" && current.attempt === attempt
+        ? { stage: "slack", accountId: entry.accountId, workspaceId: entry.workspace.id }
+        : current,
+    );
+  }, []);
+  const end = useCallback((attempt?: number) => {
+    setSetup((current) =>
+      attempt === undefined || (current?.stage === "name" && current.attempt === attempt)
+        ? null
+        : current,
+    );
+  }, []);
   return { setup: next, begin, created, end };
 }

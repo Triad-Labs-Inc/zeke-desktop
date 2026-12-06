@@ -88,12 +88,6 @@ export function AppShell() {
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
   const settingsOpen = settingsSection !== undefined;
-  // Creating a workspace from the canvas keeps the canvas over it until
-  // its Slack step is done or skipped; Settings opening ends it.
-  const workspaceSetup = useWorkspaceSetup(accounts.view, workspaces.view, settingsOpen);
-  // The Slack step reloads the connection on focus, as Settings › Slack
-  // does, so coming back from the browser shows it connected.
-  const slack = useSlack(settingsSection === "slack" || workspaceSetup.setup?.stage === "slack");
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   const pasteInvite = () => setPastingInvite(true);
@@ -103,7 +97,13 @@ export function AppShell() {
   if (pastingInvite && invite !== null) {
     setPastingInvite(false);
   }
-  const freshSignIn = useFreshSignIn(accounts.view, workspaces.view, invite);
+  // Creating a workspace from the canvas keeps the canvas over it until
+  // its Slack step is done or skipped; Settings opening or joining an invite ends it.
+  const workspaceSetup = useWorkspaceSetup(accounts.view, workspaces.view, settingsOpen, invite);
+  // The Slack step reloads the connection on focus, as Settings › Slack
+  // does, so coming back from the browser shows it connected.
+  const slack = useSlack(settingsSection === "slack" || workspaceSetup.setup?.stage === "slack");
+  const freshSignIn = useFreshSignIn(accounts.view, workspaces.view, invite, workspaceSetup.setup);
   const canvasScreen = onboardingScreen({
     accounts: accounts.view,
     workspaces: workspaces.view,

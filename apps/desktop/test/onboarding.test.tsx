@@ -333,7 +333,7 @@ describe("The onboarding canvas", () => {
       },
     });
     render(<App />);
-    await screen.findByRole("heading", { name: "Create a workspace" });
+    await screen.findByRole("heading", { name: "Name your workspace" });
     expect((await screen.findByRole("alert")).textContent).toBe(
       "You are no longer in Analytical Engine.",
     );
@@ -349,6 +349,7 @@ describe("onboardingScreen", () => {
     hasInvite: false,
     pasting: false,
     fresh: "idle",
+    setup: null,
   } as const;
   const listed = (status: "unreachable" | "unconfirmed" | "loading" | "loaded") => ({
     ...base,
@@ -487,7 +488,7 @@ describe("Settings transitions during onboarding", () => {
     stubZeke({ view: oneAccount, workspaces: adaIn() });
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("heading", { name: "Create a workspace" });
+    await screen.findByRole("heading", { name: "Name your workspace" });
 
     await openAccountsSettings(user);
     await user.click(screen.getByRole("button", { name: "Join with a code" }));
@@ -498,7 +499,7 @@ describe("Settings transitions during onboarding", () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: adaIn() });
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("heading", { name: "Create a workspace" });
+    await screen.findByRole("heading", { name: "Name your workspace" });
 
     await openAccountsSettings(user);
     act(() =>
