@@ -11,19 +11,28 @@ export type DismissalName = "general-solo" | "general-slack";
 const storageKey = (name: DismissalName, accountId: string, workspaceId: string) =>
   `zeke.dismissed.${name}.${accountId}.${workspaceId}`;
 
-export function readDismissed(name: DismissalName, accountId: string, workspaceId: string) {
+/** In-session fallback when `localStorage` refuses writes, so dismissals survive channel switches. */
+const fallbackDismissed = new Set<string>();
+
+function readDismissed(name: DismissalName, accountId: string, workspaceId: string) {
+  const key = storageKey(name, accountId, workspaceId);
+  if (fallbackDismissed.has(key)) {
+    return true;
+  }
   try {
-    return window.localStorage.getItem(storageKey(name, accountId, workspaceId)) === "1";
+    return window.localStorage.getItem(key) === "1";
   } catch {
     return false;
   }
 }
 
 export function rememberDismissed(name: DismissalName, accountId: string, workspaceId: string) {
+  const key = storageKey(name, accountId, workspaceId);
   try {
-    window.localStorage.setItem(storageKey(name, accountId, workspaceId), "1");
+    window.localStorage.setItem(key, "1");
   } catch {
-    // Not remembered: the card shows again after a restart.
+    // Remembered in memory for this run; comes back after a restart.
+    fallbackDismissed.add(key);
   }
 }
 

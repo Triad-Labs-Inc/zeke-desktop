@@ -610,7 +610,7 @@ export function RenameChannelDialog({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogContent className="sm:max-w-md" {...(finalFocus === undefined ? {} : { finalFocus })}>
+      <DialogContent className="sm:max-w-md" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle>Rename channel</DialogTitle>
           <DialogDescription className="wrap-anywhere">

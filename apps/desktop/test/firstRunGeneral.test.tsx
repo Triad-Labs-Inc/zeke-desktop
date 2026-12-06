@@ -12,6 +12,7 @@ import type {
 } from "@zeke/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { rememberDismissed } from "../src/renderer/lib/dismissals.ts";
 import { rosterLine } from "../src/renderer/lib/roster.ts";
 import {
   adaAccount,
@@ -309,11 +310,32 @@ describe("#general for an owner alone in it", () => {
     expect(await screen.findByRole("main", { name: "Slack" })).toBeTruthy();
   });
 
-  it("leaves out the Slack line once the workspace is connected", async () => {
+  it("leaves out the Slack line once the workspace is connected, when Slack is unavailable, or before Slack loads", async () => {
     show({ role: "owner", general, slack: connectedSlack });
     const card = await soloCard();
     expect(within(card).queryByRole("button", { name: "Connect Slack" })).toBeNull();
     expect(card.textContent).not.toContain("Already using Slack?");
+
+    cleanup();
+    show({
+      role: "owner",
+      general,
+      slack: {
+        ...notConnectedSlack,
+        workspace: {
+          ...notConnectedSlack.workspace!,
+          connection: { available: false, workspace: null, account: null },
+        },
+      },
+    });
+    const unavailableCard = await soloCard();
+    expect(within(unavailableCard).queryByRole("button", { name: "Connect Slack" })).toBeNull();
+    expect(unavailableCard.textContent).not.toContain("Already using Slack?");
+
+    cleanup();
+    show({ role: "owner", general, slack: emptySlack });
+    const unloadedCard = await soloCard();
+    expect(within(unloadedCard).queryByRole("button", { name: "Connect Slack" })).toBeNull();
   });
 
   it("stays closed after Dismiss, across a restart, and shows the welcome instead", async () => {
@@ -333,7 +355,7 @@ describe("#general for an owner alone in it", () => {
   });
 
   it("keeps a dismissal to its own workspace", async () => {
-    window.localStorage.setItem(`zeke.dismissed.general-solo.${adaAccount.id}.w-other`, "1");
+    rememberDismissed("general-solo", adaAccount.id, "w-other");
     show({ role: "owner", general });
     expect(await soloCard()).toBeTruthy();
   });
@@ -406,7 +428,7 @@ describe("#general with others in it and no messages yet", () => {
     expect(avatars?.lastElementChild?.textContent).toBe("+2");
   });
 
-  it("leaves guests out of the names, and says 1 other in the singular", async () => {
+  it("leaves other guests out of the names, includes a guest viewer as You, and says 1 other in the singular", async () => {
     show({
       role: "member",
       general: channel("c-general", "general", { memberCount: 4 }),
@@ -419,6 +441,14 @@ describe("#general with others in it and no messages yet", () => {
       await within(await channelPage()).findByText("You, Grace, Linus, and 1 other are here."),
     ).toBeTruthy();
     expect(main().textContent).not.toContain("Gita");
+
+    cleanup();
+    show({
+      role: "guest",
+      general: channel("c-general", "general", { memberCount: 2 }),
+      members: membersView("guest", [member("u-grace", "Grace Hopper", "owner")]),
+    });
+    expect(await within(await channelPage()).findByText("You and Grace are here.")).toBeTruthy();
   });
 
   it("shows the welcome without names while the members list has not loaded", async () => {

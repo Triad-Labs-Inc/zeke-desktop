@@ -13,11 +13,12 @@ import type { LiveViewEncoded, MessagesViewEncoded } from "@zeke/shared";
 import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
-import type {
-  Member,
-  MembersController,
-  MembersPageController,
-  WorkspaceMembers,
+import {
+  type Member,
+  type MembersController,
+  membersOf,
+  type MembersPageController,
+  type WorkspaceMembers,
 } from "../lib/useMembers.ts";
 import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -109,14 +110,7 @@ export function MembersPage({
       void act(() => window.zeke.loadConversationCandidates(accountId, workspaceId));
     }
   }, [needsCandidates, act, accountId, workspaceId]);
-  const current = members.view?.workspace;
-  const shown =
-    current !== null &&
-    current !== undefined &&
-    current.accountId === entry.accountId &&
-    current.workspaceId === entry.workspace.id
-      ? current
-      : undefined;
+  const shown = membersOf(members, entry);
 
   if (shown === undefined || (shown.status === "loading" && shown.members.length === 0)) {
     return (

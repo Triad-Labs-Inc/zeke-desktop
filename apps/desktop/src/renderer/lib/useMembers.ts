@@ -1,6 +1,7 @@
 import type { MembersViewEncoded } from "@zeke/shared";
 import { useCallback } from "react";
 import { type MainProcessActions, useMainProcessView } from "./useMainProcessView.ts";
+import type { AccountWorkspace } from "./workspaces.ts";
 
 export type WorkspaceMembers = NonNullable<MembersViewEncoded["workspace"]>;
 export type Member = WorkspaceMembers["members"][number];
@@ -37,4 +38,22 @@ export function useMembers(): MembersPageController {
     [actView],
   );
   return { view, notice, act, actView };
+}
+
+/**
+ * The members view, only when it is about `entry`, the workspace on screen:
+ * a view the main process has not replaced yet never leaks another workspace's
+ * people.
+ */
+export function membersOf(
+  members: MembersController,
+  entry: AccountWorkspace,
+): WorkspaceMembers | undefined {
+  const current = members.view?.workspace;
+  return current !== null &&
+    current !== undefined &&
+    current.accountId === entry.accountId &&
+    current.workspaceId === entry.workspace.id
+    ? current
+    : undefined;
 }

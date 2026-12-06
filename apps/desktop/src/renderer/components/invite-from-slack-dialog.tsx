@@ -48,6 +48,16 @@ const sameNotInZekeShow = (one: SlackPeopleShow, other: SlackPeopleShow) =>
  * Given `open` and `onOpenChange`, the caller owns whether it is open and
  * shows its own button (#general's Slack strip): no trigger renders then.
  */
+type InviteFromSlackDialogProps = {
+  workspace: WorkspaceMembers;
+  slackWorkspace: SlackWorkspace;
+  slack: SlackController;
+  members: MembersPageController;
+} & (
+  | { open?: undefined; onOpenChange?: undefined }
+  | { open: boolean; onOpenChange: (open: boolean) => void }
+);
+
 export function InviteFromSlackDialog({
   workspace,
   slackWorkspace,
@@ -55,14 +65,7 @@ export function InviteFromSlackDialog({
   members,
   open: openFromCaller,
   onOpenChange,
-}: {
-  workspace: WorkspaceMembers;
-  slackWorkspace: SlackWorkspace;
-  slack: SlackController;
-  members: MembersPageController;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-}) {
+}: InviteFromSlackDialogProps) {
   const [ownOpen, setOwnOpen] = useState(false);
   const controlled = openFromCaller !== undefined;
   const open = openFromCaller ?? ownOpen;

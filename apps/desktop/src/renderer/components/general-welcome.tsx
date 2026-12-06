@@ -1,3 +1,4 @@
+import type { WorkspaceRole } from "@zeke/shared";
 import {
   canCreateChannels,
   canCreateInvite,
@@ -9,13 +10,14 @@ import { useDismissed } from "../lib/dismissals.ts";
 import { firstNameOf, rosterLine } from "../lib/roster.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import type {
-  Member,
-  MembersController,
-  MembersPageController,
-  WorkspaceMembers,
+import {
+  type Member,
+  type MembersController,
+  membersOf,
+  type MembersPageController,
+  type WorkspaceMembers,
 } from "../lib/useMembers.ts";
-import { type SlackController, slackOf } from "../lib/useSlack.ts";
+import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { InviteFromSlackDialog } from "./invite-from-slack-dialog.tsx";
@@ -23,14 +25,18 @@ import { InitialAvatar } from "./person-avatar.tsx";
 import { SlackColorMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 
+/** Whether `role` may see the solo first-run card (and open its Create channel dialog). */
+export const canShowSoloCard = (role: WorkspaceRole) =>
+  canCreateInvite(role, "member") && canCreateChannels(role);
+
 /**
  * What an empty #general shows in place of "No messages yet." For an owner
  * or admin alone in it, a card that points to inviting people and making
- * channels, with a quiet way to Slack while the workspace is not connected;
- * closing it is remembered per account and workspace (`useDismissed`). It
- * stays away from a #general synced with Slack, whose history is on its
- * way. Everyone else, and the owner once someone joins or after closing
- * the card, reads "Welcome to #general" and who is in it.
+ * channels, with a quiet way to Slack when the server supports Slack and the
+ * workspace is not connected yet; closing it is remembered per account and
+ * workspace (`useDismissed`). It stays away from a #general synced with Slack,
+ * whose history is on its way. Everyone else, and the owner once someone joins
+ * or after closing the card, reads "Welcome to #general" and who is in it.
  *
  * Only shown while #general has no messages (the message list's empty
  * state), so it never moves the list's scroll position.
@@ -40,42 +46,42 @@ export function GeneralWelcome({
   channel,
   members,
   canPost,
-  slackConnected,
   onInviteTeammates,
   onCreateChannel,
-  onOpenSlackSettings,
+  onConnectSlack,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   members: MembersController;
   canPost: boolean;
-  /** Whether the workspace is connected to Slack, which hides the card's Slack line. */
-  slackConnected: boolean;
   onInviteTeammates: () => void;
   /** Opens Create channel; `from` takes the focus back when it closes. */
   onCreateChannel: (from: HTMLElement) => void;
-  onOpenSlackSettings?: (() => void) | undefined;
+  /** Opens Settings › Slack; present only when Slack is available, not connected, and manageable. */
+  onConnectSlack?: (() => void) | undefined;
 }) {
-  const role = entry.workspace.role;
-  const canManage = canCreateInvite(role, "member") && canCreateChannels(role);
   const [dismissed, dismiss] = useDismissed("general-solo", entry.accountId, entry.workspace.id);
   // The channel's own count is there as soon as the channel is, so an
   // unloaded members list never reads as "alone".
-  if (channel.memberCount === 1 && canManage && !dismissed && !isSyncedWithSlack(channel)) {
+  if (
+    channel.memberCount === 1 &&
+    canShowSoloCard(entry.workspace.role) &&
+    !dismissed &&
+    !isSyncedWithSlack(channel)
+  ) {
     return (
       <SoloCard
         workspaceName={entry.workspace.name}
-        showSlack={!slackConnected && onOpenSlackSettings !== undefined}
         onDismiss={dismiss}
         onInviteTeammates={onInviteTeammates}
         onCreateChannel={(event) => onCreateChannel(event.currentTarget)}
-        onOpenSlackSettings={onOpenSlackSettings}
+        onConnectSlack={onConnectSlack}
       />
     );
   }
   return (
     <GeneralIntro
-      people={generalPeopleOf(workspaceMembersOf(members, entry))}
+      people={generalPeopleOf(membersOf(members, entry))}
       count={channel.memberCount}
       canPost={canPost}
     />
@@ -84,18 +90,16 @@ export function GeneralWelcome({
 
 function SoloCard({
   workspaceName,
-  showSlack,
   onDismiss,
   onInviteTeammates,
   onCreateChannel,
-  onOpenSlackSettings,
+  onConnectSlack,
 }: {
   workspaceName: string;
-  showSlack: boolean;
   onDismiss: () => void;
   onInviteTeammates: () => void;
   onCreateChannel: (event: MouseEvent<HTMLElement>) => void;
-  onOpenSlackSettings?: (() => void) | undefined;
+  onConnectSlack?: (() => void) | undefined;
 }) {
   const titleId = useId();
   return (
@@ -126,7 +130,7 @@ function SoloCard({
           Create a channel
         </Button>
       </div>
-      {showSlack ? (
+      {onConnectSlack !== undefined ? (
         <>
           <div aria-hidden="true" className="border-t border-onboarding-border" />
           <div className="flex flex-wrap items-center gap-3">
@@ -134,7 +138,7 @@ function SoloCard({
             <p className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
               Already using Slack? Bridge channels whenever you’re ready.
             </p>
-            <Button variant="outline" onClick={() => onOpenSlackSettings?.()}>
+            <Button variant="outline" onClick={onConnectSlack}>
               Connect Slack
             </Button>
           </div>
@@ -209,12 +213,15 @@ export function GeneralSlackStrip({
   entry,
   linkedCount,
   members,
+  slackWorkspace,
   slack,
   pages,
 }: {
   entry: AccountWorkspace;
   linkedCount: number;
   members: MembersPageController;
+  /** The connected Slack view for `entry`. */
+  slackWorkspace: SlackWorkspace;
   slack: SlackController;
   pages: WorkspacePageController;
 }) {
@@ -223,9 +230,8 @@ export function GeneralSlackStrip({
   if (dismissed) {
     return null;
   }
-  const workspace = workspaceMembersOf(members, entry);
-  const slackWorkspace = slackOf(slack.view, entry.accountId, entry.workspace.id);
-  const dialogReady = workspace?.emailEnabled === true && slackWorkspace !== undefined;
+  const workspace = membersOf(members, entry);
+  const dialogReady = workspace?.emailEnabled === true;
   return (
     <div className="shrink-0 px-6 pt-3">
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-onboarding-border bg-sidebar py-2 pr-2 pl-3.5">
@@ -245,7 +251,7 @@ export function GeneralSlackStrip({
           </Button>
         </div>
       </div>
-      {workspace === undefined || slackWorkspace === undefined ? null : (
+      {workspace === undefined ? null : (
         <InviteFromSlackDialog
           workspace={workspace}
           slackWorkspace={slackWorkspace}
@@ -259,27 +265,14 @@ export function GeneralSlackStrip({
   );
 }
 
-/** The members view, only when it is about `entry`. */
-function workspaceMembersOf(
-  members: MembersController,
-  entry: AccountWorkspace,
-): WorkspaceMembers | undefined {
-  const current = members.view?.workspace ?? undefined;
-  return current !== undefined &&
-    current.accountId === entry.accountId &&
-    current.workspaceId === entry.workspace.id
-    ? current
-    : undefined;
-}
-
 /**
- * Who #general holds, as far as the members list says: everyone but
- * guests (who are only there when added) and anyone whose access ended,
- * the person looking first.
+ * Who #general holds, as far as the members list says: everyone always in
+ * #general plus the viewer (a guest can only open #general when explicitly
+ * added), excluding anyone whose access ended, the person looking first.
  */
 function generalPeopleOf(workspace: WorkspaceMembers | undefined): ReadonlyArray<Member> {
   const people = (workspace?.members ?? []).filter(
-    (member) => !member.accessEnded && isAlwaysInGeneral(member.role),
+    (member) => !member.accessEnded && (member.isYou || isAlwaysInGeneral(member.role)),
   );
   return [...people.filter((member) => member.isYou), ...people.filter((member) => !member.isYou)];
 }
