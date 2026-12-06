@@ -1,6 +1,10 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
+import {
+  canBrowseChannels,
+  canCreateChannels,
+  canHideConversation,
+} from "@zeke/shared/workspacePermissions";
 import {
   ChevronRightIcon,
   EllipsisIcon,
@@ -214,6 +218,8 @@ interface RowContext {
 function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowContext }) {
   const { entry, pages, shown, unreadOf } = context;
   const unread = unreadOf(channel.id);
+  const hideable =
+    isConversation(channel) && canHideConversation({ isNotes: channel.conversation.isNotes });
   return (
     <li className="group/row relative">
       <button
@@ -222,7 +228,12 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
           pages.page === "channel" && shown?.selectedChannelId === channel.id ? "page" : undefined
         }
         onClick={() => pages.openChannel(channel.id)}
-        className={pageButtonClass}
+        className={cn(
+          pageButtonClass,
+          // Reserve space for the hover/focus hide button so unread counts stay visible beside it.
+          hideable &&
+            "group-hover/row:pr-7 group-hover/row:not-aria-[current=page]:bg-accent group-focus-within/row:pr-7",
+        )}
       >
         {isConversation(channel) ? (
           <ConversationLabel
@@ -242,7 +253,7 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
           />
         )}
       </button>
-      {isConversation(channel) ? (
+      {hideable ? (
         <HideConversationRowButton
           entry={entry}
           conversation={channel}
