@@ -894,6 +894,58 @@ describe("The Dock's badge with two accounts in one workspace", () => {
         );
       }),
   );
+
+  it.effect(
+    "clears the old account's badge immediately on switch even while its channel lookup is still slow",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, compilers, compilersGeneral } = setup;
+        const adaToken = [...world.server.sessions.keys()][0] ?? "";
+        const graceToken = world.server.addSession(grace);
+        world.file.contents = JSON.stringify({
+          version: 1,
+          accounts: [
+            { ...ada, encryptedToken: sealForTest(adaToken) },
+            { ...grace, encryptedToken: sealForTest(graceToken) },
+          ],
+        });
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // Ada has 1 unread DM in Engine ("An old hello").
+            yield* waitUntil("Ada's initial badge", () => notifier.badges.at(-1) === "1");
+            // Hold Ada's background channel lookup for Compilers (simulating a slow server).
+            const slowLookup = holdRequests(world, `/api/workspaces/${compilers}/channels`, {
+              token: adaToken,
+            });
+            graceWrites(
+              setup,
+              compilers,
+              compilersGeneral,
+              `Ping ${personToken(ada.id)}`,
+              namesAda,
+            );
+            yield* waitUntil("Ada's lookup is in flight", () => slowLookup.held() === 1);
+
+            // Switching to Grace while Ada's lookup is STILL hung clears the Dock badge immediately.
+            yield* (yield* Workspaces).selectAccount(grace.id);
+            yield* waitUntil(
+              "cleared while Ada's lookup is still held",
+              () => notifier.badges.at(-1) === "",
+            );
+            assert.strictEqual(slowLookup.held(), 1);
+
+            // Releasing Ada's obsolete lookup later does not resurrect Ada's badge.
+            slowLookup.release();
+            yield* settleALot;
+            assert.strictEqual(notifier.badges.at(-1), "");
+          }),
+          2,
+        );
+      }),
+  );
 });
 
 describe("The Dock's badge when a place becomes known later", () => {

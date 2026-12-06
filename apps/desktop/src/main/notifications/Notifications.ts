@@ -234,11 +234,24 @@ const makeNotifications = Effect.gen(function* () {
   const readsOut = new Map<string, Deferred.Deferred<ReadAnswer>>();
   const reactionLock = yield* Semaphore.make(1);
   const memory = new Map<string, PlaceMemory>();
-  // Lookups one at a time, so two notices of a channel nobody knows make one request.
-  const placesLock = yield* Semaphore.make(1);
-  // The badge is worked out at most once more while a run is out.
+  // Lookups one at a time per workspace, so two notices of a channel nobody
+  // knows make one request, while a slow lookup for one account never blocks
+  // another account after an account switch.
+  const placesLocks = new Map<string, Semaphore.Semaphore>();
+  const placesLockOf = (accountId: string, workspaceId: string) => {
+    const key = placesKey(accountId, workspaceId);
+    let lock = placesLocks.get(key);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      placesLocks.set(key, lock);
+    }
+    return lock;
+  };
+  const badgeLock = yield* Semaphore.make(1);
+  // The badge is worked out at most once more while a run is out, per account.
   const coalesced = yield* makeCoalesced(scope);
   let lastBadge = "";
+  let badgeAccountId: string | null | undefined = undefined;
   const pendingOpen = yield* Ref.make<PendingOpen | undefined>(undefined);
   let opensAsked = 0;
 
@@ -322,6 +335,9 @@ const makeNotifications = Effect.gen(function* () {
       if (token === undefined) {
         return;
       }
+      if (activeAccountIdOf(yield* workspaces.view) !== accountId) {
+        return;
+      }
       const answer = yield* server.listChannels(token, workspaceId).pipe(Effect.result);
       if (Result.isFailure(answer)) {
         // What was known stays; another try waits for the gap.
@@ -337,7 +353,7 @@ const makeNotifications = Effect.gen(function* () {
         missingAfterLoad: new Set(channelIds.filter((channelId) => !listed.has(channelId))),
         last: { at: now, failed: false },
       };
-    }).pipe(Semaphore.withPermit(placesLock));
+    }).pipe(Semaphore.withPermit(placesLockOf(accountId, workspaceId)));
 
   /**
    * Reads message `sequence` of `key` (the one `messageId` names, when the
@@ -915,37 +931,66 @@ const makeNotifications = Effect.gen(function* () {
       notice.change,
     );
 
-  /** Sets the Dock's badge from `Unread`'s view for the active account, when its number changed. */
-  const updateBadge = Effect.gen(function* () {
+  /**
+   * Computes and applies the Dock's badge from already-known places for
+   * `expectedAccountId`, serialized by `badgeLock` without waiting on slow
+   * channel lookups.
+   */
+  const applyBadgeNow = (expectedAccountId: string | null) =>
+    Effect.gen(function* () {
+      if (activeAccountIdOf(yield* workspaces.view) !== expectedAccountId) {
+        return;
+      }
+      yield* rememberScreen;
+      const { count } = badgeCount(yield* unread.view, knownPlace, expectedAccountId);
+      badgeAccountId = expectedAccountId;
+      const text = badgeText(count);
+      if (text !== lastBadge) {
+        lastBadge = text;
+        yield* notifier.setBadge(text);
+      }
+    }).pipe(Semaphore.withPermit(badgeLock));
+
+  /** Sets the Dock's badge from `Unread`'s view for `expectedAccountId`, looking up unknown places first. */
+  const updateBadgeFor = (expectedAccountId: string | null) =>
+    Effect.gen(function* () {
+      if (activeAccountIdOf(yield* workspaces.view) !== expectedAccountId) {
+        return;
+      }
+      const view = yield* unread.view;
+      yield* rememberScreen;
+      const first = badgeCount(view, knownPlace, expectedAccountId);
+      for (const workspace of first.unknown) {
+        if (activeAccountIdOf(yield* workspaces.view) !== expectedAccountId) {
+          return;
+        }
+        const listed = view.workspaces.find(
+          (candidate) =>
+            candidate.accountId === workspace.accountId &&
+            candidate.workspaceId === workspace.workspaceId,
+        );
+        yield* lookUp(
+          workspace.accountId,
+          workspace.workspaceId,
+          (listed?.channels ?? []).map((channel) => channel.channelId),
+          false,
+        );
+      }
+      yield* applyBadgeNow(expectedAccountId);
+    });
+
+  const applyBadgeForActive = Effect.flatMap(workspaces.view, (view) =>
+    applyBadgeNow(activeAccountIdOf(view)),
+  );
+  const badgeAgain = Effect.gen(function* () {
     const activeAccountId = activeAccountIdOf(yield* workspaces.view);
-    const view = yield* unread.view;
-    yield* rememberScreen.pipe(Semaphore.withPermit(placesLock));
-    const first = badgeCount(view, knownPlace, activeAccountId);
-    for (const workspace of first.unknown) {
-      const listed = view.workspaces.find(
-        (candidate) =>
-          candidate.accountId === workspace.accountId &&
-          candidate.workspaceId === workspace.workspaceId,
-      );
-      yield* lookUp(
-        workspace.accountId,
-        workspace.workspaceId,
-        (listed?.channels ?? []).map((channel) => channel.channelId),
-        false,
-      );
+    if (badgeAccountId !== undefined && activeAccountId !== badgeAccountId) {
+      // Clear or recompute the Dock badge immediately on account switch so the
+      // previous account's badge never lingers behind a slow channel lookup.
+      yield* coalesced("badge:switch", applyBadgeForActive);
     }
-    if (activeAccountIdOf(yield* workspaces.view) !== activeAccountId) {
-      return;
-    }
-    const { count } =
-      first.unknown.length === 0 ? first : badgeCount(view, knownPlace, activeAccountId);
-    const text = badgeText(count);
-    if (text !== lastBadge) {
-      lastBadge = text;
-      yield* notifier.setBadge(text);
-    }
+    yield* coalesced(`badge:${activeAccountId ?? "none"}`, updateBadgeFor(activeAccountId));
   });
-  const badgeAgain = coalesced("badge", updateBadge);
 
   // Run inside the followed services' changes, so the work goes to its
   // own fiber: it never holds up the change that ran it. The badge follows
