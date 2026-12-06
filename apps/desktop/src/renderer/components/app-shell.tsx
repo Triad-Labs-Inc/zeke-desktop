@@ -21,7 +21,7 @@ import { SlackInviteContext } from "./slack-profile.tsx";
 import { canCreateInvite } from "@zeke/shared/workspacePermissions";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
-import { onboardingScreen, useFreshSignIn } from "../lib/onboarding.ts";
+import { onboardingScreen, useFreshSignIn, useWorkspaceSetup } from "../lib/onboarding.ts";
 import { JoinDialog } from "./join.tsx";
 import { AccountMenu } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
@@ -87,8 +87,13 @@ export function AppShell() {
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
-  const slack = useSlack(settingsSection === "slack");
   const settingsOpen = settingsSection !== undefined;
+  // Creating a workspace from the canvas keeps the canvas over it until
+  // its Slack step is done or skipped; Settings opening ends it.
+  const workspaceSetup = useWorkspaceSetup(accounts.view, workspaces.view, settingsOpen);
+  // The Slack step reloads the connection on focus, as Settings › Slack
+  // does, so coming back from the browser shows it connected.
+  const slack = useSlack(settingsSection === "slack" || workspaceSetup.setup?.stage === "slack");
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   const pasteInvite = () => setPastingInvite(true);
@@ -106,6 +111,7 @@ export function AppShell() {
     hasInvite: invite !== null,
     pasting: pastingInvite,
     fresh: freshSignIn.state,
+    setup: workspaceSetup.setup,
   });
   // Remember whether Settings was opened from an active onboarding invite so
   // we don't pop modal JoinDialog over Settings (whose dismissal would discard
@@ -141,6 +147,9 @@ export function AppShell() {
         workspaces={workspaces}
         join={join}
         unread={unread}
+        setup={workspaceSetup}
+        channels={channels}
+        slack={slack}
         onPastingChange={setPastingInvite}
         onLauncherDone={freshSignIn.dismiss}
         banner={outlivedNotices}

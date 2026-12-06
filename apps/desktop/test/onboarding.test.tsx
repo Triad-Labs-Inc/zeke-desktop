@@ -144,15 +144,19 @@ describe("Choose where to start", () => {
     signIn(zeke, adaIn(engine, notes));
 
     await user.click(within(await launcher()).getByRole("button", { name: "Create a workspace" }));
-    expect(screen.getByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Name your workspace" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Join with a code" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Back" }));
     await user.click(within(await launcher()).getByRole("button", { name: "Create a workspace" }));
     await user.type(screen.getByRole("textbox", { name: "Workspace name" }), "Babbage{Enter}");
     expect(zeke.workspaceCalls).toEqual([
       { name: "createWorkspace", arguments: [adaAccount.id, "Babbage"] },
     ]);
-    // Created: the window shows the workspace the main process selected.
+    // Created: step 2 on the canvas, then Skip shows the workspace the
+    // main process selected, not the launcher again.
+    await user.click(await screen.findByRole("button", { name: "Skip for now — go to #general" }));
     expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Choose where to start" })).toBeNull();
   });
 
   it("opens Join with a code, without a ticket icon, and Back returns to the list", async () => {
@@ -292,7 +296,7 @@ describe("The onboarding canvas", () => {
     stubZeke({ view: oneAccount, workspaces: adaIn() });
     render(<App />);
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Create a workspace" }),
+      await screen.findByRole("heading", { level: 1, name: "Name your workspace" }),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Join with a code" })).toBeTruthy();
     expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
@@ -301,7 +305,7 @@ describe("The onboarding canvas", () => {
   it("says sign-ins are not remembered on the create screen too", async () => {
     stubZeke({ view: { ...oneAccount, remembersAccounts: false }, workspaces: adaIn() });
     render(<App />);
-    await screen.findByRole("heading", { name: "Create a workspace" });
+    await screen.findByRole("heading", { name: "Name your workspace" });
     expect(screen.getByText(/cannot keep your sign-ins safely/)).toBeTruthy();
   });
 

@@ -16,7 +16,9 @@ export const createWorkspaceDescription =
  * Why the form cannot create a workspace now, when the active account is not
  * `signed-in`; `null` when it is.
  */
-function noAccountReason(activeAccount: { readonly status: string } | undefined): string | null {
+export function noAccountReason(
+  activeAccount: { readonly status: string } | undefined,
+): string | null {
   if (activeAccount?.status === "signed-in") {
     return null;
   }

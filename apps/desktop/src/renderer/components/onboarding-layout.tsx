@@ -14,19 +14,27 @@ import { cn } from "../lib/utils.ts";
 export function OnboardingLayout({
   banner,
   corner,
+  wide = false,
   children,
 }: {
   /** Outlived notices and unsent-message recovery shown above the card when present. */
   banner?: ReactNode;
   /** The account menu and App status, quiet in the bottom corner. */
   corner?: ReactNode;
+  /** A little more room, for a card with a list to choose from. */
+  wide?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className="relative flex h-screen flex-col bg-onboarding-canvas text-foreground">
       <div aria-hidden="true" className="window-drag h-10 shrink-0" />
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-14">
-        <div className="my-auto flex w-full max-w-[432px] flex-col gap-4 self-center">
+        <div
+          className={cn(
+            "my-auto flex w-full flex-col gap-4 self-center",
+            wide ? "max-w-[460px]" : "max-w-[432px]",
+          )}
+        >
           {banner === undefined || banner === null ? null : (
             <div className="flex flex-col items-center gap-2 text-center empty:hidden">
               {banner}

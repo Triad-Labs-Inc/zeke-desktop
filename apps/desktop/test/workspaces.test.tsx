@@ -212,10 +212,10 @@ describe("The main area", () => {
     expect(screen.getByText("Loading the channels…")).toBeTruthy();
   });
 
-  it("asks to create a workspace when every list loaded empty", async () => {
+  it("asks to name a first workspace when every list loaded empty", async () => {
     stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "loaded"]) });
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Name your workspace" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Workspace name" })).toBeTruthy();
   });
 
@@ -230,7 +230,7 @@ describe("The main area", () => {
     });
     render(<App />);
     expect((await screen.findByRole("status")).textContent).toBe("Loading your workspaces…");
-    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Name your workspace" })).toBeNull();
   });
 
   it("offers Try again, never the create screen, when the active account's list could not load", async () => {
@@ -247,7 +247,7 @@ describe("The main area", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Zeke could not load your workspaces.",
     );
-    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Name your workspace" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Workspace name" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
@@ -265,14 +265,14 @@ describe("The main area", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Zeke could not confirm your account with the server, so it cannot show or create workspaces yet.",
     );
-    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Name your workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create workspace" })).toBeNull();
     // The main process decides to check the account again; the window only asks.
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(zeke.calls).toEqual([]);
     expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
     act(() => zeke.push(oneAccount));
-    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Name your workspace" })).toBeTruthy();
   });
 
   it("offers Try again when the main process did not answer the first ask", async () => {
@@ -290,7 +290,7 @@ describe("The main area", () => {
     expect(screen.queryByText("Loading your workspaces…")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
-    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Name your workspace" })).toBeTruthy();
   });
 
   it("does not paint a slow first answer over a newer pushed view", async () => {
@@ -315,7 +315,7 @@ describe("Creating a workspace", () => {
     const field = await screen.findByRole("textbox", { name: "Workspace name" });
     expect(field.getAttribute("maxlength")).toBe("80");
     expect(screen.queryByRole("radiogroup")).toBeNull();
-    const create = screen.getByRole("button", { name: "Create" });
+    const create = screen.getByRole("button", { name: "Create workspace" });
     expect(isDisabled(create)).toBe(true);
     await user.type(field, "   ");
     expect(isDisabled(create)).toBe(true);
@@ -340,7 +340,7 @@ describe("Creating a workspace", () => {
     const field = await screen.findByRole("textbox", { name: "Workspace name" });
     expect(screen.queryByRole("radiogroup")).toBeNull();
     await user.type(field, "Compilers");
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Create workspace" }));
     expect(zeke.workspaceCalls).toEqual([
       { name: "createWorkspace", arguments: [grace.id, "Compilers"] },
     ]);
@@ -669,7 +669,7 @@ describe("Renaming a workspace", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     act(() => zeke.pushWorkspaces(reloaded));
     // No workspace is left to show: onboarding's create screen, without the rail.
-    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Name your workspace" })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
   });

@@ -1,10 +1,16 @@
 import type { UnreadViewEncoded } from "@zeke/shared";
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
-import type { OnboardingScreen } from "../lib/onboarding.ts";
+import { type ReactNode, useId } from "react";
+import type { OnboardingScreen, WorkspaceSetupController } from "../lib/onboarding.ts";
 import { roleName } from "../lib/roles.ts";
+<<<<<<< HEAD
 import { type AccountsController, usableAccounts } from "../lib/useAccounts.ts";
+=======
+import type { AccountsController } from "../lib/useAccounts.ts";
+import type { ChannelsController } from "../lib/useChannels.ts";
+>>>>>>> 36e988c1 (feat(desktop): add 2-step workspace creation wizard and connected Slack channel picker)
 import type { JoinController } from "../lib/useJoin.ts";
+import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import { hasUnreadIn } from "../lib/useUnread.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { activeAccountIdOf, allWorkspaces, type AccountWorkspace } from "../lib/workspaces.ts";
@@ -26,7 +32,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
-import { createWorkspaceDescription, CreateWorkspaceForm } from "./workspace-form.tsx";
+import { WorkspaceSetupFlow } from "./workspace-setup.tsx";
 import { ZekeMark } from "./zeke-mark.tsx";
 
 /**
@@ -39,6 +45,9 @@ export function Onboarding({
   workspaces,
   join,
   unread,
+  setup,
+  channels,
+  slack,
   onPastingChange,
   onLauncherDone,
   banner,
@@ -49,6 +58,10 @@ export function Onboarding({
   workspaces: WorkspacesController;
   join: JoinController;
   unread: UnreadViewEncoded | undefined;
+  /** Creating a workspace from the canvas: "Name your workspace", then "Connect Slack". */
+  setup: WorkspaceSetupController;
+  channels: ChannelsController;
+  slack: SlackController;
   onPastingChange: (pasting: boolean) => void;
   /** Ends "Choose where to start": a workspace was picked or created, or another account chosen. */
   onLauncherDone: () => void;
@@ -58,12 +71,20 @@ export function Onboarding({
   corner: ReactNode;
 }) {
   const joinWithCode = () => onPastingChange(true);
+  const current = setup.setup;
+  // The channel picker after Slack connected wants a little more room.
+  const wide =
+    screen.kind === "setup" &&
+    current?.stage === "slack" &&
+    slackOf(slack.view, current.accountId, current.workspaceId)?.connection?.workspace?.status ===
+      "connected";
   return (
     // Nothing in the corner while Zeke is still starting or loading, so a
     // usual launch does not flash it before the workspace.
     <OnboardingLayout
       banner={screen.kind === "starting" ? undefined : banner}
       corner={screen.kind === "starting" || screen.kind === "loading" ? undefined : corner}
+      wide={wide}
     >
       <OnboardingContent
         screen={screen}
@@ -71,6 +92,9 @@ export function Onboarding({
         workspaces={workspaces}
         join={join}
         unread={unread}
+        setup={setup}
+        channels={channels}
+        slack={slack}
         onPastingChange={onPastingChange}
         onJoinWithCode={joinWithCode}
         onLauncherDone={onLauncherDone}
@@ -85,6 +109,9 @@ function OnboardingContent({
   workspaces,
   join,
   unread,
+  setup,
+  channels,
+  slack,
   onPastingChange,
   onJoinWithCode,
   onLauncherDone,
@@ -94,6 +121,9 @@ function OnboardingContent({
   workspaces: WorkspacesController;
   join: JoinController;
   unread: UnreadViewEncoded | undefined;
+  setup: WorkspaceSetupController;
+  channels: ChannelsController;
+  slack: SlackController;
   onPastingChange: (pasting: boolean) => void;
   onJoinWithCode: () => void;
   onLauncherDone: () => void;
@@ -120,18 +150,25 @@ function OnboardingContent({
     case "problem":
       return <Problem problem={screen.problem} accounts={accounts} workspaces={workspaces} />;
     case "create":
+    case "setup":
+      // One element for both, so the first-workspace screen turning into
+      // the setup once Create is pressed keeps what was typed.
       return (
-        <CreateFirstWorkspace
+        <WorkspaceSetupFlow
+          setup={screen.kind === "setup" ? setup.setup : null}
+          controller={{
+            ...setup,
+            // Created from "Choose where to start": the launcher is done.
+            created: (origin, entry) => {
+              if (origin === "launcher") onLauncherDone();
+              setup.created(origin, entry);
+            },
+          }}
           accounts={accounts}
           workspaces={workspaces}
-          footer={
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-muted-foreground">Have an invite?</span>
-              <Button variant="outline" onClick={onJoinWithCode}>
-                Join with a code
-              </Button>
-            </div>
-          }
+          channels={channels}
+          slack={slack}
+          onJoinWithCode={onJoinWithCode}
         />
       );
     case "launcher":
@@ -141,6 +178,7 @@ function OnboardingContent({
           workspaces={workspaces}
           unread={unread}
           onJoinWithCode={onJoinWithCode}
+          onCreate={() => setup.begin("launcher")}
           onDone={onLauncherDone}
         />
       );
@@ -189,34 +227,6 @@ function Problem({
   );
 }
 
-/** The signed-in account's first workspace: create one, or join with a code. */
-function CreateFirstWorkspace({
-  accounts,
-  workspaces,
-  onCreated,
-  footer,
-}: {
-  accounts: AccountsController;
-  workspaces: WorkspacesController;
-  onCreated?: () => void;
-  /** Under the hairline: "Join with a code", or Back to "Choose where to start". */
-  footer: ReactNode;
-}) {
-  const titleId = useId();
-  return (
-    <OnboardingCard labelledBy={titleId}>
-      <div className="flex flex-col gap-1.5">
-        <OnboardingTitle id={titleId}>Create a workspace</OnboardingTitle>
-        <p className="text-muted-foreground">{createWorkspaceDescription}</p>
-      </div>
-      <CreateWorkspaceForm accounts={accounts} workspaces={workspaces} onCreated={onCreated} />
-      <OnboardingDivider />
-      {footer}
-      <NotRememberedNote accounts={accounts} />
-    </OnboardingCard>
-  );
-}
-
 /**
  * "Choose where to start", after a fresh sign-in whose account is in two
  * or more workspaces: one click opens a workspace. The account it is for
@@ -227,32 +237,18 @@ function ChooseWhereToStart({
   workspaces,
   unread,
   onJoinWithCode,
+  onCreate,
   onDone,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
   unread: UnreadViewEncoded | undefined;
   onJoinWithCode: () => void;
+  /** "Create a workspace": the setup's "Name your workspace", with Back to here. */
+  onCreate: () => void;
   onDone: () => void;
 }) {
-  const [creating, setCreating] = useState(false);
   const titleId = useId();
-  if (creating) {
-    return (
-      <CreateFirstWorkspace
-        accounts={accounts}
-        workspaces={workspaces}
-        onCreated={onDone}
-        footer={
-          <div>
-            <Button variant="ghost" onClick={() => setCreating(false)}>
-              Back
-            </Button>
-          </div>
-        }
-      />
-    );
-  }
   const entries = allWorkspaces(workspaces.view);
   const pick = async ({ accountId, workspace }: AccountWorkspace) => {
     const ok = await workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id));
@@ -301,7 +297,7 @@ function ChooseWhereToStart({
       </ul>
       <OnboardingDivider />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button variant="ghost" onClick={() => setCreating(true)}>
+        <Button variant="ghost" onClick={onCreate}>
           <PlusIcon aria-hidden="true" />
           Create a workspace
         </Button>
