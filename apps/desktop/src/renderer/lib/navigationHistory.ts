@@ -183,6 +183,12 @@ export interface Pending {
   readonly target: Location;
   readonly mode: "push" | "traverse";
   readonly settled: boolean;
+  /**
+   * True when this move re-selected the channel already on screen to
+   * supersede an earlier in-flight channel selection: wait for `settled`
+   * before clearing so a late push from the superseded request is ignored.
+   */
+  readonly waitForSettle: boolean;
 }
 
 /** One workspace's navigation: the place on screen, its history, and a move on its way. */
@@ -229,10 +235,33 @@ const hasArrived = (target: Location, location: Location) =>
   sameLocation(target, location) || (target.channelId === null && target.place === location.place);
 
 /**
+ * Finds `location` in `entries` by searching outward from `from`,
+ * preferring the earlier entry on a tie.
+ */
+function findStopIndex(
+  entries: ReadonlyArray<Location>,
+  location: Location,
+  from: number,
+): number | undefined {
+  if (sameLocation(entries[from], location)) {
+    return from;
+  }
+  for (let distance = 1; distance < entries.length; distance += 1) {
+    if (sameLocation(entries[from - distance], location)) {
+      return from - distance;
+    }
+    if (sameLocation(entries[from + distance], location)) {
+      return from + distance;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Points the history at the stop on screen after a move that did not
  * arrive: Back or Forward to a stop whose channel never came. That stop
- * goes, and the index returns beside it to `location`, so Forward and
- * Back stay as they were; failing that, `location` is recorded.
+ * goes, and the index returns to `location`, so Forward and Back stay as
+ * they were; failing that, `location` is recorded.
  */
 function returnTo(
   history: NavigationHistory,
@@ -242,9 +271,7 @@ function returnTo(
   const dropped = sameLocation(currentLocation(history), target)
     ? keepEntries(history, (_entry, at) => at !== history.index)
     : history;
-  const index = [dropped.index, dropped.index - 1, dropped.index + 1].find((at) =>
-    sameLocation(dropped.entries[at], location),
-  );
+  const index = findStopIndex(dropped.entries, location, dropped.index);
   return index === undefined ? visit(dropped, location) : { ...dropped, index };
 }
 
@@ -260,8 +287,10 @@ function returnTo(
  *   channel notification) moves straight to Home without recording an empty
  *   DMs stop. When the viewed conversation itself disappears, DMs stays put.
  * - While a move is on its way, nothing is recorded, until its stop is on
- *   screen: a pushed stop is recorded then, and a stop Back or Forward
- *   reached with nothing picked takes what its place shows, in place.
+ *   screen (and settled when it superseded an earlier selection of the
+ *   channel already shown): a pushed stop is recorded then, and a stop Back
+ *   or Forward reached with nothing picked takes what its place shows, in
+ *   place.
  * - A move whose channel never comes is abandoned: Back or Forward drops
  *   its stop and stays where the screen is, keeping Forward.
  * - Otherwise what is on screen is recorded as a visit.
@@ -296,7 +325,7 @@ export function reconcile(navigation: Navigation, screen: Screen): Navigation {
     return result(history, pending);
   }
   if (pending !== null) {
-    if (hasArrived(pending.target, location)) {
+    if (hasArrived(pending.target, location) && (!pending.waitForSettle || pending.settled)) {
       if (pending.mode === "push") {
         return result(visit(history, location), null);
       }
@@ -340,9 +369,7 @@ function abandon(navigation: Navigation, screen: Screen): NavigationHistory {
     return navigation.history;
   }
   const history = navigation.history;
-  const index = [history.index - 1, history.index + 1].find((at) =>
-    sameLocation(history.entries[at], location),
-  );
+  const index = findStopIndex(history.entries, location, history.index);
   return index === undefined ? history : { ...history, index };
 }
 
@@ -354,20 +381,26 @@ export function goTo(navigation: Navigation, place: Place, screen: Screen): Navi
 /**
  * Moves to `target`: its place now, and its channel once the main
  * process has selected it. `select` is the channel to ask for, when it
- * is not the one selected already.
+ * is not the one selected already, or when an earlier selection is still
+ * in flight and could otherwise overwrite it.
  */
 function arrive(
   history: NavigationHistory,
   target: Location,
   mode: Pending["mode"],
   screen: Screen,
+  previousPending: Pending | null,
 ): { navigation: Navigation; select: string | null } {
   const selected = screen.channels?.selectedChannelId ?? null;
-  const select =
-    target.channelId !== null && target.channelId !== selected ? target.channelId : null;
+  const hasInFlightSelect = previousPending !== null && !previousPending.settled;
+  const alreadySelected = target.channelId !== null && target.channelId === selected;
+  const select = alreadySelected ? (hasInFlightSelect ? target.channelId : null) : target.channelId;
+  const waitForSettle = select !== null && alreadySelected;
   // A push with nothing to select is a visit the screen records by itself.
   const pending: Pending | null =
-    mode === "push" && select === null ? null : { target, mode, settled: select === null };
+    mode === "push" && select === null
+      ? null
+      : { target, mode, settled: select === null, waitForSettle };
   return { navigation: { place: target.place, history, pending }, select };
 }
 
@@ -377,7 +410,7 @@ export function open(
   target: Location,
   screen: Screen,
 ): { navigation: Navigation; select: string | null } {
-  return arrive(abandon(navigation, screen), target, "push", screen);
+  return arrive(abandon(navigation, screen), target, "push", screen, navigation.pending);
 }
 
 /**
@@ -396,7 +429,7 @@ export function traverse(
   if (moved === history || target === undefined) {
     return undefined;
   }
-  return arrive(moved, target, "traverse", screen);
+  return arrive(moved, target, "traverse", screen, navigation.pending);
 }
 
 /** Marks `waiting` answered by the main process, if it is still the move on its way. */

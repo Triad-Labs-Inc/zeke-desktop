@@ -337,4 +337,110 @@ describe("traverse", () => {
     expect(afterHide.place).toBe("dms");
     expect(currentLocation(afterHide.history)).toEqual(dms(null));
   });
+
+  it("supersedes an in-flight Back when Forward returns to the channel still on screen", () => {
+    const navigation = visited("c-general", "c-design", "c-ideas");
+    const backStep = traverse(navigation, back, screenOf("c-ideas"))!;
+    expect(backStep.select).toBe("c-design");
+
+    // Forward before c-design arrives: c-ideas is still selected, so it asks
+    // for c-ideas again and waits for that answer before clearing.
+    const forwardStep = traverse(backStep.navigation, forward, screenOf("c-ideas"))!;
+    expect(forwardStep.select).toBe("c-ideas");
+
+    // Next render while c-ideas is still on screen keeps the move pending.
+    const stillWaiting = reconcile(forwardStep.navigation, screenOf("c-ideas"));
+    expect(stillWaiting.pending).not.toBeNull();
+
+    // A late push from the superseded Back is ignored instead of recording a visit.
+    const stalePush = reconcile(stillWaiting, screenOf("c-design"));
+    expect(stalePush.pending).not.toBeNull();
+    expect(stalePush.history.entries).toEqual([
+      home("c-general"),
+      home("c-design"),
+      home("c-ideas"),
+    ]);
+    expect(stalePush.history.index).toBe(2);
+
+    // Once Forward settles with c-ideas on screen, the pending move clears.
+    const settled = reconcile(
+      settle(stalePush, forwardStep.navigation.pending!),
+      screenOf("c-ideas"),
+    );
+    expect(settled.pending).toBeNull();
+    expect(settled.history.entries).toEqual([home("c-general"), home("c-design"), home("c-ideas")]);
+    expect(settled.history.index).toBe(2);
+  });
+
+  it("supersedes an in-flight Back when open picks the channel still on screen", () => {
+    const navigation = visited("c-general", "c-design", "c-ideas");
+    const backStep = traverse(navigation, back, screenOf("c-ideas"))!;
+    const reopened = open(backStep.navigation, home("c-ideas"), screenOf("c-ideas"));
+    expect(reopened.select).toBe("c-ideas");
+
+    const stillWaiting = reconcile(reopened.navigation, screenOf("c-ideas"));
+    expect(stillWaiting.pending).not.toBeNull();
+    const stalePush = reconcile(stillWaiting, screenOf("c-design"));
+    expect(stalePush.pending).not.toBeNull();
+
+    const settled = reconcile(settle(stalePush, reopened.navigation.pending!), screenOf("c-ideas"));
+    expect(settled.pending).toBeNull();
+    expect(currentLocation(settled.history)).toEqual(home("c-ideas"));
+  });
+
+  it("keeps prior stops when abandoning multiple quick Back presses for a new place", () => {
+    const navigation = visited("c-general", "c-design", "c-ideas", "c-random");
+    const first = traverse(navigation, back, screenOf("c-random"))!;
+    const second = traverse(first.navigation, back, screenOf("c-random"))!;
+    expect(currentLocation(second.navigation.history)).toEqual(home("c-design"));
+
+    // Open Inbox while c-random is still on screen: index returns to c-random, not c-design.
+    const branched = goTo(second.navigation, "inbox", screenOf("c-random"));
+    expect(currentLocation(branched.history)).toEqual(home("c-random"));
+    const shown = reconcile(branched, screenOf("c-random"));
+    expect(shown.history.entries).toEqual([
+      home("c-general"),
+      home("c-design"),
+      home("c-ideas"),
+      home("c-random"),
+      inbox,
+    ]);
+    expect(shown.history.index).toBe(4);
+  });
+
+  it("keeps the channel on screen when abandoning a Back that crossed Inbox", () => {
+    const listed = ["c-a2", "c-a", "c-b"];
+    const onA2 = reconcile(startNavigation(), screenOf("c-a2", listed));
+    const onA = reconcile(onA2, screenOf("c-a", listed));
+    const onInbox = reconcile(goTo(onA, "inbox", screenOf("c-a", listed)), screenOf("c-a", listed));
+    const onB = reconcile(
+      open(onInbox, home("c-b"), screenOf("c-a", listed)).navigation,
+      screenOf("c-b", listed),
+    );
+
+    const step1 = traverse(onB, back, screenOf("c-b", listed))!;
+    const step2 = traverse(step1.navigation, back, screenOf("c-b", listed))!;
+    const step3 = traverse(step2.navigation, back, screenOf("c-b", listed))!;
+    // c-a arrives while step3 is still waiting for c-a2, then the person opens Members.
+    const branched = goTo(step3.navigation, "members", screenOf("c-a", listed));
+    const shown = reconcile(branched, screenOf("c-a", listed));
+    expect(shown.history.entries).toEqual([home("c-a2"), home("c-a"), members]);
+  });
+
+  it("stays anchored after a channel disappears during an in-flight Back", () => {
+    const listed = ["c-design", "c-ideas", "c-random"];
+    const onDesign = reconcile(startNavigation(), screenOf("c-design", listed));
+    const onIdeas = reconcile(onDesign, screenOf("c-ideas", listed));
+    const onRandom = reconcile(onIdeas, screenOf("c-random", listed));
+    // Go Back from c-random toward c-ideas so a channel select is genuinely in flight.
+    const step1 = traverse(onRandom, back, screenOf("c-random", listed))!;
+    expect(step1.select).toBe("c-ideas");
+    // c-design disappears while Back is still pending; then Inbox is opened while c-random is shown.
+    const afterDrop = reconcile(step1.navigation, screenOf("c-random", ["c-ideas", "c-random"]));
+    expect(afterDrop.pending).not.toBeNull();
+    const branched = goTo(afterDrop, "inbox", screenOf("c-random", ["c-ideas", "c-random"]));
+    const shown = reconcile(branched, screenOf("c-random", ["c-ideas", "c-random"]));
+    expect(shown.history.entries).toEqual([home("c-ideas"), home("c-random"), inbox]);
+    expect(shown.history.index).toBe(2);
+  });
 });
