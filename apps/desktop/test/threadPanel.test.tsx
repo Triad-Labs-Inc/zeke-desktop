@@ -797,8 +797,25 @@ describe("The thread panel", () => {
     expect(callsNamed(zeke, "loadOlderReplies")).toHaveLength(2);
   });
 
-  it("anchors to a reply rather than the parent when older replies prepend", async () => {
+  it("anchors to the parent on parent resize, and to a reply when older replies prepend", async () => {
     let scrollHeight = 800;
+    let parentHeight = 150;
+    const resizeCallbacks = new Set<() => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #cb: () => void;
+        constructor(cb: () => void) {
+          this.#cb = cb;
+        }
+        observe() {
+          resizeCallbacks.add(this.#cb);
+        }
+        disconnect() {
+          resizeCallbacks.delete(this.#cb);
+        }
+      },
+    );
     const scrollTops = new WeakMap<Element, number>();
     Object.defineProperty(HTMLElement.prototype, "clientHeight", {
       configurable: true,
@@ -848,15 +865,15 @@ describe("The thread panel", () => {
         if (index === -1) {
           return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
         }
-        // Parent row sits at y=0..150, replies start at y=200 (50px each).
-        const top = index === 0 ? 0 : 200 + (index - 1) * 50;
-        const height = index === 0 ? 150 : 50;
+        // Parent row sits at y=0..parentHeight, replies start 50px below it (50px each).
+        const top = index === 0 ? 0 : parentHeight + 50 + (index - 1) * 50;
+        const height = index === 0 ? parentHeight : 50;
         if (this.hasAttribute("data-message-body")) {
           return DOMRect.fromRect({
             x: 0,
             y: top + 10 - scroller.scrollTop,
             width: 350,
-            height: 30,
+            height: height - 20,
           });
         }
         if (this === row) {
@@ -865,21 +882,30 @@ describe("The thread panel", () => {
         return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
       });
 
-      // Scroll near the top while parent is still visible (scrollTop=50 < parent bottom 150).
+      // Scroll near the top while reading the parent (scrollTop=50 < parent bottom 150).
       scroller.scrollTop = 50;
       fireEvent.scroll(scroller);
 
-      // 4 older replies (200px) prepend below the parent.
+      // A link preview appears at the bottom of the parent (+120px): parent's top did not
+      // move, so reading the parent stays put instead of jumping down by 120px.
+      parentHeight = 270;
+      scrollHeight = 920;
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      expect(scroller.scrollTop).toBe(50);
+
+      // 4 older replies (200px) prepend below the parent: uses the reply prependAnchor so
+      // Reply 20 stays anchored and scrollTop shifts 50 -> 250.
       const olderReplies = Array.from({ length: 4 }, (_, index) =>
         reply(16 + index, `Reply ${16 + index}`, shipIt),
       );
-      scrollHeight = 1000;
+      scrollHeight = 1120;
       act(() =>
         zeke.pushMessages(
           withThread({ replies: [...olderReplies, ...newestReplies], hasOlder: false }),
         ),
       );
-      // Reply 20 moved down by 200px (from 210 to 410), so scrollTop shifts 50 -> 250.
       expect(scroller.scrollTop).toBe(250);
     } finally {
       for (const name of ["scrollHeight", "clientHeight", "scrollTop"]) {

@@ -50,31 +50,32 @@ interface ScrollSnapshot {
   readonly scrollTop: number;
   readonly scrollHeight: number;
   readonly atBottom: boolean;
-  /** Not read at the bottom, where a removal keeps the list at the bottom. */
+  /**
+   * Row at the top of the view (parent included in `ThreadReplies`), used for
+   * ordinary updates, resizes, and removals. Not read at the bottom.
+   */
   readonly anchor?: RowAnchor | undefined;
+  /**
+   * When `anchor` is outside the scrollable `messages` list (the parent above
+   * `<OlderMessages>` in `ThreadReplies`), the first visible row inside
+   * `messages`, used specifically by `makeMove("keep-first")` on older-page
+   * prepends so prepended replies stay anchored without making ordinary parent
+   * resizes jump.
+   */
+  readonly prependAnchor?: RowAnchor | undefined;
 }
 
 /**
- * The row at the top of `scroller`'s view among the rows in `content`
- * belonging to `allowedIds` ({@link RowAnchor}), found by halving: a few
- * measurements whatever the number of rows. Restricting to `allowedIds`
- * keeps `ThreadReplies`'s parent message (rendered above `<OlderMessages>`
- * inside `content`) from being chosen as the anchor for older-reply prepends.
+ * The row at the top of `scroller`'s view among `rows` ({@link RowAnchor}),
+ * found by halving: a few measurements whatever the number of rows.
  */
-const anchorAt = (
+const firstVisibleAnchor = (
   scroller: HTMLElement,
-  content: HTMLElement | null,
-  allowedIds: ReadonlySet<string>,
+  rows: ArrayLike<HTMLElement>,
 ): RowAnchor | undefined => {
-  if (content === null || allowedIds.size === 0) {
+  if (rows.length === 0) {
     return undefined;
   }
-  const allRows = content.querySelectorAll<HTMLElement>("[data-message-id]");
-  const rows: ArrayLike<HTMLElement> =
-    allRows.length === allowedIds.size &&
-    (allRows.length === 0 || allowedIds.has(allRows[0]!.dataset["messageId"] ?? ""))
-      ? allRows
-      : [...allRows].filter((row) => allowedIds.has(row.dataset["messageId"] ?? ""));
   const scrollerTop = scroller.getBoundingClientRect().top;
   let low = 0;
   let high = rows.length;
@@ -104,11 +105,29 @@ const measure = (
 ): ScrollSnapshot => {
   const atBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= nearBottomPx;
+  if (atBottom || content === null) {
+    return {
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      atBottom,
+      anchor: undefined,
+    };
+  }
+  const allRows = content.querySelectorAll<HTMLElement>("[data-message-id]");
+  const anchor = firstVisibleAnchor(scroller, allRows);
+  const prependAnchor =
+    anchor !== undefined && allowedIds.size > 0 && !allowedIds.has(anchor.id)
+      ? firstVisibleAnchor(
+          scroller,
+          [...allRows].filter((row) => allowedIds.has(row.dataset["messageId"] ?? "")),
+        )
+      : undefined;
   return {
     scrollTop: scroller.scrollTop,
     scrollHeight: scroller.scrollHeight,
     atBottom,
-    anchor: atBottom ? undefined : anchorAt(scroller, content, allowedIds),
+    anchor,
+    prependAnchor,
   };
 };
 
@@ -132,19 +151,20 @@ const isLaidOut = (scroller: HTMLElement) => scroller.clientHeight > 0;
 type OwedMove = "bottom" | "keep-first";
 
 /**
- * Adjusts `scroller.scrollTop` so the anchored row from `was` stays at the
- * same viewport offset. Returns `false` when no live anchor with geometry is
- * available (so callers like `makeMove("keep-first")` can fall back).
+ * Adjusts `scroller.scrollTop` so `anchor` stays at the same viewport offset
+ * it held at `wasScrollTop`. Returns `false` when no live anchor with geometry
+ * is available (so callers like `makeMove("keep-first")` can fall back).
  */
 const keepAnchorInPlace = (
   scroller: HTMLElement,
   content: HTMLElement | null,
-  was: ScrollSnapshot,
+  wasScrollTop: number,
+  anchor: RowAnchor | undefined,
 ): boolean => {
-  if (was.anchor === undefined) {
+  if (anchor === undefined) {
     return false;
   }
-  const anchorRow = rowOf(content, was.anchor.id);
+  const anchorRow = rowOf(content, anchor.id);
   if (anchorRow === undefined) {
     return false;
   }
@@ -157,8 +177,8 @@ const keepAnchorInPlace = (
   }
   const nowTop = rect.top - scroller.getBoundingClientRect().top + scroller.scrollTop;
   // Ignore sub-half-pixel float noise so steady renders never cancel momentum scroll.
-  if (Math.abs(nowTop - was.anchor.top) >= 0.5) {
-    scroller.scrollTop = scrollAfterAnchorMove(was.scrollTop, was.anchor.top, nowTop);
+  if (Math.abs(nowTop - anchor.top) >= 0.5) {
+    scroller.scrollTop = scrollAfterAnchorMove(wasScrollTop, anchor.top, nowTop);
   }
   return true;
 };
@@ -172,7 +192,9 @@ const makeMove = (
 ) => {
   if (move === "bottom") {
     scrollToBottom(scroller);
-  } else if (!keepAnchorInPlace(scroller, content, was)) {
+  } else if (
+    !keepAnchorInPlace(scroller, content, was.scrollTop, was.prependAnchor ?? was.anchor)
+  ) {
     // Older messages were added above without live anchor geometry: fall back
     // to the total height delta.
     scroller.scrollTop = was.scrollTop + (scroller.scrollHeight - was.scrollHeight);
@@ -531,7 +553,7 @@ export function useListScroll({
     }
     const revealedNow = revealIfDue(content.current, toReveal.current, revealed);
     if (!revealedNow && due === undefined && !removed && !was.atBottom) {
-      keepAnchorInPlace(element, content.current, was);
+      keepAnchorInPlace(element, content.current, was.scrollTop, was.anchor);
     }
     // Rows that grew in this render (a thread's line appeared) moved the
     // end down: someone at the bottom stays there.
@@ -559,7 +581,12 @@ export function useListScroll({
       } else if (snapshot.current.atBottom) {
         scrollToBottom(element);
       } else {
-        keepAnchorInPlace(element, content.current, snapshot.current);
+        keepAnchorInPlace(
+          element,
+          content.current,
+          snapshot.current.scrollTop,
+          snapshot.current.anchor,
+        );
       }
       revealIfDue(content.current, toReveal.current, revealed);
       snapshot.current = measure(element, content.current, shown.current.ids);
