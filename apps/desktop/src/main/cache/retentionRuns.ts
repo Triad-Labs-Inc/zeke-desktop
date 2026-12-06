@@ -92,8 +92,15 @@ export const retentionPositionBelow = (
     return undefined;
   }
   const days = retentionMostDays[keep] + retentionGraceDays;
-  return 2 * (nowMillis - days * dayMillis) * 1000;
+  return positionAtMillis(nowMillis - days * dayMillis);
 };
+
+/**
+ * The position of a moment, `millis`, on the scale of
+ * {@link retentionPositionBelow}: a conversation's newest entry saved
+ * before the position below is past what it keeps, and so is its preview.
+ */
+export const positionAtMillis = (millis: number) => 2 * millis * 1000;
 
 /**
  * What a cached channel keeps: its own choice when its row says one (a

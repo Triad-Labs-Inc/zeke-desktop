@@ -253,33 +253,106 @@ describe("Conversations in the list", () => {
     }),
   );
 
-  it.effect("loads the list once more when a conversation moved while a load was out", () =>
-    Effect.gen(function* () {
-      const { world, engine, withGrace, messageRoutes } = adaWorld();
-      const listPath = `/api/workspaces/${engine}/channels`;
-      const [loadsBefore, view] = yield* run(
-        world,
-        Effect.gen(function* () {
-          const channels = yield* Channels;
-          const before = requestsTo(world, "GET", listPath).length;
-          const held = holdRequests(world, listPath, { count: 1 });
-          const refreshing = yield* Effect.forkChild(channels.refresh);
-          yield* waitForChannels(() => held.held() === 1);
-          // Grace writes while the load is out: its answer may be older.
-          messageRoutes.post(withGrace, grace, "Newest");
-          yield* channels.bumpConversation(
-            { accountId: ada.id, workspaceId: engine, channelId: withGrace.id },
-            2,
-          );
-          held.release();
-          yield* Fiber.join(refreshing);
-          return [before, yield* channels.view] as const;
-        }),
-      );
-      // The held load, then the one that follows it.
-      assert.strictEqual(requestsTo(world, "GET", listPath).length, loadsBefore + 2);
-      assert.deepStrictEqual(titlesOf(view), ["Ada (you)", "Grace", "Alan, Grace"]);
-    }),
+  it.effect(
+    "loads the list once more when the person's own message moved a conversation while a load was out",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, messageRoutes } = adaWorld();
+        const listPath = `/api/workspaces/${engine}/channels`;
+        const [loadsBefore, view] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            const messages = yield* Messages;
+            yield* open(engine, withGrace.id);
+            yield* settle;
+            const before = requestsTo(world, "GET", listPath).length;
+            const held = holdRequests(world, listPath, { count: 1 });
+            const refreshing = yield* Effect.forkChild(channels.refresh);
+            yield* waitForChannels(() => held.held() === 1);
+            // Ada writes while the load is out: its answer may be older.
+            yield* messages.send(ada.id, engine, withGrace.id, "Newest", null);
+            yield* waitUntilSent(messageRoutes, withGrace.id, "Newest");
+            held.release();
+            yield* Fiber.join(refreshing);
+            return [before, yield* channels.view] as const;
+          }),
+        );
+        // The held load, then the one that follows it.
+        assert.strictEqual(requestsTo(world, "GET", listPath).length, loadsBefore + 2);
+        assert.deepStrictEqual(titlesOf(view), ["Ada (you)", "Grace", "Alan, Grace"]);
+      }),
+  );
+
+  it.effect(
+    "shows the person's own message as the conversation's preview at once, with no load",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, messageRoutes } = adaWorld();
+        const listPath = `/api/workspaces/${engine}/channels`;
+        const previewOf = (current: ChannelsView) =>
+          conversationsOf(current).find((channel) => channel.id === withGrace.id)?.conversation
+            ?.lastEntryPreview;
+        const [listed, loadsBefore, sent] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            const first = yield* waitForChannels(
+              (current) => previewOf(current)?.text === "Hi Ada",
+            );
+            yield* open(engine, withGrace.id);
+            yield* settle;
+            const before = requestsTo(world, "GET", listPath).length;
+            yield* messages.send(ada.id, engine, withGrace.id, "On   my\nway", null);
+            yield* waitUntilSent(messageRoutes, withGrace.id, "On   my\nway");
+            return [
+              first,
+              before,
+              yield* waitForChannels((current) => previewOf(current)?.text === "On my way"),
+            ] as const;
+          }),
+        );
+        assert.strictEqual(previewOf(listed)?.text, "Hi Ada");
+        assert.deepStrictEqual(previewOf(sent), {
+          kind: "message",
+          text: "On my way",
+          authorName: ada.name,
+          isSelf: true,
+        });
+        assert.strictEqual(requestsTo(world, "GET", listPath).length, loadsBefore);
+      }),
+  );
+
+  it.effect(
+    "leaves the load after a live notice's move to its caller, so a move during a load asks for no second one",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, messageRoutes } = adaWorld();
+        const listPath = `/api/workspaces/${engine}/channels`;
+        const [loadsBefore, moved, again] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            const before = requestsTo(world, "GET", listPath).length;
+            const held = holdRequests(world, listPath, { count: 1 });
+            const refreshing = yield* Effect.forkChild(channels.refresh);
+            yield* waitForChannels(() => held.held() === 1);
+            messageRoutes.post(withGrace, grace, "Newest");
+            const key = { accountId: ada.id, workspaceId: engine, channelId: withGrace.id };
+            // The live notice of Grace's message: it carries no words.
+            const answer = yield* channels.bumpConversation(key, 2);
+            // A notice heard already moves nothing and asks for nothing.
+            const heard = yield* channels.bumpConversation(key, 2);
+            held.release();
+            yield* Fiber.join(refreshing);
+            return [before, answer, heard] as const;
+          }),
+        );
+        assert.isTrue(moved);
+        assert.isFalse(again);
+        // Only the held load: `Live` sends the one for the preview.
+        assert.strictEqual(requestsTo(world, "GET", listPath).length, loadsBefore + 1);
+      }),
   );
 
   it.effect("sends none of the channel actions for a conversation", () =>
@@ -818,6 +891,36 @@ describe("Hiding a conversation", () => {
         assert.notInclude(titlesOf(hidden), "Grace");
         assert.deepStrictEqual(queued, ["waiting"]);
         assert.include(titlesOf(back), "Grace");
+      }),
+  );
+
+  it.effect(
+    "keeps the unsent messages of a hidden one waiting with a server that names hidden ones only by id",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine, withGrace } = adaWorld();
+        routes.settings.omitHiddenConversations = true;
+        const [hidden, queued] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            const messages = yield* Messages;
+            const cache = yield* Cache;
+            yield* open(engine, withGrace.id);
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, withGrace.id, "Waiting here", null);
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            world.server.mode = "up";
+            yield* channels.hideConversation(ada.id, engine, withGrace.id);
+            // The list saved again, with no `hiddenConversations` in it.
+            yield* channels.refresh;
+            const statuses = (yield* cache.unsentMessages(ada.id)).map((entry) => entry.status);
+            return [yield* channels.view, statuses] as const;
+          }),
+        );
+        assert.notInclude(titlesOf(hidden), "Grace");
+        assert.deepStrictEqual(hidden.workspace?.hiddenConversations ?? [], []);
+        assert.deepStrictEqual(queued, ["waiting"]);
       }),
   );
 

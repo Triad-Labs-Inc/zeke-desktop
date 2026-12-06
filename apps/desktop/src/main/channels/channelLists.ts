@@ -7,10 +7,13 @@ import {
   type ChannelView,
   type Conversation,
   type ConversationCandidate,
+  type ConversationLastEntryPreview,
   conversationTitleOf,
+  type Message,
   rememberedConversationName,
   type WorkspaceChannelsView,
 } from "@zeke/shared";
+import { conversationPreviewOf } from "@zeke/shared/conversationPreviews";
 import type { ChannelKey } from "../channelKey.ts";
 import {
   freshViewedChannel,
@@ -151,6 +154,13 @@ export interface ChannelsState {
    */
   readonly hiddenConversations: ReadonlyArray<ChannelView>;
   /**
+   * The conversations out of the list the person can still reach, by id,
+   * as the server last answered with the list (`ChannelList.unlistedConversationIds`):
+   * a server before `hiddenConversations` names them only so, and the
+   * cache must still keep their unsent messages waiting.
+   */
+  readonly unlistedIds: ReadonlyArray<string>;
+  /**
    * The newest sequence heard for each conversation of the list since the
    * list was last put in place, from a live notice or the person's own
    * send saved, so one no newer than one already heard does not move it
@@ -195,6 +205,7 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   status: "loading",
   channels: [],
   hiddenConversations: [],
+  unlistedIds: [],
   conversationSequences: new Map(),
   bumpedDuringLoad: false,
   hidesOut: new Set(),
@@ -365,7 +376,16 @@ export interface LoadedList<A> {
  */
 export interface LoadedChannelList extends LoadedList<ChannelView> {
   readonly hiddenConversations: ReadonlyArray<ChannelView>;
+  /**
+   * The ids of the conversations out of the list (`unlistedConversationIds`);
+   * left out, they are those of `hiddenConversations`.
+   */
+  readonly unlistedIds?: ReadonlyArray<string>;
 }
+
+/** The ids of the conversations out of the list a loaded list names. */
+const unlistedIdsOf = (loaded: LoadedChannelList) =>
+  loaded.unlistedIds ?? loaded.hiddenConversations.map((conversation) => conversation.id);
 
 /** What a load's answer was: what it loaded, or a failure. */
 export type ChannelsLoadOutcome<Loaded> =
@@ -391,6 +411,7 @@ export const finishLoad = (
         status: "loaded",
         channels: outcome.list,
         hiddenConversations: outcome.hiddenConversations,
+        unlistedIds: unlistedIdsOf(outcome),
         viewedChannel: viewedAfterList(
           state.viewedChannel,
           outcome.list,
@@ -542,7 +563,24 @@ export const fromChannelList = (list: ChannelList, accountId: string): LoadedCha
   hiddenConversations: (list.hiddenConversations ?? []).map((conversation) =>
     fromConversation(conversation, accountId),
   ),
+  // A server before `hiddenConversations` names them only by id.
+  unlistedIds:
+    list.hiddenConversations === undefined
+      ? list.unlistedConversationIds
+      : list.hiddenConversations.map((conversation) => conversation.id),
 });
+
+/**
+ * Every conversation out of the list whose unsent messages the cache keeps
+ * waiting: those the server named, and the hidden ones known here (a hide
+ * answered since).
+ */
+export const unlistedIdsOfState = (state: ChannelsState): ReadonlyArray<string> => [
+  ...new Set([
+    ...state.unlistedIds,
+    ...state.hiddenConversations.map((conversation) => conversation.id),
+  ]),
+];
 
 /**
  * Puts the person's channels from a join or leave answer in place, and
@@ -563,11 +601,13 @@ export const setChannels = (
   state: ChannelsState,
   channels: ReadonlyArray<ChannelView>,
   hiddenConversations: ReadonlyArray<ChannelView>,
+  unlistedIds: ReadonlyArray<string> = hiddenConversations.map((conversation) => conversation.id),
 ): ChannelsState => ({
   ...state,
   status: "loaded",
   channels,
   hiddenConversations,
+  unlistedIds,
   conversationSequences: new Map(),
   hidesOut: new Set(),
   load: undefined,
@@ -731,12 +771,22 @@ export const hideConversationHere = (
  * state). A move while the list's load is out makes one more load follow
  * that load's answer ({@link loadAgainAfterBump}), and a move cancels a
  * hide still out ({@link hideConversationHere}).
+ *
+ * `preview` is the entry's preview when it is known here (the person's own
+ * send saved, {@link savedEntryPreview}). A live notice carries no words:
+ * its caller loads the list after a move for the server's preview
+ * (`loadFollows`), so that load, sent after the move, takes the place of
+ * {@link loadAgainAfterBump}'s.
  */
 export const bumpConversation = (
   state: ChannelsState,
   channelId: string,
   sequence: number,
   now: DateTime.Utc,
+  options: {
+    readonly preview?: ConversationLastEntryPreview;
+    readonly loadFollows?: boolean;
+  } = {},
 ): ChannelsState => {
   const conversation = state.channels.find((channel) => channel.id === channelId);
   if (
@@ -752,13 +802,48 @@ export const bumpConversation = (
   hidesOut.delete(channelId);
   const bumped = addConversation(state, {
     ...conversation,
-    conversation: { ...conversation.conversation, lastEntryAt: now },
+    conversation: {
+      ...conversation.conversation,
+      lastEntryAt: now,
+      ...(options.preview === undefined ? {} : { lastEntryPreview: options.preview }),
+    },
   });
   return {
     ...bumped,
     conversationSequences,
     hidesOut,
-    bumpedDuringLoad: state.bumpedDuringLoad || state.load !== undefined,
+    bumpedDuringLoad:
+      state.bumpedDuringLoad || (options.loadFollows !== true && state.load !== undefined),
+  };
+};
+
+/**
+ * The preview of `message`, the person's own message just saved in
+ * conversation `channelId`, made as the server makes it (mentions named
+ * from the conversation's people, see `conversationPreviews.ts`), so the
+ * DMs list shows its words at once; `undefined` when the lists do not know
+ * the conversation.
+ */
+export const savedEntryPreview = (
+  state: ChannelsState,
+  channelId: string,
+  message: Pick<Message, "text" | "author" | "files">,
+): ConversationLastEntryPreview | undefined => {
+  const conversation = channelOf(state, channelId)?.conversation;
+  if (conversation === null || conversation === undefined) {
+    return undefined;
+  }
+  return {
+    ...conversationPreviewOf({
+      text: message.text,
+      deleted: false,
+      fileCount: message.files?.length ?? 0,
+      nameOf: (mentioned) =>
+        conversation.people.find((person) => person.userId === mentioned)?.name ??
+        conversation.slackPeople?.find((person) => person.id === mentioned)?.name,
+    }),
+    authorName: message.author?.name ?? null,
+    isSelf: true,
   };
 };
 
@@ -781,6 +866,7 @@ export const removeChannel = (
     ...state,
     channels: state.channels.filter((channel) => channel.id !== channelId),
     hiddenConversations: state.hiddenConversations.filter((channel) => channel.id !== channelId),
+    unlistedIds: state.unlistedIds.filter((id) => id !== channelId),
     load: undefined,
     people: state.people?.channelId === channelId ? null : state.people,
     viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,

@@ -17,6 +17,7 @@ import {
   type ChannelsView,
   type ChannelVisibility,
   type ConversationHistory,
+  type ConversationLastEntryPreview,
   CreateChannelRequest,
   isAlwaysInGeneral,
   RenameChannelRequest,
@@ -92,6 +93,11 @@ export interface FakeChannel {
 export interface ChannelMessageHooks {
   latestOf(channelId: string): number;
   lastEntryAtOf(channelId: string): string | null;
+  /** The conversation's `lastEntryPreview` for `viewerId`; `undefined` leaves it out. */
+  lastEntryPreviewOf(
+    channelId: string,
+    viewerId: string,
+  ): ConversationLastEntryPreview | null | undefined;
   /** When the channel's newest message was saved, on the clock of `tick`, or -1 for none. */
   newestPostOf(channelId: string): number;
   /** The fake server's clock of writes: one more for every channel or message made. */
@@ -143,9 +149,12 @@ export const installChannelRoutes = (server: FakeServer) => {
   const isFavoriteOf = (channelId: string, userId: string) =>
     favorites.has(`${channelId} ${userId}`);
   let clock = 0;
+  /** How the fake answers: `omitHiddenConversations` answers as a server before the DMs list. */
+  const settings = { omitHiddenConversations: false };
   const hooks: ChannelMessageHooks = {
     latestOf: () => 0,
     lastEntryAtOf: () => null,
+    lastEntryPreviewOf: () => undefined,
     newestPostOf: () => -1,
     tick: () => {
       clock += 1;
@@ -284,7 +293,13 @@ export const installChannelRoutes = (server: FakeServer) => {
     lastEntryAt: hooks.lastEntryAtOf(conversation.id),
     isNotes: isNotesOf(conversation, viewerId),
     isFavorite: isFavoriteOf(conversation.id, viewerId),
+    ...previewOf(conversation.id, viewerId),
   });
+
+  const previewOf = (conversationId: string, viewerId: string) => {
+    const preview = hooks.lastEntryPreviewOf(conversationId, viewerId);
+    return preview === undefined ? {} : { lastEntryPreview: preview };
+  };
 
   /**
    * The conversations with an entry that `userId` can reach and their list
@@ -357,11 +372,16 @@ export const installChannelRoutes = (server: FakeServer) => {
       conversationView(workspace, conversation, userId),
     ),
     unlistedConversationIds: unlistedFor(workspace, userId),
-    hiddenConversations: unlistedFor(workspace, userId)
-      .map((id) => channels.find((channel) => channel.id === id))
-      .filter((channel) => channel !== undefined)
-      .toSorted((left, right) => activityOf(right) - activityOf(left))
-      .map((conversation) => conversationView(workspace, conversation, userId)),
+    // A server from before the DMs list names the hidden ones only by id.
+    ...(settings.omitHiddenConversations
+      ? {}
+      : {
+          hiddenConversations: unlistedFor(workspace, userId)
+            .map((id) => channels.find((channel) => channel.id === id))
+            .filter((channel) => channel !== undefined)
+            .toSorted((left, right) => activityOf(right) - activityOf(left))
+            .map((conversation) => conversationView(workspace, conversation, userId)),
+        }),
   });
 
   /** The channels and conversations `GET channel-sequences` lists for `userId`. */
@@ -721,6 +741,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     listedFor,
     unlistedFor,
     hooks,
+    settings,
   };
 };
 

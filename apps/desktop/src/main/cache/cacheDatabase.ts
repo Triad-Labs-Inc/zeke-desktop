@@ -38,7 +38,7 @@ import {
   type ThreadCursor,
   type ThreadStretch,
 } from "./messageRuns.ts";
-import { keepOfCachedChannel, retentionLookRows } from "./retentionRuns.ts";
+import { keepOfCachedChannel, positionAtMillis, retentionLookRows } from "./retentionRuns.ts";
 import type { UnsentMessage } from "./unsentMessages.ts";
 import { toUnsentMessages, unsentQueueQueryFor } from "./unsentRows.ts";
 
@@ -182,6 +182,46 @@ const previewsOf = (views: ReadonlyArray<ChannelView>) => {
     }
   }
   return previews;
+};
+
+/**
+ * Turns "Keep messages" into the position below which a cached message's
+ * text must be gone (`retentionPositionBelow`; `undefined`: forever).
+ */
+type RetentionPositionBelow = (keep: RetentionChoice) => number | undefined;
+
+/**
+ * Whether `view`'s preview (a conversation's last entry, in words) is past
+ * what it keeps: its newest entry was saved before `positionBelow` says
+ * a message's text may stay.
+ */
+const isPreviewPastRetention = (
+  view: ChannelView,
+  workspaceKeep: RetentionChoice | undefined,
+  positionBelow: RetentionPositionBelow,
+) => {
+  const conversation = view.conversation;
+  if (
+    conversation === null ||
+    conversation.lastEntryPreview === undefined ||
+    conversation.lastEntryPreview === null ||
+    conversation.lastEntryAt === null
+  ) {
+    return false;
+  }
+  const below = positionBelow(keepOfCachedChannel(view.messageRetention?.own, workspaceKeep));
+  return (
+    below !== undefined && positionAtMillis(conversation.lastEntryAt.epochMilliseconds) < below
+  );
+};
+
+/** `view` without its conversation's preview. */
+const withoutPreview = (view: ChannelView): ChannelView => {
+  if (view.conversation === null) {
+    return view;
+  }
+  const { lastEntryPreview: _expired, ...conversation } = view.conversation;
+  return { ...view, conversation };
 };
 
 const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
@@ -470,6 +510,12 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     deleteHiddenConversation: database.prepare(
       "DELETE FROM hidden_conversations WHERE workspace_id = ? AND channel_id = ?",
     ),
+    setHiddenConversation: database.prepare(
+      "UPDATE hidden_conversations SET channel = ? WHERE workspace_id = ? AND channel_id = ?",
+    ),
+    setConversation: database.prepare(
+      "UPDATE channels SET conversation = ? WHERE channel_id = ? AND workspace_id = ?",
+    ),
     deleteChannel: database.prepare(
       "DELETE FROM channels WHERE channel_id = ? AND workspace_id = ?",
     ),
@@ -723,6 +769,64 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       statements.hiddenConversations.all(workspaceId).map((row) => jsonColumn(row["channel"])),
     );
 
+  /** What the workspace keeps, as its row says it now. */
+  const workspaceKeepOf = (workspaceId: string) =>
+    retentionChoiceOf(statements.workspaceRetention.get(workspaceId)?.["message_retention"]);
+
+  /**
+   * `views` without the previews past what each keeps, seen through
+   * `positionBelow`, for a read before `dropRunsPastRetention` took them
+   * off the disk; all of them as they are without `positionBelow`.
+   */
+  const withoutExpiredPreviews = (
+    workspaceId: string,
+    views: ReadonlyArray<ChannelView>,
+    positionBelow: RetentionPositionBelow | undefined,
+  ): ReadonlyArray<ChannelView> => {
+    if (positionBelow === undefined) {
+      return views;
+    }
+    const workspaceKeep = workspaceKeepOf(workspaceId);
+    return views.map((view) =>
+      isPreviewPastRetention(view, workspaceKeep, positionBelow) ? withoutPreview(view) : view,
+    );
+  };
+
+  /**
+   * Takes off the disk the previews of the workspace's conversations,
+   * listed and hidden, past what each keeps. Answers whether it took any:
+   * their words are still in the write-ahead log (`textOverwritten`).
+   */
+  const scrubExpiredPreviews = (workspaceId: string, positionBelow: RetentionPositionBelow) => {
+    const workspaceKeep = workspaceKeepOf(workspaceId);
+    let scrubbed = false;
+    for (const view of readChannels(workspaceId)) {
+      if (
+        view.conversation !== null &&
+        isPreviewPastRetention(view, workspaceKeep, positionBelow)
+      ) {
+        const kept = withoutPreview(view).conversation;
+        statements.setConversation.run(
+          kept === null ? null : JSON.stringify(encodeConversation(kept)),
+          view.id,
+          workspaceId,
+        );
+        scrubbed = true;
+      }
+    }
+    for (const view of readHiddenConversations(workspaceId)) {
+      if (isPreviewPastRetention(view, workspaceKeep, positionBelow)) {
+        statements.setHiddenConversation.run(
+          JSON.stringify(encodeChannelView(withoutPreview(view))),
+          workspaceId,
+          view.id,
+        );
+        scrubbed = true;
+      }
+    }
+    return scrubbed;
+  };
+
   return {
     close: () => database.close(),
 
@@ -815,16 +919,20 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
     /**
      * The channels the person is in, and their conversations, in the
-     * server's order; empty when none are cached.
+     * server's order; empty when none are cached. With `positionBelow`
+     * (see `dropRunsPastRetention`), a conversation's preview past what it
+     * keeps is left out, though the disk may hold it until that drop runs.
      */
-    channels: readChannels,
+    channels: (workspaceId: string, positionBelow?: RetentionPositionBelow) =>
+      withoutExpiredPreviews(workspaceId, readChannels(workspaceId), positionBelow),
 
     /**
      * The conversations the person hid that the DMs list shows, as last
      * saved with the channels, in the server's order; empty when none are
-     * cached.
+     * cached. `positionBelow` leaves out expired previews, as for `channels`.
      */
-    hiddenConversations: readHiddenConversations,
+    hiddenConversations: (workspaceId: string, positionBelow?: RetentionPositionBelow) =>
+      withoutExpiredPreviews(workspaceId, readHiddenConversations(workspaceId), positionBelow),
 
     /**
      * Makes the channels of `workspaceId` `channels`, a list the server
@@ -1203,15 +1311,20 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      * `positionBelow` turns a choice into the position below which a run
      * must hold none (`undefined`: forever). Each run goes as `emptyRun`
      * drops one. Answers the channels whose runs it dropped.
+     *
+     * A conversation's preview (its last entry's words, listed or hidden)
+     * whose newest entry is past what it keeps goes too, as text put over
+     * older text (`takeTextOverwritten`), so it leaves the write-ahead log.
      */
     dropRunsPastRetention: (
       workspaceId: string,
-      positionBelow: (keep: RetentionChoice) => number | undefined,
+      positionBelow: RetentionPositionBelow,
     ): ReadonlyArray<string> =>
       inTransaction(database, () => {
-        const workspaceKeep = retentionChoiceOf(
-          statements.workspaceRetention.get(workspaceId)?.["message_retention"],
-        );
+        if (scrubExpiredPreviews(workspaceId, positionBelow)) {
+          textOverwritten = true;
+        }
+        const workspaceKeep = workspaceKeepOf(workspaceId);
         const dropped: Array<string> = [];
         for (const row of statements.retentionOfRuns.all(workspaceId)) {
           const channelId = textOf(row["id"]);

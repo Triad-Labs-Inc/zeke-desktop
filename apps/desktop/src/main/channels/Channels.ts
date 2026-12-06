@@ -12,6 +12,7 @@ import {
   type ChannelVisibility,
   InvalidWorkspaceRequest,
   MemberNotFound,
+  type Message,
   type MessageRetentionSaveAnswer,
   NotSignedIn,
   type OpenedConversation,
@@ -75,11 +76,13 @@ import {
   setFavoriteHere,
   setPeople,
   type StartedChannelsLoad,
+  savedEntryPreview,
   startBrowseLoad,
   startCandidatesLoad,
   startHide,
   startLoad,
   startPeopleLoad,
+  unlistedIdsOfState,
 } from "./channelLists.ts";
 import {
   adoptViewedChannel,
@@ -323,13 +326,14 @@ const makeChannels = Effect.gen(function* () {
    * what the server answered last: after a load, a join or a leave.
    */
   const saveToCache = Effect.gen(function* () {
-    const { target, status, channels, hiddenConversations } = yield* Ref.get(state);
+    const current = yield* Ref.get(state);
+    const { target, status, channels, hiddenConversations } = current;
     if (target !== undefined && status === "loaded") {
       yield* cache.saveChannels(
         target.accountId,
         target.workspaceId,
         channels,
-        hiddenConversations.map((conversation) => conversation.id),
+        unlistedIdsOfState(current),
         hiddenConversations,
       );
     }
@@ -1000,7 +1004,7 @@ const makeChannels = Effect.gen(function* () {
   /** Puts the person's whole list from an action's answer in place, if it still applies. */
   const applyList = (session: SignedInSession, workspaceId: string, answer: ChannelList) =>
     applyAnswer(session, workspaceId, fromChannelList(answer, session.accountId), (current, list) =>
-      setChannels(current, list.list, list.hiddenConversations),
+      setChannels(current, list.list, list.hiddenConversations, list.unlistedIds),
     );
 
   const join = (accountId: string, workspaceId: string, channelId: string) =>
@@ -1408,13 +1412,20 @@ const makeChannels = Effect.gen(function* () {
             ),
         ),
       ),
-    bumpConversation: (key, sequence) =>
+    bumpConversation: (key, sequence, saved) =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         // Told to the window only when it moved.
         const [bumped, viewedHidden] = yield* Ref.modify(state, (current) => {
           const onScreen = isOnScreen(current, key.accountId, key.workspaceId);
-          const next = onScreen ? bumpConversation(current, key.channelId, sequence, now) : current;
+          const preview =
+            saved === undefined ? undefined : savedEntryPreview(current, key.channelId, saved);
+          const next = onScreen
+            ? bumpConversation(current, key.channelId, sequence, now, {
+                ...(preview === undefined ? {} : { preview }),
+                loadFollows: saved === undefined,
+              })
+            : current;
           return [
             [next !== current, onScreen && isViewingHiddenConversation(current, key.channelId)],
             next,
@@ -1429,7 +1440,16 @@ const makeChannels = Effect.gen(function* () {
         if (viewedHidden) {
           yield* Effect.forkIn(reload, scope);
         }
+        return bumped && saved === undefined;
       }),
+    isConversationOnScreen: (key) =>
+      Ref.get(state).pipe(
+        Effect.map(
+          (current) =>
+            isOnScreen(current, key.accountId, key.workspaceId) &&
+            isConversation(current, key.channelId),
+        ),
+      ),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
     runChannelAction: (accountId, workspaceId, channelId, call) =>
@@ -1522,11 +1542,23 @@ export class Channels extends Context.Service<
     /**
      * A conversation of the list got the entry `sequence` (a live notice,
      * or the person's own send saved): it moves to the top of the
-     * conversations here, without a load (`bumpConversation` in
+     * conversations here at once (`bumpConversation` in
      * `channelLists.ts`). Nothing for a channel, a conversation the list
      * lacks (`listChangedBy` covers it), or a workspace not on screen.
+     * `saved` is the person's own message just saved: its preview shows at
+     * once. Without it (a live notice, which carries no words) it answers
+     * whether the conversation moved, so the caller loads the list for its
+     * preview; that load stands in for the one a move during a load asks
+     * for (`loadFollows` in `channelLists.ts`).
      */
-    bumpConversation(key: ChannelKey, sequence: number): Effect.Effect<void>;
+    bumpConversation(key: ChannelKey, sequence: number, saved?: Message): Effect.Effect<boolean>;
+    /**
+     * For `Live`: whether `key` is a conversation of the workspace on
+     * screen the lists know (listed, hidden, or being viewed), whose
+     * preview in the DMs list a notice of a new, edited or deleted message
+     * makes stale until the list loads again.
+     */
+    isConversationOnScreen(key: ChannelKey): Effect.Effect<boolean>;
     /**
      * The server answered `ChannelNotFound` to a call another service made
      * with `session` on a channel of the workspace on screen: the channel

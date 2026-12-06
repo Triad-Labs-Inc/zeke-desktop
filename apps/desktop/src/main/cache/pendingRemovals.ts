@@ -230,6 +230,30 @@ export const makePendingRemovals = () => {
     },
 
     /**
+     * Whether a pending removal names the workspace, the hidden
+     * conversation `channelId` in it, or a list of the hidden
+     * conversations to keep that leaves it out. A pending list of the
+     * channels to keep does not: a hidden conversation is never in it.
+     */
+    isHiddenConversationGone: (accountId: string, workspaceId: string, channelId: string) => {
+      const removals = pending.get(accountId);
+      if (removals === undefined) {
+        return false;
+      }
+      if (
+        removals.workspaces.has(workspaceId) ||
+        (removals.keepOnlyWorkspaces !== undefined && !removals.keepOnlyWorkspaces.has(workspaceId))
+      ) {
+        return true;
+      }
+      const keptHidden = removals.keepOnlyHidden.get(workspaceId);
+      return (
+        removals.channels.get(workspaceId)?.has(channelId) === true ||
+        (keptHidden !== undefined && !keptHidden.has(channelId))
+      );
+    },
+
+    /**
      * Does the account's pending removals, each in its own transaction,
      * and forgets each once done. Throws at the first that fails; the
      * rest stay pending. Sets `outcome.removed` when one took rows away,

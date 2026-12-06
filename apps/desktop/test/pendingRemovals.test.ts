@@ -60,6 +60,26 @@ describe("pending removals", () => {
     expect(pending.isHidden(ada, engine, "design")).toBe(false);
   });
 
+  it("leave a hidden conversation readable unless one names it or keeps only others", () => {
+    const pending = makePendingRemovals();
+    // A list of the channels to keep, still to be done (a skipped save):
+    // it never names a hidden conversation, which stays readable.
+    pending.noteChannelList(ada, engine, new Set(["general"]));
+    expect(pending.isHidden(ada, engine, "hidden")).toBe(true);
+    expect(pending.isHiddenConversationGone(ada, engine, "hidden")).toBe(false);
+    // The server's conversations out of the list, without it: it goes.
+    pending.keepOnlyChannels(ada, engine, new Set(["general"]), new Set(["other"]));
+    expect(pending.isHiddenConversationGone(ada, engine, "hidden")).toBe(true);
+    expect(pending.isHiddenConversationGone(ada, engine, "other")).toBe(false);
+    // Taken away itself, or with its workspace.
+    pending.keepOnlyChannels(ada, engine, new Set(["general"]));
+    pending.removeChannel(ada, engine, "hidden");
+    expect(pending.isHiddenConversationGone(ada, engine, "hidden")).toBe(true);
+    pending.removeWorkspace(ada, compilers);
+    expect(pending.isHiddenConversationGone(ada, compilers, "elsewhere")).toBe(true);
+    expect(pending.isHiddenConversationGone("grace", engine, "hidden")).toBe(false);
+  });
+
   it("are cancelled by a newer list that names what they remove, once it is saved", () => {
     const pending = makePendingRemovals();
     pending.removeChannel(ada, engine, "design");

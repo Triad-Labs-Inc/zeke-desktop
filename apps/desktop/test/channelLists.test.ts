@@ -1,4 +1,11 @@
-import type { ChannelList, ChannelMember, ChannelView, Conversation } from "@zeke/shared";
+import type {
+  ChannelList,
+  ChannelMember,
+  ChannelView,
+  Conversation,
+  Message,
+  MessageFile,
+} from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -22,12 +29,14 @@ import {
   placeNameOf,
   removeChannel,
   replaceChannel,
+  savedEntryPreview,
   setChannels,
   startBrowseLoad,
   startCandidatesLoad,
   startHide,
   startLoad,
   startPeopleLoad,
+  unlistedIdsOfState,
 } from "../src/main/channels/channelLists.ts";
 import {
   adoptViewedChannel,
@@ -815,7 +824,61 @@ describe("conversations in the list", () => {
   });
 });
 
-/** The ids of `state`'s list, in order. */
+/** A file of a message, as a send carries it. */
+const file = (id: string): MessageFile => ({
+  id,
+  name: `${id}.txt`,
+  size: 1,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+});
+
+/** The person's own message just saved, with what its preview reads. */
+const saved = (
+  text: string,
+  files: ReadonlyArray<MessageFile> = [],
+): Pick<Message, "text" | "author" | "files"> => ({
+  text,
+  author: { _tag: "Person", userId: "ada", name: "Ada", image: null },
+  files,
+});
+
+describe("a conversation's preview after a move", () => {
+  const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
+  it("shows the person's own message saved as the server would", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
+    const preview = savedEntryPreview(state, "id-grace", saved("Hi  <@grace>\nsee **you**"));
+    expect(preview).toEqual({
+      kind: "message",
+      text: "Hi @Grace see you",
+      authorName: "Ada",
+      isSelf: true,
+    });
+    expect(savedEntryPreview(state, "id-grace", saved("", [file("a"), file("b")]))?.text).toBe(
+      "Shared 2 files",
+    );
+    expect(savedEntryPreview(state, "id-design", saved("hello"))).toBeUndefined();
+    if (preview === undefined) throw new Error("No preview");
+    const moved = bumpConversation(state, "id-grace", 4, now, { preview });
+    expect(moved.channels.find((entry) => entry.id === "id-grace")?.conversation).toMatchObject({
+      lastEntryAt: now,
+      lastEntryPreview: preview,
+    });
+  });
+
+  it("asks for no load after the one that follows a live notice's move", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
+    const [loading] = startLoadOf(state);
+    expect(
+      bumpConversation(loading, "id-grace", 4, now, { loadFollows: true }).bumpedDuringLoad,
+    ).toBe(false);
+    expect(bumpConversation(loading, "id-grace", 4, now).bumpedDuringLoad).toBe(true);
+  });
+});
+
+/** The ids of `state`'s list, in order. */ /** The ids of `state`'s list, in order. */
 const idsOf = (state: ChannelsState) => state.channels.map((entry) => entry.id);
 
 /** Starts a load of `state`'s list, as `finishLoad`'s first two arguments. */
@@ -860,6 +923,18 @@ describe("hidden conversations for the DMs list", () => {
     expect(isConversation(state, "id-hidden")).toBe(true);
     // A server before them sends none.
     expect(loadedFrom(serverList()).hiddenConversations).toEqual([]);
+  });
+
+  it("keeps the ids a server before them names, so the cache keeps their unsent messages", () => {
+    // `serverList` names "id-hidden" only among `unlistedConversationIds`.
+    const older = loadedFrom(serverList());
+    expect(older.hiddenConversations).toEqual([]);
+    expect(unlistedIdsOfState(older)).toEqual(["id-hidden"]);
+    // A newer server's hidden conversations are the ids it names.
+    const newer = loadedFrom({ ...withHidden(), unlistedConversationIds: ["id-hidden"] });
+    expect(unlistedIdsOfState(newer)).toEqual(["id-hidden"]);
+    // A conversation taken away leaves them.
+    expect(unlistedIdsOfState(removeChannel(older, "id-hidden")[1])).toEqual([]);
   });
 
   it("views a hidden one without bringing it back to the list or remembering it", () => {

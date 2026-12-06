@@ -1246,23 +1246,30 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           yield* changeStatuses(accountId, (queue) => withWorkspaceList(queue, kept));
         }),
       channels: (accountId, workspaceId) =>
-        withFile(accountId, { ...read, fallback: [] }, (database) =>
-          database.channels(workspaceId),
-        ).pipe(
-          Effect.map((channels) =>
-            channels.filter((channel) => !pending.isHidden(accountId, workspaceId, channel.id)),
-          ),
-        ),
+        Effect.gen(function* () {
+          const nowMillis = yield* Clock.currentTimeMillis;
+          // A preview past "Keep messages" never shows, though the disk
+          // holds it until `dropRunsPastRetention` runs.
+          const channels = yield* withFile(accountId, { ...read, fallback: [] }, (database) =>
+            database.channels(workspaceId, (keep) => retentionPositionBelow(keep, nowMillis)),
+          );
+          return channels.filter(
+            (channel) => !pending.isHidden(accountId, workspaceId, channel.id),
+          );
+        }),
       hiddenConversations: (accountId, workspaceId) =>
-        withFile(accountId, { ...read, fallback: [] }, (database) =>
-          database.hiddenConversations(workspaceId),
-        ).pipe(
-          Effect.map((conversations) =>
-            conversations.filter(
-              (conversation) => !pending.isHidden(accountId, workspaceId, conversation.id),
+        Effect.gen(function* () {
+          const nowMillis = yield* Clock.currentTimeMillis;
+          const conversations = yield* withFile(accountId, { ...read, fallback: [] }, (database) =>
+            database.hiddenConversations(workspaceId, (keep) =>
+              retentionPositionBelow(keep, nowMillis),
             ),
-          ),
-        ),
+          );
+          return conversations.filter(
+            (conversation) =>
+              !pending.isHiddenConversationGone(accountId, workspaceId, conversation.id),
+          );
+        }),
       saveChannels: (accountId, workspaceId, channels, unlistedIds, hiddenConversations) =>
         Effect.gen(function* () {
           const key = channelSavesKey(accountId, workspaceId);

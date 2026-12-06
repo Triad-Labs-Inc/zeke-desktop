@@ -899,6 +899,20 @@ export const installMessageRoutes = (
 
   routes.hooks.latestOf = latestOf;
   routes.hooks.lastEntryAtOf = (channelId) => messagesOf(channelId).at(-1)?.createdAt ?? null;
+  routes.hooks.lastEntryPreviewOf = (channelId, viewerId) => {
+    const last = messagesOf(channelId)
+      .filter((message) => message.parent === null && message.event === null)
+      .at(-1);
+    if (last === undefined) {
+      return null;
+    }
+    return {
+      kind: last.deletedAt === null ? "message" : "deleted",
+      text: last.deletedAt === null ? last.text : "Message deleted",
+      authorName: last.author?.name ?? null,
+      isSelf: last.author?.id === viewerId,
+    };
+  };
   routes.hooks.newestPostOf = (channelId) => postedAt.get(channelId) ?? -1;
   routes.hooks.peopleAdded = ({ from, to, actor, added, history }) => {
     if (history === "shared") {

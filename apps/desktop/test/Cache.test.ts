@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   chmodSync,
   existsSync,
@@ -16,6 +17,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
+import { retentionPositionBelow } from "../src/main/cache/retentionRuns.ts";
 import {
   classifyCacheFailure,
   describeCacheError,
@@ -2578,6 +2580,10 @@ const hiddenConversationView = (id: string, text: string, lastEntryAt: string): 
   },
 });
 
+/** The words of each conversation's preview among `views`. */
+const previews = (views: ReadonlyArray<ChannelView>) =>
+  views.map((view) => view.conversation?.lastEntryPreview?.text);
+
 describe("hidden conversations for the DMs list", () => {
   const hiddenId = "20000000-0000-4000-8000-000000000009";
 
@@ -2674,6 +2680,144 @@ describe("hidden conversations for the DMs list", () => {
       assert.isFalse(database.forgetChannel(engine, hiddenId));
       database.close();
     }),
+  );
+
+  it.effect(
+    "takes previews past Keep messages off the disk, listed and hidden, and keeps the newer ones",
+    () =>
+      Effect.sync(() => {
+        const folder = makeCacheFolder();
+        const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+        database.replaceWorkspaces([
+          { ...workspace(engine, "Analytical Engine"), messageRetention: "30d" },
+        ]);
+        const listedId = "20000000-0000-4000-8000-000000000010";
+        const freshListedId = "20000000-0000-4000-8000-000000000011";
+        const freshHiddenId = "20000000-0000-4000-8000-000000000012";
+        const old = "2026-09-01T00:00:00.000Z";
+        const fresh = "2026-11-05T00:00:00.000Z";
+        const nowMillis = Date.parse("2026-11-10T00:00:00.000Z");
+        const positionBelow = (keep: RetentionChoice) => retentionPositionBelow(keep, nowMillis);
+        database.replaceChannels(
+          engine,
+          [
+            hiddenConversationView(listedId, "expired listed words", old),
+            hiddenConversationView(freshListedId, "fresh listed words", fresh),
+          ],
+          [
+            hiddenConversationView(hiddenId, "expired hidden words", old),
+            hiddenConversationView(freshHiddenId, "fresh hidden words", fresh),
+          ],
+        );
+        database.takeTextOverwritten();
+
+        // Read before the drop ran: the expired words never show, though
+        // the disk still holds them.
+        assert.deepStrictEqual(previews(database.channels(engine, positionBelow)), [
+          undefined,
+          "fresh listed words",
+        ]);
+        assert.deepStrictEqual(previews(database.hiddenConversations(engine, positionBelow)), [
+          undefined,
+          "fresh hidden words",
+        ]);
+        assert.deepStrictEqual(previews(database.channels(engine)), [
+          "expired listed words",
+          "fresh listed words",
+        ]);
+
+        database.dropRunsPastRetention(engine, positionBelow);
+        // Their words are still in the write-ahead log: it is to be truncated.
+        assert.isTrue(database.takeTextOverwritten());
+        assert.deepStrictEqual(previews(database.channels(engine)), [
+          undefined,
+          "fresh listed words",
+        ]);
+        assert.deepStrictEqual(previews(database.hiddenConversations(engine)), [
+          undefined,
+          "fresh hidden words",
+        ]);
+        // The conversations themselves stay, with their newest entry.
+        assert.deepStrictEqual(
+          database.hiddenConversations(engine).map((view) => view.id),
+          [hiddenId, freshHiddenId],
+        );
+        assert.strictEqual(database.channels(engine)[0]?.conversation?.lastEntryAt?.toJSON(), old);
+        // Nothing left to take: no truncation asked for again.
+        database.dropRunsPastRetention(engine, positionBelow);
+        assert.isFalse(database.takeTextOverwritten());
+        database.close();
+      }),
+  );
+
+  it.effect("keeps every preview of a workspace that keeps messages forever", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      const hidden = hiddenConversationView(hiddenId, "old words", "2020-01-01T00:00:00.000Z");
+      database.replaceChannels(engine, [], [hidden]);
+      database.takeTextOverwritten();
+      const nowMillis = Date.parse("2026-11-10T00:00:00.000Z");
+      const positionBelow = (keep: RetentionChoice) => retentionPositionBelow(keep, nowMillis);
+      assert.deepStrictEqual(database.hiddenConversations(engine, positionBelow), [hidden]);
+      database.dropRunsPastRetention(engine, positionBelow);
+      assert.isFalse(database.takeTextOverwritten());
+      assert.deepStrictEqual(database.hiddenConversations(engine), [hidden]);
+      database.close();
+    }),
+  );
+
+  it.effect(
+    "leaves no expired preview in any file once the drop past Keep messages ran, and none shows meanwhile",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const listedMarker = "zq-expired-listed-preview-61201";
+        const hiddenMarker = "zq-expired-hidden-preview-61202";
+        const listedId = "20000000-0000-4000-8000-000000000010";
+        const old = "2026-09-01T00:00:00.000Z";
+        const nowMillis = Date.parse("2026-11-10T00:00:00.000Z");
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* cache.saveWorkspaces(ada, [
+              { ...workspace(engine, "Analytical Engine"), messageRetention: "30d" },
+            ]);
+            yield* cache.saveChannels(
+              ada,
+              engine,
+              [hiddenConversationView(listedId, listedMarker, old)],
+              [hiddenId],
+              [hiddenConversationView(hiddenId, hiddenMarker, old)],
+            );
+            const raw = rawFile(folder);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            assert.isTrue(markerOnDisk(folder, listedMarker));
+            assert.isTrue(markerOnDisk(folder, hiddenMarker));
+
+            // Offline, past what the workspace keeps: no expired words show.
+            yield* TestClock.setTime(nowMillis);
+            const listed = yield* cache.channels(ada, engine);
+            const hidden = yield* cache.hiddenConversations(ada, engine);
+            assert.isUndefined(listed[0]?.conversation?.lastEntryPreview);
+            assert.isUndefined(hidden[0]?.conversation?.lastEntryPreview);
+            assert.deepStrictEqual(
+              hidden.map((view) => view.id),
+              [hiddenId],
+            );
+
+            yield* cache.dropRunsPastRetention(ada, engine, nowMillis);
+            // The truncation's timer: the words leave the log too.
+            yield* TestClock.adjust("1 second");
+            assert.strictEqual(walSize(folder), 0);
+            assert.isFalse(markerOnDisk(folder, listedMarker));
+            assert.isFalse(markerOnDisk(folder, hiddenMarker));
+          }),
+        );
+        assert.isFalse(markerOnDisk(folder, listedMarker));
+        assert.isFalse(markerOnDisk(folder, hiddenMarker));
+      }),
   );
 
   it.effect("keeps only the hidden conversations the server still says are reachable", () =>

@@ -83,7 +83,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   `Channels.refresh` when the person's list lacks the channel
  *   (`Channels.listChangedBy`): a conversation reaches the list, or comes
  *   back to it after being hidden, only so. A conversation of the list
- *   moves to its top instead (`Channels.bumpConversation`), with no load.
+ *   moves to its top at once (`Channels.bumpConversation`), and the list
+ *   loads again (coalesced) for its preview, which no notice carries.
  *   The catch-up after an open or a passed check reloads the list for a
  *   channel the server listed that the list lacks. The notice goes to
  *   `Unread.channelMessage` too, which counts it as unread in any
@@ -99,7 +100,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   may have changed a count (`countsChanged`); and `Notifications`, which
  *   may show a mention an edit added, as for a new message. The
  *   catch-up's `channel-sequences` answer carries every channel's latest
- *   change too.
+ *   change too. Unless only a reaction changed, a conversation's change
+ *   loads the person's list again (coalesced), so the DMs list never keeps
+ *   an edited or deleted last entry's words.
  * - `MessageReacted` (someone else reacted to the person's message; only
  *   its author hears it) → `Notifications.messageReacted` alone: the
  *   change itself comes as the `MessagesChanged` everyone hears.
@@ -514,9 +517,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       // the one on screen. A message in a channel the list lacks (a
       // conversation someone else just started, or one the person hid)
       // loads the list again: that is the only notice of it. One in a
-      // conversation of the list moves it to the top here, without a load
-      // (`Channels.bumpConversation`); the next load puts the server's
-      // order back.
+      // conversation of the list moves it to the top here at once
+      // (`Channels.bumpConversation`), and a coalesced load brings its
+      // preview and the server's order.
       return Effect.forkIn(
         Effect.all(
           [
@@ -530,7 +533,11 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
             reloadChannelsIfChangedBy(running, [notice.channelId]).pipe(
               Effect.flatMap((reloaded) =>
-                reloaded ? Effect.void : channels.bumpConversation(key, notice.sequence),
+                reloaded
+                  ? Effect.void
+                  : channels
+                      .bumpConversation(key, notice.sequence)
+                      .pipe(Effect.flatMap((moved) => (moved ? reloadChannels : Effect.void))),
               ),
             ),
           ],
@@ -554,6 +561,15 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               notice.reactionOnly === true,
               notice.copied === true,
             ),
+            // An edit or a delete may be a conversation's last entry: the
+            // DMs list must not keep its old words. A reaction changes none.
+            notice.reactionOnly === true
+              ? Effect.void
+              : channels
+                  .isConversationOnScreen(key)
+                  .pipe(
+                    Effect.flatMap((conversation) => (conversation ? reloadChannels : Effect.void)),
+                  ),
           ],
           { concurrency: "unbounded", discard: true },
         ),
