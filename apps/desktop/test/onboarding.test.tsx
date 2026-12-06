@@ -15,7 +15,9 @@ import {
   emptyWorkspaces,
   graceAccount,
   installDialogShims,
+  chooseFromRailPlus,
   openAccountsSettings,
+  openWorkspaceSwitcher,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -498,7 +500,8 @@ describe("Settings transitions during onboarding", () => {
 
     // Open Settings from the corner menu, then pick a workspace in the Rail.
     await openAccountsSettings(user);
-    await user.click(screen.getByRole("button", { name: "notes" }));
+    const switcher = await openWorkspaceSwitcher(user);
+    await user.click(within(switcher).getByRole("menuitem", { name: "notes" }));
     expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Choose where to start" })).toBeNull();
   });
@@ -510,7 +513,7 @@ describe("Settings transitions during onboarding", () => {
     await screen.findByRole("heading", { name: "Name your workspace" });
 
     await openAccountsSettings(user);
-    await user.click(screen.getByRole("button", { name: "Join with a code" }));
+    await chooseFromRailPlus(user, "Join with a code");
     expect(await screen.findByRole("region", { name: "Join with a code" })).toBeTruthy();
   });
 
@@ -546,7 +549,7 @@ describe("Settings transitions during onboarding", () => {
     // Open Settings on General (non-Accounts), then simulate the main process
     // pushing a newly created workspace selection before invoke resolves.
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
     await screen.findByRole("heading", { level: 1, name: "General" });
 
     const babbage = { id: "w-babbage", name: "Babbage", role: "owner" } as const;

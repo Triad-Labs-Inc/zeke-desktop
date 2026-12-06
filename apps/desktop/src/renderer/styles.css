@@ -189,12 +189,19 @@
    * every mark also says itself in words to screen readers.
    */
   /*
-   * The strip over the rail and the sidebar that holds macOS's traffic
-   * lights (app-shell.tsx). The main process's copy, which places the
+   * The title bar across the window's top (title-bar.tsx), which holds
+   * macOS's traffic lights. The main process's copy, which places the
    * lights, is `titleBarStripHeight` in src/main/windowFrame.ts; change both
    * together.
    */
-  --title-bar-height: 28px;
+  --title-bar-height: 40px;
+  /*
+   * Where the title bar's controls start on macOS while the traffic lights
+   * show, past them. The main process's copy is `trafficLightsInset` in
+   * src/main/windowFrame.ts, beside where it places the lights; change both
+   * together.
+   */
+  --traffic-lights-inset: 86px;
   /*
    * Onboarding (onboarding-layout.tsx): the warm paper canvas the
    * sign-in, launcher and invite cards sit on, the crisp card itself and

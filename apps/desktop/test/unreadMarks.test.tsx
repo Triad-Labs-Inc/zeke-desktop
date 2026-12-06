@@ -17,6 +17,7 @@ import {
   emptyWorkspaces,
   installDialogShims,
   stubZeke,
+  openWorkspaceSwitcher,
 } from "./fakeZeke.tsx";
 
 /**
@@ -157,7 +158,12 @@ const unreadView = (
 });
 
 const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
-const rail = () => screen.getByRole("navigation", { name: "Workspaces" });
+/** What the rail's workspace button's tooltip says, which describes the button. */
+const workspaceMenuDescription = () => {
+  const button = screen.getByRole("button", { name: "Workspace menu" });
+  const id = button.getAttribute("aria-describedby");
+  return id === null ? "" : (document.getElementById(id)?.textContent ?? "");
+};
 
 describe("The sidebar's unread marks", () => {
   it("names an unread channel as unread, and gives a direct message its count", async () => {
@@ -217,15 +223,47 @@ describe("The rail's unread dot", () => {
       channels: channelsView,
       unread: unreadView([{ channelId: design.id, unreadCount: 1 }], true),
     });
+    const user = userEvent.setup();
     render(<App />);
+    await screen.findByRole("button", { name: "Workspace menu" });
+    await waitFor(() =>
+      expect(workspaceMenuDescription()).toBe("Analytical Engine · Unread in another workspace"),
+    );
+    const switcher = await openWorkspaceSwitcher(user);
     expect(
-      await waitFor(() =>
-        within(rail()).getByRole("button", { name: "Compilers, unread messages" }),
-      ),
+      within(switcher).getByRole("menuitem", { name: "Compilers, unread messages" }),
     ).toBeTruthy();
-    expect(within(rail()).getByRole("button", { name: "Analytical Engine" })).toBeTruthy();
+    expect(within(switcher).getByRole("menuitem", { name: "Analytical Engine" })).toBeTruthy();
     act(() => zeke.pushUnread(unreadView([{ channelId: design.id, unreadCount: 1 }], false)));
-    await waitFor(() => within(rail()).getByRole("button", { name: "Compilers" }));
+    await waitFor(() => within(switcher).getByRole("menuitem", { name: "Compilers" }));
+    expect(workspaceMenuDescription()).toBe("Analytical Engine");
+  });
+
+  it("never lights for another account's workspace, even one of the same id", async () => {
+    const view = unreadView([], false);
+    stubZeke({
+      view: oneAccount,
+      workspaces,
+      channels: channelsView,
+      unread: {
+        ...view,
+        workspaces: [
+          ...view.workspaces,
+          {
+            accountId: "u-grace",
+            workspaceId: compilersId,
+            channels: [{ channelId: "c-compilers", unreadCount: 4, mentionCount: 1 }],
+            notifySettings: [],
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "Workspace menu" });
+    await waitFor(() => expect(workspaceMenuDescription()).toBe("Analytical Engine"));
+    const switcher = await openWorkspaceSwitcher(user);
+    expect(within(switcher).getByRole("menuitem", { name: "Compilers" })).toBeTruthy();
   });
 
   it("lights for a muted channel only with a mention of the person, as the Dock counts", async () => {
@@ -253,11 +291,13 @@ describe("The rail's unread dot", () => {
     });
     render(<App />);
     // Plain unread messages in a muted channel show nowhere.
-    await waitFor(() => within(rail()).getByRole("button", { name: "Compilers" }));
-    expect(within(rail()).queryByRole("button", { name: "Compilers, unread messages" })).toBeNull();
+    await screen.findByRole("button", { name: "Workspace menu" });
+    await waitFor(() => expect(workspaceMenuDescription()).toBe("Analytical Engine"));
     // A mention of the person lights it.
     act(() => zeke.pushUnread(compilersMuted(1)));
-    await waitFor(() => within(rail()).getByRole("button", { name: "Compilers, unread messages" }));
+    await waitFor(() =>
+      expect(workspaceMenuDescription()).toBe("Analytical Engine · Unread in another workspace"),
+    );
   });
 });
 

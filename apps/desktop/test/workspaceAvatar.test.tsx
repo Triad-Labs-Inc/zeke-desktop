@@ -2,10 +2,17 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { readWorkspaceIconPictureUrl, workspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { WorkspaceAvatar, workspaceIconSrc } from "../src/renderer/components/workspace-avatar.tsx";
-import { adaAccount, emptyView, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import {
+  adaAccount,
+  emptyView,
+  installDialogShims,
+  openWorkspaceSwitcher,
+  stubZeke,
+} from "./fakeZeke.tsx";
 
 installDialogShims();
 
@@ -165,17 +172,20 @@ describe("The rail's workspace pictures", () => {
     notice: null,
   };
 
-  it("shows a workspace's picture on its square and the initial for one without, names unchanged", async () => {
+  it("shows the picture of the workspace on screen on the rail's button, and each workspace's in the switcher", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, workspaces });
+    const user = userEvent.setup();
     render(<App />);
-    const rail = await screen.findByRole("navigation", { name: "Workspaces" });
-    const [engine, notes] = within(rail).getAllByRole("button");
-    expect(engine?.getAttribute("aria-label")).toBe("Analytical Engine");
-    expect(engine?.getAttribute("aria-current")).toBe("true");
-    expect(engine?.querySelector("img")?.getAttribute("src")).toBe(engineIcon);
-    expect(notes?.getAttribute("aria-label")).toBe("notes");
-    expect(notes?.querySelector("img")).toBeNull();
-    expect(notes?.textContent).toBe("N");
+    const button = await screen.findByRole("button", { name: "Workspace menu" });
+    expect(button.querySelector("img")?.getAttribute("src")).toBe(engineIcon);
+    const switcher = await openWorkspaceSwitcher(user);
+    const engine = within(switcher).getByRole("menuitem", { name: "Analytical Engine" });
+    const notes = within(switcher).getByRole("menuitem", { name: "notes" });
+    expect(engine.getAttribute("aria-current")).toBe("true");
+    expect(engine.querySelector("img")?.getAttribute("src")).toBe(engineIcon);
+    expect(notes.getAttribute("aria-current")).toBeNull();
+    expect(notes.querySelector("img")).toBeNull();
+    expect(notes.textContent).toBe("Nnotes");
   });
 
   it("on a cold start, shows the initial while the sign-in is checked, then the picture", async () => {
@@ -184,14 +194,13 @@ describe("The rail's workspace pictures", () => {
       workspaces,
     });
     render(<App />);
-    const rail = await screen.findByRole("navigation", { name: "Workspaces" });
-    const engineSquare = () => within(rail).getAllByRole("button")[0];
+    const button = await screen.findByRole("button", { name: "Workspace menu" });
     // Nothing is asked while the main process cannot answer it yet.
-    expect(engineSquare()?.querySelector("img")).toBeNull();
-    expect(engineSquare()?.textContent).toBe("A");
+    expect(button.querySelector("img")).toBeNull();
+    expect(button.textContent).toBe("A");
 
     act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
-    const picture = engineSquare()?.querySelector("img");
+    const picture = button.querySelector("img");
     expect(picture?.getAttribute("src")).toBe(engineIcon);
   });
 });

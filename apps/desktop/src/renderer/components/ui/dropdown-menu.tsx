@@ -1,6 +1,7 @@
 import {
   Menu as MenuPrimitive,
   MenuContent as MenuContentPrimitive,
+  MenuGroup as MenuGroupPrimitive,
   MenuGroupLabel as MenuGroupLabelPrimitive,
   MenuItem as MenuItemPrimitive,
   MenuItemIndicator as MenuItemIndicatorPrimitive,
@@ -205,6 +206,14 @@ function DropdownMenuRadioItem({ className, children, ...props }: DropdownMenuRa
   );
 }
 
+/**
+ * Items that belong together, shadcn's `DropdownMenuGroup`: name it with
+ * a {@link DropdownMenuLabel} inside, which needs a group around it.
+ */
+function DropdownMenuGroup(props: ComponentProps<typeof MenuGroupPrimitive>) {
+  return <MenuGroupPrimitive {...props} />;
+}
+
 type DropdownMenuLabelProps = Omit<ComponentProps<typeof MenuGroupLabelPrimitive>, "className"> & {
   className?: string;
 };
@@ -329,6 +338,7 @@ function DropdownMenuSubContent({
 export {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,

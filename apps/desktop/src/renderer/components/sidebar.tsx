@@ -45,7 +45,7 @@ export const sidebarBodyClass =
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
  * its owner, and its pages: Members, the channels the person is in, then
- * their direct messages. An unread channel's name is semibold, and one
+ * their direct messages; in the rail's DMs place, the direct messages alone. An unread channel's name is semibold, and one
  * with unread mentions of the person shows how many; a direct message
  * with unread messages also shows how many. A muted one is grey with a
  * bell-off mark, never semibold, and keeps its count.
@@ -114,27 +114,32 @@ export function Sidebar({
       </div>
       {selected === undefined ? null : (
         <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
-          <ul className="flex flex-col gap-0.5">
-            <li>
-              <button
-                type="button"
-                aria-current={pages.page === "members" ? "page" : undefined}
-                onClick={() => pages.show("members")}
-                className={pageButtonClass}
-              >
-                <UsersRoundIcon aria-hidden="true" />
-                Members
-              </button>
-            </li>
-          </ul>
-          <SidebarChannels
-            entry={selected}
-            channels={channels}
-            pages={pages}
-            unread={unread}
-            slackConnected={slackConnected}
-            canCreateSharedChannel={canCreateSharedChannel}
-          />
+          {/* DMs lists the conversations alone; Home has everything. */}
+          {pages.place === "dms" ? null : (
+            <>
+              <ul className="flex flex-col gap-0.5">
+                <li>
+                  <button
+                    type="button"
+                    aria-current={pages.page === "members" ? "page" : undefined}
+                    onClick={() => pages.show("members")}
+                    className={pageButtonClass}
+                  >
+                    <UsersRoundIcon aria-hidden="true" />
+                    Members
+                  </button>
+                </li>
+              </ul>
+              <SidebarChannels
+                entry={selected}
+                channels={channels}
+                pages={pages}
+                unread={unread}
+                slackConnected={slackConnected}
+                canCreateSharedChannel={canCreateSharedChannel}
+              />
+            </>
+          )}
           <SidebarConversations
             entry={selected}
             channels={channels}
@@ -237,12 +242,7 @@ function SidebarChannels({
                       ? "page"
                       : undefined
                   }
-                  onClick={() => {
-                    pages.show("channel");
-                    void channels.act(() =>
-                      window.zeke.selectChannel(entry.accountId, entry.workspace.id, channel.id),
-                    );
-                  }}
+                  onClick={() => pages.openChannel(channel.id)}
                   className={pageButtonClass}
                 >
                   <ChannelLabel
@@ -327,12 +327,7 @@ function SidebarConversations({
                     ? "page"
                     : undefined
                 }
-                onClick={() => {
-                  pages.show("channel");
-                  void channels.act(() =>
-                    window.zeke.selectChannel(entry.accountId, entry.workspace.id, conversation.id),
-                  );
-                }}
+                onClick={() => pages.openChannel(conversation.id)}
                 className={pageButtonClass}
               >
                 <ConversationLabel

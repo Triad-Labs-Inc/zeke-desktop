@@ -1,7 +1,7 @@
-import type { AccountsViewEncoded } from "@zeke/shared";
-import { CheckIcon, UsersIcon } from "lucide-react";
+import type { AccountsViewEncoded, ThemeChoice } from "@zeke/shared";
+import { CheckIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
 import { messagesCount } from "@zeke/shared/unsentMessages";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { roleName } from "../lib/roles.ts";
 import {
   uncheckedUnsentWarning,
@@ -12,6 +12,8 @@ import {
 import type { SettingsSection } from "../lib/settingsSections.ts";
 import { updateBadgeOf, updateTitleOf } from "../lib/updates.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
+import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import {
   type SettingsController,
@@ -40,8 +42,21 @@ import {
   AlertDialogTrigger,
 } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
-import { Separator } from "./ui/separator.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { UpdateDot } from "./update-dot.tsx";
 
@@ -54,29 +69,25 @@ const statusLabel: Record<Account["status"], string> = {
   "signed-out": "Signed out",
 };
 
-/** What the menu opens once it has finished closing. */
-type AfterMenu =
-  | { readonly kind: "settings"; readonly section: SettingsSection }
-  | { readonly kind: "switch-account"; readonly accountId: string }
-  | { readonly kind: "add-account" }
-  | { readonly kind: "check-for-updates" }
-  | { readonly kind: "restart" }
-  | { readonly kind: "sign-out"; readonly account: Account };
-
 /**
- * The rail's account menu: the button at its foot, with the active account's
- * initial (else the first signed-in account), and the popover it opens. The
- * popover shows that account, a 1-click account switcher when more than one
- * account can be used, Settings (with its shortcut), Notifications (while that
- * account is not signed out), which opens Settings at its Notifications
- * section, Accounts, Add account, Check for updates… (only in a copy that
- * updates itself), and Sign out for that account ("Remove" once it is signed
- * out, as in Settings). While an update is ready, a row on top says so with
- * Restart (asking first about text not sent, as everywhere); while one is
- * available, the row opens Settings at Updates. Either way the button carries
- * the clay dot, and its tooltip, which describes it, says why.
+ * The rail's account menu: the button at its foot, with the active
+ * account's initial (else the first signed-in account), and the menu it
+ * opens. The menu stays short whatever the number of accounts: it shows
+ * the account on screen, then Notifications (while that account is not
+ * signed out), Appearance (a submenu of System, Light and Dark),
+ * Settings with its shortcut, and Check for updates… (only in a copy that
+ * updates itself). Every account sits one level down, in the Switch
+ * account submenu, which the pointer or the arrow key opens: each account
+ * with the active one checked, then Add another Google account and Manage
+ * accounts (Settings › Accounts). Sign out ends that account ("Remove"
+ * once it is signed out, as in Settings), asking first about messages not
+ * sent. With no account at all, an Accounts row takes Switch account's
+ * place. While an update is ready, a row on top says so and restarts
+ * (asking first about text not sent, as everywhere); while one is
+ * available, the row opens Settings at Updates. Either way the button
+ * carries the clay dot, and its tooltip, which describes it, says why.
  *
- * Each row closes the popover first and acts only once it has finished
+ * Each row closes the menu first and acts only once it has finished
  * closing (`onOpenChangeComplete`), so focus has gone back to the button
  * before Settings or a confirmation takes it, and can return there after.
  */
@@ -86,18 +97,19 @@ export function AccountMenu({
   messages,
   settings,
   updates,
+  appearance,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
   messages: MessagesController;
   settings: SettingsController;
   updates: UpdatesController;
+  appearance: AppearanceController;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Kept after the confirmation closes, so its text stays while it animates out.
   const [confirming, setConfirming] = useState<Account>();
-  const afterMenu = useRef<AfterMenu>(undefined);
+  const afterMenu = useAfterMenuClose();
   const restarter = useRestartToUpdate(updates, messages.hasDrafts);
   const updateBadge = updateBadgeOf(updates.view);
   const updateTitle = updateTitleOf(updates.view);
@@ -115,15 +127,11 @@ export function AccountMenu({
     accounts.view !== undefined &&
     accounts.view.server !== "none" &&
     accounts.view.signIn === "idle";
+  const theme = appearance.view?.theme ?? "system";
   const unsentCounts = messages.view?.unsentCounts;
   const needsConfirm = (account: Account) =>
     unsentCountOf(unsentCounts, account.id) > 0 ||
     (messages.view?.uncheckedAccounts.includes(account.id) ?? false);
-
-  const closeMenuThen = (next: AfterMenu) => {
-    afterMenu.current = next;
-    setMenuOpen(false);
-  };
 
   /**
    * Signs `account` out from the menu. Nothing of the menu is on screen by
@@ -138,55 +146,44 @@ export function AccountMenu({
     return view;
   };
 
-  const menuClosed = () => {
-    const next = afterMenu.current;
-    afterMenu.current = undefined;
-    if (next?.kind === "settings") {
-      settings.open(next.section);
-    } else if (next?.kind === "switch-account") {
-      settings.close();
-      void workspaces.act(() => window.zeke.selectAccount(next.accountId));
-    } else if (next?.kind === "add-account") {
-      settings.open("accounts");
-      void accounts.act(() => window.zeke.startSignIn());
-    } else if (next?.kind === "check-for-updates") {
-      settings.open("updates");
-      void updates.act(() => window.zeke.checkForUpdates());
-    } else if (next?.kind === "restart") {
-      restarter.request();
-    } else if (next?.kind === "sign-out") {
-      if (needsConfirm(next.account)) {
-        setConfirming(next.account);
-        setConfirmOpen(true);
-      } else {
-        void signOutFromMenu(next.account);
-      }
+  const openSettings = (section: SettingsSection) => () => settings.open(section);
+  const switchAccount = (accountId: string) => () => {
+    settings.close();
+    void workspaces.act(() => window.zeke.selectAccount(accountId));
+  };
+  const addAccount = () => {
+    settings.open("accounts");
+    void accounts.act(() => window.zeke.startSignIn());
+  };
+  const checkForUpdates = () => {
+    settings.open("updates");
+    void updates.act(() => window.zeke.checkForUpdates());
+  };
+  const signOut = (account: Account) => () => {
+    if (needsConfirm(account)) {
+      setConfirming(account);
+      setConfirmOpen(true);
+    } else {
+      void signOutFromMenu(account);
     }
   };
 
   return (
     <>
-      <Popover
-        open={menuOpen}
-        onOpenChange={(open) => {
-          // A menu opened again while it was closing never finishes that
-          // close: what was to follow it must not follow a later one.
-          if (open) afterMenu.current = undefined;
-          setMenuOpen(open);
-        }}
-        onOpenChangeComplete={(open) => {
-          if (!open) menuClosed();
-        }}
+      <DropdownMenu
+        onOpenChange={afterMenu.onOpenChange}
+        onOpenChangeComplete={afterMenu.onOpenChangeComplete}
       >
         <Tooltip>
           <TooltipTrigger
             render={
-              <PopoverTrigger
+              <DropdownMenuTrigger
                 render={
                   <Button
+                    ref={afterMenu.trigger}
                     variant="ghost"
                     size="icon"
-                    className="relative hover:bg-sidebar-accent"
+                    className="relative size-[30px] rounded-full hover:bg-sidebar-accent"
                     aria-label="Account menu"
                   />
                 }
@@ -199,7 +196,7 @@ export function AccountMenu({
               <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
             )}
             {updateBadge === null ? null : (
-              <UpdateDot className="absolute right-0.5 bottom-0.5 ring-2 ring-sidebar" />
+              <UpdateDot className="absolute -right-px -bottom-px ring-2 ring-sidebar" />
             )}
           </TooltipTrigger>
           {/* The tooltip describes the button, so its words reach screen readers too. */}
@@ -208,155 +205,163 @@ export function AccountMenu({
           </TooltipContent>
         </Tooltip>
 
-        <PopoverContent
+        <DropdownMenuContent
           aria-label="Account menu"
           side="right"
           align="end"
-          className="flex w-66 flex-col gap-1.5 rounded-lg p-1.5"
+          className="w-60 p-1.5"
         >
           {updateTitle === null ? null : (
             <>
-              <div className="flex items-center gap-2.5 px-2 py-1">
+              <DropdownMenuItem
+                label={updateTitle}
+                onSelect={() =>
+                  afterMenu.afterClose(
+                    updates.view?.status === "ready" ? restarter.request : openSettings("updates"),
+                  )
+                }
+              >
                 <UpdateDot />
-                <p className="min-w-0 flex-1 truncate text-sm/5">{updateTitle}</p>
-                <Button
-                  variant="outline"
-                  className="h-7"
-                  onClick={() =>
-                    closeMenuThen(
-                      updates.view?.status === "ready"
-                        ? { kind: "restart" }
-                        : { kind: "settings", section: "updates" },
-                    )
-                  }
-                >
+                <span className="min-w-0 flex-1 truncate">{updateTitle}</span>
+                <span className="rounded-sm border border-border px-1.5 text-xs/[18px] font-medium">
                   {updates.view?.status === "ready" ? "Restart" : "View"}
-                </Button>
-              </div>
-              <Separator />
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
             </>
           )}
 
           {shown === undefined ? null : (
-            <div className="flex items-center gap-2.5 px-2 pt-1.5 pb-1">
-              <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm/5 font-semibold">{shown.name}</p>
-                {workspace === undefined ? (
-                  <p className="truncate text-xs/4 text-muted-foreground">{shown.email}</p>
-                ) : (
-                  <p className="truncate text-xs/4 text-muted-foreground">
-                    {workspace.name} · {roleName[workspace.role]}
-                  </p>
-                )}
+            <>
+              <div className="flex items-center gap-2.5 px-2 pt-1.5 pb-2">
+                <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm/5 font-semibold">{shown.name}</p>
+                  {workspace === undefined ? (
+                    <p className="truncate text-xs/4 text-muted-foreground">{shown.email}</p>
+                  ) : (
+                    <p className="truncate text-xs/4 text-muted-foreground">
+                      {workspace.name} · {roleName[workspace.role]}
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
+              <DropdownMenuSeparator />
+            </>
           )}
 
-          {shown === undefined ? null : <Separator />}
-
-          {switchable.length > 1 ? (
-            <>
-              <div role="group" aria-label="Switch account" className="flex flex-col">
-                {switchable.map((account) => {
-                  const isActive = account.id === shown?.id;
-                  return (
-                    <Button
-                      key={account.id}
-                      variant="ghost"
-                      aria-current={isActive ? "true" : undefined}
-                      className="h-auto w-full justify-start gap-2.5 px-2 py-1.5 text-left"
-                      onClick={() => {
-                        if (isActive) {
-                          setMenuOpen(false);
-                        } else {
-                          closeMenuThen({ kind: "switch-account", accountId: account.id });
-                        }
-                      }}
-                    >
-                      <InitialAvatar userId={account.id} name={account.name} size="sm" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm/5 font-medium">{account.name}</span>
-                        <span className="block truncate text-xs/4 font-normal text-muted-foreground">
-                          {account.email}
-                        </span>
-                      </span>
-                      {isActive ? (
-                        <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-foreground" />
-                      ) : null}
-                    </Button>
-                  );
-                })}
-              </div>
-              <Separator />
-            </>
+          {shown === undefined || shown.status === "signed-out" ? null : (
+            <DropdownMenuItem onSelect={() => afterMenu.afterClose(openSettings("notifications"))}>
+              Notifications
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              Appearance
+              <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+                {themeLabels[theme]}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent aria-label="Appearance" className="w-40">
+              <DropdownMenuRadioGroup<ThemeChoice>
+                value={theme}
+                onValueChange={(value) => {
+                  void appearance.act(() => window.zeke.setTheme(value));
+                }}
+              >
+                {(["system", "light", "dark"] as const).map((choice) => (
+                  <DropdownMenuRadioItem key={choice} value={choice} closeOnSelect>
+                    {themeLabels[choice]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem
+            label="Settings"
+            aria-keyshortcuts={settingsShortcutKeys()}
+            onSelect={() => afterMenu.afterClose(openSettings("general"))}
+          >
+            Settings
+            <DropdownMenuShortcut>{settingsShortcutLabel()}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          {canCheckForUpdates ? (
+            <DropdownMenuItem onSelect={() => afterMenu.afterClose(checkForUpdates)}>
+              Check for updates…
+            </DropdownMenuItem>
           ) : null}
 
-          <div className="flex flex-col">
-            <Button
-              variant="ghost"
-              className="h-8 w-full justify-start text-sm"
-              aria-keyshortcuts={settingsShortcutKeys()}
-              onClick={() => closeMenuThen({ kind: "settings", section: "general" })}
-            >
-              Settings
-              <span
-                aria-hidden="true"
-                className="ml-auto text-xs font-normal text-muted-foreground"
-              >
-                {settingsShortcutLabel()}
-              </span>
-            </Button>
-            {shown === undefined || shown.status === "signed-out" ? null : (
-              <Button
-                variant="ghost"
-                className="h-8 w-full justify-start text-sm"
-                onClick={() => closeMenuThen({ kind: "settings", section: "notifications" })}
-              >
-                Notifications
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              className="h-8 w-full justify-start text-sm"
-              onClick={() => closeMenuThen({ kind: "settings", section: "accounts" })}
-            >
+          <DropdownMenuSeparator />
+          {list.length === 0 ? (
+            <DropdownMenuItem onSelect={() => afterMenu.afterClose(openSettings("accounts"))}>
               Accounts
-            </Button>
-            {shown !== undefined && canAddAccount ? (
-              <Button
-                variant="ghost"
-                className="h-8 w-full justify-start text-sm"
-                onClick={() => closeMenuThen({ kind: "add-account" })}
-              >
-                Add account
-              </Button>
-            ) : null}
-            {canCheckForUpdates ? (
-              <Button
-                variant="ghost"
-                className="h-8 w-full justify-start text-sm"
-                onClick={() => closeMenuThen({ kind: "check-for-updates" })}
-              >
-                Check for updates…
-              </Button>
-            ) : null}
-          </div>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                Switch account
+                <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+                  {switchable.length}
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent aria-label="Switch account" className="w-68 p-1.5">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>Accounts</DropdownMenuLabel>
+                  {list.map((account) => {
+                    const isActive = account.id === shown?.id;
+                    const signedOut = account.status === "signed-out";
+                    return (
+                      <DropdownMenuItem
+                        key={account.id}
+                        label={account.email}
+                        disabled={signedOut}
+                        aria-current={isActive ? "true" : undefined}
+                        className="gap-2.5 py-1.5"
+                        onSelect={() => {
+                          if (!isActive) {
+                            afterMenu.afterClose(switchAccount(account.id));
+                          }
+                        }}
+                      >
+                        <InitialAvatar userId={account.id} name={account.name} size="sm" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{account.email}</span>
+                          <span className="block truncate text-xs/4 text-muted-foreground">
+                            {signedOut ? "Signed out" : account.name}
+                          </span>
+                        </span>
+                        {isActive ? (
+                          <CheckIcon aria-hidden="true" className="text-foreground" />
+                        ) : null}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                {canAddAccount ? (
+                  <DropdownMenuItem onSelect={() => afterMenu.afterClose(addAccount)}>
+                    <PlusIcon aria-hidden="true" className="text-muted-foreground" />
+                    Add another Google account
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuItem onSelect={() => afterMenu.afterClose(openSettings("accounts"))}>
+                  <SettingsIcon aria-hidden="true" className="text-muted-foreground" />
+                  Manage accounts
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
 
           {shown === undefined ? null : (
             <>
-              <Separator />
-              <Button
-                variant="ghost"
-                className="h-8 w-full justify-start text-sm"
-                onClick={() => closeMenuThen({ kind: "sign-out", account: shown })}
-              >
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => afterMenu.afterClose(signOut(shown))}>
                 {signOutActionOf(shown)}
-              </Button>
+              </DropdownMenuItem>
             </>
           )}
-        </PopoverContent>
-      </Popover>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <AlertDialog open={restarter.asking} onOpenChange={restarter.setAsking}>
         <RestartQuestion restart={restarter.restart} />

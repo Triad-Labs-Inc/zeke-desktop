@@ -14,9 +14,10 @@ import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
 
 /**
- * The main column: the selected workspace's members page, or its selected
- * channel's page. Without a usable account or a selected workspace the
- * window shows the onboarding canvas (`onboardingScreen`), so this column
+ * The main column: the selected workspace's members page, its Inbox, or
+ * its selected channel's page, as `pages.page` says: in DMs, a quiet line
+ * until a conversation is picked. Without a usable account or a selected
+ * workspace the window shows the onboarding canvas (`onboardingScreen`), so this column
  * is then only an empty header under Settings.
  */
 export function MainArea({
@@ -30,7 +31,6 @@ export function MainArea({
   pages,
   slack,
   coveredBySettings,
-  closeSettings,
   openSlackSettings,
   notices,
 }: {
@@ -51,8 +51,6 @@ export function MainArea({
    * hidden: the channel is not on screen, so it is not marked read.
    */
   coveredBySettings: boolean;
-  /** Closes Settings, for a notification's click, which shows its message. */
-  closeSettings: () => void;
   /** Opens Settings › Slack, for a synced DM's composer hint. */
   openSlackSettings?: () => void;
   /** Outlived workspace notices and unsent-message recovery built once in `AppShell`. */
@@ -60,50 +58,67 @@ export function MainArea({
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = hasUsableAccount(accounts.view);
-  const channelPageShown =
-    signedIn && selected !== undefined && pages.page === "channel" && !coveredBySettings;
-  useReportChannelPageShown(channelPageShown);
+  const showsWorkspace = signedIn && selected !== undefined;
+  useReportChannelPageShown(showsWorkspace && pages.page === "channel" && !coveredBySettings);
   // A notification's click shows the channel's page, from Members too.
-  useNotificationTarget(messages, pages, closeSettings);
-  if (signedIn && selected !== undefined && pages.page === "channel") {
-    return (
-      <ChannelPage
-        entry={selected}
-        channels={channels}
-        members={members}
-        messages={messages}
-        live={live}
-        unread={unread}
-        pages={pages}
-        slack={slack}
-        onOpenSlackSettings={openSlackSettings}
-        notices={notices}
-      />
-    );
-  }
-  if (signedIn && selected !== undefined && pages.page === "members") {
-    return (
-      <main className="flex min-w-0 flex-1 flex-col bg-background">
-        <Header title="Members" />
-        <div className="flex-1 overflow-y-auto px-6 py-6">
-          <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-            {notices}
-            <MembersPage
-              entry={selected}
-              members={members}
-              channels={channels}
-              pages={pages}
-              live={live}
-              slack={slack}
-              unsentCounts={messages.view?.unsentCounts}
-              unsentUnchecked={
-                messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false
-              }
-            />
-          </div>
-        </div>
-      </main>
-    );
+  useNotificationTarget(messages, pages);
+  if (signedIn && selected !== undefined) {
+    switch (pages.page) {
+      case "pick-conversation":
+        return (
+          <QuietPage
+            title="Direct messages"
+            line="Pick a conversation, or start a new message."
+            notices={notices}
+          />
+        );
+      case "inbox":
+        return (
+          <QuietPage
+            title="Inbox"
+            line="Mentions and replies to your threads will collect here."
+            notices={notices}
+          />
+        );
+      case "channel":
+        return (
+          <ChannelPage
+            entry={selected}
+            channels={channels}
+            members={members}
+            messages={messages}
+            live={live}
+            unread={unread}
+            pages={pages}
+            slack={slack}
+            onOpenSlackSettings={openSlackSettings}
+            notices={notices}
+          />
+        );
+      case "members":
+        return (
+          <main className="flex min-w-0 flex-1 flex-col bg-background">
+            <Header title="Members" />
+            <div className="flex-1 overflow-y-auto px-6 py-6">
+              <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+                {notices}
+                <MembersPage
+                  entry={selected}
+                  members={members}
+                  channels={channels}
+                  pages={pages}
+                  live={live}
+                  slack={slack}
+                  unsentCounts={messages.view?.unsentCounts}
+                  unsentUnchecked={
+                    messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false
+                  }
+                />
+              </div>
+            </div>
+          </main>
+        );
+    }
   }
   // No workspace to show: the onboarding canvas covers the window, unless
   // Settings is open over this column, which then stays hidden.
@@ -114,9 +129,22 @@ export function MainArea({
   );
 }
 
+/** A page with only a calm line under its header, for a place with nothing to show yet. */
+function QuietPage({ title, line, notices }: { title: string; line: string; notices: ReactNode }) {
+  return (
+    <main aria-label={title} className="flex min-w-0 flex-1 flex-col bg-background">
+      <Header title={title} />
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
+        {notices}
+        <p className="max-w-sm text-center text-sm/5 text-muted-foreground">{line}</p>
+      </div>
+    </main>
+  );
+}
+
 function Header({ title }: { title: string }) {
   return (
-    <header className="window-drag flex h-12 shrink-0 items-center border-b px-6">
+    <header className="flex h-12 shrink-0 items-center border-b px-6">
       <h1 title={title} className="truncate font-display text-base/5 font-bold">
         {title}
       </h1>

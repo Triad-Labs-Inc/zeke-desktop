@@ -7,7 +7,7 @@ import {
   settingsSubpageLabels,
 } from "../lib/settingsSections.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
-import type { AppearanceController } from "../lib/useAppearance.ts";
+import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useMacOptions } from "../lib/useMacOptions.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
@@ -99,8 +99,7 @@ export function SettingsPage({
 
   return (
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
-      <div aria-hidden="true" className="window-drag h-12 shrink-0" />
-      <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-4 pb-16">
+      <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16">
         <div
           className={`flex w-full flex-col gap-8 ${width === "wide" ? "max-w-[760px]" : "max-w-[600px]"}`}
         >
@@ -200,15 +199,15 @@ function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
           >
             <SegmentedControlItem value="system">
               <MonitorIcon aria-hidden="true" />
-              System
+              {themeLabels.system}
             </SegmentedControlItem>
             <SegmentedControlItem value="light">
               <SunIcon aria-hidden="true" />
-              Light
+              {themeLabels.light}
             </SegmentedControlItem>
             <SegmentedControlItem value="dark">
               <MoonIcon aria-hidden="true" />
-              Dark
+              {themeLabels.dark}
             </SegmentedControlItem>
           </SegmentedControl>
         </SettingsRow>

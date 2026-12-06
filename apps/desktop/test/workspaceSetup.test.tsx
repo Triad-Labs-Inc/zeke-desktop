@@ -14,6 +14,7 @@ import {
   graceAccount,
   installDialogShims,
   stubZeke,
+  chooseFromRailPlus,
 } from "./fakeZeke.tsx";
 
 /**
@@ -317,7 +318,7 @@ describe("Name your workspace", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Create a workspace" }));
+    await chooseFromRailPlus(user, "Create a workspace");
     const dialog = await screen.findByRole("dialog", { name: "Create a workspace" });
     await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), "Babbage");
     await user.click(within(dialog).getByRole("button", { name: "Create" }));

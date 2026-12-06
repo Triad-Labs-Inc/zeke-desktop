@@ -171,7 +171,7 @@ describe("The members page", () => {
     expect((await rowOf("Alan Turing")).textContent).toContain("Access ended 12 Dec 2026");
   });
 
-  it("goes back to the workspace's channel from the rail, and for another selection", async () => {
+  it("goes back to the workspace's channel from the rail's Home, and for another selection", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: engineSelected,
@@ -180,7 +180,8 @@ describe("The members page", () => {
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    await user.click(screen.getByRole("button", { name: "Analytical Engine" }));
+    const places = screen.getByRole("navigation", { name: "Places" });
+    await user.click(within(places).getByRole("button", { name: "Home" }));
     expect(screen.getByRole("heading", { level: 1, name: "Analytical Engine" })).toBeTruthy();
     expect(screen.getByText("Loading the channels…")).toBeTruthy();
 

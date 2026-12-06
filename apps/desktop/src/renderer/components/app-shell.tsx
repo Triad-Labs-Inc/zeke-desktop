@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { hasUsableAccount, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
@@ -35,20 +35,22 @@ import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
 import { Sidebar, sidebarColumnClass } from "./sidebar.tsx";
+import { TitleBar } from "./title-bar.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
 import { UpdateReady } from "./update-ready.tsx";
 import { UpdatedNotice } from "./updated-notice.tsx";
 
 /**
- * The window's frame: rail, sidebar and main area side by side, filling the
- * window, and the join dialog over them, which an invite link can open at
+ * The window's frame: the title bar across the top, then the place rail,
+ * sidebar and main area side by side, filling the rest of the window, and
+ * the join dialog over them, which an invite link can open at
  * any time. An update ready to install shows at the sidebar column's
  * foot, once, whichever sidebar is above it, and so does "Updated to"
  * after a restart into a new version, while no update is ready. While
  * Settings is open, its own sidebar and page show in place of the
  * workspace's, which stay mounted and `hidden`, so an open form, the
  * message list's scroll and an open thread are as they were after Back;
- * the rail stays.
+ * the title bar and the rail stay.
  *
  * With no workspace to show (signing in, loading, a problem, the first
  * workspace to create, "Choose where to start" after a fresh sign-in, or
@@ -73,18 +75,15 @@ export function AppShell() {
   const selectedEntry = findSelectedEntry(workspaces.view);
   // The picker names the workspace's own emoji after the workspace.
   const customEmoji = useCustomEmoji(selectedEntry?.workspace.name);
-  const pages = useWorkspacePage(selectedEntry);
-  // "Invite to Zeke" on someone only in Slack: the Members page, where
-  // invite links are made, for someone who may make one.
-  const showPage = pages.show;
-  const canInvite =
-    selectedEntry !== undefined && canCreateInvite(selectedEntry.workspace.role, "member");
-  const inviteFromSlack = useMemo(
-    () => (canInvite ? () => showPage("members") : null),
-    [canInvite, showPage],
-  );
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
+  // Every move in the workspace closes Settings, which covers its pages.
+  const pages = useWorkspacePage(selectedEntry, channels, settings.close);
+  // "Invite to Zeke" on someone only in Slack: the Members page, where
+  // invite links are made, for someone who may make one.
+  const canInvite =
+    selectedEntry !== undefined && canCreateInvite(selectedEntry.workspace.role, "member");
+  const inviteFromSlack = canInvite ? () => pages.go("members") : null;
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
   const settingsOpen = settingsSection !== undefined;
@@ -161,6 +160,7 @@ export function AppShell() {
               messages={messages}
               settings={settings}
               updates={updates}
+              appearance={appearance}
             />
             <AppStatus />
           </>
@@ -170,109 +170,97 @@ export function AppShell() {
   }
   return (
     <CustomEmojiContext value={customEmoji.set}>
-      <div className="flex h-screen overflow-hidden">
-        <div className="flex shrink-0 flex-col">
-          {/*
-           * On macOS the traffic lights sit here, over the rail and the
-           * sidebar, and the strip moves the window. Its right border carries
-           * on the sidebar's, so that runs the window's full height; the
-           * rail's starts below, clear of the lights. Elsewhere, and in full
-           * screen, it has no height and the columns are as they always were.
-           */}
-          <div
-            aria-hidden="true"
-            className="window-drag h-0 shrink-0 border-r border-sidebar-border bg-sidebar inset-title-bar:h-(--title-bar-height)"
-          />
-          <div className="flex min-h-0 flex-1">
-            <Rail
-              accounts={accounts}
-              workspaces={workspaces}
-              messages={messages}
-              pages={pages}
-              settings={settings}
-              updates={updates}
-              unread={unread}
-              onJoinWithCode={() => {
-                if (canvasScreen !== null) {
-                  settings.close();
-                }
-                pasteInvite();
-              }}
-              onWorkspaceChosen={freshSignIn.dismiss}
-            />
-            <div className={sidebarColumnClass} style={{ width: sidebarWidth.width }}>
-              <Sidebar
-                ref={workspaceSidebar}
-                hidden={settingsOpen}
-                workspaces={workspaces}
-                channels={channels}
-                pages={pages}
-                live={live}
-                unread={unread}
-                slack={slack}
-              />
-              {settingsOpen ? (
-                <SettingsSidebar
-                  section={settingsSection}
-                  settings={settings}
-                  workspaces={workspaces}
-                  updates={updates}
-                />
-              ) : null}
-              <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
-              <UpdatedNotice
-                releaseNotes={releaseNotes}
-                updates={updates}
-                onSeeWhatsNew={() => settings.open("updates", "release-notes")}
-              />
-              <SidebarResizer sidebar={sidebarWidth} />
-            </div>
-          </div>
-        </div>
-        <div hidden={settingsOpen} className="flex min-w-0 flex-1">
-          {/* Its own state, so an upload's progress renders only the message boxes. */}
-          <AttachmentsProvider>
-            {/* Its own state too, so a download's progress or the large view renders no row. */}
-            <MessageFilesProvider messagesView={messages.view}>
-              <ComposerChoicesContext value={composerChoices}>
-                <SlackInviteContext value={inviteFromSlack}>
-                  <MainArea
-                    accounts={accounts}
-                    workspaces={workspaces}
-                    members={members}
-                    channels={channels}
-                    messages={messages}
-                    live={live}
-                    unread={unread}
-                    pages={pages}
-                    slack={slack}
-                    coveredBySettings={settingsOpen}
-                    closeSettings={settings.close}
-                    openSlackSettings={() => settings.open("slack")}
-                    notices={outlivedNotices}
-                  />
-                </SlackInviteContext>
-              </ComposerChoicesContext>
-            </MessageFilesProvider>
-          </AttachmentsProvider>
-        </div>
-        {settingsOpen ? (
-          <SettingsPage
-            section={settingsSection}
-            settings={settings}
+      <div className="flex h-screen flex-col overflow-hidden">
+        <TitleBar workspaces={workspaces} channels={channels} pages={pages} />
+        <div className="flex min-h-0 flex-1">
+          <Rail
             accounts={accounts}
-            messages={messages}
-            appearance={appearance}
-            updates={updates}
-            releaseNotes={releaseNotes}
-            notificationSettings={notificationSettings}
-            slack={slack}
             workspaces={workspaces}
-            members={members}
-            channels={channels}
-            customEmoji={customEmoji}
+            messages={messages}
+            pages={pages}
+            settings={settings}
+            updates={updates}
+            appearance={appearance}
+            unread={unread}
+            onJoinWithCode={() => {
+              if (canvasScreen !== null) {
+                settings.close();
+              }
+              pasteInvite();
+            }}
+            onWorkspaceChosen={freshSignIn.dismiss}
           />
-        ) : null}
+          <div className={sidebarColumnClass} style={{ width: sidebarWidth.width }}>
+            <Sidebar
+              ref={workspaceSidebar}
+              hidden={settingsOpen}
+              workspaces={workspaces}
+              channels={channels}
+              pages={pages}
+              live={live}
+              unread={unread}
+              slack={slack}
+            />
+            {settingsOpen ? (
+              <SettingsSidebar
+                section={settingsSection}
+                settings={settings}
+                workspaces={workspaces}
+                updates={updates}
+              />
+            ) : null}
+            <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
+            <UpdatedNotice
+              releaseNotes={releaseNotes}
+              updates={updates}
+              onSeeWhatsNew={() => settings.open("updates", "release-notes")}
+            />
+            <SidebarResizer sidebar={sidebarWidth} />
+          </div>
+          <div hidden={settingsOpen} className="flex min-w-0 flex-1">
+            {/* Its own state, so an upload's progress renders only the message boxes. */}
+            <AttachmentsProvider>
+              {/* Its own state too, so a download's progress or the large view renders no row. */}
+              <MessageFilesProvider messagesView={messages.view}>
+                <ComposerChoicesContext value={composerChoices}>
+                  <SlackInviteContext value={inviteFromSlack}>
+                    <MainArea
+                      accounts={accounts}
+                      workspaces={workspaces}
+                      members={members}
+                      channels={channels}
+                      messages={messages}
+                      live={live}
+                      unread={unread}
+                      pages={pages}
+                      slack={slack}
+                      coveredBySettings={settingsOpen}
+                      openSlackSettings={() => settings.open("slack")}
+                      notices={outlivedNotices}
+                    />
+                  </SlackInviteContext>
+                </ComposerChoicesContext>
+              </MessageFilesProvider>
+            </AttachmentsProvider>
+          </div>
+          {settingsOpen ? (
+            <SettingsPage
+              section={settingsSection}
+              settings={settings}
+              accounts={accounts}
+              messages={messages}
+              appearance={appearance}
+              updates={updates}
+              releaseNotes={releaseNotes}
+              notificationSettings={notificationSettings}
+              slack={slack}
+              workspaces={workspaces}
+              members={members}
+              channels={channels}
+              customEmoji={customEmoji}
+            />
+          ) : null}
+        </div>
         {/*
          * Suppress JoinDialog only when Settings was opened over an existing
          * onboarding invite or paste card (so Back returns to it untouched).

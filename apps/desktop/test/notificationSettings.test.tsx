@@ -77,7 +77,7 @@ async function openNotifications(
   account: { name: string; email: string } = adaAccount,
 ) {
   await user.click(await screen.findByRole("button", { name: "Account menu" }));
-  await user.click(await screen.findByRole("button", { name: "Notifications" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Notifications" }));
   const page = await screen.findByRole("main", { name: "Notifications" });
   return within(page).getByRole("region", { name: `For ${account.name} (${account.email})` });
 }
@@ -352,8 +352,8 @@ describe("Settings' Notifications section", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
-    await screen.findByRole("button", { name: "Accounts" });
-    expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
+    await screen.findByRole("menuitem", { name: "Settings" });
+    expect(screen.queryByRole("menuitem", { name: "Notifications" })).toBeNull();
   });
 });
 
