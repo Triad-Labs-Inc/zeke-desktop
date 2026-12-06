@@ -25,8 +25,15 @@ import {
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { ServerApi, type WorkspaceCallFailure } from "../ServerApi.ts";
-import { readSelection, SelectionFile, writeSelection } from "./SelectionFile.ts";
 import {
+  readSelection,
+  type RememberedSelection,
+  SelectionFile,
+  writeSelection,
+} from "./SelectionFile.ts";
+import {
+  activeAccountOf,
+  activeListsForView,
   addCreatedWorkspace,
   finishLoad,
   followAccounts,
@@ -140,20 +147,26 @@ const makeWorkspaces = Effect.gen(function* () {
 
   const lists = yield* Ref.make<WorkspaceLists>(noLists);
   const notice = yield* Ref.make<string | null>(null);
-  const remembered = yield* Ref.make<WorkspaceSelection | null>(
-    yield* readSelection(selectionFile),
-  );
+  const remembered = yield* Ref.make<RememberedSelection>(yield* readSelection(selectionFile));
   // Choices are remembered one at a time, so the file ends with the last.
   const selectionLock = yield* Semaphore.make(1);
   // Changes that read the accounts run one at a time; see `withAccounts`.
   const accountsLock = yield* Semaphore.make(1);
+  // Tracks non-signed-out accounts already seen so adding/re-signing an
+  // account after startup activates it cleanly without overriding startup's
+  // remembered active account when saved accounts finish checking.
+  let accountsInitialized = false;
+  let knownUsableAccountIds = new Set<string>();
 
   const view: Effect.Effect<WorkspacesView> = Effect.gen(function* () {
-    const accountLists = listsForView(yield* Ref.get(lists));
+    const allLists = listsForView(yield* Ref.get(lists));
+    const currentRemembered = yield* Ref.get(remembered);
+    const activeAccountId = activeAccountOf(allLists, currentRemembered.activeAccountId);
     return {
       _tag: "WorkspacesView",
-      accounts: accountLists,
-      selected: selectedWorkspace(accountLists, yield* Ref.get(remembered)),
+      activeAccountId,
+      accounts: activeListsForView(allLists, activeAccountId),
+      selected: selectedWorkspace(allLists, currentRemembered),
       notice: yield* Ref.get(notice),
     };
   });
@@ -258,14 +271,77 @@ const makeWorkspaces = Effect.gen(function* () {
   const runLoads = (started: ReadonlyArray<StartedLoad>) =>
     Effect.forEach(started, runLoad, { concurrency: "unbounded", discard: true });
 
+  /** Persists the newest remembered selection in the background, serialized under `selectionLock`. */
+  const persistRememberedLater = Effect.forkIn(
+    Ref.get(remembered).pipe(
+      Effect.flatMap((latest) => writeSelection(selectionFile, latest)),
+      Semaphore.withPermit(selectionLock),
+    ),
+    scope,
+  ).pipe(Effect.asVoid);
+
   /**
    * Follows the accounts. `Accounts` runs it inside each of its changes,
-   * so the loads it starts run in the background.
+   * so loads and SelectionFile writes run in the background without blocking
+   * `Accounts`.
+   *
+   * Adding a new account (or signing back into a signed-out one) after
+   * startup activates that account atomically with the list update so
+   * subscribers receive a single consistent view.
    */
   const accountsChanged = Effect.gen(function* () {
-    const started = yield* withAccounts((state, accountsView, sessions, cached) =>
-      followAccounts(state, accountsView.accounts, sessions, cached),
-    );
+    const { started, activated } = yield* Effect.gen(function* () {
+      const accountsView = yield* accounts.view;
+      const sessions = yield* accounts.signedInSessions;
+      const known = (yield* Ref.get(lists)).byAccount;
+      const cached = new Map<string, ReadonlyArray<WorkspaceView>>();
+      for (const account of accountsView.accounts) {
+        if (account.status !== "signed-out" && !known.has(account.id)) {
+          cached.set(account.id, yield* cache.workspaces(account.id));
+        }
+      }
+      let activatedAccountId: string | undefined;
+      if (accountsInitialized) {
+        const added = accountsView.accounts.filter(
+          (account) => account.status === "signed-in" && !knownUsableAccountIds.has(account.id),
+        );
+        activatedAccountId = added.at(-1)?.id;
+      }
+      const nextKnown = new Set<string>();
+      for (const account of accountsView.accounts) {
+        if (account.status === "signed-out") {
+          continue;
+        }
+        // After startup, record an account only once it was already known or
+        // reached `signed-in`, so an intermediate `checking` publish during
+        // `completeSignIn` cannot swallow the subsequent activation.
+        if (
+          !accountsInitialized ||
+          knownUsableAccountIds.has(account.id) ||
+          account.status === "signed-in"
+        ) {
+          nextKnown.add(account.id);
+        }
+      }
+      accountsInitialized = true;
+      knownUsableAccountIds = nextKnown;
+
+      const nextStarted = yield* Ref.modify(lists, (state) =>
+        followAccounts(state, accountsView.accounts, sessions, cached),
+      );
+      if (activatedAccountId !== undefined) {
+        yield* Ref.update(remembered, (current) => ({
+          ...current,
+          activeAccountId: activatedAccountId,
+        }));
+      }
+      yield* publish;
+      return { started: nextStarted, activated: activatedAccountId !== undefined };
+    }).pipe(Semaphore.withPermit(accountsLock));
+
+    if (activated) {
+      yield* persistRememberedLater;
+    }
     yield* Effect.forkIn(runLoads(started), scope);
   });
 
@@ -283,12 +359,21 @@ const makeWorkspaces = Effect.gen(function* () {
       return undefined;
     });
 
-  const remember = (selection: WorkspaceSelection) =>
-    Ref.set(remembered, selection).pipe(
-      Effect.andThen(publish),
-      Effect.andThen(writeSelection(selectionFile, selection)),
+  const updateRemembered = (update: (current: RememberedSelection) => RememberedSelection) =>
+    Ref.updateAndGet(remembered, update).pipe(
+      Effect.tap(() => publish),
+      Effect.flatMap((next) => writeSelection(selectionFile, next)),
       Semaphore.withPermit(selectionLock),
     );
+
+  const remember = (selection: WorkspaceSelection) =>
+    updateRemembered((current) => ({
+      activeAccountId: selection.accountId,
+      workspaceByAccount: {
+        ...current.workspaceByAccount,
+        [selection.accountId]: selection.workspaceId,
+      },
+    }));
 
   const workspaceGone = (session: SignedInSession, workspaceId: string) =>
     Effect.gen(function* () {
@@ -532,10 +617,36 @@ const makeWorkspaces = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setNotice(null);
       const selection = { accountId, workspaceId };
-      if (!isListed(listsForView(yield* Ref.get(lists)), selection)) {
-        return;
-      }
-      yield* remember(selection);
+      yield* Effect.gen(function* () {
+        if (!isListed(listsForView(yield* Ref.get(lists)), selection)) {
+          return;
+        }
+        const next = yield* Ref.updateAndGet(remembered, (current) => ({
+          activeAccountId: selection.accountId,
+          workspaceByAccount: {
+            ...current.workspaceByAccount,
+            [selection.accountId]: selection.workspaceId,
+          },
+        }));
+        yield* publish;
+        yield* writeSelection(selectionFile, next);
+      }).pipe(Semaphore.withPermit(selectionLock));
+    });
+
+  const selectAccount = (accountId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      yield* Effect.gen(function* () {
+        if (!(yield* Ref.get(lists)).byAccount.has(accountId)) {
+          return;
+        }
+        const next = yield* Ref.updateAndGet(remembered, (current) => ({
+          ...current,
+          activeAccountId: accountId,
+        }));
+        yield* publish;
+        yield* writeSelection(selectionFile, next);
+      }).pipe(Semaphore.withPermit(selectionLock));
     });
 
   const refresh = Effect.gen(function* () {
@@ -590,6 +701,7 @@ const makeWorkspaces = Effect.gen(function* () {
     setMessageRetention,
     estimateMessageRetention,
     select,
+    selectAccount,
     showNotice: setNotice,
     joined,
     workspaceGone,
@@ -645,6 +757,8 @@ export class Workspaces extends Context.Service<
     ): Effect.Effect<MessageRetentionEstimate | undefined>;
     /** Shows the workspace and remembers it. A pair not in the lists changes nothing. */
     select(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /** Switches the active account, restoring its last selected workspace. */
+    selectAccount(accountId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a name that is not valid. */
     showNotice(notice: string): Effect.Effect<void>;
     /**

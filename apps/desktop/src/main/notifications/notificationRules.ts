@@ -865,22 +865,30 @@ export interface NotificationTarget {
 }
 
 /**
- * The Dock's badge: over every workspace `view` lists, the unread count of
- * each conversation (its mention count when it is muted) and the mention
- * count of each channel (see the top of this file). `placeOf` says which
- * a channel is; one it does not know counts nothing and is listed in
- * `unknown`, by workspace, for the caller to look up and count again.
+ * The Dock's badge: strictly over `activeAccountId`'s workspaces in `view`
+ * (0 when `activeAccountId` is `null`), the unread count of each conversation
+ * (its mention count when it is muted) and the mention count of each channel
+ * (see the top of this file). `placeOf` says which a channel is; one it does
+ * not know counts nothing and is listed in `unknown`, by workspace, for the
+ * caller to look up and count again.
  */
 export const badgeCount = (
   view: UnreadView,
   placeOf: (key: ChannelKey) => NotifyPlace | undefined,
+  activeAccountId: string | null,
 ): {
   readonly count: number;
   readonly unknown: ReadonlyArray<{ readonly accountId: string; readonly workspaceId: string }>;
 } => {
+  if (activeAccountId === null) {
+    return { count: 0, unknown: [] };
+  }
   let count = 0;
   const unknown: Array<{ readonly accountId: string; readonly workspaceId: string }> = [];
   for (const workspace of view.workspaces) {
+    if (workspace.accountId !== activeAccountId) {
+      continue;
+    }
     let lacksOne = false;
     const muted = new Set(
       workspace.notifySettings

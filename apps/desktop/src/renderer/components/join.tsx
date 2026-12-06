@@ -5,7 +5,7 @@ import { roleInSentence } from "../lib/roles.ts";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { JoinController, PendingInvite } from "../lib/useJoin.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { findSelectedEntry } from "../lib/workspaces.ts";
+import { activeAccountIdOf } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { PendingSignIn } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
@@ -321,7 +321,7 @@ function ChooseAccount({
   notNow: ReactNode;
 }) {
   const choices = signedInAccounts(accounts.view);
-  const selectedAccountId = findSelectedEntry(workspaces.view)?.accountId;
+  const selectedAccountId = activeAccountIdOf(workspaces.view);
   const defaultAccountId =
     choices.find((account) => account.id === selectedAccountId)?.id ?? choices[0]?.id;
   const [chosenAccountId, setChosenAccountId] = useState<string | undefined>(undefined);

@@ -33,7 +33,7 @@ interface Controllers {
 }
 
 /**
- * The rail's workspaces: every signed-in account's together, one square
+ * The rail's workspaces: the active account's workspaces, one square
  * each with the name's first letter. Clicking one shows its channel. The
  * list scrolls inside the rail when it is long. Another workspace with
  * unread messages carries a clay dot at its top right; the one on screen

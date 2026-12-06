@@ -8,7 +8,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportChannelPageShown } from "../lib/useUnread.ts";
-import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
+import { activeAccountLists, allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
@@ -199,7 +199,7 @@ function Page({
       <TryAgain problem={couldNotLoad} workspaces={workspaces} />
     );
   }
-  const lists = workspaces.view.accounts;
+  const lists = activeAccountLists(workspaces.view);
   const noneKnown = allWorkspaces(workspaces.view).length === 0;
   if (noneKnown && lists.length > 0 && lists.every((list) => list.status === "loaded")) {
     return (

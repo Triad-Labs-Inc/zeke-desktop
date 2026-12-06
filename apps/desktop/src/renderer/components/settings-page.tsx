@@ -133,7 +133,7 @@ export function SettingsPage({
             <NotificationSettingsSection accounts={accounts} settings={notificationSettings} />
           ) : null}
           {section === "accounts" ? (
-            <AccountsSettings accounts={accounts} messages={messages} />
+            <AccountsSettings accounts={accounts} workspaces={workspaces} messages={messages} />
           ) : null}
           {section === "updates" && subpage === undefined ? (
             <UpdatesSettings

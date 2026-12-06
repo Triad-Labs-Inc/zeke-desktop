@@ -11,6 +11,7 @@ import {
 } from "@zeke/shared";
 import type { SignedInSession } from "../accounts/Accounts.ts";
 import type { Position } from "../cache/messageRuns.ts";
+import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
 
 /**
  * What the app knows about its live connections, and the rules `Live`
@@ -21,9 +22,10 @@ import type { Position } from "../cache/messageRuns.ts";
  *
  * Rules:
  *
- * - There is one connection per confirmed account per workspace in the
- *   rail, not only the selected one, so presence and notices are ready
- *   when the person switches. Only a token the server confirmed this run
+ * - There is one connection per workspace of the active confirmed account
+ *   only (strict account-scoped mode): switching accounts closes the
+ *   previous account's connections and opens the new active account's
+ *   connections. Only a token the server confirmed this run
  *   is used (`wantedConnections`, over `Accounts.liveSessions`): a
  *   `signed-in` one, or one being checked again after it was, so that
  *   checking every account after one 401 does not close the other
@@ -74,27 +76,31 @@ export interface WantedConnection {
 }
 
 /**
- * The connections the app should hold: every workspace in the rail of
- * every account in `sessions` (`Accounts.liveSessions`), with that
- * account's token, except tokens the server refused.
+ * The connections the app should hold: every workspace of the active account
+ * only, when that account has a confirmed session in `sessions`
+ * (`Accounts.liveSessions`) whose token the server has not refused.
  */
 export const wantedConnections = (
   workspaces: WorkspacesView,
   sessions: ReadonlyArray<SignedInSession>,
   refusedTokens: ReadonlySet<string>,
-): ReadonlyArray<WantedConnection> =>
-  sessions.flatMap((session) => {
-    if (refusedTokens.has(session.token)) {
-      return [];
-    }
-    const list = workspaces.accounts.find((account) => account.accountId === session.accountId);
-    return (list?.workspaces ?? []).map((workspace) => ({
-      key: connectionKey(session.accountId, workspace.id),
-      accountId: session.accountId,
-      workspaceId: workspace.id,
-      token: session.token,
-    }));
-  });
+): ReadonlyArray<WantedConnection> => {
+  const activeAccountId = activeAccountIdOf(workspaces);
+  if (activeAccountId === null) {
+    return [];
+  }
+  const session = sessions.find((candidate) => candidate.accountId === activeAccountId);
+  if (session === undefined || refusedTokens.has(session.token)) {
+    return [];
+  }
+  const list = workspaces.accounts.find((account) => account.accountId === activeAccountId);
+  return (list?.workspaces ?? []).map((workspace) => ({
+    key: connectionKey(session.accountId, workspace.id),
+    accountId: session.accountId,
+    workspaceId: workspace.id,
+    token: session.token,
+  }));
+};
 
 /** The shortest pause before reconnecting. */
 export const reconnectBaseMillis = 1000;

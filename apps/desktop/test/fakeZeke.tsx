@@ -159,7 +159,8 @@ type WorkspacesCall =
   | "renameWorkspace"
   | "deleteWorkspace"
   | "setWorkspaceLinkPreviews"
-  | "selectWorkspace";
+  | "selectWorkspace"
+  | "selectAccount";
 
 export const emptyCustomEmoji: CustomEmojiViewEncoded = {
   _tag: "CustomEmojiView",
@@ -810,6 +811,7 @@ export function stubZeke(
       respondWorkspaces("setWorkspaceLinkPreviews", accountId, workspaceId, String(on)),
     selectWorkspace: (accountId, workspaceId) =>
       respondWorkspaces("selectWorkspace", accountId, workspaceId),
+    selectAccount: (accountId) => respondWorkspaces("selectAccount", accountId),
     onWorkspacesChanged: (listener) => {
       workspaceListeners.add(listener);
       return () => workspaceListeners.delete(listener);

@@ -3,9 +3,11 @@ import type {
   AccountWorkspaces,
   WorkspaceListStatus,
   WorkspaceSelection,
+  WorkspacesView,
   WorkspaceView,
 } from "@zeke/shared";
 import type { SignedInSession } from "../accounts/Accounts.ts";
+import type { RememberedSelection } from "./SelectionFile.ts";
 
 /**
  * What the app knows about each account's workspaces this run. Plain values
@@ -387,33 +389,78 @@ export const isListed = (lists: ReadonlyArray<AccountWorkspaces>, selection: Wor
   );
 
 /**
- * The workspace on screen, computed from the lists and the remembered
- * choice; never stored:
+ * The active account id of a `WorkspacesView`: uses `activeAccountId` when
+ * set, falling back to `selected?.accountId ?? accounts[0]?.accountId ?? null`
+ * for fixtures that omit the optional field.
+ */
+export const activeAccountIdOf = (
+  view: Pick<WorkspacesView, "activeAccountId" | "selected" | "accounts">,
+): string | null =>
+  view.activeAccountId !== undefined
+    ? view.activeAccountId
+    : (view.selected?.accountId ?? view.accounts[0]?.accountId ?? null);
+
+/**
+ * The active account among `lists` (all non-signed-out accounts in order):
+ * `rememberedAccountId` when it is still present, else the first available
+ * non-signed-out account, or `null` when none exists.
+ */
+export const activeAccountOf = (
+  lists: ReadonlyArray<AccountWorkspaces>,
+  rememberedAccountId: string | null,
+): string | null => {
+  if (
+    rememberedAccountId !== null &&
+    lists.some((list) => list.accountId === rememberedAccountId)
+  ) {
+    return rememberedAccountId;
+  }
+  return lists[0]?.accountId ?? null;
+};
+
+/**
+ * Strict account-scoped workspace lists for the window: only the active
+ * account's entry (at most one), never flattening multiple accounts together.
+ */
+export const activeListsForView = (
+  lists: ReadonlyArray<AccountWorkspaces>,
+  activeAccountId: string | null,
+): ReadonlyArray<AccountWorkspaces> =>
+  activeAccountId === null ? [] : lists.filter((list) => list.accountId === activeAccountId);
+
+/**
+ * The workspace on screen, computed from `lists` and the remembered active
+ * account / per-account workspace map; never stored and never crosses into
+ * another account's workspaces:
  *
- * - the remembered pair, when it is in its account's list;
- * - `null` while that account's list is still `loading`, so start-up does
- *   not show another workspace first;
- * - otherwise the first workspace in rail order, or `null` when there is
- *   none.
+ * - within the active account, its remembered workspace when listed;
+ * - `null` while that account's list is still `loading` and has a remembered
+ *   workspace, so start-up or switching does not flash another workspace first;
+ * - otherwise the active account's first workspace, or `null` when it has none.
  */
 export const selectedWorkspace = (
   lists: ReadonlyArray<AccountWorkspaces>,
-  remembered: WorkspaceSelection | null,
+  remembered: RememberedSelection,
 ): WorkspaceSelection | null => {
-  if (remembered !== null) {
-    if (isListed(lists, remembered)) {
-      return remembered;
+  const activeId = activeAccountOf(lists, remembered.activeAccountId);
+  if (activeId === null) {
+    return null;
+  }
+  const activeList = lists.find((candidate) => candidate.accountId === activeId);
+  if (activeList === undefined) {
+    return null;
+  }
+  const rememberedWorkspaceId = Object.hasOwn(remembered.workspaceByAccount, activeId)
+    ? remembered.workspaceByAccount[activeId]
+    : undefined;
+  if (rememberedWorkspaceId !== undefined) {
+    if (activeList.workspaces.some((workspace) => workspace.id === rememberedWorkspaceId)) {
+      return { accountId: activeId, workspaceId: rememberedWorkspaceId };
     }
-    const list = lists.find((candidate) => candidate.accountId === remembered.accountId);
-    if (list?.status === "loading") {
+    if (activeList.status === "loading") {
       return null;
     }
   }
-  for (const list of lists) {
-    const first = list.workspaces[0];
-    if (first !== undefined) {
-      return { accountId: list.accountId, workspaceId: first.id };
-    }
-  }
-  return null;
+  const first = activeList.workspaces[0];
+  return first === undefined ? null : { accountId: activeId, workspaceId: first.id };
 };

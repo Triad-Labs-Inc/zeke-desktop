@@ -57,6 +57,7 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.setWorkspaceLinkPreviews, { accountId, workspaceId, on }),
   selectWorkspace: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.selectWorkspace, { accountId, workspaceId }),
+  selectAccount: (accountId) => ipcRenderer.invoke(IpcChannel.selectAccount, { accountId }),
   onWorkspacesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: WorkspacesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.workspacesChanged, handler);

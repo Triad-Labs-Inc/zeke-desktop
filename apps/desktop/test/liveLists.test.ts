@@ -79,18 +79,33 @@ describe("Which connections the app holds", () => {
     ).toEqual([]);
   });
 
-  it("gives the same workspace through two accounts two connections", () => {
-    const keys = wantedConnections(
-      workspacesView,
-      [
-        { accountId: "ada", token: "t-ada" },
-        { accountId: "grace", token: "t-grace" },
-      ],
+  it("opens connections only for the active account even when two accounts share workspaces", () => {
+    const sessions = [
+      { accountId: "ada", token: "t-ada" },
+      { accountId: "grace", token: "t-grace" },
+    ];
+    const forAda = wantedConnections(
+      { ...workspacesView, activeAccountId: "ada" },
+      sessions,
       new Set(),
-    ).map((connection) => connection.key);
-    expect(keys).toContain(connectionKey("ada", compilers));
-    expect(keys).toContain(connectionKey("grace", compilers));
-    expect(new Set(keys).size).toBe(keys.length);
+    );
+    expect(forAda.map((connection) => connection.key)).toEqual([
+      connectionKey("ada", engine),
+      connectionKey("ada", compilers),
+    ]);
+    // Switching activeAccountId flips live connections exclusively to Grace.
+    const forGrace = wantedConnections(
+      {
+        ...workspacesView,
+        activeAccountId: "grace",
+        selected: { accountId: "grace", workspaceId: compilers },
+      },
+      sessions,
+      new Set(),
+    );
+    expect(forGrace.map((connection) => connection.key)).toEqual([
+      connectionKey("grace", compilers),
+    ]);
   });
 });
 

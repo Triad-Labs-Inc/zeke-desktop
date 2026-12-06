@@ -1,6 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { AccountStatus, WorkspaceView } from "@zeke/shared";
+import { emptyRememberedSelection } from "../src/main/workspaces/SelectionFile.ts";
 import {
+  activeAccountIdOf,
+  activeAccountOf,
+  activeListsForView,
   addCreatedWorkspace,
   finishLoad,
   followAccounts,
@@ -48,7 +52,7 @@ describe("followAccounts", () => {
     assert.deepStrictEqual(listsForView(checking), [
       { accountId: "ada", status: "loading", workspaces: [engine, notes] },
     ]);
-    assert.deepStrictEqual(selectedWorkspace(listsForView(checking), null), {
+    assert.deepStrictEqual(selectedWorkspace(listsForView(checking), emptyRememberedSelection), {
       accountId: "ada",
       workspaceId: engine.id,
     });
@@ -414,6 +418,48 @@ describe("removeWorkspace", () => {
   });
 });
 
+describe("activeAccountOf and activeListsForView", () => {
+  const lists = [
+    { accountId: "ada", status: "loaded", workspaces: [engine, notes] },
+    { accountId: "grace", status: "loaded", workspaces: [compilers] },
+  ] as const;
+
+  it("picks the remembered active account when present, else the first account", () => {
+    assert.strictEqual(activeAccountOf(lists, "grace"), "grace");
+    assert.strictEqual(activeAccountOf(lists, "ada"), "ada");
+    assert.strictEqual(activeAccountOf(lists, "signed-out"), "ada");
+    assert.strictEqual(activeAccountOf(lists, null), "ada");
+    assert.isNull(activeAccountOf([], "ada"));
+  });
+
+  it("returns only the active account's list for the window view", () => {
+    assert.deepStrictEqual(activeListsForView(lists, "grace"), [lists[1]]);
+    assert.deepStrictEqual(activeListsForView(lists, "ada"), [lists[0]]);
+    assert.deepStrictEqual(activeListsForView(lists, null), []);
+  });
+
+  it("reads activeAccountIdOf from explicit field, selected, or first list", () => {
+    assert.strictEqual(
+      activeAccountIdOf({ activeAccountId: "grace", accounts: [lists[0]], selected: null }),
+      "grace",
+    );
+    assert.strictEqual(
+      activeAccountIdOf({
+        accounts: [lists[0], lists[1]],
+        selected: { accountId: "grace", workspaceId: compilers.id },
+      }),
+      "grace",
+    );
+    assert.strictEqual(activeAccountIdOf({ accounts: [lists[0]], selected: null }), "ada");
+    assert.isNull(activeAccountIdOf({ accounts: [], selected: null }));
+  });
+});
+
+const rememberedOf = (accountId: string, workspaceId: string) => ({
+  activeAccountId: accountId,
+  workspaceByAccount: { [accountId]: workspaceId },
+});
+
 describe("selectedWorkspace", () => {
   const lists = [
     { accountId: "ada", status: "loaded", workspaces: [engine, notes] },
@@ -422,37 +468,63 @@ describe("selectedWorkspace", () => {
 
   it("is the remembered pair when it is listed", () => {
     const remembered = { accountId: "grace", workspaceId: compilers.id };
-    assert.deepStrictEqual(selectedWorkspace(lists, remembered), remembered);
-  });
-
-  it("is the first workspace in rail order when nothing listed is remembered", () => {
-    const first = { accountId: "ada", workspaceId: engine.id };
-    assert.deepStrictEqual(selectedWorkspace(lists, null), first);
-    // The same workspace through another account is another pair.
     assert.deepStrictEqual(
-      selectedWorkspace(lists, { accountId: "grace", workspaceId: engine.id }),
-      first,
+      selectedWorkspace(lists, rememberedOf(remembered.accountId, remembered.workspaceId)),
+      remembered,
     );
   });
 
-  it("is nothing while the remembered account's list is loading", () => {
+  it("restores each account's remembered workspace when switching activeAccountId", () => {
+    const remembered = {
+      activeAccountId: "ada",
+      workspaceByAccount: { ada: notes.id, grace: compilers.id },
+    };
+    assert.deepStrictEqual(selectedWorkspace(lists, remembered), {
+      accountId: "ada",
+      workspaceId: notes.id,
+    });
+    assert.deepStrictEqual(selectedWorkspace(lists, { ...remembered, activeAccountId: "grace" }), {
+      accountId: "grace",
+      workspaceId: compilers.id,
+    });
+  });
+
+  it("stays strictly within the active account when its remembered workspace is gone", () => {
+    const firstAda = { accountId: "ada", workspaceId: engine.id };
+    assert.deepStrictEqual(selectedWorkspace(lists, emptyRememberedSelection), firstAda);
+    // Grace is active, but engine is not in Grace's list: falls back to Grace's own first workspace, never Ada's.
+    assert.deepStrictEqual(selectedWorkspace(lists, rememberedOf("grace", engine.id)), {
+      accountId: "grace",
+      workspaceId: compilers.id,
+    });
+    // If Grace has no workspaces at all, stays null instead of jumping into Ada's workspaces.
+    const emptyGrace = [
+      lists[0],
+      { accountId: "grace", status: "loaded", workspaces: [] },
+    ] as const;
+    assert.isNull(selectedWorkspace(emptyGrace, rememberedOf("grace", compilers.id)));
+    // If the remembered account itself is gone, falls back to the next remaining account.
+    assert.deepStrictEqual(selectedWorkspace(lists, rememberedOf("linus", compilers.id)), firstAda);
+  });
+
+  it("is nothing while the active account's list is loading or failed", () => {
     const loading = [lists[0], { accountId: "grace", status: "loading", workspaces: [] }] as const;
-    assert.isNull(selectedWorkspace(loading, { accountId: "grace", workspaceId: compilers.id }));
-    // Once that account failed to load, another workspace is shown.
+    assert.isNull(selectedWorkspace(loading, rememberedOf("grace", compilers.id)));
+    // Even if Grace's list fails to load, selection never jumps into Ada's workspaces.
     const failed = [
       lists[0],
       { accountId: "grace", status: "unreachable", workspaces: [] },
     ] as const;
-    assert.deepStrictEqual(
-      selectedWorkspace(failed, { accountId: "grace", workspaceId: compilers.id }),
-      { accountId: "ada", workspaceId: engine.id },
-    );
+    assert.isNull(selectedWorkspace(failed, rememberedOf("grace", compilers.id)));
   });
 
   it("is nothing when there is no workspace", () => {
-    assert.isNull(selectedWorkspace([], null));
+    assert.isNull(selectedWorkspace([], emptyRememberedSelection));
     assert.isNull(
-      selectedWorkspace([{ accountId: "ada", status: "loaded", workspaces: [] }], null),
+      selectedWorkspace(
+        [{ accountId: "ada", status: "loaded", workspaces: [] }],
+        emptyRememberedSelection,
+      ),
     );
   });
 });
