@@ -1,5 +1,5 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
-import { UsersIcon } from "lucide-react";
+import { CheckIcon, UsersIcon } from "lucide-react";
 import { messagesCount } from "@zeke/shared/unsentMessages";
 import { useRef, useState } from "react";
 import { roleName } from "../lib/roles.ts";
@@ -21,7 +21,7 @@ import {
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
-import { findSelectedEntry } from "../lib/workspaces.ts";
+import { activeAccountIdOf, findSelectedEntry } from "../lib/workspaces.ts";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -57,24 +57,24 @@ const statusLabel: Record<Account["status"], string> = {
 /** What the menu opens once it has finished closing. */
 type AfterMenu =
   | { readonly kind: "settings"; readonly section: SettingsSection }
+  | { readonly kind: "switch-account"; readonly accountId: string }
+  | { readonly kind: "add-account" }
   | { readonly kind: "check-for-updates" }
   | { readonly kind: "restart" }
   | { readonly kind: "sign-out"; readonly account: Account };
 
 /**
- * The rail's account menu: the button at its foot, with the person's
- * initial (the account of the workspace on screen, else the first one),
- * and the popover it opens. The popover shows that account, Settings
- * (with its shortcut), Notifications (while that account is not signed
- * out), which opens Settings at its Notifications section, Accounts,
- * which opens Settings at its Accounts section, Check for updates… (only
- * in a copy that updates itself), which opens Settings at Updates and
- * starts a check, and Sign out for that account ("Remove" once it is
- * signed out, as in Settings). While an update is ready, a row on top
- * says so with Restart (asking first about text not sent, as
- * everywhere); while one is available, the row opens Settings at
- * Updates. Either way the button carries the clay dot, and its tooltip,
- * which describes it, says why.
+ * The rail's account menu: the button at its foot, with the active account's
+ * initial (else the first signed-in account), and the popover it opens. The
+ * popover shows that account, a 1-click account switcher when more than one
+ * account can be used, Settings (with its shortcut), Notifications (while that
+ * account is not signed out), which opens Settings at its Notifications
+ * section, Accounts, Add account, Check for updates… (only in a copy that
+ * updates itself), and Sign out for that account ("Remove" once it is signed
+ * out, as in Settings). While an update is ready, a row on top says so with
+ * Restart (asking first about text not sent, as everywhere); while one is
+ * available, the row opens Settings at Updates. Either way the button carries
+ * the clay dot, and its tooltip, which describes it, says why.
  *
  * Each row closes the popover first and acts only once it has finished
  * closing (`onOpenChangeComplete`), so focus has gone back to the button
@@ -105,10 +105,16 @@ export function AccountMenu({
   const canCheckForUpdates = updates.view !== undefined && updates.view.status !== "unavailable";
 
   const list = accounts.view?.accounts ?? [];
+  const switchable = list.filter((account) => account.status !== "signed-out");
+  const activeAccountId = activeAccountIdOf(workspaces.view);
   const selected = findSelectedEntry(workspaces.view);
-  const shown = list.find((account) => account.id === selected?.accountId) ?? list[0];
+  const shown = list.find((account) => account.id === activeAccountId) ?? switchable[0] ?? list[0];
   const workspace =
     shown !== undefined && selected?.accountId === shown.id ? selected.workspace : undefined;
+  const canAddAccount =
+    accounts.view !== undefined &&
+    accounts.view.server !== "none" &&
+    accounts.view.signIn === "idle";
   const unsentCounts = messages.view?.unsentCounts;
   const needsConfirm = (account: Account) =>
     unsentCountOf(unsentCounts, account.id) > 0 ||
@@ -137,6 +143,12 @@ export function AccountMenu({
     afterMenu.current = undefined;
     if (next?.kind === "settings") {
       settings.open(next.section);
+    } else if (next?.kind === "switch-account") {
+      settings.close();
+      void workspaces.act(() => window.zeke.selectAccount(next.accountId));
+    } else if (next?.kind === "add-account") {
+      settings.open("accounts");
+      void accounts.act(() => window.zeke.startSignIn());
     } else if (next?.kind === "check-for-updates") {
       settings.open("updates");
       void updates.act(() => window.zeke.checkForUpdates());
@@ -230,7 +242,9 @@ export function AccountMenu({
               <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm/5 font-semibold">{shown.name}</p>
-                {workspace === undefined ? null : (
+                {workspace === undefined ? (
+                  <p className="truncate text-xs/4 text-muted-foreground">{shown.email}</p>
+                ) : (
                   <p className="truncate text-xs/4 text-muted-foreground">
                     {workspace.name} · {roleName[workspace.role]}
                   </p>
@@ -240,6 +254,43 @@ export function AccountMenu({
           )}
 
           {shown === undefined ? null : <Separator />}
+
+          {switchable.length > 1 ? (
+            <>
+              <div role="group" aria-label="Switch account" className="flex flex-col">
+                {switchable.map((account) => {
+                  const isActive = account.id === shown?.id;
+                  return (
+                    <Button
+                      key={account.id}
+                      variant="ghost"
+                      aria-current={isActive ? "true" : undefined}
+                      className="h-auto w-full justify-start gap-2.5 px-2 py-1.5 text-left"
+                      onClick={() => {
+                        if (isActive) {
+                          setMenuOpen(false);
+                        } else {
+                          closeMenuThen({ kind: "switch-account", accountId: account.id });
+                        }
+                      }}
+                    >
+                      <InitialAvatar userId={account.id} name={account.name} size="sm" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm/5 font-medium">{account.name}</span>
+                        <span className="block truncate text-xs/4 font-normal text-muted-foreground">
+                          {account.email}
+                        </span>
+                      </span>
+                      {isActive ? (
+                        <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-foreground" />
+                      ) : null}
+                    </Button>
+                  );
+                })}
+              </div>
+              <Separator />
+            </>
+          ) : null}
 
           <div className="flex flex-col">
             <Button
@@ -272,6 +323,15 @@ export function AccountMenu({
             >
               Accounts
             </Button>
+            {shown !== undefined && canAddAccount ? (
+              <Button
+                variant="ghost"
+                className="h-8 w-full justify-start text-sm"
+                onClick={() => closeMenuThen({ kind: "add-account" })}
+              >
+                Add account
+              </Button>
+            ) : null}
             {canCheckForUpdates ? (
               <Button
                 variant="ghost"
@@ -330,14 +390,18 @@ export function AccountMenu({
  */
 export function AccountsSettings({
   accounts,
+  workspaces,
   messages,
 }: {
   accounts: AccountsController;
+  workspaces: WorkspacesController;
   messages: MessagesController;
 }) {
   const unsentCounts = messages.view?.unsentCounts;
   const { view } = accounts;
   const list = view?.accounts ?? [];
+  const activeAccountId = activeAccountIdOf(workspaces.view);
+  const canSwitch = list.filter((account) => account.status !== "signed-out").length > 1;
   const signInWaiting = view !== undefined && view.signIn !== "idle";
 
   return (
@@ -351,7 +415,10 @@ export function AccountsSettings({
               key={account.id}
               account={account}
               accounts={accounts}
+              workspaces={workspaces}
               messages={messages}
+              canSwitch={canSwitch}
+              isActive={account.id === activeAccountId}
               unsent={unsentCountOf(unsentCounts, account.id)}
               unchecked={messages.view?.uncheckedAccounts.includes(account.id) ?? false}
               waiting={waitingCountOf(unsentCounts, account.id)}
@@ -425,14 +492,22 @@ function SignOutConfirmContent({
 function AccountRow({
   account,
   accounts,
+  workspaces,
   messages,
+  canSwitch,
+  isActive,
   unsent,
   unchecked,
   waiting,
 }: {
   account: Account;
   accounts: AccountsController;
+  workspaces: WorkspacesController;
   messages: MessagesController;
+  /** Whether more than one non-signed-out account exists to switch between. */
+  canSwitch: boolean;
+  /** Whether this account is currently active in the window. */
+  isActive: boolean;
   /** How many messages of this account have not been sent: signing out deletes them. */
   unsent: number;
   /** Whether its unsent messages could not be read, so `unsent` may miss some. */
@@ -443,6 +518,7 @@ function AccountRow({
   const signedOut = account.status === "signed-out";
   const action = signOutActionOf(account);
   const signOut = () => accounts.act(() => window.zeke.signOut(account.id));
+  const switchToAccount = () => workspaces.act(() => window.zeke.selectAccount(account.id));
   return (
     <SettingsRow
       element="li"
@@ -475,6 +551,19 @@ function AccountRow({
       >
         {statusLabel[account.status]}
       </span>
+      {canSwitch && !signedOut ? (
+        isActive ? (
+          <span className="text-[13px]/[18px] font-medium text-foreground">Active</span>
+        ) : (
+          <Button
+            variant="outline"
+            aria-label={`Switch to ${account.email}`}
+            onClick={switchToAccount}
+          >
+            Switch
+          </Button>
+        )
+      ) : null}
       {/* A signed-out account has nothing to end on the server; it is only forgotten. */}
       {unsent === 0 && !unchecked ? (
         <Button variant="outline" aria-label={`${action} ${account.email}`} onClick={signOut}>

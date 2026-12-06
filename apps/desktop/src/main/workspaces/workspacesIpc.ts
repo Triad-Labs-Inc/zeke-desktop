@@ -36,6 +36,7 @@ const decodeLinkPreviews = Schema.decodeUnknownOption(
 const decodeSelect = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId }),
 );
+const decodeSelectAccount = Schema.decodeUnknownOption(Schema.Struct({ accountId: AccountId }));
 // Trims the spaces around the name, then checks its length and its characters.
 const decodeName = Schema.decodeUnknownOption(WorkspaceName);
 
@@ -105,6 +106,13 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
       : refused("a selection");
   };
 
+  const selectAccount = (input: unknown) => {
+    const request = decodeSelectAccount(input);
+    return Option.isSome(request)
+      ? workspaces.selectAccount(request.value.accountId)
+      : refused("an account selection");
+  };
+
   const handlers: WorkspacesIpcHandlers = {
     [IpcChannel.getWorkspaces]: () => answer(Effect.void),
     [IpcChannel.refreshWorkspaces]: () => answer(workspaces.refresh),
@@ -113,6 +121,7 @@ export const makeWorkspacesIpcHandlers = Effect.gen(function* () {
     [IpcChannel.deleteWorkspace]: (input) => answer(remove(input)),
     [IpcChannel.setWorkspaceLinkPreviews]: (input) => answer(setLinkPreviews(input)),
     [IpcChannel.selectWorkspace]: (input) => answer(select(input)),
+    [IpcChannel.selectAccount]: (input) => answer(selectAccount(input)),
   };
   return handlers;
 });

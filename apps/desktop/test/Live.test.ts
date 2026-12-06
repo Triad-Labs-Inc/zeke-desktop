@@ -618,7 +618,12 @@ describe("Checking and refusals", () => {
             yield* waitForView((view) =>
               view.accounts.every((account) => account.status === "signed-in"),
             );
-            yield* waitUntil("every connection open", () => room.openSockets().length === 4);
+            // Switch active account to Grace so Grace holds the 2 open connections.
+            yield* (yield* Workspaces).selectAccount(grace.id);
+            yield* waitUntil(
+              "Grace's connections open",
+              () => openSocketsOf(graceToken).length === 2 && openSocketsOf(adaToken).length === 0,
+            );
             const graceSockets = socketsOf(graceToken);
             assert.lengthOf(graceSockets, 2);
             // Ada's session ended on the server; Grace's check is held back.
@@ -627,9 +632,10 @@ describe("Checking and refusals", () => {
             // As after a 401 on any call, or the window's "check accounts".
             yield* Effect.forkChild((yield* Accounts).checkAccounts);
             yield* waitUntil("Grace's check is out", () => graceCheck.held() === 1);
-            yield* waitUntil(
-              "Ada's connections closed",
-              () => openSocketsOf(adaToken).length === 0,
+            yield* waitForView((view) =>
+              view.accounts.some(
+                (account) => account.id === ada.id && account.status === "signed-out",
+              ),
             );
             yield* settleALot;
             assert.deepStrictEqual(openSocketsOf(graceToken), graceSockets);
@@ -648,6 +654,53 @@ describe("Checking and refusals", () => {
         { ready: false },
       );
     }),
+  );
+
+  it.effect(
+    "opens connections only for the active account when two accounts share two workspaces, and swaps on switch",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, adaToken, graceToken } = adaWorld([ada, grace]);
+        const openSocketsOf = (token: string) =>
+          room
+            .openSockets()
+            .filter((socket) => socket.headers["authorization"] === `Bearer ${token}`);
+        yield* run(
+          world,
+          liveWorld,
+          () =>
+            Effect.gen(function* () {
+              yield* waitForView((view) =>
+                view.accounts.every((account) => account.status === "signed-in"),
+              );
+              yield* waitUntil("Ada's two connections open", () => room.openSockets().length === 2);
+              yield* settleALot;
+              assert.lengthOf(room.openSockets(), 2);
+              assert.lengthOf(openSocketsOf(adaToken), 2);
+              assert.lengthOf(openSocketsOf(graceToken), 0);
+
+              // Switching to Grace closes Ada's 2 sockets and opens Grace's 2 sockets.
+              const workspaces = yield* Workspaces;
+              yield* workspaces.selectAccount(grace.id);
+              yield* waitUntil(
+                "Grace's two connections open and Ada's closed",
+                () =>
+                  openSocketsOf(graceToken).length === 2 && openSocketsOf(adaToken).length === 0,
+              );
+              assert.lengthOf(room.openSockets(), 2);
+
+              // Switching back to Ada closes Grace's 2 sockets and opens Ada's 2 sockets.
+              yield* workspaces.selectAccount(ada.id);
+              yield* waitUntil(
+                "Ada's two connections open again",
+                () =>
+                  openSocketsOf(adaToken).length === 2 && openSocketsOf(graceToken).length === 0,
+              );
+              assert.lengthOf(room.openSockets(), 2);
+            }),
+          { ready: false },
+        );
+      }),
   );
 
   it.effect("closes a connection whose own token's check again answers 401", () =>

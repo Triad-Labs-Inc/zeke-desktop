@@ -145,13 +145,24 @@ describe("Which token is used", () => {
     Effect.gen(function* () {
       const { world, adaToken, graceToken, engine, compilers } = signedInWorld();
       const workspacesWorld = makeWorkspacesWorld();
-      const view = yield* run(world, workspacesWorld, (workspaces) => workspaces.view);
-      assert.deepStrictEqual(view.accounts, [
+      const views = yield* run(world, workspacesWorld, (workspaces) =>
+        Effect.gen(function* () {
+          const adaView = yield* workspaces.view;
+          yield* workspaces.selectAccount(grace.id);
+          const graceView = yield* workspaces.view;
+          return { adaView, graceView };
+        }),
+      );
+      assert.strictEqual(views.adaView.activeAccountId, ada.id);
+      assert.deepStrictEqual(views.adaView.accounts, [
         {
           accountId: ada.id,
           status: "loaded",
           workspaces: [{ id: engine, name: "Analytical Engine", role: "owner" }],
         },
+      ]);
+      assert.strictEqual(views.graceView.activeAccountId, grace.id);
+      assert.deepStrictEqual(views.graceView.accounts, [
         {
           accountId: grace.id,
           status: "loaded",
@@ -160,7 +171,7 @@ describe("Which token is used", () => {
       ]);
       assert.sameMembers(workspaceBearers(world), [`Bearer ${adaToken}`, `Bearer ${graceToken}`]);
       // The window was told, and was never sent a token.
-      assert.deepStrictEqual(workspacesWorld.windowViews.at(-1), view);
+      assert.deepStrictEqual(workspacesWorld.windowViews.at(-1), views.graceView);
       const sent = JSON.stringify(workspacesWorld.windowViews);
       assert.notInclude(sent, adaToken);
       assert.notInclude(sent, graceToken);
@@ -178,17 +189,17 @@ describe("Which token is used", () => {
         assert.deepStrictEqual(workspaceBearers(world), []);
         assert.deepStrictEqual(
           whileChecking.accounts.map((account) => account.status),
-          ["loading", "loading"],
+          ["loading"],
         );
         assert.isNull(whileChecking.selected);
         checks.release();
         return yield* waitForWorkspaces(
-          (current) => current.accounts.length === 2 && noneLoading(current),
+          (current) => current.accounts.length === 1 && noneLoading(current),
         );
       }).pipe(Effect.provide(workspacesLayer(world, makeWorkspacesWorld())));
       assert.deepStrictEqual(
         view.accounts.map((account) => account.status),
-        ["loaded", "loaded"],
+        ["loaded"],
       );
     }),
   );
@@ -213,9 +224,18 @@ describe("Which token is used", () => {
     Effect.gen(function* () {
       const { world } = signedInWorld();
       world.server.mode = "down";
-      const view = yield* run(world, makeWorkspacesWorld(), (workspaces) => workspaces.view);
-      assert.deepStrictEqual(view.accounts, [
+      const views = yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+        Effect.gen(function* () {
+          const adaView = yield* workspaces.view;
+          yield* workspaces.selectAccount(grace.id);
+          const graceView = yield* workspaces.view;
+          return { adaView, graceView };
+        }),
+      );
+      assert.deepStrictEqual(views.adaView.accounts, [
         { accountId: ada.id, status: "unconfirmed", workspaces: [] },
+      ]);
+      assert.deepStrictEqual(views.graceView.accounts, [
         { accountId: grace.id, status: "unconfirmed", workspaces: [] },
       ]);
       assert.deepStrictEqual(workspaceBearers(world), []);
@@ -361,13 +381,22 @@ describe("A failure is not 'no workspaces'", () => {
       for (const status of [503, 500]) {
         const { world } = signedInWorld();
         failWorkspaceRoutes(world, status);
-        const view = yield* run(world, makeWorkspacesWorld(), (workspaces) => workspaces.view);
+        const views = yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+          Effect.gen(function* () {
+            const adaView = yield* workspaces.view;
+            yield* workspaces.selectAccount(grace.id);
+            const graceView = yield* workspaces.view;
+            return { adaView, graceView };
+          }),
+        );
         assert.deepStrictEqual(
-          view.accounts.map((account) => [account.status, account.workspaces.length]),
-          [
-            ["unreachable", 0],
-            ["unreachable", 0],
-          ],
+          views.adaView.accounts.map((account) => [account.status, account.workspaces.length]),
+          [["unreachable", 0]],
+          String(status),
+        );
+        assert.deepStrictEqual(
+          views.graceView.accounts.map((account) => [account.status, account.workspaces.length]),
+          [["unreachable", 0]],
           String(status),
         );
       }
@@ -424,7 +453,7 @@ describe("A failure is not 'no workspaces'", () => {
         Effect.gen(function* () {
           world.server.sessions.delete(adaToken);
           yield* workspaces.refresh;
-          return yield* waitForWorkspaces((current) => current.accounts.length === 1);
+          return yield* waitForWorkspaces((current) => current.accounts[0]?.accountId === grace.id);
         }),
       );
       assert.strictEqual(view.accounts[0]?.accountId, grace.id);
@@ -442,10 +471,14 @@ describe("Late answers", () => {
         const accounts = yield* Accounts;
         const workspaces = yield* Workspaces;
         yield* waitForWorkspaces(() => adaList.held() === 1);
-        yield* waitForWorkspaces((current) => current.accounts[1]?.status === "loaded");
+        yield* waitForView((current) =>
+          current.accounts.every((account) => account.status === "signed-in"),
+        );
         yield* accounts.signOut(ada.id);
-        const published = (yield* workspaces.view).accounts.length;
-        assert.strictEqual(published, 1);
+        const afterSignOut = yield* waitForWorkspaces(
+          (current) => current.accounts[0]?.accountId === grace.id && noneLoading(current),
+        );
+        assert.strictEqual(afterSignOut.accounts.length, 1);
         adaList.release();
         // Let the late answer arrive.
         yield* letBackgroundWorkRun;
@@ -508,8 +541,9 @@ describe("Create and rename", () => {
       assert.deepStrictEqual(JSON.parse(request?.body ?? ""), { name: "Babbage" });
       // The choice is remembered.
       assert.deepStrictEqual(JSON.parse(workspacesWorld.selection.contents ?? ""), {
-        version: 1,
-        selected: { accountId: ada.id, workspaceId: created?.id },
+        version: 2,
+        activeAccountId: ada.id,
+        workspaceByAccount: { [ada.id]: created?.id },
       });
     }),
   );
@@ -538,14 +572,16 @@ describe("Create and rename", () => {
       yield* run(world, makeWorkspacesWorld(), (workspaces) =>
         Effect.gen(function* () {
           // Grace is a member of Compilers, not its owner.
+          yield* workspaces.selectAccount(grace.id);
           yield* workspaces.rename(grace.id, compilers, "Mine now");
           assert.strictEqual((yield* workspaces.view).notice, notices.notAllowed);
           assert.strictEqual(
-            (yield* workspaces.view).accounts[1]?.workspaces[0]?.name,
+            (yield* workspaces.view).accounts[0]?.workspaces[0]?.name,
             "Compilers",
           );
 
           // The server refuses a name the window let through.
+          yield* workspaces.selectAccount(ada.id);
           yield* workspaces.create(ada.id, "");
           assert.strictEqual((yield* workspaces.view).notice, notices.invalidName);
 
@@ -569,6 +605,7 @@ describe("Create and rename", () => {
       const { world, graceToken, compilers } = signedInWorld();
       const view = yield* run(world, makeWorkspacesWorld(), (workspaces) =>
         Effect.gen(function* () {
+          yield* workspaces.selectAccount(grace.id);
           // Grace was removed from Compilers on the server.
           world.server.workspaces[1]?.roles.delete(grace.id);
           const loadsBefore = workspaceBearers(world).length;
@@ -579,7 +616,7 @@ describe("Create and rename", () => {
         }),
       );
       assert.strictEqual(view.notice, notices.gone);
-      assert.deepStrictEqual(view.accounts[1], {
+      assert.deepStrictEqual(view.accounts[0], {
         accountId: grace.id,
         status: "loaded",
         workspaces: [],
@@ -592,6 +629,7 @@ describe("Create and rename", () => {
       const { world, compilers } = signedInWorld();
       const view = yield* run(world, makeWorkspacesWorld(), (workspaces) =>
         Effect.gen(function* () {
+          yield* workspaces.selectAccount(grace.id);
           // A proxy in front of the server answers the rename with its own page.
           const answering = world.server.answer;
           world.server.answer = async (input, init) =>
@@ -606,7 +644,7 @@ describe("Create and rename", () => {
         }),
       );
       assert.strictEqual(view.notice, notices.unreachable);
-      assert.deepStrictEqual(view.accounts[1]?.workspaces, [
+      assert.deepStrictEqual(view.accounts[0]?.workspaces, [
         { id: compilers, name: "Compilers", role: "member" },
       ]);
     }),
@@ -640,6 +678,7 @@ describe("Create and rename", () => {
         const { world, graceToken, compilers } = signedInWorld();
         yield* run(world, makeWorkspacesWorld(), (workspaces, accounts) =>
           Effect.gen(function* () {
+            yield* workspaces.selectAccount(grace.id);
             // Grace was removed from Compilers on the server.
             world.server.workspaces[1]?.roles.delete(grace.id);
             const answer = holdAnswer(world, "PATCH");
@@ -664,7 +703,7 @@ describe("Create and rename", () => {
             assert.strictEqual(view.notice, notices.gone);
             // Nothing was sent with the token Accounts has forgotten.
             assert.notInclude(workspaceBearers(world).slice(loadsBefore), `Bearer ${graceToken}`);
-            assert.deepStrictEqual(view.accounts[1], {
+            assert.deepStrictEqual(view.accounts[0], {
               accountId: grace.id,
               status: "loaded",
               workspaces: [],
@@ -774,7 +813,7 @@ describe("Create and rename", () => {
 describe("The selection", () => {
   it.effect("is remembered across a restart, and waits for its account's list at start-up", () =>
     Effect.gen(function* () {
-      const { world, graceToken, compilers } = signedInWorld();
+      const { world, adaToken, graceToken, compilers } = signedInWorld();
       const selection = makeSelectionFile();
       yield* run(world, makeWorkspacesWorld({ selection }), (workspaces) =>
         workspaces.select(grace.id, compilers),
@@ -783,16 +822,23 @@ describe("The selection", () => {
 
       // The next run: Grace's check is slow, Ada's list arrives first.
       const graceCheck = holdRequests(world, "/api/me", { count: 1, token: graceToken });
+      const adaLoadsBefore = workspaceBearers(world).filter(
+        (bearer) => bearer === `Bearer ${adaToken}`,
+      ).length;
       const view = yield* Effect.gen(function* () {
         yield* waitForView(() => graceCheck.held() === 1);
-        yield* waitForWorkspaces((current) =>
-          current.accounts.some((account) => account.status === "loaded"),
+        yield* waitForWorkspaces(
+          () =>
+            workspaceBearers(world).filter((bearer) => bearer === `Bearer ${adaToken}`).length >
+            adaLoadsBefore,
         );
-        // Not Ada's workspace first: the remembered one is still loading.
-        assert.isNull((yield* (yield* Workspaces).view).selected);
+        // Not Ada's workspace first: the remembered active account (Grace) is still loading.
+        const whileLoading = yield* (yield* Workspaces).view;
+        assert.strictEqual(whileLoading.activeAccountId, grace.id);
+        assert.isNull(whileLoading.selected);
         graceCheck.release();
         return yield* waitForWorkspaces(
-          (current) => current.accounts.length === 2 && noneLoading(current),
+          (current) => current.activeAccountId === grace.id && noneLoading(current),
         );
       }).pipe(Effect.provide(workspacesLayer(world, makeWorkspacesWorld({ selection }))));
       assert.deepStrictEqual(view.selected, { accountId: grace.id, workspaceId: compilers });
@@ -800,18 +846,154 @@ describe("The selection", () => {
     }),
   );
 
-  it.effect("falls back to the first workspace without writing the file", () =>
+  it.effect("falls back within the active account without writing the file", () =>
     Effect.gen(function* () {
-      const { world, engine } = signedInWorld();
+      const { world, engine, compilers } = signedInWorld();
+      // Legacy v1 selection pointing to a removed workspace under Grace stays on Grace.
       const remembered = JSON.stringify({
         version: 1,
         selected: { accountId: grace.id, workspaceId: "00000000-0000-4000-8000-000000000099" },
       });
       const selection = makeSelectionFile(remembered);
       const view = yield* run(world, makeWorkspacesWorld({ selection }), (w) => w.view);
-      assert.deepStrictEqual(view.selected, { accountId: ada.id, workspaceId: engine });
+      assert.strictEqual(view.activeAccountId, grace.id);
+      assert.deepStrictEqual(view.selected, { accountId: grace.id, workspaceId: compilers });
       assert.strictEqual(selection.writes, 0);
       assert.strictEqual(selection.contents, remembered);
+
+      // When the remembered account itself is gone, falls back to the first remaining account.
+      const goneAccount = JSON.stringify({
+        version: 2,
+        activeAccountId: "signed-out-account",
+        workspaceByAccount: {},
+      });
+      const selection2 = makeSelectionFile(goneAccount);
+      const view2 = yield* run(
+        world,
+        makeWorkspacesWorld({ selection: selection2 }),
+        (w) => w.view,
+      );
+      assert.strictEqual(view2.activeAccountId, ada.id);
+      assert.deepStrictEqual(view2.selected, { accountId: ada.id, workspaceId: engine });
+      assert.strictEqual(selection2.writes, 0);
+    }),
+  );
+
+  it.effect(
+    "remembers each account's selected workspace independently when switching accounts",
+    () =>
+      Effect.gen(function* () {
+        const world = makeWorld();
+        const adaToken = world.server.addSession(ada);
+        const graceToken = world.server.addSession(grace);
+        world.file.contents = JSON.stringify({
+          version: 1,
+          accounts: [
+            { ...ada, encryptedToken: sealForTest(adaToken) },
+            { ...grace, encryptedToken: sealForTest(graceToken) },
+          ],
+        });
+        const triad = world.server.addWorkspace("Triad Labs", [
+          [ada, "owner"],
+          [grace, "member"],
+        ]);
+        const alloy = world.server.addWorkspace("Alloy Partners", [
+          [ada, "member"],
+          [grace, "owner"],
+        ]);
+        const selection = makeSelectionFile();
+
+        yield* run(world, makeWorkspacesWorld({ selection }), (workspaces) =>
+          Effect.gen(function* () {
+            // Ada picks Alloy Partners; Grace picks Triad Labs.
+            yield* workspaces.select(ada.id, alloy);
+            yield* workspaces.selectAccount(grace.id);
+            assert.strictEqual((yield* workspaces.view).activeAccountId, grace.id);
+            assert.deepStrictEqual((yield* workspaces.view).selected, {
+              accountId: grace.id,
+              workspaceId: triad,
+            });
+            yield* workspaces.select(grace.id, triad);
+
+            // Switching back to Ada restores Ada's Alloy Partners.
+            yield* workspaces.selectAccount(ada.id);
+            const adaAgain = yield* workspaces.view;
+            assert.strictEqual(adaAgain.activeAccountId, ada.id);
+            assert.deepStrictEqual(adaAgain.selected, { accountId: ada.id, workspaceId: alloy });
+            assert.deepStrictEqual(
+              adaAgain.accounts.map((account) => account.accountId),
+              [ada.id],
+            );
+            assert.deepStrictEqual(
+              adaAgain.accounts[0]?.workspaces.map((ws) => ws.id),
+              [triad, alloy],
+            );
+
+            // Switching back to Grace restores Grace's Triad Labs.
+            yield* workspaces.selectAccount(grace.id);
+            const graceAgain = yield* workspaces.view;
+            assert.strictEqual(graceAgain.activeAccountId, grace.id);
+            assert.deepStrictEqual(graceAgain.selected, {
+              accountId: grace.id,
+              workspaceId: triad,
+            });
+          }),
+        );
+
+        // Restart restores Grace's Triad Labs and still remembers Ada's Alloy Partners.
+        yield* run(world, makeWorkspacesWorld({ selection }), (workspaces) =>
+          Effect.gen(function* () {
+            assert.deepStrictEqual((yield* workspaces.view).selected, {
+              accountId: grace.id,
+              workspaceId: triad,
+            });
+            yield* workspaces.selectAccount(ada.id);
+            assert.deepStrictEqual((yield* workspaces.view).selected, {
+              accountId: ada.id,
+              workspaceId: alloy,
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect("activates a newly added or re-signed account cleanly after startup", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const adaToken = world.server.addSession(ada);
+      // Grace's saved token belonged to someone else -> signed-out on startup,
+      // and re-signing replaces that token via an intermediate `checking` publish.
+      const staleToken = world.server.addSession(ada);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [
+          { ...ada, encryptedToken: sealForTest(adaToken) },
+          { ...grace, encryptedToken: sealForTest(staleToken) },
+        ],
+      });
+      const engine = world.server.addWorkspace("Analytical Engine", [[ada, "owner"]]);
+      const compilers = world.server.addWorkspace("Compilers", [[grace, "owner"]]);
+
+      yield* run(world, makeWorkspacesWorld(), (workspaces, accounts) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual((yield* workspaces.view).selected, {
+            accountId: ada.id,
+            workspaceId: engine,
+          });
+          yield* signIn(world, accounts, grace);
+          const switched = yield* waitForWorkspaces(
+            (current) => current.activeAccountId === grace.id && noneLoading(current),
+          );
+          assert.deepStrictEqual(switched.selected, {
+            accountId: grace.id,
+            workspaceId: compilers,
+          });
+          assert.deepStrictEqual(
+            switched.accounts.map((account) => account.accountId),
+            [grace.id],
+          );
+        }),
+      );
     }),
   );
 
@@ -947,7 +1129,7 @@ describe("Refresh", () => {
         Effect.gen(function* () {
           assert.deepStrictEqual(
             (yield* workspaces.view).accounts.map((account) => account.status),
-            ["unconfirmed", "unconfirmed"],
+            ["unconfirmed"],
           );
           world.server.mode = "up";
           const checksBefore = checkCount(world);
@@ -960,11 +1142,16 @@ describe("Refresh", () => {
           const view = yield* workspaces.view;
           assert.deepStrictEqual(
             view.accounts.map((account) => account.status),
-            ["loaded", "loaded"],
+            ["loaded"],
           );
           assert.deepStrictEqual(view.accounts[0]?.workspaces, [
             { id: engine, name: "Analytical Engine", role: "owner" },
           ]);
+          yield* workspaces.selectAccount(grace.id);
+          assert.deepStrictEqual(
+            (yield* workspaces.view).accounts.map((account) => account.status),
+            ["loaded"],
+          );
         }),
       );
     }),
@@ -1012,11 +1199,13 @@ describe("Delete workspace", () => {
       yield* run(world, makeWorkspacesWorld(), (workspaces) =>
         Effect.gen(function* () {
           // Grace is a member of Compilers -> 403 -> deleteNotAllowed, workspace stays.
+          yield* workspaces.selectAccount(grace.id);
           yield* workspaces.delete(grace.id, compilers);
           assert.strictEqual((yield* workspaces.view).notice, notices.deleteNotAllowed);
-          assert.strictEqual((yield* workspaces.view).accounts[1]?.workspaces.length, 1);
+          assert.strictEqual((yield* workspaces.view).accounts[0]?.workspaces.length, 1);
 
           // Server down / 503 -> notices.unreachable.
+          yield* workspaces.selectAccount(ada.id);
           world.server.mode = "down";
           yield* workspaces.delete(ada.id, engine);
           assert.strictEqual((yield* workspaces.view).notice, notices.unreachable);
@@ -1039,6 +1228,7 @@ describe("Delete workspace", () => {
           world.server.answer = answering;
 
           // 404 WorkspaceNotFound -> notices.gone and reloads/removes workspace.
+          yield* workspaces.selectAccount(grace.id);
           world.server.workspaces
             .find((candidate) => candidate.id === compilers)
             ?.roles.delete(grace.id);
@@ -1047,9 +1237,10 @@ describe("Delete workspace", () => {
           assert.strictEqual((yield* workspaces.view).notice, notices.gone);
           assert.strictEqual(workspaceBearers(world).length, loadsBefore + 1);
           assert.strictEqual(workspaceBearers(world).at(-1), `Bearer ${graceToken}`);
-          assert.deepStrictEqual((yield* workspaces.view).accounts[1]?.workspaces, []);
+          assert.deepStrictEqual((yield* workspaces.view).accounts[0]?.workspaces, []);
 
           // 401 NotSignedIn -> notices.signInAgain and asks Accounts to recheck.
+          yield* workspaces.selectAccount(ada.id);
           const checksBefore = checkCount(world);
           world.server.answer = async (input, init) =>
             init?.method === "DELETE"

@@ -67,11 +67,20 @@ export type WorkspaceSelection = typeof WorkspaceSelection.Type;
 /**
  * Everything the window needs to draw workspaces. The main process sends a
  * fresh one after every change.
+ *
+ * In strict account-scoped mode, at most one account is active at a time
+ * (`activeAccountId`), and `accounts` holds only that active account's
+ * workspaces (at most one entry, or empty when no usable account is signed in).
  */
 export const WorkspacesView = Schema.TaggedStruct("WorkspacesView", {
-  /** In the order of `AccountsView.accounts`, without signed-out accounts. */
+  /**
+   * The active non-signed-out account id, or `null` when none is signed in.
+   * Optional on the wire for backwards compatibility with fixtures that omit it.
+   */
+  activeAccountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The active account's workspaces (at most one entry), or empty when none is active. */
   accounts: Schema.Array(AccountWorkspaces),
-  /** `null` while the remembered workspace is still loading, or when there is none. */
+  /** `null` while the active account's remembered workspace is still loading, or when it has none. */
   selected: Schema.NullOr(WorkspaceSelection),
   /** The last problem, as a plain sentence for people, or `null`. */
   notice: Schema.NullOr(Schema.String),

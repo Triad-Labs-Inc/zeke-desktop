@@ -13,6 +13,7 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
+import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   changeTouchesCounts,
@@ -194,6 +195,25 @@ const makeUnread = Effect.gen(function* () {
   const changeState = (update: (current: UnreadState) => UnreadState) =>
     change((current) => [undefined, update(current)] as const);
 
+  /**
+   * Computes a state update inside `lock` (for example after reading the
+   * latest `workspaces.view`) and applies it atomically with `settle` and
+   * `publish`, skipping when `compute` returns `undefined`.
+   */
+  const changeStateWhen = (
+    compute: Effect.Effect<((current: UnreadState) => UnreadState) | undefined>,
+  ) =>
+    Effect.gen(function* () {
+      const update = yield* compute;
+      if (update === undefined) {
+        return;
+      }
+      yield* Ref.update(state, update);
+      yield* settle;
+      yield* publish;
+      yield* tellWatched;
+    }).pipe(Semaphore.withPermit(lock));
+
   /** {@link change} for an update that may need the workspace's answer again, which it then asks for. */
   const changeAndReload = (key: ChannelKey, update: (current: UnreadState) => WithReload) =>
     Effect.gen(function* () {
@@ -303,21 +323,27 @@ const makeUnread = Effect.gen(function* () {
     answer: ChannelSequences,
     startedAt: number,
   ) =>
-    Effect.gen(function* () {
-      // Only for a workspace still in the rail: a late answer must not
-      // bring back one that left it.
-      const inRail = (yield* workspaces.view).accounts.some(
-        (list) =>
-          list.accountId === accountId &&
-          list.workspaces.some((workspace) => workspace.id === workspaceId),
-      );
-      if (!inRail) {
-        return;
-      }
-      yield* changeState((current) =>
-        withSequencesAnswer(current, accountId, workspaceId, answer.channels, startedAt),
-      );
-    });
+    changeStateWhen(
+      Effect.gen(function* () {
+        // Check active account + rail membership inside `lock` so an in-flight
+        // catch-up from a previous account can never re-insert unread counts
+        // after `workspacesChanged` has switched accounts and pruned them.
+        const workspacesView = yield* workspaces.view;
+        const activeAccountId = activeAccountIdOf(workspacesView);
+        const inRail =
+          activeAccountId === accountId &&
+          workspacesView.accounts.some(
+            (list) =>
+              list.accountId === accountId &&
+              list.workspaces.some((workspace) => workspace.id === workspaceId),
+          );
+        if (!inRail) {
+          return undefined;
+        }
+        return (current) =>
+          withSequencesAnswer(current, accountId, workspaceId, answer.channels, startedAt);
+      }),
+    );
 
   /** Sends the newest notification setting waiting for `notifyKey`, if any. */
   const postNotify = (notifyKey: string) =>
@@ -391,15 +417,23 @@ const makeUnread = Effect.gen(function* () {
       yield* coalesced(`notify ${notifyKey}`, postNotify(notifyKey));
     });
 
-  /** Drops the read state of every workspace no longer in the rail. */
-  const workspacesChanged = Effect.gen(function* () {
-    const keep = new Set(
-      (yield* workspaces.view).accounts.flatMap((list) =>
-        list.workspaces.map((workspace) => workspaceKey(list.accountId, workspace.id)),
-      ),
-    );
-    yield* changeState((current) => onlyWorkspaces(current, keep));
-  });
+  /** Drops the read state of every workspace no longer in the active account's rail. */
+  const workspacesChanged = changeStateWhen(
+    Effect.gen(function* () {
+      const workspacesView = yield* workspaces.view;
+      const activeAccountId = activeAccountIdOf(workspacesView);
+      const keep = new Set(
+        activeAccountId === null
+          ? []
+          : workspacesView.accounts
+              .filter((list) => list.accountId === activeAccountId)
+              .flatMap((list) =>
+                list.workspaces.map((workspace) => workspaceKey(list.accountId, workspace.id)),
+              ),
+      );
+      return (current) => onlyWorkspaces(current, keep);
+    }),
+  );
 
   /**
    * The channels the list on screen held before and no longer holds, in
@@ -437,7 +471,7 @@ const makeUnread = Effect.gen(function* () {
 
   // Run inside the followed services' changes, so the work goes to its
   // own fiber: it never holds up the change that ran it.
-  yield* workspaces.follow(Effect.forkIn(workspacesChanged, scope).pipe(Effect.asVoid));
+  yield* workspaces.follow(coalesced("workspaces", workspacesChanged));
   yield* channels.follow(Effect.forkIn(channelsChanged, scope).pipe(Effect.asVoid));
   yield* workspacesChanged;
   yield* channelsChanged;

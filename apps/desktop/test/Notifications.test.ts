@@ -823,63 +823,76 @@ describe("The Dock's badge", () => {
 describe("The Dock's badge with two accounts in one workspace", () => {
   afterEach(removeCacheFolders);
 
-  it.live("is set from the start's answers, and still after a notification was refused", () =>
-    Effect.gen(function* () {
-      const setup = adaWorld({ cacheFolder: makeCacheFolder() });
-      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
-      // Grace signs in here too: the Engine is in the rail twice.
-      const adaToken = [...world.server.sessions.keys()][0] ?? "";
-      const graceToken = world.server.addSession(grace);
-      world.file.contents = JSON.stringify({
-        version: 1,
-        accounts: [
-          { ...ada, encryptedToken: sealForTest(adaToken) },
-          { ...grace, encryptedToken: sealForTest(graceToken) },
-        ],
-      });
-      // Two unread in Ada's conversation with Grace; nothing for Grace.
-      messageRoutes.post(direct, grace, "A second hello");
-      // A first start fills the cache, and ends on Grace's tile.
-      yield* run(
-        world,
-        liveWorld,
-        Effect.gen(function* () {
-          yield* waitUntil("the first badge", () => notifier.badges.at(-1) === "2");
-          yield* (yield* Workspaces).select(grace.id, engine);
-          yield* waitForChannels((view) => view.workspace?.accountId === grace.id);
-          yield* settleALot;
-        }),
-        4,
-      );
-      notifier.badges.length = 0;
-      // The next start: Grace's tile on screen, Ada's places only in the cache.
-      yield* run(
-        world,
-        liveWorld,
-        Effect.gen(function* () {
-          yield* waitUntil("the start's badge", () => notifier.badges.at(-1) === "2");
-          // Grace's tile: the badge does not move.
-          yield* (yield* Workspaces).select(grace.id, engine);
-          yield* settleALot;
-          assert.strictEqual(notifier.badges.at(-1), "2");
-          // The system refuses notifications: the badge still follows.
-          notifier.state.refuses = true;
-          const third = messageRoutes.post(direct, grace, "A third");
-          for (const socket of setup.room.openSockets(engine)) {
-            socket.notify({
-              _tag: "ChannelMessage",
-              channelId: direct.id,
-              sequence: third.sequence,
-              authorUserId: grace.id,
-              inMainList: true,
-            });
-          }
-          yield* waitUntil("three", () => notifier.badges.at(-1) === "3");
-          assert.deepStrictEqual(notifier.shown, []);
-        }),
-        4,
-      );
-    }),
+  it.live(
+    "counts only the active account's unreads, switches cleanly, and still follows when notifications are refused",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld({ cacheFolder: makeCacheFolder() });
+        const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+        // Grace signs in here too, sharing both Engine and Compilers with Ada.
+        const adaToken = [...world.server.sessions.keys()][0] ?? "";
+        const graceToken = world.server.addSession(grace);
+        world.file.contents = JSON.stringify({
+          version: 1,
+          accounts: [
+            { ...ada, encryptedToken: sealForTest(adaToken) },
+            { ...grace, encryptedToken: sealForTest(graceToken) },
+          ],
+        });
+        // Two unread in Ada's conversation with Grace; nothing for Grace.
+        messageRoutes.post(direct, grace, "A second hello");
+        const selection = makeSelectionFile();
+        // A first start fills the cache for Ada (active), then switches to Grace (clears badge).
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* waitUntil("Ada's badge is 2", () => notifier.badges.at(-1) === "2");
+            assert.lengthOf(setup.room.openSockets(), 2);
+            yield* (yield* Workspaces).selectAccount(grace.id);
+            yield* waitForChannels((view) => view.workspace?.accountId === grace.id);
+            yield* waitUntil("Grace has no unread badge", () => notifier.badges.at(-1) === "");
+            assert.lengthOf(setup.room.openSockets(), 2);
+            // Switch back to Ada so Ada is remembered on restart.
+            yield* (yield* Workspaces).selectAccount(ada.id);
+            yield* waitUntil("Ada's badge returns", () => notifier.badges.at(-1) === "2");
+            yield* settleALot;
+          }),
+          2,
+          makeWorkspacesWorld({ selection }),
+        );
+        notifier.badges.length = 0;
+        // The next start: Ada active, places in cache; even when notifications are refused,
+        // Ada's badge follows and never duplicates for Grace.
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* waitUntil("the start's badge", () => notifier.badges.at(-1) === "2");
+            assert.lengthOf(setup.room.openSockets(), 2);
+            // The system refuses notifications: Ada's badge still follows.
+            notifier.state.refuses = true;
+            const third = messageRoutes.post(direct, grace, "A third");
+            for (const socket of setup.room.openSockets(engine)) {
+              socket.notify({
+                _tag: "ChannelMessage",
+                channelId: direct.id,
+                sequence: third.sequence,
+                authorUserId: grace.id,
+                inMainList: true,
+              });
+            }
+            yield* waitUntil("three", () => notifier.badges.at(-1) === "3");
+            assert.deepStrictEqual(notifier.shown, []);
+
+            // Switching to Grace immediately drops Ada's unread badge.
+            yield* (yield* Workspaces).selectAccount(grace.id);
+            yield* waitUntil("cleared for Grace", () => notifier.badges.at(-1) === "");
+          }),
+          2,
+          makeWorkspacesWorld({ selection }),
+        );
+      }),
   );
 });
 
@@ -887,41 +900,37 @@ describe("The Dock's badge when a place becomes known later", () => {
   it.effect("follows the list on screen, with no change of the counts", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
-      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+      const { world, liveWorld, notifier, engine, compilers, direct, messageRoutes } = setup;
       const adaToken = [...world.server.sessions.keys()][0] ?? "";
-      const graceToken = world.server.addSession(grace);
-      world.file.contents = JSON.stringify({
-        version: 1,
-        accounts: [
-          { ...ada, encryptedToken: sealForTest(adaToken) },
-          { ...grace, encryptedToken: sealForTest(graceToken) },
-        ],
-      });
       messageRoutes.post(direct, grace, "A second hello");
-      // Grace's tile on screen at start, and no cache: Ada's places come
-      // only from a load, which fails.
+      // Compilers is on screen at start, and no cache: Engine's places come
+      // only from a background lookup, whose first request fails.
       const workspacesWorld = makeWorkspacesWorld({
         selection: makeSelectionFile(
-          JSON.stringify({ version: 1, selected: { accountId: grace.id, workspaceId: engine } }),
+          JSON.stringify({
+            version: 2,
+            activeAccountId: ada.id,
+            workspaceByAccount: { [ada.id]: compilers },
+          }),
         ),
       });
-      // The first load of Ada's list fails: the badge's own lookup.
-      const adaList = holdRequests(world, `/api/workspaces/${engine}/channels`, {
+      const engineList = holdRequests(world, `/api/workspaces/${engine}/channels`, {
         token: adaToken,
         count: 1,
       });
-      adaList.release("fail");
+      engineList.release("fail");
       yield* run(
         world,
         liveWorld,
         Effect.gen(function* () {
           yield* settleALot;
-          assert.notInclude(notifier.badges, "2", "Ada's conversation is not known yet");
-          // Ada's tile: her list on screen makes it known, and the badge follows.
+          assert.notInclude(notifier.badges, "2", "Engine's conversation is not known yet");
+          // Selecting Engine loads its channel list on screen, and the badge follows
+          // with no change of the unread counts.
           yield* (yield* Workspaces).select(ada.id, engine);
           yield* waitUntil("the badge", () => notifier.badges.at(-1) === "2");
         }),
-        4,
+        2,
         workspacesWorld,
       );
     }),
@@ -1802,7 +1811,7 @@ describe("Reactions to Ada's messages", () => {
   );
 
   it.effect(
-    "with the reactor and the author both signed in here, notify the author's account alone",
+    "with the reactor and the author both signed in here, notify only the active author's account with zero duplicates",
     () =>
       Effect.gen(function* () {
         const setup = adaWorld();
@@ -1818,8 +1827,8 @@ describe("Reactions to Ada's messages", () => {
         });
         const adas = messageRoutes.post(plans, ada, "Ada's plan");
         const graces = messageRoutes.post(plans, grace, "Grace's plan");
-        /** The notice to every connection here, both accounts': more than the room sends. */
-        const tellEveryone = (message: FakeMessage, reactor: TestUser, emoji: string) => {
+        /** The notice to every open connection of the active account in Engine. */
+        const tellActive = (message: FakeMessage, reactor: TestUser, emoji: string) => {
           messageRoutes.react(message, reactor, emoji, true);
           for (const socket of setup.room.openSockets(engine)) {
             socket.notify({
@@ -1838,13 +1847,14 @@ describe("Reactions to Ada's messages", () => {
           liveWorld,
           Effect.gen(function* () {
             yield* settleALot;
-            // Grace, here, reacts to Ada's message: Ada's account alone notifies.
-            tellEveryone(adas, grace, "🎉");
+            // Ada is active (2 sockets total, never 4).
+            assert.lengthOf(setup.room.openSockets(), 2);
+            // Grace reacts to Ada's message: Ada's account notifies once.
+            tellActive(adas, grace, "🎉");
             yield* waitUntil("Ada's", () => notifier.shown.length === 1);
             yield* settleALot;
             assert.lengthOf(notifier.shown, 1);
             assert.strictEqual(notifier.shown[0]?.title, "Grace reacted 🎉 in # plans");
-            // Grace's own account never even read it: she is the reactor.
             assert.lengthOf(messageReads(world, plans), 1);
             assert.isTrue(
               world.server.requests
@@ -1852,15 +1862,28 @@ describe("Reactions to Ada's messages", () => {
                 .every((request) => request.headers["authorization"] === `Bearer ${adaToken}`),
             );
 
-            // And the other way round: Grace's account alone.
-            tellEveryone(graces, ada, "👍");
+            // While Ada is active, Ada reacting to Grace's message does NOT notify Grace (inactive).
+            tellActive(graces, ada, "👀");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+
+            // Switch active account to Grace: now Ada reacting to Grace's message notifies Grace alone.
+            yield* (yield* Workspaces).selectAccount(grace.id);
+            yield* waitUntil("Grace's sockets open", () =>
+              setup.room
+                .openSockets(engine)
+                .some((socket) => socket.headers["authorization"] === `Bearer ${graceToken}`),
+            );
+            yield* waitForChannels((view) => view.workspace?.accountId === grace.id);
+            yield* settleALot;
+            tellActive(graces, ada, "👍");
             yield* waitUntil("Grace's", () => notifier.shown.length === 2);
             yield* settleALot;
             assert.lengthOf(notifier.shown, 2);
             assert.strictEqual(notifier.shown[1]?.title, "Ada reacted 👍 in # plans");
             assert.lengthOf(messageReads(world, plans), 2);
           }),
-          4,
+          2,
         );
       }),
   );

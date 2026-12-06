@@ -9,9 +9,34 @@ export interface AccountWorkspace {
   readonly workspace: ListedWorkspace;
 }
 
-/** Every account's workspaces together, in the view's order, as the rail shows them. */
+/**
+ * The active account id of `view`: `activeAccountId` when present, falling
+ * back to `selected?.accountId ?? accounts[0]?.accountId ?? null`.
+ */
+export function activeAccountIdOf(view: WorkspacesViewEncoded | undefined): string | null {
+  if (view === undefined) {
+    return null;
+  }
+  if (view.activeAccountId !== undefined) {
+    return view.activeAccountId;
+  }
+  return view.selected?.accountId ?? view.accounts[0]?.accountId ?? null;
+}
+
+/** The active account's list entry (at most one), in strict account-scoped mode. */
+export function activeAccountLists(
+  view: WorkspacesViewEncoded | undefined,
+): ReadonlyArray<WorkspacesViewEncoded["accounts"][number]> {
+  const activeId = activeAccountIdOf(view);
+  if (activeId === null) {
+    return [];
+  }
+  return (view?.accounts ?? []).filter((list) => list.accountId === activeId);
+}
+
+/** The active account's workspaces, in the view's order, as the rail shows them. */
 export function allWorkspaces(view: WorkspacesViewEncoded | undefined): Array<AccountWorkspace> {
-  return (view?.accounts ?? []).flatMap((list) =>
+  return activeAccountLists(view).flatMap((list) =>
     list.workspaces.map((workspace) => ({ accountId: list.accountId, workspace })),
   );
 }

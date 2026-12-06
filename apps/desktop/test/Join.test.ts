@@ -151,19 +151,28 @@ describe("Joining with an invite", () => {
   it.effect("joins with the account the person picks", () =>
     Effect.gen(function* () {
       const { world, tokens, lisp, invite } = inviteWorld([ada, grace]);
-      const rail = yield* run(world, (join, workspaces) =>
+      const rails = yield* run(world, (join, workspaces) =>
         Effect.gen(function* () {
           yield* join.receive(invite.code);
           yield* join.join(grace.id);
-          return yield* workspaces.view;
+          const afterJoin = yield* workspaces.view;
+          yield* workspaces.selectAccount(ada.id);
+          const adaRail = yield* workspaces.view;
+          return { afterJoin, adaRail };
         }),
       );
-      assert.deepStrictEqual(rail.accounts[0]?.workspaces, []);
+      assert.strictEqual(rails.afterJoin.activeAccountId, grace.id);
       assert.deepStrictEqual(
-        rail.accounts[1]?.workspaces.map((workspace) => workspace.id),
+        rails.afterJoin.accounts.map((account) => account.accountId),
+        [grace.id],
+      );
+      assert.deepStrictEqual(
+        rails.afterJoin.accounts[0]?.workspaces.map((workspace) => workspace.id),
         [lisp],
       );
-      assert.deepStrictEqual(rail.selected, { accountId: grace.id, workspaceId: lisp });
+      assert.deepStrictEqual(rails.afterJoin.selected, { accountId: grace.id, workspaceId: lisp });
+      assert.strictEqual(rails.adaRail.activeAccountId, ada.id);
+      assert.deepStrictEqual(rails.adaRail.accounts[0]?.workspaces, []);
       assert.strictEqual(acceptRequests(world)[0]?.headers["authorization"], `Bearer ${tokens[1]}`);
     }),
   );

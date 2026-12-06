@@ -1,16 +1,29 @@
-import { AccountId, WorkspaceId, type WorkspaceSelection } from "@zeke/shared";
+import { AccountId, WorkspaceId } from "@zeke/shared";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { readFile } from "node:fs/promises";
 import { writePrivateFile } from "../privateFile.ts";
 
 /**
- * The small file that remembers which workspace the person chose, so the
- * app opens on it next time. It holds an account id and a workspace id,
- * nothing secret, so it is plain JSON. It is written whole, in one step
- * (`writePrivateFile`).
+ * The small file that remembers which account is active and which workspace
+ * the person last viewed in each account, so the app opens on it next time
+ * and switching accounts restores each account's last workspace. It holds
+ * only account and workspace ids, nothing secret, so it is plain JSON. It is
+ * written whole, in one step (`writePrivateFile`).
  *
  * `SelectionFile` reads and writes the text; tests use an in-memory one.
  */
+
+export interface RememberedSelection {
+  /** The active account id, or `null` when none is remembered. */
+  readonly activeAccountId: string | null;
+  /** The last selected workspace id per account id. */
+  readonly workspaceByAccount: Readonly<Record<string, string>>;
+}
+
+export const emptyRememberedSelection: RememberedSelection = {
+  activeAccountId: null,
+  workspaceByAccount: {},
+};
 
 export class SelectionFile extends Context.Service<
   SelectionFile,
@@ -27,21 +40,31 @@ export class SelectionFileFailed extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SelectionFileFailed", { operation: Schema.Literals(["read", "write"]) }) {}
 
-/** The file as written: version 1. */
+/** Legacy version 1 file: a single `{ accountId, workspaceId }` pair. */
+const SelectionFileV1 = Schema.Struct({
+  version: Schema.Literal(1),
+  selected: Schema.NullOr(Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId })),
+});
+
+/** Version 2 file: the active account and the last selected workspace per account. */
+const SelectionFileV2 = Schema.Struct({
+  version: Schema.Literal(2),
+  activeAccountId: Schema.NullOr(AccountId),
+  workspaceByAccount: Schema.Record(AccountId, WorkspaceId),
+});
+
 const SelectionFileContents = Schema.fromJsonString(
-  Schema.Struct({
-    version: Schema.Literal(1),
-    selected: Schema.NullOr(Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId })),
-  }),
+  Schema.Union([SelectionFileV1, SelectionFileV2]),
 );
 
 const decodeContents = Schema.decodeUnknownOption(SelectionFileContents);
 
 /**
- * The remembered choice. A missing, unreadable or unknown file means
- * nothing is remembered; it never fails the app.
+ * The remembered choice. Reads both v2 and legacy v1 files. A missing,
+ * unreadable or unknown file means nothing is remembered; it never fails
+ * the app.
  */
-export const readSelection = (file: SelectionFile["Service"]) =>
+export const readSelection = (file: SelectionFile["Service"]): Effect.Effect<RememberedSelection> =>
   Effect.gen(function* () {
     const text = yield* file.read.pipe(
       Effect.catch(() =>
@@ -49,20 +72,38 @@ export const readSelection = (file: SelectionFile["Service"]) =>
       ),
     );
     if (text === undefined) {
-      return null;
+      return emptyRememberedSelection;
     }
     const contents = decodeContents(text);
     if (Option.isNone(contents)) {
       yield* Effect.logWarning("The remembered workspace file was unreadable; it is ignored.");
-      return null;
+      return emptyRememberedSelection;
     }
-    return contents.value.selected;
+    if (contents.value.version === 1) {
+      const { selected } = contents.value;
+      return selected === null
+        ? emptyRememberedSelection
+        : {
+            activeAccountId: selected.accountId,
+            workspaceByAccount: { [selected.accountId]: selected.workspaceId },
+          };
+    }
+    return {
+      activeAccountId: contents.value.activeAccountId,
+      workspaceByAccount: contents.value.workspaceByAccount,
+    };
   });
 
-/** Writes the choice. A failure is logged: the choice still holds for this run. */
-export const writeSelection = (file: SelectionFile["Service"], selected: WorkspaceSelection) =>
+/** Writes the remembered choice. A failure is logged: the choice still holds for this run. */
+export const writeSelection = (file: SelectionFile["Service"], remembered: RememberedSelection) =>
   file
-    .write(JSON.stringify({ version: 1, selected }))
+    .write(
+      JSON.stringify({
+        version: 2,
+        activeAccountId: remembered.activeAccountId,
+        workspaceByAccount: remembered.workspaceByAccount,
+      }),
+    )
     .pipe(Effect.catch(() => Effect.logWarning("Remembering the workspace failed.")));
 
 const isMissingFile = (error: unknown) =>

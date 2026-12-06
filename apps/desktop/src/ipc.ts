@@ -61,6 +61,7 @@ export const IpcChannel = {
   deleteWorkspace: "workspaces:delete",
   setWorkspaceLinkPreviews: "workspaces:set-link-previews",
   selectWorkspace: "workspaces:select",
+  selectAccount: "workspaces:select-account",
   /** Main to window: the workspaces, the selection or the notice changed. */
   workspacesChanged: "workspaces:changed",
   getMembers: "members:get",
@@ -287,6 +288,7 @@ export const workspacesChannels = [
   IpcChannel.deleteWorkspace,
   IpcChannel.setWorkspaceLinkPreviews,
   IpcChannel.selectWorkspace,
+  IpcChannel.selectAccount,
 ] as const;
 
 export type WorkspacesChannel = (typeof workspacesChannels)[number];
@@ -657,6 +659,8 @@ export interface ZekeApi {
   ): Promise<WorkspacesViewEncoded>;
   /** Shows the workspace, reached through the account, and remembers it. */
   selectWorkspace(accountId: string, workspaceId: string): Promise<WorkspacesViewEncoded>;
+  /** Switches the active account, restoring its last selected workspace if remembered. */
+  selectAccount(accountId: string): Promise<WorkspacesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onWorkspacesChanged(listener: (view: WorkspacesViewEncoded) => void): () => void;
 

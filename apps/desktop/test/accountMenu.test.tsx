@@ -26,13 +26,14 @@ const grace = { ...graceAccount, status: "signed-in" } as const;
 const engine = { id: "w-engine", name: "Analytical Engine", role: "owner" } as const;
 const compilers = { id: "w-compilers", name: "Compilers", role: "member" } as const;
 
-/** Ada's Analytical Engine and Grace's Compilers; `selectedAccountId`'s is on screen. */
+/** Active account's workspace view, matching main's active-account-only contract. */
 const workspacesOf = (selectedAccountId: string): WorkspacesViewEncoded => ({
   _tag: "WorkspacesView",
-  accounts: [
-    { accountId: adaAccount.id, status: "loaded", workspaces: [engine] },
-    { accountId: grace.id, status: "loaded", workspaces: [compilers] },
-  ],
+  activeAccountId: selectedAccountId,
+  accounts:
+    selectedAccountId === adaAccount.id
+      ? [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine] }]
+      : [{ accountId: grace.id, status: "loaded", workspaces: [compilers] }],
   selected:
     selectedAccountId === adaAccount.id
       ? { accountId: adaAccount.id, workspaceId: engine.id }
@@ -47,8 +48,8 @@ async function openMenu(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("The account menu", () => {
-  it("shows the account of the workspace on screen, with its workspace and role", async () => {
-    stubZeke({
+  it("shows the active account with its workspace and role, plus a 1-click switcher when multiple are signed in", async () => {
+    const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount, grace] },
       workspaces: workspacesOf(grace.id),
     });
@@ -60,10 +61,18 @@ describe("The account menu", () => {
     const menu = await openMenu(user);
     expect(menu.textContent).toContain("Grace Hopper");
     expect(menu.textContent).toContain("Compilers · Member");
-    expect(menu.textContent).not.toContain("Ada Lovelace");
+
+    const switcher = within(menu).getByRole("group", { name: "Switch account" });
+    const graceOption = within(switcher).getByRole("button", { name: /Grace Hopper/ });
+    const adaOption = within(switcher).getByRole("button", { name: /Ada Lovelace/ });
+    expect(graceOption.getAttribute("aria-current")).toBe("true");
+    expect(adaOption.getAttribute("aria-current")).toBeNull();
+
+    await user.click(adaOption);
+    expect(zeke.workspaceCalls).toEqual([{ name: "selectAccount", arguments: [adaAccount.id] }]);
   });
 
-  it("offers Settings with its shortcut, Notifications, Accounts, Check for updates… and Sign out, and no theme", async () => {
+  it("offers Settings with its shortcut, Notifications, Accounts, Add account, Check for updates… and Sign out, and no theme", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     const user = userEvent.setup();
     render(<App />);
@@ -73,12 +82,50 @@ describe("The account menu", () => {
       within(menu)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["SettingsCtrl+,", "Notifications", "Accounts", "Check for updates…", "Sign out"]);
+    ).toEqual([
+      "SettingsCtrl+,",
+      "Notifications",
+      "Accounts",
+      "Add account",
+      "Check for updates…",
+      "Sign out",
+    ]);
     // The hint is for the eye; screen readers hear the shortcut from aria-keyshortcuts.
     const settings = within(menu).getByRole("button", { name: "Settings" });
     expect(settings.getAttribute("aria-keyshortcuts")).toBe("Control+,");
     expect(within(menu).queryByRole("radiogroup")).toBeNull();
     expect(menu.textContent).not.toContain("Theme");
+  });
+
+  it("opens Settings at Accounts and starts sign-in from Add account", async () => {
+    const zeke = stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+    const user = userEvent.setup();
+    render(<App />);
+
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("button", { name: "Add account" }));
+    await screen.findByRole("main", { name: "Accounts" });
+    expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
+  });
+
+  it("shows Active and Switch in Settings › Accounts and switches cleanly", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount, grace] },
+      workspaces: workspacesOf(grace.id),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("button", { name: "Accounts" }));
+    const page = await screen.findByRole("main", { name: "Accounts" });
+    expect(within(page).getByText("Active")).toBeTruthy();
+    const switchToAda = within(page).getByRole("button", {
+      name: `Switch to ${adaAccount.email}`,
+    });
+    expect(within(page).queryByRole("button", { name: `Switch to ${grace.email}` })).toBeNull();
+    await user.click(switchToAda);
+    expect(zeke.workspaceCalls).toEqual([{ name: "selectAccount", arguments: [adaAccount.id] }]);
   });
 
   it("shows ⌘, on macOS", async () => {

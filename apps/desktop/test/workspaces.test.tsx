@@ -35,11 +35,20 @@ const adaLists = {
   workspaces: [engine, notes],
 } as const;
 
-/** Ada with two workspaces, Grace with one; Ada's Analytical Engine is on screen. */
+/** Ada active with two workspaces (even when Grace is also signed in); Ada's Analytical Engine is on screen. */
 const twoAccountsWorkspaces: WorkspacesViewEncoded = {
   _tag: "WorkspacesView",
-  accounts: [adaLists, { accountId: grace.id, status: "loaded", workspaces: [compilers] }],
+  activeAccountId: adaAccount.id,
+  accounts: [adaLists],
   selected: { accountId: adaAccount.id, workspaceId: engine.id },
+  notice: null,
+};
+
+const graceWorkspaces: WorkspacesViewEncoded = {
+  _tag: "WorkspacesView",
+  activeAccountId: grace.id,
+  accounts: [{ accountId: grace.id, status: "loaded", workspaces: [compilers] }],
+  selected: { accountId: grace.id, workspaceId: compilers.id },
   notice: null,
 };
 
@@ -62,19 +71,68 @@ const railButtons = async () =>
   within(await screen.findByRole("navigation", { name: "Workspaces" })).getAllByRole("button");
 
 describe("The rail's workspaces", () => {
-  it("shows every signed-in account's workspaces together, and marks the selected one", async () => {
+  it("shows only the active account's workspaces in the rail, and marks the selected one", async () => {
     stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
     render(<App />);
     const buttons = await railButtons();
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
       "Analytical Engine",
       "notes",
-      "Compilers",
     ]);
-    expect(buttons.map((button) => button.getAttribute("aria-current"))).toEqual([
-      "true",
-      null,
-      null,
+    expect(buttons.map((button) => button.getAttribute("aria-current"))).toEqual(["true", null]);
+  });
+
+  it("with two signed-in accounts sharing Triad Labs and Alloy Partners, renders 2 workspaces and swaps cleanly on account switch", async () => {
+    const triad = { id: "w-triad", name: "Triad Labs", role: "owner" } as const;
+    const alloy = { id: "w-alloy", name: "Alloy Partners", role: "member" } as const;
+    const adaShared: WorkspacesViewEncoded = {
+      _tag: "WorkspacesView",
+      activeAccountId: adaAccount.id,
+      accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [triad, alloy] }],
+      selected: { accountId: adaAccount.id, workspaceId: triad.id },
+      notice: null,
+    };
+    const graceShared: WorkspacesViewEncoded = {
+      _tag: "WorkspacesView",
+      activeAccountId: grace.id,
+      accounts: [{ accountId: grace.id, status: "loaded", workspaces: [triad, alloy] }],
+      selected: { accountId: grace.id, workspaceId: alloy.id },
+      notice: null,
+    };
+    const zeke = stubZeke({ view: twoAccounts, workspaces: adaShared });
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Only 2 workspaces in the rail (never 4 duplicates).
+    const before = await railButtons();
+    expect(before.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Triad Labs",
+      "Alloy Partners",
+    ]);
+    expect(before.map((button) => button.getAttribute("aria-current"))).toEqual(["true", null]);
+
+    // Clicking Alloy Partners selects it under Ada.
+    await user.click(screen.getByRole("button", { name: "Alloy Partners" }));
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "selectWorkspace", arguments: [adaAccount.id, alloy.id] },
+    ]);
+
+    // Switching active account swaps cleanly to Grace's 2 workspaces.
+    act(() => zeke.pushWorkspaces(graceShared));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Alloy Partners" }).getAttribute("aria-current"),
+      ).toBe("true"),
+    );
+    const after = await railButtons();
+    expect(after.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Triad Labs",
+      "Alloy Partners",
+    ]);
+    await user.click(screen.getByRole("button", { name: "Triad Labs" }));
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "selectWorkspace", arguments: [adaAccount.id, alloy.id] },
+      { name: "selectWorkspace", arguments: [grace.id, triad.id] },
     ]);
   });
 
@@ -82,9 +140,9 @@ describe("The rail's workspaces", () => {
     const zeke = stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Compilers" }));
+    await user.click(await screen.findByRole("button", { name: "notes" }));
     expect(zeke.workspaceCalls).toEqual([
-      { name: "selectWorkspace", arguments: [grace.id, compilers.id] },
+      { name: "selectWorkspace", arguments: [adaAccount.id, notes.id] },
     ]);
   });
 
@@ -108,8 +166,8 @@ describe("The rail's workspaces", () => {
     expect(buttons.map((button) => button.textContent)).toEqual(["A", "N", "😀", "É"]);
   });
 
-  it("names the account in the tooltip only when several are signed in", async () => {
-    stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
+  it("names the active account in the tooltip only when several are signed in", async () => {
+    stubZeke({ view: twoAccounts, workspaces: graceWorkspaces });
     const user = userEvent.setup();
     render(<App />);
     await user.hover(await screen.findByRole("button", { name: "Compilers" }));
@@ -156,15 +214,29 @@ describe("The main area", () => {
     expect(screen.getByRole("textbox", { name: "Workspace name" })).toBeTruthy();
   });
 
-  it("says it is loading while a list has not loaded yet", async () => {
-    stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "loading"]) });
+  it("says it is loading while the active account's list has not loaded yet", async () => {
+    stubZeke({
+      view: twoAccounts,
+      workspaces: {
+        ...emptyWorkspaces,
+        activeAccountId: grace.id,
+        accounts: [{ accountId: grace.id, status: "loading", workspaces: [] }],
+      },
+    });
     render(<App />);
     expect((await screen.findByRole("status")).textContent).toBe("Loading your workspaces…");
     expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
   });
 
-  it("offers Try again, never the create screen, when a list could not load", async () => {
-    const zeke = stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "unreachable"]) });
+  it("offers Try again, never the create screen, when the active account's list could not load", async () => {
+    const zeke = stubZeke({
+      view: twoAccounts,
+      workspaces: {
+        ...emptyWorkspaces,
+        activeAccountId: grace.id,
+        accounts: [{ accountId: grace.id, status: "unreachable", workspaces: [] }],
+      },
+    });
     const user = userEvent.setup();
     render(<App />);
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -249,27 +321,30 @@ describe("Creating a workspace", () => {
     ]);
   });
 
-  it("from the screen, with two accounts: the person picks the account", async () => {
-    const zeke = stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "loaded"]) });
+  it("from the screen, with two accounts: creates in the active account without an account picker", async () => {
+    const zeke = stubZeke({
+      view: twoAccounts,
+      workspaces: {
+        ...emptyWorkspaces,
+        activeAccountId: grace.id,
+        accounts: [{ accountId: grace.id, status: "loaded", workspaces: [] }],
+      },
+    });
     const user = userEvent.setup();
     render(<App />);
-    const group = await screen.findByRole("radiogroup", { name: "Account" });
-    const radios = within(group).getAllByRole("radio");
-    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false"]);
-    expect(group.textContent).toContain("grace@test.invalid");
-    await user.click(within(group).getByText("Grace Hopper"));
-    await user.type(screen.getByRole("textbox", { name: "Workspace name" }), "Compilers");
+    const field = await screen.findByRole("textbox", { name: "Workspace name" });
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    await user.type(field, "Compilers");
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(zeke.workspaceCalls).toEqual([
       { name: "createWorkspace", arguments: [grace.id, "Compilers"] },
     ]);
   });
 
-  it("from the rail, defaults to the selected workspace's account and closes on success", async () => {
+  it("from the rail, creates in the active account and closes on success", async () => {
     const created = {
-      ...twoAccountsWorkspaces,
+      ...graceWorkspaces,
       accounts: [
-        adaLists,
         {
           accountId: grace.id,
           status: "loaded",
@@ -280,18 +355,14 @@ describe("Creating a workspace", () => {
     } satisfies WorkspacesViewEncoded;
     const zeke = stubZeke({
       view: twoAccounts,
-      workspaces: {
-        ...twoAccountsWorkspaces,
-        selected: { accountId: grace.id, workspaceId: compilers.id },
-      },
+      workspaces: graceWorkspaces,
       answerWorkspaces: { createWorkspace: created },
     });
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Create a workspace" }));
     const dialog = await screen.findByRole("dialog", { name: "Create a workspace" });
-    const radios = within(dialog).getAllByRole("radio");
-    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
     await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), "Babbage");
     await user.keyboard("{Enter}");
     expect(zeke.workspaceCalls).toEqual([
@@ -618,10 +689,7 @@ describe("Renaming a workspace", () => {
   it("is not offered for another role", async () => {
     stubZeke({
       view: twoAccounts,
-      workspaces: {
-        ...twoAccountsWorkspaces,
-        selected: { accountId: grace.id, workspaceId: compilers.id },
-      },
+      workspaces: graceWorkspaces,
     });
     render(<App />);
     const sidebar = await screen.findByRole("complementary", { name: "Workspace" });

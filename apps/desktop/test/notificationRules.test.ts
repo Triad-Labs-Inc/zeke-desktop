@@ -480,8 +480,35 @@ describe("The Dock's badge", () => {
 
   it("counts a direct message's unread count and a channel's mentions, and lists what it lacks", () => {
     assert.deepStrictEqual(
-      badgeCount(view, (key) => places[key.channelId]),
+      badgeCount(view, (key) => places[key.channelId], ada),
       { count: 3 + 2, unknown: [{ accountId: ada, workspaceId: "compilers" }] },
+    );
+  });
+
+  it("ignores workspaces belonging to an inactive account when activeAccountId is given", () => {
+    const both: UnreadView = {
+      ...view,
+      workspaces: [
+        ...view.workspaces,
+        {
+          accountId: grace,
+          workspaceId: "engine",
+          channels: [{ channelId: "grace", unreadCount: 9, mentionCount: 4 }],
+          notifySettings: [],
+        },
+      ],
+    };
+    assert.deepStrictEqual(
+      badgeCount(both, (key) => places[key.channelId], ada),
+      { count: 3 + 2, unknown: [{ accountId: ada, workspaceId: "compilers" }] },
+    );
+    assert.deepStrictEqual(
+      badgeCount(both, (key) => places[key.channelId], grace),
+      { count: 9, unknown: [] },
+    );
+    assert.deepStrictEqual(
+      badgeCount(both, (key) => places[key.channelId], null),
+      { count: 0, unknown: [] },
     );
   });
 
@@ -505,7 +532,7 @@ describe("The Dock's badge", () => {
       newLine: null,
     };
     assert.deepStrictEqual(
-      badgeCount(muted, (key) => places[key.channelId]),
+      badgeCount(muted, (key) => places[key.channelId], ada),
       { count: 2 + 1, unknown: [] },
     );
   });

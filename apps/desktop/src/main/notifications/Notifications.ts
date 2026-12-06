@@ -20,6 +20,7 @@ import { slackAuthorNameOf } from "../messages/messageViews.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
+import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   badgeCount,
@@ -468,6 +469,10 @@ const makeNotifications = Effect.gen(function* () {
           ?.workspaces.find((workspace) => workspace.id === key.workspaceId)?.name ?? "",
     );
 
+  /** Whether `accountId` is the currently active account. */
+  const isActiveAccount = (accountId: string) =>
+    Effect.map(workspaces.view, (view) => activeAccountIdOf(view) === accountId);
+
   /** Shows the notification of `message`, read for the notice of `key`, as `settings` say. */
   const show = (
     key: ChannelKey,
@@ -476,6 +481,9 @@ const makeNotifications = Effect.gen(function* () {
     { showMessage, playSound }: NotificationSettingsValues,
   ) =>
     Effect.gen(function* () {
+      if (!(yield* isActiveAccount(key.accountId))) {
+        return;
+      }
       const target = targetOf(key, message);
       const workspaceName = yield* workspaceNameOf(key);
       yield* notifier.show(
@@ -566,6 +574,9 @@ const makeNotifications = Effect.gen(function* () {
     now: number,
   ) =>
     Effect.gen(function* () {
+      if (!(yield* isActiveAccount(key.accountId))) {
+        return;
+      }
       const workspaceName = yield* workspaceNameOf(key);
       const groupKey = reactionGroupKey(key, message.target.messageId);
       const newId = yield* Effect.sync(() => crypto.randomUUID());
@@ -771,6 +782,9 @@ const makeNotifications = Effect.gen(function* () {
     noteAs: number,
   ) =>
     Effect.gen(function* () {
+      if (!(yield* isActiveAccount(key.accountId))) {
+        return;
+      }
       const { sequence } = notice;
       const known = yield* ruleOf(key);
       if (known === undefined) {
@@ -901,11 +915,12 @@ const makeNotifications = Effect.gen(function* () {
       notice.change,
     );
 
-  /** Sets the Dock's badge from `Unread`'s view, when its number changed. */
+  /** Sets the Dock's badge from `Unread`'s view for the active account, when its number changed. */
   const updateBadge = Effect.gen(function* () {
+    const activeAccountId = activeAccountIdOf(yield* workspaces.view);
     const view = yield* unread.view;
     yield* rememberScreen.pipe(Semaphore.withPermit(placesLock));
-    const first = badgeCount(view, knownPlace);
+    const first = badgeCount(view, knownPlace, activeAccountId);
     for (const workspace of first.unknown) {
       const listed = view.workspaces.find(
         (candidate) =>
@@ -919,7 +934,11 @@ const makeNotifications = Effect.gen(function* () {
         false,
       );
     }
-    const { count } = first.unknown.length === 0 ? first : badgeCount(view, knownPlace);
+    if (activeAccountIdOf(yield* workspaces.view) !== activeAccountId) {
+      return;
+    }
+    const { count } =
+      first.unknown.length === 0 ? first : badgeCount(view, knownPlace, activeAccountId);
     const text = badgeText(count);
     if (text !== lastBadge) {
       lastBadge = text;

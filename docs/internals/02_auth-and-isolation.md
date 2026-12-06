@@ -37,10 +37,14 @@ across workspaces or run in background sweeps/queues:
 
 - **Google-only sign-in** via Better Auth wrapped in one module (`apps/server/src/betterAuth.ts`).
   Better Auth handles authentication only; workspaces, roles, and invites live in our own tables.
-- **Multiple accounts per desktop app:** Instead of Better Auth's multi-session plugin, each sign-in
-  completes a browser OAuth PKCE flow returning to `<scheme>://` and mints an independent server
-  session token. Electron's main process stores one token per account encrypted with async
-  `safeStorage`. Signing out of one account leaves others valid.
+- **Multiple accounts per desktop app (strict account-scoped mode):** Instead of Better Auth's
+  multi-session plugin, each sign-in completes a browser OAuth PKCE flow returning to
+  `<scheme>://` and mints an independent server session token. Electron's main process stores one
+  token per account encrypted with async `safeStorage`. Signing out of one account leaves others
+  valid. Exactly one account is active at a time (`WorkspacesView.activeAccountId`, persisted with
+  each account's last workspace in `SelectionFile`): the workspace rail, live WebSocket connections,
+  unread state, Dock badge, and desktop notifications are scoped strictly to the active account so
+  two signed-in accounts sharing workspaces never flatten in the rail or duplicate alerts.
 
 ## Roles and guests
 

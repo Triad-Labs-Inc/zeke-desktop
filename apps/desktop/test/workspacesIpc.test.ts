@@ -94,6 +94,39 @@ describe("Workspace IPC handlers", () => {
     }),
   );
 
+  it.effect("switches the active account via selectAccount", () =>
+    Effect.gen(function* () {
+      const { world, token: adaToken, engine } = adaWorld();
+      const graceToken = world.server.addSession(grace);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [
+          { ...ada, encryptedToken: sealForTest(adaToken) },
+          { ...grace, encryptedToken: sealForTest(graceToken) },
+        ],
+      });
+      const compilers = world.server.addWorkspace("Compilers", [[grace, "owner"]]);
+      const views = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          const onGrace = yield* handlers[IpcChannel.selectAccount]({ accountId: grace.id });
+          const backOnAda = yield* handlers[IpcChannel.selectAccount]({ accountId: ada.id });
+          return { onGrace, backOnAda };
+        }),
+      );
+      assert.strictEqual(views.onGrace.activeAccountId, grace.id);
+      assert.deepStrictEqual(views.onGrace.selected, {
+        accountId: grace.id,
+        workspaceId: compilers,
+      });
+      assert.deepStrictEqual(
+        views.onGrace.accounts.map((list) => list.accountId),
+        [grace.id],
+      );
+      assert.strictEqual(views.backOnAda.activeAccountId, ada.id);
+      assert.deepStrictEqual(views.backOnAda.selected, { accountId: ada.id, workspaceId: engine });
+    }),
+  );
+
   it.effect("refuse a name that is not valid with a notice, without calling the server", () =>
     Effect.gen(function* () {
       const { world, engine } = adaWorld();
@@ -162,6 +195,16 @@ describe("Workspace IPC handlers", () => {
           }
           // An account that is not signed in here.
           yield* handlers[IpcChannel.selectWorkspace]({ accountId: grace.id, workspaceId: engine });
+          for (const input of [
+            undefined,
+            null,
+            7,
+            {},
+            { accountId: "../../etc" },
+            { accountId: grace.id },
+          ]) {
+            yield* handlers[IpcChannel.selectAccount](input);
+          }
           return yield* handlers[IpcChannel.getWorkspaces](undefined);
         }),
       );
