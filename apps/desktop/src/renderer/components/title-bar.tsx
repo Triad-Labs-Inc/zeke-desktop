@@ -126,13 +126,63 @@ export function TitleBar({
 }
 
 /**
+ * Decides which channel (if any) should be restored when a DM request settles:
+ * - Cancelled/superseded attempt: first valid candidate that is not the cancelled DM.
+ * - Active attempt: `null` unless an external navigation (such as a notification click)
+ *   moved away while waiting, ignoring pushes from this DM or earlier cancelled DMs.
+ */
+function resolveRestoreTarget({
+  isCurrent,
+  startedChannelId,
+  startLocation,
+  currentLocation,
+  previousChannelId,
+  lastCompletedDm,
+  cancelledChannelIds,
+}: {
+  readonly isCurrent: boolean;
+  readonly startedChannelId: string | null;
+  readonly startLocation: Location;
+  readonly currentLocation: Location;
+  readonly previousChannelId: string | null;
+  readonly lastCompletedDm: string | null;
+  readonly cancelledChannelIds: ReadonlySet<string>;
+}): string | null {
+  if (!isCurrent) {
+    return (
+      [lastCompletedDm, currentLocation.channelId, previousChannelId, startLocation.channelId].find(
+        (id) => id !== null && id !== startedChannelId,
+      ) ?? null
+    );
+  }
+  const currentChannelId = currentLocation.channelId;
+  // External navigation moved `location` somewhere other than this DM (and not an earlier cancelled DM).
+  if (
+    !sameLocation(currentLocation, startLocation) &&
+    currentChannelId !== startedChannelId &&
+    (currentChannelId === null || !cancelledChannelIds.has(currentChannelId))
+  ) {
+    return currentChannelId;
+  }
+  // This DM's own push already moved `location`, overwriting an earlier external move in `previousChannelId`.
+  if (
+    currentChannelId === startedChannelId &&
+    previousChannelId !== null &&
+    previousChannelId !== startLocation.channelId &&
+    !cancelledChannelIds.has(previousChannelId)
+  ) {
+    return previousChannelId;
+  }
+  return null;
+}
+
+/**
  * Starts a one-to-one conversation from the quick switcher while keeping the
- * modal pending (matching `NewConversationDialog`) so the user cannot navigate
- * behind an in-flight request. If the user cancels by closing the modal early,
- * any late response (even after the main process pushed a `channels:changed`
- * update for the cancelled DM) skips `pages.show("channel")` and—when no newer
- * DM start is in flight—restores main-process selection to the user's actual
- * channel (a newer completed DM, a newer channel, or the starting channel).
+ * modal pending (matching `NewConversationDialog`). If the user cancels early
+ * or an external navigation (such as clicking a desktop notification) moves to
+ * another channel while waiting, any late response—even after a main-process
+ * `channels:changed` push—skips `pages.show("channel")` and restores the user's
+ * actual channel when no newer DM start is in flight.
  */
 function useMessagePerson(
   accountId: string,
@@ -147,6 +197,8 @@ function useMessagePerson(
   const requestId = useRef(0);
   const activeAttempt = useRef<number | null>(null);
   const lastCompletedDm = useRef<string | null>(null);
+  // Tracks cancelled DM channel ids until the next DM settles (normally or via external nav).
+  const cancelledChannelIds = useRef(new Set<string>());
   const latestNav = useRef({
     location: pages.location,
     previousChannelId: null as string | null,
@@ -184,6 +236,14 @@ function useMessagePerson(
       onDone,
     };
   });
+  const restoreChannel = (channelId: string, currentShown: WorkspaceChannels | undefined) => {
+    const unjoined = knownChannelOf(currentShown, channelId)?.isInChannel === false;
+    void channels.act(() =>
+      unjoined
+        ? window.zeke.viewChannel(accountId, workspaceId, channelId)
+        : window.zeke.selectChannel(accountId, workspaceId, channelId),
+    );
+  };
   const cancel = () => {
     requestId.current += 1;
     activeAttempt.current = null;
@@ -197,7 +257,7 @@ function useMessagePerson(
     requestId.current = attempt;
     activeAttempt.current = attempt;
     setPending(true);
-    const startChannelId = latestNav.current.location.channelId;
+    const startLocation = latestNav.current.location;
     void window.zeke.startConversation(accountId, workspaceId, [userId]).then(
       (next) => {
         if (!mounted.current) {
@@ -210,28 +270,31 @@ function useMessagePerson(
         }
         const startedChannelId =
           next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
+        if (!isCurrent && startedChannelId !== null) {
+          cancelledChannelIds.current.add(startedChannelId);
+        }
+        const current = latestNav.current;
+        const restoreId = resolveRestoreTarget({
+          isCurrent,
+          startedChannelId,
+          startLocation,
+          currentLocation: current.location,
+          previousChannelId: current.previousChannelId,
+          lastCompletedDm: lastCompletedDm.current,
+          cancelledChannelIds: cancelledChannelIds.current,
+        });
         if (!isCurrent) {
-          // Cancelled or superseded: never apply `next` to renderer state. When no
-          // newer DM start is active and main process switched selection, restore
-          // the user's real channel—ignoring any `channels:changed` push that just
-          // flipped `location.channelId` to `startedChannelId`.
-          if (startedChannelId !== null && activeAttempt.current === null) {
-            const current = latestNav.current;
-            const restoreId =
-              [
-                lastCompletedDm.current,
-                current.location.channelId,
-                current.previousChannelId,
-                startChannelId,
-              ].find((id) => id !== null && id !== startedChannelId) ?? null;
-            if (restoreId !== null) {
-              const unjoined = knownChannelOf(current.shown, restoreId)?.isInChannel === false;
-              void channels.act(() =>
-                unjoined
-                  ? window.zeke.viewChannel(accountId, workspaceId, restoreId)
-                  : window.zeke.selectChannel(accountId, workspaceId, restoreId),
-              );
-            }
+          if (startedChannelId !== null && activeAttempt.current === null && restoreId !== null) {
+            restoreChannel(restoreId, current.shown);
+          }
+          return;
+        }
+        cancelledChannelIds.current.clear();
+        if (restoreId !== null) {
+          current.onDone();
+          // Main process only changed selection if the DM actually started.
+          if (startedChannelId !== null) {
+            restoreChannel(restoreId, current.shown);
           }
           return;
         }

@@ -577,6 +577,58 @@ describe("The quick switcher in the window", () => {
     expect(zeke.channelCalls.filter((call) => call.name === "selectChannel")).toHaveLength(0);
   });
 
+  it("does not let a pending DM override a newer notification navigation", async () => {
+    let resolveStart!: (view: ChannelsViewEncoded) => void;
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    const alanDm = dmOf("d-alan", "u-alan", "Alan Turing");
+    window.zeke.startConversation = vi.fn<typeof window.zeke.startConversation>(
+      () =>
+        new Promise<ChannelsViewEncoded>((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    await user.type(searchBox(await findDialog()), "alan{Enter}");
+
+    // While Alan's DM is pending, an external navigation (e.g. clicking a notification) opens #ideas.
+    await act(async () => {
+      zeke.pushChannels({
+        ...channels,
+        workspace: { ...channels.workspace!, selectedChannelId: ideas.id },
+      });
+    });
+
+    // Late Alan push + response arrive: switcher closes and restores #ideas instead of Alan's DM.
+    const alanView: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        channels: [...allChannels, alanDm],
+        selectedChannelId: alanDm.id,
+      },
+    };
+    await act(async () => {
+      zeke.pushChannels(alanView);
+      resolveStart(alanView);
+    });
+    await waitClosed();
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "selectChannel").at(-1)?.arguments[2],
+      ).toBe(ideas.id),
+    );
+  });
+
   it("offers no workspace search while the window has nowhere to show it", async () => {
     renderEngine();
     const user = userEvent.setup();
