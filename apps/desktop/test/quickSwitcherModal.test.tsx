@@ -629,6 +629,51 @@ describe("The quick switcher in the window", () => {
     );
   });
 
+  it("opens a new DM cleanly when started from the DMs directory after visiting a channel", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    const alanDm = dmOf("d-alan", "u-alan", "Alan Turing");
+    const alanView: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        channels: [...allChannels, alanDm],
+        selectedChannelId: alanDm.id,
+      },
+    };
+    window.zeke.startConversation = vi.fn<typeof window.zeke.startConversation>(async () => {
+      zeke.pushChannels(alanView);
+      return alanView;
+    });
+
+    render(<App />);
+    const user = userEvent.setup();
+    // Visit #design first, then move to DMs directory (location.channelId === null).
+    await user.click(await screen.findByRole("button", { name: /^design/ }));
+    await user.click(screen.getByRole("button", { name: "DMs" }));
+
+    // Open switcher from DMs directory and start a DM with Alan.
+    await user.click(screen.getByRole("button", { name: dialogName }));
+    await user.type(searchBox(await findDialog()), "alan{Enter}");
+    await waitClosed();
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1, name: "Alan Turing" })).toBeTruthy(),
+    );
+    // Must not mistake the earlier #design visit for an external navigation.
+    expect(
+      zeke.channelCalls.filter(
+        (call) => call.name === "selectChannel" && call.arguments[2] === design.id,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("offers no workspace search while the window has nowhere to show it", async () => {
     renderEngine();
     const user = userEvent.setup();

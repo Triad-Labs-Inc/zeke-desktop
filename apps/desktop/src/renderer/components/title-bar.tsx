@@ -125,64 +125,51 @@ export function TitleBar({
   );
 }
 
+interface DmAttempt {
+  readonly cancelMark: number;
+  readonly startSelectedChannelId: string | null;
+  /** Non-null channel ids navigated to strictly after this attempt started, in order. */
+  readonly observedChannels: Array<string>;
+}
+
 /**
- * Decides which channel (if any) should be restored when a DM request settles:
- * - Cancelled/superseded attempt: first valid candidate that is not the cancelled DM.
- * - Active attempt: `null` unless an external navigation (such as a notification click)
- *   moved away while waiting, ignoring pushes from this DM or earlier cancelled DMs.
+ * Picks the channel to restore (if any) when a DM attempt settles:
+ * - Active attempt: `null` unless an external navigation (e.g. a notification click)
+ *   moved to another channel strictly after this attempt started, ignoring this DM's
+ *   own push and any earlier cancelled DM pushes.
+ * - Cancelled attempt: a newer completed DM, else the newest non-cancelled channel
+ *   observed after starting, else the channel selected before starting.
  */
-function resolveRestoreTarget({
-  isCurrent,
-  startedChannelId,
-  startLocation,
-  currentLocation,
-  previousChannelId,
-  lastCompletedDm,
-  cancelledChannelIds,
-}: {
-  readonly isCurrent: boolean;
-  readonly startedChannelId: string | null;
-  readonly startLocation: Location;
-  readonly currentLocation: Location;
-  readonly previousChannelId: string | null;
-  readonly lastCompletedDm: string | null;
-  readonly cancelledChannelIds: ReadonlySet<string>;
-}): string | null {
-  if (!isCurrent) {
-    return (
-      [lastCompletedDm, currentLocation.channelId, previousChannelId, startLocation.channelId].find(
-        (id) => id !== null && id !== startedChannelId,
-      ) ?? null
-    );
+function resolveDmRestoreTarget(
+  attempt: DmAttempt,
+  cancelled: boolean,
+  startedChannelId: string | null,
+  cancelledChannelIds: ReadonlySet<string>,
+  lastCompletedDm: string | null,
+): string | null {
+  const movedTo =
+    attempt.observedChannels.findLast(
+      (id) => id !== startedChannelId && !cancelledChannelIds.has(id),
+    ) ?? null;
+  if (!cancelled) {
+    return movedTo;
   }
-  const currentChannelId = currentLocation.channelId;
-  // External navigation moved `location` somewhere other than this DM (and not an earlier cancelled DM).
-  if (
-    !sameLocation(currentLocation, startLocation) &&
-    currentChannelId !== startedChannelId &&
-    (currentChannelId === null || !cancelledChannelIds.has(currentChannelId))
-  ) {
-    return currentChannelId;
+  if (lastCompletedDm !== null && lastCompletedDm !== startedChannelId) {
+    return lastCompletedDm;
   }
-  // This DM's own push already moved `location`, overwriting an earlier external move in `previousChannelId`.
-  if (
-    currentChannelId === startedChannelId &&
-    previousChannelId !== null &&
-    previousChannelId !== startLocation.channelId &&
-    !cancelledChannelIds.has(previousChannelId)
-  ) {
-    return previousChannelId;
+  if (movedTo !== null) {
+    return movedTo;
   }
-  return null;
+  return attempt.startSelectedChannelId !== startedChannelId
+    ? attempt.startSelectedChannelId
+    : null;
 }
 
 /**
  * Starts a one-to-one conversation from the quick switcher while keeping the
- * modal pending (matching `NewConversationDialog`). If the user cancels early
- * or an external navigation (such as clicking a desktop notification) moves to
- * another channel while waiting, any late response—even after a main-process
- * `channels:changed` push—skips `pages.show("channel")` and restores the user's
- * actual channel when no newer DM start is in flight.
+ * modal pending (matching `NewConversationDialog`). Tracks channel moves made
+ * strictly after each request starts so cancelled requests and late pushes never
+ * override newer navigation (channels, other DMs, or notification clicks).
  */
 function useMessagePerson(
   accountId: string,
@@ -194,14 +181,13 @@ function useMessagePerson(
 ) {
   const [pending, setPending] = useState(false);
   const mounted = useRef(true);
-  const requestId = useRef(0);
-  const activeAttempt = useRef<number | null>(null);
+  const inFlight = useRef<Array<DmAttempt>>([]);
+  const cancelCount = useRef(0);
   const lastCompletedDm = useRef<string | null>(null);
-  // Tracks cancelled DM channel ids until the next DM settles (normally or via external nav).
+  // Tracks cancelled DM channel ids until no DM attempts remain in flight.
   const cancelledChannelIds = useRef(new Set<string>());
   const latestNav = useRef({
     location: pages.location,
-    previousChannelId: null as string | null,
     show: pages.show,
     shown,
     onDone,
@@ -215,22 +201,20 @@ function useMessagePerson(
   }, []);
   useEffect(() => {
     const previousLocation = latestNav.current.location;
-    const leftChannelId = previousLocation.channelId;
-    const nextChannelId = pages.location.channelId;
-    const previousChannelId =
-      leftChannelId !== nextChannelId && leftChannelId !== null
-        ? leftChannelId
-        : latestNav.current.previousChannelId;
-    // Any navigation away from the last completed DM supersedes it as restore target.
-    if (
-      !sameLocation(pages.location, previousLocation) &&
-      nextChannelId !== lastCompletedDm.current
-    ) {
-      lastCompletedDm.current = null;
+    if (!sameLocation(pages.location, previousLocation)) {
+      const nextChannelId = pages.location.channelId;
+      if (nextChannelId !== null) {
+        for (const attempt of inFlight.current) {
+          attempt.observedChannels.push(nextChannelId);
+        }
+      }
+      // Any navigation away from the last completed DM supersedes it as restore target.
+      if (nextChannelId !== lastCompletedDm.current) {
+        lastCompletedDm.current = null;
+      }
     }
     latestNav.current = {
       location: pages.location,
-      previousChannelId,
       show: pages.show,
       shown,
       onDone,
@@ -245,56 +229,62 @@ function useMessagePerson(
     );
   };
   const cancel = () => {
-    requestId.current += 1;
-    activeAttempt.current = null;
+    cancelCount.current += 1;
     setPending(false);
   };
   const start = (userId: string) => {
     if (pending) {
       return;
     }
-    const attempt = requestId.current + 1;
-    requestId.current = attempt;
-    activeAttempt.current = attempt;
+    const attempt: DmAttempt = {
+      cancelMark: cancelCount.current,
+      startSelectedChannelId:
+        latestNav.current.location.channelId ?? latestNav.current.shown?.selectedChannelId ?? null,
+      observedChannels: [],
+    };
+    inFlight.current.push(attempt);
     setPending(true);
-    const startLocation = latestNav.current.location;
     void window.zeke.startConversation(accountId, workspaceId, [userId]).then(
       (next) => {
+        inFlight.current = inFlight.current.filter((entry) => entry !== attempt);
+        const cancelled = cancelCount.current !== attempt.cancelMark;
         if (!mounted.current) {
-          return;
-        }
-        const isCurrent = requestId.current === attempt;
-        if (isCurrent) {
-          activeAttempt.current = null;
-          setPending(false);
-        }
-        const startedChannelId =
-          next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
-        if (!isCurrent && startedChannelId !== null) {
-          cancelledChannelIds.current.add(startedChannelId);
-        }
-        const current = latestNav.current;
-        const restoreId = resolveRestoreTarget({
-          isCurrent,
-          startedChannelId,
-          startLocation,
-          currentLocation: current.location,
-          previousChannelId: current.previousChannelId,
-          lastCompletedDm: lastCompletedDm.current,
-          cancelledChannelIds: cancelledChannelIds.current,
-        });
-        if (!isCurrent) {
-          if (startedChannelId !== null && activeAttempt.current === null && restoreId !== null) {
-            restoreChannel(restoreId, current.shown);
+          if (inFlight.current.length === 0) {
+            cancelledChannelIds.current.clear();
           }
           return;
         }
-        cancelledChannelIds.current.clear();
+        const startedChannelId =
+          next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
+        if (cancelled && startedChannelId !== null) {
+          cancelledChannelIds.current.add(startedChannelId);
+        }
+        const restoreId = resolveDmRestoreTarget(
+          attempt,
+          cancelled,
+          startedChannelId,
+          cancelledChannelIds.current,
+          lastCompletedDm.current,
+        );
+        const hasActiveAttempt = inFlight.current.some(
+          (entry) => cancelCount.current === entry.cancelMark,
+        );
+        // Clear only after `resolveDmRestoreTarget` has read `cancelledChannelIds`.
+        if (inFlight.current.length === 0) {
+          cancelledChannelIds.current.clear();
+        }
+        if (cancelled) {
+          if (startedChannelId !== null && !hasActiveAttempt && restoreId !== null) {
+            restoreChannel(restoreId, latestNav.current.shown);
+          }
+          return;
+        }
+        setPending(false);
         if (restoreId !== null) {
-          current.onDone();
+          latestNav.current.onDone();
           // Main process only changed selection if the DM actually started.
           if (startedChannelId !== null) {
-            restoreChannel(restoreId, current.shown);
+            restoreChannel(restoreId, latestNav.current.shown);
           }
           return;
         }
@@ -304,7 +294,7 @@ function useMessagePerson(
         void channels
           .act(() => Promise.resolve(next))
           .then((opened) => {
-            if (!mounted.current || requestId.current !== attempt) {
+            if (!mounted.current || cancelCount.current !== attempt.cancelMark) {
               return;
             }
             latestNav.current.onDone();
@@ -314,10 +304,14 @@ function useMessagePerson(
           });
       },
       (error: unknown) => {
-        if (!mounted.current || requestId.current !== attempt) {
+        inFlight.current = inFlight.current.filter((entry) => entry !== attempt);
+        const cancelled = cancelCount.current !== attempt.cancelMark;
+        if (inFlight.current.length === 0) {
+          cancelledChannelIds.current.clear();
+        }
+        if (!mounted.current || cancelled) {
           return;
         }
-        activeAttempt.current = null;
         setPending(false);
         latestNav.current.onDone();
         void channels.act(() => Promise.reject(error));
