@@ -60,6 +60,12 @@ describe("reads from Slack: plans", () => {
             ),
           );
           assert.include(plan, `"Index Name":"messages_unread_idx"`);
+          // The walk starts at the position or floor inside the index, not
+          // at the channel's first row.
+          assert.match(
+            plan,
+            /"Index Name":"messages_unread_idx"[^}]*"Index Cond":"[^"]*\(sequence > /,
+          );
           assert.include(plan, `"Index Name":"slack_messages_message_id_idx"`);
           assert.include(plan, `"Index Name":"slack_outbound_message_idx"`);
           assert.notInclude(plan, `"Node Type":"Seq Scan"`);

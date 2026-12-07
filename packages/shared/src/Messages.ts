@@ -1353,23 +1353,35 @@ export const channelUnreadPath = (workspaceId: string, channelId: string) =>
   `${channelPath(workspaceId, channelId)}/unread`;
 
 /**
+ * The id an app makes for one mark unread it sends. The server stores it
+ * nowhere: it only echoes it in the answer and the live `ChannelUnread`
+ * notice, so the app that made the mark knows both as its own, and a
+ * notice with any other id as a mark from another computer.
+ */
+export const UnreadMarkId = Schema.String.check(Schema.isUUID());
+
+/**
  * The JSON body of `POST …/channels/<channelId>/unread`: the message to
- * mark unread from. The server finds it in the channel itself and moves
- * the read position to just before it. Other fields are ignored.
+ * mark unread from, and the mark's {@link UnreadMarkId}. The server finds
+ * the message in the channel itself and moves the read position to just
+ * before it. Other fields are ignored.
  */
 export const MarkChannelUnreadRequest = Schema.Struct({
   messageId: MessageId,
+  markId: UnreadMarkId,
 });
 
 export type MarkChannelUnreadRequest = typeof MarkChannelUnreadRequest.Type;
 
 /**
  * A channel marked unread: the read position now stored, and the server's
- * counts from it, through `latestSequence`. The fields of
- * {@link ChannelUnreadPosition} and of the live `ChannelUnread` notice.
+ * counts from it, through `latestSequence`, with the request's `markId`
+ * echoed. The fields of {@link ChannelUnreadPosition} and of the live
+ * `ChannelUnread` notice.
  */
 export const channelUnreadPositionFields = {
   channelId: ChannelId,
+  markId: UnreadMarkId,
   lastReadSequence: LatestSequence,
   latestSequence: LatestSequence,
   unreadCount: UnreadCount,

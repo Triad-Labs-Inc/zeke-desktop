@@ -829,7 +829,7 @@ describe("Viewing a channel without joining it", () => {
         (channels) =>
           Effect.gen(function* () {
             yield* channels.browse(ada.id, engine);
-            yield* channels.viewChannel(ada.id, engine, lounge.id);
+            assert.isTrue(yield* channels.viewChannel(ada.id, engine, lounge.id));
             const viewing = yield* channels.view;
             const sent = world.server.requests.filter((request) => request.method !== "GET");
             const written = channelsWorld.selection.writes;
@@ -922,12 +922,12 @@ describe("Viewing a channel without joining it", () => {
       const view = yield* run(world, (channels) =>
         Effect.gen(function* () {
           // Browse is not open yet.
-          yield* channels.viewChannel(ada.id, engine, lounge.id);
+          assert.isFalse(yield* channels.viewChannel(ada.id, engine, lounge.id));
           yield* channels.browse(ada.id, engine);
           // One Ada is in, a private one, and another workspace.
-          yield* channels.viewChannel(ada.id, engine, design.id);
-          yield* channels.viewChannel(ada.id, engine, secret.id);
-          yield* channels.viewChannel(ada.id, compilers, lounge.id);
+          assert.isFalse(yield* channels.viewChannel(ada.id, engine, design.id));
+          assert.isFalse(yield* channels.viewChannel(ada.id, engine, secret.id));
+          assert.isFalse(yield* channels.viewChannel(ada.id, compilers, lounge.id));
           return yield* channels.view;
         }),
       );

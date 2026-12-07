@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { UnreadView } from "@zeke/shared";
+import { MarkChannelUnreadRequest, type UnreadView } from "@zeke/shared";
 import { hereToken, personToken } from "@zeke/shared/mentionTokens";
-import { Effect, Random } from "effect";
+import { Effect, Random, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
@@ -18,6 +18,7 @@ import {
   grace,
   holdRequests,
   makeWorld,
+  requestUrl,
   sealForTest,
   settle,
   type TestUser,
@@ -519,11 +520,67 @@ describe("Unread marks", () => {
   );
 });
 
-/** The marks unread Ada's app posted, as `[channelId, body]`. */
+const decodeMarkUnread = Schema.decodeUnknownSync(Schema.fromJsonString(MarkChannelUnreadRequest));
+
+/** The marks unread Ada's app posted, as `[channelId, messageId]`. */
 const unreadMarksPosted = (world: TestWorld) =>
+  unreadBodies(world).map(({ channelId, body }) => [channelId, body.messageId]);
+
+const unreadBodies = (world: TestWorld) =>
   world.server.requests
     .filter((request) => request.method === "POST" && request.path.endsWith("/unread"))
-    .map((request) => [request.path.split("/").at(-2), request.body]);
+    .map((request) => ({
+      channelId: request.path.split("/").at(-2),
+      body: decodeMarkUnread(request.body),
+    }));
+
+/** The `markId` of the latest mark unread Ada's app posted. */
+const lastMarkId = (world: TestWorld) => {
+  const markId = unreadBodies(world).at(-1)?.body.markId;
+  assert.isString(markId);
+  return markId ?? "";
+};
+
+/**
+ * Holds the answers to Ada's marks unread of `channelId` until released:
+ * the fake server stores each mark at once, as the real one does before
+ * its answer reaches the app, so the room's echo can come first.
+ */
+const delayUnreadAnswers = (world: TestWorld, workspaceId: string, channelId: string) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<void>();
+  let delayed = 0;
+  world.server.answer = async (input, init) => {
+    if (
+      requestUrl(input).pathname !== `/api/workspaces/${workspaceId}/channels/${channelId}/unread`
+    ) {
+      return answering(input, init);
+    }
+    const answer = await answering(input, init);
+    delayed += 1;
+    await release.promise;
+    return answer;
+  };
+  return { release: () => release.resolve(), delayed: () => delayed };
+};
+
+/** The room tells Ada's app that she marked `channelId` unread, as mark `markId`, at `position`. */
+const tellUnread = (
+  room: AdaWorld["room"],
+  workspaceId: string,
+  channelId: string,
+  markId: string,
+  position: {
+    readonly lastReadSequence: number;
+    readonly latestSequence: number;
+    readonly unreadCount: number;
+    readonly mentionCount: number;
+  },
+) => {
+  for (const socket of room.openSockets(workspaceId)) {
+    socket.notify({ _tag: "ChannelUnread", channelId, markId, ...position });
+  }
+};
 
 describe("Mark unread", () => {
   it.effect(
@@ -555,9 +612,7 @@ describe("Mark unread", () => {
             let view = yield* waitForUnread(
               (current) => countIn(current, engine, general.id) === 2,
             );
-            assert.deepStrictEqual(unreadMarksPosted(world), [
-              [general.id, JSON.stringify({ messageId: three.id })],
-            ]);
+            assert.deepStrictEqual(unreadMarksPosted(world), [[general.id, three.id]]);
             assert.strictEqual(
               messageRoutes.readPositionOf(general.id, ada.id),
               three.sequence - 1,
@@ -680,6 +735,7 @@ describe("Mark unread", () => {
               socket.notify({
                 _tag: "ChannelUnread",
                 channelId: plans.id,
+                markId: crypto.randomUUID(),
                 lastReadSequence: 0,
                 latestSequence: 2,
                 unreadCount: 2,
@@ -692,5 +748,342 @@ describe("Mark unread", () => {
           }),
         );
       }),
+  );
+
+  it.effect("drops the late answer of a mark whose echo came first, once Ada wrote there", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, messageRoutes, room } = setup;
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const three = graceWrites(setup, engine, general, "Three");
+          yield* waitUntil("read at once", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: three.sequence }),
+            ),
+          );
+          yield* settleALot;
+          const answers = delayUnreadAnswers(world, engine, general.id);
+          yield* unread.markUnread(key, three.id);
+          yield* waitUntil("the mark is stored", () => answers.delayed() === 1);
+          // The room's echo comes before the answer.
+          tellUnread(room, engine, general.id, lastMarkId(world), {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          const marked = yield* waitForUnread(
+            (current) => countIn(current, engine, general.id) === 1,
+          );
+          assert.strictEqual(marked.newLine?.afterSequence, three.sequence - 1);
+          // Ada writes there: read again, its mark waiting behind the mark unread.
+          const mine = messageRoutes.post(general, ada, "Mine");
+          tell(room, engine, general.id, mine.sequence, ada);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const readMarks = marksPosted(world).length;
+          answers.release();
+          yield* waitUntil("the read mark goes after it", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: mine.sequence }),
+            ),
+          );
+          yield* settleALot;
+          assert.strictEqual(countIn(yield* unread.view, engine, general.id), 0);
+          assert.strictEqual(messageRoutes.readPositionOf(general.id, ada.id), mine.sequence);
+          // Not held: Grace's next message is read as it comes.
+          const four = graceWrites(setup, engine, general, "Four");
+          yield* waitUntil("read at once again", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: four.sequence }),
+            ),
+          );
+          assert.isAbove(marksPosted(world).length, readMarks);
+          assert.strictEqual(countIn(yield* unread.view, engine, general.id), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("never holds the channel again when Ada left and came back before the answer", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, plans, messageRoutes, room } = setup;
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const three = graceWrites(setup, engine, general, "Three");
+          yield* waitUntil("read at once", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: three.sequence }),
+            ),
+          );
+          yield* settleALot;
+          const answers = delayUnreadAnswers(world, engine, general.id);
+          yield* unread.markUnread(key, three.id);
+          yield* waitUntil("the mark is stored", () => answers.delayed() === 1);
+          yield* (yield* Channels).select(ada.id, engine, plans.id);
+          yield* waitForMessages((current) => current.channel?.channelId === plans.id);
+          yield* settleALot;
+          yield* (yield* Channels).select(ada.id, engine, general.id);
+          yield* waitForMessages((current) => current.channel?.channelId === general.id);
+          yield* settleALot;
+          // Back on general: Grace's message is read at once, its mark
+          // waiting behind the mark unread.
+          const four = graceWrites(setup, engine, general, "Four");
+          yield* settleALot;
+          assert.strictEqual(countIn(yield* unread.view, engine, general.id), 0);
+          answers.release();
+          yield* waitUntil("the read mark goes after it", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: four.sequence }),
+            ),
+          );
+          // The echo comes last: the same mark, dropped.
+          tellUnread(room, engine, general.id, lastMarkId(world), {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          yield* settleALot;
+          const view = yield* unread.view;
+          assert.strictEqual(countIn(view, engine, general.id), 0);
+          assert.strictEqual(messageRoutes.readPositionOf(general.id, ada.id), four.sequence);
+          // Not held: Grace's next message is read as it comes.
+          const five = graceWrites(setup, engine, general, "Five");
+          yield* waitUntil("read at once again", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: five.sequence }),
+            ),
+          );
+          assert.strictEqual(countIn(yield* unread.view, engine, general.id), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("holds the channel on screen when another computer marks it unread", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, room } = setup;
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const three = graceWrites(setup, engine, general, "Three");
+          yield* waitUntil("read at once", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: three.sequence }),
+            ),
+          );
+          yield* settleALot;
+          const readMarks = marksPosted(world).length;
+          tellUnread(room, engine, general.id, crypto.randomUUID(), {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          const view = yield* waitForUnread(
+            (current) => countIn(current, engine, general.id) === 1,
+          );
+          assert.deepStrictEqual(view.newLine, {
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: general.id,
+            afterSequence: three.sequence - 1,
+          });
+          graceWrites(setup, engine, general, "Four");
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 2);
+          yield* settleALot;
+          assert.lengthOf(marksPosted(world), readMarks);
+        }),
+      );
+    }),
+  );
+
+  it.effect("drops the late echo of a mark whose answer came first, once Ada wrote there", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, messageRoutes, room } = setup;
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const three = graceWrites(setup, engine, general, "Three");
+          yield* waitUntil("read at once", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: three.sequence }),
+            ),
+          );
+          yield* settleALot;
+          yield* unread.markUnread(key, three.id);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          const markId = lastMarkId(world);
+          const mine = messageRoutes.post(general, ada, "Mine");
+          tell(room, engine, general.id, mine.sequence, ada);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          yield* waitUntil("read again", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: mine.sequence }),
+            ),
+          );
+          yield* settleALot;
+          const readMarks = marksPosted(world).length;
+          const before = yield* unread.view;
+          // The echo comes last: the same mark, dropped, so nothing moves back.
+          tellUnread(room, engine, general.id, markId, {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          yield* settleALot;
+          const view = yield* unread.view;
+          assert.strictEqual(countIn(view, engine, general.id), 0);
+          assert.deepStrictEqual(view.newLine, before.newLine);
+          assert.lengthOf(marksPosted(world), readMarks);
+          assert.strictEqual(messageRoutes.readPositionOf(general.id, ada.id), mine.sequence);
+        }),
+      );
+    }),
+  );
+
+  it.effect("holds the channel for another computer's mark while Ada's own is out", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, plans, room } = setup;
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const three = graceWrites(setup, engine, general, "Three");
+          yield* waitUntil("read at once", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: three.sequence }),
+            ),
+          );
+          yield* settleALot;
+          const answers = delayUnreadAnswers(world, engine, general.id);
+          yield* unread.markUnread(key, three.id);
+          yield* waitUntil("the mark is stored", () => answers.delayed() === 1);
+          const own = lastMarkId(world);
+          // Away from the window, Ada leaves general and comes back: a new
+          // visit, so the hold of her mark is over, and nothing is read.
+          yield* unread.windowFocusChanged(false);
+          yield* (yield* Channels).select(ada.id, engine, plans.id);
+          yield* waitForMessages((current) => current.channel?.channelId === plans.id);
+          yield* settleALot;
+          yield* (yield* Channels).select(ada.id, engine, general.id);
+          yield* waitForMessages((current) => current.channel?.channelId === general.id);
+          yield* settleALot;
+          // Another computer marks it unread: not taken for her own mark's echo.
+          tellUnread(room, engine, general.id, crypto.randomUUID(), {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          yield* unread.windowFocusChanged(true);
+          graceWrites(setup, engine, general, "Four");
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 2);
+          yield* settleALot;
+          const readMarks = marksPosted(world).length;
+          // Her own answer, then its echo: the hold stays, nothing is read.
+          answers.release();
+          yield* settleALot;
+          tellUnread(room, engine, general.id, own, {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          yield* settleALot;
+          const view = yield* unread.view;
+          assert.strictEqual(countIn(view, engine, general.id), 2);
+          assert.strictEqual(view.newLine?.afterSequence, three.sequence - 1);
+          assert.lengthOf(marksPosted(world), readMarks);
+        }),
+      );
+    }),
+  );
+
+  it.effect("still holds for another computer's mark after a read replaced a waiting mark", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, messageRoutes, room } = setup;
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          const three = graceWrites(setup, engine, general, "Three");
+          yield* waitUntil("read at once", () =>
+            marksPosted(world).some(
+              ([, body]) => body === JSON.stringify({ sequence: three.sequence }),
+            ),
+          );
+          yield* settleALot;
+          const answers = delayUnreadAnswers(world, engine, general.id);
+          yield* unread.markUnread(key, three.id);
+          yield* waitUntil("the mark is stored", () => answers.delayed() === 1);
+          const first = lastMarkId(world);
+          // A second mark waits behind the first. Ada's message there ends
+          // the hold, and Grace's next one is read at once: that read takes
+          // the waiting mark's place, so the second mark is never posted.
+          yield* unread.markUnread(key, three.id);
+          const mine = messageRoutes.post(general, ada, "Mine");
+          tell(room, engine, general.id, mine.sequence, ada);
+          yield* settleALot;
+          const four = graceWrites(setup, engine, general, "Four");
+          yield* settleALot;
+          answers.release();
+          tellUnread(room, engine, general.id, first, {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: three.sequence,
+            unreadCount: 1,
+            mentionCount: 0,
+          });
+          yield* waitUntil(
+            "read again",
+            () => messageRoutes.readPositionOf(general.id, ada.id) === four.sequence,
+          );
+          yield* settleALot;
+          assert.lengthOf(unreadMarksPosted(world), 1);
+          assert.strictEqual(countIn(yield* unread.view, engine, general.id), 0);
+          const readMarks = marksPosted(world).length;
+          // Another computer marks it unread: it holds the channel on screen.
+          tellUnread(room, engine, general.id, crypto.randomUUID(), {
+            lastReadSequence: three.sequence - 1,
+            latestSequence: four.sequence,
+            unreadCount: 2,
+            mentionCount: 0,
+          });
+          const view = yield* waitForUnread(
+            (current) => countIn(current, engine, general.id) === 2,
+          );
+          assert.strictEqual(view.newLine?.afterSequence, three.sequence - 1);
+          graceWrites(setup, engine, general, "Five");
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 3);
+          yield* settleALot;
+          assert.lengthOf(marksPosted(world), readMarks);
+        }),
+      );
+    }),
   );
 });

@@ -15,9 +15,9 @@ import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
-import { Messages } from "../messages/Messages.ts";
 import { slackAuthorNameOf } from "../messages/messageViews.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
+import { makeMessageOpener, type OpenOutcome } from "./openMessage.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
@@ -116,7 +116,7 @@ import {
  * window once to show the channel's page and, for any other message, to
  * bring it into view (`Messages.revealMessage`). A channel not in the list
  * yet waits for the list (the server's answer after the switch) up to
- * {@link openWaitMillis}; one that never comes (a conversation hidden
+ * `openWaitMillis` (`openMessage.ts`); one that never comes (a conversation hidden
  * meanwhile) leaves the app where it is, and so does a selection the
  * person makes meanwhile.
  *
@@ -163,19 +163,6 @@ const readFailed = "read-failed";
 /** What a read of a message found: the message, none (gone), or no answer. */
 type ReadAnswer = Message | undefined | typeof readFailed;
 
-/** How long a click waits for the channel to appear in the list on screen. */
-export const openWaitMillis = 10_000;
-
-/**
- * A click waiting for its channel in the list on screen, numbered, with
- * the channel on screen when it began waiting (`before`, taken once a list
- * is known): another one means the person chose a channel themselves.
- */
-interface PendingOpen extends NotificationTarget {
-  readonly id: number;
-  readonly before: string | undefined;
-}
-
 /** What is known of one workspace's places: the places, and its `GET channels`. */
 interface PlaceMemory {
   readonly places: Map<string, NotifyPlace>;
@@ -204,7 +191,6 @@ const makeNotifications = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
   const channels = yield* Channels;
-  const messages = yield* Messages;
   const unread = yield* Unread;
   const settings = yield* NotificationSettings;
   const cache = yield* Cache;
@@ -252,8 +238,7 @@ const makeNotifications = Effect.gen(function* () {
   const coalesced = yield* makeCoalesced(scope);
   let lastBadge = "";
   let badgeAccountId: string | null | undefined = undefined;
-  const pendingOpen = yield* Ref.make<PendingOpen | undefined>(undefined);
-  let opensAsked = 0;
+  const opener = yield* makeMessageOpener;
 
   /** Logs `sentence` with the failure's name, and asks `Accounts` to check the account on a 401. */
   const callFailed = (sentence: string, failure: Parameters<typeof describeFailure>[0]) =>
@@ -396,83 +381,11 @@ const makeNotifications = Effect.gen(function* () {
   const isWatched = (key: ChannelKey) =>
     Effect.map(unread.watched, (watched) => watched !== undefined && isSameChannel(watched, key));
 
-  /** Drops the click numbered `id`, if it still waits. */
-  const dropOpen = (id: number) =>
-    Ref.update(pendingOpen, (current) => (current?.id === id ? undefined : current));
-
-  /**
-   * Takes the click's channel when the list on screen holds it: selects
-   * it, opens a plain reply's thread, and asks the window to show it. A
-   * click is dropped when its workspace is no longer the one selected, or
-   * the person chose another channel meanwhile.
-   */
-  const openWhenListed = Effect.gen(function* () {
-    const pending = yield* Ref.get(pendingOpen);
-    if (pending === undefined) {
-      return;
-    }
-    const { accountId, workspaceId, channelId } = pending.key;
-    const selected = (yield* workspaces.view).selected;
-    if (selected?.accountId !== accountId || selected.workspaceId !== workspaceId) {
-      // The person went elsewhere, or the workspace is not in the rail.
-      yield* dropOpen(pending.id);
-      return;
-    }
-    const list = yield* channels.listOnScreen;
-    if (list === undefined || list.accountId !== accountId || list.workspaceId !== workspaceId) {
-      return;
-    }
-    const onScreen = (yield* channels.onScreen)?.channelId;
-    if (pending.before === undefined) {
-      // The first list known since the click: what it shows is the baseline.
-      yield* Ref.update(pendingOpen, (current) =>
-        current?.id === pending.id ? { ...current, before: onScreen } : current,
-      );
-    } else if (onScreen !== pending.before && onScreen !== channelId) {
-      yield* dropOpen(pending.id);
-      return;
-    }
-    if (!list.channelIds.includes(channelId)) {
-      return;
-    }
-    const taken = yield* Ref.modify(pendingOpen, (current) =>
-      current?.id === pending.id ? ([true, undefined] as const) : ([false, current] as const),
-    );
-    if (!taken) {
-      return;
-    }
-    yield* channels.select(accountId, workspaceId, channelId);
-    if (pending.threadParentId !== null) {
-      yield* messages.openThread(accountId, workspaceId, channelId, pending.threadParentId);
-    }
-    yield* messages.revealMessage(
-      pending.key,
-      pending.threadParentId === null ? pending.messageId : null,
-    );
-  });
-
   /** A notification was clicked: see the top of this file. */
   const open = (target: NotificationTarget) =>
     Effect.gen(function* () {
       yield* notifier.bringWindowForward;
-      opensAsked += 1;
-      const id = opensAsked;
-      yield* Ref.set(pendingOpen, { ...target, id, before: undefined });
-      yield* workspaces.select(target.key.accountId, target.key.workspaceId);
-      yield* openWhenListed;
-      const list = yield* channels.listOnScreen;
-      if (
-        (yield* Ref.get(pendingOpen))?.id === id &&
-        list?.accountId === target.key.accountId &&
-        list.workspaceId === target.key.workspaceId
-      ) {
-        // The list on screen is known and lacks it (a channel joined or a
-        // conversation started since it loaded): load it again, quietly. A
-        // list still loading brings it by itself.
-        yield* Effect.forkIn(channels.refresh, scope);
-      }
-      // A channel that never shows up (hidden meanwhile) is given up.
-      yield* Effect.forkIn(Effect.sleep(openWaitMillis).pipe(Effect.andThen(dropOpen(id))), scope);
+      return yield* opener.open(target);
     });
 
   /** The name of `key`'s workspace, as the rail knows it. */
@@ -999,7 +912,7 @@ const makeNotifications = Effect.gen(function* () {
   // account not signed in yet), with no change of the counts.
   yield* unread.follow(badgeAgain);
   yield* channels.follow(
-    Effect.andThen(Effect.forkIn(openWhenListed, scope), badgeAgain).pipe(Effect.asVoid),
+    Effect.andThen(Effect.forkIn(opener.listChanged, scope), badgeAgain).pipe(Effect.asVoid),
   );
   yield* workspaces.follow(badgeAgain);
 
@@ -1042,12 +955,11 @@ export class Notifications extends Context.Service<
      */
     messageReacted(key: ChannelKey, notice: LiveMessageReacted): Effect.Effect<void>;
     /**
-     * Opens `target` as a notification's click does: its workspace, then
-     * its channel once the list on screen holds it (given up after
-     * `openWaitMillis`), then the message brought into view. For
-     * `MessageLinks`, a message link clicked in the app.
+     * Opens `target` as a notification's click does (`openMessage.ts`),
+     * and answers how the open ended. For `MessageLinks`, a message link
+     * clicked in the app, which views a channel not in the person's list.
      */
-    openMessage(target: NotificationTarget): Effect.Effect<void>;
+    openMessage(target: NotificationTarget): Effect.Effect<OpenOutcome>;
   }
 >()("@zeke/desktop/Notifications") {
   static readonly layer = Layer.effect(Notifications, makeNotifications);

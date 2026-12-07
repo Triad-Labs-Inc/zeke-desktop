@@ -5,6 +5,8 @@ import {
 } from "@zeke/shared/messagePermalinks";
 import { Context, Effect, Layer, Result } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
+import type { ChannelKey } from "../channelKey.ts";
+import { Channels } from "../channels/Channels.ts";
 import { Clipboard } from "../members/Members.ts";
 import { Messages, notices } from "../messages/Messages.ts";
 import { Notifications } from "../notifications/Notifications.ts";
@@ -21,11 +23,14 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
  * account, and only in a workspace in its rail: the ids in a link are a
  * place to look, never trusted. Then it goes the way a notification's
  * click does (`Notifications.openMessage`): the workspace, the channel
- * once the list on screen holds it, the message brought into view. A link
- * to a workspace the account is not in shows one plain notice (which
- * names another account as a place it may be, when there is one) and
- * opens nothing; a channel the person cannot see never appears in their list,
- * so it opens nothing, and a message no longer there is simply not found.
+ * once the list on screen holds it, the message brought into view. A
+ * channel not in the person's list is then viewed, as Browse views a
+ * public one, once the public channels are loaded (`viewNotListed`); the
+ * server decides who may read it. A link to a workspace the account is
+ * not in shows one plain notice (which names another account as a place
+ * it may be, when there is one) and opens nothing; so does a channel the
+ * person cannot view (a private one they are not in, one gone, any for a
+ * guest). A message no longer there is simply not found.
  *
  * Nothing here logs a link or an id.
  */
@@ -40,9 +45,40 @@ export const makeMessageLinks = (settings: MessageLinksSettings) =>
     const workspaces = yield* Workspaces;
     const accounts = yield* Accounts;
     const notifications = yield* Notifications;
+    const channels = yield* Channels;
     const messages = yield* Messages;
     const clipboard = yield* Clipboard;
+    // Opens run in the layer's scope: the window's call answers at once.
+    const scope = yield* Effect.scope;
     const { serverAddress } = settings;
+
+    /**
+     * Views channel `key`, which is not in the person's list, and brings
+     * message `messageId` into view; or shows one notice when it cannot
+     * be viewed. The person choosing another place while the public
+     * channels load drops it quietly.
+     */
+    const viewNotListed = (key: ChannelKey, messageId: string) =>
+      Effect.gen(function* () {
+        const before = (yield* channels.onScreen)?.channelId;
+        yield* channels.browse(key.accountId, key.workspaceId);
+        const selected = (yield* workspaces.view).selected;
+        if (
+          selected?.accountId !== key.accountId ||
+          selected.workspaceId !== key.workspaceId ||
+          (yield* channels.onScreen)?.channelId !== before
+        ) {
+          return;
+        }
+        if (yield* channels.viewChannel(key.accountId, key.workspaceId, key.channelId)) {
+          yield* messages.revealMessage(key, messageId);
+          return;
+        }
+        yield* Effect.logWarning(
+          "A message link names a channel that could not be opened; nothing was opened.",
+        );
+        yield* messages.showNotice(notices.messageLinkNotOpened);
+      });
 
     /** Takes `url` when it is a message link of this server: answers whether it did. */
     const open = (url: string) =>
@@ -77,11 +113,20 @@ export const makeMessageLinks = (settings: MessageLinksSettings) =>
           );
           return true;
         }
-        yield* notifications.openMessage({
-          key: { accountId, workspaceId: target.workspaceId, channelId: target.channelId },
-          messageId: target.messageId,
-          threadParentId: null,
-        });
+        const key = { accountId, workspaceId: target.workspaceId, channelId: target.channelId };
+        yield* Effect.forkIn(
+          Effect.gen(function* () {
+            const outcome = yield* notifications.openMessage({
+              key,
+              messageId: target.messageId,
+              threadParentId: null,
+            });
+            if (outcome === "notListed") {
+              yield* viewNotListed(key, target.messageId);
+            }
+          }),
+          scope,
+        );
         return true;
       });
 

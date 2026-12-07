@@ -132,6 +132,7 @@ export {
   emptyTextMessage,
   MarkChannelReadRequest,
   MarkChannelUnreadRequest,
+  UnreadMarkId,
   MarkThreadReadRequest,
   ReplyNotAllowed,
   SendMessageRequest,

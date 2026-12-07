@@ -339,7 +339,7 @@ describe("marking unread", () => {
   const toThree = { lastReadSequence: 3, latestSequence: 5, unreadCount: 2, mentionCount: 1 };
 
   it("moves the position back to the server's, with its counts, and draws the line above the message", () => {
-    const { state } = withMarkedUnread(readAndWatched(), general, toThree);
+    const { state } = withMarkedUnread(readAndWatched(), general, toThree, true);
     assert.deepStrictEqual(shown(state, general), [3, 2, 5]);
     assert.strictEqual(readStateOf(state, general)?.confirmedReadSequence, 3);
     assert.strictEqual(readStateOf(state, general)?.mentionCount, 1);
@@ -351,7 +351,7 @@ describe("marking unread", () => {
   });
 
   it("holds the channel on screen unread: no focus, page or new message marks it read", () => {
-    let state = withMarkedUnread(readAndWatched(), general, toThree).state;
+    let state = withMarkedUnread(readAndWatched(), general, toThree, true).state;
     assert.isUndefined(settleVisit(state).mark);
     state = withFocus(withFocus(state, false), true);
     state = withPageShown(withPageShown(state, false), true);
@@ -365,7 +365,7 @@ describe("marking unread", () => {
   });
 
   it("ends the hold when the person sends a message there, or leaves and comes back", () => {
-    const held = withMarkedUnread(readAndWatched(), general, toThree).state;
+    const held = withMarkedUnread(readAndWatched(), general, toThree, true).state;
     const sent = withChannelMessage(held, general, { ...fromGrace(6), authorUserId: ada }, ada);
     const afterSend = settleVisit(sent.state);
     assert.deepStrictEqual(afterSend.mark, { key: general, sequence: 6 });
@@ -403,29 +403,29 @@ describe("marking unread", () => {
 
   it("from another computer, holds the channel on screen here too, and only counts one not on screen", () => {
     const watched = readAndWatched();
-    const elsewhere = withMarkedUnread(watched, plans, {
-      lastReadSequence: 0,
-      latestSequence: 0,
-      unreadCount: 0,
-      mentionCount: 0,
-    }).state;
+    const elsewhere = withMarkedUnread(
+      watched,
+      plans,
+      { lastReadSequence: 0, latestSequence: 0, unreadCount: 0, mentionCount: 0 },
+      true,
+    ).state;
     assert.deepStrictEqual(elsewhere.visit, watched.visit);
-    const onScreen = withMarkedUnread(watched, general, toThree).state;
+    const onScreen = withMarkedUnread(watched, general, toThree, true).state;
     assert.isUndefined(settleVisit(onScreen).mark);
   });
 
   it("asks again when the server counted less than what was counted here", () => {
     let state = readAndWatched();
     state = withChannelMessage(state, general, fromGrace(6), ada).state;
-    const marked = withMarkedUnread(state, general, toThree);
+    const marked = withMarkedUnread(state, general, toThree, true);
     assert.isTrue(marked.needsReload);
     assert.deepStrictEqual(shown(marked.state, general), [3, 2, 6]);
-    assert.isFalse(withMarkedUnread(readAndWatched(), general, toThree).needsReload);
+    assert.isFalse(withMarkedUnread(readAndWatched(), general, toThree, true).needsReload);
   });
 
   it("is not undone by an answer whose request started before it, but is by one after", () => {
     const [startedAt, started] = startSequencesRead(readAndWatched());
-    const marked = withMarkedUnread(started, general, toThree).state;
+    const marked = withMarkedUnread(started, general, toThree, true).state;
     const stale = withSequencesAnswer(
       marked,
       ada,
@@ -443,10 +443,59 @@ describe("marking unread", () => {
   it("changes nothing for a channel the state does not know", () => {
     const state = readAndWatched();
     const other = { ...general, channelId: "elsewhere" };
-    assert.deepStrictEqual(withMarkedUnread(state, other, toThree), {
+    assert.deepStrictEqual(withMarkedUnread(state, other, toThree, true), {
       state,
       needsReload: false,
     });
+  });
+});
+
+/** Ada's own message in the main list. */
+const ownMessage = (sequence: number) => ({ ...fromGrace(sequence), authorUserId: ada });
+
+/** Whether the visit on screen is held unread. */
+const isHeld = (state: UnreadState) => state.visit?.holdUnread;
+
+describe("a mark unread made here, taken from its answer or echo", () => {
+  const toThree = { lastReadSequence: 3, latestSequence: 5, unreadCount: 2, mentionCount: 1 };
+
+  it("keeps the hold started when it was made, and draws the line above the message", () => {
+    const held = withUnreadHold(readAndWatched(), general, true);
+    const { state } = withMarkedUnread(held, general, toThree, false);
+    assert.isTrue(isHeld(state));
+    assert.strictEqual(unreadForView(state).newLine?.afterSequence, 3);
+    assert.isUndefined(settleVisit(state).mark);
+  });
+
+  it("starts no hold once Ada sent a message there", () => {
+    const held = withUnreadHold(readAndWatched(), general, true);
+    const read = settleVisit(withChannelMessage(held, general, ownMessage(6), ada).state);
+    assert.isFalse(isHeld(read.state));
+    const late = withMarkedUnread(read.state, general, toThree, false);
+    assert.isFalse(isHeld(late.state));
+    assert.isTrue(late.needsReload);
+    // The settle that follows every change marks it read again.
+    assert.deepStrictEqual(settleVisit(late.state).mark, { key: general, sequence: 6 });
+  });
+
+  it("starts no hold once Ada left and came back", () => {
+    let state = withUnreadHold(readAndWatched(), general, true);
+    state = settleVisit(withChannelOnScreen(withChannelOnScreen(state, plans), general)).state;
+    assert.isFalse(isHeld(state));
+    const late = withMarkedUnread(state, general, toThree, false);
+    assert.isFalse(isHeld(late.state));
+    const settled = settleVisit(late.state);
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: 5 });
+    assert.deepStrictEqual(shown(settled.state, general), [5, 0, 5]);
+  });
+
+  it("shows the channel unread when Ada left it before the answer came", () => {
+    const state = withChannelOnScreen(withUnreadHold(readAndWatched(), general, true), plans);
+    const late = withMarkedUnread(state, general, toThree, false);
+    assert.deepStrictEqual(shown(late.state, general), [3, 2, 5]);
+    assert.deepStrictEqual(unreadForView(late.state).workspaces[0]?.channels, [
+      { channelId: "general", unreadCount: 2, mentionCount: 1 },
+    ]);
   });
 });
 

@@ -291,7 +291,8 @@ export interface MessagesApi {
   /**
    * Marks a channel unread from message `messageId`, at
    * `POST …/channels/<channelId>/unread`: the read position moves to just
-   * before it, and the answer carries the server's counts from there. A
+   * before it, and the answer carries the server's counts from there and
+   * `markId`, which the room's `ChannelUnread` echo carries too. A
    * 403 `WorkspaceActionNotAllowed` means the person is not in the
    * channel; a 404 `MessageNotFound`, that the message is not one of the
    * channel's that can be unread.
@@ -301,6 +302,7 @@ export interface MessagesApi {
     workspaceId: string,
     channelId: string,
     messageId: string,
+    markId: string,
   ): Effect.Effect<ChannelUnreadPosition, ThreadCallFailure>;
 
   /**
@@ -465,9 +467,9 @@ export const makeMessagesApi = ({
       );
     }),
 
-  markChannelUnread: (token, workspaceId, channelId, messageId) =>
+  markChannelUnread: (token, workspaceId, channelId, messageId, markId) =>
     Effect.gen(function* () {
-      const body = yield* encodeBody(encodeMarkChannelUnread({ messageId }));
+      const body = yield* encodeBody(encodeMarkChannelUnread({ messageId, markId }));
       return yield* sendReadingRefusals(
         channelUnreadPath(workspaceId, channelId),
         jsonRequest("POST", body, bearer(token)),

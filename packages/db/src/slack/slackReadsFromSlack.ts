@@ -69,7 +69,10 @@ import { activeMember, type WorkspaceMember } from "../workspaces.ts";
  *   marked in Slack, whose cursor may still be past it, so the mark raises
  *   the person's `slack_reads_floor_sequence` to the channel's latest
  *   sequence, and the position moves only to a target past that floor:
- *   once they read, in Slack, a message newer than the mark.
+ *   once they read, in Slack, a message newer than the mark. The walk
+ *   starts past the floor, however far back the mark went: every message
+ *   up to it was on their screen in Zeke when they marked it, so only
+ *   the messages past it have to be ones they could have read in Slack.
  * - No loop with read marks: this path queues no read mark, and a later
  *   read mark reads Slack's cursor first and never moves it back.
  *
@@ -201,7 +204,9 @@ export const markReadFromSlackStatement = (
   input: { readonly slackChannelId: string; readonly lastReadTs: string },
 ) =>
   sql`with person as (
-      select ${channelMembers.lastReadSequence} as position from ${channelMembers}
+      select ${channelMembers.lastReadSequence} as position,
+        ${channelMembers.slackReadsFloorSequence} as floor
+      from ${channelMembers}
       where ${channelMembers.workspaceId} = ${access.workspaceId}::uuid
         and ${channelMembers.channelId} = ${access.channelId}::uuid
         and ${channelMembers.userId} = ${access.userId}
@@ -211,10 +216,13 @@ export const markReadFromSlackStatement = (
         ${messages.parentMessageId} is null as top_level,
         ${messages.slackAuthorId} is null and ${messages.kind} = 'text'
           and ${messages.authorUserId} is distinct from ${access.userId} as from_zeke
-      from ${messages}, person
+      from ${messages}
       where ${messages.channelId} = ${access.channelId}::uuid
         and ${isUnreadCandidateRow}
-        and ${messages.sequence} > person.position
+        -- Past the floor too: no target is at or below it, so a window
+        -- of such rows (a Mark unread far back) would never move. A
+        -- scalar subquery, so the bound is the index scan's own.
+        and ${messages.sequence} > (select greatest(person.position, person.floor) from person)
         and ${isNotDeleted}
       order by ${messages.sequence} asc
       limit ${sql.raw(String(slackReadMarkWindow))}

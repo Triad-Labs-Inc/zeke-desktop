@@ -173,6 +173,23 @@ const mainList = (team: SlackTeam, linked: Linked, session: TestSession = team.l
     }),
   );
 
+/** The main-list message at `sequence` as Linus reads it. */
+const messageAt = (team: SlackTeam, linked: Linked, sequence: number) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const member = yield* findWorkspaceMember({
+        workspaceId: team.workspaceId,
+        userId: team.linus.user.id,
+      });
+      const access = yield* findChannelAccess(member, linked.channelId);
+      const [found] = (yield* listMessagesBefore(access, { before: sequence + 1, limit: 1 }))
+        .messages;
+      assert.strictEqual(found?.sequence, sequence);
+      return { id: found?.id ?? "", sequence };
+    }),
+  );
+
 /** The sequence of the message Dana wrote at `ts`. */
 const sequenceOf = (messages: ReadonlyArray<ChannelMessage>, ts: string) => {
   const found = messages.find((entry) => entry.text === `Note ${ts}`);
@@ -249,7 +266,10 @@ describe("reads from Slack, Slack to Zeke", () => {
           const marked = yield* expectJson(
             yield* team.fetchSlack(
               channelUnreadPath(team.workspaceId, linked.channelId),
-              jsonRequest("POST", team.linus.token, { messageId: fromA?.id ?? "" }),
+              jsonRequest("POST", team.linus.token, {
+                messageId: fromA?.id ?? "",
+                markId: crypto.randomUUID(),
+              }),
             ),
             200,
             ChannelUnreadPosition,
@@ -285,6 +305,71 @@ describe("reads from Slack, Slack to Zeke", () => {
           const after = yield* mainList(team, linked);
           assert.deepStrictEqual(yield* readStateOf(team, linked.channelId), {
             position: sequenceOf(after, tsC),
+            unread: 0,
+          });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a Mark unread further back than the walk still follows a newer read in Slack",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const linus = team.slack.people.linus.id;
+          // More of Ada's messages, all in Slack, than the walk looks at.
+          yield* onDatabase(
+            team.database,
+            insertSlackMessagesForTests({
+              workspaceId: team.workspaceId,
+              channelId: linked.channelId,
+              slackChannelId: general,
+              authorUserId: team.ada.user.id,
+              tses: Array.from(
+                { length: slackReadMarkWindow + 50 },
+                (_, index) => `1750000000.${String(index + 1).padStart(6, "0")}`,
+              ),
+            }),
+          );
+          yield* danaWrites(team, tsA);
+          team.slack.readInSlack(linus, general, tsA);
+          const atA = sequenceOf(yield* mainList(team, linked), tsA);
+          // Linus marks unread from further back than the walk: his floor is A.
+          const far = yield* messageAt(team, linked, atA - slackReadMarkWindow - 10);
+          const marked = yield* expectJson(
+            yield* team.fetchSlack(
+              channelUnreadPath(team.workspaceId, linked.channelId),
+              jsonRequest("POST", team.linus.token, {
+                messageId: far.id,
+                markId: crypto.randomUUID(),
+              }),
+            ),
+            200,
+            ChannelUnreadPosition,
+          );
+          assert.strictEqual(marked.lastReadSequence, far.sequence - 1);
+          // B arrives; Slack's cursor is still at A, the floor: nothing moves.
+          yield* danaWrites(team, tsB);
+          const stale = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: stale.checked, moved: stale.moved },
+            { checked: 1, moved: 0 },
+          );
+          assert.strictEqual(
+            (yield* readStateOf(team, linked.channelId)).position,
+            marked.lastReadSequence,
+          );
+          // Linus reads B in Slack: past the floor, so the position follows.
+          team.slack.readInSlack(linus, general, tsB);
+          const read = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: read.checked, moved: read.moved },
+            { checked: 1, moved: 1 },
+          );
+          assert.deepStrictEqual(yield* readStateOf(team, linked.channelId), {
+            position: sequenceOf(yield* mainList(team, linked), tsB),
             unread: 0,
           });
         }),

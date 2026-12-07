@@ -847,7 +847,13 @@ describe("a channel marked unread", () => {
       { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
       now,
     ).state;
-    const counts = { lastReadSequence: 4, latestSequence: 9, unreadCount: 3, mentionCount: 1 };
+    const counts = {
+      markId: "5f0c6a3e-8a52-4d8e-9c1f-3b2a7d4e6f10",
+      lastReadSequence: 4,
+      latestSequence: 9,
+      unreadCount: 3,
+      mentionCount: 1,
+    };
     const outcome = applyCommand(
       state,
       { kind: "ChannelUnread", userId: "ada", channelId: general, ...counts },

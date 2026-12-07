@@ -104,6 +104,15 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
  * not the window's focus nor new messages, until the visit ends (another
  * channel comes on screen) or the person sends a message there. Otherwise
  * marking unread the channel being looked at would be undone at once.
+ *
+ * A mark made here reaches this app twice, the server's answer and the
+ * room's echo (`ChannelUnread` goes to every connection of the person),
+ * in either order. Both carry the `markId` this app made for it, so the
+ * first is taken and the second dropped (`ownUnreadMarks.ts`): it cannot
+ * move back a channel read in between. A mark made here holds the visit
+ * from the moment it is made, so its answer or echo never starts a hold:
+ * a hold ended meanwhile (a message sent, the channel left and opened
+ * again) stays ended. Only a mark from another computer starts one.
  */
 
 /**
@@ -593,25 +602,27 @@ export const withMarkFailed = (state: UnreadState, key: ChannelKey): UnreadState
  * What the server stored when the channel was marked unread, and its
  * counts from it through `latestSequence` (`channelUnreadPositionFields`).
  */
-export type UnreadPosition = Omit<ChannelUnreadPosition, "_tag" | "channelId">;
+export type UnreadPosition = Omit<ChannelUnreadPosition, "_tag" | "channelId" | "markId">;
 
 /**
- * Takes the server's answer to marking channel `key` unread, from here or
- * another computer (`ChannelUnread`): the position moves back (or on) to
- * the one stored, and the server's counts replace what was held, with
- * nothing kept aside for a mark. A count that covers less than what was
- * counted here (a message heard since the server counted) asks for the
- * answer again. The mark takes an order number (`unreadMarkedAt`), so an
- * answer read before it cannot put the older position back. When the
- * channel is on screen, its visit is held unread, with its "NEW" line just
- * above the message (see the top of this file), on whichever computer
- * shows it: otherwise the one looking at it would mark it read at once. A
- * channel the state does not know changes nothing.
+ * Takes a mark unread of channel `key`: the position moves back (or on) to
+ * the one the server stored, and the server's counts replace what was
+ * held, with nothing kept aside for a mark. A count that covers less than
+ * what was counted here (a message heard since the server counted) asks
+ * for the answer again. The mark takes an order number (`unreadMarkedAt`),
+ * so an answer read before it cannot put the older position back. When
+ * the channel is on screen and `startsHold` (a mark from another
+ * computer), or its visit is held already (a mark from here whose hold is
+ * still on), the visit is held unread with its "NEW" line just above the
+ * message (see the top of this file): otherwise the one looking at it
+ * would mark it read at once. A channel the state does not know changes
+ * nothing.
  */
 export const withMarkedUnread = (
   state: UnreadState,
   key: ChannelKey,
   position: UnreadPosition,
+  startsHold: boolean,
 ): WithReload => {
   const channel = readStateOf(state, key);
   if (channel === undefined) {
@@ -631,19 +642,20 @@ export const withMarkedUnread = (
     unreadMarkedAt: order,
   });
   const visit = next.visit;
+  const holds =
+    visit !== undefined && isSameChannel(visit.key, key) && (startsHold || visit.holdUnread);
   return {
-    state:
-      visit !== undefined && isSameChannel(visit.key, key)
-        ? {
-            ...next,
-            visit: {
-              ...visit,
-              lineMayStart: false,
-              newAfterSequence: position.lastReadSequence,
-              holdUnread: true,
-            },
-          }
-        : next,
+    state: holds
+      ? {
+          ...next,
+          visit: {
+            ...visit,
+            lineMayStart: false,
+            newAfterSequence: position.lastReadSequence,
+            holdUnread: true,
+          },
+        }
+      : next,
     needsReload: channel.countedThrough > position.latestSequence,
   };
 };

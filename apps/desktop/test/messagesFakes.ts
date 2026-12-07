@@ -1052,6 +1052,7 @@ export const installMessageRoutes = (
     return json(200, {
       _tag: "ChannelUnreadPosition",
       channelId: channel.id,
+      markId: request.value.markId,
       lastReadSequence: readPositionOf(channel.id, user.id),
       latestSequence: latestOf(channel.id),
       unreadCount: unreadCountOf(channel.id, user.id),
