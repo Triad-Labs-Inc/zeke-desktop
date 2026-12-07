@@ -46,7 +46,7 @@ const isPendingReloadLockSettled = (
 /**
  * Shared selection, role override, guest end-date, in-flight lock, and outcome
  * state for inviting Slack people from both Settings › Slack › Members and the
- * Workspace Members page's Invite from Slack dialog.
+ * Invite page's Invite from Slack dialog.
  */
 export function useSlackInviteSelection({
   accountId,

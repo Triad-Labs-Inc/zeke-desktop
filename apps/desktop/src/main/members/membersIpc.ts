@@ -166,6 +166,9 @@ export const makeMembersIpcHandlers = Effect.gen(function* () {
     [IpcChannel.resendInvite]: withRequest(decodeInvite, "a resend request", (request) =>
       members.resendInvite(request.accountId, request.workspaceId, request.inviteId),
     ),
+    [IpcChannel.regenerateInvite]: withRequest(decodeInvite, "a regenerate request", (request) =>
+      members.regenerateInvite(request.accountId, request.workspaceId, request.inviteId),
+    ),
     [IpcChannel.revokeInvite]: withRequest(decodeInvite, "a revoke request", (request) =>
       members.revokeInvite(request.accountId, request.workspaceId, request.inviteId),
     ),

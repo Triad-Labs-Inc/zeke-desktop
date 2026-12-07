@@ -674,6 +674,98 @@ export const resendWorkspaceInvite = (
   }).pipe(Effect.withSpan("resendWorkspaceInvite"));
 
 /**
+ * Swaps one live copyable link of the member's workspace for a fresh one
+ * with the same role and guest end date: the old link is revoked and the new
+ * one inserted in the same transaction, so there is never a moment with
+ * neither or both. `codeHash` is the hash of the new code the caller made
+ * and shows once. Email invites (resent instead) and links made for a Slack
+ * person are not regenerated; like a link that is no longer live (a guest
+ * link past its end date included), they are the one
+ * {@link WorkspaceInviteNotFound}, checked before anything is written. Only
+ * someone who may create that link's role (`canCreateInvite`) may
+ * regenerate it. Locks the invite row before the actor's member row (lock
+ * order in `workspaces.ts`).
+ */
+export const regenerateWorkspaceInvite = (
+  member: WorkspaceMember,
+  input: { readonly inviteId: string; readonly codeHash: string },
+): Effect.Effect<
+  WorkspaceInviteDetails,
+  NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceInviteNotFound | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const isUuid = uuidShape.test(input.inviteId);
+    const thisInvite = and(
+      eq(workspaceInvites.id, input.inviteId),
+      eq(workspaceInvites.workspaceId, member.workspaceId),
+    );
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        // `isLiveInvite` is read from the row locked here, so a link that
+        // expires, is spent or is revoked meanwhile is never regenerated.
+        const [existing] = isUuid
+          ? yield* tx
+              .select({
+                id: workspaceInvites.id,
+                role: workspaceInvites.role,
+                email: workspaceInvites.email,
+                guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
+                slackPersonId: workspaceInvites.slackPersonId,
+                isLive: sql<boolean>`${isLiveInvite}`,
+              })
+              .from(workspaceInvites)
+              .where(thisInvite)
+              .for("update")
+              .pipe(Effect.mapError(toDatabaseError))
+          : [];
+        const actor = yield* lockActor(tx, member);
+        if (!canManageInvites(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (
+          existing === undefined ||
+          !existing.isLive ||
+          existing.email !== null ||
+          existing.slackPersonId !== null
+        ) {
+          return yield* new WorkspaceInviteNotFound();
+        }
+        if (!canCreateInvite(actor.role, existing.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        yield* tx
+          .update(workspaceInvites)
+          .set({ revokedAt: sql`now()` })
+          .where(eq(workspaceInvites.id, existing.id))
+          .pipe(Effect.mapError(toDatabaseError));
+        const [created] = yield* tx
+          .insert(workspaceInvites)
+          .values({
+            workspaceId: member.workspaceId,
+            role: existing.role,
+            codeHash: input.codeHash,
+            createdBy: actor.userId,
+            guestAccessEndsAt: existing.guestAccessEndsAt,
+          })
+          .returning({ id: workspaceInvites.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (created === undefined) {
+          return yield* Effect.die(new Error("Regenerating an invite returned no row."));
+        }
+        const [details] = yield* selectInviteDetails(tx)
+          .where(eq(workspaceInvites.id, created.id))
+          .pipe(Effect.mapError(toDatabaseError));
+        if (details === undefined) {
+          return yield* Effect.die(new Error("A new invite vanished inside its own transaction."));
+        }
+        return details;
+      }),
+    );
+  }).pipe(Effect.withSpan("regenerateWorkspaceInvite"));
+
+/**
  * Revokes freshly created email invite rows whose delivery failed at the mail
  * provider so no phantom live invite row remains. Scoped to the member's
  * workspace and email invite rows only; safe to call even if the actor's role

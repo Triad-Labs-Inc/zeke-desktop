@@ -7,16 +7,16 @@
  */
 
 /**
- * Where in a workspace the window is: the rail's places, and Browse
- * channels, a page of its own that the sidebar, the menus and the quick
- * switcher open.
+ * Where in a workspace the window is: the rail's places (Invite is the
+ * owner's and admins', Members everyone's), and Browse channels, a page of
+ * its own that the sidebar, the menus and the quick switcher open.
  */
-export type Place = "home" | "dms" | "inbox" | "members" | "browse-channels";
+export type Place = "home" | "dms" | "inbox" | "members" | "invite" | "browse-channels";
 
 /**
  * One stop in the history: a place, and the channel or conversation shown
  * there. `channelId` is `null` where a place shows none (Inbox, Members,
- * Browse channels) or nothing is picked yet (DMs before a conversation is
+ * Invite, Browse channels) or nothing is picked yet (DMs before a conversation is
  * picked).
  */
 export interface Location {
@@ -159,9 +159,17 @@ export interface Screen {
   } | null;
 }
 
+/** The places that never show a channel of their own. */
+const placesWithoutChannel: ReadonlySet<Place> = new Set([
+  "inbox",
+  "members",
+  "invite",
+  "browse-channels",
+]);
+
 /** The place and channel on screen, or `undefined` while it cannot be told yet. */
 export function locationOn(place: Place, screen: Screen): Location | undefined {
-  if (place === "inbox" || place === "members" || place === "browse-channels") {
+  if (placesWithoutChannel.has(place)) {
     return { place, channelId: null };
   }
   const channels = screen.channels;

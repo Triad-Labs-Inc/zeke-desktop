@@ -4,7 +4,7 @@ import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useRef, useState } from "react";
 import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
-import { type Location, sameLocation } from "../lib/navigationHistory.ts";
+import { type Location, type Place, sameLocation } from "../lib/navigationHistory.ts";
 import { useMessagePerson } from "../lib/useMessagePerson.ts";
 import { useRecordChannelVisits } from "../lib/quickSwitcherRecents.ts";
 import {
@@ -54,6 +54,16 @@ const searchByOtherKeys = () =>
   (document.activeElement?.closest('[data-link-keys], [data-slot="popover-content"]') ?? null) ===
     null;
 
+/** What a place without a channel is called in the Recents list; Home always has one. */
+const placeTitles: Readonly<Record<Place, string | undefined>> = {
+  home: undefined,
+  dms: "Direct messages",
+  inbox: "Inbox",
+  members: "Members",
+  invite: "Invite people",
+  "browse-channels": "Browse channels",
+};
+
 /** What a recent place is called in the Recents list, or `undefined` once its channel is gone. */
 function recentName(
   location: Location,
@@ -61,15 +71,7 @@ function recentName(
   viewerId: string,
 ): string | undefined {
   if (location.channelId === null) {
-    return location.place === "dms"
-      ? "Direct messages"
-      : location.place === "inbox"
-        ? "Inbox"
-        : location.place === "members"
-          ? "Members"
-          : location.place === "browse-channels"
-            ? "Browse channels"
-            : undefined;
+    return placeTitles[location.place];
   }
   const channel = knownChannelOf(shown, location.channelId);
   return channel === undefined ? undefined : placeName(channel, viewerId);

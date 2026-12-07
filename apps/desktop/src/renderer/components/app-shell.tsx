@@ -22,7 +22,7 @@ import { useSidebarWidth } from "../lib/useSidebarWidth.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { SlackInviteContext } from "./slack-profile.tsx";
-import { canCreateInvite } from "@zeke/shared/workspacePermissions";
+import { canInvitePeople } from "@zeke/shared/workspacePermissions";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { onboardingScreen, useFreshSignIn, useWorkspaceSetup } from "../lib/onboarding.ts";
@@ -87,11 +87,10 @@ export function AppShell() {
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Every move in the workspace closes Settings, which covers its pages.
   const pages = useWorkspacePage(selectedEntry, channels, settings.close);
-  // "Invite to Zeke" on someone only in Slack: the Members page, where
+  // "Invite to Zeke" on someone only in Slack: the Invite page, where
   // invite links are made, for someone who may make one.
-  const canInvite =
-    selectedEntry !== undefined && canCreateInvite(selectedEntry.workspace.role, "member");
-  const inviteFromSlack = canInvite ? () => pages.go("members") : null;
+  const canInvite = selectedEntry !== undefined && canInvitePeople(selectedEntry.workspace.role);
+  const inviteFromSlack = canInvite ? () => pages.go("invite") : null;
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
   const settingsOpen = settingsSection !== undefined;

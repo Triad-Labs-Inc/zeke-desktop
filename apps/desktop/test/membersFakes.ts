@@ -453,6 +453,27 @@ export const installMemberRoutes = (server: FakeServer) => {
         invites: inviteList(workspace.id).invites,
       });
     }
+    const regenerateMatch = /^\/invites\/([^/]+)\/regenerate$/.exec(rest);
+    if (regenerateMatch !== null && method === "POST") {
+      if (!saysJson) return badRequest();
+      if (!canManageInvites(actorRole)) return notAllowed();
+      const invite = invites.find(
+        (candidate) =>
+          candidate.id === regenerateMatch[1] &&
+          candidate.workspaceId === workspace.id &&
+          candidate.email === null &&
+          isLive(candidate),
+      );
+      if (invite === undefined) return notFound("InviteNotFound");
+      if (!canCreateInvite(actorRole, invite.role)) return notAllowed();
+      invite.revoked = true;
+      const fresh = addInvite(workspace.id, actor, invite.role, invite.guestAccessEndsAt);
+      return json(200, {
+        ...inviteOf(fresh),
+        _tag: "CreatedInvite",
+        link: `${inviteOrigin}/invite#${fresh.code}`,
+      });
+    }
     const inviteMatch = /^\/invites\/([^/]+)$/.exec(rest);
     if (inviteMatch !== null && method === "DELETE") {
       if (!saysJson) return badRequest();

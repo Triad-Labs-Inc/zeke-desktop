@@ -29,6 +29,13 @@ export const workspaceInviteResendPath = (workspaceId: string, inviteId: string)
   `${workspaceInvitePath(workspaceId, inviteId)}/resend`;
 
 /**
+ * The server path for swapping a live copyable link for a fresh one with
+ * the same role and guest end date, in one write: `POST`.
+ */
+export const workspaceInviteRegeneratePath = (workspaceId: string, inviteId: string) =>
+  `${workspaceInvitePath(workspaceId, inviteId)}/regenerate`;
+
+/**
  * The server path that says what an invite code is for, without signing in:
  * `POST` with `{ "code": … }`. The invite page and the desktop app call it.
  */

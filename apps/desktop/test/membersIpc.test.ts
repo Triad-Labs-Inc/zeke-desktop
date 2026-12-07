@@ -158,6 +158,7 @@ describe("Members IPC handlers", () => {
               IpcChannel.sendEmailInvites,
               IpcChannel.sendSlackInvites,
               IpcChannel.resendInvite,
+              IpcChannel.regenerateInvite,
               IpcChannel.revokeInvite,
               IpcChannel.copyInviteLink,
               IpcChannel.dismissInviteLink,
@@ -242,6 +243,7 @@ describe("Members IPC handlers", () => {
             people: [{ slackPersonId: validPersonId, role: "owner", guestAccessEndDay: null }],
           });
           yield* members[IpcChannel.resendInvite]({ ...onScreen, inviteId: "not-a-uuid" });
+          yield* members[IpcChannel.regenerateInvite]({ ...onScreen, inviteId: "not-a-uuid" });
           yield* members[IpcChannel.revokeInvite]({ ...onScreen, inviteId: "not-a-uuid" });
           return yield* members[IpcChannel.getMembers](undefined);
         }),

@@ -84,6 +84,7 @@ export const IpcChannel = {
   sendEmailInvites: "members:send-email-invites",
   sendSlackInvites: "members:send-slack-invites",
   resendInvite: "members:resend-invite",
+  regenerateInvite: "members:regenerate-invite",
   revokeInvite: "members:revoke-invite",
   copyInviteLink: "members:copy-invite-link",
   dismissInviteLink: "members:dismiss-invite-link",
@@ -327,6 +328,7 @@ export const membersChannels = [
   IpcChannel.sendEmailInvites,
   IpcChannel.sendSlackInvites,
   IpcChannel.resendInvite,
+  IpcChannel.regenerateInvite,
   IpcChannel.revokeInvite,
   IpcChannel.copyInviteLink,
   IpcChannel.dismissInviteLink,
@@ -764,6 +766,15 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
   ): Promise<MembersViewEncoded>;
   /** Manually resends a live email invite with a fresh link, revoking the old one. */
   resendInvite(
+    accountId: string,
+    workspaceId: string,
+    inviteId: string,
+  ): Promise<MembersViewEncoded>;
+  /**
+   * Swaps a live copyable link for a fresh one with the same role and guest
+   * end date in one write. The new link shows once, in `workspace.createdInvite`.
+   */
+  regenerateInvite(
     accountId: string,
     workspaceId: string,
     inviteId: string,

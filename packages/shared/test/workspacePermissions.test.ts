@@ -11,6 +11,7 @@ import {
   canCreateChannels,
   canConverse,
   canCreateInvite,
+  canInvitePeople,
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
@@ -184,6 +185,17 @@ describe("canCreateInvite", () => {
 
   it("has no way to ask for an owner link: the role Schema refuses it", () => {
     assert.isFalse(Schema.is(GrantableRole)("owner"));
+  });
+});
+
+describe("canInvitePeople", () => {
+  it("lets only the owner and admins invite anyone", () => {
+    assert.deepStrictEqual(Object.fromEntries(roles.map((role) => [role, canInvitePeople(role)])), {
+      owner: true,
+      admin: true,
+      member: false,
+      guest: false,
+    });
   });
 });
 

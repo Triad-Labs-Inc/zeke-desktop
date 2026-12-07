@@ -706,6 +706,46 @@ describe("Invite links", () => {
     }),
   );
 
+  it.effect("regenerates a link in one call: the new one shows once, the old one leaves", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = adaWorld();
+      const invite = routes.addInvite(engine, ada, "member");
+      const other = routes.addInvite(engine, ada, "guest");
+      yield* run(world, (members) =>
+        Effect.gen(function* () {
+          yield* members.refresh;
+          yield* members.regenerateInvite(ada.id, engine, invite.id);
+          const after = yield* members.view;
+          assert.isNull(after.notice);
+          const created = after.workspace?.createdInvite;
+          assert.strictEqual(created?.role, "member");
+          assert.notStrictEqual(created?.id, invite.id);
+          assert.deepStrictEqual(
+            after.workspace?.invites?.map((one) => one.id),
+            [created?.id, other.id],
+          );
+          assert.strictEqual(
+            requestsTo(world, "POST", `/api/workspaces/${engine}/invites/${invite.id}/regenerate`)
+              .length,
+            1,
+          );
+          assert.lengthOf(
+            requestsTo(world, "DELETE", `/api/workspaces/${engine}/invites/${invite.id}`),
+            0,
+          );
+
+          // Revoked on another computer meanwhile: nothing new, and the notice says so.
+          other.revoked = true;
+          yield* members.dismissInviteLink(ada.id, engine);
+          yield* members.regenerateInvite(ada.id, engine, other.id);
+          const gone = yield* members.view;
+          assert.strictEqual(gone.notice, notices.inviteGone);
+          assert.isNull(gone.workspace?.createdInvite);
+        }),
+      );
+    }),
+  );
+
   it.effect("only the owner creates an admin link; an admin is told plainly", () =>
     Effect.gen(function* () {
       const world = makeWorld();

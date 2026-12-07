@@ -6,7 +6,7 @@ import type {
 } from "@zeke/shared";
 import {
   canBrowseChannels,
-  canCreateInvite,
+  canInvitePeople,
   canManageSlack,
 } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useContext, useId, useMemo, useRef } from "react";
@@ -308,7 +308,7 @@ export function ChannelPage({
     slackView !== undefined &&
     slackConnected &&
     linkedCount > 0 &&
-    canCreateInvite(role, "member")
+    canInvitePeople(role)
       ? slackView
       : undefined;
   const generalWelcome = inGeneral ? (
@@ -317,7 +317,7 @@ export function ChannelPage({
       channel={channel}
       members={members}
       canPost={canPost}
-      onInviteTeammates={() => pages.show("members")}
+      onInviteTeammates={() => pages.go("invite")}
       onCreateChannel={(from) => openCreateChannel?.(from)}
       onConnectSlack={canConnectSlack ? onOpenSlackSettings : undefined}
     />

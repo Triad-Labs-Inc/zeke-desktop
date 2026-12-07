@@ -1,10 +1,20 @@
 import type { GrantableRole } from "@zeke/shared";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
-import { canCreateInvite, isSingleUseInvite } from "@zeke/shared/workspacePermissions";
-import { type FormEvent, useId, useRef, useState } from "react";
-import { formatDay, todayInputValue } from "../lib/days.ts";
+import { canCreateInvite } from "@zeke/shared/workspacePermissions";
+import { CheckIcon, CopyIcon } from "lucide-react";
+import { type FormEvent, useId, useState } from "react";
+import { formatDay } from "../lib/days.ts";
+import {
+  expiresInWords,
+  hasGuestAccessEnded,
+  inviteSummaryLine,
+  inviteUsageWord,
+} from "../lib/inviteSummary.ts";
+import { cn } from "../lib/utils.ts";
 import { inviteRoleOrder, roleName } from "../lib/roles.ts";
 import type { Invite, Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
+import { GuestEndDateField } from "./guest-end-date.tsx";
+import { RevokeInviteButton } from "./invite-revoke.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,10 +26,13 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "./ui/alert-dialog.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
+import { offTakesPointerClass } from "./ui/off-control.ts";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /** What each kind of link gives, in one line under its choice. */
 const inviteRoleLine: Record<GrantableRole, string> = {
@@ -29,10 +42,13 @@ const inviteRoleLine: Record<GrantableRole, string> = {
 };
 
 /**
- * The invite links section of the members page, for the owner and admins
+ * The "Invite links" card of the Invite page, for the owner and admins
  * (the main process loads the links only for them): create a link, the
- * link just created shown once, and the live links with Revoke. A refusal
- * or failure shows as the members notice at the top of the main area.
+ * link just created shown once, and the live copyable links (not those sent
+ * by email, which `email-invites.tsx` lists) with Regenerate and Revoke.
+ * Regenerating swaps a link for a fresh one in one call to the server, so
+ * the old one never stops working without a new one to copy. A refusal or
+ * failure shows as the members notice at the top of the main area.
  */
 export function InviteLinks({
   workspace,
@@ -41,15 +57,20 @@ export function InviteLinks({
   members,
 }: {
   workspace: WorkspaceMembers;
+  /** The live links that were not sent by email (`invite.email` empty). */
   invites: ReadonlyArray<Invite>;
   you: Member;
   members: MembersController;
 }) {
   const titleId = useId();
-  const [resentEmail, setResentEmail] = useState<string | null>(null);
+  // When the card first showed: a guest link past its end date then offers no Regenerate.
+  const [shownAt] = useState(() => Date.now());
 
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+    <section
+      aria-labelledby={titleId}
+      className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
+    >
       <div className="flex flex-col gap-1">
         <h2 id={titleId} className="font-display text-base/5 font-bold">
           Invite links
@@ -60,43 +81,40 @@ export function InviteLinks({
         </p>
       </div>
       {workspace.createdInvite === null ? (
-        <CreateInviteForm
-          workspace={workspace}
-          you={you}
-          members={members}
-          onCreateStart={() => setResentEmail(null)}
-        />
+        <CreateInviteForm workspace={workspace} you={you} members={members} />
       ) : (
         <CreatedInvite
           key={workspace.createdInvite.id}
           workspace={workspace}
           created={workspace.createdInvite}
           members={members}
+          revocable
         />
       )}
-      <h3 className="pt-3 font-medium">Live links</h3>
-      {workspace.emailEnabled === true && resentEmail !== null ? (
-        <p role="status" className="text-xs/[18px] text-muted-foreground">
-          Sent a fresh invite to {resentEmail}. The previous link no longer works.
-        </p>
-      ) : null}
-      {invites.length === 0 ? (
-        <p className="text-muted-foreground">No live links.</p>
-      ) : (
-        <ul aria-label="Live links" className="flex flex-col divide-y">
-          {invites.map((invite) => (
-            <InviteRow
-              key={invite.id}
-              invite={invite}
-              workspace={workspace}
-              you={you}
-              members={members}
-              onResent={setResentEmail}
-              onRevoked={() => setResentEmail(null)}
-            />
-          ))}
-        </ul>
-      )}
+      <div className="flex flex-col gap-2 border-t border-border pt-4">
+        <h3 className="font-medium">Live links</h3>
+        {invites.length === 0 ? (
+          <p className="text-muted-foreground">No live links.</p>
+        ) : (
+          <ul aria-label="Live links" className="flex flex-col divide-y divide-border">
+            {invites.map((invite) => (
+              <InviteLinkRow
+                key={invite.id}
+                invite={invite}
+                workspace={workspace}
+                canRegenerate={
+                  invite.forSlackPerson !== true &&
+                  canCreateInvite(you.role, invite.role) &&
+                  !hasGuestAccessEnded(invite, shownAt)
+                }
+                // The link just made shows only once: copy it before making another.
+                regenerateBlocked={workspace.createdInvite !== null}
+                members={members}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }
@@ -105,19 +123,16 @@ function CreateInviteForm({
   workspace,
   you,
   members,
-  onCreateStart,
 }: {
   workspace: WorkspaceMembers;
   you: Member;
   members: MembersController;
-  onCreateStart: () => void;
 }) {
   const choices = inviteRoleOrder.filter((role) => canCreateInvite(you.role, role));
   const [role, setRole] = useState<GrantableRole>("member");
   const [endDay, setEndDay] = useState("");
   const [pending, setPending] = useState(false);
   const roleLabelId = useId();
-  const endDayId = useId();
   const chosen = choices.includes(role) ? role : choices[0];
 
   if (chosen === undefined) {
@@ -127,13 +142,15 @@ function CreateInviteForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (pending) return;
-    onCreateStart();
     setPending(true);
     const guestEnd = chosen === "guest" && endDay !== "" ? endDay : null;
-    await members.act(() =>
-      window.zeke.createInvite(workspace.accountId, workspace.workspaceId, chosen, guestEnd),
-    );
-    setPending(false);
+    try {
+      await members.act(() =>
+        window.zeke.createInvite(workspace.accountId, workspace.workspaceId, chosen, guestEnd),
+      );
+    } finally {
+      setPending(false);
+    }
   };
 
   return (
@@ -168,17 +185,7 @@ function CreateInviteForm({
         </RadioGroup>
       </div>
       {chosen === "guest" ? (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={endDayId}>Last day of access (optional)</Label>
-          <Input
-            id={endDayId}
-            type="date"
-            min={todayInputValue()}
-            value={endDay}
-            onValueChange={setEndDay}
-            className="w-44"
-          />
-        </div>
+        <GuestEndDateField value={endDay} disabled={pending} onChange={setEndDay} />
       ) : null}
       <div>
         <Button type="submit" disabled={pending}>
@@ -190,38 +197,52 @@ function CreateInviteForm({
 }
 
 /**
- * The link just created. The server shows it only once, so this is the one
- * chance to copy it; "Done" forgets it (and then runs `onDone`: Settings ›
- * Slack › Members shows it in a dialog it closes). The main process copies
- * it, so the window never touches the clipboard.
+ * The link just created. The server shows it only once (it keeps only a
+ * hash of the code), so this is the one chance to copy it; "Done" forgets
+ * it (and then runs `onDone`: Settings › Slack › Members shows it in a
+ * dialog it closes), and Revoke, when `revocable`, stops it working. The
+ * main process copies it, so the window never touches the clipboard.
  */
 export function CreatedInvite({
   workspace,
   created,
   members,
   onDone,
+  revocable = false,
 }: {
   workspace: WorkspaceMembers;
   created: NonNullable<WorkspaceMembers["createdInvite"]>;
   members: MembersController;
   onDone?: () => void;
+  revocable?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
+  // When the card first showed: its expiry counts from then, not each render.
+  const [shownAt] = useState(() => Date.now());
   const linkId = useId();
-  const usage = isSingleUseInvite(created.role, created.forSlackPerson === true)
-    ? "It works once."
-    : "It works many times.";
+  const summary = [inviteUsageWord(created), expiresInWords(created.expiresAt, shownAt)];
+  if (created.guestAccessEndsAt !== null) {
+    summary.push(`Guest access ends ${formatDay(created.guestAccessEndsAt)}`);
+  }
 
   return (
-    <div className="flex flex-col gap-3 rounded-md border bg-muted/40 p-4">
-      <Label htmlFor={linkId}>New {roleName[created.role].toLowerCase()} link</Label>
+    <div
+      data-created-invite=""
+      className="flex flex-col gap-3 rounded-md border border-border bg-sidebar p-4"
+    >
+      <div className="flex items-center gap-2">
+        <Label htmlFor={linkId}>New {roleName[created.role].toLowerCase()} link</Label>
+        <Badge variant="tag" data-role-badge={created.role} className="bg-background">
+          {roleName[created.role]}
+        </Badge>
+      </div>
       <div className="flex gap-2">
         <Input
           id={linkId}
           readOnly
           value={created.link}
           spellCheck={false}
-          className="font-mono text-xs"
+          className="bg-background font-mono text-xs"
           onFocus={(event) => event.currentTarget.select()}
         />
         <Button
@@ -233,22 +254,18 @@ export function CreatedInvite({
             setCopied(done);
           }}
         >
-          Copy link
+          {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+          {copied ? "Copied" : "Copy link"}
         </Button>
       </div>
-      <p className="text-xs/[18px] text-muted-foreground">
-        {usage} It expires {formatDay(created.expiresAt)}
-        {created.guestAccessEndsAt === null
-          ? "."
-          : `, and the guest's access ends ${formatDay(created.guestAccessEndsAt)}.`}
-      </p>
+      <p className="text-xs/[18px] text-muted-foreground">{summary.join(" · ")}</p>
       <p className="font-medium">
         Zeke will not show this link again. Copy it before you close it.
       </p>
       <p role="status" className="text-muted-foreground empty:hidden">
         {copied ? "Link copied." : ""}
       </p>
-      <div>
+      <div className="flex items-center gap-2">
         <Button
           onClick={async () => {
             await members.act(() =>
@@ -259,125 +276,118 @@ export function CreatedInvite({
         >
           Done
         </Button>
+        {revocable ? (
+          <RevokeInviteButton
+            label="Revoke the new link"
+            title={`Revoke this ${roleName[created.role].toLowerCase()} link?`}
+            onRevoke={() =>
+              members.act(() =>
+                window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, created.id),
+              )
+            }
+          />
+        ) : null}
       </div>
     </div>
   );
 }
 
-function InviteRow({
+function InviteLinkRow({
   invite,
   workspace,
-  you,
+  canRegenerate,
+  regenerateBlocked,
   members,
-  onResent,
-  onRevoked,
 }: {
   invite: Invite;
   workspace: WorkspaceMembers;
-  you: Member;
+  canRegenerate: boolean;
+  /** Whether a link just made still waits to be copied, which Regenerate would replace. */
+  regenerateBlocked: boolean;
   members: MembersController;
-  onResent: (email: string | null) => void;
-  onRevoked: () => void;
 }) {
-  const [resending, setResending] = useState(false);
-  const resendingRef = useRef(false);
   const role = roleName[invite.role];
   const expires = formatDay(invite.expiresAt);
-  const email = invite.email ?? null;
-  const verb = email === null ? "Made" : "Sent";
-  const canResend =
-    email !== null && workspace.emailEnabled === true && canCreateInvite(you.role, invite.role);
-
-  const resend = async () => {
-    if (email === null || resendingRef.current) return;
-    resendingRef.current = true;
-    setResending(true);
-    onResent(null);
-    try {
-      const ok = await members.act(() =>
-        window.zeke.resendInvite(workspace.accountId, workspace.workspaceId, invite.id),
-      );
-      if (ok) {
-        onResent(email);
-      }
-    } finally {
-      resendingRef.current = false;
-      setResending(false);
-    }
-  };
-
+  const regenerateLabel = `Regenerate the ${role.toLowerCase()} link that expires ${expires}`;
   return (
     <li className="flex items-center gap-3 py-2.5">
       <div className="min-w-0 flex-1">
-        {email === null ? (
-          <p className="font-medium">
-            {role} link{invite.forSlackPerson === true ? " for someone in Slack" : ""}
-          </p>
-        ) : (
-          <p className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate font-medium">{email}</span>
-            <span className="shrink-0 text-xs/[18px] text-muted-foreground">{role}</span>
-          </p>
-        )}
+        <p className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-medium">{role} link</span>
+          <Badge variant="tag" data-role-badge={invite.role}>
+            {role}
+          </Badge>
+          {invite.forSlackPerson === true ? (
+            <Badge variant="tag" data-slack-person="">
+              For someone in Slack
+            </Badge>
+          ) : null}
+        </p>
         <p className="text-xs/[18px] text-muted-foreground">
+          {inviteSummaryLine(invite)}
           {invite.createdByName === null
-            ? `${verb} by someone no longer here`
-            : `${verb} by ${invite.createdByName}`}
-          {` · Expires ${expires}`}
-          {invite.guestAccessEndsAt === null
-            ? null
-            : ` · Guest access ends ${formatDay(invite.guestAccessEndsAt)}`}
+            ? " · Made by someone no longer here"
+            : ` · Made by ${invite.createdByName}`}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        {canResend ? (
-          <Button variant="ghost" aria-label={`Resend invite to ${email}`} onClick={resend}>
-            Resend
-          </Button>
-        ) : null}
-        <AlertDialog>
-          <AlertDialogTrigger
-            render={
-              <Button
-                variant="ghost"
-                disabled={resending}
-                aria-label={
-                  email === null
-                    ? `Revoke the ${role.toLowerCase()} link that expires ${expires}`
-                    : `Revoke the invite for ${email}`
-                }
-              />
-            }
-          >
-            Revoke
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {email === null
-                  ? `Revoke this ${role.toLowerCase()} link?`
-                  : `Revoke the invite for ${email}?`}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                Nobody can join with it after this. People who already joined stay.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                action={async () => {
-                  const ok = await members.act(() =>
-                    window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, invite.id),
-                  );
-                  if (ok) onRevoked();
-                  return ok;
-                }}
-              >
-                Revoke
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        {!canRegenerate ? null : regenerateBlocked ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  aria-label={regenerateLabel}
+                  disabled
+                  focusableWhenDisabled
+                  className={cn(offTakesPointerClass, "data-disabled:opacity-60")}
+                />
+              }
+            >
+              Regenerate
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Finish copying the new link first</TooltipContent>
+          </Tooltip>
+        ) : (
+          <AlertDialog>
+            <AlertDialogTrigger render={<Button variant="ghost" aria-label={regenerateLabel} />}>
+              Regenerate
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Regenerate this invite link?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  The old link will stop working and a new link will be created to copy.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  action={() =>
+                    members.act(() =>
+                      window.zeke.regenerateInvite(
+                        workspace.accountId,
+                        workspace.workspaceId,
+                        invite.id,
+                      ),
+                    )
+                  }
+                >
+                  Regenerate
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+        <RevokeInviteButton
+          label={`Revoke the ${role.toLowerCase()} link that expires ${expires}`}
+          title={`Revoke this ${role.toLowerCase()} link?`}
+          onRevoke={() =>
+            members.act(() =>
+              window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, invite.id),
+            )
+          }
+        />
       </div>
     </li>
   );

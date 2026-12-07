@@ -39,7 +39,7 @@ const sameNotInZekeShow = (one: SlackPeopleShow, other: SlackPeopleShow) =>
   one.tab === "members" && other.tab === "members" && one.filter === other.filter;
 
 /**
- * Trigger button and modal dialog on the Workspace Members page for inviting
+ * Trigger button and modal dialog on the Invite page (`invite-hub.tsx`) for inviting
  * people from the connected Slack workspace who are not in Zeke yet. Hidden
  * when email invites are off and closed; if email invites turn off while open,
  * unmounts the roster body (stopping Slack people loads) and shows one quiet

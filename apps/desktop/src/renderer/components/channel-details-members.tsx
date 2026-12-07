@@ -2,7 +2,8 @@ import type { LiveViewEncoded } from "@zeke/shared";
 import { canAddToChannel, canRemoveFromChannel } from "@zeke/shared/workspacePermissions";
 import { useId, useMemo, useRef, useState } from "react";
 import { isArchivedChannel } from "../lib/channelDirectory.ts";
-import { externalCompanyOf, matchesMemberSearch, memberNeedle } from "../lib/channelDetails.ts";
+import { externalCompanyOf } from "../lib/externalCompany.ts";
+import { directoryPeople } from "../lib/membersDirectory.ts";
 import { roleName } from "../lib/roles.ts";
 import {
   type ChannelEntry,
@@ -88,8 +89,7 @@ export function ChannelDetailsMembers({
     isInChannel: channel.isInChannel,
     isCreator: channel.isCreator,
   };
-  const needle = memberNeedle(query);
-  const matching = shown.people.filter((person) => matchesMemberSearch(person, needle));
+  const matching = directoryPeople(shown.people, "all", query);
 
   return (
     <div className="flex flex-col gap-4">

@@ -252,6 +252,13 @@ export const addCreatedInvite = (state: MembersState, created: CreatedInvite): M
   };
 };
 
+/** Drops one invite from the live links, as a regenerated link's old one is. */
+export const withoutInvite = (state: MembersState, inviteId: string): MembersState => ({
+  ...state,
+  pendingCreatedInvites: state.pendingCreatedInvites.filter((invite) => invite.id !== inviteId),
+  invites: state.invites === null ? null : state.invites.filter((invite) => invite.id !== inviteId),
+});
+
 /** Replaces the live invites list from an invite mutation (revoke or resend). */
 export const replaceInvites = (
   state: MembersState,

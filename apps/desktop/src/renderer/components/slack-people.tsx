@@ -274,7 +274,7 @@ export function SlackMembers({
 
 /**
  * The link "Invite to Zeke" / "Copy link" made for a member in Slack, to copy
- * once (the members page's own `CreatedInvite`, which says it works once from
+ * once (the Invite page's own `CreatedInvite`, which says it is single-use from
  * the link's own `forSlackPerson`), or why it could not be made: only a link
  * the members view holds that it did not hold before the press is this one,
  * since a refused create leaves the view as it was.

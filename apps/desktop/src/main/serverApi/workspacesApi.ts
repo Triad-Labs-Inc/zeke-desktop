@@ -41,6 +41,7 @@ import {
   workspaceEmojiItemPath,
   workspaceEmojiPath,
   workspaceInvitePath,
+  workspaceInviteRegeneratePath,
   workspaceInviteResendPath,
   workspaceInvitesPath,
   workspaceLinkPreviewsPath,
@@ -289,6 +290,16 @@ export interface WorkspacesApi {
     workspaceId: string,
     people: ReadonlyArray<NewSlackInvite>,
   ): Effect.Effect<SlackInvitesSent, MembersCallFailure>;
+
+  /**
+   * Swaps a live copyable link for a fresh one in one write, at
+   * `POST …/invites/<id>/regenerate`; answers the new link, as creating does.
+   */
+  regenerateInvite(
+    token: string,
+    workspaceId: string,
+    inviteId: string,
+  ): Effect.Effect<CreatedInvite, MembersCallFailure>;
 
   /** Manually resends a live email invite, at `POST …/invites/<id>/resend`. */
   resendInvite(
@@ -673,6 +684,14 @@ export const makeWorkspacesApi = ({
           decodeSlackInvitesSent,
         );
       }),
+
+    regenerateInvite: (token, workspaceId, inviteId) =>
+      sendReadingRefusals(
+        workspaceInviteRegeneratePath(workspaceId, inviteId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace, noSuchInvite],
+        decodeCreatedInvite,
+      ),
 
     resendInvite: (token, workspaceId, inviteId) =>
       sendReadingRefusals(

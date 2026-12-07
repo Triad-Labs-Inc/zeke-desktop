@@ -50,6 +50,9 @@ import { Workspaces } from "./Workspaces.ts";
  *   sends single-use email invites to Slack roster people and answers `SlackInvitesSent`.
  * - `POST invites/<inviteId>/resend`: revokes the old live email invite,
  *   sends a fresh single-use link, and answers `InviteResent`.
+ * - `POST invites/<inviteId>/regenerate`: revokes a live copyable link and
+ *   makes one like it in the same write; answers the `CreatedInvite`, as
+ *   `POST invites` does.
  * - `DELETE invites/<inviteId>`: answers the `InviteList` without it. No
  *   body, but `content-type: application/json` (see `jsonRoutes.ts`).
  *
@@ -267,6 +270,19 @@ export const resendInvite = (rawWorkspaceId: string, rawInviteId: string) =>
     );
   });
 
+/** `POST /api/workspaces/<id>/invites/<inviteId>/regenerate`. */
+export const regenerateInvite = (rawWorkspaceId: string, rawInviteId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+    yield* requireJsonContentType;
+    const { invite, link } = yield* (yield* Invites).regenerate(member, rawInviteId);
+    return yield* encodeCreatedInvite(
+      { _tag: "CreatedInvite", ...toInviteFields(invite), link },
+      privateResponse,
+    );
+  });
+
 /** Matches routes under `/api/workspaces/<workspaceId>/invites`. */
 export const routeWorkspaceInvites = (
   method: string,
@@ -296,6 +312,9 @@ export const routeWorkspaceInvites = (
   }
   if (second === "resend" && method === "POST") {
     return answerFailures(resendInvite(workspaceId, decodeSegment(first)));
+  }
+  if (second === "regenerate" && method === "POST") {
+    return answerFailures(regenerateInvite(workspaceId, decodeSegment(first)));
   }
   return undefined;
 };

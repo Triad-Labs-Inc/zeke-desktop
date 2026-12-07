@@ -146,7 +146,7 @@ describe("The members page", () => {
       "AAda Lovelaceu-owner@test.invalidOwner",
       "CCharles Babbageu-admin@test.invalidAdmin",
       "MMary SomervilleYouu-member@test.invalidMember",
-      "AAlan Turingu-guest@test.invalidAccess ends 12 Dec 2026Guest",
+      "AAlan TuringGuestu-guest@test.invalidAccess ends 12 Dec 2026Guest",
     ]);
   });
 
@@ -560,170 +560,202 @@ describe("Managing people", () => {
   });
 });
 
-/** The create form's role choices, each with its line. */
-const roleChoices = () =>
-  within(screen.getByRole("radiogroup", { name: "Role" }))
-    .getAllByRole("radio")
-    .map((radio) => radio.closest("label")?.textContent);
+const filters = () => screen.getByRole("group", { name: "Filter by role" });
+const shownNames = () =>
+  within(screen.getByRole("list", { name: "People" }))
+    .getAllByRole("listitem")
+    .map((row) => row.querySelector(".font-medium")?.textContent);
 
-describe("Invite links", () => {
-  it("offers the owner member, guest and admin links, each said plainly", async () => {
-    stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("owner") });
+describe("The directory", () => {
+  it("counts each role in its pill and shows only that role when pressed", async () => {
+    stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("member") });
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    expect(await screen.findByRole("heading", { name: "Invite links" })).toBeTruthy();
     expect(
-      screen.getByText(
-        "Anyone with a link can join. Every link stops working 7 days after it is made.",
-      ),
-    ).toBeTruthy();
-    expect(roleChoices()).toEqual([
-      "MemberJoins as a full member. The link works many times, for anyone who has it.",
-      "GuestSees only the channels they are invited to. The link works once.",
-      "AdminCan invite, remove and manage people. The link works once.",
-    ]);
+      within(filters())
+        .getAllByRole("button")
+        .map((pill) => pill.textContent),
+    ).toEqual(["All4 (4)", "Owner1 (1)", "Admin1 (1)", "Member1 (1)", "Guest1 (1)"]);
+    const all = within(filters()).getByRole("button", { name: /^All/ });
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+
+    await user.click(within(filters()).getByRole("button", { name: /^Guest/ }));
+    expect(shownNames()).toEqual(["Alan Turing"]);
+    expect(all.getAttribute("aria-pressed")).toBe("false");
+    await user.click(all);
+    expect(shownNames()).toHaveLength(4);
   });
 
-  it("offers an admin member and guest links only", async () => {
+  it("searches by name, email, role and a guest's company, and Clear search empties it", async () => {
+    const withCompany = membersAs("owner");
+    stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      members: {
+        ...withCompany,
+        workspace: withCompany.workspace && {
+          ...withCompany.workspace,
+          members: withCompany.workspace.members.map((member) =>
+            member.role === "guest" ? { ...member, email: "alan@bletchley.co.uk" } : member,
+          ),
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    const search = screen.getByRole("searchbox", { name: "Search people" });
+
+    await user.type(search, "babb");
+    expect(shownNames()).toEqual(["Charles Babbage"]);
+    await user.clear(search);
+    await user.type(search, "u-member@");
+    expect(shownNames()).toEqual(["Mary Somerville"]);
+    await user.clear(search);
+    await user.type(search, "admin");
+    expect(shownNames()).toEqual(["Charles Babbage"]);
+    await user.clear(search);
+    await user.type(search, "bletchley");
+    expect(shownNames()).toEqual(["Alan Turing"]);
+
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(search instanceof HTMLInputElement && search.value).toBe("");
+    expect(shownNames()).toHaveLength(4);
+  });
+
+  it("shows a guest's Guest badge and company, and never a raw id", async () => {
+    const withCompany = membersAs("owner");
+    stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      members: {
+        ...withCompany,
+        workspace: withCompany.workspace && {
+          ...withCompany.workspace,
+          members: withCompany.workspace.members.map((member) =>
+            member.role === "guest" ? { ...member, email: "alan@bletchley.co.uk" } : member,
+          ),
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    const row = await rowOf("Alan Turing");
+    expect(row.querySelector('[data-role-badge="guest"]')?.textContent).toBe("Guest");
+    expect(row.querySelector("[data-company]")?.textContent).toBe("bletchley.co.uk");
+    // Members' companies are never guessed.
+    expect((await rowOf("Mary Somerville")).querySelector("[data-company]")).toBeNull();
+    expect(screen.getByRole("list", { name: "People" }).textContent).not.toContain("u-guest");
+  });
+
+  it("says when nobody matches, and Clear filters shows everyone again", async () => {
+    stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("member") });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    await user.click(within(filters()).getByRole("button", { name: /^Guest/ }));
+    await user.type(screen.getByRole("searchbox", { name: "Search people" }), "babbage");
+    expect(screen.queryByRole("list", { name: "People" })).toBeNull();
+    expect(screen.getByText("Nobody matches “babbage”.").getAttribute("role")).toBe("status");
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(shownNames()).toHaveLength(4);
+    expect(
+      within(filters()).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("keeps the owner's row read-only with an Owner badge, even for an admin", async () => {
     stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("admin") });
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    await screen.findByRole("heading", { name: "Invite links" });
-    expect(roleChoices().map((text) => text?.split("Joins")[0]?.split("Sees")[0])).toEqual([
-      "Member",
-      "Guest",
-    ]);
+    const owner = await rowOf("Ada Lovelace");
+    expect(owner.querySelector('[data-role-badge="owner"]')?.textContent).toBe("Owner");
+    expect(within(owner).queryByRole("combobox")).toBeNull();
+    // Nor does the admin change their own role.
+    expect(within(await rowOf("Charles Babbage")).queryByRole("combobox")).toBeNull();
   });
 
-  it("creates a guest link with an end date, shows it once, copies it, and forgets it on Done", async () => {
-    const created = membersAs("owner", {
-      createdInvite: {
-        id: "00000000-0000-4000-8000-0000000000a3",
-        role: "guest",
-        createdAt: "2026-11-27T12:00:00.000Z",
-        expiresAt: "2026-12-04T12:00:00.000Z",
-        guestAccessEndsAt: "2026-12-31T12:00:00.000Z",
-        createdByName: "Ada Lovelace",
-        link: "http://localhost:1337/invite#abc",
-      },
-    });
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: engineSelected,
-      members: membersAs("owner"),
-      answerMembers: { createInvite: created, dismissInviteLink: membersAs("owner") },
-    });
+  it("holds the role picker while a change is on its way", async () => {
+    stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("owner") });
+    let answer: ((view: MembersViewEncoded) => void) | undefined;
+    vi.spyOn(window.zeke, "changeMemberRole").mockImplementation(
+      () =>
+        new Promise<MembersViewEncoded>((resolve) => {
+          answer = resolve;
+        }),
+    );
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    const group = await screen.findByRole("radiogroup", { name: "Role" });
-    expect(screen.queryByLabelText("Last day of access (optional)")).toBeNull();
-    await user.click(within(group).getByText("Guest"));
-    expect(screen.getByLabelText("Last day of access (optional)").getAttribute("min")).toBe(
-      todayInputValue(),
-    );
-    await user.type(screen.getByLabelText("Last day of access (optional)"), "2026-12-31");
-    await user.click(screen.getByRole("button", { name: "Create link" }));
-    expect(zeke.memberCalls).toEqual([
-      { name: "createInvite", arguments: [adaAccount.id, engine.id, "guest", "2026-12-31"] },
-    ]);
+    const picker = await screen.findByRole("combobox", { name: "Role of Mary Somerville" });
+    await user.click(picker);
+    await user.click(await screen.findByRole("option", { name: "Guest" }));
+    await waitFor(() => expect(picker.getAttribute("aria-busy")).toBe("true"));
+    expect(picker.textContent).toBe("Guest");
+    expect(picker.hasAttribute("disabled") || picker.hasAttribute("data-disabled")).toBe(true);
 
-    const link = await screen.findByLabelText("New guest link");
-    expect(link instanceof HTMLInputElement && link.value).toBe("http://localhost:1337/invite#abc");
-    expect(
-      screen.getByText("Zeke will not show this link again. Copy it before you close it."),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        "It works once. It expires 4 Dec 2026, and the guest's access ends 31 Dec 2026.",
+    act(() => answer?.({ ...membersAs("owner"), notice: "Only the owner can do that." }));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Role of Mary Somerville" }).textContent).toBe(
+        "Member",
       ),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Create link" })).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Copy link" }));
-    expect(zeke.memberCalls.at(-1)).toEqual({
-      name: "copyInviteLink",
-      arguments: [adaAccount.id, engine.id],
-    });
-    expect((await screen.findByText("Link copied.")).getAttribute("role")).toBe("status");
-
-    await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(zeke.memberCalls.at(-1)).toEqual({
-      name: "dismissInviteLink",
-      arguments: [adaAccount.id, engine.id],
-    });
-    expect(await screen.findByRole("button", { name: "Create link" })).toBeTruthy();
-    expect(screen.queryByText("http://localhost:1337/invite#abc")).toBeNull();
-  });
-
-  it("sends no end date for a member link, even after one was typed for a guest", async () => {
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: engineSelected,
-      members: membersAs("admin"),
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    await openMembers(user);
-    const group = await screen.findByRole("radiogroup", { name: "Role" });
-    await user.click(within(group).getByText("Guest"));
-    await user.type(screen.getByLabelText("Last day of access (optional)"), "2026-12-31");
-    await user.click(within(group).getByText("Member"));
-    await user.click(screen.getByRole("button", { name: "Create link" }));
-    expect(zeke.memberCalls).toEqual([
-      { name: "createInvite", arguments: [adaAccount.id, engine.id, "member", null] },
-    ]);
-  });
-
-  it("lists the live links and revokes one only after the confirmation", async () => {
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: engineSelected,
-      members: membersAs("owner"),
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    await openMembers(user);
-    const live = await screen.findByRole("list", { name: "Live links" });
-    expect(
-      within(live)
-        .getAllByRole("listitem")
-        .map((row) => row.firstChild?.textContent),
-    ).toEqual([
-      "Member linkMade by Ada Lovelace · Expires 4 Dec 2026",
-      "Guest linkMade by someone no longer here · Expires 4 Dec 2026 · Guest access ends 31 Dec 2026",
-    ]);
-    const revoke = within(live).getByRole("button", {
-      name: "Revoke the guest link that expires 4 Dec 2026",
-    });
-    await user.click(revoke);
-    const confirm = await screen.findByRole("alertdialog", { name: "Revoke this guest link?" });
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(zeke.memberCalls).toEqual([]);
-    await waitFor(() => expect(document.activeElement).toBe(revoke));
-
-    await user.click(revoke);
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }),
     );
-    expect(zeke.memberCalls).toEqual([
-      { name: "revokeInvite", arguments: [adaAccount.id, engine.id, guestLink.id] },
-    ]);
-    expect(confirm).toBeTruthy();
   });
+});
 
-  it("says when there are no live links", async () => {
+describe("The Members page's Invite people", () => {
+  it.each(["owner", "admin"] as const)("is offered to the %s and opens Invite", async (role) => {
     stubZeke({
       view: oneAccount,
-      workspaces: engineSelected,
-      members: membersAs("owner", { invites: [] }),
+      workspaces: {
+        ...engineSelected,
+        accounts: [
+          {
+            accountId: adaAccount.id,
+            status: "loaded",
+            workspaces: [{ ...engine, role }, notes],
+          },
+        ],
+      },
+      members: membersAs(role),
     });
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    expect(await screen.findByText("No live links.")).toBeTruthy();
+    expect(screen.getByText("4 people")).toBeTruthy();
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", { name: "Invite people" }),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Invite links" })).toBeTruthy();
+  });
+
+  it.each(["member", "guest"] as const)("is hidden from a %s", async (role) => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: {
+        ...emptyWorkspaces,
+        accounts: [
+          {
+            accountId: adaAccount.id,
+            status: "loaded",
+            workspaces: [{ ...engine, role }, notes],
+          },
+        ],
+        selected: { accountId: adaAccount.id, workspaceId: engine.id },
+      },
+      members: membersAs(role),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    expect(await screen.findByRole("list", { name: "People" })).toBeTruthy();
+    expect(
+      within(screen.getByRole("main")).queryByRole("button", { name: "Invite people" }),
+    ).toBeNull();
   });
 });

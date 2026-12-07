@@ -1,5 +1,5 @@
 import type { UnreadViewEncoded } from "@zeke/shared";
-import { canCreateInvite } from "@zeke/shared/workspacePermissions";
+import { canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -87,7 +87,7 @@ export function WorkspaceMenu({
   const email = accounts.view?.accounts.find((account) => account.id === selected.accountId)?.email;
   const iconOf = (entry: AccountWorkspace) =>
     workspaceIconSrc(accounts.view, entry.accountId, entry.workspace);
-  const canInvite = canCreateInvite(selected.workspace.role, "member");
+  const canInvite = canInvitePeople(selected.workspace.role);
   const openWorkspaceSettings = () =>
     settings.open(firstWorkspaceSectionFor(selected.workspace.role) ?? "general");
   const pick = (entry: AccountWorkspace) => {
@@ -174,7 +174,7 @@ export function WorkspaceMenu({
           Workspace settings
         </DropdownMenuItem>
         {canInvite ? (
-          <DropdownMenuItem onSelect={() => pages.go("members")}>
+          <DropdownMenuItem onSelect={() => pages.go("invite")}>
             <UserPlusIcon aria-hidden="true" className="text-muted-foreground" />
             Invite teammates
           </DropdownMenuItem>

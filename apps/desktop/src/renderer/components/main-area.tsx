@@ -16,11 +16,13 @@ import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
+import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
+import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
 
 /**
- * The main column: the selected workspace's members page, its Inbox,
+ * The main column: the selected workspace's Members or Invite page, its Inbox,
  * Browse channels (`ChannelBrowsePage`), or its selected channel's page,
  * as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
@@ -213,26 +215,26 @@ export function MainArea({
         );
       case "members":
         return (
-          <main className="flex min-w-0 flex-1 flex-col bg-background">
-            <Header title="Members" />
-            <div className="flex-1 overflow-y-auto px-6 py-6">
-              <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-                {notices}
-                <MembersPage
-                  entry={selected}
-                  members={members}
-                  channels={channels}
-                  pages={pages}
-                  live={live}
-                  slack={slack}
-                  unsentCounts={messages.view?.unsentCounts}
-                  unsentUnchecked={
-                    messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false
-                  }
-                />
-              </div>
-            </div>
-          </main>
+          <MembersPage
+            entry={selected}
+            members={members}
+            channels={channels}
+            pages={pages}
+            live={live}
+            unsentCounts={messages.view?.unsentCounts}
+            unsentUnchecked={messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false}
+            notices={notices}
+          />
+        );
+      case "invite":
+        return (
+          <InvitePage
+            entry={selected}
+            members={members}
+            slack={slack}
+            pages={pages}
+            notices={notices}
+          />
         );
     }
   }
@@ -240,7 +242,7 @@ export function MainArea({
   // Settings is open over this column, which then stays hidden.
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      <Header title="Zeke" />
+      <PageHeader title="Zeke" />
     </main>
   );
 }
@@ -266,21 +268,11 @@ function useFocusAfterSearch(page: WorkspacePageController["page"]) {
 function QuietPage({ title, line, notices }: { title: string; line: string; notices: ReactNode }) {
   return (
     <main aria-label={title} className="flex min-w-0 flex-1 flex-col bg-background">
-      <Header title={title} />
+      <PageHeader title={title} />
       <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
         {notices}
         <p className="max-w-sm text-center text-sm/5 text-muted-foreground">{line}</p>
       </div>
     </main>
-  );
-}
-
-function Header({ title }: { title: string }) {
-  return (
-    <header className="flex h-12 shrink-0 items-center border-b px-6">
-      <h1 title={title} className="truncate font-display text-base/5 font-bold">
-        {title}
-      </h1>
-    </header>
   );
 }

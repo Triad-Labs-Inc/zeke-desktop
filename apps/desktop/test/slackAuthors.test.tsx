@@ -306,8 +306,8 @@ describe("messages from Slack", () => {
     await user.click(within(asOwner.items[0]!).getByRole("button", { name: "Dana Okafor" }));
     const ownerCard = await screen.findByRole("dialog", { name: "Dana Okafor" });
     await user.click(within(ownerCard).getByRole("button", { name: "Invite to Zeke" }));
-    // The Members page, where invite links are made.
-    await screen.findByRole("heading", { name: "Members" });
+    // The Invite page, where invite links are made.
+    await screen.findByRole("heading", { level: 1, name: "Invite people" });
   });
 
   it("says the name is expanded while its card is open, and gives the focus back to the name, also when the picture opened it", async () => {

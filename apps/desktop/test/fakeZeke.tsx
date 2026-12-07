@@ -296,6 +296,7 @@ type MembersCall =
   | "sendEmailInvites"
   | "sendSlackInvites"
   | "resendInvite"
+  | "regenerateInvite"
   | "revokeInvite"
   | "copyInviteLink"
   | "dismissInviteLink";
@@ -950,6 +951,8 @@ export function stubZeke(
       respondMembers("sendSlackInvites", accountId, workspaceId, people),
     resendInvite: (accountId, workspaceId, inviteId) =>
       respondMembers("resendInvite", accountId, workspaceId, inviteId),
+    regenerateInvite: (accountId, workspaceId, inviteId) =>
+      respondMembers("regenerateInvite", accountId, workspaceId, inviteId),
     revokeInvite: (accountId, workspaceId, inviteId) =>
       respondMembers("revokeInvite", accountId, workspaceId, inviteId),
     copyInviteLink: (accountId, workspaceId) =>

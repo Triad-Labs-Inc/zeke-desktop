@@ -19,6 +19,7 @@ import {
   listLiveWorkspaceInvites,
   listWorkspacesOf,
   NotAWorkspaceMember,
+  regenerateWorkspaceInvite,
   removeWorkspaceMember,
   resendWorkspaceInvite,
   revokeFailedEmailInvites,
@@ -462,6 +463,162 @@ describe("revokeWorkspaceInvite", () => {
             workspaceName: "Team",
             role: "member",
           });
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** Whether the invite row was revoked, straight from the table. */
+const isRevoked = (inviteId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ revokedAt: workspaceInvites.revokedAt })
+      .from(workspaceInvites)
+      .where(eq(workspaceInvites.id, inviteId));
+    return row?.revokedAt !== null;
+  });
+
+describe("regenerateWorkspaceInvite", () => {
+  it.live(
+    "swaps a live link for one with the same role and end date, in one write",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.memberOf(team.admin);
+          const endsAt = inAnHour();
+          const old = yield* inviteAsOwner(team, "guest", endsAt);
+
+          const codeHash = newCodeHash();
+          const fresh = yield* regenerateWorkspaceInvite(admin, { inviteId: old.id, codeHash });
+          assert.notStrictEqual(fresh.id, old.id);
+          assert.strictEqual(fresh.role, "guest");
+          assert.strictEqual(fresh.guestAccessEndsAt?.getTime(), endsAt.getTime());
+          assert.strictEqual(fresh.email, null);
+          assert.strictEqual(fresh.slackPersonId, null);
+          assert.strictEqual(fresh.createdByName, "admin");
+
+          // The old code stops working at once; the new one works.
+          assert.instanceOf(yield* Effect.flip(findInviteByCodeHash(old.codeHash)), InviteNotValid);
+          assert.strictEqual((yield* findInviteByCodeHash(codeHash)).role, "guest");
+          const live = yield* listLiveWorkspaceInvites(admin);
+          assert.deepStrictEqual(
+            live.map((invite) => invite.id),
+            [fresh.id],
+          );
+
+          // Regenerating the old link again finds nothing to swap.
+          assert.instanceOf(
+            yield* Effect.flip(
+              regenerateWorkspaceInvite(admin, { inviteId: old.id, codeHash: newCodeHash() }),
+            ),
+            WorkspaceInviteNotFound,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "follows canCreateInvite: an admin cannot regenerate the owner's admin link",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const adminLink = yield* inviteAsOwner(team, "admin");
+          const memberLink = yield* inviteAsOwner(team, "member");
+          const admin = yield* team.memberOf(team.admin);
+          assert.instanceOf(
+            yield* Effect.flip(
+              regenerateWorkspaceInvite(admin, { inviteId: adminLink.id, codeHash: newCodeHash() }),
+            ),
+            WorkspaceRoleNotAllowed,
+          );
+          for (const actor of [team.member, team.guest]) {
+            assert.instanceOf(
+              yield* Effect.flip(
+                regenerateWorkspaceInvite(yield* team.memberOf(actor), {
+                  inviteId: memberLink.id,
+                  codeHash: newCodeHash(),
+                }),
+              ),
+              WorkspaceRoleNotAllowed,
+            );
+          }
+          assert.isFalse(yield* isRevoked(adminLink.id));
+          assert.isFalse(yield* isRevoked(memberLink.id));
+
+          const owner = yield* team.memberOf(team.owner);
+          const fresh = yield* regenerateWorkspaceInvite(owner, {
+            inviteId: adminLink.id,
+            codeHash: newCodeHash(),
+          });
+          assert.strictEqual(fresh.role, "admin");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses email invites, Slack-person links and dead links without revoking anything",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const owner = yield* team.memberOf(team.owner);
+          const drizzle = drizzleOf(yield* Database);
+
+          const emailed = yield* createWorkspaceEmailInvites(owner, {
+            role: "member",
+            guestAccessEndsAt: null,
+            recipients: [{ email: "someone@example.com", codeHash: newCodeHash() }],
+          });
+          const [emailInvite] = emailed.created;
+          assert.isDefined(emailInvite);
+
+          const forSlack = yield* inviteAsOwner(team, "member");
+          yield* drizzle
+            .update(workspaceInvites)
+            .set({ slackPersonId: crypto.randomUUID() })
+            .where(eq(workspaceInvites.id, forSlack.id));
+
+          // A guest link whose end date passed after it was made.
+          const pastEnd = yield* inviteAsOwner(team, "guest", inAnHour());
+          yield* drizzle
+            .update(workspaceInvites)
+            .set({ guestAccessEndsAt: aMinuteAgo() })
+            .where(eq(workspaceInvites.id, pastEnd.id));
+
+          const revoked = yield* inviteAsOwner(team, "member");
+          yield* revokeWorkspaceInvite(owner, revoked.id);
+
+          for (const inviteId of [
+            emailInvite.id,
+            forSlack.id,
+            pastEnd.id,
+            crypto.randomUUID(),
+            "not-a-uuid",
+          ]) {
+            assert.instanceOf(
+              yield* Effect.flip(
+                regenerateWorkspaceInvite(owner, { inviteId, codeHash: newCodeHash() }),
+              ),
+              WorkspaceInviteNotFound,
+              inviteId,
+            );
+          }
+          assert.instanceOf(
+            yield* Effect.flip(
+              regenerateWorkspaceInvite(owner, { inviteId: revoked.id, codeHash: newCodeHash() }),
+            ),
+            WorkspaceInviteNotFound,
+          );
+          for (const inviteId of [emailInvite.id, forSlack.id, pastEnd.id]) {
+            assert.isFalse(yield* isRevoked(inviteId), inviteId);
+          }
+          assert.strictEqual((yield* listLiveWorkspaceInvites(owner)).length, 2);
         }),
       ),
     timeout,

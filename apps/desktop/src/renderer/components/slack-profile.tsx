@@ -57,7 +57,7 @@ export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null => 
 };
 
 /**
- * What the profile card's "Invite to Zeke" does (shows the Members page,
+ * What the profile card's "Invite to Zeke" does (shows the Invite page,
  * where invite links are made): the app shell sets it for someone who may
  * make an invite, else `null`, and the card then has no such button.
  */

@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  createdDateWords,
-  externalCompanyOf,
-  matchesMemberSearch,
-  memberNeedle,
-} from "../src/renderer/lib/channelDetails.ts";
+import { createdDateWords } from "../src/renderer/lib/channelDetails.ts";
+import { externalCompanyOf } from "../src/renderer/lib/externalCompany.ts";
 
 describe("A guest's company", () => {
   it.each([
@@ -18,21 +14,6 @@ describe("A guest's company", () => {
     ["no-at-sign", null],
   ])("reads %s as %s", (email, company) => {
     expect(externalCompanyOf(email)).toBe(company);
-  });
-});
-
-describe("The Members tab's search", () => {
-  const grace = { name: "Grace Hopper", email: "grace@navy.mil", role: "admin" as const };
-
-  it("matches by name, email or role, ignoring case and spaces around it", () => {
-    expect(matchesMemberSearch(grace, memberNeedle("  HOPPER "))).toBe(true);
-    expect(matchesMemberSearch(grace, memberNeedle("navy"))).toBe(true);
-    expect(matchesMemberSearch(grace, memberNeedle("Admin"))).toBe(true);
-    expect(matchesMemberSearch(grace, memberNeedle("guest"))).toBe(false);
-  });
-
-  it("matches everyone when the search is blank", () => {
-    expect(matchesMemberSearch(grace, memberNeedle("   "))).toBe(true);
   });
 });
 
