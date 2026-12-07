@@ -165,7 +165,7 @@ describe("the statements on message rows", () => {
           );
           assert.notInclude(text, "TEMP B-TREE", `${name}: ${text}`);
         }
-        if (name === "seenById") {
+        if (name === "seenById" || name === "followById") {
           assert.include(text, "messages_thread_parent_idx", `${name}: ${text}`);
         }
         if (name === "replyExcerpts") {
@@ -177,6 +177,7 @@ describe("the statements on message rows", () => {
             "parent",
             "summaryForward",
             "seenForward",
+            "seenFromServer",
             "setKnownFrom",
             "summaryIn",
             "applyChange",
@@ -507,6 +508,77 @@ describe("a thread's repliers and what the person has seen of it", () => {
     database.saveThreadSeen(engine, generalId, parent.id, 6);
     database.saveThreadSeen(engine, generalId, parent.id, 2);
     assert.deepInclude(threadNow(), { lastSeenSequence: 6 });
+    database.close();
+  });
+
+  it("keeps an unfollow, and a follow again, across reads", () => {
+    const { database } = openFile();
+    const parent = written(2);
+    const withSummary = (seen: number, following: boolean): PlacedMessage => ({
+      ...parent,
+      thread: {
+        replyCount: 3,
+        lastReplyAt: written(5).createdAt,
+        lastReplySequence: 5,
+        recentRepliers: [],
+        following,
+        lastSeenSequence: seen,
+      },
+    });
+    const threadNow = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).find(
+        (entry) => entry.id === parent.id,
+      )?.thread;
+    database.saveMessages(engine, generalId, feed([written(1), withSummary(4, true)], 0));
+    assert.deepInclude(threadNow(), { following: true, lastSeenSequence: 4 });
+    // Unfollowed here, or on another computer: off, read back off.
+    database.saveThreadFollow(engine, generalId, parent.id, false, 0);
+    assert.deepInclude(threadNow(), { following: false, lastSeenSequence: 4 });
+    // Followed again: on, and seen up to the thread's last reply.
+    database.saveThreadFollow(engine, generalId, parent.id, true, 5);
+    assert.deepInclude(threadNow(), { following: true, lastSeenSequence: 5 });
+    // A server answer says what it says: unfollowed elsewhere is off, the
+    // seen position never back.
+    database.saveMessages(engine, generalId, feed([withSummary(0, false)], 1));
+    assert.deepInclude(threadNow(), { following: false, lastSeenSequence: 5 });
+    database.saveMessages(engine, generalId, feed([withSummary(5, true)], 1));
+    assert.deepInclude(threadNow(), { following: true, lastSeenSequence: 5 });
+    database.close();
+  });
+
+  it("never follows again from a seen position that lands after an unfollow", () => {
+    const { database } = openFile();
+    const parent = written(2);
+    const threadNow = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).find(
+        (entry) => entry.id === parent.id,
+      )?.thread;
+    database.saveMessages(
+      engine,
+      generalId,
+      feed(
+        [
+          written(1),
+          {
+            ...parent,
+            thread: {
+              replyCount: 3,
+              lastReplyAt: written(5).createdAt,
+              lastReplySequence: 5,
+              recentRepliers: [],
+              following: true,
+              lastSeenSequence: 3,
+            },
+          },
+        ],
+        0,
+      ),
+    );
+    // A mark is in flight when the person unfollows; its answer, and
+    // another computer's `ThreadRead`, land after.
+    database.saveThreadFollow(engine, generalId, parent.id, false, 0);
+    database.saveThreadSeen(engine, generalId, parent.id, 5);
+    assert.deepInclude(threadNow(), { following: false, lastSeenSequence: 3 });
     database.close();
   });
 });

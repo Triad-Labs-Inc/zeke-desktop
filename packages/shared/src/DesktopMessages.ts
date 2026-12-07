@@ -713,6 +713,20 @@ export const OpenThreadView = Schema.Struct({
    * Delete work on them as on the channel's unsent messages.
    */
   unsent: Schema.Array(UnsentMessageView),
+  /**
+   * The person's seen position when the thread opened with replies new to
+   * them: the window's "NEW" line sits above the first reply past it that
+   * someone else wrote, and stays there while marking it seen moves the
+   * position on. `null` for none; it starts over when the thread opens
+   * again.
+   */
+  newAfterSequence: Schema.NullOr(Schema.Int),
+  /**
+   * Whether the person follows the thread now: its summary's word, or for
+   * a parent with no reply yet, their follow or unfollow since it opened,
+   * else whether they wrote it.
+   */
+  following: Schema.Boolean,
 });
 
 export type OpenThreadView = typeof OpenThreadView.Type;

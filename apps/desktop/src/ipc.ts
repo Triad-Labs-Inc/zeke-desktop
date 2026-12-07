@@ -30,6 +30,7 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  ShownPage,
   MatchSlackPersonRequest,
   SlackConnectPurpose,
   SlackLinkChoicesView,
@@ -41,6 +42,9 @@ import type {
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
+import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
+
+export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
 
 /** IPC channel names shared by the main process and the preload script. */
@@ -197,7 +201,7 @@ export const IpcChannel = {
   /** Main to window: the selected workspace's connection, presence or typing changed. */
   liveChanged: "live:changed",
   getUnread: "unread:get",
-  reportChannelPageShown: "unread:report-channel-page-shown",
+  reportShownPage: "unread:report-shown-page",
   setChannelNotify: "unread:set-channel-notify",
   markUnread: "unread:mark-unread",
   copyMessageLink: "message-links:copy",
@@ -265,6 +269,7 @@ export const IpcChannel = {
   setSidebarWidth: "window:set-sidebar-width",
   /** Main to window: open Settings at the section named, from the menu's Settings…. */
   openSettings: "settings:open",
+  ...ThreadsIpcChannel,
 } as const;
 
 /**
@@ -442,7 +447,7 @@ export type LiveChannel = (typeof liveChannels)[number];
 /** The channels the window invokes for unread marks, like `accountsChannels`. */
 export const unreadChannels = [
   IpcChannel.getUnread,
-  IpcChannel.reportChannelPageShown,
+  IpcChannel.reportShownPage,
   IpcChannel.setChannelNotify,
   IpcChannel.markUnread,
 ] as const;
@@ -636,7 +641,7 @@ export interface SlackInviteInput {
  * so do messages calls: a message typed in one channel is never sent to
  * another.
  */
-export interface ZekeApi {
+export interface ZekeApi extends ThreadsZekeApi {
   getHealthReport(): Promise<HealthReportEncoded>;
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
@@ -1463,12 +1468,14 @@ export interface ZekeApi {
    */
   getUnread(): Promise<UnreadViewEncoded>;
   /**
-   * Whether the window shows the selected channel's page, rather than
-   * another page of the workspace (Members): the main process marks a
-   * channel read only while its page is shown, and the window has focus,
-   * which the main process learns from Electron itself. Answers nothing.
+   * What the window shows (`ShownPage`): the selected channel's page,
+   * only its open thread (Home's Threads view), or another page of the
+   * workspace (Members). The main process marks a channel read only while
+   * its page is shown, and the open thread seen while it or the channel's
+   * page is, with the window focused, which the main process learns from
+   * Electron itself. Answers nothing.
    */
-  reportChannelPageShown(shown: boolean): Promise<void>;
+  reportShownPage(page: ShownPage): Promise<void>;
   /**
    * Sets the person's own notification setting for a channel or
    * conversation of the workspace on screen. It shows at once in the

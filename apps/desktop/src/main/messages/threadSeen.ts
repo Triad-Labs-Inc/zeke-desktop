@@ -1,7 +1,12 @@
 import type { MessageViewEncoded } from "@zeke/shared";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import type { MessagesState } from "./messagesState.ts";
-import { summarySeenTo, withThreadSeen } from "./messageViews.ts";
+import {
+  summaryFollowed,
+  summarySeenTo,
+  withThreadFollowed,
+  withThreadSeen,
+} from "./messageViews.ts";
 
 /**
  * Marking the open thread seen: the rules, as pure functions over the
@@ -32,6 +37,14 @@ import { summarySeenTo, withThreadSeen } from "./messageViews.ts";
  *   thread opened. Never a loop (`blockedThreadMarks`).
  * - Seen positions only move forward, whatever says so: a read of the
  *   server, the mark's answer, or another computer's live notice.
+ * - Where the window's "NEW" line goes in the thread is decided once, at
+ *   the first settle that finds it loaded, by the very facts a mark waits
+ *   for, so always before the first mark moves the seen position on
+ *   ({@link withNewLineDecided}): the line stays at the unread boundary
+ *   while the person reads, and starts over when the thread opens again.
+ * - Following or unfollowing a thread, here or on another computer, says
+ *   whether the person follows it outright ({@link withThreadFollowOnScreen}):
+ *   no merge of answers can turn it off.
  */
 
 /** A seen position to post, or shown before its answer: the thread of `parentMessageId` up to `sequence`. */
@@ -111,12 +124,94 @@ export const settleThreadSeen = (
   watched: ChannelKey | undefined,
 ): { readonly state: MessagesState; readonly mark: ThreadMark | undefined } => {
   const openThread = state.thread?.parentMessageId;
-  const current =
+  const current = withNewLineDecided(
     openThread === state.settledThread
       ? state
-      : { ...state, settledThread: openThread, blockedThreadMarks: new Map() };
+      : { ...state, settledThread: openThread, blockedThreadMarks: new Map() },
+  );
   const mark = threadToMark(current, watched);
   return { state: mark === undefined ? current : withThreadMarkShown(current, mark), mark };
+};
+
+/**
+ * The open thread with its "NEW" line decided, once it loaded (as a mark
+ * needs: its newest page in, not to be asked again): after the seen
+ * position when its summary says replies new to the person, else none. A
+ * thread gone or not found has none. The very same state otherwise.
+ */
+export const withNewLineDecided = (state: MessagesState): MessagesState => {
+  const { thread } = state;
+  if (thread === undefined || thread.newAfterSequence !== undefined) {
+    return state;
+  }
+  if (thread.status === "deleted" || thread.status === "not-found") {
+    return { ...state, thread: { ...thread, newAfterSequence: null } };
+  }
+  if (thread.status !== "loaded" || thread.stale || thread.parent === undefined) {
+    return state;
+  }
+  const summary = thread.parent.thread;
+  const newAfterSequence = summary !== null && summary.hasNew ? summary.lastSeenSequence : null;
+  return { ...state, thread: { ...thread, newAfterSequence } };
+};
+
+/**
+ * The person followed or unfollowed the thread of `parentMessageId` in
+ * channel `key` (their own answer, or another computer's notice), with
+ * the seen position the server stored: said outright on its parent in the
+ * main list and in the open thread (or, for a parent with no summary yet,
+ * kept as the open thread's choice), while `key` is on screen. An
+ * unfollow takes away a mark shown of it, which would say it followed.
+ * The very same state when nothing changes. The cached run is written
+ * apart (`Cache.saveThreadFollow`).
+ */
+export const withThreadFollowOnScreen = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+  following: boolean,
+  lastSeenSequence: number,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return state;
+  }
+  const { accountId } = key;
+  const messages = withThreadFollowed(
+    channel.messages,
+    parentMessageId,
+    following,
+    lastSeenSequence,
+    accountId,
+  );
+  let nextThread = thread;
+  if (thread !== undefined && thread.parentMessageId === parentMessageId) {
+    const parent = thread.parent;
+    if (parent !== undefined && parent.thread !== null) {
+      const summary = summaryFollowed(parent.thread, following, lastSeenSequence, accountId);
+      nextThread =
+        summary === parent.thread ? thread : { ...thread, parent: { ...parent, thread: summary } };
+    } else if (thread.followChosen !== following) {
+      nextThread = { ...thread, followChosen: following };
+    }
+  }
+  const markKey = threadMarkKey(key, parentMessageId);
+  const dropMark = !following && state.threadMarks.has(markKey);
+  if (messages === channel.messages && nextThread === thread && !dropMark) {
+    return state;
+  }
+  let threadMarks = state.threadMarks;
+  if (dropMark) {
+    const kept = new Map(state.threadMarks);
+    kept.delete(markKey);
+    threadMarks = kept;
+  }
+  return {
+    ...state,
+    channel: messages === channel.messages ? channel : { ...channel, messages },
+    thread: nextThread,
+    threadMarks,
+  };
 };
 
 /** The channel looked at changed (focus, the page shown): a trigger that lets every blocked mark go again. */

@@ -17,6 +17,7 @@ import {
   grace,
   holdRequests,
   makeWorld,
+  requestUrl,
   sealForTest,
   settle,
   type TestWorld,
@@ -43,7 +44,7 @@ import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
  * the server refuses is undone without a loop.
  */
 
-type Services = Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+type Services = Unread | Live | Messages | Channels | Members | Workspaces | Accounts | Cache;
 
 /**
  * Ada, signed in here, owns the Analytical Engine, with Grace as a
@@ -147,10 +148,16 @@ const threadMarksPosted = (world: TestWorld) =>
     .filter((request) => request.method === "POST" && request.path.endsWith("/thread-read"))
     .map((request) => [request.path.split("/").at(-2), request.body]);
 
+/** The channel read positions Ada's app posted. */
+const channelReadsPosted = (world: TestWorld) =>
+  world.server.requests.filter(
+    (request) => request.method === "POST" && /\/channels\/[^/]+\/read$/.test(request.path),
+  );
+
 /** Gives the window focus and shows the channel's page, as Electron and the page would. */
 const lookAtTheChannel = Effect.gen(function* () {
   const unread = yield* Unread;
-  yield* unread.channelPageShown(true);
+  yield* unread.shownPageChanged("channel");
   yield* unread.windowFocusChanged(true);
 });
 
@@ -258,6 +265,42 @@ describe("A thread's New", () => {
           );
           // Nothing more to mark: no loop.
           assert.strictEqual(threadMarksPosted(world).length, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("in the Threads view marks the thread only, its NEW line where Ada had read", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          graceReplies(setup, question, "An answer");
+          const before = yield* waitForMessages(
+            (current) => lineOf(current, question)?.hasNew === true,
+          );
+          const seenBefore = lineOf(before, question)?.lastSeenSequence;
+          // The Threads view: the thread alone on screen, the window focused.
+          const unread = yield* Unread;
+          yield* unread.shownPageChanged("thread");
+          yield* unread.windowFocusChanged(true);
+          yield* openThread(setup, question);
+          yield* waitUntil("the mark posted", () => threadMarksPosted(world).length === 1);
+          const seen = yield* waitForMessages(
+            (current) => lineOf(current, question)?.hasNew === false,
+          );
+          // Decided once, before the mark moved what Ada has seen.
+          assert.strictEqual(seen.channel?.thread?.newAfterSequence, seenBefore);
+          assert.isTrue(seen.channel?.thread?.following);
+          yield* settleALot;
+          assert.deepStrictEqual(channelReadsPosted(world), []);
+
+          // Back in Chats, the channel's page reads the channel.
+          yield* unread.shownPageChanged("channel");
+          yield* waitUntil("the channel read", () => channelReadsPosted(world).length > 0);
         }),
       );
     }),
@@ -441,7 +484,7 @@ describe("A thread's New", () => {
           const path = `/api/workspaces/${engine}/channels/${general.id}/messages/${question.id}/thread-read`;
           const answering = world.server.answer;
           world.server.answer = async (input, init) => {
-            if (new URL(String(input instanceof Request ? input.url : input)).pathname !== path) {
+            if (requestUrl(input).pathname !== path) {
               return answering(input, init);
             }
             world.server.requests.push({
@@ -568,6 +611,72 @@ describe("A thread's New", () => {
               lastSeenSequence: 0,
               hasNew: true,
             });
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "stays unfollowed when a mark answers, or another computer saw it, after an unfollow",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, general, room, engine, key } = setup;
+        const hello = messageRoutes.messagesOf(general.id)[0];
+        if (hello === undefined) throw new Error("No message");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // Grace names Ada in a reply: Ada follows Grace's thread, and it is new.
+            graceReplies(setup, hello, `${personToken(ada.id)}, what do you think?`);
+            yield* waitForMessages((current) => lineOf(current, hello)?.hasNew === true);
+            // The server takes the mark at once, but its answer is held.
+            const path = `/api/workspaces/${engine}/channels/${general.id}/messages/${hello.id}/thread-read`;
+            const answering = world.server.answer;
+            const release = Promise.withResolvers<void>();
+            let marksTaken = 0;
+            world.server.answer = async (input, init) => {
+              if (requestUrl(input).pathname !== path) {
+                return answering(input, init);
+              }
+              marksTaken += 1;
+              const answer = await answering(input, init);
+              await release.promise;
+              return answer;
+            };
+            yield* openThread(setup, hello);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            yield* lookAtTheChannel;
+            yield* waitUntil("the mark taken", () => marksTaken === 1);
+            const seenByTheMark = messageRoutes.seenPositions.get(
+              JSON.stringify([hello.id, ada.id]),
+            );
+            assert.isDefined(seenByTheMark);
+
+            // Ada unfollows before the mark's answer lands.
+            messageRoutes.seenPositions.delete(JSON.stringify([hello.id, ada.id]));
+            const messages = yield* Messages;
+            yield* messages.threadFollowed(key, hello.id, false, 0);
+            yield* waitForMessages((current) => lineOf(current, hello)?.following === false);
+
+            release.resolve();
+            for (const socket of room.openSockets(engine)) {
+              socket.notify({
+                _tag: "ThreadRead",
+                channelId: hello.channelId,
+                parentMessageId: hello.id,
+                lastSeenSequence: seenByTheMark ?? 0,
+              });
+            }
+            yield* settleALot;
+            const view = yield* messages.view;
+            assert.isFalse(lineOf(view, hello)?.following);
+            assert.isFalse(view.channel?.thread?.following);
+            assert.isFalse(view.channel?.thread?.parent?.thread?.following);
+            const cached = yield* (yield* Cache).newestMessages(key, 50);
+            const cachedParent = cached?.messages.find((message) => message.id === hello.id);
+            assert.isFalse(cachedParent?.thread?.following);
           }),
         );
       }),

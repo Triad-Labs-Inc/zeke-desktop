@@ -471,11 +471,11 @@ describe("The channel's page", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(zeke.channelPageReports.at(-1)).toBe(true));
+    await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("channel"));
     await user.click(within(sidebar()).getByRole("button", { name: "Members" }));
-    await waitFor(() => expect(zeke.channelPageReports.at(-1)).toBe(false));
+    await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("other"));
     await user.click(within(sidebar()).getByRole("button", { name: "design" }));
-    await waitFor(() => expect(zeke.channelPageReports.at(-1)).toBe(true));
+    await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("channel"));
   });
 
   it("is not what the window shows while Settings covers it", async () => {
@@ -487,10 +487,10 @@ describe("The channel's page", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(zeke.channelPageReports.at(-1)).toBe(true));
+    await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("channel"));
     act(() => zeke.pushOpenSettings("general"));
-    await waitFor(() => expect(zeke.channelPageReports.at(-1)).toBe(false));
+    await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("other"));
     await user.click(await screen.findByRole("button", { name: /^Back to / }));
-    await waitFor(() => expect(zeke.channelPageReports.at(-1)).toBe(true));
+    await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("channel"));
   });
 });

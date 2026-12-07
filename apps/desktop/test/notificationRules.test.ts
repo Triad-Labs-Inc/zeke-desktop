@@ -46,7 +46,7 @@ import {
   watchedChannel,
   withChannelOnScreen,
   withFocus,
-  withPageShown,
+  withShownPage,
 } from "../src/main/unread/unreadLists.ts";
 
 /** The rules of desktop notifications and of the Dock's badge, run directly. */
@@ -322,12 +322,12 @@ describe("The person's settings decide which messages notify", () => {
 
 describe("The channel the person is looking at", () => {
   const general = { accountId: ada, workspaceId: "engine", channelId: "general" };
-  const onScreen = withPageShown(withChannelOnScreen(emptyUnread, general), true);
+  const onScreen = withShownPage(withChannelOnScreen(emptyUnread, general), "channel");
 
   it("is the channel on screen only while its page is shown and the window has focus", () => {
     assert.deepStrictEqual(watchedChannel(withFocus(onScreen, true)), general);
     assert.isUndefined(watchedChannel(onScreen));
-    assert.isUndefined(watchedChannel(withPageShown(withFocus(onScreen, true), false)));
+    assert.isUndefined(watchedChannel(withShownPage(withFocus(onScreen, true), "other")));
     assert.isUndefined(watchedChannel(withChannelOnScreen(withFocus(onScreen, true), undefined)));
   });
 });

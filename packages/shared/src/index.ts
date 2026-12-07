@@ -326,6 +326,12 @@ export {
 export { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "./DesktopAppearance.ts";
 export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
 export {
+  FollowedThreadsStatus,
+  FollowedThreadsView,
+  type FollowedThreadsViewEncoded,
+  FollowedThreadsWorkspaceView,
+} from "./DesktopThreads.ts";
+export {
   AttachmentStatus,
   AttachmentsSendAnswer,
   type AttachmentsSendAnswerEncoded,
@@ -497,6 +503,7 @@ export {
   WorkspaceLiveView,
 } from "./DesktopLive.ts";
 export {
+  ShownPage,
   UnreadChannelNotifyView,
   UnreadChannelView,
   UnreadNewLine,

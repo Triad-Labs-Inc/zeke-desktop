@@ -23,7 +23,7 @@ import {
   withNotifyPending,
   withNotifySaved,
   withoutChannels,
-  withPageShown,
+  withShownPage,
   withReadPosition,
   withSequencesAnswer,
   withUnreadHold,
@@ -82,7 +82,7 @@ const shown = (state: UnreadState, key: ChannelKey) => {
 
 /** `key` on screen, its page shown and the window focused: where marks happen. */
 const watching = (state: UnreadState, key: ChannelKey) =>
-  withPageShown(withFocus(withChannelOnScreen(state, key), true), true);
+  withShownPage(withFocus(withChannelOnScreen(state, key), true), "channel");
 
 describe("a channel-sequences answer", () => {
   it("replaces what was held, and drops a channel it no longer lists", () => {
@@ -217,7 +217,7 @@ describe("marking read", () => {
     const onScreen = withChannelOnScreen(known(), general);
     assert.isUndefined(settleVisit(onScreen).mark);
     assert.isUndefined(settleVisit(withFocus(onScreen, true)).mark);
-    assert.isUndefined(settleVisit(withPageShown(onScreen, true)).mark);
+    assert.isUndefined(settleVisit(withShownPage(onScreen, "channel")).mark);
     const settled = settleVisit(watching(known(), general));
     assert.deepStrictEqual(settled.mark, { key: general, sequence: 5 });
     assert.deepStrictEqual(shown(settled.state, general), [5, 0, 5]);
@@ -233,7 +233,7 @@ describe("marking read", () => {
     // Each trigger lets it post again.
     const triggers = [
       withFocus(withFocus(failed, false), true),
-      withPageShown(withPageShown(failed, false), true),
+      withShownPage(withShownPage(failed, "other"), "channel"),
       withChannelMessage(failed, general, fromGrace(6), ada).state,
       answerNow(failed, ada, engine, [
         { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
@@ -354,7 +354,7 @@ describe("marking unread", () => {
     let state = withMarkedUnread(readAndWatched(), general, toThree, true).state;
     assert.isUndefined(settleVisit(state).mark);
     state = withFocus(withFocus(state, false), true);
-    state = withPageShown(withPageShown(state, false), true);
+    state = withShownPage(withShownPage(state, "other"), "channel");
     assert.isUndefined(settleVisit(state).mark);
     state = withChannelMessage(state, general, fromGrace(6), ada).state;
     const settled = settleVisit(state);

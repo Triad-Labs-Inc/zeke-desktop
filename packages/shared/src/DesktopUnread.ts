@@ -11,6 +11,17 @@ import { ChannelNotify } from "./NotificationSettings.ts";
  * holds no message text.
  */
 
+/**
+ * What the window shows of the selected workspace, as it tells the main
+ * process: the selected channel's page (`channel`), only that channel's
+ * open thread (`thread`, Home's Threads view: the thread is marked seen,
+ * the channel never read), or anything else (`other`: Members, Settings
+ * over it, nothing).
+ */
+export const ShownPage = Schema.Literals(["channel", "thread", "other"]);
+
+export type ShownPage = typeof ShownPage.Type;
+
 /** One channel or conversation with unread messages, or unread mentions, or both. */
 export const UnreadChannelView = Schema.Struct({
   channelId: Schema.String,

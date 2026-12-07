@@ -3,6 +3,7 @@ import {
   ChannelId,
   ChannelNotify,
   MessageId,
+  ShownPage,
   UnreadView,
   type UnreadViewEncoded,
   WorkspaceId,
@@ -25,7 +26,7 @@ import { Unread } from "./Unread.ts";
 /** The view as it crosses IPC, for answers and for pushes. */
 export const encodeUnreadView = Schema.encodeSync(UnreadView);
 
-const decodePageShown = Schema.decodeUnknownOption(Schema.Struct({ shown: Schema.Boolean }));
+const decodeShownPage = Schema.decodeUnknownOption(Schema.Struct({ page: ShownPage }));
 
 const decodeSetChannelNotify = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -47,7 +48,7 @@ const decodeMarkUnread = Schema.decodeUnknownOption(
 
 export interface UnreadIpcHandlers {
   readonly [IpcChannel.getUnread]: (input: unknown) => Effect.Effect<UnreadViewEncoded>;
-  readonly [IpcChannel.reportChannelPageShown]: (input: unknown) => Effect.Effect<void>;
+  readonly [IpcChannel.reportShownPage]: (input: unknown) => Effect.Effect<void>;
   readonly [IpcChannel.setChannelNotify]: (input: unknown) => Effect.Effect<UnreadViewEncoded>;
   readonly [IpcChannel.markUnread]: (input: unknown) => Effect.Effect<void>;
 }
@@ -57,10 +58,10 @@ export const makeUnreadIpcHandlers = Effect.gen(function* () {
   const handlers: UnreadIpcHandlers = {
     // Whatever the window sent is ignored.
     [IpcChannel.getUnread]: () => unread.view.pipe(Effect.map(encodeUnreadView)),
-    [IpcChannel.reportChannelPageShown]: (input) => {
-      const report = decodePageShown(input);
+    [IpcChannel.reportShownPage]: (input) => {
+      const report = decodeShownPage(input);
       return Option.isSome(report)
-        ? unread.channelPageShown(report.value.shown)
+        ? unread.shownPageChanged(report.value.page)
         : Effect.logWarning("The window sent a page report that is not valid; nothing was done.");
     },
     [IpcChannel.setChannelNotify]: (input) => {

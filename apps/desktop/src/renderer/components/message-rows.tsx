@@ -179,7 +179,7 @@ export const offersNoThread = (): RowThread => noThread;
  * new day (`layoutMessages`): written messages as {@link MessageRow},
  * history lines as {@link HistoryLine}, and the line of a Slack link as
  * {@link SlackLinkedLine}. `threadOf` says what each written
- * one shows about threads. With `newAfterSequence` (the main list only),
+ * one shows about threads. With `newAfterSequence` (a list, or a thread's replies),
  * the "NEW" line sits above the first message past it that someone else
  * wrote. `editing` says which of the person's messages has its edit box
  * open and what each edit not saved yet shows; `deleting`, what each

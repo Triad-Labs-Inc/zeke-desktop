@@ -162,17 +162,20 @@ const outrightSummary = (
 };
 
 /**
- * `summary` with the person's seen position moved forward to `sequence`
- * and the thread followed, as marking it seen does (the mark's answer,
- * the live notice, or a mark shown before its answer).
+ * `summary` with the person's seen position moved forward to `sequence`,
+ * as marking it seen does (the mark's answer, the live notice, or a mark
+ * shown before its answer); only for a thread they follow. An unfollowed
+ * summary stays as it is, as on the server: a mark never follows again,
+ * so a mark answered after an unfollow leaves it unfollowed.
  */
 export const summarySeenTo = (
   summary: SummaryViewEncoded,
   sequence: number,
   accountId: string,
 ): SummaryViewEncoded =>
-  mergeSummaries(summary, { ...summary, following: true, lastSeenSequence: sequence }, accountId) ??
-  summary;
+  summary.following
+    ? (mergeSummaries(summary, { ...summary, lastSeenSequence: sequence }, accountId) ?? summary)
+    : summary;
 
 /**
  * A message as the window gets it, from the account `accountId`'s point of
@@ -764,6 +767,54 @@ export const withThreadSeen = (
     return messages;
   }
   const thread = summarySeenTo(parent.thread, sequence, accountId);
+  if (thread === parent.thread) {
+    return messages;
+  }
+  const next = [...messages];
+  next[index] = { ...parent, thread };
+  return next;
+};
+
+/**
+ * `summary` as the person followed or unfollowed its thread: following as
+ * said, which no merge of answers can say (it only ever turns on), and
+ * for a follow the seen position moved forward to `lastSeenSequence`.
+ * `summary` itself when nothing changes.
+ */
+export const summaryFollowed = (
+  summary: SummaryViewEncoded,
+  following: boolean,
+  lastSeenSequence: number,
+  accountId: string,
+): SummaryViewEncoded => {
+  const seen = following
+    ? Math.max(summary.lastSeenSequence, lastSeenSequence)
+    : summary.lastSeenSequence;
+  if (summary.following === following && summary.lastSeenSequence === seen) {
+    return summary;
+  }
+  const followed = { ...summary, following, lastSeenSequence: seen };
+  return { ...followed, hasNew: threadHasNewReplies(followed, accountId) };
+};
+
+/**
+ * `messages` with the summary of `parentMessageId`'s thread followed or
+ * unfollowed ({@link summaryFollowed}); the very same array when it holds
+ * no such parent with a summary, or nothing changes.
+ */
+export const withThreadFollowed = (
+  messages: ReadonlyArray<MessageViewEncoded>,
+  parentMessageId: string,
+  following: boolean,
+  lastSeenSequence: number,
+  accountId: string,
+): ReadonlyArray<MessageViewEncoded> => {
+  const index = messages.findIndex((message) => message.id === parentMessageId);
+  const parent = messages[index];
+  if (parent === undefined || parent.thread === null) {
+    return messages;
+  }
+  const thread = summaryFollowed(parent.thread, following, lastSeenSequence, accountId);
   if (thread === parent.thread) {
     return messages;
   }

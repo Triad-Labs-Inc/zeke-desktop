@@ -240,6 +240,8 @@ const openThread = (
   hasOlder: false,
   olderStatus: "idle",
   unsent: [],
+  newAfterSequence: null,
+  following: false,
   ...extra,
 });
 

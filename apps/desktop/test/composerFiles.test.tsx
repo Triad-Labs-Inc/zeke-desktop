@@ -150,6 +150,8 @@ const withThread = messagesView({
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    newAfterSequence: null,
+    following: false,
   },
 });
 

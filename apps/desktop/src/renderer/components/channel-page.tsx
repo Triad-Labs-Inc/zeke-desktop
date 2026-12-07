@@ -84,6 +84,8 @@ import { MessagePane } from "./message-list.tsx";
 import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { ThreadPanel } from "./thread-panel.tsx";
+import { threadPaneHeader, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
+import { isThreadPicked } from "../lib/followedThreads.ts";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -124,6 +126,11 @@ import { Button } from "./ui/button.tsx";
  * in the notes, where nobody else writes. In a
  * one-to-one whose other person left the workspace, a line saying so
  * replaces the text box.
+ *
+ * In Home's Threads view (`threadsView`), the page shows only the thread
+ * picked there, once it is the channel's open thread, filling the main
+ * column (`ThreadsPane`), with the same rules for posting as beside the
+ * list.
  */
 export function ChannelPage({
   entry,
@@ -136,6 +143,7 @@ export function ChannelPage({
   slack,
   onOpenSlackSettings,
   notices,
+  threadsView,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -152,6 +160,8 @@ export function ChannelPage({
   onOpenSlackSettings?: (() => void) | undefined;
   /** The notices to show above the page. */
   notices: ReactNode;
+  /** Home's Threads view: only the thread picked there shows. */
+  threadsView?: ThreadsViewPane | undefined;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
@@ -315,6 +325,55 @@ export function ChannelPage({
     ) : (
       <ReadingBar entry={entry} channel={channel} channels={channels} />
     );
+  const threadPanel = (
+    target: ChannelEntry,
+    open: NonNullable<typeof thread>,
+    pane: ThreadsViewPane | undefined,
+  ) => (
+    <ThreadPanel
+      key={`thread ${channelKey(entry, target)} ${open.parentMessageId}`}
+      entry={entry}
+      channel={target}
+      messages={messages}
+      thread={open}
+      postingBar={postingBar}
+      queueLine={queueLine}
+      composerHint={composerHint}
+      reactionNote={reactionNote}
+      typing={whoIsTyping(entry, target, { channels, members, messages, live }, (typing) =>
+        threadTypers(typing, open.parentMessageId),
+      )}
+      focusWhenClosed={focusHeading}
+      mentions={composerMentions}
+      editBlocked={editBlocked}
+      canPost={canPost}
+      pane={
+        pane === undefined
+          ? undefined
+          : threadPaneHeader(target, entry.accountId, open.parentMessageId, pane)
+      }
+    />
+  );
+
+  if (threadsView !== undefined) {
+    return (
+      <ThreadsPane
+        notices={notices}
+        thread={
+          channel !== undefined &&
+          thread !== null &&
+          isThreadPicked(
+            { channelId: channel.id, parentMessageId: thread.parentMessageId },
+            threadsView.picked,
+          ) ? (
+            <MentionPeopleContext value={mentionPeople}>
+              {threadPanel(channel, thread, threadsView)}
+            </MentionPeopleContext>
+          ) : null
+        }
+      />
+    );
+  }
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -508,29 +567,7 @@ export function ChannelPage({
                 />
               )}
             </div>
-            {thread === null ? null : (
-              <ThreadPanel
-                key={`thread ${channelKey(entry, channel)} ${thread.parentMessageId}`}
-                entry={entry}
-                channel={channel}
-                messages={messages}
-                thread={thread}
-                postingBar={postingBar}
-                queueLine={queueLine}
-                composerHint={composerHint}
-                reactionNote={reactionNote}
-                typing={whoIsTyping(
-                  entry,
-                  channel,
-                  { channels, members, messages, live },
-                  (typing) => threadTypers(typing, thread.parentMessageId),
-                )}
-                focusWhenClosed={focusHeading}
-                mentions={composerMentions}
-                editBlocked={editBlocked}
-                canPost={canPost}
-              />
-            )}
+            {thread === null ? null : threadPanel(channel, thread, undefined)}
           </div>
         </MentionPeopleContext>
       )}

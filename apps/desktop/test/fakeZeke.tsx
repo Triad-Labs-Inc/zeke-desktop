@@ -29,6 +29,7 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  ShownPage,
   MatchSlackPersonRequest,
   ChannelNotify,
   ThemeChoice,
@@ -41,6 +42,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
+import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
 
 /**
  * A stand-in for the preload's `window.zeke`, for window tests in jsdom.
@@ -55,8 +57,9 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `quietPeopleLoads`, since it runs whenever a channel is on screen); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`; unread marks with `unread` and
- * `pushUnread`, the window's reports of showing the channel's page in
- * `channelPageReports` and its channel settings in `channelNotifyCalls`;
+ * `pushUnread`, the window's reports of what it shows in `shownPageReports`
+ * and its channel settings in `channelNotifyCalls`;
+ * followed threads as `fakeThreads.ts` says;
  * notification settings with `notificationSettings`,
  * `answerSaveNotificationSettings`, `pushNotificationSettings` and
  * `notificationSettingsCalls`; update calls with `updates`,
@@ -444,6 +447,8 @@ const withThreadOpened = (view: MessagesViewEncoded, parentMessageId: string) =>
             hasOlder: false,
             olderStatus: "idle" as const,
             unsent: [],
+            newAfterSequence: null,
+            following: false,
           },
         },
       };
@@ -505,7 +510,7 @@ export type MessageFileCallRecord =
     };
 
 export function stubZeke(
-  options: {
+  options: FakeThreadsOptions & {
     view?: AccountsViewEncoded;
     getHealthReport?: ZekeApi["getHealthReport"];
     /** Answers the first ask for the accounts; defaults to the current view. */
@@ -728,7 +733,8 @@ export function stubZeke(
   let currentUnread = options.unread ?? emptyUnread;
   const unreadListeners = new Set<(view: UnreadViewEncoded) => void>();
   /** What the window said about showing the channel's page, in order. */
-  const channelPageReports: Array<boolean> = [];
+  const shownPageReports: Array<ShownPage> = [];
+  const threads = fakeThreadsApi(options);
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
     accountId: string;
@@ -833,6 +839,7 @@ export function stubZeke(
   };
 
   const zeke: ZekeApi = {
+    ...threads.api,
     getHealthReport: options.getHealthReport ?? (() => Promise.resolve(report)),
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
@@ -1251,8 +1258,8 @@ export function stubZeke(
       return () => liveListeners.delete(listener);
     },
     getUnread: () => Promise.resolve(currentUnread),
-    reportChannelPageShown: (shown) => {
-      channelPageReports.push(shown);
+    reportShownPage: (page) => {
+      shownPageReports.push(page);
       return Promise.resolve();
     },
     setChannelNotify: (accountId, workspaceId, channelId, setting) => {
@@ -1525,7 +1532,9 @@ export function stubZeke(
       currentLive = view;
       for (const listener of liveListeners) listener(view);
     },
-    channelPageReports,
+    shownPageReports,
+    threadCalls: threads.threadCalls,
+    pushFollowedThreads: threads.pushFollowedThreads,
     channelNotifyCalls,
     markUnreadCalls,
     copyMessageLinkCalls,

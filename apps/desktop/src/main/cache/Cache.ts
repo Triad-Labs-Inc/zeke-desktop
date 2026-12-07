@@ -1537,6 +1537,17 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
           return false;
         }),
+      saveThreadFollow: (key, parentMessageId, following, lastSeenSequence) =>
+        write(key.accountId, false, (database) => {
+          database.saveThreadFollow(
+            key.workspaceId,
+            key.channelId,
+            parentMessageId,
+            following,
+            lastSeenSequence,
+          );
+          return false;
+        }),
       unsentMessages: (accountId) =>
         keeper.isWhole(accountId)
           ? Effect.sync(() => keeper.queueOf(accountId))
@@ -1937,6 +1948,20 @@ export class Cache extends Context.Service<
      */
     saveThreadSeen(key: ChannelKey, parentMessageId: string, sequence: number): Effect.Effect<void>;
     /**
+     * The person followed or unfollowed the thread of `parentMessageId` in
+     * channel `key` (their own answer, another computer's notice): written
+     * on its parent in the channel's saved run as said, on screen or not,
+     * so an unfollow stays off when the channel opens from the cache; a
+     * follow moves the seen position forward to `lastSeenSequence`.
+     * Nothing when the run does not hold the parent.
+     */
+    saveThreadFollow(
+      key: ChannelKey,
+      parentMessageId: string,
+      following: boolean,
+      lastSeenSequence: number,
+    ): Effect.Effect<void>;
+    /**
      * The image preview of `fileId` kept on this computer for `message` of
      * channel `key`, with its kind as the server answered it; `undefined`
      * when none is kept, or the channel's saved run does not hold the
@@ -2199,6 +2224,7 @@ export class Cache extends Context.Service<
         saveMessages: (key, stretch) => removeSaved(key, stretch.messages),
         saveThreadPage: () => Effect.void,
         saveThreadSeen: () => Effect.void,
+        saveThreadFollow: () => Effect.void,
         readPreview: () => Effect.succeed(undefined),
         savePreview: () => Effect.void,
         saveSummaries: () => Effect.void,

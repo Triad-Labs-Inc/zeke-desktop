@@ -172,6 +172,8 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    newAfterSequence: null,
+    following: false,
   },
   sendQueueStatus: "offline",
   queueFull: { scope: "channel", count: 100 },
