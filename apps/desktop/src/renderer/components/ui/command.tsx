@@ -1,6 +1,8 @@
 import {
   Command as CommandPrimitive,
   CommandEmpty as CommandEmptyPrimitive,
+  CommandGroup as CommandGroupPrimitive,
+  CommandGroupLabel as CommandGroupLabelPrimitive,
   CommandInput as CommandInputPrimitive,
   CommandItem as CommandItemPrimitive,
   CommandList as CommandListPrimitive,
@@ -74,6 +76,27 @@ function CommandItem({
   );
 }
 
+/** Related items under a label (`CommandGroupLabel`), a group; hidden while filtering empties it. */
+function CommandGroup({
+  className,
+  ...props
+}: Classed<ComponentProps<typeof CommandGroupPrimitive>>) {
+  return <CommandGroupPrimitive className={cn("flex flex-col gap-0.5", className)} {...props} />;
+}
+
+/** A group's name: small, quiet text over its items. */
+function CommandGroupLabel({
+  className,
+  ...props
+}: Classed<ComponentProps<typeof CommandGroupLabelPrimitive>>) {
+  return (
+    <CommandGroupLabelPrimitive
+      className={cn("px-2 pt-2 pb-1 text-xs/4 font-medium text-muted-foreground", className)}
+      {...props}
+    />
+  );
+}
+
 /** Shown while nothing matches, and announced then. Outside the list. */
 function CommandEmpty({
   className,
@@ -87,4 +110,12 @@ function CommandEmpty({
   );
 }
 
-export { Command, CommandEmpty, CommandInput, CommandItem, CommandList };
+export {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandGroupLabel,
+  CommandInput,
+  CommandItem,
+  CommandList,
+};

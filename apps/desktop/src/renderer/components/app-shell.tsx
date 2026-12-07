@@ -16,6 +16,7 @@ import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
 import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
+import { usePruneQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
 import { useSidebarWidth } from "../lib/useSidebarWidth.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
@@ -62,6 +63,7 @@ import { SidebarResizer } from "./sidebar-resizer.tsx";
 export function AppShell() {
   const accounts = useAccounts();
   const workspaces = useWorkspaces();
+  usePruneQuickSwitcherRecents(accounts.view, workspaces.view);
   const members = useMembers();
   const channels = useChannels();
   const messages = useMessages();
@@ -186,7 +188,7 @@ export function AppShell() {
   return (
     <CustomEmojiContext value={customEmoji.set}>
       <div className="flex h-screen flex-col overflow-hidden">
-        <TitleBar workspaces={workspaces} channels={channels} pages={pages} />
+        <TitleBar workspaces={workspaces} channels={channels} unread={unread} pages={pages} />
         <div className="flex min-h-0 flex-1">
           <Rail
             accounts={accounts}

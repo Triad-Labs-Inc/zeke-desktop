@@ -1,0 +1,537 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type {
+  ChannelsViewEncoded,
+  MembersViewEncoded,
+  UnreadViewEncoded,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
+import { useRef, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import { QuickSwitcherModal } from "../src/renderer/components/quick-switcher-modal.tsx";
+import { readQuickSwitcherRecents } from "../src/renderer/lib/quickSwitcherRecents.ts";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMembers,
+  emptyUnread,
+  emptyView,
+  emptyWorkspaces,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+/*
+ * The quick switcher: how it opens (⌘T, ⌘K, the title bar's Search), its
+ * Recent and Recent searches, typing that narrows without the network,
+ * its filter hints, its keys, and the handoff to searching the workspace.
+ */
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+const engineId = "w-engine";
+const dialogName = "Search Analytical Engine";
+
+type WorkspaceChannels = NonNullable<ChannelsViewEncoded["workspace"]>;
+type ChannelEncoded = WorkspaceChannels["channels"][number];
+
+const channel = (
+  id: string,
+  name: string,
+  extra: Partial<ChannelEncoded> = {},
+): ChannelEncoded => ({
+  id,
+  name,
+  visibility: "public",
+  isGeneral: name === "general",
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 3,
+  conversation: null,
+  ...extra,
+});
+
+const general = channel("c-general", "general");
+const design = channel("c-design", "design");
+const ideas = channel("c-ideas", "ideas");
+const secrets = channel("c-secrets", "secrets", { visibility: "private" });
+const withGrace: ChannelEncoded = {
+  ...channel("d-grace", "", { visibility: "private" }),
+  memberCount: 2,
+  conversation: {
+    people: [
+      { userId: adaAccount.id, name: "Ada Lovelace", isYou: true, isInWorkspace: true },
+      { userId: "u-grace", name: "Grace Hopper", isYou: false, isInWorkspace: true },
+    ],
+    isNotes: false,
+    lastEntryAt: null,
+  },
+};
+const allChannels = [general, design, ideas, secrets, withGrace];
+
+const workspaces: WorkspacesViewEncoded = {
+  ...emptyWorkspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role: "owner" }],
+    },
+  ],
+  selected: { accountId: adaAccount.id, workspaceId: engineId },
+};
+
+const channels: ChannelsViewEncoded = {
+  ...emptyChannels,
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    channels: allChannels,
+    selectedChannelId: general.id,
+    viewedChannel: null,
+    people: null,
+    browse: null,
+    candidates: {
+      status: "loaded",
+      people: [
+        { userId: "u-grace", name: "Grace Hopper", email: "grace@example.com", role: "member" },
+        { userId: "u-alan", name: "Alan Turing", email: "alan@example.com", role: "member" },
+      ],
+    },
+  },
+};
+
+const memberOf = (userId: string, name: string) => ({
+  userId,
+  name,
+  email: `${userId}@example.com`,
+  image: null,
+  role: "member" as const,
+  accessEndsAt: null,
+  joinedAt: "2026-01-01T00:00:00.000Z",
+  accessEnded: false,
+  isYou: userId === adaAccount.id,
+});
+
+const members: MembersViewEncoded = {
+  ...emptyMembers,
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    members: [
+      memberOf(adaAccount.id, "Ada Lovelace"),
+      memberOf("u-grace", "Grace Hopper"),
+      memberOf("u-alan", "Alan Turing"),
+    ],
+    invites: null,
+    createdInvite: null,
+  },
+};
+
+const unread: UnreadViewEncoded = {
+  ...emptyUnread,
+  workspaces: [
+    {
+      accountId: adaAccount.id,
+      workspaceId: engineId,
+      channels: [
+        { channelId: design.id, unreadCount: 5, mentionCount: 3 },
+        { channelId: ideas.id, unreadCount: 4, mentionCount: 0 },
+        { channelId: withGrace.id, unreadCount: 1, mentionCount: 1 },
+      ],
+      notifySettings: [],
+    },
+  ],
+};
+
+const rememberVisits = (channelIds: ReadonlyArray<string>) =>
+  localStorage.setItem(
+    `zeke.quickSwitcher.${adaAccount.id}.${engineId}`,
+    JSON.stringify({ channelIds, searches: [] }),
+  );
+
+function renderEngine() {
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces,
+    channels,
+    members,
+    unread,
+    selectsListedChannels: true,
+  });
+  render(<App />);
+  return zeke;
+}
+
+const findDialog = () => screen.findByRole("dialog", { name: dialogName });
+const searchBox = (dialog: HTMLElement) =>
+  within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Jump to a channel or person" });
+const group = (dialog: HTMLElement, name: string) => within(dialog).getByRole("group", { name });
+/** The rows' visible words: no icon, initial, count pill or key hint, nor what only screen readers hear. */
+const optionNames = (element: HTMLElement) =>
+  within(element)
+    .queryAllByRole("option")
+    .map((option) => {
+      const words = option.cloneNode(true);
+      if (!(words instanceof HTMLElement)) {
+        return null;
+      }
+      for (const hidden of words.querySelectorAll('[aria-hidden="true"], .sr-only, .font-mono')) {
+        hidden.remove();
+      }
+      return words.textContent;
+    });
+const waitClosed = () =>
+  waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).toBeNull());
+
+describe("The quick switcher in the window", () => {
+  it("opens at 580 pixels from Ctrl+T, Ctrl+K and the title bar's Search", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: dialogName });
+
+    await user.keyboard("{Control>}t{/Control}");
+    let dialog = await findDialog();
+    expect(dialog.className).toContain("sm:max-w-[580px]");
+    await waitFor(() => expect(document.activeElement).toBe(searchBox(dialog)));
+    await user.keyboard("{Escape}");
+    await waitClosed();
+
+    await user.keyboard("{Control>}k{/Control}");
+    dialog = await findDialog();
+    await user.keyboard("{Escape}");
+    await waitClosed();
+
+    await user.click(screen.getByRole("button", { name: dialogName }));
+    dialog = await findDialog();
+    expect(dialog.className).toContain("sm:max-w-[580px]");
+  });
+
+  it("shows Recent with canonical badge counts (mentions on channels, unreads on DMs), and no agents", async () => {
+    rememberVisits([withGrace.id, design.id, ideas.id, "c-gone", general.id]);
+    renderEngine();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    const dialog = await findDialog();
+
+    const recent = group(dialog, "Recent");
+    // The channel on screen (general) is left out; a channel gone is too.
+    expect(within(recent).getAllByRole("option")).toHaveLength(3);
+    expect(
+      within(recent).getByRole("option", { name: /^Grace Hopper.*1 unread message$/ }),
+    ).toBeTruthy();
+    expect(
+      within(recent).getByRole("option", { name: /^design.*3 unread mentions$/ }),
+    ).toBeTruthy();
+    // Unmuted channel with unread messages but zero mentions shows no count pill (matches sidebar).
+    expect(within(recent).getByRole("option", { name: "ideas" })).toBeTruthy();
+    expect(within(dialog).queryByText(/agent/i)).toBeNull();
+  });
+
+  it("narrows channels, direct messages and people as you type, without the network", async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchSpy);
+    const zeke = renderEngine();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    const dialog = await findDialog();
+    const callsBefore = zeke.channelCalls.length;
+
+    await user.type(searchBox(dialog), "s");
+    // A name's start first; then the unread design before ideas.
+    expect(optionNames(group(dialog, "Channels"))).toEqual(["secrets", "design", "ideas"]);
+    await user.clear(searchBox(dialog));
+    await user.type(searchBox(dialog), "@a");
+    // Grace has a one-to-one, which finds her; Alan has none yet.
+    expect(within(dialog).queryByRole("group", { name: "Channels" })).toBeNull();
+    expect(
+      within(group(dialog, "Direct messages")).getByRole("option", { name: /Grace Hopper/ }),
+    ).toBeTruthy();
+    expect(
+      within(group(dialog, "People")).getByRole("option", { name: "Alan Turing" }),
+    ).toBeTruthy();
+
+    expect(zeke.channelCalls.length).toBe(callsBefore);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(within(dialog).queryByText(/agent/i)).toBeNull();
+  });
+
+  it("starts a one-to-one with someone chosen, and opens a channel chosen with the arrows", async () => {
+    const zeke = renderEngine();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    let dialog = await findDialog();
+    await user.type(searchBox(dialog), "alan{Enter}");
+    await waitClosed();
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.find((call) => call.name === "startConversation")?.arguments,
+      ).toEqual([adaAccount.id, engineId, ["u-alan"]]),
+    );
+
+    await user.click(screen.getByRole("button", { name: dialogName }));
+    dialog = await findDialog();
+    await user.type(searchBox(dialog), "d");
+    expect(optionNames(group(dialog, "Channels"))).toEqual(["design", "ideas"]);
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
+    await waitClosed();
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "selectChannel").at(-1)?.arguments[2],
+      ).toBe(design.id),
+    );
+  });
+
+  it("closes with Escape and gives the focus back where it was", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    const ideasButton = await screen.findByRole("button", { name: /^ideas/ });
+    ideasButton.focus();
+    await user.keyboard("{Control>}t{/Control}");
+    const dialog = await findDialog();
+    await user.type(searchBox(dialog), "des");
+    await user.keyboard("{Escape}");
+    await waitClosed();
+    await waitFor(() => expect(document.activeElement).toBe(ideasButton));
+
+    // The same after Ctrl+K.
+    await user.keyboard("{Control>}k{/Control}");
+    await findDialog();
+    await user.keyboard("{Escape}");
+    await waitClosed();
+    await waitFor(() => expect(document.activeElement).toBe(ideasButton));
+  });
+
+  it("offers only people in conversation candidates, never unshared workspace members", async () => {
+    // The workspace also has a member who is NOT in conversation candidates (e.g. for a guest).
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: {
+        ...channels,
+        workspace: {
+          ...channels.workspace!,
+          candidates: {
+            status: "loaded",
+            people: [
+              {
+                userId: "u-grace",
+                name: "Grace Hopper",
+                email: "grace@example.com",
+                role: "member",
+              },
+            ],
+          },
+        },
+      },
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    const dialog = await findDialog();
+    await user.type(searchBox(dialog), "alan");
+    expect(within(dialog).queryByRole("option", { name: "Alan Turing" })).toBeNull();
+    expect(zeke.channelCalls.filter((call) => call.name === "startConversation")).toHaveLength(0);
+  });
+
+  it("loads conversation candidates at most once per open even when they stay null", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: {
+        ...channels,
+        workspace: {
+          ...channels.workspace!,
+          candidates: null,
+        },
+      },
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    const dialog = await findDialog();
+    await user.type(searchBox(dialog), "ala");
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "loadConversationCandidates"),
+      ).toHaveLength(1),
+    );
+  });
+
+  it("offers no workspace search while the window has nowhere to show it", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    const dialog = await findDialog();
+    expect(within(dialog).queryByRole("group", { name: "Search filters" })).toBeNull();
+    await user.type(searchBox(dialog), "deploy");
+    expect(within(dialog).queryByRole("option", { name: /Search all messages/ })).toBeNull();
+    expect(within(dialog).getByText("Nothing matches.")).toBeTruthy();
+  });
+});
+
+/** The switcher on its own, with a button that opens it, and what each choice asked for. */
+function Harness({
+  onSearch,
+  onOpen,
+}: {
+  onSearch: (query: string) => void;
+  onOpen: (channelId: string) => void;
+}) {
+  const [state, setState] = useState({ open: false, opening: 0 });
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const close = () => setState((previous) => ({ ...previous, open: false }));
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(event) => {
+          returnFocus.current = event.currentTarget;
+          setState((previous) => ({ open: true, opening: previous.opening + 1 }));
+        }}
+      >
+        Open switcher
+      </button>
+      <QuickSwitcherModal
+        open={state.open}
+        opening={state.opening}
+        onOpenChange={(open) => (open ? undefined : close())}
+        returnFocus={returnFocus}
+        workspaceName="Analytical Engine"
+        accountId={adaAccount.id}
+        workspaceId={engineId}
+        channels={allChannels}
+        people={[]}
+        currentChannelId={general.id}
+        badgeOf={() => 0}
+        onOpenChannel={(channelId) => {
+          close();
+          onOpen(channelId);
+        }}
+        onMessagePerson={close}
+        onSearchWorkspace={(query) => {
+          close();
+          onSearch(query);
+        }}
+      />
+    </>
+  );
+}
+
+async function openHarness() {
+  const onSearch = vi.fn<(query: string) => void>();
+  const onOpen = vi.fn<(channelId: string) => void>();
+  render(<Harness onSearch={onSearch} onOpen={onOpen} />);
+  const user = userEvent.setup();
+  const opener = screen.getByRole("button", { name: "Open switcher" });
+  await user.click(opener);
+  const dialog = await findDialog();
+  const box = searchBox(dialog);
+  await waitFor(() => expect(document.activeElement).toBe(box));
+  return { user, dialog, box, opener, onSearch, onOpen };
+}
+
+describe("The quick switcher's workspace search", () => {
+  it("shows the filter hints, which put their operator in the box and keep the focus there", async () => {
+    const { user, dialog, box } = await openHarness();
+    const filters = group(dialog, "Search filters");
+    expect(
+      within(filters)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["in:#channel", "from:@person", "has:file", "has:link"]);
+
+    await user.type(box, "deploy");
+    await user.click(within(filters).getByRole("button", { name: "has:file" }));
+    expect(box.value).toBe("deploy has:file ");
+    expect(document.activeElement).toBe(box);
+    await user.click(within(filters).getByRole("button", { name: "has:file" }));
+    expect(box.value).toBe("deploy has:file ");
+    await user.click(within(filters).getByRole("button", { name: "in:#channel" }));
+    expect(box.value).toBe("deploy has:file in:#");
+    expect(document.activeElement).toBe(box);
+
+    // From the keyboard too.
+    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
+    expect(box.value).toBe("");
+    expect(document.activeElement).toBe(box);
+    within(filters).getByRole("button", { name: "from:@person" }).focus();
+    await user.keyboard("{Enter}");
+    expect(box.value).toBe("from:@");
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("searches with Ctrl+Enter, operators alone included, and remembers the search", async () => {
+    const { user, box, onSearch, opener } = await openHarness();
+    await user.type(box, "has:file");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(onSearch).toHaveBeenCalledWith("has:file");
+    await waitClosed();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    expect(readQuickSwitcherRecents(adaAccount.id, engineId).searches).toEqual(["has:file"]);
+  });
+
+  it("puts Search all messages & files last, reached with the arrows and run with Enter", async () => {
+    const { user, dialog, box, onSearch, onOpen } = await openHarness();
+    await user.type(box, "ide");
+    expect(optionNames(dialog)).toEqual(["ideas", "Search all messages & files for “ide”"]);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(onSearch).toHaveBeenCalledWith("ide");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("lists recent searches while empty, runs one again, and forgets one with Delete", async () => {
+    localStorage.setItem(
+      `zeke.quickSwitcher.${adaAccount.id}.${engineId}`,
+      JSON.stringify({ channelIds: [design.id], searches: ["deploy", "has:link"] }),
+    );
+    const { user, dialog, onSearch } = await openHarness();
+    expect(optionNames(group(dialog, "Recent"))).toEqual(["design"]);
+    expect(optionNames(group(dialog, "Recent searches"))).toEqual(["deploy", "has:link"]);
+
+    // design, then deploy: Delete forgets it.
+    await user.keyboard("{ArrowDown}{Delete}");
+    expect(optionNames(group(dialog, "Recent searches"))).toEqual(["has:link"]);
+    expect(readQuickSwitcherRecents(adaAccount.id, engineId).searches).toEqual(["has:link"]);
+
+    await user.click(
+      within(group(dialog, "Recent searches")).getByRole("option", { name: "has:link" }),
+    );
+    expect(onSearch).toHaveBeenCalledWith("has:link");
+  });
+
+  it("forgets a recent search from its ×, without running it", async () => {
+    localStorage.setItem(
+      `zeke.quickSwitcher.${adaAccount.id}.${engineId}`,
+      JSON.stringify({ channelIds: [], searches: ["deploy"] }),
+    );
+    const { user, dialog, onSearch } = await openHarness();
+    const row = within(group(dialog, "Recent searches")).getByRole("option", { name: "deploy" });
+    const forget = row.querySelector("[data-forget]");
+    if (forget === null) {
+      throw new Error("The recent search has no ×.");
+    }
+    await act(async () => {
+      await user.click(forget);
+    });
+    expect(within(dialog).queryByRole("group", { name: "Recent searches" })).toBeNull();
+    expect(onSearch).not.toHaveBeenCalled();
+  });
+});

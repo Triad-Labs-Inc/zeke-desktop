@@ -1,20 +1,25 @@
 import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, SearchIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { UnreadViewEncoded } from "@zeke/shared";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import { type Location, sameLocation } from "../lib/navigationHistory.ts";
+import { useRecordChannelVisits } from "../lib/quickSwitcherRecents.ts";
 import {
   type ChannelsController,
   channelsOf,
   knownChannelOf,
+  knownChannelsOf,
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
+import { badgeCountOf } from "../lib/sidebarSections.ts";
+import { rowUnreadsIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
+import { candidatesOf, loadCandidates } from "./conversations.tsx";
+import { QuickSwitcherModal } from "./quick-switcher-modal.tsx";
 import { Button } from "./ui/button.tsx";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "./ui/command.tsx";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,9 +35,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 const backKeys = "mod+[";
 const forwardKeys = "mod+]";
 const searchKeys = "mod+t";
+/** Search's second key, as other apps have it; a message box keeps it for a link. */
+const searchOtherKeys = "mod+k";
 
 /** A dialog's typed text stays where it is: no title bar key runs over one. */
 const noModalDialog = () => !modalDialogIsOpen();
+
+/**
+ * ⌘K belongs to the message box with the focus (where it adds a link via
+ * `FormattingShortcuts`) and stays out of popovers such as `LinkPopover`:
+ * ui-sdk runs the newest of two shortcuts that may both run, so Search
+ * steps aside there rather than racing it.
+ */
+const searchByOtherKeys = () =>
+  noModalDialog() &&
+  (document.activeElement?.closest('[data-link-keys], [data-slot="popover-content"]') ?? null) ===
+    null;
 
 /** What a recent place is called in the Recents list, or `undefined` once its channel is gone. */
 function recentName(
@@ -61,17 +79,24 @@ function recentName(
  * native frame, its controls start at its own edge. Then Back and
  * Forward through the workspace's history, Recents (the places visited
  * lately in the workspace), and in its middle Search, which opens the
- * quick switcher (⌘T): the way in to search. Each of them is a move of
- * `useWorkspacePage`, which closes Settings.
+ * quick switcher (⌘T or ⌘K, `QuickSwitcherModal`): the way in to search.
+ * Each of them is a move of `useWorkspacePage`, which closes Settings.
+ *
+ * `onSearchWorkspace` searches messages and files across the workspace,
+ * from the switcher; without it the switcher only jumps.
  */
 export function TitleBar({
   workspaces,
   channels,
+  unread,
   pages,
+  onSearchWorkspace,
 }: {
   workspaces: WorkspacesController;
   channels: ChannelsController;
+  unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  onSearchWorkspace?: ((query: string) => void) | undefined;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   return (
@@ -90,8 +115,10 @@ export function TitleBar({
         <WorkspaceTitleBar
           key={`${selected.accountId}/${selected.workspace.id}`}
           selected={selected}
-          shown={channelsOf(channels, selected)}
+          channels={channels}
+          unread={unread}
           pages={pages}
+          onSearchWorkspace={onSearchWorkspace}
         />
       )}
     </div>
@@ -101,21 +128,51 @@ export function TitleBar({
 /** The bar's controls for the workspace on screen, and its keys. */
 function WorkspaceTitleBar({
   selected,
-  shown,
+  channels,
+  unread,
   pages,
+  onSearchWorkspace,
 }: {
   selected: AccountWorkspace;
-  shown: WorkspaceChannels | undefined;
+  channels: ChannelsController;
+  unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  onSearchWorkspace: ((query: string) => void) | undefined;
 }) {
+  const { accountId } = selected;
+  const workspaceId = selected.workspace.id;
+  const shown = channelsOf(channels, selected);
+  const candidates = candidatesOf(channels, selected);
+  useRecordChannelVisits(accountId, workspaceId, pages.location.channelId);
   // `opening` counts the openings, so each one starts the switcher afresh.
   const [search, setSearch] = useState({ open: false, opening: 0 });
-  const openSearch = () =>
+  // Where the focus was before the switcher opened, for it to go back to.
+  const returnFocus = useRef<HTMLElement | null>(null);
+  // Remounted per workspace (`key`): guards late `startConversation` navigation.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const rowUnread = rowUnreadsIn(unread, { accountId, workspaceId });
+  const openSearch = () => {
+    if (!search.open) {
+      returnFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (shown !== undefined && candidates === null) {
+        void loadCandidates(channels, selected);
+      }
+    }
     setSearch((previous) =>
       previous.open ? previous : { open: true, opening: previous.opening + 1 },
     );
+  };
+  const closeSearch = () => setSearch((previous) => ({ ...previous, open: false }));
   const searchHint = useShortcutHint(searchKeys);
   useShortcut(searchKeys, openSearch, { when: noModalDialog });
+  useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
   useShortcut(backKeys, pages.goBack, { when: noModalDialog });
   useShortcut(forwardKeys, pages.goForward, { when: noModalDialog });
 
@@ -185,33 +242,44 @@ function WorkspaceTitleBar({
         </span>
       </button>
       <div />
-      <Dialog
+      <QuickSwitcherModal
         open={search.open}
+        opening={search.opening}
         onOpenChange={(open) => {
           if (open) openSearch();
-          else setSearch((previous) => ({ ...previous, open: false }));
+          else closeSearch();
         }}
-      >
-        <DialogContent
-          // Typing starts at once.
-          initialFocus='[data-slot="command-input"]'
-          className="gap-3 p-3 sm:max-w-lg"
-        >
-          <DialogTitle className="sr-only">Search {selected.workspace.name}</DialogTitle>
-          <DialogDescription className="sr-only">
-            Jump to a channel or direct message.
-          </DialogDescription>
-          <QuickSwitcher
-            key={search.opening}
-            viewerId={selected.accountId}
-            shown={shown}
-            onChoose={(channelId) => {
-              setSearch((previous) => ({ ...previous, open: false }));
-              pages.openChannel(channelId);
-            }}
-          />
-        </DialogContent>
-      </Dialog>
+        returnFocus={returnFocus}
+        workspaceName={selected.workspace.name}
+        accountId={accountId}
+        workspaceId={workspaceId}
+        channels={knownChannelsOf(shown)}
+        people={candidates?.people ?? []}
+        currentChannelId={pages.location.channelId}
+        badgeOf={(channel) => badgeCountOf(channel, rowUnread(channel.id))}
+        onOpenChannel={(channelId) => {
+          closeSearch();
+          pages.openChannel(channelId);
+        }}
+        onMessagePerson={(userId) => {
+          closeSearch();
+          void channels
+            .act(() => window.zeke.startConversation(accountId, workspaceId, [userId]))
+            .then((opened) => {
+              if (opened && mounted.current) {
+                pages.show("channel");
+              }
+            });
+        }}
+        onSearchWorkspace={
+          onSearchWorkspace === undefined
+            ? undefined
+            : (query) => {
+                closeSearch();
+                onSearchWorkspace(query);
+              }
+        }
+      />
     </>
   );
 }
@@ -281,55 +349,5 @@ function HistoryButton({
       </TooltipTrigger>
       <TooltipContent side="bottom">{hint}</TooltipContent>
     </Tooltip>
-  );
-}
-
-/** How many matches the quick switcher lists. */
-const switcherLimit = 8;
-
-/**
- * The quick switcher Search opens: the workspace's channels and direct
- * messages, narrowed as the person types. The arrow keys move the
- * highlight, Enter opens the highlighted match (the first one until an
- * arrow key moves), and Escape empties the field, then closes. Searching messages comes later,
- * through this same door. Mounted afresh at each opening, so it always
- * starts empty.
- */
-function QuickSwitcher({
-  viewerId,
-  shown,
-  onChoose,
-}: {
-  viewerId: string;
-  shown: WorkspaceChannels | undefined;
-  onChoose: (channelId: string) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
-  const matches = (shown?.channels ?? [])
-    .map((channel) => ({ channel, name: placeName(channel, viewerId) }))
-    .filter(({ name }) => needle === "" || name.toLowerCase().includes(needle))
-    .slice(0, switcherLimit);
-  return (
-    <Command
-      query={query}
-      onQueryChange={setQuery}
-      // Narrowed above, to keep the list's order and its limit.
-      filter={false}
-      onAction={onChoose}
-    >
-      <CommandInput
-        aria-label="Jump to a channel or person"
-        placeholder="Jump to a channel or person"
-      />
-      <CommandList aria-label="Matches">
-        {matches.map(({ channel, name }) => (
-          <CommandItem key={channel.id} value={channel.id} label={name}>
-            <span className="min-w-0 flex-1 truncate">{name}</span>
-          </CommandItem>
-        ))}
-      </CommandList>
-      <CommandEmpty>Nothing matches.</CommandEmpty>
-    </Command>
   );
 }

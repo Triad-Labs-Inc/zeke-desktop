@@ -6,7 +6,7 @@ import { conversationParticipants } from "../lib/conversations.ts";
 import { formatDay } from "../lib/days.ts";
 import { type DirectoryRow, directoryRows, previewLineOf } from "../lib/dmsDirectory.ts";
 import { shortRelativeTime } from "../lib/relativeTime.ts";
-import { isUnreadRow } from "../lib/sidebarSections.ts";
+import { badgeCountOf, isUnreadRow } from "../lib/sidebarSections.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -190,7 +190,7 @@ function DirectoryRowButton({
   );
   const isUnread = isUnreadRow(unread);
   const bold = isUnread && !unread.muted;
-  const count = unread.muted ? unread.mentionCount : unread.unreadCount;
+  const count = badgeCountOf(conversation, unread);
   const at = lastEntryMillisOf(row);
   const preview = previewLineOf(conversation, viewerId);
   const presence = otherZeke === undefined ? undefined : presenceOfPerson(otherZeke.userId);

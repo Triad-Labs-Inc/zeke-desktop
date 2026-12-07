@@ -299,8 +299,8 @@ describe("The focus", () => {
     const user = userEvent.setup();
     const search = await screen.findByRole("button", { name: "Search Analytical Engine" });
     await user.click(search);
-    const dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await screen.findByRole("dialog", { name: "Search Analytical Engine" });
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(search));
 

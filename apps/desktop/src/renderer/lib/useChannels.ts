@@ -89,6 +89,23 @@ export function knownChannelOf(
 }
 
 /**
+ * Every joined channel and conversation the window knows for `shown`: listed
+ * first, then hidden conversations, each id once. Leaves out `viewedChannel`
+ * (an unjoined preview) because quick-switcher recents only cover joined places.
+ */
+export function knownChannelsOf(shown: WorkspaceChannels | undefined): Array<ChannelEntry> {
+  if (shown === undefined) {
+    return [];
+  }
+  const hidden = shown.hiddenConversations;
+  if (hidden === undefined || hidden.length === 0) {
+    return [...shown.channels];
+  }
+  const seen = new Set(shown.channels.map((channel) => channel.id));
+  return [...shown.channels, ...hidden.filter((channel) => !seen.has(channel.id))];
+}
+
+/**
  * What people type, turned into the shape of a channel name as they type:
  * lowercase, with spaces as hyphens. Anything else that does not fit is
  * left for `isChannelName` to point out.
