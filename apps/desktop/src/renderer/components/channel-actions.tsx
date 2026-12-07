@@ -1,12 +1,9 @@
-import type { ChannelNotify, UnreadViewEncoded } from "@zeke/shared";
-import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySettings";
 import { canJoinChannel } from "@zeke/shared/workspacePermissions";
 import { EllipsisIcon, StarIcon } from "lucide-react";
 import { Fragment, type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
 import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
-import { notifySettingIn, setChannelNotify } from "../lib/useUnread.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DialogOpener, RenameChannelDialog } from "./channels.tsx";
@@ -27,33 +24,24 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
- * The header's "Channel actions" button and its menu: the person's own
- * notification setting ("Notify me about") for a channel they are in
- * (`notifiable`), then "Keep messages" for an owner or admin
- * (`retainable`, `KeepMessagesMenu`), then Rename and Leave channel, each only when the page
- * passes its channel (`renamable`, `leavable`), and no button at all when
- * none applies. For a conversation it is "Conversation actions", with the
- * setting alone and without "Mentions only". Choosing a setting keeps the
- * menu open; the main process shows it at once and puts it back, with the
- * channels notice, if the server refuses. Rename and Leave each open their
+ * The header's "Channel actions" button and its menu: "Keep messages" for
+ * an owner or admin (`retainable`, `KeepMessagesMenu`), then Rename and
+ * Leave channel, each only when the page passes its channel (`renamable`,
+ * `leavable`), and no button at all when none applies. The person's own
+ * notification setting is the header's Notifications button
+ * (`ChannelNotifyButton`), not here. Rename and Leave each open their
  * dialog, which is rendered here, outside the menu, so it stays open once
  * the menu closes. Closing a dialog gives focus back to the button, or to
  * `focusWhenGone` when the button has gone meanwhile.
  */
 export function ChannelActions({
   entry,
-  kind,
-  notifiable,
-  unread,
   renamable,
   retainable,
   leavable,
@@ -62,9 +50,6 @@ export function ChannelActions({
   focusWhenGone,
 }: {
   entry: AccountWorkspace;
-  kind: "channel" | "conversation";
-  notifiable: ChannelEntry | undefined;
-  unread: UnreadViewEncoded | undefined;
   renamable: ChannelEntry | undefined;
   retainable: ChannelEntry | undefined;
   leavable: ChannelEntry | undefined;
@@ -77,34 +62,11 @@ export function ChannelActions({
   const leave = useRef<DialogOpener>(null);
   const [asking, setAsking] = useState<KeepMessagesRequest | null>(null);
   const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
-  const label = kind === "conversation" ? "Conversation actions" : "Channel actions";
-  const workspace = { accountId: entry.accountId, workspaceId: entry.workspace.id };
-  // A conversation has no mentions to choose apart from its messages.
-  const choices = channelNotifyValues.filter(
-    (choice) => kind === "channel" || choice !== "mentions",
-  );
+  const label = "Channel actions";
 
   // The menu's sections, each only when something in it applies, with a
   // separator between neighbours.
   const sections: Array<{ key: string; items: ReactNode }> = [];
-  if (notifiable !== undefined) {
-    sections.push({
-      key: "notify",
-      items: (
-        <DropdownMenuRadioGroup<ChannelNotify>
-          value={notifySettingIn(unread, workspace, notifiable.id)}
-          onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
-        >
-          <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
-          {choices.map((choice) => (
-            <DropdownMenuRadioItem key={choice} value={choice}>
-              {channelNotifyLabels[choice]}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      ),
-    });
-  }
   if (retainable !== undefined) {
     sections.push({
       key: "keep",

@@ -41,11 +41,16 @@ export function channelsOf(
   channels: ChannelsController,
   entry: AccountWorkspace,
 ): WorkspaceChannels | undefined {
+  return channelsFor(channels, { accountId: entry.accountId, workspaceId: entry.workspace.id });
+}
+
+/** The channels view, only when it is about `workspace` (see `channelsOf`). */
+export function channelsFor(
+  channels: ChannelsController,
+  workspace: { readonly accountId: string; readonly workspaceId: string },
+): WorkspaceChannels | undefined {
   const current = channels.view?.workspace;
-  return current !== null &&
-    current !== undefined &&
-    current.accountId === entry.accountId &&
-    current.workspaceId === entry.workspace.id
+  return current?.accountId === workspace.accountId && current.workspaceId === workspace.workspaceId
     ? current
     : undefined;
 }

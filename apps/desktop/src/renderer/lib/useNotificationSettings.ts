@@ -54,6 +54,18 @@ export function saveSettings(
   return controller.act(() => window.zeke.saveNotificationSettings(accountId, settings));
 }
 
+/**
+ * Saves `settings` whole with `change` applied. Resolves once the save is
+ * done, so a Button that returns it stays pending until then.
+ */
+export function saveSettingsChange(
+  controller: NotificationSettingsController,
+  settings: NotificationSettingsAccountView,
+  change: Partial<SaveNotificationSettingsRequest>,
+) {
+  return saveSettings(controller, settings.accountId, { ...settingsInputOf(settings), ...change });
+}
+
 /** Try again: loads `accountId`'s settings again, after a load that failed. */
 export function reloadSettings(controller: NotificationSettingsController, accountId: string) {
   return controller.act(() => window.zeke.reloadNotificationSettings(accountId));

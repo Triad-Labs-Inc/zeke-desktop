@@ -39,7 +39,7 @@ import {
   type MembersPageController,
 } from "../lib/useMembers.ts";
 import { useMessageEditing } from "../lib/useMessageEditing.ts";
-import { newLineIn } from "../lib/useUnread.ts";
+import { isMutedIn, newLineIn } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -57,6 +57,7 @@ import { SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
 import { ChannelActions, FavoriteButton } from "./channel-actions.tsx";
+import { ChannelNotifyButton, MutedPill } from "./channel-notify-popover.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
@@ -130,10 +131,9 @@ const channelView: ChannelPageView = { kind: "channel" };
  * is its people's names (with the other person's presence dot in a
  * one-to-one, and how many people are in a group), and Add people and
  * Hide stand in for the channel's actions; the notes have neither. Its
- * "Conversation actions" menu holds only its notification setting, never
- * in the notes, where nobody else writes. In a
- * one-to-one whose other person left the workspace, a line saying so
- * replaces the text box.
+ * header's Notifications button holds its notification setting, never in
+ * the notes, where nobody else writes. In a one-to-one whose other person
+ * left the workspace, a line saying so replaces the text box.
  *
  * Beside a list (`view`), the page hands its thread panel, and its list
  * and text box, to that list's pane, which shows only what was picked:
@@ -151,6 +151,7 @@ export function ChannelPage({
   pages,
   slack,
   onOpenSlackSettings,
+  onOpenNotificationSettings,
   notices,
   view = channelView,
 }: {
@@ -167,6 +168,8 @@ export function ChannelPage({
   slack: SlackController;
   /** Opens Settings › Slack, for a synced DM's composer hint and #general's first-run card. */
   onOpenSlackSettings?: (() => void) | undefined;
+  /** Opens Settings › Notifications, from the header's Notifications menu. */
+  onOpenNotificationSettings?: (() => void) | undefined;
   /** The notices to show above the page. */
   notices: ReactNode;
   /** The channel's own page, or a list's pane showing only what was picked there. */
@@ -476,6 +479,14 @@ export function ChannelPage({
               />
             )}
           </h1>
+          {notifiable !== undefined &&
+          isMutedIn(
+            unread,
+            { accountId: entry.accountId, workspaceId: entry.workspace.id },
+            notifiable.id,
+          ) ? (
+            <MutedPill />
+          ) : null}
           {/* After the heading, not in it: its name stays the channel's. */}
           {conversation === undefined && channel?.slack?.channelName !== undefined ? (
             <SlackSyncedMark slackName={channel.slack.channelName} />
@@ -509,11 +520,17 @@ export function ChannelPage({
             pages={pages}
           />
         )}
+        {notifiable === undefined ? null : (
+          <ChannelNotifyButton
+            entry={entry}
+            kind={kind}
+            channel={notifiable}
+            unread={unread}
+            onOpenNotificationSettings={onOpenNotificationSettings}
+          />
+        )}
         <ChannelActions
           entry={entry}
-          kind={kind}
-          notifiable={notifiable}
-          unread={unread}
           renamable={renamable}
           retainable={retainable}
           leavable={leavable}

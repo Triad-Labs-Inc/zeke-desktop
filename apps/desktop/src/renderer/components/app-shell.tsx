@@ -170,6 +170,7 @@ export function AppShell() {
               settings={settings}
               updates={updates}
               appearance={appearance}
+              notificationSettings={notificationSettings}
             />
             <AppStatus />
           </>
@@ -190,6 +191,7 @@ export function AppShell() {
             settings={settings}
             updates={updates}
             appearance={appearance}
+            notificationSettings={notificationSettings}
             unread={unread}
             inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
             onJoinWithCode={() => {
@@ -264,6 +266,7 @@ export function AppShell() {
                       slack={slack}
                       coveredBySettings={settingsOpen}
                       openSlackSettings={() => settings.open("slack")}
+                      openNotificationSettings={() => settings.open("notifications")}
                       notices={outlivedNotices}
                     />
                   </SlackInviteContext>
@@ -281,6 +284,7 @@ export function AppShell() {
               updates={updates}
               releaseNotes={releaseNotes}
               notificationSettings={notificationSettings}
+              unread={unread}
               slack={slack}
               workspaces={workspaces}
               members={members}

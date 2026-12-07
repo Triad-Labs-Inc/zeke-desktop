@@ -1,4 +1,4 @@
-import type { ThemeChoice } from "@zeke/shared";
+import type { ThemeChoice, UnreadViewEncoded } from "@zeke/shared";
 import { ChevronLeftIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import {
@@ -54,6 +54,7 @@ export function SettingsPage({
   updates,
   releaseNotes,
   notificationSettings,
+  unread,
   slack,
   workspaces,
   members,
@@ -68,6 +69,8 @@ export function SettingsPage({
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
   notificationSettings: NotificationSettingsController;
+  /** Which channels have a notification setting of their own, for Notifications. */
+  unread: UnreadViewEncoded | undefined;
   slack: SlackController;
   workspaces: WorkspacesController;
   members: MembersPageController;
@@ -129,7 +132,13 @@ export function SettingsPage({
           </div>
           {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
           {section === "notifications" ? (
-            <NotificationSettingsSection accounts={accounts} settings={notificationSettings} />
+            <NotificationSettingsSection
+              accounts={accounts}
+              settings={notificationSettings}
+              workspaces={workspaces}
+              channels={channels}
+              unread={unread}
+            />
           ) : null}
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} workspaces={workspaces} messages={messages} />

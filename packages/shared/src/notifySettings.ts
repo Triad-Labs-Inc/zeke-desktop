@@ -75,6 +75,10 @@ export const isNotificationsPaused = (pausedUntil: string | null, nowMs: number)
   return !Number.isNaN(end) && nowMs < end;
 };
 
+/** The pause's end while notifications are paused at `nowMs`, else `null` (none, or one that has ended). */
+export const activePauseOf = (pausedUntil: string | null, nowMs: number): string | null =>
+  isNotificationsPaused(pausedUntil, nowMs) ? pausedUntil : null;
+
 /** The pauses the app offers: for 30 minutes, for an hour, or until tomorrow morning. */
 export const pausePresetValues = ["30-minutes", "1-hour", "tomorrow"] as const;
 
@@ -118,7 +122,7 @@ export const notifyAboutLabels: Readonly<Record<NotifyAbout, string>> = {
   nothing: "Nothing",
 };
 
-/** The words of a channel's choices, as its "…" menu shows them. */
+/** The words of a channel's choices, as its header's Notifications menu shows them. */
 export const channelNotifyLabels: Readonly<Record<ChannelNotify, string>> = {
   usual: "My usual setting",
   all: "All new messages",

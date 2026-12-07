@@ -1,5 +1,6 @@
 import type { AccountsViewEncoded, ThemeChoice } from "@zeke/shared";
 import { CheckIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import { activePauseOf } from "@zeke/shared/notifySettings";
 import { messagesCount } from "@zeke/shared/unsentMessages";
 import { useState } from "react";
 import { roleName } from "../lib/roles.ts";
@@ -15,6 +16,8 @@ import type { AccountsController } from "../lib/useAccounts.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import { type NotificationSettingsController, settingsOf } from "../lib/useNotificationSettings.ts";
+import { useNow } from "../lib/useNow.ts";
 import {
   type SettingsController,
   settingsShortcutKeys,
@@ -24,6 +27,7 @@ import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { activeAccountIdOf, findSelectedEntry } from "../lib/workspaces.ts";
+import { AccountPauseItems, PausedBadge } from "./account-pause.tsx";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -74,18 +78,21 @@ const statusLabel: Record<Account["status"], string> = {
  * account's initial (else the first signed-in account), and the menu it
  * opens. The menu stays short whatever the number of accounts: it shows
  * the account on screen, then Notifications (while that account is not
- * signed out), Appearance (a submenu of System, Light and Dark),
- * Settings with its shortcut, and Check for updates… (only in a copy that
- * updates itself). Every account sits one level down, in the Switch
- * account submenu, which the pointer or the arrow key opens: each account
- * with the active one checked, then Add another Google account and Manage
- * accounts (Settings › Accounts). Sign out ends that account ("Remove"
+ * signed out) with its quick Pause notifications, or Resume while paused
+ * (`AccountPauseItems`, once its settings have loaded), Appearance (a
+ * submenu of System, Light and Dark), Settings with its shortcut, and
+ * Check for updates… (only in a copy that updates itself). Every account
+ * sits one level down, in the Switch account submenu, which the pointer or
+ * the arrow key opens: each account with the active one checked, then Add
+ * another Google account and Manage accounts (Settings › Accounts). Sign out ends that account ("Remove"
  * once it is signed out, as in Settings), asking first about messages not
  * sent. With no account at all, an Accounts row takes Switch account's
  * place. While an update is ready, a row on top says so and restarts
  * (asking first about text not sent, as everywhere); while one is
  * available, the row opens Settings at Updates. Either way the button
  * carries the clay dot, and its tooltip, which describes it, says why.
+ * While the account's notifications are paused, the button carries a
+ * quiet moon on its top corner and the tooltip says "Notifications paused".
  *
  * Each row closes the menu first and acts only once it has finished
  * closing (`onOpenChangeComplete`), so focus has gone back to the button
@@ -98,6 +105,7 @@ export function AccountMenu({
   settings,
   updates,
   appearance,
+  notificationSettings,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
@@ -105,6 +113,8 @@ export function AccountMenu({
   settings: SettingsController;
   updates: UpdatesController;
   appearance: AppearanceController;
+  /** The accounts' notification settings, for Pause notifications and the moon. */
+  notificationSettings: NotificationSettingsController;
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Kept after the confirmation closes, so its text stays while it animates out.
@@ -123,6 +133,22 @@ export function AccountMenu({
   const shown = list.find((account) => account.id === activeAccountId) ?? switchable[0] ?? list[0];
   const workspace =
     shown !== undefined && selected?.accountId === shown.id ? selected.workspace : undefined;
+  // Read again every 30 seconds, so a pause that ends takes its moon away.
+  const now = useNow(30_000);
+  const shownSettings =
+    shown === undefined || shown.status === "signed-out"
+      ? undefined
+      : settingsOf(notificationSettings, shown.id);
+  const pausedUntil = activePauseOf(
+    shownSettings?.status === "loaded" ? shownSettings.pausedUntil : null,
+    now,
+  );
+  const paused = pausedUntil !== null;
+  const tooltip = [
+    "Account menu",
+    ...(updateBadge === null ? [] : [updateBadge]),
+    ...(paused ? ["Notifications paused"] : []),
+  ].join(" · ");
   const canAddAccount =
     accounts.view !== undefined &&
     accounts.view.server !== "none" &&
@@ -198,11 +224,10 @@ export function AccountMenu({
             {updateBadge === null ? null : (
               <UpdateDot className="absolute -right-px -bottom-px ring-2 ring-sidebar" />
             )}
+            {paused ? <PausedBadge /> : null}
           </TooltipTrigger>
           {/* The tooltip describes the button, so its words reach screen readers too. */}
-          <TooltipContent side="right">
-            {updateBadge === null ? "Account menu" : `Account menu · ${updateBadge}`}
-          </TooltipContent>
+          <TooltipContent side="right">{tooltip}</TooltipContent>
         </Tooltip>
 
         <DropdownMenuContent
@@ -255,6 +280,14 @@ export function AccountMenu({
               Notifications
             </DropdownMenuItem>
           )}
+          {shownSettings?.status === "loaded" ? (
+            <AccountPauseItems
+              controller={notificationSettings}
+              settings={shownSettings}
+              pausedUntil={pausedUntil}
+              now={now}
+            />
+          ) : null}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               Appearance
