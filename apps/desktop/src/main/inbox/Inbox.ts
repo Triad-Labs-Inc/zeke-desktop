@@ -1,11 +1,12 @@
 import type { InboxFilter, InboxView, MarkInboxItemReadRequest } from "@zeke/shared";
 import { inboxItemKeyOf } from "@zeke/shared/inboxFilters";
-import { Context, Duration, Effect, Layer, Result } from "effect";
+import { Context, Duration, Effect, Fiber, Layer, Result } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { showChannelOnScreen } from "../channels/showChannel.ts";
 import { Messages } from "../messages/Messages.ts";
+import { pageBackTimeout, pageBackTo } from "../messages/pageBackTo.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { makeSelectedWorkspaceList } from "../workspaceLists/selectedWorkspaceList.ts";
 import {
@@ -13,6 +14,7 @@ import {
   inboxPageSizes,
   type InboxState,
   isInboxOf,
+  type MarkAnswered,
   noticeChangesInbox,
   type StartedInboxLoad,
   startMarkAll,
@@ -72,6 +74,12 @@ export const inboxNotices = {
   itemNotOpened: "Zeke could not open that. It may be in a channel you cannot see now.",
 } as const;
 
+/** Where an item is in its channel: its thread's parent (`null` for the main list), and its message. */
+export interface InboxItemPlace {
+  readonly parentMessageId: string | null;
+  readonly messageId: string | null;
+}
+
 /** How long a notice's reload waits, so a burst of notices reads the Inbox once. */
 export const inboxReloadDelay = Duration.millis(400);
 
@@ -102,6 +110,8 @@ const makeInbox = Effect.gen(function* () {
   const messages = yield* Messages;
   const server = yield* ServerApi;
   const listener = yield* InboxListener;
+  const scope = yield* Effect.scope;
+  let pagingFiber: Fiber.Fiber<void> | undefined = undefined;
 
   const list = yield* makeSelectedWorkspaceList({
     name: "the Inbox",
@@ -121,6 +131,28 @@ const makeInbox = Effect.gen(function* () {
     publish: (current) => listener.changed(viewOf(current)),
   });
 
+  /**
+   * Applies a mark's answer to the workspace held; a count dropped as
+   * older than another reads the list again, for the server's own.
+   */
+  const takeAnswer = (
+    accountId: string,
+    workspaceId: string,
+    answered: (current: InboxState) => MarkAnswered,
+  ) =>
+    Effect.gen(function* () {
+      const staleCount = yield* list.modify((current) => {
+        if (!isInboxOf(current, accountId, workspaceId)) {
+          return [false, current] as const;
+        }
+        const next = answered(current);
+        return [next.staleCount, next.state] as const;
+      });
+      if (staleCount) {
+        yield* list.reloadSoon(accountId, workspaceId);
+      }
+    });
+
   const markItemRead = (
     accountId: string,
     workspaceId: string,
@@ -135,17 +167,22 @@ const makeInbox = Effect.gen(function* () {
         return;
       }
       const itemKey = inboxItemKeyOf(request.kind, request.messageId);
-      yield* list.updateFor(
-        accountId,
-        workspaceId,
-        (current) => withItemMarked(current, itemKey).state,
-      );
+      const markId = yield* list.modify((current) => {
+        if (!isInboxOf(current, accountId, workspaceId)) {
+          return [undefined, current] as const;
+        }
+        const marked = withItemMarked(current, itemKey);
+        return [marked.markId, marked.state] as const;
+      });
+      if (markId === undefined) {
+        return;
+      }
       const answer = yield* server
         .markInboxItemRead(session.token, workspaceId, request)
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* list.updateFor(accountId, workspaceId, (current) =>
-          withItemReadAnswered(current, itemKey, answer.success.unreadCount),
+        yield* takeAnswer(accountId, workspaceId, (current) =>
+          withItemReadAnswered(current, itemKey, answer.success.unreadCount, markId),
         );
         return;
       }
@@ -168,20 +205,22 @@ const makeInbox = Effect.gen(function* () {
       if (session === undefined) {
         return;
       }
-      const started = yield* list.modify((current) => {
+      const markId = yield* list.modify((current) => {
         if (!isInboxOf(current, accountId, workspaceId)) {
-          return [false, current] as const;
+          return [undefined, current] as const;
         }
-        const next = startMarkAll(current);
-        return next === undefined ? ([false, current] as const) : ([true, next] as const);
+        const started = startMarkAll(current);
+        return started === undefined
+          ? ([undefined, current] as const)
+          : ([started.markId, started.state] as const);
       });
-      if (!started) {
+      if (markId === undefined) {
         return;
       }
       const answer = yield* server.markAllInboxRead(session.token, workspaceId).pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* list.updateFor(accountId, workspaceId, (current) =>
-          withMarkAllAnswered(current, answer.success.unreadCount),
+        yield* takeAnswer(accountId, workspaceId, (current) =>
+          withMarkAllAnswered(current, answer.success.unreadCount, markId),
         );
         return;
       }
@@ -193,13 +232,20 @@ const makeInbox = Effect.gen(function* () {
       yield* list.reloadSoon(accountId, workspaceId);
     });
 
-  const openItem = (key: ChannelKey, parentMessageId: string | null) =>
+  const openItem = (key: ChannelKey, target: InboxItemPlace) =>
     Effect.gen(function* () {
       const { accountId, workspaceId, channelId } = key;
+      const { parentMessageId, messageId } = target;
       if (!(yield* list.holdsOrLog(accountId, workspaceId))) {
         return;
       }
       const isLatest = yield* list.latestPick(accountId, workspaceId);
+      if (pagingFiber !== undefined) {
+        // Non-blocking interrupt so `openItem` never waits on an uninterruptible fetch.
+        const previous = pagingFiber;
+        pagingFiber = undefined;
+        yield* Effect.forkIn(Fiber.interrupt(previous), scope);
+      }
       const shown = yield* showChannelOnScreen(channels, key, isLatest);
       if (shown === "stale") {
         return;
@@ -215,10 +261,22 @@ const makeInbox = Effect.gen(function* () {
       }
       if (parentMessageId !== null) {
         yield* messages.openThread(accountId, workspaceId, channelId, parentMessageId);
-        return;
+      } else {
+        // The main list alone: a thread left open there would sit beside it.
+        yield* messages.closeThread(accountId, workspaceId, channelId);
       }
-      // The main list alone: a thread left open there would sit beside it.
-      yield* messages.closeThread(accountId, workspaceId, channelId);
+      if (messageId !== null) {
+        // Page back in the background so `openItem` answers as soon as the
+        // channel and thread are shown; a newer pick interrupts it, and a
+        // timeout bounds an offline load that never starts.
+        pagingFiber = yield* Effect.forkIn(
+          pageBackTo(messages, key, { parentMessageId, messageId }, isLatest).pipe(
+            Effect.timeoutOption(pageBackTimeout),
+            Effect.asVoid,
+          ),
+          scope,
+        );
+      }
     });
 
   yield* list.start((heard, held) =>
@@ -268,9 +326,10 @@ export class Inbox extends Context.Service<
     markAllRead(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
      * Shows channel `key` and, there, the item's thread (with a
-     * `parentMessageId`) or its main list alone (`null`).
+     * `parentMessageId`) or its main list alone (`null`), then loads older
+     * pages there until the item's `messageId` is loaded (`pageBackTo`).
      */
-    openItem(key: ChannelKey, parentMessageId: string | null): Effect.Effect<void>;
+    openItem(key: ChannelKey, target: InboxItemPlace): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Inbox") {
   static readonly layer = Layer.effect(Inbox, makeInbox);

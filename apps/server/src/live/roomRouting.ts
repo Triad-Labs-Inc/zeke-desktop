@@ -885,7 +885,11 @@ const channelMessage = (
         ...(position === null ? {} : { position }),
         ...(command.sent === null
           ? {}
-          : { authorUserId: command.sent.authorUserId, inMainList: command.sent.inMainList }),
+          : {
+              authorUserId: command.sent.authorUserId,
+              inMainList: command.sent.inMainList,
+              ...(command.sent.isReply === true ? { isReply: true } : {}),
+            }),
         ...(command.sent?.mentions == null ? {} : { mentions: command.sent.mentions }),
       },
       hearsChannel(command.channelId, command.isPublic),

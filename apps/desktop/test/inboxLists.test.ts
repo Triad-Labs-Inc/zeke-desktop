@@ -140,9 +140,52 @@ describe("Marking read", () => {
     expect(marked.marked).toBe(true);
     expect(unreadKeys(marked.state)).toEqual([thread.itemKey]);
     expect(marked.state.unreadCount).toBe(1);
-    const answered = withItemReadAnswered(marked.state, mention.itemKey, 4);
-    expect(answered.unreadCount).toBe(4);
-    expect(answered.pendingReads.size).toBe(0);
+    const answered = withItemReadAnswered(marked.state, mention.itemKey, 4, marked.markId);
+    expect(answered.staleCount).toBe(false);
+    expect(answered.state.unreadCount).toBe(4);
+    expect(answered.state.pendingReads.size).toBe(0);
+  });
+
+  it("never moves the count back for marks that answer out of order, and reads it again", () => {
+    const shown = loaded([mention, thread]);
+    const first = withItemMarked(shown, mention.itemKey);
+    const second = withItemMarked(first.state, thread.itemKey);
+    expect(second.state.unreadCount).toBe(0);
+    // The second answers first, with both marks counted: the first is still out.
+    const secondAnswered = withItemReadAnswered(second.state, thread.itemKey, 0, second.markId);
+    expect(secondAnswered).toMatchObject({ staleCount: false, state: { unreadCount: 0 } });
+    // The first answers last, with the count from before the second.
+    const firstAnswered = withItemReadAnswered(
+      secondAnswered.state,
+      mention.itemKey,
+      1,
+      first.markId,
+    );
+    expect(firstAnswered.staleCount).toBe(true);
+    expect(firstAnswered.state.unreadCount).toBe(0);
+    expect(firstAnswered.state.pendingReads.size).toBe(0);
+  });
+
+  it("keeps a newer page's count over a mark that answers after it", () => {
+    const marked = withItemMarked(loaded([mention, thread]), mention.itemKey);
+    const [again, reloading] = startFirstPage(marked.state, 7);
+    // Someone mentioned Ada meanwhile: the page counts the mark, and one more.
+    const reloaded = withFirstPage(
+      reloading,
+      again.load,
+      page([mention, thread], { unreadCount: 2 }),
+    );
+    const answered = withItemReadAnswered(reloaded, mention.itemKey, 1, marked.markId);
+    expect(answered.staleCount).toBe(true);
+    expect(answered.state.unreadCount).toBe(reloaded.unreadCount);
+
+    const marking = startMarkAll(answered.state);
+    if (marking === undefined) throw new Error("Nothing to mark");
+    const [later, loadingLater] = startFirstPage(marking.state, 8);
+    const newer = withFirstPage(loadingLater, later.load, page([mention], { unreadCount: 0 }));
+    const allAnswered = withMarkAllAnswered(newer, 3, marking.markId);
+    expect(allAnswered).toMatchObject({ staleCount: true, state: { unreadCount: 0 } });
+    expect(allAnswered.state.markAll).toBeNull();
   });
 
   it("keeps an item read while a page arrives before the mark answers", () => {
@@ -173,9 +216,10 @@ describe("Marking read", () => {
 
   it("marks everything read at once, and puts it back when the server refuses", () => {
     const shown = loaded([mention, thread, reaction]);
-    const marking = startMarkAll(shown);
-    expect(marking).toBeDefined();
-    if (marking === undefined) return;
+    const started = startMarkAll(shown);
+    expect(started).toBeDefined();
+    if (started === undefined) return;
+    const marking = started.state;
     expect(unreadKeys(marking)).toEqual([]);
     expect(marking.unreadCount).toBe(0);
     expect(startMarkAll(marking)).toBeUndefined();
@@ -185,8 +229,10 @@ describe("Marking read", () => {
     expect(failed.unreadCount).toBe(2);
     expect(failed.markAll).toBeNull();
 
-    const done = withMarkAllAnswered(startMarkAll(failed) ?? failed, 0);
-    expect(done).toMatchObject({ unreadCount: 0, markAll: null });
+    const again = startMarkAll(failed);
+    if (again === undefined) throw new Error("Nothing to mark");
+    const done = withMarkAllAnswered(again.state, 0, again.markId);
+    expect(done).toMatchObject({ staleCount: false, state: { unreadCount: 0, markAll: null } });
   });
 
   it("offers no Mark all read with nothing unread", () => {
@@ -200,7 +246,7 @@ describe("What the room says", () => {
   const says = noticeChangesInbox;
   const elsewhere = inboxUuid(99);
 
-  it("reads the Inbox again for a mention or a reply by someone else, never their own", () => {
+  it("reads the Inbox again for mentions and replies (including shared replies), not ordinary messages or own", () => {
     const mentions = { userIds: [ada], channel: false, here: false };
     expect(
       says(shown, {
@@ -219,8 +265,21 @@ describe("What the room says", () => {
         sequence: 3,
         authorUserId: "u-grace",
         inMainList: false,
+        isReply: true,
       }),
     ).toBe(true);
+    // A reply sent to the channel too ("Also send to") carries `isReply: true`.
+    expect(
+      says(shown, {
+        _tag: "ChannelMessage",
+        channelId: elsewhere,
+        sequence: 3,
+        authorUserId: "u-grace",
+        inMainList: true,
+        isReply: true,
+      }),
+    ).toBe(true);
+    // An ordinary channel message naming nobody does not reload the Inbox.
     expect(
       says(shown, {
         _tag: "ChannelMessage",
@@ -237,6 +296,7 @@ describe("What the room says", () => {
         sequence: 3,
         authorUserId: ada,
         inMainList: false,
+        isReply: true,
         mentions,
       }),
     ).toBe(false);

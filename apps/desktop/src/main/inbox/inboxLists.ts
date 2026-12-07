@@ -23,6 +23,10 @@ import * as PagedList from "../workspaceLists/pagedList.ts";
  * never flickers it back; a mark that fails puts back what it changed.
  * With Unreads on, an item read stays listed until the list is read
  * again, so the item being read does not jump away.
+ *
+ * Answers can come in any order, so a count the server answers stands
+ * only when nothing newer has set it (`markEpoch`); an older one is
+ * dropped and the list is read again for the server's own count.
  */
 
 /** What the list asks the server for: the filter pill, and the Unreads switch. */
@@ -41,6 +45,19 @@ export interface InboxState extends PagedList.PagedList<InboxItem, InboxCursor, 
   readonly pendingReads: ReadonlyMap<string, boolean>;
   /** While "Mark all read" is out: what it changed, to put back if it fails. */
   readonly markAll: MarkAllUndo | null;
+  /**
+   * One more for each mark started and each page whose count was taken:
+   * a mark's answer carries the number it started with, and its count
+   * stands only while that is still the latest.
+   */
+  readonly markEpoch: number;
+}
+
+/** A mark's answer applied, and whether its count was dropped as older than another. */
+export interface MarkAnswered {
+  readonly state: InboxState;
+  /** The count may be off: the list should be read again for the server's own. */
+  readonly staleCount: boolean;
 }
 
 /** What "Mark all read" changed: the items it read, and the count before it. */
@@ -66,6 +83,7 @@ export const inboxFor = (accountId: string, workspaceId: string): InboxState => 
   unreadCount: 0,
   pendingReads: new Map(),
   markAll: null,
+  markEpoch: 0,
 });
 
 /** Whether `state` is the workspace `accountId` / `workspaceId`. */
@@ -110,7 +128,11 @@ export const withFirstPage = (state: InboxState, load: number, page: InboxPage):
   const next = PagedList.withFirstPage(state, load, listPageOf(state, page));
   return next === state
     ? state
-    : { ...next, unreadCount: countAfterMarks(state, page.unreadCount) };
+    : {
+        ...next,
+        unreadCount: countAfterMarks(state, page.unreadCount),
+        markEpoch: state.markEpoch + 1,
+      };
 };
 
 export const withFirstPageFailed = PagedList.withFirstPageFailed<InboxState>;
@@ -124,7 +146,11 @@ export const withMorePage = (state: InboxState, load: number, page: InboxPage): 
   const next = PagedList.withMorePage(state, load, listPageOf(state, page), (item) => item.itemKey);
   return next === state
     ? state
-    : { ...next, unreadCount: countAfterMarks(state, page.unreadCount) };
+    : {
+        ...next,
+        unreadCount: countAfterMarks(state, page.unreadCount),
+        markEpoch: state.markEpoch + 1,
+      };
 };
 
 export const withMoreFailed = PagedList.withMoreFailed<InboxState>;
@@ -144,12 +170,13 @@ export const withUnreadsOnly = (state: InboxState, unreadsOnly: boolean): InboxS
 /**
  * Marks the item of `itemKey` read at once, while the server is asked:
  * `marked` says whether there was an unread item to mark (the server is
- * asked all the same: the item may be unread on a page not shown).
+ * asked all the same: the item may be unread on a page not shown), and
+ * `markId` numbers the mark for its answer.
  */
 export const withItemMarked = (
   state: InboxState,
   itemKey: string,
-): { readonly state: InboxState; readonly marked: boolean } => {
+): { readonly state: InboxState; readonly marked: boolean; readonly markId: number } => {
   let marked = false;
   const items = state.items.map((item) => {
     if (item.itemKey !== itemKey || !item.isUnread) {
@@ -162,6 +189,7 @@ export const withItemMarked = (
     itemKey,
     marked || state.pendingReads.get(itemKey) === true,
   );
+  const markId = state.markEpoch + 1;
   return {
     state: {
       ...state,
@@ -169,8 +197,10 @@ export const withItemMarked = (
       unreadCount: marked ? Math.max(0, state.unreadCount - 1) : state.unreadCount,
       pendingReads,
       error: null,
+      markEpoch: markId,
     },
     marked,
+    markId,
   };
 };
 
@@ -181,17 +211,38 @@ const withoutPending = (state: InboxState, itemKey: string) => {
 };
 
 /**
- * The server took the mark of `itemKey`: its count stands, unless another
- * mark is still out (that one's own answer, or the next load, says).
+ * The count of the mark numbered `markId`, once it answered: it stands
+ * when no other mark is out and nothing newer set the count since; when
+ * something did, it is dropped, and `staleCount` asks for the list again.
+ * While another mark is out, that one's answer decides.
  */
+const countAnswered = (
+  state: InboxState,
+  settled: boolean,
+  unreadCount: number,
+  markId: number,
+): { readonly unreadCount: number; readonly staleCount: boolean } => {
+  const latest = markId === state.markEpoch;
+  return {
+    unreadCount: settled && latest ? unreadCount : state.unreadCount,
+    staleCount: settled && !latest,
+  };
+};
+
+/** The server took the mark of `itemKey`, numbered `markId` (see {@link countAnswered}). */
 export const withItemReadAnswered = (
   state: InboxState,
   itemKey: string,
   unreadCount: number,
-): InboxState => {
+  markId: number,
+): MarkAnswered => {
   const pendingReads = withoutPending(state, itemKey);
   const settled = pendingReads.size === 0 && state.markAll === null;
-  return { ...state, pendingReads, unreadCount: settled ? unreadCount : state.unreadCount };
+  const count = countAnswered(state, settled, unreadCount, markId);
+  return {
+    state: { ...state, pendingReads, unreadCount: count.unreadCount },
+    staleCount: count.staleCount,
+  };
 };
 
 /**
@@ -226,32 +277,46 @@ export const withItemReadFailed = (
 };
 
 /**
- * "Mark all read": every item reads as read and the count is 0 at once.
- * `undefined` while one is out already, or nothing is unread.
+ * "Mark all read": every item reads as read and the count is 0 at once,
+ * with `markId` numbering it for its answer. `undefined` while one is out
+ * already, or nothing is unread.
  */
-export const startMarkAll = (state: InboxState): InboxState | undefined => {
+export const startMarkAll = (
+  state: InboxState,
+): { readonly state: InboxState; readonly markId: number } | undefined => {
   if (state.markAll !== null || state.unreadCount === 0) {
     return undefined;
   }
   const itemKeys = new Set(state.items.filter((item) => item.isUnread).map((item) => item.itemKey));
+  const markId = state.markEpoch + 1;
   return {
-    ...state,
-    items: state.items.map((item) => (item.isUnread ? { ...item, isUnread: false } : item)),
-    unreadCount: 0,
-    markAll: { itemKeys, unreadCount: state.unreadCount },
-    error: null,
+    state: {
+      ...state,
+      items: state.items.map((item) => (item.isUnread ? { ...item, isUnread: false } : item)),
+      unreadCount: 0,
+      markAll: { itemKeys, unreadCount: state.unreadCount },
+      error: null,
+      markEpoch: markId,
+    },
+    markId,
   };
 };
 
-/** The server took "Mark all read": its count stands (0 unless something newer came). */
-export const withMarkAllAnswered = (state: InboxState, unreadCount: number): InboxState =>
-  state.markAll === null
-    ? state
-    : {
-        ...state,
-        markAll: null,
-        unreadCount: state.pendingReads.size === 0 ? unreadCount : state.unreadCount,
-      };
+/** The server took "Mark all read", numbered `markId` (see {@link countAnswered}). */
+export const withMarkAllAnswered = (
+  state: InboxState,
+  unreadCount: number,
+  markId: number,
+): MarkAnswered => {
+  if (state.markAll === null) {
+    return { state, staleCount: false };
+  }
+  const count = countAnswered(state, state.pendingReads.size === 0, unreadCount, markId);
+  return {
+    state: { ...state, markAll: null, unreadCount: count.unreadCount },
+    staleCount: count.staleCount,
+  };
+};
 
 /** "Mark all read" failed: what it read reads unread again, the count comes back, with why. */
 export const withMarkAllFailed = (state: InboxState, sentence: string): InboxState => {
@@ -298,8 +363,8 @@ const showsChannel = (state: InboxState, channelId: string) =>
  * again; anything else the room says is left alone, so a busy workspace
  * does not read the Inbox for nothing:
  *
- * - someone else's new message that may mention the person, or a reply
- *   (it may be in a thread they follow);
+ * - someone else's new message that may mention the person, or any reply
+ *   (plain or sent with "Also send to", which carries `isReply: true`);
  * - a change that added or took away a mention, or may have changed a
  *   count, or touched a channel an item shown is in (an edit's words);
  * - someone's reaction to the person's message (only they hear it);
@@ -319,7 +384,7 @@ export const noticeChangesInbox = (state: InboxState, notice: LiveNotice | "caug
     return (
       notice.authorUserId !== undefined &&
       notice.authorUserId !== own &&
-      (mayMention(notice.mentions, own) || notice.inMainList === false)
+      (mayMention(notice.mentions, own) || notice.inMainList === false || notice.isReply === true)
     );
   }
   if (Predicate.isTagged(notice, "MessagesChanged")) {

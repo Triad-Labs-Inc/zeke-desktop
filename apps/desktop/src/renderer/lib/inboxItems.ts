@@ -23,15 +23,15 @@ export const isInboxItem = <Tag extends InboxEntry["_tag"]>(
 
 /**
  * An item picked in the Inbox: its key; what the main process opens
- * (`target`: its channel, and the thread for a reply or a thread); its
- * message, where "Open channel" and "View in" land (a thread's parent for
- * a thread); and the message to bring into view beside the list.
+ * (`target`: its channel, the thread for a reply or a thread, and the
+ * message to bring into view beside the list, which it loads first); and
+ * its message, where "Open channel" and "View in" land (a thread's parent
+ * for a thread).
  */
 export interface InboxChoice {
   readonly itemKey: string;
   readonly target: InboxItemTarget;
   readonly messageId: string;
-  readonly revealMessageId: string | null;
 }
 
 /** Where `item` takes the person (see {@link InboxChoice}). */
@@ -39,16 +39,22 @@ export function inboxChoiceOf(item: InboxEntry): InboxChoice {
   if (isInboxItem(item, "InboxThread")) {
     return {
       itemKey: item.itemKey,
-      target: { channelId: item.channelId, parentMessageId: item.parentMessageId },
+      target: {
+        channelId: item.channelId,
+        parentMessageId: item.parentMessageId,
+        messageId: item.latestReply?.messageId ?? null,
+      },
       messageId: item.parentMessageId,
-      revealMessageId: item.latestReply?.messageId ?? null,
     };
   }
   return {
     itemKey: item.itemKey,
-    target: { channelId: item.channelId, parentMessageId: item.parentMessageId },
+    target: {
+      channelId: item.channelId,
+      parentMessageId: item.parentMessageId,
+      messageId: item.messageId,
+    },
     messageId: item.messageId,
-    revealMessageId: item.messageId,
   };
 }
 

@@ -55,11 +55,13 @@ export type InboxViewEncoded = typeof InboxView.Encoded;
  * What the window asks the main process to open for an Inbox item: its
  * channel, and its thread for a reply or a thread (`null` for a message
  * of the main list, whose thread panel then closes). The window brings
- * the item's message into view itself.
+ * the item's message (`messageId`, `null` for none) into view itself,
+ * once the main process has loaded the page that holds it.
  */
 export const InboxItemTarget = Schema.Struct({
   channelId: ChannelId,
   parentMessageId: Schema.NullOr(MessageId),
+  messageId: Schema.NullOr(MessageId),
 });
 
 export type InboxItemTarget = typeof InboxItemTarget.Type;

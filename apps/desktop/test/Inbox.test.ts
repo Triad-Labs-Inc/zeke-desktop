@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { InboxView, LiveNotice } from "@zeke/shared";
+import {
+  channelMessagesPath,
+  type InboxView,
+  type LiveNotice,
+  type MessagesViewEncoded,
+} from "@zeke/shared";
 import { Effect, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
@@ -9,13 +14,14 @@ import type { Channels } from "../src/main/channels/Channels.ts";
 import { Inbox, InboxListener, inboxNotices } from "../src/main/inbox/Inbox.ts";
 import type { Live } from "../src/main/live/Live.ts";
 import type { Members } from "../src/main/members/Members.ts";
-import type { Messages } from "../src/main/messages/Messages.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import type { Unread } from "../src/main/unread/Unread.ts";
 import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
   grace,
+  holdRequests,
   makeWorld,
   scheme,
   sealForTest,
@@ -160,6 +166,19 @@ const waitForInbox = (done: (view: InboxView) => boolean) =>
     }
     return yield* Effect.die(new Error("The Inbox never got there"));
   });
+
+/** The ids of the main list's loaded messages. */
+const shownIds = (view: MessagesViewEncoded) =>
+  view.channel?.messages.map((message) => message.id) ?? [];
+
+/** How many older pages of general's main list were asked of the server so far. */
+const mainListReads = (setup: AdaWorld) =>
+  setup.world.server.requests.filter(
+    (request) =>
+      request.method === "GET" &&
+      request.path.startsWith(`${channelMessagesPath(setup.engine, setup.general.id)}?`) &&
+      request.path.includes("beforePosition="),
+  ).length;
 
 const shownKeys = (view: InboxView) => view.workspace?.items.map((item) => item.itemKey) ?? [];
 
@@ -416,6 +435,30 @@ describe("What arrives live", () => {
     }),
   );
 
+  it.effect("reads it again for a reply sent to the channel too, which names nobody", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const shared = setup.messageRoutes.reply(setup.question, grace, "Also here", {
+            alsoInChannel: true,
+          });
+          // A broadcast reply arrives with `inMainList: true` and `isReply: true`.
+          yield* readsAgainAfter(setup, {
+            _tag: "ChannelMessage",
+            channelId: setup.general.id,
+            sequence: shared.sequence,
+            authorUserId: grace.id,
+            inMainList: true,
+            isReply: true,
+          });
+        }),
+      );
+    }),
+  );
+
   it.effect("reads it again for a reaction, a mark elsewhere, and a mute", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
@@ -480,12 +523,15 @@ describe("Opening an item", () => {
         setup.liveWorld,
         Effect.gen(function* () {
           const inbox = yield* Inbox;
-          yield* inbox.openItem(setup.key, setup.question.id);
+          yield* inbox.openItem(setup.key, {
+            parentMessageId: setup.question.id,
+            messageId: null,
+          });
           yield* waitForMessages(
             (view) => view.channel?.thread?.parentMessageId === setup.question.id,
           );
 
-          yield* inbox.openItem(setup.key, null);
+          yield* inbox.openItem(setup.key, { parentMessageId: null, messageId: setup.plan.id });
           const view = yield* waitForMessages((current) => current.channel?.thread === null);
           assert.strictEqual(view.channel?.channelId, setup.general.id);
           // The window brings the mention into view beside its list: a reveal
@@ -503,11 +549,100 @@ describe("Opening an item", () => {
         setup.world,
         setup.liveWorld,
         Effect.gen(function* () {
-          yield* (yield* Inbox).openItem({ ...setup.key, channelId: inboxUuid(404) }, null);
+          yield* (yield* Inbox).openItem(
+            { ...setup.key, channelId: inboxUuid(404) },
+            { parentMessageId: null, messageId: null },
+          );
           const view = yield* waitForMessages(
             (current) => current.notice === inboxNotices.itemNotOpened,
           );
           assert.strictEqual(view.channel?.channelId, setup.general.id);
+        }),
+      );
+    }),
+  );
+
+  it.effect("pages back through the main list until an older mention is loaded", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      // "A plan" is now two pages before the newest.
+      setup.messageRoutes.postMany(setup.general, grace, 120);
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          const before = mainListReads(setup);
+          assert.notInclude(shownIds(yield* messages.view), setup.plan.id);
+          yield* (yield* Inbox).openItem(setup.key, {
+            parentMessageId: null,
+            messageId: setup.plan.id,
+          });
+          yield* waitForMessages((view) => shownIds(view).includes(setup.plan.id));
+          assert.strictEqual(mainListReads(setup) - before, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("stops paging back once another item is picked", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.messageRoutes.postMany(setup.general, grace, 120);
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          const messages = yield* Messages;
+          const before = mainListReads(setup);
+          const firstPage = holdRequests(
+            setup.world,
+            channelMessagesPath(setup.engine, setup.general.id),
+            { count: 1 },
+          );
+          yield* inbox.openItem(setup.key, { parentMessageId: null, messageId: setup.plan.id });
+          yield* waitUntil("an older page asked for", () => firstPage.held() === 1);
+          yield* inbox.openItem(setup.key, { parentMessageId: setup.question.id, messageId: null });
+          firstPage.release();
+          yield* waitForMessages((current) => current.channel?.olderStatus !== "loading");
+          yield* settleALot;
+          const view = yield* messages.view;
+          assert.strictEqual(view.channel?.thread?.parentMessageId, setup.question.id);
+          assert.notInclude(shownIds(view), setup.plan.id);
+          // The page out when the other pick came, and no more.
+          assert.strictEqual(mainListReads(setup) - before, 1);
+          // Interrupting mid-fetch never strands `olderStatus`: a subsequent loadOlder works.
+          yield* messages.loadOlder(
+            setup.key.accountId,
+            setup.key.workspaceId,
+            setup.key.channelId,
+          );
+          assert.strictEqual(mainListReads(setup) - before, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("pages back through a thread until an older reply is loaded", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const early = setup.messageRoutes.reply(setup.question, grace, "@Ada early on");
+      setup.messageRoutes.replyMany(setup.question, grace, 120);
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          yield* (yield* Inbox).openItem(setup.key, {
+            parentMessageId: setup.question.id,
+            messageId: early.id,
+          });
+          const view = yield* waitForMessages(
+            (current) =>
+              current.channel?.thread?.parentMessageId === setup.question.id &&
+              (current.channel.thread.replies.some((reply) => reply.id === early.id) ?? false),
+          );
+          assert.include(view.channel?.thread?.replies.map((reply) => reply.id) ?? [], early.id);
         }),
       );
     }),

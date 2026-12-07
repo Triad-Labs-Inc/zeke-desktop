@@ -171,9 +171,9 @@ export function InboxPane({
   const target = pick?.choice.target;
   const onPicked = channel !== undefined && target !== undefined && channel.id === target.channelId;
   const reveal =
-    pick === null || pick.choice.revealMessageId === null
+    pick === null || pick.choice.target.messageId === null
       ? undefined
-      : { messageId: pick.choice.revealMessageId, id: pick.pick };
+      : { messageId: pick.choice.target.messageId, id: pick.pick };
   const parentId = target?.parentMessageId ?? null;
   const thread =
     onPicked && parentId !== null && parts.openThreadParentId === parentId

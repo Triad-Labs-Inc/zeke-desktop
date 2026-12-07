@@ -368,7 +368,7 @@ describe("An item picked in the Inbox", () => {
     await user.click(card);
     expect(card.getAttribute("aria-current")).toBe("page");
     expect(callsNamed(zeke, "openInboxItem")).toEqual([
-      [...at, { channelId: general.id, parentMessageId: null }],
+      [...at, { channelId: general.id, parentMessageId: null, messageId: plan.id }],
     ]);
     const pane = screen.getByRole("main", { name: "Inbox" });
     expect(await within(pane).findByRole("button", { name: "Open channel" })).toBeTruthy();
@@ -387,13 +387,66 @@ describe("An item picked in the Inbox", () => {
     expect(screen.queryByRole("navigation", { name: "Inbox" })).toBeNull();
   });
 
+  it("keeps Home's channel when Home is picked while the item's channel still opens", async () => {
+    const user = userEvent.setup();
+    const opening = Promise.withResolvers<void>();
+    const random = { ...general, id: "c-random", name: "random", isGeneral: false } as const;
+    const randomItem = mentionItem("m-30", random.id);
+    const withChannels = (selectedChannelId: string): ChannelsViewEncoded => ({
+      ...channelsView,
+      workspace:
+        channelsView.workspace === null
+          ? null
+          : { ...channelsView.workspace, channels: [general, random], selectedChannelId },
+    });
+    const zeke = renderApp({
+      channels: withChannels(general.id),
+      inbox: inboxView([randomItem, planItem]),
+      inboxOpened: () => opening.promise,
+      selectsListedChannels: true,
+    });
+    const list = await openInbox(user);
+    await user.click(within(list).getAllByRole("button")[0]!);
+    expect(callsNamed(zeke, "openInboxItem")).toEqual([
+      [...at, { channelId: random.id, parentMessageId: null, messageId: "m-30" }],
+    ]);
+    await user.click(within(await places()).getByRole("button", { name: /^Home/ }));
+    // Only now does the main process select the item's channel, and answer.
+    act(() => zeke.pushChannels(withChannels(random.id)));
+    await act(async () => opening.resolve());
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls
+          .filter((call) => call.name === "selectChannel")
+          .map((call) => call.arguments.at(-1)),
+      ).toEqual([general.id]),
+    );
+    act(() => zeke.pushChannels(withChannels(general.id)));
+    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+    await waitFor(() =>
+      expect(
+        within(sidebar)
+          .getAllByRole("button")
+          .find((button) => button.getAttribute("aria-current") === "page")?.textContent,
+      ).toContain("general"),
+    );
+    expect(screen.queryByRole("navigation", { name: "Inbox" })).toBeNull();
+  });
+
   it("shows a reply in its thread, with View in #general and Mark read", async () => {
     const user = userEvent.setup();
     const zeke = renderApp();
     const list = await openInbox(user);
     await user.click(within(list).getAllByRole("button")[1]!);
     expect(callsNamed(zeke, "openInboxItem")).toEqual([
-      [...at, { channelId: general.id, parentMessageId: shipIt.id }],
+      [
+        ...at,
+        {
+          channelId: general.id,
+          parentMessageId: shipIt.id,
+          messageId: shipItItem.latestReply?.messageId ?? null,
+        },
+      ],
     ]);
     act(() => zeke.pushMessages(messagesView(shipItThread)));
     const pane = await screen.findByRole("complementary", { name: "Thread in #general" });
@@ -486,6 +539,27 @@ describe("Bringing an Inbox item into view", () => {
     // Picking it again brings it into view again.
     await user.click(within(list).getAllByRole("button")[0]!);
     await waitFor(() => expect(scrolledTo).toEqual([plan.id, plan.id]));
+  });
+
+  it("brings an older mention into view once the main process loads its page", async () => {
+    const scrolledTo = layOutLists();
+    const user = userEvent.setup();
+    const older = message(1, "An older plan", { mentionsReader: true });
+    const zeke = renderApp({ inbox: inboxView([mentionItem(older.id, general.id), planItem]) });
+    const list = await openInbox(user);
+    await user.click(within(list).getAllByRole("button")[0]!);
+    const pane = screen.getByRole("main", { name: "Inbox" });
+    await within(pane).findByRole("button", { name: "Open channel" });
+    expect(scrolledTo).toEqual([]);
+    // The page before the newest arrives, as the main process pages back to it.
+    const base = messagesView(null);
+    act(() =>
+      zeke.pushMessages({
+        ...base,
+        channel: { ...base.channel!, messages: [older, ...base.channel!.messages] },
+      }),
+    );
+    await waitFor(() => expect(scrolledTo).toEqual([older.id]));
   });
 
   it("opens a reply's thread and brings the reply into view there", async () => {

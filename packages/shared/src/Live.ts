@@ -239,6 +239,8 @@ export const LiveChannelMessage = Schema.TaggedStruct("ChannelMessage", {
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   authorUserId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   inMainList: Schema.optionalKey(Schema.Boolean),
+  /** True for any thread reply, including one also sent to the channel ("Also send to"). */
+  isReply: Schema.optionalKey(Schema.Boolean),
   mentions: Schema.optionalKey(LiveMentionNotice),
 });
 

@@ -21,6 +21,8 @@ export interface InboxCallRecord {
 export interface FakeInboxOptions {
   readonly inbox?: InboxViewEncoded;
   readonly answerInbox?: Partial<Record<InboxCall, InboxViewEncoded>>;
+  /** When `openInboxItem` answers, after it is recorded; at once by default. */
+  readonly inboxOpened?: () => Promise<void>;
 }
 
 export function fakeInboxApi(options: FakeInboxOptions) {
@@ -40,7 +42,8 @@ export function fakeInboxApi(options: FakeInboxOptions) {
     loadMoreInbox: (...args) => respond("loadMoreInbox", ...args),
     markInboxItemRead: (...args) => respond("markInboxItemRead", ...args),
     markAllInboxRead: (...args) => respond("markAllInboxRead", ...args),
-    openInboxItem: (...args) => respond("openInboxItem", ...args).then(() => undefined),
+    openInboxItem: (...args) =>
+      respond("openInboxItem", ...args).then(() => options.inboxOpened?.()),
     onInboxChanged: (listener) => {
       listeners.add(listener);
       return () => {

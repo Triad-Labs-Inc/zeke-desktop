@@ -6,7 +6,7 @@ import type {
   SendReplyRequest,
 } from "@zeke/shared";
 import type { LinkPreviewPicturePlace } from "@zeke/shared/linkPreviewPictures";
-import { Context, Effect, Layer, Ref } from "effect";
+import { Context, Deferred, Effect, Layer, Ref } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import { isCurrentSession as isCurrent, sessionNotices } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -126,6 +126,15 @@ const makeMessages = Effect.gen(function* () {
   // How many times a message was asked to be brought into view, to number
   // the next ask (`revealMessage`).
   let revealsAsked = 0;
+  // Who waits for the next change that reaches the window (`awaitView`).
+  let viewWaiters: Array<Deferred.Deferred<void>> = [];
+  const viewChanged = Effect.suspend(() => {
+    const waiting = viewWaiters;
+    viewWaiters = [];
+    return Effect.forEach(waiting, (waiter) => Deferred.succeed(waiter, undefined), {
+      discard: true,
+    });
+  });
 
   /** Asks `Accounts`, the one place that drops a token, to check the accounts again. */
   const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
@@ -154,7 +163,7 @@ const makeMessages = Effect.gen(function* () {
     channels,
     cache,
     server,
-    publishView: (currentView) => listener.changed(currentView),
+    publishView: (currentView) => Effect.andThen(listener.changed(currentView), viewChanged),
     unread,
     workspaces,
     scope,
@@ -334,8 +343,23 @@ const makeMessages = Effect.gen(function* () {
 
   yield* lifecycle.start;
 
+  const awaitView = <A>(look: (current: MessagesViewEncoded) => Effect.Effect<A | undefined>) =>
+    Effect.gen(function* () {
+      for (;;) {
+        // Waiting before looking: a change between the two still wakes it.
+        const changed = yield* Deferred.make<void>();
+        viewWaiters.push(changed);
+        const found = yield* look(yield* view);
+        if (found !== undefined) {
+          return found;
+        }
+        yield* Deferred.await(changed);
+      }
+    });
+
   return Messages.of({
     view,
+    awaitView,
     refresh,
     channelAdvanced: catchUp.channelAdvanced,
     messagesChanged: catchUp.messagesChanged,
@@ -445,6 +469,15 @@ export class Messages extends Context.Service<
   {
     /** The view as it crosses IPC: the messages are stored already encoded. */
     readonly view: Effect.Effect<MessagesViewEncoded>;
+    /**
+     * The first answer `look` gives of the view, looked at now and after
+     * each change that reaches the window (no timer): `undefined` waits
+     * for the next. `look` decides when to give up, so it must answer once
+     * nothing it waits for can come.
+     */
+    awaitView<A>(
+      look: (view: MessagesViewEncoded) => Effect.Effect<A | undefined>,
+    ): Effect.Effect<A>;
     /**
      * Looks for messages newer than the run of the channel on screen, and
      * tries every account's waiting messages, and an open thread's newest

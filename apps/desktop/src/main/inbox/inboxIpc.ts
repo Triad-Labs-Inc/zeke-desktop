@@ -98,7 +98,7 @@ export const makeInboxIpcHandlers = Effect.gen(function* () {
       const { accountId, workspaceId, target } = request.value;
       return inbox.openItem(
         { accountId, workspaceId, channelId: target.channelId },
-        target.parentMessageId,
+        { parentMessageId: target.parentMessageId, messageId: target.messageId },
       );
     },
   };
