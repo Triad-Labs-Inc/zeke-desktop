@@ -1,6 +1,7 @@
 import { CheckIcon } from "lucide-react";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { cn } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -31,7 +32,14 @@ export function ThreadFollowButton({
       size="md"
       aria-pressed={following}
       onClick={toggle}
-      className="shrink-0"
+      // A pill on the header's background: a hairline border, darker on
+      // hover; pressed, it sits on the thread's tint with the stronger
+      // border, which reads in light and dark alike.
+      className={cn(
+        "h-7 shrink-0 rounded-full border-border px-3 text-foreground hover:border-border-strong",
+        following &&
+          "border-border-strong bg-thread-tint hover:bg-thread-tint hover:border-foreground/30 hover:text-foreground",
+      )}
     >
       {following ? (
         <>

@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
+import { alsoSendLabel, alsoSentLabel, isConversation, placeName } from "../lib/conversations.ts";
 import { DownloadAnnouncements } from "./message-files.tsx";
 import { MessagePlaceContext, useMessagePlace } from "../lib/useMessageFiles.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
@@ -19,7 +19,6 @@ import {
   MessageBarContext,
   useMessageBarStore,
 } from "../lib/messageBar.ts";
-import { deletedMessageText, keptReplyLine } from "../lib/messageDeletes.ts";
 import { editLastOf } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { repliesCount } from "../lib/threads.ts";
@@ -49,6 +48,7 @@ import {
 } from "./message-rows.tsx";
 import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
+import { ThreadDeletedRescue } from "./thread-deleted-rescue.tsx";
 import { ThreadFollowButton } from "./thread-follow-button.tsx";
 
 type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
@@ -92,13 +92,13 @@ export interface ThreadPaneHeader {
  * confirmation, the broadcast warning): it closes the dialog only. The
  * messages the person may delete there can be deleted, with the panel's
  * own confirmation (`message-delete.tsx`). Once the thread's parent is
- * deleted with no reply left (`deleted`), the panel says so, with Close,
- * and shows what the person had typed in its text box, kept as the
- * draft, for them to copy (nothing can be sent there any more). The focus
+ * deleted with no reply left (`deleted`), the panel keeps what the person
+ * wrote there to copy (`ThreadDeletedRescue`), with Close. The focus
  * fallen to the page's body with the text box goes to Close only after a
  * delete the person confirmed themselves; deleted elsewhere while they
  * typed, it goes to the panel itself, never onto a button their next
- * Space or Enter would press.
+ * Space or Enter would press. A reply also sent to the main list says
+ * so ("Also sent to #general", `alsoSentLabel`).
  *
  * Its header has Follow or "✓ Following" (`ThreadFollowButton`) once the
  * thread's message is loaded. Replies past what the person had seen when
@@ -273,12 +273,12 @@ export function ThreadPanel({
       // In the Threads view, the main column's width.
       className={cn(
         "flex min-w-0 flex-col bg-background outline-none",
-        pane === undefined ? "w-[400px] shrink border-l" : "flex-1",
+        pane === undefined ? "w-[400px] shrink border-l border-border" : "flex-1",
       )}
     >
       <header
         className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b pr-2",
+          "flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2",
           pane === undefined ? "pl-4" : "pl-6",
         )}
       >
@@ -374,35 +374,10 @@ export function ThreadPanel({
 }
 
 /**
- * The Close thread button of a thread whose parent was deleted. When it
- * comes, `focusAfterDeleted` decides where a focus fallen to the page's
- * body goes (the reply box that had it goes with the list): to this
- * button after the person's own delete, else to the panel.
- */
-function CloseDeletedThread({
-  onClose,
-  focusAfterDeleted,
-}: {
-  onClose: () => Promise<unknown>;
-  focusAfterDeleted: (closeButton: HTMLElement | null) => void;
-}) {
-  const button = useRef<HTMLButtonElement>(null);
-  const [focusOnce] = useState(() => focusAfterDeleted);
-  useEffect(() => {
-    focusOnce(button.current);
-  }, [focusOnce]);
-  return (
-    <Button ref={button} variant="outline" onClick={onClose}>
-      Close thread
-    </Button>
-  );
-}
-
-/**
  * What the panel shows between its header and its text box, by the
- * thread's status. The person's unsent replies show whatever the status
- * (`ThreadStatus`): one refused because the thread is not found must not
- * be out of reach of its Try again and Delete.
+ * thread's status. A deleted 0-reply parent shows `ThreadDeletedRescue`;
+ * other non-loaded statuses show `ThreadStatus`, which keeps any unsent
+ * replies reachable underneath.
  */
 function ThreadBody({
   entry,
@@ -431,23 +406,18 @@ function ThreadBody({
   canPost: boolean;
   mentions: ComposerMentions;
 }) {
+  const actions = useMessageActions(messages, entry, channel);
   const unsent = { entry, channel, messages, rows: thread.unsent };
   if (thread.status === "deleted") {
     // What the person was typing stays their draft: shown, to copy.
-    const draft = messages.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim();
     return (
-      <ThreadStatus unsent={unsent}>
-        <p className="text-muted-foreground">{deletedMessageText}</p>
-        {draft === "" ? null : (
-          <div className="flex w-full flex-col gap-1 text-left">
-            <p className="text-[13px]/5 text-muted-foreground">{keptReplyLine}</p>
-            <p className="rounded-lg bg-sidebar px-3 py-2 text-[13px]/5 whitespace-pre-wrap wrap-anywhere select-text">
-              {draft}
-            </p>
-          </div>
-        )}
-        <CloseDeletedThread onClose={onClose} focusAfterDeleted={focusAfterDeleted} />
-      </ThreadStatus>
+      <ThreadDeletedRescue
+        unsent={thread.unsent}
+        draft={messages.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim()}
+        onDiscard={actions.deleteUnsent}
+        onClose={onClose}
+        focusAfterDeleted={focusAfterDeleted}
+      />
     );
   }
   if (thread.status === "not-found") {
@@ -694,7 +664,7 @@ function ThreadReplies({
                 {replyCount === 0 ? null : (
                   <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
                     {repliesCount(replyCount)}
-                    <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+                    <span aria-hidden="true" className="h-px flex-1 bg-border" />
                   </p>
                 )}
                 <OlderMessages
@@ -718,6 +688,7 @@ function ThreadReplies({
                       messages={thread.replies}
                       days="in-times"
                       newAfterSequence={thread.newAfterSequence}
+                      alsoSentLabel={alsoSentLabel(channel)}
                       viewerId={entry.accountId}
                       threadOf={offersNoThread}
                       editing={listEditing}

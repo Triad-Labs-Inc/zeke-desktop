@@ -84,4 +84,7 @@ export const deletingLabel = "Deleting…";
 export const deletedMessageText = "This message was deleted.";
 
 /** Above the reply a person was writing when its thread's parent was deleted. */
-export const keptReplyLine = "Your reply was not sent. Here it is, to copy:";
+export const keptDraftLine = "Your unsent draft was kept";
+
+/** Above each of the person's replies that could not be sent because its thread's parent was deleted. */
+export const parentDeletedReplyLine = "Reply not sent · Parent deleted";

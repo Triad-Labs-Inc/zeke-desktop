@@ -94,6 +94,7 @@ export function MessagePane({
   mentions,
   emptyState,
   canMarkUnread = false,
+  activeThreadParentId = null,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -118,6 +119,11 @@ export function MessagePane({
   emptyState?: ReactNode;
   /** Whether "Mark unread" is offered: the person is in the channel, and it is listed. */
   canMarkUnread?: boolean;
+  /**
+   * The message whose thread is open in the panel beside the list: its
+   * row sits on the band and says "Viewing". `null` with none.
+   */
+  activeThreadParentId?: string | null;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -168,6 +174,7 @@ export function MessagePane({
       reactionNote={reactionNote}
       mentions={mentions}
       canMarkUnread={canMarkUnread}
+      activeThreadParentId={activeThreadParentId}
     />
   );
 }
@@ -207,6 +214,7 @@ function MessageList({
   reactionNote,
   mentions,
   canMarkUnread,
+  activeThreadParentId,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -220,6 +228,7 @@ function MessageList({
   reactionNote: string | null;
   mentions: ComposerMentions;
   canMarkUnread: boolean;
+  activeThreadParentId: string | null;
 }) {
   const slackName = channel.slack?.channelName;
   const slackCopy = channel.slack?.history ?? null;
@@ -305,7 +314,6 @@ function MessageList({
     () => unsentRepliesByThread(view.unsentReplies),
     [view.unsentReplies],
   );
-  const openThreadId = view.thread?.parentMessageId ?? null;
   const threadOf = useCallback(
     (message: MessageViewEncoded): RowThread => {
       if (message.reply !== null) {
@@ -327,10 +335,10 @@ function MessageList({
         hasNew: message.thread?.hasNew ?? false,
         unsentWaiting: unsent?.waiting ?? 0,
         unsentNotSent: unsent?.notSent ?? 0,
-        threadIsOpen: message.id === openThreadId,
+        threadIsOpen: message.id === activeThreadParentId,
       };
     },
-    [unsentReplies, openThreadId],
+    [unsentReplies, activeThreadParentId],
   );
 
   const syncedDm = isConversation(channel) && isSyncedSlackDm(channel) ? channel : null;

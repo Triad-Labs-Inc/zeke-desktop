@@ -208,6 +208,7 @@ export function MessageRows({
   slackRetrying = noIds,
   slackSent = noIds,
   onOpenThread,
+  alsoSentLabel = null,
 }: {
   messages: ReadonlyArray<MessageViewEncoded>;
   /** Where the rows say their day: on lines between them, or in their times. */
@@ -239,6 +240,12 @@ export function MessageRows({
   /** The messages whose Try again went through (`ChannelMessagesView.slackSent`). */
   slackSent?: ReadonlyArray<string> | undefined;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
+  /**
+   * In a thread's panel, what a reply also sent to the main list says
+   * ("Also sent to #general", `alsoSentLabel`); `null` in the main list,
+   * where such a reply has its "replied to a thread" mark instead.
+   */
+  alsoSentLabel?: string | null;
 }) {
   const retryingSet = useMemo(() => new Set(slackRetrying), [slackRetrying]);
   const sentSet = useMemo(() => new Set(slackSent), [slackSent]);
@@ -325,6 +332,7 @@ export function MessageRows({
         editRefusal={edit?.refusal ?? null}
         draftNotSaved={editing.notSaved.has(message.id)}
         isPlainReply={message.reply !== null && !message.reply.alsoInChannel}
+        alsoSent={message.reply?.alsoInChannel === true ? alsoSentLabel : null}
         savesEmpty={savesEmptyText(message)}
         onEdit={editing.onEdit}
         onRetryEdit={editing.onRetry}
@@ -581,7 +589,8 @@ function DayHeading({ label }: { label: string }) {
  * under it. Each opens the thread.
  *
  * With `threadIsOpen`, the message (not the day above it) sits on a band
- * of `--thread-tint` the width of the list.
+ * of `--thread-tint` the width of the list, and its thread line says
+ * "· Viewing" (or "Viewing thread" alone with no reply yet).
  *
  * A saved message's files show under its text (`message-files.tsx`): its
  * pictures, then a card per other file; a message with files and no text
@@ -667,6 +676,7 @@ const MessageRow = memo(function MessageRow({
   editRefusal,
   draftNotSaved,
   isPlainReply,
+  alsoSent,
   savesEmpty,
   onEdit,
   onRetryEdit,
@@ -756,6 +766,8 @@ const MessageRow = memo(function MessageRow({
   draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
   isPlainReply: boolean;
+  /** In a thread's panel, "Also sent to #general" on a reply also in the main list; `null` for none. */
+  alsoSent: string | null;
   /** Whether its text may be saved empty (`savesEmptyText`: it has files, or files not carried over). */
   savesEmpty: boolean;
   onEdit: (messageId: string) => void;
@@ -934,6 +946,9 @@ const MessageRow = memo(function MessageRow({
                 onOpenThread={onOpenThread}
               />
             ) : null}
+            {alsoSent === null ? null : (
+              <p className="text-xs/[18px] text-message-meta">{alsoSent}</p>
+            )}
             {isEditing ? (
               <MessageEditBox
                 messageId={messageId}
@@ -1057,6 +1072,7 @@ const MessageRow = memo(function MessageRow({
                 repliersKey={repliersKey}
                 hasNew={hasNew}
                 onBand={onBand}
+                viewing={threadIsOpen}
                 waiting={unsentWaiting}
                 notSent={unsentNotSent}
                 onOpenThread={onOpenThread}
@@ -1416,6 +1432,7 @@ function ThreadLine({
   repliersKey,
   hasNew,
   onBand,
+  viewing,
   waiting,
   notSent,
   onOpenThread,
@@ -1427,6 +1444,8 @@ function ThreadLine({
   hasNew: boolean;
   /** Whether the row sits on the band of the open thread: the avatars' ring takes its colour. */
   onBand: boolean;
+  /** Whether this is the thread open in the panel: "· Viewing" beside the line, or alone under a message with no reply. */
+  viewing: boolean;
   waiting: number;
   notSent: number;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
@@ -1434,7 +1453,7 @@ function ThreadLine({
   const repliers = useMemo(() => repliersOf(repliersKey), [repliersKey]);
   const words = threadLineWords({ replyCount, lastReplyAt, hasNew, waiting, notSent });
   if (words === null) {
-    return null;
+    return viewing ? <p className="pt-0.5 text-xs/5 text-message-meta">Viewing thread</p> : null;
   }
   return (
     // 2 pixels under the message's text. The negative margin offsets the
@@ -1445,6 +1464,7 @@ function ThreadLine({
         variant="row"
         size="row"
         aria-label={threadLineName(words)}
+        aria-current={viewing ? "true" : undefined}
         onClick={() => onOpenThread(parentMessageId)}
         className="group/line flex w-full max-w-[480px] flex-wrap justify-start gap-x-2 gap-y-0"
       >
@@ -1486,6 +1506,9 @@ function ThreadLine({
         {words.notSent === null ? null : (
           <span className="text-xs/5 text-destructive">{words.notSent}</span>
         )}
+        {viewing ? (
+          <span className="text-xs/5 font-medium text-message-meta">· Viewing</span>
+        ) : null}
         <ChevronRightIcon
           aria-hidden="true"
           className="ml-auto size-4 shrink-0 text-muted-foreground opacity-0 group-hover/line:opacity-100 group-focus-visible/line:opacity-100"
@@ -1496,7 +1519,7 @@ function ThreadLine({
 }
 
 /**
- * The mark on a reply shown in the main list: "replied to a thread: <the
+ * The mark on a reply shown in the main list: "↳ replied to a thread: <the
  * start of the message it answers>", on one line, a button that opens the
  * thread. The excerpt is someone else's text: it reaches the page as a
  * React text node only, never as Markdown or HTML (`withExcerpt`).
@@ -1519,6 +1542,9 @@ function ReplyMark({
       className="h-auto max-w-full justify-start px-0 py-0 text-xs/[18px] font-normal text-muted-foreground"
       onClick={() => onOpenThread(parentMessageId)}
     >
+      <span aria-hidden="true" className="shrink-0 text-message-meta">
+        ↳
+      </span>
       <span className="truncate">{words}</span>
     </Button>
   );
@@ -1645,6 +1671,7 @@ const DeletedRow = memo(function DeletedRow({
               repliersKey={repliersKey}
               hasNew={hasNew}
               onBand={threadIsOpen}
+              viewing={threadIsOpen}
               waiting={unsentWaiting}
               notSent={unsentNotSent}
               onOpenThread={onOpenThread}
