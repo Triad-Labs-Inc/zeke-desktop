@@ -610,6 +610,11 @@ describe("a shared conversation history", () => {
           const parent = yield* team.send(team.ada, id, "parent");
           yield* team.send(team.linus, id, "reply", parent.message.id);
           yield* team.follow(team.ada, id, parent.message.id, false);
+          // Follow choices on a message with no reply yet survive the copy too:
+          // Ada unfollows her own message; Linus explicitly follows it.
+          const quiet = yield* team.send(team.ada, id, "quiet");
+          yield* team.follow(team.ada, id, quiet.message.id, false);
+          yield* team.follow(team.linus, id, quiet.message.id, true);
           const added = yield* addConversationPeople(
             yield* team.accessOf(team.ada, id),
             [team.grace],
@@ -621,11 +626,17 @@ describe("a shared conversation history", () => {
             limit: 10,
           });
           const copiedParentId = page.messages.find((message) => message.sequence === 1)?.id ?? "";
+          const copiedQuietId = page.messages.find((message) => message.sequence === 3)?.id ?? "";
           const copied = page.messages.find((message) => message.sequence === 1)?.thread;
           assert.deepStrictEqual(idsOf(copied?.recentRepliers), [team.linus]);
           assert.deepStrictEqual([copied?.following, copied?.lastSeenSequence], [true, 2]);
           // Ada stopped following before the copy: so she does in the copy.
           assert.deepStrictEqual(yield* team.stateOf(team.ada, copy, copiedParentId), [false, 0]);
+          // Once the copied 0-reply message gets a reply from Grace, Ada stays
+          // unfollowed and Linus is following with the new reply unseen.
+          yield* team.send(team.grace, copy, "first reply", copiedQuietId);
+          assert.deepStrictEqual(yield* team.stateOf(team.ada, copy, copiedQuietId), [false, 0]);
+          assert.deepStrictEqual(yield* team.stateOf(team.linus, copy, copiedQuietId), [true, 0]);
         }),
       ),
     timeout,
