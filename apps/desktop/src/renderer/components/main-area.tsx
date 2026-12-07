@@ -216,6 +216,8 @@ export function MainArea({
       case "members":
         return (
           <MembersPage
+            // Afresh for each workspace: its search and role filter start over.
+            key={`${accountId} ${workspaceId}`}
             entry={selected}
             members={members}
             channels={channels}

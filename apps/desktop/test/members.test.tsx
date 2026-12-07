@@ -758,4 +758,63 @@ describe("The Members page's Invite people", () => {
       within(screen.getByRole("main")).queryByRole("button", { name: "Invite people" }),
     ).toBeNull();
   });
+
+  it("resets search and role filter when switching between two workspaces on Members", async () => {
+    const notesSelected = {
+      ...engineSelected,
+      selected: { accountId: adaAccount.id, workspaceId: notes.id },
+    };
+    const notesMembers: MembersViewEncoded = {
+      _tag: "MembersView",
+      workspace: {
+        accountId: adaAccount.id,
+        workspaceId: notes.id,
+        status: "loaded",
+        members: [person("u-owner", "Ada Lovelace", "owner", { isYou: true })],
+        invites: [],
+        createdInvite: null,
+      },
+      notice: null,
+    };
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      members: membersAs("owner"),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    await screen.findByRole("list", { name: "People" });
+
+    // Visit Notes once so its remembered page is Members too, then switch back to Engine.
+    act(() => {
+      zeke.pushWorkspaces(notesSelected);
+      zeke.pushMembers(notesMembers);
+    });
+    await openMembers(user);
+    await screen.findByRole("list", { name: "People" });
+
+    // Switch back to Engine (already on Members), apply search + Guest filter.
+    act(() => {
+      zeke.pushWorkspaces(engineSelected);
+      zeke.pushMembers(membersAs("owner"));
+    });
+    const search = await screen.findByRole("searchbox", { name: "Search people" });
+    await user.type(search, "Mary");
+    await user.click(screen.getByRole("button", { name: /^Guest/ }));
+    expect(search).toHaveProperty("value", "Mary");
+    expect(screen.getByRole("button", { name: /^Guest/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    // Switch to Notes (also on Members): search and role filter reset cleanly.
+    act(() => {
+      zeke.pushWorkspaces(notesSelected);
+      zeke.pushMembers(notesMembers);
+    });
+    const resetSearch = await screen.findByRole("searchbox", { name: "Search people" });
+    expect(resetSearch).toHaveProperty("value", "");
+    expect(screen.getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Ada Lovelace")).toBeTruthy();
+  });
 });
