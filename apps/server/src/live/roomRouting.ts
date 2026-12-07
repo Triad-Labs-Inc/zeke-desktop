@@ -142,6 +142,8 @@ export type {
  *   connections of the one person who changed their notification
  *   settings (a channel's own, or their account's), so their other
  *   computers follow; nobody else learns anyone's settings.
+ * - `InboxChanged`: likewise, the connections of the one person who
+ *   marked Inbox items read.
  * - `Typing` and `ThreadTyping` (typing in one of the channel's threads):
  *   connections of the other people in the channel. A typing message from
  *   a connection is forwarded only if its person is in the channel, so a
@@ -365,6 +367,22 @@ const deliverTo = (
   liveConnections(state, now)
     .filter(({ connection, member }) => include(connection, member))
     .map(({ connection }) => ({ connectionId: connection.connectionId, notice }));
+
+/**
+ * `notice` to the connections of `userId` alone: what one person changed
+ * of their own (a read position, a setting, a follow), so their other
+ * computers follow and nobody else learns it.
+ */
+const toOwnConnections = (
+  state: RoomState,
+  now: number,
+  userId: string,
+  notice: LiveNotice,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(state, now, notice, (_connection, member) => member.userId === userId),
+  closings: [],
+});
 
 type HeldPresence = "online" | "away";
 
@@ -1038,20 +1056,12 @@ const channelRead = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "ChannelRead" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
-    state,
-    now,
-    {
-      _tag: "ChannelRead",
-      channelId: command.channelId,
-      lastReadSequence: command.lastReadSequence,
-    },
-    (_connection, member) => member.userId === command.userId,
-  ),
-  closings: [],
-});
+): RoomOutcome =>
+  toOwnConnections(state, now, command.userId, {
+    _tag: "ChannelRead",
+    channelId: command.channelId,
+    lastReadSequence: command.lastReadSequence,
+  });
 
 /** Someone marked a channel unread: only their own connections hear it. */
 const channelUnread = (
@@ -1060,16 +1070,7 @@ const channelUnread = (
   now: number,
 ): RoomOutcome => {
   const { kind: _kind, userId, ...position } = command;
-  return {
-    state,
-    deliveries: deliverTo(
-      state,
-      now,
-      { _tag: "ChannelUnread", ...position },
-      (_connection, member) => member.userId === userId,
-    ),
-    closings: [],
-  };
+  return toOwnConnections(state, now, userId, { _tag: "ChannelUnread", ...position });
 };
 
 /** Someone set their own notification setting for a channel: only their own connections hear it. */
@@ -1077,32 +1078,27 @@ const channelNotifyChanged = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "ChannelNotifyChanged" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
-    state,
-    now,
-    { _tag: "ChannelNotifyChanged", channelId: command.channelId, setting: command.setting },
-    (_connection, member) => member.userId === command.userId,
-  ),
-  closings: [],
-});
+): RoomOutcome =>
+  toOwnConnections(state, now, command.userId, {
+    _tag: "ChannelNotifyChanged",
+    channelId: command.channelId,
+    setting: command.setting,
+  });
 
 /** Someone saved their account's notification settings: only their own connections hear it. */
 const notificationSettingsChanged = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "NotificationSettingsChanged" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
-    state,
-    now,
-    { _tag: "NotificationSettingsChanged" },
-    (_connection, member) => member.userId === command.userId,
-  ),
-  closings: [],
-});
+): RoomOutcome =>
+  toOwnConnections(state, now, command.userId, { _tag: "NotificationSettingsChanged" });
+
+/** Someone marked Inbox items read: only their own connections hear it. */
+const inboxChanged = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "InboxChanged" }>,
+  now: number,
+): RoomOutcome => toOwnConnections(state, now, command.userId, { _tag: "InboxChanged" });
 
 /**
  * Who is online now, for a message's `<!here>`: the people with a live
@@ -1128,43 +1124,27 @@ const threadRead = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "ThreadRead" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
-    state,
-    now,
-    {
-      _tag: "ThreadRead",
-      channelId: command.channelId,
-      parentMessageId: command.parentMessageId,
-      lastSeenSequence: command.lastSeenSequence,
-    },
-    (_connection, member) => member.userId === command.userId,
-  ),
-  closings: [],
-});
+): RoomOutcome =>
+  toOwnConnections(state, now, command.userId, {
+    _tag: "ThreadRead",
+    channelId: command.channelId,
+    parentMessageId: command.parentMessageId,
+    lastSeenSequence: command.lastSeenSequence,
+  });
 
 /** Someone followed or unfollowed a thread: only their own connections hear it. */
 const threadFollow = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "ThreadFollow" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
-    state,
-    now,
-    {
-      _tag: "ThreadFollow",
-      channelId: command.channelId,
-      parentMessageId: command.parentMessageId,
-      following: command.following,
-      lastSeenSequence: command.lastSeenSequence,
-    },
-    (_connection, member) => member.userId === command.userId,
-  ),
-  closings: [],
-});
+): RoomOutcome =>
+  toOwnConnections(state, now, command.userId, {
+    _tag: "ThreadFollow",
+    channelId: command.channelId,
+    parentMessageId: command.parentMessageId,
+    following: command.following,
+    lastSeenSequence: command.lastSeenSequence,
+  });
 
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
@@ -1191,6 +1171,9 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "NotificationSettingsChanged") {
     return notificationSettingsChanged(state, command, now);
+  }
+  if (command.kind === "InboxChanged") {
+    return inboxChanged(state, command, now);
   }
   if (command.kind === "ChannelsChanged") {
     return {

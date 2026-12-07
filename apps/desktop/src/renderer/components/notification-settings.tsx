@@ -125,6 +125,7 @@ function SettingsForm({
     showMessage: settings.showMessage,
     playSound: settings.playSound,
     notifyReactions: settings.notifyReactions,
+    pausedUntil: settings.pausedUntil,
   };
   const save = (change: Partial<typeof current>) => {
     void saveSettings(controller, accountId, { ...current, ...change });

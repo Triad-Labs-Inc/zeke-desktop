@@ -267,11 +267,13 @@ export const installNotificationSettingsRoutes = (server: FakeServer) => {
       if (Option.isNone(request)) {
         return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
       }
-      // Left out (an older app), reactions keep what is stored, as the server does.
+      // Left out (an older app), reactions and a pause keep what is stored, as the server does.
       const stored = settings.get(user.id) ?? defaultNotificationSettings;
       settings.set(user.id, {
         ...request.value,
         notifyReactions: request.value.notifyReactions ?? stored.notifyReactions,
+        pausedUntil:
+          request.value.pausedUntil === undefined ? stored.pausedUntil : request.value.pausedUntil,
       });
     } else if (method !== "GET") {
       return new Response("Not found", { status: 404 });

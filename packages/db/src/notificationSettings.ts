@@ -22,21 +22,37 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * `listWorkspacesOf` does: nobody else's id ever reaches them.
  */
 
-/** The columns every read answers, as `NotificationSettingsValues`. */
+/** The columns every read answers; `pausedUntil` as a `Date`, see {@link valuesOf}. */
 const settingsColumns = {
   notifyAbout: notificationSettings.notifyAbout,
   showMessage: notificationSettings.showMessage,
   playSound: notificationSettings.playSound,
   notifyReactions: notificationSettings.notifyReactions,
+  pausedUntil: notificationSettings.pausedUntil,
 };
 
+type SettingsRow = Omit<NotificationSettingsValues, "pausedUntil"> & {
+  readonly pausedUntil: Date | null;
+};
+
+/** A row as `NotificationSettingsValues`: the pause's end in ISO 8601, UTC. */
+const valuesOf = (row: SettingsRow): NotificationSettingsValues => ({
+  ...row,
+  pausedUntil: row.pausedUntil === null ? null : row.pausedUntil.toISOString(),
+});
+
 /**
- * What a save takes: every setting, but `notifyReactions` may be left out
- * (an app from before it), which keeps the value stored, or the default
- * for a new row.
+ * What a save takes: every setting, but `notifyReactions` and
+ * `pausedUntil` may be left out (an app from before them), which keeps the
+ * value stored, or the default for a new row. `pausedUntil` is an ISO 8601
+ * time the server checked (`isUtcInstantText`), or `null` to end a pause.
  */
-export type SavedNotificationSettings = Omit<NotificationSettingsValues, "notifyReactions"> & {
+export type SavedNotificationSettings = Omit<
+  NotificationSettingsValues,
+  "notifyReactions" | "pausedUntil"
+> & {
   readonly notifyReactions?: boolean | undefined;
+  readonly pausedUntil?: string | null | undefined;
 };
 
 /** The person's account settings: the defaults when they never saved any. */
@@ -50,16 +66,18 @@ export const findNotificationSettings = (
       .from(notificationSettings)
       .where(eq(notificationSettings.userId, userId))
       .pipe(Effect.mapError(toDatabaseError));
-    return row ?? defaultNotificationSettings;
+    return row === undefined ? defaultNotificationSettings : valuesOf(row);
   }).pipe(Effect.withSpan("findNotificationSettings"));
 
 /**
  * Saves the person's account settings whole, in one statement (an upsert
  * on their row), and answers what is stored after it. Two saves at once
  * from two computers both succeed; the later one stays. A save without
- * `notifyReactions` (an app from before it) leaves that column as it is,
- * and a new row takes its default; the Worker from before it wrote only
- * the three other columns too, so a rollback never resets it either.
+ * `notifyReactions` or `pausedUntil` (an app from before them) leaves that
+ * column as it is, and a new row takes its default; a Worker from before
+ * them wrote only the other columns too, so a rollback never resets them
+ * either. `pausedUntil` must be `null` or an ISO 8601 time, which the
+ * server checks first; another value is a defect here.
  */
 export const saveNotificationSettings = (
   userId: string,
@@ -72,7 +90,13 @@ export const saveNotificationSettings = (
       showMessage: values.showMessage,
       playSound: values.playSound,
       ...(values.notifyReactions === undefined ? {} : { notifyReactions: values.notifyReactions }),
+      ...(values.pausedUntil === undefined
+        ? {}
+        : { pausedUntil: values.pausedUntil === null ? null : new Date(values.pausedUntil) }),
     };
+    if (saved.pausedUntil instanceof Date && Number.isNaN(saved.pausedUntil.getTime())) {
+      return yield* Effect.die(new Error("A pause's end must be an ISO 8601 time."));
+    }
     const [row] = yield* drizzle
       .insert(notificationSettings)
       .values({ userId, ...saved })
@@ -85,7 +109,7 @@ export const saveNotificationSettings = (
     if (row === undefined) {
       return yield* Effect.die(new Error("An upsert returned no row."));
     }
-    return row;
+    return valuesOf(row);
   }).pipe(Effect.withSpan("saveNotificationSettings"));
 
 /**

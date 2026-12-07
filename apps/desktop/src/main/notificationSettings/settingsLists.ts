@@ -306,20 +306,36 @@ export const settingsForView = (state: SettingsState): NotificationSettingsView 
 });
 
 /**
- * The body of a save of `values`. When the server's last answer said
- * nothing of reactions to my messages (`reactionsKnown` false: a server
- * from before them, or an isolate of one during a deploy), the switch
- * shows its default, on, which is no choice of the person's: it is left
- * out (the server keeps what it stores) unless the person turned it off,
- * so a save of another setting never writes on over a stored off.
+ * The settings that came after the first servers: one from before a field
+ * answers none of it (`NotificationSettings` in `@zeke/shared`).
+ */
+export const laterFields = ["notifyReactions", "pausedUntil"] as const;
+
+export type LaterField = (typeof laterFields)[number];
+
+/** The later fields a server's `answer` says nothing of. */
+export const unansweredFieldsOf = (
+  answer: Partial<Pick<NotificationSettingsValues, LaterField>>,
+): ReadonlySet<LaterField> => new Set(laterFields.filter((field) => answer[field] === undefined));
+
+/**
+ * The body of a save of `values`. A later field the server's last answer
+ * said nothing of (`unanswered`: a server from before it, or an isolate of
+ * one during a deploy) shows its default (reactions on, not paused),
+ * which is no choice of the person's: it is left out (the server keeps
+ * what it stores) unless the person changed it, so a save of another
+ * setting never writes the default over what is stored.
  */
 export const saveRequestOf = (
   values: NotificationSettingsValues,
-  reactionsKnown: boolean,
+  unanswered: ReadonlySet<LaterField>,
 ): SaveNotificationSettingsRequest => {
-  if (reactionsKnown || values.notifyReactions !== defaultNotificationSettings.notifyReactions) {
-    return values;
+  const request: Partial<NotificationSettingsValues> &
+    Omit<NotificationSettingsValues, LaterField> = { ...values };
+  for (const field of laterFields) {
+    if (unanswered.has(field) && values[field] === defaultNotificationSettings[field]) {
+      delete request[field];
+    }
   }
-  const { notifyReactions: _shownDefault, ...rest } = values;
-  return rest;
+  return request;
 };

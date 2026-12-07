@@ -1,0 +1,167 @@
+import { Schema } from "effect";
+import type { MessageAuthorDetails, SlackAuthorDetails } from "./messageRowParts.ts";
+import {
+  type MessageRow,
+  messageShownOf,
+  type PlaceDetails,
+  placeOf,
+  type PlaceRow,
+  present,
+  type ThreadPreviewDetails,
+  threadPreviewOf,
+} from "./threadRowParts.ts";
+
+/**
+ * The rows of the Inbox's statement (`inbox.ts`) as the driver answers
+ * them, and the items they make. Each kind's own columns are `null` on
+ * the other kinds' rows; on its own, `null` is a defect.
+ */
+
+/** Where an item is, as `FollowedThreadDetails` has it. */
+export type InboxPlaceDetails = PlaceDetails;
+
+interface ItemBase extends PlaceDetails {
+  readonly itemKey: string;
+  readonly activityAt: Date;
+  readonly isUnread: boolean;
+}
+
+/** A message that mentions the person. */
+export interface InboxMentionDetails extends ItemBase {
+  readonly kind: "mention";
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly parentMessageId: string | null;
+  readonly mentionKind: "direct" | "channel" | "here";
+  readonly author: MessageAuthorDetails | null;
+  readonly slackAuthor: SlackAuthorDetails | null;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly createdAt: Date;
+  readonly fileCount: number;
+}
+
+/** A followed thread with a reply by someone else, as the Threads view shows it. */
+export interface InboxThreadDetails extends ItemBase, ThreadPreviewDetails {
+  readonly kind: "thread";
+}
+
+/** Other people's reactions to one of the person's own messages. */
+export interface InboxReactionDetails extends ItemBase {
+  readonly kind: "reaction";
+  readonly messageId: string;
+  readonly messageSequence: number;
+  readonly parentMessageId: string | null;
+  readonly messageExcerpt: string;
+  readonly messageExcerptCut: boolean;
+  readonly messageFileCount: number;
+  readonly emojis: ReadonlyArray<{ readonly emoji: string; readonly count: number }>;
+  readonly reactors: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+  readonly totalReactorCount: number;
+  readonly lastReactedAt: Date;
+}
+
+/** One item of the Inbox. */
+export type InboxItemDetails = InboxMentionDetails | InboxThreadDetails | InboxReactionDetails;
+
+/** The single row answered when the page is empty: the unread count alone. */
+interface CountRow {
+  readonly unread_count: string | number;
+  readonly kind: null;
+}
+
+/** One item row of the statement. */
+interface ItemRow extends PlaceRow, MessageRow {
+  readonly unread_count: string | number;
+  readonly kind: "mention" | "thread" | "reaction";
+  readonly message_id: string;
+  readonly is_unread: boolean;
+  readonly last_seen_sequence: string | number;
+  readonly item_key: string;
+  readonly activity_at: string;
+  readonly parent_message_id: string | null;
+  /** A mention's. */
+  readonly mention_kind: "direct" | "channel" | "here" | null;
+  /** A thread's (`threadColumns`). */
+  readonly reply_count: number;
+  readonly last_reply_at: string | null;
+  readonly last_reply_sequence: string | number | null;
+  readonly recent_repliers: unknown;
+  readonly latest_id: string | null;
+  readonly latest_sequence: string | number | null;
+  readonly latest_author_user_id: string | null;
+  readonly latest_author_name: string | null;
+  readonly latest_author_image: string | null;
+  readonly latest_slack_author: unknown;
+  readonly latest_excerpt: string | null;
+  readonly latest_excerpt_cut: boolean | null;
+  readonly latest_slack_mention_people: unknown;
+  readonly latest_created_at: string | null;
+  readonly latest_file_count: number | null;
+  /** A reaction item's. */
+  readonly emojis: unknown;
+  readonly reactors: unknown;
+  readonly total_reactors: string | number | null;
+}
+
+export type InboxRow = CountRow | ItemRow;
+
+export const isItemRow = (row: InboxRow): row is ItemRow => row.kind !== null;
+
+const decodeEmojis = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Struct({ emoji: Schema.String, count: Schema.Number })),
+);
+
+const decodeReactors = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Struct({ userId: Schema.String, name: Schema.String })),
+);
+
+/** A row of {@link isItemRow} as its item. */
+export const toInboxItem = (row: ItemRow): InboxItemDetails => {
+  const base: ItemBase = {
+    itemKey: row.item_key,
+    activityAt: new Date(row.activity_at),
+    isUnread: row.is_unread,
+    ...placeOf(row),
+  };
+  if (row.kind === "thread") {
+    return {
+      ...base,
+      kind: "thread",
+      ...threadPreviewOf(
+        {
+          ...row,
+          last_reply_at: present(row.last_reply_at, "last_reply_at"),
+          last_reply_sequence: present(row.last_reply_sequence, "last_reply_sequence"),
+          recent_repliers: present(row.recent_repliers, "recent_repliers"),
+        },
+        row.message_id,
+      ),
+    };
+  }
+  const message = messageShownOf(row);
+  if (row.kind === "mention") {
+    return {
+      ...base,
+      kind: "mention",
+      messageId: row.message_id,
+      parentMessageId: row.parent_message_id,
+      mentionKind: present(row.mention_kind, "mention_kind"),
+      ...message,
+    };
+  }
+  return {
+    ...base,
+    kind: "reaction",
+    messageId: row.message_id,
+    messageSequence: message.sequence,
+    parentMessageId: row.parent_message_id,
+    messageExcerpt: message.excerpt,
+    messageExcerptCut: message.excerptCut,
+    messageFileCount: message.fileCount,
+    emojis: decodeEmojis(present(row.emojis, "emojis")),
+    reactors: decodeReactors(present(row.reactors, "reactors")),
+    totalReactorCount: Number(present(row.total_reactors, "total_reactors")),
+    lastReactedAt: base.activityAt,
+  };
+};

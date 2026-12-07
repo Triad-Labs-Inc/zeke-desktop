@@ -3,9 +3,11 @@ import { Effect } from "effect";
 import { Rooms } from "./Rooms.ts";
 
 /**
- * What a thread's follower changed, told only to their own connections:
- * a seen position (`messageRoutes.ts`) and a follow (`threadRoutes.ts`).
- * Kept apart from `tellRooms.ts`, which holds every notice to others.
+ * What a person changed of their own, told only to their own connections
+ * so their other computers follow: a thread's seen position
+ * (`messageRoutes.ts`), a follow (`threadRoutes.ts`) and Inbox items read
+ * (`inboxRoutes.ts`). Kept apart from `tellRooms.ts`, which holds every
+ * notice to others.
  */
 
 /**
@@ -39,4 +41,16 @@ export const tellThreadFollow = (access: ChannelAccess, seen: ThreadSeen) =>
       following: seen.following,
       lastSeenSequence: seen.lastSeenSequence,
     });
+  });
+
+/**
+ * The person marked Inbox items read: their own other computers hear it
+ * (`InboxChanged`), so they read the Inbox again. Nobody else hears it.
+ */
+export const tellInboxChanged = (owner: {
+  readonly workspaceId: string;
+  readonly userId: string;
+}) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(owner.workspaceId, { kind: "InboxChanged", userId: owner.userId });
   });

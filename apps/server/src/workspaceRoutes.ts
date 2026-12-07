@@ -31,6 +31,7 @@ import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
+import { routeWorkspaceInbox } from "./inboxRoutes.ts";
 import { routeWorkspaceThreads } from "./threadRoutes.ts";
 import { routeWorkspaceIcon } from "./workspaceIconRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -71,6 +72,8 @@ import { Workspaces } from "./Workspaces.ts";
  *   `GET <id>/channel-sequences` (`messageRoutes.ts`).
  * - The thread routes (`threadRoutes.ts`): `GET <id>/threads`, the
  *   threads the person follows across the workspace.
+ * - The Inbox routes (`inboxRoutes.ts`): `GET <id>/inbox`,
+ *   `POST <id>/inbox/read` and `POST <id>/inbox/mark-all-read`.
  * - The conversation routes (`conversationRoutes.ts`): everything under
  *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
@@ -224,6 +227,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "invites") {
     return routeWorkspaceInvites(method, workspaceId, underWorkspace.slice(1));
+  }
+  if (collection === "inbox") {
+    return routeWorkspaceInbox(method, workspaceId, underWorkspace.slice(1));
   }
   if (rest.length > 0) {
     return undefined;

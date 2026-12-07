@@ -17,6 +17,7 @@ import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { FileStore } from "../src/FileStore.ts";
 import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
+import { Inbox } from "../src/Inbox.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
@@ -44,6 +45,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(FileStore, FileStore.unavailable),
       Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
       Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+      Effect.provideService(Inbox, Inbox.unavailable),
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),

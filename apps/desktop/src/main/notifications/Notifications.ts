@@ -14,7 +14,10 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
-import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
+import {
+  isNotificationsPaused,
+  type NotificationSettingsValues,
+} from "@zeke/shared/notifySettings";
 import { slackAuthorNameOf } from "../messages/messageViews.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { makeMessageOpener, type OpenOutcome } from "./openMessage.ts";
@@ -452,6 +455,8 @@ const makeNotifications = Effect.gen(function* () {
         notifyAbout: accountSettings.notifyAbout,
         channel: held.kind === "held" ? held.setting : "not-in-channel",
         reactions: accountSettings.notifyReactions,
+        // Against the clock now, every time: a pause ends by itself.
+        paused: isNotificationsPaused(accountSettings.pausedUntil, yield* Clock.currentTimeMillis),
       };
       return { rule, values: accountSettings };
     });

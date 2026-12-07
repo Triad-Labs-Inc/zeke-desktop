@@ -243,6 +243,10 @@ export interface RoomReaction {
  * - `NotificationSettingsChanged`: the person `userId` saved their
  *   account's notification settings: tell their own connections to read
  *   them again, and nobody else's.
+ * - `InboxChanged`: the person `userId` marked Inbox items read: tell
+ *   their own connections to read the Inbox again, and nobody else's. A
+ *   room from before it ignores it; the apps read the Inbox again at
+ *   their next load.
  * - `ChannelsChanged`: tell `userIds`, and everyone in `inChannel` (a
  *   renamed channel), that their channel list changed; when it is public,
  *   also the non-guests viewing it.
@@ -337,6 +341,7 @@ export type RoomCommand =
       readonly setting: ChannelNotify;
     }
   | { readonly kind: "NotificationSettingsChanged"; readonly userId: string }
+  | { readonly kind: "InboxChanged"; readonly userId: string }
   | {
       readonly kind: "ChannelsChanged";
       readonly userIds: ReadonlyArray<string>;

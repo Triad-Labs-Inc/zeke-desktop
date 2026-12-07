@@ -134,24 +134,30 @@ export const FollowedThreadLatestReply = Schema.Struct({
 export type FollowedThreadLatestReply = typeof FollowedThreadLatestReply.Type;
 
 /**
- * One thread the person follows, with what the list shows of it.
- *
- * - Where it is: `channelName` for a channel (`null` for a conversation),
- *   and for a conversation its `people` and `slackPeople`, as
- *   `Conversation` has them, so its title is `conversationTitleOf`'s.
- * - Its parent: `parentAuthor`/`parentSlackAuthor` as `Message` names an
- *   author, the start of its text, and its file count.
- * - The thread: its summary as `ThreadSummary` has it, what the person
- *   has seen (`lastSeenSequence`), and `hasNew`, `threadHasNewReplies`'
- *   answer for them; `latestReply` is `null` only when no reply is shown.
+ * Where a thread (or an Inbox item) is: `channelName` for a channel
+ * (`null` for a conversation), and for a conversation its `people` and
+ * `slackPeople`, as `Conversation` has them, so its title is
+ * `conversationTitleOf`'s.
  */
-export const FollowedThreadItem = Schema.Struct({
+export const placeFields = {
   channelId: ChannelId,
   channelKind: ChannelKind,
   channelName: Schema.NullOr(Schema.String),
   channelVisibility: ChannelVisibility,
   people: Schema.Array(ConversationPerson),
   slackPeople: Schema.Array(ConversationSlackPerson),
+};
+
+/**
+ * What the Threads view and the Inbox both show of a thread:
+ *
+ * - its parent: `parentAuthor`/`parentSlackAuthor` as `Message` names an
+ *   author, the start of its text, and its file count;
+ * - the thread: its summary as `ThreadSummary` has it, and what the
+ *   person has seen (`lastSeenSequence`); `latestReply` is `null` only
+ *   when no reply is shown.
+ */
+export const threadPreviewFields = {
   parentMessageId: MessageId,
   parentSequence: Sequence,
   parentAuthor: Schema.NullOr(MessageAuthor),
@@ -164,10 +170,20 @@ export const FollowedThreadItem = Schema.Struct({
   lastReplyAt: Schema.DateTimeUtcFromString,
   lastReplySequence: Sequence,
   lastSeenSequence: SeenSequence,
-  following: Schema.Boolean,
-  hasNew: Schema.Boolean,
   recentRepliers: Schema.Array(ThreadReplier).check(Schema.isMaxLength(maxRecentRepliers)),
   latestReply: Schema.NullOr(FollowedThreadLatestReply),
+};
+
+/**
+ * One thread the person follows, with what the list shows of it: where it
+ * is ({@link placeFields}), the thread ({@link threadPreviewFields}), and
+ * `hasNew`, `threadHasNewReplies`' answer for them.
+ */
+export const FollowedThreadItem = Schema.Struct({
+  ...placeFields,
+  ...threadPreviewFields,
+  following: Schema.Boolean,
+  hasNew: Schema.Boolean,
 });
 
 export type FollowedThreadItem = typeof FollowedThreadItem.Type;

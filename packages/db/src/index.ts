@@ -615,9 +615,28 @@ export {
   type FollowedThreadPage,
   type FollowedThreadReplyDetails,
   type FollowedThreadsCursor,
-  followedThreadsCursorTime,
+  type FollowedThreadsQuery,
   listFollowedThreads,
 } from "./followedThreads.ts";
+export type { PlaceDetails, ThreadPreviewDetails, ThreadReplyDetails } from "./threadRowParts.ts";
+export {
+  countInboxUnread,
+  type InboxCursor,
+  inboxCursorItemKey,
+  type InboxItemDetails,
+  type InboxPageDetails,
+  type InboxPlaceDetails,
+  type InboxQuery,
+  listWorkspaceInbox,
+} from "./inbox.ts";
+export {
+  InboxItemNotFound,
+  type InboxItemMarked,
+  type InboxItemToRead,
+  InboxMemberGone,
+  markAllInboxRead,
+  markInboxItemRead,
+} from "./inboxReads.ts";
 export {
   listThreadReplies,
   ParentMessageNotFound,

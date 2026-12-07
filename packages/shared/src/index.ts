@@ -159,6 +159,34 @@ export {
   workspaceThreadsPath,
 } from "./Threads.ts";
 export {
+  InboxCursor,
+  InboxFilter,
+  InboxItem,
+  InboxItemKind,
+  InboxItemRead,
+  InboxMarkedAllRead,
+  InboxMention,
+  InboxMentionKind,
+  InboxPage,
+  InboxReaction,
+  InboxReactionEmoji,
+  InboxThread,
+  MarkInboxItemReadRequest,
+  workspaceInboxMarkAllReadPath,
+  workspaceInboxPath,
+  workspaceInboxReadPath,
+} from "./Inbox.ts";
+export {
+  inboxFilterLabels,
+  inboxFilterValues,
+  inboxItemKeyOf,
+  inboxItemKinds,
+  inboxMaxLimit,
+  inboxPageSize,
+  inboxReactorsNamed,
+  isInboxFilter,
+} from "./inboxFilters.ts";
+export {
   LiveActive,
   LiveAway,
   LiveChangedMessage,
@@ -170,6 +198,7 @@ export {
   LiveChecked,
   LiveClientMessage,
   LiveHello,
+  LiveInboxChanged,
   LiveMembersChanged,
   LiveMentionNotice,
   LiveMessageReacted,
@@ -305,6 +334,7 @@ export {
   notificationSettingsFields,
   notificationSettingsPath,
   NotifyAbout,
+  PausedUntil,
   SaveNotificationSettingsRequest,
   SetChannelNotifyRequest,
 } from "./NotificationSettings.ts";

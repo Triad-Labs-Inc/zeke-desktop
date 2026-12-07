@@ -1,8 +1,4 @@
-import {
-  type FollowedThreadDetails,
-  type FollowedThreadsCursor,
-  followedThreadsCursorTime,
-} from "@zeke/db";
+import type { FollowedThreadsQuery, ThreadPreviewDetails } from "@zeke/db";
 import {
   FollowedThreadList,
   followedThreadsMaxLimit,
@@ -11,13 +7,15 @@ import {
   SetThreadFollowRequest,
   ThreadFollowState,
 } from "@zeke/shared";
+import { uuidPattern } from "@zeke/shared/uuids";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
+import { readListQuery } from "./listQueries.ts";
 import { Messages } from "./Messages.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
-import { tellThreadFollow } from "./tellThreadRooms.ts";
+import { tellThreadFollow } from "./tellOwnRooms.ts";
 
 /**
  * The thread routes that are not a thread's messages (those are under
@@ -83,66 +81,42 @@ const invalidThreadsRequest = new InvalidWorkspaceRequest({
     "Ask for followed threads with no query, or with unreadsOnly=1, a limit, and beforeLastReplyAt with beforeParentId as the page before answered them.",
 });
 
-const queryNames = new Set(["unreadsOnly", "limit", "beforeLastReplyAt", "beforeParentId"]);
-
-const uuidForm = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
- * Whether `text` is a cursor's time: of its form, and a real instant to
- * the second (no February 30th or hour 24, which `Date` would roll over
- * and Postgres would refuse).
+ * The query of `GET threads` (`readListQuery`, the cursor's key a uuid),
+ * or `undefined` when it is not one.
  */
-const isCursorTime = (text: string) => {
-  if (!followedThreadsCursorTime.test(text)) {
-    return false;
+const readThreadsQuery = (query: URLSearchParams): FollowedThreadsQuery | undefined => {
+  const read = readListQuery(query, {
+    ownNames: [],
+    cursorNames: ["beforeLastReplyAt", "beforeParentId"],
+    pageSize: followedThreadsPageSize,
+    maxLimit: followedThreadsMaxLimit,
+  });
+  if (read === undefined) {
+    return undefined;
   }
-  const time = Date.parse(text);
-  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 19) === text.slice(0, 19);
+  const before =
+    read.cursor === undefined
+      ? undefined
+      : { lastReplyAt: read.cursor.time, parentMessageId: read.cursor.key.toLowerCase() };
+  if (before !== undefined && !uuidPattern.test(before.parentMessageId)) {
+    return undefined;
+  }
+  return { unreadsOnly: read.unreadsOnly, limit: read.limit, before };
 };
 
-/**
- * The query of `GET threads`, or `undefined` when it is not one: only
- * known names, each at most once, `unreadsOnly` only as `1`, a whole
- * `limit` in range, and both cursor halves or neither, each of its form.
- */
-const readThreadsQuery = (query: URLSearchParams) => {
-  const names = [...query.keys()];
-  if (names.some((name) => !queryNames.has(name)) || new Set(names).size !== names.length) {
-    return undefined;
-  }
-  const unreadsOnly = query.get("unreadsOnly");
-  if (unreadsOnly !== null && unreadsOnly !== "1") {
-    return undefined;
-  }
-  const rawLimit = query.get("limit");
-  const limit = rawLimit === null ? followedThreadsPageSize : Number(rawLimit);
-  if (
-    (rawLimit !== null && !/^[1-9][0-9]{0,2}$/.test(rawLimit)) ||
-    limit < 1 ||
-    limit > followedThreadsMaxLimit
-  ) {
-    return undefined;
-  }
-  const lastReplyAt = query.get("beforeLastReplyAt");
-  const parentMessageId = query.get("beforeParentId");
-  if ((lastReplyAt === null) !== (parentMessageId === null)) {
-    return undefined;
-  }
-  let before: FollowedThreadsCursor | undefined;
-  if (lastReplyAt !== null && parentMessageId !== null) {
-    if (!isCursorTime(lastReplyAt) || !uuidForm.test(parentMessageId)) {
-      return undefined;
-    }
-    before = { lastReplyAt, parentMessageId: parentMessageId.toLowerCase() };
-  }
-  return { unreadsOnly: unreadsOnly === "1", limit, before };
-};
+/** A member's name and picture as the wire names a person. */
+export const wirePersonOf = (
+  author: { readonly userId: string; readonly name: string; readonly image: string | null } | null,
+) => (author === null ? null : { _tag: "Person" as const, ...author });
 
-/** A followed thread as the wire carries it. */
-const toFollowedThreadItem = (thread: FollowedThreadDetails) => ({
+/**
+ * A thread as the wire carries it (`threadPreviewFields`), with whatever
+ * else `thread` holds: the Threads view's items and the Inbox's threads.
+ */
+export const wireThreadOf = <Thread extends ThreadPreviewDetails>(thread: Thread) => ({
   ...thread,
-  parentAuthor:
-    thread.parentAuthor === null ? null : { _tag: "Person" as const, ...thread.parentAuthor },
+  parentAuthor: wirePersonOf(thread.parentAuthor),
   parentCreatedAt: DateTime.fromDateUnsafe(thread.parentCreatedAt),
   lastReplyAt: DateTime.fromDateUnsafe(thread.lastReplyAt),
   latestReply:
@@ -150,10 +124,7 @@ const toFollowedThreadItem = (thread: FollowedThreadDetails) => ({
       ? null
       : {
           ...thread.latestReply,
-          author:
-            thread.latestReply.author === null
-              ? null
-              : { _tag: "Person" as const, ...thread.latestReply.author },
+          author: wirePersonOf(thread.latestReply.author),
           createdAt: DateTime.fromDateUnsafe(thread.latestReply.createdAt),
         },
 });
@@ -171,7 +142,7 @@ const listFollowedThreads = (rawWorkspaceId: string) =>
     return yield* encodeFollowedThreadList(
       {
         _tag: "FollowedThreadList",
-        threads: page.threads.map(toFollowedThreadItem),
+        threads: page.threads.map(wireThreadOf),
         hasMore: page.hasMore,
         hasUnread: page.hasUnread,
         nextBefore: page.nextBefore,

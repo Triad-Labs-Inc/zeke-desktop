@@ -5,12 +5,15 @@ import {
   finishLoad,
   finishSave,
   followSessions,
+  type LaterField,
+  laterFields,
   saveRequestOf,
   settingsForView,
   settingsNotices,
   settingsOf,
   startLoad,
   startSave,
+  unansweredFieldsOf,
   withLoadWanted,
 } from "../src/main/notificationSettings/settingsLists.ts";
 
@@ -30,6 +33,7 @@ const shownOf = (state: Parameters<typeof settingsForView>[0]) => {
         showMessage: account.showMessage,
         playSound: account.playSound,
         notifyReactions: account.notifyReactions,
+        pausedUntil: account.pausedUntil,
       };
 };
 
@@ -155,17 +159,53 @@ describe("An account's notification settings", () => {
 });
 
 describe("A save's body", () => {
+  const known = new Set<LaterField>();
+  const noReactions = new Set<LaterField>(["notifyReactions"]);
+  const noPause = new Set<LaterField>(["pausedUntil"]);
+
   it("leaves out reactions to my messages while the server says nothing of them, unless turned off", () => {
     const quiet = { ...defaultNotificationSettings, showMessage: false };
-    assert.deepStrictEqual(saveRequestOf(quiet, true), quiet);
+    assert.deepStrictEqual(saveRequestOf(quiet, known), quiet);
     // The server said nothing: on is only the shown default, so it is left out.
-    assert.deepStrictEqual(saveRequestOf(quiet, false), {
+    assert.deepStrictEqual(saveRequestOf(quiet, noReactions), {
+      notifyAbout: quiet.notifyAbout,
+      showMessage: false,
+      playSound: quiet.playSound,
+      pausedUntil: null,
+    });
+    // Turned off by the person: sent.
+    const off = { ...quiet, notifyReactions: false };
+    assert.deepStrictEqual(saveRequestOf(off, noReactions), off);
+  });
+
+  it("leaves out the pause while the server says nothing of it, unless the person paused", () => {
+    const quiet = { ...defaultNotificationSettings, showMessage: false };
+    // Known: an end is sent, and so is no pause (null), which clears one.
+    assert.deepStrictEqual(saveRequestOf(quiet, known), quiet);
+    // An older server: not paused is only the shown default, so it is left out.
+    assert.deepStrictEqual(saveRequestOf(quiet, noPause), {
+      notifyAbout: quiet.notifyAbout,
+      showMessage: false,
+      playSound: quiet.playSound,
+      notifyReactions: quiet.notifyReactions,
+    });
+    // Paused by the person: sent, even to a server that said nothing of it.
+    const paused = { ...quiet, pausedUntil: "2026-12-07T10:00:00.000Z" };
+    assert.deepStrictEqual(saveRequestOf(paused, noPause), paused);
+    // Neither known: both defaults left out.
+    assert.deepStrictEqual(saveRequestOf(quiet, new Set(laterFields)), {
       notifyAbout: quiet.notifyAbout,
       showMessage: false,
       playSound: quiet.playSound,
     });
-    // Turned off by the person: sent.
-    const off = { ...quiet, notifyReactions: false };
-    assert.deepStrictEqual(saveRequestOf(off, false), off);
+  });
+
+  it("notes the later fields a server's answer leaves out", () => {
+    assert.deepStrictEqual(unansweredFieldsOf(defaultNotificationSettings), new Set());
+    assert.deepStrictEqual(
+      unansweredFieldsOf({ notifyReactions: false }),
+      new Set<LaterField>(["pausedUntil"]),
+    );
+    assert.deepStrictEqual(unansweredFieldsOf({}), new Set(laterFields));
   });
 });

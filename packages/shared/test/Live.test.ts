@@ -96,6 +96,7 @@ describe("readLiveNotice", () => {
       { _tag: "ChannelNotifyChanged", channelId, setting: "usual" },
       { _tag: "ChannelNotifyChanged", channelId, setting: "nothing" },
       { _tag: "NotificationSettingsChanged" },
+      { _tag: "InboxChanged" },
       { _tag: "ChannelsChanged" },
       { _tag: "MembersChanged" },
       { _tag: "Presence", userId: "user-1", presence: "offline" },

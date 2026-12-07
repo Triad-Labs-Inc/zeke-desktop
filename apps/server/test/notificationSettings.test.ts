@@ -50,6 +50,7 @@ const defaults = {
   showMessage: true,
   playSound: true,
   notifyReactions: true,
+  pausedUntil: null,
 } as const;
 
 const getSettings = (team: Team, session: TestSession) =>
@@ -112,6 +113,7 @@ describe("the account's notification settings", () => {
             showMessage: false,
             playSound: false,
             notifyReactions: false,
+            pausedUntil: "2026-12-08T09:00:00.000Z",
           } as const;
           const answer = yield* expectJson(
             yield* putSettings(team, team.linus, { ...saved, extra: "ignored" }),
@@ -156,6 +158,7 @@ describe("the account's notification settings", () => {
             _tag: "NotificationSettings",
             ...older,
             notifyReactions: true,
+            pausedUntil: null,
           });
           yield* expectJson(
             yield* putSettings(team, team.linus, { ...older, notifyReactions: false }),
@@ -173,11 +176,74 @@ describe("the account's notification settings", () => {
             ...older,
             notifyAbout: "nothing",
             notifyReactions: false,
+            pausedUntil: null,
           });
           assert.deepStrictEqual(yield* getSettings(team, team.linus), later);
           // Not a boolean: refused.
           const refused = yield* putSettings(team, team.linus, { ...older, notifyReactions: "no" });
           assert.strictEqual(refused.status, 400);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keep a pause through an older app's save, end it with null, and refuse a time that is not one",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const base = {
+            notifyAbout: "all",
+            showMessage: true,
+            playSound: true,
+            notifyReactions: true,
+          } as const;
+          takeTold(team);
+          const paused = yield* expectJson(
+            yield* putSettings(team, team.linus, { ...base, pausedUntil: "2026-12-08T09:00:00Z" }),
+            200,
+            NotificationSettings,
+          );
+          assert.strictEqual(paused.pausedUntil, "2026-12-08T09:00:00.000Z");
+          // Every computer of his hears it, through his workspace's room.
+          assert.deepStrictEqual(
+            takeTold(team).map((entry) => entry.command),
+            [{ kind: "NotificationSettingsChanged", userId: team.linus.user.id }],
+          );
+          // An older app saves without the field: the pause stays.
+          const { notifyReactions: _left, ...older } = base;
+          const kept = yield* expectJson(
+            yield* putSettings(team, team.linus, { ...older, playSound: false }),
+            200,
+            NotificationSettings,
+          );
+          assert.strictEqual(kept.pausedUntil, "2026-12-08T09:00:00.000Z");
+          // Not a time, or not in UTC: refused, and nothing changes.
+          for (const pausedUntil of [
+            "tomorrow",
+            "2026-12-08T09:00:00+01:00",
+            "2026-02-30T09:00:00Z",
+            5,
+          ]) {
+            yield* expectJson(
+              yield* putSettings(team, team.linus, { ...base, pausedUntil }),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          assert.strictEqual(
+            (yield* getSettings(team, team.linus)).pausedUntil,
+            "2026-12-08T09:00:00.000Z",
+          );
+          // An explicit null ends it.
+          const ended = yield* expectJson(
+            yield* putSettings(team, team.linus, { ...base, pausedUntil: null }),
+            200,
+            NotificationSettings,
+          );
+          assert.isNull(ended.pausedUntil);
+          // Grace's are her own.
+          assert.isNull((yield* getSettings(team, team.grace)).pausedUntil);
         }),
       ),
     timeout,
