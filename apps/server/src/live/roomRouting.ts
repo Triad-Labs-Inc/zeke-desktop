@@ -132,6 +132,8 @@ export type {
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
+ * - `ChannelUnread`: likewise, the connections of the one person who
+ *   marked the channel unread.
  * - `ThreadRead`: likewise, the connections of the one person who opened
  *   the thread.
  * - `ChannelNotifyChanged` and `NotificationSettingsChanged`: the
@@ -1049,6 +1051,25 @@ const channelRead = (
   closings: [],
 });
 
+/** Someone marked a channel unread: only their own connections hear it. */
+const channelUnread = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "ChannelUnread" }>,
+  now: number,
+): RoomOutcome => {
+  const { kind: _kind, userId, ...position } = command;
+  return {
+    state,
+    deliveries: deliverTo(
+      state,
+      now,
+      { _tag: "ChannelUnread", ...position },
+      (_connection, member) => member.userId === userId,
+    ),
+    closings: [],
+  };
+};
+
 /** Someone set their own notification setting for a channel: only their own connections hear it. */
 const channelNotifyChanged = (
   state: RoomState,
@@ -1131,6 +1152,9 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "ChannelRead") {
     return channelRead(state, command, now);
+  }
+  if (command.kind === "ChannelUnread") {
+    return channelUnread(state, command, now);
   }
   if (command.kind === "ThreadRead") {
     return threadRead(state, command, now);

@@ -281,10 +281,16 @@ describe("a channel whose Slack side is not synced any more", () => {
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map(menuItemWords)).toEqual([
       `Edit message, ${slackMessageRefusal}`,
+      "Copy link",
       "Copy text",
       `Delete message…, ${slackMessageRefusal}`,
     ]);
-    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual(["true", null, "true"]);
+    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([
+      "true",
+      null,
+      null,
+      "true",
+    ]);
   });
 
   it("caps the box at Slack's 4,000 characters only while synced", async () => {
@@ -481,6 +487,7 @@ describe("the More menu in a locked channel", () => {
       const menu = await screen.findByRole("menu");
       expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
         `Edit message, ${slackLockedReason}`,
+        "Copy link",
         "Copy text",
         `Delete message…, ${slackLockedReason}`,
       ]);
@@ -750,7 +757,9 @@ describe("what did not reach Slack, more", () => {
     for (const text of ["From Zeke", "From Slack"]) {
       const menu = await openMenu(text);
       expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
+        "Copy link",
         "Copy text",
+        "Mark unreadU",
         "Delete message…\u2066Backspace\u2069",
       ]);
       await user.keyboard("{Escape}");
@@ -779,7 +788,11 @@ describe("what did not reach Slack, more", () => {
     const bar = within(row).getByRole("toolbar", { name: "Message actions" });
     await user.click(within(bar).getByRole("button", { name: "More" }));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual(["Copy text"]);
+    expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
+      "Copy link",
+      "Copy text",
+      "Mark unreadU",
+    ]);
   });
 
   it("shows a moderator's delete Slack refused as the server said, with Dismiss alone; one Slack may yet take keeps Try again", async () => {

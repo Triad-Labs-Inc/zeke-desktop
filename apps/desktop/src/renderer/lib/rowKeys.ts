@@ -1,9 +1,10 @@
 import type { MessageBarStore } from "./messageBar.ts";
 
 /**
- * The keys a list of messages acts on its rows with: E (`message-edit.tsx`)
- * and Backspace and Delete (`message-delete.tsx`), one shortcut per list
- * that reads the row from the list's bar store, never per-row state.
+ * The keys a list of messages acts on its rows with: E (`message-edit.tsx`),
+ * Backspace and Delete (`message-delete.tsx`) and U (`message-marking.tsx`),
+ * one shortcut per list that reads the row from the list's bar store,
+ * never per-row state.
  */
 
 /**
@@ -40,7 +41,7 @@ const focusInListOrNowhere = (inner: HTMLElement) => {
  * The message a key of the rows acts on in the list whose rows are in
  * `inner`: the row holding the focus (the row, its bar or anything in it),
  * else the row under the pointer (the bar store's), when it is marked
- * `data-can-edit` or `data-can-delete` (`flag`) and its edit box is not
+ * `data-can-edit`, `data-can-delete` or `data-can-mark-unread` (`flag`) and its edit box is not
  * open (`data-editing`). `undefined` with a menu or dialog open, the focus
  * in an edit box, or while the list is hidden (Settings); for Delete
  * (`canDelete`) also while the focus is outside the list and not nowhere
@@ -49,7 +50,7 @@ const focusInListOrNowhere = (inner: HTMLElement) => {
 export const rowUnderKey = (
   inner: HTMLElement | null,
   bar: MessageBarStore,
-  flag: "canEdit" | "canDelete",
+  flag: "canEdit" | "canDelete" | "canMarkUnread",
 ): string | undefined => {
   if (inner === null || inner.closest("[hidden]") !== null || !nothingOnTop()) {
     return undefined;

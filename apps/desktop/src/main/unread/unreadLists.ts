@@ -1,4 +1,9 @@
-import type { ChannelSequence, LiveMessagesChanged, UnreadView } from "@zeke/shared";
+import type {
+  ChannelSequence,
+  ChannelUnreadPosition,
+  LiveMessagesChanged,
+  UnreadView,
+} from "@zeke/shared";
 import { type ChannelNotify, defaultChannelNotify } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -89,6 +94,16 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
  * known; it marks the read position from before that mark. Messages that
  * arrive while the person watches are read at once and draw no line; the
  * line stays where it is until another channel comes on screen.
+ *
+ * Marking a message unread ({@link withMarkedUnread}) is the one move back:
+ * the server answers the position it stored (just before the message) and
+ * its own counts from it, which replace what was held, and the room tells
+ * the person's other computers the same (`ChannelUnread`). On the channel
+ * on screen it also holds the visit unread (`holdUnread`): the "NEW" line
+ * moves to just above the message, and nothing marks the channel read,
+ * not the window's focus nor new messages, until the visit ends (another
+ * channel comes on screen) or the person sends a message there. Otherwise
+ * marking unread the channel being looked at would be undone at once.
  */
 
 /**
@@ -122,6 +137,12 @@ export interface ChannelReadState {
   readonly notify: ChannelNotify;
   /** A setting chosen here and not yet answered by the server; it shows in place of `notify`. */
   readonly pendingNotify: ChannelNotify | undefined;
+  /**
+   * The order number ({@link startSequencesRead}'s counter) of the last
+   * time the channel was marked unread, 0 for never: an answer whose
+   * request started before it may hold the older, forward position.
+   */
+  readonly unreadMarkedAt: number;
 }
 
 /** The read state of one workspace through one account. */
@@ -139,6 +160,12 @@ export interface Visit {
   readonly lineMayStart: boolean;
   /** The read position the "NEW" line follows, or `null` for no line. */
   readonly newAfterSequence: number | null;
+  /**
+   * The person marked the channel unread during this visit: nothing marks
+   * it read until the visit ends or they send a message there (see the top
+   * of this file).
+   */
+  readonly holdUnread: boolean;
 }
 
 export interface UnreadState {
@@ -152,8 +179,8 @@ export interface UnreadState {
   readonly pageShown: boolean;
   /**
    * The last number given to a `channel-sequences` request as it started,
-   * or to a confirmed change of a channel's setting: one counter, so the
-   * two can be ordered ({@link startSequencesRead}).
+   * to a confirmed change of a channel's setting, or to a channel marked
+   * unread: one counter, so they can be ordered ({@link startSequencesRead}).
    */
   readonly lastOrder: number;
   /**
@@ -296,8 +323,10 @@ const confirmRead = (
  * sequence than the answer's latest (a notice counted after the answer was
  * read), or the same sequence with a mark of its own still waiting for the
  * server (a mark made after it was read). Then the held count stays, with
- * the answer's read position taken as the server's. An answer is a
- * trigger: a channel whose mark failed may be marked again.
+ * the answer's read position taken as the server's. An answer whose
+ * request started before the channel was last marked unread
+ * (`unreadMarkedAt`) leaves it as held. An answer is a trigger: a channel
+ * whose mark failed may be marked again.
  *
  * Channel settings are not ordered by sequences but by when the request
  * started (`startedAt`, from {@link startSequencesRead}): an answer whose
@@ -328,6 +357,12 @@ export const withSequencesAnswer = (
       settingsAreNewer || known === undefined
         ? (answer.notifySetting ?? defaultChannelNotify)
         : known.notify;
+    if (known !== undefined && startedAt <= known.unreadMarkedAt) {
+      // Read before the channel was marked unread: its position may be the
+      // forward one the mark moved back from. What is held stays.
+      next.set(answer.channelId, { ...known, markBlocked: false, notify });
+      continue;
+    }
     const answerIsOlder =
       known !== undefined &&
       (known.countedThrough > answer.latestSequence ||
@@ -355,6 +390,7 @@ export const withSequencesAnswer = (
             mentionCount: answer.mentionCount ?? 0,
             hiddenMentions: 0,
             markBlocked: false,
+            unreadMarkedAt: known?.unreadMarkedAt ?? 0,
           },
     );
   }
@@ -398,6 +434,35 @@ export interface ChannelMessageNotice {
  * and asks for the answer again, like anything else it cannot count.
  */
 export const withChannelMessage = (
+  state: UnreadState,
+  key: ChannelKey,
+  notice: ChannelMessageNotice,
+  ownUserId: string,
+): WithReload => {
+  const sent = withOwnMessageSent(state, key, notice, ownUserId);
+  return countChannelMessage(sent, key, notice, ownUserId);
+};
+
+/**
+ * The person's own new message in the main list of the channel on screen
+ * ends a hold of the visit (`holdUnread`): sending there reads it, as in
+ * any chat. A reply only in a thread does not, nor a notice that does not
+ * say where it is, nor a late notice of one the count already covers (sent
+ * before the mark).
+ */
+const withOwnMessageSent = (
+  state: UnreadState,
+  key: ChannelKey,
+  notice: ChannelMessageNotice,
+  ownUserId: string,
+): UnreadState =>
+  notice.authorUserId === ownUserId &&
+  notice.inMainList === true &&
+  notice.sequence > (readStateOf(state, key)?.countedThrough ?? 0)
+    ? withUnreadHold(state, key, false)
+    : state;
+
+const countChannelMessage = (
   state: UnreadState,
   key: ChannelKey,
   notice: ChannelMessageNotice,
@@ -523,6 +588,78 @@ export const withMarkFailed = (state: UnreadState, key: ChannelKey): UnreadState
     hiddenMentions: 0,
     markBlocked: true,
   }));
+
+/**
+ * What the server stored when the channel was marked unread, and its
+ * counts from it through `latestSequence` (`channelUnreadPositionFields`).
+ */
+export type UnreadPosition = Omit<ChannelUnreadPosition, "_tag" | "channelId">;
+
+/**
+ * Takes the server's answer to marking channel `key` unread, from here or
+ * another computer (`ChannelUnread`): the position moves back (or on) to
+ * the one stored, and the server's counts replace what was held, with
+ * nothing kept aside for a mark. A count that covers less than what was
+ * counted here (a message heard since the server counted) asks for the
+ * answer again. The mark takes an order number (`unreadMarkedAt`), so an
+ * answer read before it cannot put the older position back. When the
+ * channel is on screen, its visit is held unread, with its "NEW" line just
+ * above the message (see the top of this file), on whichever computer
+ * shows it: otherwise the one looking at it would mark it read at once. A
+ * channel the state does not know changes nothing.
+ */
+export const withMarkedUnread = (
+  state: UnreadState,
+  key: ChannelKey,
+  position: UnreadPosition,
+): WithReload => {
+  const channel = readStateOf(state, key);
+  if (channel === undefined) {
+    return { state, needsReload: false };
+  }
+  const order = state.lastOrder + 1;
+  const next = withChannel({ ...state, lastOrder: order }, key, {
+    ...channel,
+    lastReadSequence: position.lastReadSequence,
+    confirmedReadSequence: position.lastReadSequence,
+    unreadCount: position.unreadCount,
+    mentionCount: position.mentionCount,
+    countedThrough: Math.max(channel.countedThrough, position.latestSequence),
+    hiddenUnread: 0,
+    hiddenMentions: 0,
+    markBlocked: false,
+    unreadMarkedAt: order,
+  });
+  const visit = next.visit;
+  return {
+    state:
+      visit !== undefined && isSameChannel(visit.key, key)
+        ? {
+            ...next,
+            visit: {
+              ...visit,
+              lineMayStart: false,
+              newAfterSequence: position.lastReadSequence,
+              holdUnread: true,
+            },
+          }
+        : next,
+    needsReload: channel.countedThrough > position.latestSequence,
+  };
+};
+
+/**
+ * Holds the visit of channel `key` unread, or ends the hold, when it is
+ * the channel on screen: held as the person marks it unread here, before
+ * the server answers, so nothing marks it read meanwhile; ended when that
+ * mark could not be made.
+ */
+export const withUnreadHold = (state: UnreadState, key: ChannelKey, hold: boolean): UnreadState =>
+  state.visit !== undefined &&
+  isSameChannel(state.visit.key, key) &&
+  state.visit.holdUnread !== hold
+    ? { ...state, visit: { ...state.visit, holdUnread: hold } }
+    : state;
 
 /**
  * Keeps the read state of the workspaces `keep` names ({@link workspaceKey})
@@ -678,6 +815,7 @@ export const withChannelOnScreen = (
     },
     lineMayStart: true,
     newAfterSequence: null,
+    holdUnread: false,
   });
 };
 
@@ -722,8 +860,9 @@ export interface MarkRead {
 
 /**
  * What to do for the channel on screen now. Nothing while its page is not
- * shown, the window has no focus, its read state is not known, or its last
- * mark failed and no trigger came since. Otherwise, at the first settle
+ * shown, the window has no focus, its read state is not known, its last
+ * mark failed and no trigger came since, or the person marked it unread
+ * during this visit (`holdUnread`). Otherwise, at the first settle
  * after an arrival, the "NEW" line is decided (see the top of this file);
  * then, if anything is unread, a mention included, or the read position
  * trails what was counted by {@link markTrailingAfter}, it is marked read
@@ -737,7 +876,7 @@ export const settleVisit = (
     return { state, mark: undefined };
   }
   const channel = readStateOf(state, visit.key);
-  if (channel === undefined || channel.markBlocked) {
+  if (channel === undefined || channel.markBlocked || visit.holdUnread) {
     return { state, mark: undefined };
   }
   let next = state;

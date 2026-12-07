@@ -285,6 +285,12 @@ const MessageSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 /** A channel's latest sequence: 0 when it has no message yet. */
 const LatestSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
+/** An unread or mention count, counted up to {@link unreadCountCap}. */
+export const UnreadCount = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThanOrEqualTo(unreadCountCap),
+);
+
 /**
  * A message's place in its channel's changes to existing messages: each
  * change (an edit, today) takes the channel's latest change plus 1, so
@@ -1263,17 +1269,13 @@ export const ChannelSequence = Schema.Struct({
   channelId: ChannelId,
   latestSequence: LatestSequence,
   lastReadSequence: Schema.optionalKey(LatestSequence),
-  unreadCount: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(unreadCountCap)),
-  ),
+  unreadCount: Schema.optionalKey(UnreadCount),
   /**
    * How many mentions of the person are past their read position, a plain
    * reply's included, counted up to {@link unreadCountCap}. Optional like
    * the read state: a server from before mentions sends none.
    */
-  mentionCount: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(unreadCountCap)),
-  ),
+  mentionCount: Schema.optionalKey(UnreadCount),
   /**
    * The person's own notification setting for the channel
    * (`channelNotifyPath`). Optional like the read state: a server from
@@ -1339,6 +1341,48 @@ export const ChannelReadPosition = Schema.TaggedStruct("ChannelReadPosition", {
 });
 
 export type ChannelReadPosition = typeof ChannelReadPosition.Type;
+
+/**
+ * `POST` to mark one channel unread from a message
+ * ({@link MarkChannelUnreadRequest}), answered with
+ * {@link ChannelUnreadPosition}. Only someone in the channel has a read
+ * position (403 `WorkspaceActionNotAllowed` otherwise); a message that is
+ * not one of the channel's that can be unread is 404 `MessageNotFound`.
+ */
+export const channelUnreadPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/unread`;
+
+/**
+ * The JSON body of `POST …/channels/<channelId>/unread`: the message to
+ * mark unread from. The server finds it in the channel itself and moves
+ * the read position to just before it. Other fields are ignored.
+ */
+export const MarkChannelUnreadRequest = Schema.Struct({
+  messageId: MessageId,
+});
+
+export type MarkChannelUnreadRequest = typeof MarkChannelUnreadRequest.Type;
+
+/**
+ * A channel marked unread: the read position now stored, and the server's
+ * counts from it, through `latestSequence`. The fields of
+ * {@link ChannelUnreadPosition} and of the live `ChannelUnread` notice.
+ */
+export const channelUnreadPositionFields = {
+  channelId: ChannelId,
+  lastReadSequence: LatestSequence,
+  latestSequence: LatestSequence,
+  unreadCount: UnreadCount,
+  mentionCount: UnreadCount,
+};
+
+/** The answer to marking a channel unread ({@link channelUnreadPositionFields}). */
+export const ChannelUnreadPosition = Schema.TaggedStruct(
+  "ChannelUnreadPosition",
+  channelUnreadPositionFields,
+);
+
+export type ChannelUnreadPosition = typeof ChannelUnreadPosition.Type;
 
 /**
  * `POST` the person's seen position in the thread of message `messageId`

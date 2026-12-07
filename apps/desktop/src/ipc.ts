@@ -199,6 +199,8 @@ export const IpcChannel = {
   getUnread: "unread:get",
   reportChannelPageShown: "unread:report-channel-page-shown",
   setChannelNotify: "unread:set-channel-notify",
+  markUnread: "unread:mark-unread",
+  copyMessageLink: "message-links:copy",
   /** Main to window: what is unread, or the "NEW" line of the channel on screen, changed. */
   unreadChanged: "unread:changed",
   getNotificationSettings: "notification-settings:get",
@@ -442,9 +444,15 @@ export const unreadChannels = [
   IpcChannel.getUnread,
   IpcChannel.reportChannelPageShown,
   IpcChannel.setChannelNotify,
+  IpcChannel.markUnread,
 ] as const;
 
 export type UnreadChannel = (typeof unreadChannels)[number];
+
+/** The channels the window invokes for message links, like `accountsChannels`. */
+export const messageLinksChannels = [IpcChannel.copyMessageLink] as const;
+
+export type MessageLinksChannel = (typeof messageLinksChannels)[number];
 
 /** The channels the window invokes for the accounts' notification settings, like `accountsChannels`. */
 export const notificationSettingsChannels = [
@@ -1473,8 +1481,26 @@ export interface ZekeApi {
     channelId: string,
     setting: ChannelNotify,
   ): Promise<UnreadViewEncoded>;
+  /**
+   * "Mark unread" on message `messageId` of the channel on screen: its read
+   * position moves to just before it, and it stays unread there until the
+   * person leaves the channel or sends a message in it. The view follows
+   * through `onUnreadChanged`. Answers nothing.
+   */
+  markUnread(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onUnreadChanged(listener: (view: UnreadViewEncoded) => void): () => void;
+  /**
+   * "Copy link" on message `messageId`: the main process puts the
+   * message's link (`messagePermalinks.ts`) on the clipboard, so the window
+   * never builds it. Answers whether it was copied.
+   */
+  copyMessageLink(workspaceId: string, channelId: string, messageId: string): Promise<boolean>;
 
   /** Every signed-in account's notification settings. */
   getNotificationSettings(): Promise<NotificationSettingsViewEncoded>;

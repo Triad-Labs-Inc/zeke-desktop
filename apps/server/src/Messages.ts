@@ -13,7 +13,9 @@ import {
   listMessagesBefore,
   listMessagesChangedAfter,
   listThreadReplies,
+  type ChannelUnreadPosition,
   markChannelRead,
+  markChannelUnread,
   markThreadRead,
   type MessageDeleteOutcome,
   type ModeratorSlackDelete,
@@ -101,6 +103,19 @@ const messageNotFound = new MessageNotFound({
  */
 const joinChannelToMarkRead = new WorkspaceActionNotAllowed({
   message: "Join this channel before you mark it read.",
+});
+
+/** The answer to marking unread a channel the person is not in, as for marking it read. */
+const joinChannelToMarkUnread = new WorkspaceActionNotAllowed({
+  message: "Join this channel before you mark it unread.",
+});
+
+/**
+ * The answer to marking unread from a message that is not one of this
+ * channel's messages that can be unread (`UnreadMessageNotFound`).
+ */
+const unreadMessageNotFound = new MessageNotFound({
+  message: "This message is not in this channel.",
 });
 
 /**
@@ -432,6 +447,22 @@ export class Messages extends Context.Service<
     >;
 
     /**
+     * Moves the person's read position in the channel to just before
+     * message `messageId`, which the statement finds in the channel, and
+     * answers the position stored with the counts from it
+     * (`markChannelUnread` in `@zeke/db`). Someone not in the channel gets
+     * 403 `WorkspaceActionNotAllowed`; a message that is not one of the
+     * channel's that can be unread, 404 `MessageNotFound`.
+     */
+    readonly markUnread: (
+      access: ChannelAccess,
+      messageId: string,
+    ) => Effect.Effect<
+      ChannelUnreadPosition,
+      WorkspaceActionNotAllowed | MessageNotFound | WorkspacesUnavailable
+    >;
+
+    /**
      * Moves the person's seen position in the thread of `parentMessageId`
      * forward to `sequence`, never past the thread's last reply sequence,
      * and answers the position stored, with the parent's id as stored, for
@@ -464,6 +495,7 @@ export class Messages extends Context.Service<
     listThread: () => Effect.fail(workspacesUnavailable),
     listSequences: () => Effect.fail(workspacesUnavailable),
     markRead: () => Effect.fail(workspacesUnavailable),
+    markUnread: () => Effect.fail(workspacesUnavailable),
     markThreadRead: () => Effect.fail(workspacesUnavailable),
   });
 
@@ -597,6 +629,15 @@ export class Messages extends Context.Service<
           Effect.catchTags({
             ...databaseFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToMarkRead),
+          }),
+        ),
+
+      markUnread: (access, messageId) =>
+        run(markChannelUnread(access, messageId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToMarkUnread),
+            UnreadMessageNotFound: () => Effect.fail(unreadMessageNotFound),
           }),
         ),
 

@@ -19,6 +19,7 @@ import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessagesChannel } from "../../ipc.ts";
 import { ComposerChoices } from "../composer/ComposerChoices.ts";
+import { MessageLinks } from "../messageLinks/MessageLinks.ts";
 import { Messages } from "./Messages.ts";
 
 /**
@@ -143,6 +144,7 @@ export type MessagesIpcHandlers = Record<
 export const makeMessagesIpcHandlers = Effect.gen(function* () {
   const messages = yield* Messages;
   const composerChoices = yield* ComposerChoices;
+  const messageLinks = yield* MessageLinks;
   // Where a quick reaction's count is written, apart from the answer.
   const scope = yield* Effect.scope;
 
@@ -397,8 +399,11 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.messageId,
         ),
     ),
+    // A link to a message here opens in the app; any other in the browser.
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
-      messages.openLink(url),
+      messageLinks
+        .open(url)
+        .pipe(Effect.flatMap((taken) => (taken ? Effect.void : messages.openLink(url)))),
     ),
     [IpcChannel.openInSlack]: withRequest(
       decodeMessageRef,

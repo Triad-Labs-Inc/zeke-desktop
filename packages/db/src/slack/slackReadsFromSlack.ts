@@ -37,8 +37,8 @@ import { activeMember, type WorkspaceMember } from "../workspaces.ts";
  *   channel as Zeke last read it (`slack_channel_members`: a busy channel
  *   they are not in on Slack never takes a slot), and where something is
  *   unread for them now (`isUnreadMessageFor`, the rule of the unread
- *   count). At most `slackReadsPerRun`, the channel with the newest unread
- *   message first.
+ *   count) past their `slack_reads_floor_sequence` (below). At most
+ *   `slackReadsPerRun`, the channel with the newest unread message first.
  * - Where to ({@link markChannelReadFromSlack}): the position moves only
  *   forward, never past the channel's latest sequence, to the newest
  *   top-level message the map holds for that link whose Slack `ts` is at
@@ -65,6 +65,11 @@ import { activeMember, type WorkspaceMember } from "../workspaces.ts";
  *   before it. A reply also sent to the channel stops like any message
  *   but is never the target, as for read marks: Slack's cursor follows
  *   the channel's top-level messages.
+ * - Never over a "Mark unread" in Zeke (`markChannelUnread`): it is not
+ *   marked in Slack, whose cursor may still be past it, so the mark raises
+ *   the person's `slack_reads_floor_sequence` to the channel's latest
+ *   sequence, and the position moves only to a target past that floor:
+ *   once they read, in Slack, a message newer than the mark.
  * - No loop with read marks: this path queues no read mark, and a later
  *   read mark reads Slack's cursor first and never moves it back.
  *
@@ -130,6 +135,7 @@ export const slackReadCandidatesStatement = (member: {
     join lateral (
       select ${messages.createdAt} as created_at from ${messages}
       where ${isUnreadMessageFor(channelMembers)}
+        and ${messages.sequence} > ${channelMembers.slackReadsFloorSequence}
       order by ${messages.sequence} desc
       limit 1
     ) as newest_unread on true
@@ -253,6 +259,7 @@ export const markReadFromSlackStatement = (
         and ${channelMembers.userId} = ${access.userId}
         and target.sequence is not null
         and target.sequence > ${channelMembers.lastReadSequence}
+        and target.sequence > ${channelMembers.slackReadsFloorSequence}
         and ${isStillActiveMember(access)}
       returning ${channelMembers.lastReadSequence} as last_read_sequence
     )
@@ -269,7 +276,8 @@ export const markReadFromSlackStatement = (
  * the person is not in the channel, no longer an active member, or
  * `lastReadTs` does not read. It locks only the person's own
  * `channel_members` row, as `markChannelRead` does, and like it never
- * moves the position back or past the channel's latest sequence.
+ * moves the position back or past the channel's latest sequence, nor to a
+ * message at or before the person's `slack_reads_floor_sequence`.
  */
 export const markChannelReadFromSlack = (
   access: ChannelAccess,

@@ -840,6 +840,35 @@ describe("a channel read", () => {
   });
 });
 
+describe("a channel marked unread", () => {
+  it("reaches only the person's own connections, every one of them, with no text", () => {
+    const state = connect(
+      fullRoom(),
+      { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
+      now,
+    ).state;
+    const counts = { lastReadSequence: 4, latestSequence: 9, unreadCount: 3, mentionCount: 1 };
+    const outcome = applyCommand(
+      state,
+      { kind: "ChannelUnread", userId: "ada", channelId: general, ...counts },
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    const notice = { _tag: "ChannelUnread" as const, channelId: general, ...counts };
+    assert.deepStrictEqual(outcome.deliveries, [
+      { connectionId: "ada-1", notice },
+      { connectionId: "ada-2", notice },
+    ]);
+    const nobody = applyCommand(
+      fullRoom(),
+      { kind: "ChannelUnread", userId: "eve", channelId: general, ...counts },
+      now,
+    );
+    assert.deepStrictEqual(nobody.deliveries, []);
+  });
+});
+
 describe("a thread read", () => {
   it("reaches only the reader's own connections, every one of them", () => {
     const state = connect(

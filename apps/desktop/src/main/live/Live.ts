@@ -4,6 +4,7 @@ import {
   type LiveMessagesChanged,
   type LiveChannelNotifyChanged,
   type LiveChannelRead,
+  type LiveChannelUnread,
   type LiveThreadRead,
   type LiveNotice,
   type LiveThreadTypingNotice,
@@ -596,6 +597,12 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         scope,
       ).pipe(Effect.asVoid);
 
+    /** The person marked a channel unread, maybe on another computer: in the background, as above. */
+    const channelUnread = (running: RunningConnection, notice: LiveChannelUnread) =>
+      Effect.forkIn(unread.channelUnread(channelOf(running, notice.channelId), notice), scope).pipe(
+        Effect.asVoid,
+      );
+
     /** The person saw a thread, maybe on another computer: in the background, as above. */
     const threadRead = (running: RunningConnection, notice: LiveThreadRead) =>
       Effect.forkIn(
@@ -654,6 +661,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "ChannelRead")) {
           yield* channelRead(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ChannelUnread")) {
+          yield* channelUnread(running, notice);
           return;
         }
         if (Predicate.isTagged(notice, "ThreadRead")) {

@@ -8,7 +8,10 @@ import {
   ChannelReadPosition,
   ChannelSequences,
   channelSequencesPath,
+  channelUnreadPath,
+  ChannelUnreadPosition,
   InvalidWorkspaceRequest,
+  MessageNotFound,
   MessageSent,
   NotSignedIn,
   SignInUnavailable,
@@ -217,6 +220,133 @@ describe("marking a channel read", () => {
             404,
             ChannelNotFound,
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+const markUnread = (team: Team, session: TestSession, channelId: string, body: unknown) =>
+  team.fetch(
+    channelUnreadPath(team.workspaceId, channelId),
+    jsonRequest("POST", session.token, body),
+  );
+
+describe("marking a channel unread", () => {
+  it.live(
+    "moves the person's position back to just before the message, answers the counts, and tells only their own apps",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const sent = [];
+          for (const text of ["one", "two", "three"]) {
+            sent.push(yield* send(team, team.ada, generalId, text));
+          }
+          yield* markRead(team, team.linus, generalId, { sequence: 3 });
+          takeTold(team);
+
+          const answer = yield* expectJson(
+            yield* markUnread(team, team.linus, generalId, {
+              messageId: sent[1]?.message.id,
+              extra: "ignored",
+            }),
+            200,
+            ChannelUnreadPosition,
+          );
+          assert.deepStrictEqual(answer, {
+            _tag: "ChannelUnreadPosition",
+            channelId: generalId,
+            lastReadSequence: 1,
+            latestSequence: 3,
+            unreadCount: 2,
+            mentionCount: 0,
+          });
+          assert.deepStrictEqual(takeTold(team), [
+            {
+              kind: "ChannelUnread",
+              userId: team.linus.user.id,
+              channelId: generalId,
+              lastReadSequence: 1,
+              latestSequence: 3,
+              unreadCount: 2,
+              mentionCount: 0,
+            },
+          ]);
+          assert.deepStrictEqual(yield* readStateOf(team, team.linus, generalId), {
+            lastReadSequence: 1,
+            unreadCount: 2,
+          });
+          // Nobody else's position moved.
+          assert.deepStrictEqual(yield* readStateOf(team, team.grace, generalId), {
+            lastReadSequence: 0,
+            unreadCount: 3,
+          });
+          // Marking read afterwards moves it forward again.
+          const read = yield* expectJson(
+            yield* markRead(team, team.linus, generalId, { sequence: 3 }),
+            200,
+            ChannelReadPosition,
+          );
+          assert.strictEqual(read.lastReadSequence, 3);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses a message of another channel or none, someone not in the channel, and a bad body",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const inGeneral = yield* send(team, team.ada, generalId, "general");
+          const news = yield* expectJson(
+            yield* team.fetch(
+              workspaceChannelsPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, { name: "news", visibility: "public" }),
+            ),
+            200,
+            Channel,
+          );
+          const inNews = yield* send(team, team.ada, news.id, "news");
+          takeTold(team);
+
+          // Another channel's message, or one that does not exist: the one 404.
+          for (const messageId of [inNews.message.id, crypto.randomUUID()]) {
+            yield* expectJson(
+              yield* markUnread(team, team.linus, generalId, { messageId }),
+              404,
+              MessageNotFound,
+            );
+          }
+          // Someone who only sees a public channel has no position.
+          const refused = yield* expectJson(
+            yield* markUnread(team, team.linus, news.id, { messageId: inNews.message.id }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          assert.strictEqual(refused.message, "Join this channel before you mark it unread.");
+          for (const body of [{}, { messageId: "not-a-uuid" }, { sequence: 1 }, null]) {
+            yield* expectJson(
+              yield* markUnread(team, team.linus, generalId, body),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          // A channel the person may not see, and someone outside the workspace.
+          yield* expectJson(
+            yield* markUnread(team, team.mary, generalId, { messageId: inGeneral.message.id }),
+            404,
+            ChannelNotFound,
+          );
+          yield* expectJson(
+            yield* markUnread(team, team.eve, generalId, { messageId: inGeneral.message.id }),
+            404,
+            WorkspaceNotFound,
+          );
+          // None of these told any room anything.
+          assert.deepStrictEqual(takeTold(team), []);
         }),
       ),
     timeout,

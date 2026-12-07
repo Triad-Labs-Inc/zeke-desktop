@@ -16,6 +16,7 @@ import {
   withChannelNotify,
   withChannelOnScreen,
   withFocus,
+  withMarkedUnread,
   withMarkFailed,
   withNotifyConfirmed,
   withNotifyFailed,
@@ -25,6 +26,7 @@ import {
   withPageShown,
   withReadPosition,
   withSequencesAnswer,
+  withUnreadHold,
   workspaceKey,
 } from "../src/main/unread/unreadLists.ts";
 
@@ -328,6 +330,124 @@ const mentioning = (
   ...fromGrace(sequence),
   ...extra,
   mentions: { userIds: [], channel: false, here: false, ...mentions },
+});
+
+/** General watched and read through 5, the line decided. */
+const readAndWatched = () => settleVisit(watching(known(), general)).state;
+
+describe("marking unread", () => {
+  const toThree = { lastReadSequence: 3, latestSequence: 5, unreadCount: 2, mentionCount: 1 };
+
+  it("moves the position back to the server's, with its counts, and draws the line above the message", () => {
+    const { state } = withMarkedUnread(readAndWatched(), general, toThree);
+    assert.deepStrictEqual(shown(state, general), [3, 2, 5]);
+    assert.strictEqual(readStateOf(state, general)?.confirmedReadSequence, 3);
+    assert.strictEqual(readStateOf(state, general)?.mentionCount, 1);
+    const view = unreadForView(state);
+    assert.deepStrictEqual(view.newLine, { ...general, afterSequence: 3 });
+    assert.deepStrictEqual(view.workspaces[0]?.channels, [
+      { channelId: "general", unreadCount: 2, mentionCount: 1 },
+    ]);
+  });
+
+  it("holds the channel on screen unread: no focus, page or new message marks it read", () => {
+    let state = withMarkedUnread(readAndWatched(), general, toThree).state;
+    assert.isUndefined(settleVisit(state).mark);
+    state = withFocus(withFocus(state, false), true);
+    state = withPageShown(withPageShown(state, false), true);
+    assert.isUndefined(settleVisit(state).mark);
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    const settled = settleVisit(state);
+    assert.isUndefined(settled.mark);
+    assert.deepStrictEqual(shown(settled.state, general), [3, 3, 6]);
+    // The line stays above the marked message.
+    assert.strictEqual(unreadForView(settled.state).newLine?.afterSequence, 3);
+  });
+
+  it("ends the hold when the person sends a message there, or leaves and comes back", () => {
+    const held = withMarkedUnread(readAndWatched(), general, toThree).state;
+    const sent = withChannelMessage(held, general, { ...fromGrace(6), authorUserId: ada }, ada);
+    const afterSend = settleVisit(sent.state);
+    assert.deepStrictEqual(afterSend.mark, { key: general, sequence: 6 });
+    // A late notice of the person's own message from before the mark does not.
+    const late = withChannelMessage(held, general, { ...fromGrace(5), authorUserId: ada }, ada);
+    assert.isUndefined(settleVisit(late.state).mark);
+    // Nor their reply only in a thread, nor a notice that does not say where it is.
+    for (const notice of [
+      { sequence: 6, authorUserId: ada, inMainList: false },
+      { sequence: 6, authorUserId: ada },
+    ]) {
+      assert.isUndefined(settleVisit(withChannelMessage(held, general, notice, ada).state).mark);
+    }
+    // Someone else's message does not.
+    assert.isUndefined(
+      settleVisit(withChannelMessage(held, general, fromGrace(6), ada).state).mark,
+    );
+    const back = withChannelOnScreen(withChannelOnScreen(held, plans), general);
+    const settled = settleVisit(back);
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: 5 });
+    // A new visit decides its own line, from the position marked.
+    assert.strictEqual(unreadForView(settled.state).newLine?.afterSequence, 3);
+  });
+
+  it("holds before the server answers, and lets go when the mark could not be made", () => {
+    const watched = readAndWatched();
+    const held = withUnreadHold(watched, general, true);
+    const unread = withChannelMessage(held, general, fromGrace(6), ada).state;
+    assert.isUndefined(settleVisit(unread).mark);
+    const released = withUnreadHold(unread, general, false);
+    assert.deepStrictEqual(settleVisit(released).mark, { key: general, sequence: 6 });
+    // Only the channel on screen holds.
+    assert.strictEqual(withUnreadHold(watched, plans, true), watched);
+  });
+
+  it("from another computer, holds the channel on screen here too, and only counts one not on screen", () => {
+    const watched = readAndWatched();
+    const elsewhere = withMarkedUnread(watched, plans, {
+      lastReadSequence: 0,
+      latestSequence: 0,
+      unreadCount: 0,
+      mentionCount: 0,
+    }).state;
+    assert.deepStrictEqual(elsewhere.visit, watched.visit);
+    const onScreen = withMarkedUnread(watched, general, toThree).state;
+    assert.isUndefined(settleVisit(onScreen).mark);
+  });
+
+  it("asks again when the server counted less than what was counted here", () => {
+    let state = readAndWatched();
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    const marked = withMarkedUnread(state, general, toThree);
+    assert.isTrue(marked.needsReload);
+    assert.deepStrictEqual(shown(marked.state, general), [3, 2, 6]);
+    assert.isFalse(withMarkedUnread(readAndWatched(), general, toThree).needsReload);
+  });
+
+  it("is not undone by an answer whose request started before it, but is by one after", () => {
+    const [startedAt, started] = startSequencesRead(readAndWatched());
+    const marked = withMarkedUnread(started, general, toThree).state;
+    const stale = withSequencesAnswer(
+      marked,
+      ada,
+      engine,
+      [{ channelId: "general", latestSequence: 5, lastReadSequence: 5, unreadCount: 0 }],
+      startedAt,
+    );
+    assert.deepStrictEqual(shown(stale, general), [3, 2, 5]);
+    const fresh = answerNow(marked, ada, engine, [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+    ]);
+    assert.deepStrictEqual(shown(fresh, general), [3, 2, 5]);
+  });
+
+  it("changes nothing for a channel the state does not know", () => {
+    const state = readAndWatched();
+    const other = { ...general, channelId: "elsewhere" };
+    assert.deepStrictEqual(withMarkedUnread(state, other, toThree), {
+      state,
+      needsReload: false,
+    });
+  });
 });
 
 describe("mentions", () => {

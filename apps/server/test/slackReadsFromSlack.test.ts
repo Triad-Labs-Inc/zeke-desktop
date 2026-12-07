@@ -18,6 +18,8 @@ import {
 import {
   ChannelList,
   channelMessagesPath,
+  channelUnreadPath,
+  ChannelUnreadPosition,
   ChannelSequences,
   channelSequencesPath,
   MessageSent,
@@ -227,6 +229,69 @@ const channelReadsTold = (team: SlackTeam) =>
   team.recordedRooms.told.filter((entry) => entry.command.kind === "ChannelRead");
 
 describe("reads from Slack, Slack to Zeke", () => {
+  it.live(
+    "never undoes a Mark unread in Zeke until the person reads a newer message in Slack",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const linus = team.slack.people.linus.id;
+          yield* danaWrites(team, tsA, tsB);
+          team.slack.readInSlack(linus, general, tsB);
+          yield* readsFromSlack(team);
+          const shown = yield* mainList(team, linked);
+          assert.strictEqual(
+            (yield* readStateOf(team, linked.channelId)).position,
+            sequenceOf(shown, tsB),
+          );
+          // Linus marks A unread in Zeke; Slack's cursor stays at B.
+          const fromA = shown.find((entry) => entry.text === `Note ${tsA}`);
+          const marked = yield* expectJson(
+            yield* team.fetchSlack(
+              channelUnreadPath(team.workspaceId, linked.channelId),
+              jsonRequest("POST", team.linus.token, { messageId: fromA?.id ?? "" }),
+            ),
+            200,
+            ChannelUnreadPosition,
+          );
+          assert.strictEqual(marked.lastReadSequence, sequenceOf(shown, tsA) - 1);
+          // Everything unread is from before the mark: Slack is not even asked.
+          const calls = infoCalls(team);
+          const skipped = yield* readsFromSlack(team);
+          assert.strictEqual(skipped.checked, 0);
+          assert.strictEqual(infoCalls(team), calls);
+          assert.deepStrictEqual(yield* readStateOf(team, linked.channelId), {
+            position: marked.lastReadSequence,
+            unread: 2,
+          });
+          // C arrives: Slack is asked, but its cursor is still at B, from before the mark.
+          yield* danaWrites(team, tsC);
+          const stale = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: stale.checked, moved: stale.moved },
+            { checked: 1, moved: 0 },
+          );
+          assert.deepStrictEqual(yield* readStateOf(team, linked.channelId), {
+            position: marked.lastReadSequence,
+            unread: 3,
+          });
+          // Linus reads C in Slack: past the mark, so the position follows.
+          team.slack.readInSlack(linus, general, tsC);
+          const read = yield* readsFromSlack(team);
+          assert.deepStrictEqual(
+            { checked: read.checked, moved: read.moved },
+            { checked: 1, moved: 1 },
+          );
+          const after = yield* mainList(team, linked);
+          assert.deepStrictEqual(yield* readStateOf(team, linked.channelId), {
+            position: sequenceOf(after, tsC),
+            unread: 0,
+          });
+        }),
+      ),
+    timeout,
+  );
+
   it.live(
     "a read in Slack moves the Zeke read position forward, tells the person's apps, and queues no mark",
     () =>

@@ -101,6 +101,10 @@ export class MessagesListener extends Context.Service<
 export const notices = {
   ...sessionNotices,
   linkNotOpened: "Zeke could not open that link.",
+  messageLinkNotOpened:
+    "Zeke could not open that message. It may be in a workspace you are not in.",
+  messageLinkNotOpenedAccounts:
+    "Zeke could not open that message. It may be in a workspace you are not in, or under another account.",
   slackRetryNotSent: "Zeke could not send it to Slack again. Try again in a moment.",
   editedMessageGone: "That message is no longer there, so your edit was not saved.",
 } as const;
@@ -421,6 +425,7 @@ const makeMessages = Effect.gen(function* () {
     retryLinkPreviewChange: reactionsAndPreviews.retryLinkPreviewChange,
     dismissLinkPreviewFailure: reactionsAndPreviews.dismissLinkPreviewFailure,
     openLink: slackActions.openLink,
+    showNotice: (notice) => setNotice(notice),
     openInSlack: slackActions.openInSlack,
     openSlackFile: slackActions.openSlackFile,
     retrySlackSync: slackActions.retrySlackSync,
@@ -818,8 +823,14 @@ export class Messages extends Context.Service<
       channelId: string,
       messageId: string,
     ): Effect.Effect<void>;
-    /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
+    /**
+     * Opens a link from a message in the system browser, if `safeLinkUrl`
+     * allows it. A link to a message here is `MessageLinks.open`'s first
+     * (`messagesIpc.ts`).
+     */
     openLink(url: string): Effect.Effect<void>;
+    /** Shows `notice` (one of {@link notices}) over the messages, as a failed action does. */
+    showNotice(notice: string): Effect.Effect<void>;
     /**
      * "Open in Slack": opens the Slack address of message `messageId` of
      * the channel on screen, as the state holds it, only if it is Slack's.

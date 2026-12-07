@@ -278,6 +278,7 @@ describe("Edit message in More", () => {
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent?.replace(/[\u2066-\u2069]/g, ""))).toEqual([
       "Edit messageE",
+      "Copy link",
       "Copy text",
       "Delete message…Backspace",
     ]);
@@ -289,7 +290,7 @@ describe("Edit message in More", () => {
       within(other)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Copy text"]);
+    ).toEqual(["Copy link", "Copy text", "Mark unreadU"]);
   });
 
   it("opens the box in the message's place, names for its tokens, focus at the end", async () => {

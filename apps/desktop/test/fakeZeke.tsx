@@ -573,6 +573,8 @@ export function stubZeke(
     answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
     live?: LiveViewEncoded;
     unread?: UnreadViewEncoded;
+    /** What `copyMessageLink` answers; copied (`true`) by default. */
+    copyMessageLinkAnswer?: boolean;
     notificationSettings?: NotificationSettingsViewEncoded;
     /**
      * What saving an account's notification settings answers with;
@@ -733,6 +735,20 @@ export function stubZeke(
     workspaceId: string;
     channelId: string;
     setting: ChannelNotify;
+  }> = [];
+
+  /** Every `markUnread` call, as the window passed it. */
+  const markUnreadCalls: Array<{
+    accountId: string;
+    workspaceId: string;
+    channelId: string;
+    messageId: string;
+  }> = [];
+  /** Every `copyMessageLink` call, as the window passed it. */
+  const copyMessageLinkCalls: Array<{
+    workspaceId: string;
+    channelId: string;
+    messageId: string;
   }> = [];
 
   let currentNotificationSettings = options.notificationSettings ?? emptyNotificationSettings;
@@ -1243,6 +1259,14 @@ export function stubZeke(
       channelNotifyCalls.push({ accountId, workspaceId, channelId, setting });
       return Promise.resolve(currentUnread);
     },
+    markUnread: (accountId, workspaceId, channelId, messageId) => {
+      markUnreadCalls.push({ accountId, workspaceId, channelId, messageId });
+      return Promise.resolve();
+    },
+    copyMessageLink: (workspaceId, channelId, messageId) => {
+      copyMessageLinkCalls.push({ workspaceId, channelId, messageId });
+      return Promise.resolve(options.copyMessageLinkAnswer ?? true);
+    },
     onUnreadChanged: (listener) => {
       unreadListeners.add(listener);
       return () => unreadListeners.delete(listener);
@@ -1503,6 +1527,8 @@ export function stubZeke(
     },
     channelPageReports,
     channelNotifyCalls,
+    markUnreadCalls,
+    copyMessageLinkCalls,
     notificationSettingsCalls,
     notificationSettingsReloads,
     pushNotificationSettings(view: NotificationSettingsViewEncoded) {

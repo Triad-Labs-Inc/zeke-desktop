@@ -1016,6 +1016,7 @@ const makeNotifications = Effect.gen(function* () {
       messageReacted(key, notice).pipe(
         Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
       ),
+    openMessage: open,
   });
 });
 
@@ -1040,6 +1041,13 @@ export class Notifications extends Context.Service<
      * Dock's badge or unread counts.
      */
     messageReacted(key: ChannelKey, notice: LiveMessageReacted): Effect.Effect<void>;
+    /**
+     * Opens `target` as a notification's click does: its workspace, then
+     * its channel once the list on screen holds it (given up after
+     * `openWaitMillis`), then the message brought into view. For
+     * `MessageLinks`, a message link clicked in the app.
+     */
+    openMessage(target: NotificationTarget): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Notifications") {
   static readonly layer = Layer.effect(Notifications, makeNotifications);

@@ -473,6 +473,8 @@ export function ChannelPage({
                   reactionNote={reactionNote}
                   mentions={composerMentions}
                   emptyState={generalWelcome}
+                  // Read state is kept for listed channels the person is in only.
+                  canMarkUnread={channel.isInChannel && isListed}
                 />
               </div>
               <SlackNotDeletedList
