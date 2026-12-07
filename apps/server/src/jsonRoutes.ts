@@ -1,5 +1,6 @@
 import type { WorkspaceOfMember } from "@zeke/db";
 import {
+  ChannelArchived,
   ChannelNameTaken,
   ChannelNotFound,
   ConversationPersonGone,
@@ -236,6 +237,7 @@ const routeFailures = [
   routeFailure(EmailInviteSendFailed, refusalStatuses.EmailInviteSendFailed),
   routeFailure(ChannelNotFound, refusalStatuses.ChannelNotFound),
   routeFailure(ChannelNameTaken, refusalStatuses.ChannelNameTaken),
+  routeFailure(ChannelArchived, refusalStatuses.ChannelArchived),
   routeFailure(ConversationPersonGone, refusalStatuses.ConversationPersonGone),
   routeFailure(MessageNotFound, refusalStatuses.MessageNotFound),
   routeFailure(ReplyNotAllowed, refusalStatuses.ReplyNotAllowed),

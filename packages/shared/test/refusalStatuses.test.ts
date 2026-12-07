@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ChannelNameTaken, ChannelNotFound, ConversationPersonGone } from "../src/Channels.ts";
+import {
+  ChannelArchived,
+  ChannelNameTaken,
+  ChannelNotFound,
+  ConversationPersonGone,
+} from "../src/Channels.ts";
 import {
   CustomEmojiImageRefused,
   CustomEmojiLimitReached,
@@ -88,6 +93,7 @@ describe("refusalStatuses", () => {
       new EmailInviteSendFailed({ message: "" }),
       new ChannelNotFound({ message: "" }),
       new ChannelNameTaken({ message: "" }),
+      new ChannelArchived({ message: "" }),
       new ConversationPersonGone({ message: "" }),
       new MessageNotFound({ message: "" }),
       new ReplyNotAllowed({ message: "" }),

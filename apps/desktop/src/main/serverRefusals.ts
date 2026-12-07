@@ -1,4 +1,6 @@
 import {
+  archivedChannelRefusal,
+  ChannelArchived,
   ChannelNameTaken,
   CustomEmojiImageRefused,
   CustomEmojiLimitReached,
@@ -224,6 +226,9 @@ export const noSuchChannel = new ChannelNotFound({ message: "No such channel." }
 
 /** Only a send answers it: the other person of a one-to-one left the workspace. */
 export const personGone = new ConversationPersonGone({ message: "This person left." });
+
+/** A send, edit, or reaction in an archived channel (read-only). */
+export const channelArchived = new ChannelArchived({ message: archivedChannelRefusal });
 
 /** Only a reply's send and a thread's read answer it: no such message to reply to. */
 export const noSuchMessage = new MessageNotFound({ message: "No such message." });

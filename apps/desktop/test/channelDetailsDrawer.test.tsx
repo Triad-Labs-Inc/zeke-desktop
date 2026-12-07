@@ -448,6 +448,37 @@ describe("The drawer's About tab", () => {
     ).toHaveLength(1);
   });
 
+  it("does not let an earlier Save close or clear a newer edit", async () => {
+    const { user } = await renderAs("member", about);
+    let finishFirstSave!: (view: ReturnType<typeof withPeople>) => void;
+    vi.spyOn(window.zeke, "updateChannelDescription").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishFirstSave = resolve;
+        }),
+    );
+    await user.click(titleButton("design"));
+    const shown = await findDrawer();
+    await user.click(within(shown).getByRole("button", { name: "Edit description" }));
+    const firstBox = within(shown).getByRole("textbox", { name: "Description" });
+    await user.clear(firstBox);
+    await user.type(firstBox, "First draft");
+    await user.click(within(shown).getByRole("button", { name: "Save" }));
+    await user.click(within(shown).getByRole("button", { name: "Cancel" }));
+    await user.click(within(shown).getByRole("button", { name: "Edit description" }));
+    const secondBox = within(shown).getByRole("textbox", { name: "Description" });
+    await user.clear(secondBox);
+    await user.type(secondBox, "Newer draft");
+    await act(async () => {
+      finishFirstSave(withPeople({ ...about, description: "First draft" }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(within(shown).getByRole("textbox", { name: "Description" })).toHaveProperty(
+      "value",
+      "Newer draft",
+    );
+  });
+
   it("drops an open edit when the channel is archived, so it never comes back", async () => {
     const { user, zeke } = await renderAs("member", about);
     await user.click(titleButton("design"));

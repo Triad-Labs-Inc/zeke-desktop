@@ -506,3 +506,13 @@ export class ConversationPersonGone extends Schema.TaggedError<
   ConversationPersonGone,
   { readonly brand: unique symbol }
 >()("ConversationPersonGone", { message: Schema.String }) {}
+
+/**
+ * A message write in an archived channel (post, edit, or reaction). The
+ * server answers 403, a tag of its own so the desktop app tells it from
+ * "join this channel" (`WorkspaceActionNotAllowed`) by the answer alone.
+ */
+export class ChannelArchived extends Schema.TaggedError<
+  ChannelArchived,
+  { readonly brand: unique symbol }
+>()("ChannelArchived", { message: Schema.String }) {}

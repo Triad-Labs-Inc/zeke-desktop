@@ -4,7 +4,7 @@ import {
 } from "@zeke/shared/channelNames";
 import { canEditChannelDescription } from "@zeke/shared/workspacePermissions";
 import { HashIcon, LockIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { isArchivedChannel } from "../lib/channelDirectory.ts";
 import { createdDateWords } from "../lib/channelDetails.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
@@ -126,7 +126,15 @@ function DescriptionSection({
   const mounted = useMounted();
   const editButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  // Incremented each time editing opens, closes, or is disallowed so an
+  // in-flight save from an earlier edit never closes a newer draft.
+  const editSession = useRef(0);
   const countId = useId();
+  useEffect(() => {
+    if (!canEdit) {
+      editSession.current += 1;
+    }
+  }, [canEdit]);
   // Editing ends when it is no longer allowed (the channel archived
   // meanwhile), so the draft never comes back once it is allowed again.
   if (!canEdit && draft !== null) {
@@ -139,10 +147,12 @@ function DescriptionSection({
   const tooLong = length > channelDescriptionMaxLength;
 
   const startEditing = () => {
+    editSession.current += 1;
     setDraft(description ?? "");
     setSubmitted(false);
   };
   const stopEditing = () => {
+    editSession.current += 1;
     setDraft(null);
     setSubmitted(false);
     // Edit comes back with the description; focus it once it is drawn.
@@ -159,11 +169,12 @@ function DescriptionSection({
       stopEditing();
       return;
     }
+    const session = editSession.current;
     setSubmitted(true);
     const saved = await channels.act(() =>
       window.zeke.updateChannelDescription(entry.accountId, entry.workspace.id, channel.id, next),
     );
-    if (mounted.current && saved) {
+    if (mounted.current && saved && editSession.current === session) {
       stopEditing();
     }
   };

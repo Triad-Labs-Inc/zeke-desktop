@@ -1,6 +1,7 @@
 import {
   SlackAccountNeeded,
   SlackTextTooLong,
+  ChannelArchived,
   ChannelNotFound,
   ConversationPersonGone,
   InvalidWorkspaceRequest,
@@ -13,6 +14,7 @@ import {
 } from "@zeke/shared";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import {
+  archivedChannelRefusal,
   slackBotPostOffRefusal,
   slackModeratorDeleteRefusals,
   slackPostedAsYouRefusal,
@@ -337,6 +339,13 @@ export const classifyMessageChangeFailure = (
       kind: "failed",
       problem: "slack-account",
       ...(refusal === undefined ? {} : { refusal }),
+    };
+  }
+  if (failure instanceof ChannelArchived) {
+    return {
+      kind: "failed",
+      problem: "not-allowed",
+      refusal: archivedChannelRefusal,
     };
   }
   if (failure instanceof WorkspaceActionNotAllowed) {

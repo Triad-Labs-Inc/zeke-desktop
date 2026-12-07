@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ChannelArchived,
   ChannelNotFound,
   ConversationPersonGone,
   MessageNotFound,
@@ -225,6 +226,10 @@ describe("classifyReactionFailure", () => {
     assert.deepStrictEqual(classifyReactionFailure(new TooManyReactions({ message: "" })), {
       kind: "failed",
       problem: "too-many",
+    });
+    assert.deepStrictEqual(classifyReactionFailure(new ChannelArchived({ message: "" })), {
+      kind: "failed",
+      problem: "not-allowed",
     });
     assert.deepStrictEqual(classifyReactionFailure(new ConversationPersonGone({ message: "" })), {
       kind: "failed",

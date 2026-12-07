@@ -320,9 +320,9 @@ export const makeMessagesSender = (deps: {
           yield* cache.setUnsentStatus(key.accountId, clientMessageId, "not-sent", outcome.problem);
         }
         yield* sendEnded;
-        if (outcome.problem === "not-in-channel") {
-          // The person is not in the channel (any more): the channels view
-          // learns it, and the window offers Join.
+        if (outcome.problem === "not-in-channel" || outcome.problem === "archived") {
+          // The person is not in the channel (any more) or it was archived:
+          // the channels view learns it so the window updates its controls.
           yield* channels.refresh;
         }
         yield* sendControl.serverAnswered(key.accountId);

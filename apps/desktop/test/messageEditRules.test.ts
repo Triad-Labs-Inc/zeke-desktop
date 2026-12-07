@@ -1,4 +1,6 @@
 import {
+  archivedChannelRefusal,
+  ChannelArchived,
   ChannelNotFound,
   ConversationPersonGone,
   InvalidWorkspaceRequest,
@@ -161,6 +163,11 @@ describe("classifyEditFailure", () => {
     expect(classifyEditFailure(new WorkspaceActionNotAllowed({ message: "" }))).toEqual({
       kind: "failed",
       problem: "not-allowed",
+    });
+    expect(classifyEditFailure(new ChannelArchived({ message: "" }))).toEqual({
+      kind: "failed",
+      problem: "not-allowed",
+      refusal: archivedChannelRefusal,
     });
     expect(classifyEditFailure(new ConversationPersonGone({ message: "" }))).toEqual({
       kind: "failed",

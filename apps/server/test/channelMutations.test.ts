@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   archivedChannelRefusal,
   Channel,
+  ChannelArchived,
   channelArchivePath,
   channelDescriptionMaxLength,
   channelDescriptionPath,
@@ -177,7 +178,7 @@ describe("a channel's archive route", () => {
               }),
             ),
             403,
-            WorkspaceActionNotAllowed,
+            ChannelArchived,
           );
           assert.strictEqual(post.message, archivedChannelRefusal);
           yield* expectJson(

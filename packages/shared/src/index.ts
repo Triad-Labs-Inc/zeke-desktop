@@ -1,6 +1,7 @@
 export {
   AddChannelMemberRequest,
   Channel,
+  ChannelArchived,
   channelArchivePath,
   channelDescriptionPath,
   ChannelFavoriteSaved,
