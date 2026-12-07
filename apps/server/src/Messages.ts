@@ -6,8 +6,11 @@ import {
   type Database,
   deleteMessage,
   type EditedMessage,
+  type FollowedThreadPage,
+  type FollowedThreadsCursor,
   type PageBy,
   editMessage,
+  listFollowedThreads,
   listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
@@ -25,6 +28,7 @@ import {
   setLinkPreviewRemoved,
   retrySlackJobs,
   setReaction,
+  setThreadFollow,
   type SlackJobsRetried,
   type ThreadSeen,
   sendMessage,
@@ -475,6 +479,32 @@ export class Messages extends Context.Service<
       access: ChannelAccess,
       input: { readonly parentMessageId: string; readonly sequence: number },
     ) => Effect.Effect<ThreadSeen, ChannelNotFound | MessageNotFound | WorkspacesUnavailable>;
+
+    /**
+     * Follows or unfollows the thread of `parentMessageId` for the person
+     * and answers what is stored, with the parent's id as stored
+     * (`setThreadFollow` in `@zeke/db`). Whoever can read the channel may
+     * ask. 404 {@link messageNotFound} when the parent is not a message of
+     * this channel that can have a thread.
+     */
+    readonly setThreadFollow: (
+      access: ChannelAccess,
+      input: { readonly parentMessageId: string; readonly following: boolean },
+    ) => Effect.Effect<ThreadSeen, ChannelNotFound | MessageNotFound | WorkspacesUnavailable>;
+
+    /**
+     * A page of the threads the person follows across the workspace, newest
+     * last reply first (`listFollowedThreads` in `@zeke/db`), only of the
+     * channels and conversations they may read now.
+     */
+    readonly listFollowedThreads: (
+      member: WorkspaceMember,
+      input: {
+        readonly unreadsOnly: boolean;
+        readonly before: FollowedThreadsCursor | undefined;
+        readonly limit: number;
+      },
+    ) => Effect.Effect<FollowedThreadPage, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
   /**
@@ -497,6 +527,8 @@ export class Messages extends Context.Service<
     markRead: () => Effect.fail(workspacesUnavailable),
     markUnread: () => Effect.fail(workspacesUnavailable),
     markThreadRead: () => Effect.fail(workspacesUnavailable),
+    setThreadFollow: () => Effect.fail(workspacesUnavailable),
+    listFollowedThreads: () => Effect.fail(workspacesUnavailable),
   });
 
   /**
@@ -648,6 +680,17 @@ export class Messages extends Context.Service<
             ParentMessageNotFound: () => Effect.fail(messageNotFound),
           }),
         ),
+
+      setThreadFollow: (access, input) =>
+        run(setThreadFollow(access, input)).pipe(
+          Effect.catchTags({
+            ...readFailures,
+            ParentMessageNotFound: () => Effect.fail(messageNotFound),
+          }),
+        ),
+
+      listFollowedThreads: (member, input) =>
+        run(listFollowedThreads(member, input)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

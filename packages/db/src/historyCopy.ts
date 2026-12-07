@@ -52,7 +52,8 @@ import type { ChannelAccess } from "./channels.ts";
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
  * row is one of the original's people, all of whom are in the new
- * conversation, so a thread they had seen does not show "New" there. It
+ * conversation, so a thread they had seen does not show "New" there, and
+ * one they stopped following stays unfollowed. It
  * reads the original's parents through its messages, then each parent's
  * rows by `thread_reads`' primary key. A row of a parent with no reply (a
  * thread only opened) says nothing worth copying.
@@ -94,11 +95,11 @@ const copyThreadReads = (tx: Transaction, access: ChannelAccess, channelId: stri
   tx
     .execute(
       sql`insert into thread_reads (
-        workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence
+        workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence, following
       )
       select
         parent.workspace_id, ${channelId}::uuid, ${copyIdOf(channelId, sql`parent.id`)},
-        seen.user_id, seen.last_seen_sequence
+        seen.user_id, seen.last_seen_sequence, seen.following
       from messages as parent
       join thread_reads as seen on seen.parent_message_id = parent.id
       where parent.workspace_id = ${access.workspaceId}::uuid

@@ -15,9 +15,12 @@ import {
   listMessagesAfter,
   listMessagesBefore,
   listThreadReplies,
+  deleteMessage,
+  editMessage,
   markThreadRead,
   ParentMessageNotFound,
   sendMessage,
+  setThreadFollow,
   startConversation,
 } from "../src/index.ts";
 import { messages, threadReads, users, type WorkspaceRole } from "../src/schema.ts";
@@ -71,6 +74,17 @@ const makeTeam = Effect.gen(function* () {
         (seen) => seen.lastSeenSequence,
       ),
     );
+  /** Follows or unfollows the thread as `userId`, and answers what is stored. */
+  const follow = (userId: string, channelId: string, parentMessageId: string, following: boolean) =>
+    Effect.flatMap(accessOf(userId, channelId), (access) =>
+      setThreadFollow(access, { parentMessageId, following }),
+    );
+  /** The parent's summary as `userId` reads it, as `[following, lastSeenSequence]`. */
+  const stateOf = (userId: string, channelId: string, parentId: string) =>
+    Effect.map(summaryFor(userId, channelId, parentId), (summary) => [
+      summary?.following,
+      summary?.lastSeenSequence,
+    ]);
   const generalId = (yield* listChannelsOf(yield* memberOf(owner)))[0]?.id ?? "";
   return {
     workspaceId: workspace.id,
@@ -85,6 +99,8 @@ const makeTeam = Effect.gen(function* () {
     send,
     summaryFor,
     mark,
+    follow,
+    stateOf,
   };
 });
 
@@ -394,9 +410,197 @@ describe("what a reader has seen of a thread", () => {
   );
 });
 
+describe("following and unfollowing a thread", () => {
+  it.live(
+    "the parent's author unfollows and follows again; following marks what is there as seen",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const parent = yield* team.send(team.owner, team.generalId, "parent");
+          const id = parent.message.id;
+          yield* team.send(team.ada, team.generalId, "one", id);
+          assert.deepStrictEqual(yield* team.stateOf(team.owner, team.generalId, id), [true, 0]);
+
+          assert.deepStrictEqual(yield* team.follow(team.owner, team.generalId, id, false), {
+            parentMessageId: id,
+            following: false,
+            lastSeenSequence: 0,
+          });
+          assert.deepStrictEqual(yield* team.stateOf(team.owner, team.generalId, id), [false, 0]);
+          // Asking again stores the same.
+          assert.isFalse((yield* team.follow(team.owner, team.generalId, id, false)).following);
+          // A later reply does not follow the author again, and a mark writes nothing.
+          yield* team.send(team.ada, team.generalId, "two", id);
+          assert.strictEqual(yield* team.mark(team.owner, team.generalId, id, 3), 0);
+          assert.deepStrictEqual(yield* team.stateOf(team.owner, team.generalId, id), [false, 0]);
+
+          // Following again moves the seen position to the last reply.
+          assert.deepStrictEqual(yield* team.follow(team.owner, team.generalId, id, true), {
+            parentMessageId: id,
+            following: true,
+            lastSeenSequence: 3,
+          });
+          assert.deepStrictEqual(yield* team.stateOf(team.owner, team.generalId, id), [true, 3]);
+          // A mark moves it forward again from there.
+          yield* team.send(team.ada, team.generalId, "three", id);
+          assert.strictEqual(yield* team.mark(team.owner, team.generalId, id, 4), 4);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "someone who never touched a thread follows it, also from a public channel they only view",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const news = yield* createChannel(yield* team.memberOf(team.owner), {
+            name: "news",
+            visibility: "public",
+          });
+          const parent = yield* team.send(team.owner, news.id, "parent");
+          const id = parent.message.id;
+          yield* team.send(team.owner, news.id, "reply", id);
+          assert.isFalse((yield* team.accessOf(team.grace, news.id)).isInChannel);
+          assert.deepStrictEqual(yield* team.stateOf(team.grace, news.id, id), [false, 0]);
+
+          assert.deepStrictEqual(yield* team.follow(team.grace, news.id, id, true), {
+            parentMessageId: id,
+            following: true,
+            lastSeenSequence: 2,
+          });
+          yield* team.send(team.owner, news.id, "more", id);
+          assert.deepStrictEqual(yield* team.stateOf(team.grace, news.id, id), [true, 2]);
+          assert.strictEqual(yield* team.mark(team.grace, news.id, id, 3), 3);
+
+          assert.deepStrictEqual(yield* team.follow(team.grace, news.id, id, false), {
+            parentMessageId: id,
+            following: false,
+            lastSeenSequence: 0,
+          });
+          assert.deepStrictEqual(yield* team.stateOf(team.grace, news.id, id), [false, 0]);
+          // A parent with no reply yet can be followed too.
+          const quiet = yield* team.send(team.owner, news.id, "quiet");
+          assert.deepStrictEqual(yield* team.follow(team.grace, news.id, quiet.message.id, true), {
+            parentMessageId: quiet.message.id,
+            following: true,
+            lastSeenSequence: 0,
+          });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reply follows its author again; a mention by name follows only someone with no row",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const parent = yield* team.send(team.owner, team.generalId, "parent");
+          const id = parent.message.id;
+          yield* team.send(team.ada, team.generalId, "one", id);
+          yield* team.follow(team.ada, team.generalId, id, false);
+          assert.deepStrictEqual(yield* team.stateOf(team.ada, team.generalId, id), [false, 0]);
+          // Replying is joining in: Ada follows again, at her own reply.
+          const again = yield* team.send(team.ada, team.generalId, "two", id);
+          assert.deepStrictEqual(
+            [again.message.reply?.thread.following, again.message.reply?.thread.lastSeenSequence],
+            [true, 3],
+          );
+
+          // Linus stops following, then is named: he stays unfollowed. Grace,
+          // who never followed (even after a redundant unfollow), is named and
+          // follows with the thread new to her.
+          yield* team.follow(team.linus, team.generalId, id, true);
+          yield* team.follow(team.linus, team.generalId, id, false);
+          assert.deepStrictEqual(yield* team.follow(team.grace, team.generalId, id, false), {
+            parentMessageId: id,
+            following: false,
+            lastSeenSequence: 0,
+          });
+          yield* team.send(
+            team.ada,
+            team.generalId,
+            `${personToken(team.linus)} ${personToken(team.grace)} ${channelToken}`,
+            id,
+          );
+          assert.deepStrictEqual(yield* team.stateOf(team.linus, team.generalId, id), [false, 0]);
+          assert.deepStrictEqual(yield* team.stateOf(team.grace, team.generalId, id), [true, 0]);
+
+          // An edit that newly names him leaves him unfollowed too.
+          const plain = yield* team.send(team.ada, team.generalId, "plain", id);
+          yield* editMessage(yield* team.accessOf(team.ada, team.generalId), {
+            messageId: plain.message.id,
+            text: `now ${personToken(team.linus)}`,
+          });
+          assert.deepStrictEqual(yield* team.stateOf(team.linus, team.generalId, id), [false, 0]);
+          // `@channel` made nobody follow: the owner follows as the author only.
+          const rows = yield* drizzleOf(yield* Database)
+            .select({ userId: threadReads.userId, following: threadReads.following })
+            .from(threadReads)
+            .where(eq(threadReads.parentMessageId, id));
+          assert.deepStrictEqual(
+            new Map(rows.map((row) => [row.userId, row.following])),
+            new Map([
+              [team.ada, true],
+              [team.linus, false],
+              [team.grace, true],
+            ]),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "anything but a thread parent of this channel that pages show is the one ParentMessageNotFound",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const parent = yield* team.send(team.owner, team.generalId, "parent");
+          const reply = yield* team.send(team.ada, team.generalId, "reply", parent.message.id);
+          const news = yield* createChannel(yield* team.memberOf(team.owner), {
+            name: "news",
+            visibility: "public",
+          });
+          const elsewhere = yield* team.send(team.owner, news.id, "in news");
+          // A deleted message with no reply is a hidden tombstone.
+          const gone = yield* team.send(team.owner, team.generalId, "gone");
+          yield* deleteMessage(yield* team.accessOf(team.owner, team.generalId), {
+            messageId: gone.message.id,
+          });
+          for (const [what, messageId] of [
+            ["a reply", reply.message.id],
+            ["another channel's message", elsewhere.message.id],
+            ["a hidden tombstone", gone.message.id],
+            ["an unknown id", crypto.randomUUID()],
+            ["an id that is not a uuid", "not-a-uuid"],
+          ] as const) {
+            for (const following of [true, false]) {
+              const failure = yield* Effect.flip(
+                team.follow(team.grace, team.generalId, messageId, following),
+              );
+              assert.instanceOf(failure, ParentMessageNotFound, what);
+            }
+          }
+          const rows = yield* drizzleOf(yield* Database)
+            .select({ userId: threadReads.userId })
+            .from(threadReads)
+            .where(eq(threadReads.userId, team.grace));
+          assert.deepStrictEqual(rows, []);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("a shared conversation history", () => {
   it.live(
-    "keeps each copied thread's repliers and what each person had seen of it",
+    "keeps each copied thread's repliers, what each person had seen of it, and who unfollowed",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -405,6 +609,7 @@ describe("a shared conversation history", () => {
           const id = pair.conversation.id;
           const parent = yield* team.send(team.ada, id, "parent");
           yield* team.send(team.linus, id, "reply", parent.message.id);
+          yield* team.follow(team.ada, id, parent.message.id, false);
           const added = yield* addConversationPeople(
             yield* team.accessOf(team.ada, id),
             [team.grace],
@@ -415,9 +620,12 @@ describe("a shared conversation history", () => {
             before: undefined,
             limit: 10,
           });
+          const copiedParentId = page.messages.find((message) => message.sequence === 1)?.id ?? "";
           const copied = page.messages.find((message) => message.sequence === 1)?.thread;
           assert.deepStrictEqual(idsOf(copied?.recentRepliers), [team.linus]);
           assert.deepStrictEqual([copied?.following, copied?.lastSeenSequence], [true, 2]);
+          // Ada stopped following before the copy: so she does in the copy.
+          assert.deepStrictEqual(yield* team.stateOf(team.ada, copy, copiedParentId), [false, 0]);
         }),
       ),
     timeout,

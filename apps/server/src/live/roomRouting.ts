@@ -136,6 +136,8 @@ export type {
  *   marked the channel unread.
  * - `ThreadRead`: likewise, the connections of the one person who opened
  *   the thread.
+ * - `ThreadFollow`: likewise, the connections of the one person who
+ *   followed or unfollowed the thread.
  * - `ChannelNotifyChanged` and `NotificationSettingsChanged`: the
  *   connections of the one person who changed their notification
  *   settings (a channel's own, or their account's), so their other
@@ -1142,6 +1144,28 @@ const threadRead = (
   closings: [],
 });
 
+/** Someone followed or unfollowed a thread: only their own connections hear it. */
+const threadFollow = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "ThreadFollow" }>,
+  now: number,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(
+    state,
+    now,
+    {
+      _tag: "ThreadFollow",
+      channelId: command.channelId,
+      parentMessageId: command.parentMessageId,
+      following: command.following,
+      lastSeenSequence: command.lastSeenSequence,
+    },
+    (_connection, member) => member.userId === command.userId,
+  ),
+  closings: [],
+});
+
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
   if (command.kind === "ChannelMessage") {
@@ -1158,6 +1182,9 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "ThreadRead") {
     return threadRead(state, command, now);
+  }
+  if (command.kind === "ThreadFollow") {
+    return threadFollow(state, command, now);
   }
   if (command.kind === "ChannelNotifyChanged") {
     return channelNotifyChanged(state, command, now);

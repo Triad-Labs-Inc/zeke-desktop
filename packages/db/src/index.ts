@@ -609,7 +609,15 @@ export {
   markChannelReadFromSlack,
   type SlackReadCandidate,
 } from "./slack/slackReadsFromSlack.ts";
-export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
+export { markThreadRead, setThreadFollow, type ThreadSeen } from "./threadReads.ts";
+export {
+  type FollowedThreadDetails,
+  type FollowedThreadPage,
+  type FollowedThreadReplyDetails,
+  type FollowedThreadsCursor,
+  followedThreadsCursorTime,
+  listFollowedThreads,
+} from "./followedThreads.ts";
 export {
   listThreadReplies,
   ParentMessageNotFound,

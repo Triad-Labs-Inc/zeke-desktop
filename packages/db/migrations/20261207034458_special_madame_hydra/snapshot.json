@@ -1,0 +1,167 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "49cba9a9-2bf7-4575-809b-139cd1c0f4a0",
+  "prevIds": [
+    "2010dbae-0a44-4946-a839-5768702eb405"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "thread_reads",
+        "following"
+      ],
+      "writes": [
+        "s|col|public.thread_reads.following",
+        "n|col|public.thread_reads.following",
+        "e|col|public.thread_reads.following"
+      ],
+      "reads": [
+        "n|tbl|public.thread_reads",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_author_threads_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_author_threads_idx",
+        "n|idx|public.messages_author_threads_idx",
+        "e|idx|public.messages_author_threads_idx",
+        "n|rel|public.messages_author_threads_idx"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.workspace_id",
+        "n|col|public.messages.author_user_id",
+        "n|col|public.messages.last_reply_at",
+        "n|col|public.messages.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "thread_reads",
+        "thread_reads_following_idx"
+      ],
+      "writes": [
+        "s|idx|public.thread_reads_following_idx",
+        "n|idx|public.thread_reads_following_idx",
+        "e|idx|public.thread_reads_following_idx",
+        "n|rel|public.thread_reads_following_idx"
+      ],
+      "reads": [
+        "n|tbl|public.thread_reads",
+        "n|sch|public",
+        "n|col|public.thread_reads.workspace_id",
+        "n|col|public.thread_reads.user_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "following",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_author_threads_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "author_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "last_reply_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"parent_message_id\" is null and \"kind\" = 'text' and \"reply_count\" > 0 and \"deleted_at\" is null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "thread_reads_following_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"following\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}
