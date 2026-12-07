@@ -51,19 +51,35 @@ export const makeMessageLinks = (settings: MessageLinksSettings) =>
     // Opens run in the layer's scope: the window's call answers at once.
     const scope = yield* Effect.scope;
     const { serverAddress } = settings;
+    let attempts = 0;
 
     /**
      * Views channel `key`, which is not in the person's list, and brings
      * message `messageId` into view; or shows one notice when it cannot
-     * be viewed. The person choosing another place while the public
-     * channels load drops it quietly.
+     * be viewed. A newer link or notification open, or the person choosing
+     * another place while the public channels load, drops it quietly.
      */
-    const viewNotListed = (key: ChannelKey, messageId: string) =>
+    const viewNotListed = (
+      key: ChannelKey,
+      messageId: string,
+      isStillLatest: Effect.Effect<boolean>,
+      attempt: number,
+    ) =>
       Effect.gen(function* () {
+        const isCurrent = Effect.gen(function* () {
+          if (attempt !== attempts) {
+            return false;
+          }
+          return yield* isStillLatest;
+        });
+        if (!(yield* isCurrent)) {
+          return;
+        }
         const before = (yield* channels.onScreen)?.channelId;
         yield* channels.browse(key.accountId, key.workspaceId);
         const selected = (yield* workspaces.view).selected;
         if (
+          !(yield* isCurrent) ||
           selected?.accountId !== key.accountId ||
           selected.workspaceId !== key.workspaceId ||
           (yield* channels.onScreen)?.channelId !== before
@@ -88,6 +104,8 @@ export const makeMessageLinks = (settings: MessageLinksSettings) =>
         if (target === undefined) {
           return false;
         }
+        attempts += 1;
+        const attempt = attempts;
         const view = yield* workspaces.view;
         const accountId = activeAccountIdOf(view);
         const inRail =
@@ -116,13 +134,16 @@ export const makeMessageLinks = (settings: MessageLinksSettings) =>
         const key = { accountId, workspaceId: target.workspaceId, channelId: target.channelId };
         yield* Effect.forkIn(
           Effect.gen(function* () {
+            if (attempt !== attempts) {
+              return;
+            }
             const outcome = yield* notifications.openMessage({
               key,
               messageId: target.messageId,
               threadParentId: null,
             });
-            if (outcome === "notListed") {
-              yield* viewNotListed(key, target.messageId);
+            if (outcome.kind === "notListed") {
+              yield* viewNotListed(key, target.messageId, outcome.isStillLatest, attempt);
             }
           }),
           scope,

@@ -23,8 +23,15 @@ import type { NotificationTarget } from "./notificationRules.ts";
 /** How long an open waits for its channel to appear in the list on screen. */
 export const openWaitMillis = 10_000;
 
-/** How an open ended: see the top of this file. */
-export type OpenOutcome = "opened" | "notListed" | "dropped";
+/**
+ * How an open ended: see the top of this file. `notListed` carries
+ * `isStillLatest`, which stops being `true` as soon as a newer open
+ * (another message link or a notification click) starts.
+ */
+export type OpenOutcome =
+  | { readonly kind: "opened" }
+  | { readonly kind: "dropped" }
+  | { readonly kind: "notListed"; readonly isStillLatest: Effect.Effect<boolean> };
 
 /**
  * An open waiting for its channel in the list on screen, numbered, with
@@ -53,6 +60,11 @@ export const makeMessageOpener = Effect.gen(function* () {
       current?.id === id ? ([current, undefined] as const) : ([undefined, current] as const),
     );
 
+  const notListedOutcome = (id: number): OpenOutcome => ({
+    kind: "notListed",
+    isStillLatest: Effect.sync(() => opensAsked === id),
+  });
+
   /** Ends the open numbered `id` with `outcome`, if it still waits. */
   const end = (id: number, outcome: OpenOutcome) =>
     Effect.gen(function* () {
@@ -79,7 +91,7 @@ export const makeMessageOpener = Effect.gen(function* () {
     const selected = (yield* workspaces.view).selected;
     if (selected?.accountId !== accountId || selected.workspaceId !== workspaceId) {
       // The person went elsewhere, or the workspace is not in the rail.
-      yield* end(pending.id, "dropped");
+      yield* end(pending.id, { kind: "dropped" });
       return;
     }
     const list = yield* channels.listOnScreen;
@@ -93,7 +105,7 @@ export const makeMessageOpener = Effect.gen(function* () {
         current?.id === pending.id ? { ...current, before: onScreen } : current,
       );
     } else if (onScreen !== pending.before && onScreen !== channelId) {
-      yield* end(pending.id, "dropped");
+      yield* end(pending.id, { kind: "dropped" });
       return;
     }
     if (!list.channelIds.includes(channelId)) {
@@ -112,7 +124,7 @@ export const makeMessageOpener = Effect.gen(function* () {
       taken.key,
       taken.threadParentId === null ? taken.messageId : null,
     );
-    yield* Deferred.succeed(taken.outcome, "opened");
+    yield* Deferred.succeed(taken.outcome, { kind: "opened" });
   });
 
   /**
@@ -134,7 +146,7 @@ export const makeMessageOpener = Effect.gen(function* () {
         yield* setReload(id, "done");
         yield* openWhenListed;
       } else if (reload === "done") {
-        yield* end(id, "notListed");
+        yield* end(id, notListedOutcome(id));
       }
     });
 
@@ -155,11 +167,11 @@ export const makeMessageOpener = Effect.gen(function* () {
         outcome,
       });
       if (replaced !== undefined) {
-        yield* Deferred.succeed(replaced.outcome, "dropped");
+        yield* Deferred.succeed(replaced.outcome, { kind: "dropped" });
       }
       yield* workspaces.select(target.key.accountId, target.key.workspaceId);
       yield* Effect.forkIn(
-        Effect.sleep(openWaitMillis).pipe(Effect.andThen(end(id, "notListed"))),
+        Effect.sleep(openWaitMillis).pipe(Effect.andThen(end(id, notListedOutcome(id)))),
         scope,
       );
       yield* openWhenListed;

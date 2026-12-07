@@ -9,6 +9,7 @@ import { MessageLinks } from "../src/main/messageLinks/MessageLinks.ts";
 import { makeMessageLinksIpcHandlers } from "../src/main/messageLinks/messageLinksIpc.ts";
 import { ComposerChoices } from "../src/main/composer/ComposerChoices.ts";
 import { Messages, notices } from "../src/main/messages/Messages.ts";
+import { Notifications } from "../src/main/notifications/Notifications.ts";
 import { openWaitMillis } from "../src/main/notifications/openMessage.ts";
 import { makeMessagesIpcHandlers } from "../src/main/messages/messagesIpc.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -122,7 +123,7 @@ const clickLink = (url: string) =>
 
 const run = <A, E>(
   setup: Setup,
-  use: Effect.Effect<A, E, MessageLinks | Messages | Workspaces | Channels>,
+  use: Effect.Effect<A, E, MessageLinks | Messages | Workspaces | Channels | Notifications>,
   options: { serverAddress: string | undefined } = { serverAddress },
 ) =>
   Effect.gen(function* () {
@@ -313,6 +314,107 @@ describe("Opening a message link", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "does not let an older unlisted-channel link override a newer link in the same channel",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, compilers, plans, planned, lounge, lounging } = setup;
+        yield* run(
+          setup,
+          Effect.gen(function* () {
+            yield* (yield* Workspaces).select(ada.id, compilers);
+            yield* waitForChannels(
+              (view) =>
+                view.workspace?.workspaceId === compilers && view.workspace.status === "loaded",
+            );
+            yield* (yield* Channels).select(ada.id, compilers, plans.id);
+            yield* waitForMessages((current) => current.channel?.channelId === plans.id);
+
+            const publicList = holdRequests(world, publicChannelsPath(compilers), { count: 1 });
+            yield* clickLink(
+              messageLinkOf(serverAddress, {
+                workspaceId: compilers,
+                channelId: lounge.id,
+                messageId: lounging.id,
+              })!,
+            );
+            yield* waitUntil("the public list is asked", () => publicList.held() === 1);
+
+            // Newer link opens a message in the channel already on screen (#plans).
+            yield* clickLink(
+              messageLinkOf(serverAddress, {
+                workspaceId: compilers,
+                channelId: plans.id,
+                messageId: planned.id,
+              })!,
+            );
+            yield* waitForMessages((current) => current.channel?.reveal?.messageId === planned.id);
+
+            publicList.release();
+            yield* waitForChannels((view) => view.workspace?.browse?.status === "loaded");
+            for (let index = 0; index < 20; index += 1) {
+              yield* settle;
+            }
+            const view = yield* (yield* Messages).view;
+            assert.strictEqual(view.channel?.channelId, plans.id);
+            assert.strictEqual(view.channel?.reveal?.messageId, planned.id);
+            assert.isNull(view.notice);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "does not let an older unlisted-channel link override a newer notification in the same channel",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, compilers, plans, planned, lounge, lounging } = setup;
+        yield* run(
+          setup,
+          Effect.gen(function* () {
+            yield* (yield* Workspaces).select(ada.id, compilers);
+            yield* waitForChannels(
+              (view) =>
+                view.workspace?.workspaceId === compilers && view.workspace.status === "loaded",
+            );
+            yield* (yield* Channels).select(ada.id, compilers, plans.id);
+            yield* waitForMessages((current) => current.channel?.channelId === plans.id);
+
+            const publicList = holdRequests(world, publicChannelsPath(compilers), { count: 1 });
+            yield* clickLink(
+              messageLinkOf(serverAddress, {
+                workspaceId: compilers,
+                channelId: lounge.id,
+                messageId: lounging.id,
+              })!,
+            );
+            yield* waitUntil("the public list is asked", () => publicList.held() === 1);
+
+            // Newer notification opens a message in the channel already on screen (#plans).
+            const outcome = yield* (yield* Notifications).openMessage({
+              key: { accountId: ada.id, workspaceId: compilers, channelId: plans.id },
+              messageId: planned.id,
+              threadParentId: null,
+            });
+            assert.strictEqual(outcome.kind, "opened");
+            yield* waitForMessages((current) => current.channel?.reveal?.messageId === planned.id);
+
+            publicList.release();
+            yield* waitForChannels((view) => view.workspace?.browse?.status === "loaded");
+            for (let index = 0; index < 20; index += 1) {
+              yield* settle;
+            }
+            const view = yield* (yield* Messages).view;
+            assert.strictEqual(view.channel?.channelId, plans.id);
+            assert.strictEqual(view.channel?.reveal?.messageId, planned.id);
+            assert.isNull(view.notice);
+          }),
+        );
+      }),
   );
 
   it.effect("opens nothing in a workspace Ada is not in, and says so once", () =>
