@@ -1191,6 +1191,47 @@ describe("The person's notification settings", () => {
       }),
   );
 
+  it.effect("a pause turned on while a message is being fetched silences it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          yield* settleALot;
+
+          const answering = world.server.answer;
+          const release = Promise.withResolvers<void>();
+          let held = false;
+          world.server.answer = async (input, init) => {
+            const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
+            if (held || path !== `/api/workspaces/${engine}/channels/${direct.id}/messages`) {
+              return answering(input, init);
+            }
+            held = true;
+            const response = await answering(input, init);
+            await release.promise;
+            return response;
+          };
+
+          graceWrites(setup, engine, direct, "Arrived before pause");
+          yield* waitUntil("fetch held", () => held);
+
+          const settings = yield* NotificationSettings;
+          const until = new Date((yield* Clock.currentTimeMillis) + 60_000).toISOString();
+          yield* settings.save(ada.id, { ...defaultNotificationSettings, pausedUntil: until });
+          yield* waitForAdaSettings((account) => account.pausedUntil === until);
+
+          release.resolve();
+          yield* settleALot;
+          assert.deepStrictEqual(notifier.shown, []);
+        }),
+      );
+    }),
+  );
+
   it.effect("a muted channel never notifies, and the Dock still counts its mentions", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

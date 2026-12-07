@@ -720,10 +720,6 @@ const makeNotifications = Effect.gen(function* () {
         return;
       }
       const { sequence } = notice;
-      const known = yield* ruleOf(key);
-      if (known === undefined) {
-        return;
-      }
       let facts: NotifyFacts = {
         // An account id is the person's user id.
         ownUserId: key.accountId,
@@ -737,6 +733,10 @@ const makeNotifications = Effect.gen(function* () {
       let read: Message | undefined;
       // Each answer names what to do next, until `no` or `notify`.
       for (;;) {
+        const known = yield* ruleOf(key);
+        if (known === undefined) {
+          return;
+        }
         const answer = notifyDecision(known.rule, facts);
         switch (answer) {
           case "no":
