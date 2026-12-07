@@ -9,6 +9,14 @@ export interface AccountWorkspace {
   readonly workspace: ListedWorkspace;
 }
 
+/** Stable key for one workspace under its account: `${accountId}/${workspaceId}`. */
+export const workspaceKey = (accountId: string, workspaceId: string): string =>
+  `${accountId}/${workspaceId}`;
+
+/** Stable key for an {@link AccountWorkspace}, or `null` for none. */
+export const entryKey = (entry: AccountWorkspace): string =>
+  workspaceKey(entry.accountId, entry.workspace.id);
+
 /**
  * The active account id of `view`: `activeAccountId` when present, falling
  * back to `selected?.accountId ?? accounts[0]?.accountId ?? null`.

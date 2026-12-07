@@ -3,10 +3,10 @@ import { Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
 import type { SelectionFile } from "../workspaces/SelectionFile.ts";
 
 /**
- * Settings' "On this Mac": two options that belong to the computer, not
+ * Settings › General's macOS rows: two options that belong to the computer, not
  * to an account, and apply only on macOS.
  *
- * - "Open Zeke when you log in": macOS's own login item. macOS remembers
+ * - "Launch Zeke when you log in": macOS's own login item. macOS remembers
  *   it, and the person can change it in System Settings too, so no file
  *   of ours holds it: every view reads it again from the system. Only the
  *   installed app may change it; a development run would register the

@@ -35,7 +35,7 @@
   it also holds the traffic lights (`windowFrame.ts` centres them in it, `src/titleBar.ts` tells the
   page). Its height and its left inset past the lights each live twice (`titleBarStripHeight` /
   `--title-bar-height`, `trafficLightsInset` / `--traffic-lights-inset`), and a test keeps them
-  equal. Settings › On this Mac controls login item and "keep
+  equal. Settings › General › Desktop controls login item and "keep
   running when closing the window" (`windowClosing.ts`).
 - **Auto-updates (`src/main/updates`):** Checks `latest-mac.yml` at `/download` hourly (and on
   demand in Settings › Updates), refuses downgraded versions, redirected feeds, or withdrawn

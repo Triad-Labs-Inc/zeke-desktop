@@ -6,6 +6,7 @@ import {
   InboxIcon,
   type LucideIcon,
   MessagesSquareIcon,
+  SettingsIcon,
   UserPlusIcon,
   UsersRoundIcon,
 } from "lucide-react";
@@ -15,7 +16,11 @@ import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
-import type { SettingsController } from "../lib/useSettings.ts";
+import {
+  type SettingsController,
+  settingsShortcutKeys,
+  settingsShortcutLabel,
+} from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -24,6 +29,7 @@ import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
 import { Badge } from "./ui/badge.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { QuickCreateMenu, WorkspaceMenu } from "./workspace-menu.tsx";
 import { CreateWorkspaceDialog } from "./workspaces.tsx";
 
@@ -32,8 +38,8 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
  * workspace on screen with its menu on top, then the places of that
  * workspace (Home, DMs, Inbox, and Invite, or Members for who may not
  * invite), and at the foot the "+" that creates a channel, browses the
- * channels, or creates or joins a workspace, the account menu and App
- * status. Inbox carries a clay count of its unread
+ * channels, or creates or joins a workspace, Settings, the account menu
+ * and App status. Inbox carries a clay count of its unread
  * items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
@@ -154,6 +160,7 @@ export function Rail({
               : undefined
           }
         />
+        <RailSettingsButton settings={settings} />
         <AccountMenu
           accounts={accounts}
           workspaces={workspaces}
@@ -175,6 +182,15 @@ export function Rail({
     </aside>
   );
 }
+
+const railPlaceClass = (active: boolean) =>
+  cn(
+    "relative flex w-[46px] flex-col items-center justify-center gap-[3px] rounded-lg py-[7px] text-[10px]/3",
+    "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+    active
+      ? "bg-sidebar-accent font-semibold text-sidebar-foreground"
+      : "font-medium text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
+  );
 
 /**
  * One place of the rail: its icon over its short name, 46 wide, with a
@@ -200,13 +216,7 @@ function RailPlace({
         type="button"
         aria-current={active ? "page" : undefined}
         onClick={onClick}
-        className={cn(
-          "relative flex w-[46px] flex-col items-center justify-center gap-[3px] rounded-lg py-[7px] text-[10px]/3",
-          "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-          active
-            ? "bg-sidebar-accent font-semibold text-sidebar-foreground"
-            : "font-medium text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
-        )}
+        className={railPlaceClass(active)}
       >
         <Icon aria-hidden="true" className="size-[17px]" strokeWidth={1.75} />
         {label}
@@ -225,5 +235,39 @@ function RailPlace({
         ) : null}
       </button>
     </li>
+  );
+}
+
+/**
+ * Settings at the rail's foot: the gear over its name, shown as the place
+ * on screen while Settings is open. It opens General, and never toggles,
+ * as ⌘, (Ctrl+, elsewhere) does; while Settings is open it leaves the
+ * section on screen. The account menu's avatar below already carries the
+ * update dot, so this carries none.
+ */
+function RailSettingsButton({ settings }: { settings: SettingsController }) {
+  const open = settings.section !== undefined;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-current={open ? "page" : undefined}
+            aria-keyshortcuts={settingsShortcutKeys()}
+            onClick={() => {
+              if (!open) {
+                settings.open("general");
+              }
+            }}
+            className={railPlaceClass(open)}
+          />
+        }
+      >
+        <SettingsIcon aria-hidden="true" className="size-[17px]" strokeWidth={1.75} />
+        Settings
+      </TooltipTrigger>
+      <TooltipContent side="right">{`Settings · ${settingsShortcutLabel()}`}</TooltipContent>
+    </Tooltip>
   );
 }

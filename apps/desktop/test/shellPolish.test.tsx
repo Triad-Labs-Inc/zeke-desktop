@@ -417,3 +417,28 @@ describe("Agents", () => {
     expect(screen.queryByText(/\bagents?\b/i)).toBeNull();
   });
 });
+
+describe("Spellcheck in the message box", () => {
+  it("follows Settings › General's switch, and is remembered on this computer", async () => {
+    const zeke = renderShell();
+    const user = userEvent.setup();
+    const box = await screen.findByRole("textbox", { name: "Message #general" });
+    // On by default.
+    expect(box.getAttribute("spellcheck")).toBe("true");
+
+    act(() => zeke.pushOpenSettings("general"));
+    const page = await screen.findByRole("main", { name: "General" });
+    const toggle = within(page).getByRole("switch", { name: "Spellcheck in message composer" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    // The box stays mounted under Settings, and follows at once.
+    expect(box.getAttribute("spellcheck")).toBe("false");
+    expect(localStorage.getItem("zeke.composer.spellcheck")).toBe("off");
+
+    cleanup();
+    renderShell();
+    const again = await screen.findByRole("textbox", { name: "Message #general" });
+    expect(again.getAttribute("spellcheck")).toBe("false");
+  });
+});
