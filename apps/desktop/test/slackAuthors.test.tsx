@@ -195,13 +195,19 @@ describe("messages from Slack", () => {
     expect(within(grouped).queryByRole("button", { name: "Dana Okafor" })).toBeNull();
     expect(within(grouped).getByText("Dana Okafor").className).toContain("sr-only");
     // Someone of another company: one tag names their company and Slack.
-    const partnerTag = within(partner).getByText("Example Partner · Slack");
-    expect(partner.textContent).toContain("Pat PartnerExample Partner · Slack");
+    const companySpan = within(partner).getByText("Example Partner");
+    const badge = companySpan.closest<HTMLElement>("[data-slot=badge]");
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toBe("Example Partner· Slack");
     expect(partner.textContent).not.toContain("Slack app");
-    // A long company gives way inside the tag; the tag itself never shrinks.
-    expect(partnerTag.className).toContain("truncate");
-    const badge = partnerTag.closest("[data-slot=badge]");
-    expect(badge?.className).toContain("shrink-0");
+    // The partner tag shrinks ahead of the author's name in narrow panes,
+    // truncating only the company so "· Slack" stays readable.
+    expect(companySpan.className).toContain("truncate");
+    expect(companySpan.getAttribute("title")).toBe("Example Partner");
+    expect(within(badge!).getByText("· Slack").className).toContain("shrink-0");
+    expect(badge?.className).toContain("min-w-0");
+    expect(badge?.className).toContain("shrink-[2]");
+    expect(badge?.className).not.toContain("shrink-0");
     expect(badge?.className).toContain("max-w-[200px]");
     expect(badge?.querySelector("svg[aria-hidden=true]")).not.toBeNull();
     // Their name stays its own button, which opens their card.

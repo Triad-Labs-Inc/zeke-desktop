@@ -128,7 +128,7 @@ export function ChannelLabel({
           <span
             aria-hidden="true"
             data-ext-chip=""
-            className="shrink-0 rounded-[4px] border border-border bg-muted px-1 font-mono text-[9px]/[12px] font-semibold tracking-[0.04em] text-muted-foreground"
+            className="shrink-0 rounded-[4px] border border-border bg-muted px-1 font-mono text-[9px]/[12px] font-semibold tracking-[0.04em] text-message-meta"
           >
             EXT
           </span>
