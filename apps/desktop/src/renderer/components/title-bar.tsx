@@ -125,6 +125,84 @@ export function TitleBar({
   );
 }
 
+/**
+ * Starts a one-to-one conversation from the quick switcher without letting
+ * a late answer pull the person away from a newer channel, page, or workspace.
+ * Because `startConversation` selects the new DM in the main process, a late
+ * arrival restores the newer channel selection when the person has moved on.
+ */
+function useMessagePerson(
+  accountId: string,
+  workspaceId: string,
+  channels: ChannelsController,
+  pages: WorkspacePageController,
+  shown: WorkspaceChannels | undefined,
+) {
+  const mounted = useRef(true);
+  const requestId = useRef(0);
+  const latestNav = useRef({
+    location: pages.location,
+    page: pages.page,
+    show: pages.show,
+    shown,
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    latestNav.current = {
+      location: pages.location,
+      page: pages.page,
+      show: pages.show,
+      shown,
+    };
+  });
+  return (userId: string) => {
+    const attempt = requestId.current + 1;
+    requestId.current = attempt;
+    const startLocation = latestNav.current.location;
+    const startPage = latestNav.current.page;
+    let movedWhileWaiting: typeof latestNav.current | null = null;
+    void channels
+      .act(async () => {
+        const next = await window.zeke.startConversation(accountId, workspaceId, [userId]);
+        // Snapshot before `channels.act` applies `next` and reconciles `pages.location`.
+        const current = latestNav.current;
+        if (
+          !mounted.current ||
+          requestId.current !== attempt ||
+          !sameLocation(current.location, startLocation) ||
+          current.page !== startPage
+        ) {
+          movedWhileWaiting = current;
+        }
+        return next;
+      })
+      .then((opened) => {
+        if (!opened || !mounted.current || requestId.current !== attempt) {
+          return;
+        }
+        if (movedWhileWaiting !== null) {
+          const channelId = movedWhileWaiting.location.channelId;
+          if (channelId !== null) {
+            const unjoined =
+              knownChannelOf(movedWhileWaiting.shown, channelId)?.isInChannel === false;
+            void channels.act(() =>
+              unjoined
+                ? window.zeke.viewChannel(accountId, workspaceId, channelId)
+                : window.zeke.selectChannel(accountId, workspaceId, channelId),
+            );
+          }
+          return;
+        }
+        latestNav.current.show("channel");
+      });
+  };
+}
+
 /** The bar's controls for the workspace on screen, and its keys. */
 function WorkspaceTitleBar({
   selected,
@@ -148,20 +226,13 @@ function WorkspaceTitleBar({
   const [search, setSearch] = useState({ open: false, opening: 0 });
   // Where the focus was before the switcher opened, for it to go back to.
   const returnFocus = useRef<HTMLElement | null>(null);
-  // Remounted per workspace (`key`): guards late `startConversation` navigation.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const messagePerson = useMessagePerson(accountId, workspaceId, channels, pages, shown);
   const rowUnread = rowUnreadsIn(unread, { accountId, workspaceId });
   const openSearch = () => {
     if (!search.open) {
       returnFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (shown !== undefined && candidates === null) {
+      if (shown !== undefined && (candidates === null || candidates.status === "unreachable")) {
         void loadCandidates(channels, selected);
       }
     }
@@ -263,13 +334,7 @@ function WorkspaceTitleBar({
         }}
         onMessagePerson={(userId) => {
           closeSearch();
-          void channels
-            .act(() => window.zeke.startConversation(accountId, workspaceId, [userId]))
-            .then((opened) => {
-              if (opened && mounted.current) {
-                pages.show("channel");
-              }
-            });
+          messagePerson(userId);
         }}
         onSearchWorkspace={
           onSearchWorkspace === undefined

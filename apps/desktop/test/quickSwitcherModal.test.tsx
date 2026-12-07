@@ -375,6 +375,107 @@ describe("The quick switcher in the window", () => {
     );
   });
 
+  it("retries loading conversation candidates on reopen after a failed load", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: {
+        ...channels,
+        workspace: {
+          ...channels.workspace!,
+          candidates: { status: "unreachable", people: [] },
+        },
+      },
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    await findDialog();
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "loadConversationCandidates"),
+      ).toHaveLength(1),
+    );
+    await user.keyboard("{Escape}");
+    await waitClosed();
+    await user.click(screen.getByRole("button", { name: dialogName }));
+    await findDialog();
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "loadConversationCandidates"),
+      ).toHaveLength(2),
+    );
+  });
+
+  it("does not override newer channel navigation when a started DM resolves late", async () => {
+    let resolveStart!: (view: ChannelsViewEncoded) => void;
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    const dmChannel: ChannelEncoded = {
+      ...channel("d-alan", "", { visibility: "private" }),
+      memberCount: 2,
+      conversation: {
+        people: [
+          { userId: adaAccount.id, name: "Ada Lovelace", isYou: true, isInWorkspace: true },
+          { userId: "u-alan", name: "Alan Turing", isYou: false, isInWorkspace: true },
+        ],
+        isNotes: false,
+        lastEntryAt: null,
+      },
+    };
+    window.zeke.startConversation = vi.fn<typeof window.zeke.startConversation>(
+      () =>
+        new Promise<ChannelsViewEncoded>((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    const dialog = await findDialog();
+    await user.type(searchBox(dialog), "alan{Enter}");
+    await waitClosed();
+
+    // User clicks #design before the DM finishes starting.
+    await user.click(await screen.findByRole("button", { name: /^design/ }));
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "selectChannel").at(-1)?.arguments[2],
+      ).toBe(design.id),
+    );
+
+    // Late DM response arrives: #design must be restored, not overridden by d-alan.
+    await act(async () => {
+      resolveStart({
+        ...channels,
+        workspace: {
+          ...channels.workspace!,
+          channels: [...allChannels, dmChannel],
+          selectedChannelId: dmChannel.id,
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls.filter((call) => call.name === "selectChannel").at(-1)?.arguments[2],
+      ).toBe(design.id),
+    );
+    expect(
+      zeke.channelCalls.filter(
+        (call) => call.name === "selectChannel" && call.arguments[2] === design.id,
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
   it("offers no workspace search while the window has nowhere to show it", async () => {
     renderEngine();
     const user = userEvent.setup();
