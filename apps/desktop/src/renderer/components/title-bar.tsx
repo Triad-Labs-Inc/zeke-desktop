@@ -127,10 +127,11 @@ export function TitleBar({
 
 /**
  * Starts a one-to-one conversation from the quick switcher while keeping the
- * modal pending (matching `NewConversationDialog`) so a user cannot navigate
+ * modal pending (matching `NewConversationDialog`) so the user cannot navigate
  * behind an in-flight request. If the user cancels by closing the modal early,
- * any late response is never applied to renderer state and—when no newer DM
- * request is in flight—restores main-process selection to the user's actual
+ * any late response (even after the main process pushed a `channels:changed`
+ * update for the cancelled DM) skips `pages.show("channel")` and—when no newer
+ * DM start is in flight—restores main-process selection to the user's actual
  * channel (a newer completed DM, a newer channel, or the starting channel).
  */
 function useMessagePerson(
@@ -148,12 +149,13 @@ function useMessagePerson(
   const lastCompletedDm = useRef<string | null>(null);
   const latestNav = useRef({
     location: pages.location,
-    page: pages.page,
+    previousChannelId: null as string | null,
     show: pages.show,
     shown,
     onDone,
   });
   useEffect(() => {
+    // Re-armed on mount so React StrictMode's double-effect stays valid.
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -161,15 +163,22 @@ function useMessagePerson(
   }, []);
   useEffect(() => {
     const previousLocation = latestNav.current.location;
+    const leftChannelId = previousLocation.channelId;
+    const nextChannelId = pages.location.channelId;
+    const previousChannelId =
+      leftChannelId !== nextChannelId && leftChannelId !== null
+        ? leftChannelId
+        : latestNav.current.previousChannelId;
+    // Any navigation away from the last completed DM supersedes it as restore target.
     if (
       !sameLocation(pages.location, previousLocation) &&
-      pages.location.channelId !== lastCompletedDm.current
+      nextChannelId !== lastCompletedDm.current
     ) {
       lastCompletedDm.current = null;
     }
     latestNav.current = {
       location: pages.location,
-      page: pages.page,
+      previousChannelId,
       show: pages.show,
       shown,
       onDone,
@@ -188,8 +197,7 @@ function useMessagePerson(
     requestId.current = attempt;
     activeAttempt.current = attempt;
     setPending(true);
-    const startLocation = latestNav.current.location;
-    const startPage = latestNav.current.page;
+    const startChannelId = latestNav.current.location.channelId;
     void window.zeke.startConversation(accountId, workspaceId, [userId]).then(
       (next) => {
         if (!mounted.current) {
@@ -200,14 +208,22 @@ function useMessagePerson(
           activeAttempt.current = null;
           setPending(false);
         }
-        const current = latestNav.current;
-        const moved = !sameLocation(current.location, startLocation) || current.page !== startPage;
-        if (!isCurrent || moved) {
-          // Never apply a cancelled/superseded DM view to the renderer. Only restore
-          // main-process selection when `next` succeeded and no newer DM start is active.
-          if (next.notice === null && activeAttempt.current === null) {
+        const startedChannelId =
+          next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
+        if (!isCurrent) {
+          // Cancelled or superseded: never apply `next` to renderer state. When no
+          // newer DM start is active and main process switched selection, restore
+          // the user's real channel—ignoring any `channels:changed` push that just
+          // flipped `location.channelId` to `startedChannelId`.
+          if (startedChannelId !== null && activeAttempt.current === null) {
+            const current = latestNav.current;
             const restoreId =
-              lastCompletedDm.current ?? current.location.channelId ?? startLocation.channelId;
+              [
+                lastCompletedDm.current,
+                current.location.channelId,
+                current.previousChannelId,
+                startChannelId,
+              ].find((id) => id !== null && id !== startedChannelId) ?? null;
             if (restoreId !== null) {
               const unjoined = knownChannelOf(current.shown, restoreId)?.isInChannel === false;
               void channels.act(() =>
@@ -219,8 +235,6 @@ function useMessagePerson(
           }
           return;
         }
-        const startedChannelId =
-          next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
         if (startedChannelId !== null) {
           lastCompletedDm.current = startedChannelId;
         }

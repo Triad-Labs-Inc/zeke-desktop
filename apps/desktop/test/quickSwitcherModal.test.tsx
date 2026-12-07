@@ -473,16 +473,19 @@ describe("The quick switcher in the window", () => {
       ).toBe(design.id),
     );
 
-    // Late DM response arrives: #design must be restored, not overridden by d-alan.
+    // Late DM push + response arrive (matching main process `openConversation`):
+    // #design must be restored, not overridden by d-alan.
+    const lateAlanView: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        channels: [...allChannels, dmChannel],
+        selectedChannelId: dmChannel.id,
+      },
+    };
     await act(async () => {
-      resolveStart({
-        ...channels,
-        workspace: {
-          ...channels.workspace!,
-          channels: [...allChannels, dmChannel],
-          selectedChannelId: dmChannel.id,
-        },
-      });
+      zeke.pushChannels(lateAlanView);
+      resolveStart(lateAlanView);
     });
     await waitFor(() =>
       expect(
@@ -496,7 +499,7 @@ describe("The quick switcher in the window", () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it("never lets a cancelled DM override a newer DM choice regardless of completion order", async () => {
+  it("never lets a cancelled DM push+response override a newer DM choice regardless of completion order", async () => {
     const pendingResolvers = new Map<string, (view: ChannelsViewEncoded) => void>();
     const withTwoCandidates: ChannelsViewEncoded = {
       ...channels,
@@ -539,29 +542,33 @@ describe("The quick switcher in the window", () => {
     await user.click(screen.getByRole("button", { name: dialogName }));
     await user.type(searchBox(await findDialog()), "bob{Enter}");
 
-    // Cancelled Alan resolves FIRST while Bob is still pending: must NOT hijack Bob.
+    // Cancelled Alan pushes AND resolves FIRST while Bob is still pending: must NOT hijack Bob.
+    const alanView: ChannelsViewEncoded = {
+      ...withTwoCandidates,
+      workspace: {
+        ...withTwoCandidates.workspace!,
+        channels: [...allChannels, alanDm],
+        selectedChannelId: alanDm.id,
+      },
+    };
     await act(async () => {
-      pendingResolvers.get("u-alan")?.({
-        ...withTwoCandidates,
-        workspace: {
-          ...withTwoCandidates.workspace!,
-          channels: [...allChannels, alanDm],
-          selectedChannelId: alanDm.id,
-        },
-      });
+      zeke.pushChannels(alanView);
+      pendingResolvers.get("u-alan")?.(alanView);
     });
     expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeNull();
 
-    // Now Bob finishes: switcher closes and lands on Bob's DM.
+    // Now Bob pushes AND finishes: switcher closes and lands on Bob's DM.
+    const bobView: ChannelsViewEncoded = {
+      ...withTwoCandidates,
+      workspace: {
+        ...withTwoCandidates.workspace!,
+        channels: [...allChannels, alanDm, bobDm],
+        selectedChannelId: bobDm.id,
+      },
+    };
     await act(async () => {
-      pendingResolvers.get("u-bob")?.({
-        ...withTwoCandidates,
-        workspace: {
-          ...withTwoCandidates.workspace!,
-          channels: [...allChannels, alanDm, bobDm],
-          selectedChannelId: bobDm.id,
-        },
-      });
+      zeke.pushChannels(bobView);
+      pendingResolvers.get("u-bob")?.(bobView);
     });
     await waitClosed();
     await waitFor(() =>
