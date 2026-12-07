@@ -5,7 +5,7 @@ import type { MessageFilesViewEncoded, MessagesViewEncoded } from "@zeke/shared"
 import { messageFileUrl, messageMediaUrl } from "@zeke/shared/messageFileUrls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { pdfTileHeight } from "../src/renderer/lib/messageFiles.ts";
+import { pdfTileHeight } from "../src/renderer/lib/messageFileLayout.ts";
 import { maxColumnHeight } from "../src/renderer/lib/pdfReader.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { forgetPlaybackForTests } from "../src/renderer/lib/mediaPlayback.ts";
@@ -223,7 +223,7 @@ describe("pictures in a saved message", () => {
     expect([small.style.width, small.style.aspectRatio]).toEqual(["100px", "100 / 50"]);
   });
 
-  it("shows several pictures as 150 by 110 tiles", async () => {
+  it("shows several pictures as 148 by 110 frames in 150-wide cards", async () => {
     renderFiles([
       message("m-1", "", {
         files: [photo("f-1", "one.jpg"), photo("f-2", "two.jpg"), photo("f-3", "three.jpg")],
@@ -239,7 +239,9 @@ describe("pictures in a saved message", () => {
       "Open three.jpg",
     ]);
     for (const tile of tiles) {
-      expect([tile.style.width, tile.style.height]).toEqual(["150px", "110px"]);
+      expect([tile.style.width, tile.style.height]).toEqual(["148px", "110px"]);
+      // With its 1px hairline border on each side, the card is 150 wide.
+      expect(tile.closest<HTMLElement>("[data-image-card]")!.style.width).toBe("150px");
     }
   });
 
@@ -805,7 +807,7 @@ describe("file cards", () => {
     ]);
     const list = await mainList();
     expect(within(list).getByRole("button", { name: "Download logo.svg" })).toBeTruthy();
-    expect(within(list).getByText("SVG · 2.4 MB")).toBeTruthy();
+    expect(within(list).getByText("SVG · 2.4 MB · Download only")).toBeTruthy();
     expect(list.querySelector("img")).toBeNull();
   });
 });
@@ -1243,7 +1245,7 @@ describe("videos in a saved message", () => {
       .closest<HTMLElement>("[data-video-tile]")!;
     // Sharing a row: 320 wide.
     expect(shared.style.width).toBe("320px");
-    expect(within(tiles).getByRole("button", { name: "Open sign.jpg" }).style.width).toBe("150px");
+    expect(within(tiles).getByRole("button", { name: "Open sign.jpg" }).style.width).toBe("148px");
     expect(within(list).getByRole("list", { name: "Files" })).toBeTruthy();
   });
 });
@@ -1289,7 +1291,9 @@ describe("sounds in a saved message", () => {
     ]);
     const list = await mainList();
     const row = within(list).getByRole("group", { name: "raw.wav" });
-    expect(row.textContent).toBe("raw.wav");
+    // Its name and its speed, and no length.
+    expect(row.textContent).toBe("raw.wav1×");
+    expect(row.querySelector("[data-audio-line]")).toBeNull();
     expect(
       within(row).getByRole("slider", { name: "Seek raw.wav" }).getAttribute("aria-disabled"),
     ).toBe("true");

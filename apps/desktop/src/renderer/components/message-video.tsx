@@ -21,12 +21,13 @@ import {
   releasePlayback,
   seekStepMillis,
 } from "../lib/mediaPlayback.ts";
+import { fileTypeWord } from "../lib/fileWords.ts";
+import { videoCaptionLineHeight } from "../lib/messageFileLayout.ts";
 import {
   fileGoneSentence,
   filePlaceOf,
   type MessageFileValues,
   type MessagePlace,
-  videoCaptionLineHeight,
 } from "../lib/messageFiles.ts";
 import { useFileState, useMessageFileActions, usePictureTries } from "../lib/useMessageFiles.ts";
 import { cn } from "../lib/utils.ts";
@@ -37,14 +38,16 @@ import { SeekBar } from "./ui/seek-bar.tsx";
 /**
  * A message's video, as a tile in `box` (its own shape: 440 wide alone,
  * 320 sharing a row, at most 280 high; reserved before anything loads, and
- * scaled down whole in a narrower column), radius 10, with "name · size"
- * under it.
+ * scaled down whole in a narrower column), radius 10, a 1px hairline
+ * border inside its box, with "name · size" under it.
  *
  * Before play it shows its poster (the uploader's app drew it at send
- * time: the file's `preview`), or with none a quiet grey card with a film
- * icon, a 56-pixel play button in its middle and its length at the bottom
- * right. Nothing of the video loads until the person presses play: the
- * player mounts then (`preload="none"` until it does), from the main
+ * time: the file's `preview`) on a dark stage that reads as a frame in
+ * both themes, or with none the stage alone with a faint film icon; a
+ * pill of its type and size at the top left ("MP4 · 64 MB"), a 56-pixel
+ * play button in its middle and its length at the bottom right. Nothing
+ * of the video loads until the person presses play: the player mounts
+ * then (`preload="none"` until it does), from the main
  * process's `zeke-file://media/…` address, which passes the player's
  * ranges to the server, and takes the focus on its pause button. Playing,
  * a 44-pixel bar along its bottom holds pause, the time, the seek bar, the
@@ -111,10 +114,10 @@ export function MessageVideo({
       <div
         style={{ width: box.width, aspectRatio: `${box.width} / ${box.height}` }}
         data-video-tile=""
-        className="group/tile relative max-w-full overflow-hidden rounded-[10px] bg-secondary"
+        className="group/tile relative max-w-full overflow-hidden rounded-[10px] border border-border bg-reader-stage"
       >
         {state.unavailable ? (
-          <div className="absolute inset-0 flex items-center justify-center rounded-[10px] border px-3 text-center text-xs/4 text-muted-foreground">
+          <div className="absolute inset-0 flex items-center justify-center px-3 text-center text-xs/4 text-white/70">
             {fileGoneSentence}
           </div>
         ) : started ? (
@@ -131,7 +134,7 @@ export function MessageVideo({
             variant="ghost"
             aria-label={`Play ${file.name}`}
             title={file.name}
-            className="absolute inset-0 size-full rounded-[10px] p-0 hover:bg-transparent focus-visible:-outline-offset-2"
+            className="absolute inset-0 size-full rounded-[9px] p-0 hover:bg-transparent focus-visible:-outline-offset-2"
             onClick={() => {
               attempt.current += 1;
               setNotPlayed(false);
@@ -151,7 +154,7 @@ export function MessageVideo({
             ) : (
               <FilmIcon
                 aria-hidden="true"
-                className="absolute top-3 left-3 size-5! text-muted-foreground"
+                className="absolute bottom-3 left-3 size-5! text-white/45"
               />
             )}
             <span
@@ -169,6 +172,17 @@ export function MessageVideo({
               </span>
             )}
           </PlainButton>
+        )}
+        {state.unavailable || started ? null : (
+          // Outside the play button, whose name says it all: a picture's
+          // badge, through which the press goes to the button under it.
+          <span
+            aria-hidden="true"
+            data-video-badge=""
+            className="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-3.25rem)] truncate rounded-[5px] bg-video-scrim px-1.5 py-0.5 text-[11px]/4 font-medium text-white tabular-nums"
+          >
+            {fileTypeWord(file.name)} · {formatFileSize(file.size)}
+          </span>
         )}
         {state.unavailable ? null : (
           <TileDownload name={file.name} onDownload={() => void actions.download(filePlace)} />

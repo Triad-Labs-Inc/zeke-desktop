@@ -35,6 +35,32 @@ export function fileDetail(name: string, size: number): string {
   return `${fileTypeWord(name)} · ${formatFileSize(size)}`;
 }
 
+/** Type words of files a browser would run or draw as a page: never shown inline. */
+const downloadOnlyTypes: ReadonlySet<string> = new Set(["SVG", "HTML", "HTM", "XHTML"]);
+
+/**
+ * Whether a file's name says it is an SVG or an HTML page ("logo.SVG",
+ * "index.htm"), which the window never draws inline, only downloads. Only
+ * the words of its card follow this: whether a file shows as a picture is
+ * the server's reading of its bytes (`isShownAsImage`), never its name.
+ */
+export function isDownloadOnlyName(name: string): boolean {
+  return downloadOnlyTypes.has(fileTypeWord(name));
+}
+
+/** What a saved message's file card says of a download-only file, after its type and size. */
+export const downloadOnlyWords = "Download only";
+
+/**
+ * The line under a saved message's file card: {@link fileDetail}, and for
+ * an SVG or an HTML page, that it only downloads ("SVG · 18 KB · Download
+ * only").
+ */
+export function fileCardDetail(name: string, size: number): string {
+  const detail = fileDetail(name, size);
+  return isDownloadOnlyName(name) ? `${detail} · ${downloadOnlyWords}` : detail;
+}
+
 /**
  * How many characters of a name fit on a file tile's line (228 wide, the
  * name in 13px medium beside its 36px icon) before it is cut.
