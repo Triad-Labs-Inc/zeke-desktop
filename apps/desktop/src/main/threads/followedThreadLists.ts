@@ -40,8 +40,10 @@ export interface FollowedThreadsState {
   readonly status: FollowedThreadsStatus;
   readonly loadingMore: boolean;
   readonly error: string | null;
-  /** The number of the latest first-page load, `0` before any. */
+  /** The number of the latest first-page load, `0` before any or after invalidation. */
   readonly load: number;
+  /** Whether a first-page load (`load`) is currently in flight. */
+  readonly loadingFirst: boolean;
   /** The number of the "Show older threads" load out, if any. */
   readonly moreLoad: number | undefined;
 }
@@ -75,6 +77,7 @@ export const threadsFor = (accountId: string, workspaceId: string): FollowedThre
   loadingMore: false,
   error: null,
   load: 0,
+  loadingFirst: false,
   moreLoad: undefined,
 });
 
@@ -117,6 +120,7 @@ export const startFirstPage = (
     {
       ...state,
       load,
+      loadingFirst: true,
       status: shown ? "loaded" : "loading",
       error: shown ? state.error : null,
       // A page after the one replaced would not join the new list.
@@ -141,6 +145,9 @@ export const withFirstPage = (
         nextBefore: page.nextBefore,
         hasUnread: page.hasUnread,
         status: "loaded",
+        loadingFirst: false,
+        moreLoad: undefined,
+        loadingMore: false,
         error: null,
       };
 
@@ -154,17 +161,20 @@ export const withFirstPageFailed = (
   load: number,
   sentence: string,
 ): FollowedThreadsState =>
-  load !== state.load || state.status === "loaded"
+  load !== state.load
     ? state
-    : { ...state, status: "error", error: sentence };
+    : state.status === "loaded"
+      ? { ...state, loadingFirst: false }
+      : { ...state, status: "error", loadingFirst: false, error: sentence };
 
-/** "Show older threads": the page after the last shown, when there is one and none is out. */
+/** "Show older threads": the page after the last shown, when there is one and no load is out. */
 export const startMore = (
   state: FollowedThreadsState,
   lastLoad: number,
 ): readonly [StartedThreadsLoad | undefined, FollowedThreadsState] => {
   if (
     state.status !== "loaded" ||
+    state.loadingFirst ||
     !state.hasMore ||
     state.nextBefore === null ||
     state.moreLoad !== undefined
@@ -253,6 +263,14 @@ const unreadAfter = (
 };
 
 /**
+ * Discards an in-flight first-page load that started before a local read
+ * or follow change, so its stale response cannot undo that change, and
+ * asks the caller to schedule a fresh reload.
+ */
+const dropStaleFirstLoad = (state: FollowedThreadsState): FollowedThreadsState =>
+  state.loadingFirst ? { ...state, load: 0, loadingFirst: false } : state;
+
+/**
  * The person saw the thread of `parentMessageId` in `channelId` up to
  * `lastSeenSequence`, maybe on another computer: its seen position moves
  * forward and its "New" follows. With Unreads on it stays listed until
@@ -274,10 +292,15 @@ export const withThreadRead = (
     return { ...seen, hasNew: threadHasNewReplies(seen, state.accountId) };
   });
   if (!changed) {
-    return { state, reload: false };
+    return state.loadingFirst
+      ? { state: dropStaleFirstLoad(state), reload: true }
+      : { state, reload: false };
   }
   const unread = unreadAfter(items, state.hasMore, state.hasUnread);
-  return { state: { ...state, items, hasUnread: unread.hasUnread }, reload: unread.reload };
+  return {
+    state: dropStaleFirstLoad({ ...state, items, hasUnread: unread.hasUnread }),
+    reload: unread.reload || state.loadingFirst,
+  };
 };
 
 /**
@@ -293,12 +316,17 @@ export const withThreadFollow = (
   following: boolean,
 ): Changed => {
   if (following) {
-    return { state, reload: true };
+    return { state: dropStaleFirstLoad(state), reload: true };
   }
   const items = state.items.filter((item) => !isThread(item, channelId, parentMessageId));
   if (items.length === state.items.length) {
-    return { state, reload: false };
+    return state.loadingFirst
+      ? { state: dropStaleFirstLoad(state), reload: true }
+      : { state, reload: false };
   }
   const unread = unreadAfter(items, state.hasMore, state.hasUnread);
-  return { state: { ...state, items, hasUnread: unread.hasUnread }, reload: unread.reload };
+  return {
+    state: dropStaleFirstLoad({ ...state, items, hasUnread: unread.hasUnread }),
+    reload: unread.reload || state.loadingFirst,
+  };
 };

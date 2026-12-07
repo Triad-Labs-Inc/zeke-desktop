@@ -172,9 +172,14 @@ export const withThreadFollowOnScreen = (
   following: boolean,
   lastSeenSequence: number,
 ): MessagesState => {
+  const markKey = threadMarkKey(key, parentMessageId);
+  const choiceChanged = state.threadFollowChoices.get(markKey) !== following;
+  const threadFollowChoices = choiceChanged
+    ? new Map(state.threadFollowChoices).set(markKey, following)
+    : state.threadFollowChoices;
   const { channel, thread } = state;
   if (channel === undefined || !isSameChannel(channel.target, key)) {
-    return state;
+    return choiceChanged ? { ...state, threadFollowChoices } : state;
   }
   const { accountId } = key;
   const messages = withThreadFollowed(
@@ -195,9 +200,8 @@ export const withThreadFollowOnScreen = (
       nextThread = { ...thread, followChosen: following };
     }
   }
-  const markKey = threadMarkKey(key, parentMessageId);
   const dropMark = !following && state.threadMarks.has(markKey);
-  if (messages === channel.messages && nextThread === thread && !dropMark) {
+  if (messages === channel.messages && nextThread === thread && !dropMark && !choiceChanged) {
     return state;
   }
   let threadMarks = state.threadMarks;
@@ -211,6 +215,7 @@ export const withThreadFollowOnScreen = (
     channel: messages === channel.messages ? channel : { ...channel, messages },
     thread: nextThread,
     threadMarks,
+    threadFollowChoices,
   };
 };
 

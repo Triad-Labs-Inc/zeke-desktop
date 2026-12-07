@@ -96,6 +96,7 @@ export const newThread = (
   parentMessageId: string,
   mainList: ReadonlyArray<MessageViewEncoded>,
   status: ThreadStatus,
+  followChosen?: boolean,
 ): OpenThread => {
   const parent = mainList.find((message) => message.id === parentMessageId);
   const mark = mainList.find((message) => message.reply?.parentMessageId === parentMessageId);
@@ -112,7 +113,7 @@ export const newThread = (
     olderLoad: undefined,
     stale: false,
     newAfterSequence: undefined,
-    followChosen: undefined,
+    followChosen,
   };
 };
 

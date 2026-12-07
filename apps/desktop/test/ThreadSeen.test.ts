@@ -683,6 +683,48 @@ describe("A thread's New", () => {
   );
 
   it.effect(
+    "remembers explicit follow and unfollow choices when closing and reopening a 0-reply parent",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, general, question, key } = setup;
+        // Grace wrote message 0 (`Hello`), and `question` is Ada's own 0-reply parent.
+        const gracesParent = messageRoutes.messagesOf(general.id)[0];
+        if (gracesParent === undefined) throw new Error("No message");
+        const adasParent = question;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            // Follow Grace's 0-reply message, close it, and reopen it.
+            yield* openThread(setup, gracesParent);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            assert.isFalse((yield* messages.view).channel?.thread?.following);
+            yield* messages.threadFollowed(key, gracesParent.id, true, 0);
+            assert.isTrue((yield* messages.view).channel?.thread?.following);
+            yield* messages.closeThread(key.accountId, key.workspaceId, key.channelId);
+            yield* openThread(setup, gracesParent);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            assert.isTrue((yield* messages.view).channel?.thread?.following);
+
+            // Unfollow Ada's own 0-reply message, close it, and reopen it.
+            yield* messages.closeThread(key.accountId, key.workspaceId, key.channelId);
+            yield* openThread(setup, adasParent);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            assert.isTrue((yield* messages.view).channel?.thread?.following);
+            yield* messages.threadFollowed(key, adasParent.id, false, 0);
+            assert.isFalse((yield* messages.view).channel?.thread?.following);
+            yield* messages.closeThread(key.accountId, key.workspaceId, key.channelId);
+            yield* openThread(setup, adasParent);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            assert.isFalse((yield* messages.view).channel?.thread?.following);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
     "keeps the history scrolled back to across a reconnect, and still heals a seen position",
     () =>
       Effect.gen(function* () {

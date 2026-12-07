@@ -187,6 +187,13 @@ export interface MessagesState {
    * trigger (`threadSeen.ts`).
    */
   readonly blockedThreadMarks: ReadonlyMap<string, number>;
+  /**
+   * Explicit follow/unfollow choices recorded during this session, by
+   * `threadMarkKey`: remembered across closing and reopening a thread whose
+   * parent has no replies yet (the server carries no `ThreadSummary` until
+   * the first reply).
+   */
+  readonly threadFollowChoices: ReadonlyMap<string, boolean>;
   /** The open thread at the last settle (`settleThreadSeen`), to tell when another one opened. */
   readonly settledThread: string | undefined;
   readonly notice: string | null;
@@ -208,6 +215,7 @@ export const noMessages: MessagesState = {
   refusedTokens: new Set(),
   threadMarks: new Map(),
   blockedThreadMarks: new Map(),
+  threadFollowChoices: new Map(),
   settledThread: undefined,
   notice: null,
 };

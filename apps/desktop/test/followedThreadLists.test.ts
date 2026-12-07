@@ -120,7 +120,11 @@ describe("The first page", () => {
 
     const loaded = loadedWith([thread(m(1))]);
     const [, refreshing] = startFirstPage(loaded, 1);
-    expect(withFirstPageFailed(refreshing, 2, "No")).toBe(refreshing);
+    const failedOverLoaded = withFirstPageFailed(refreshing, 2, "No");
+    expect(failedOverLoaded.status).toBe("loaded");
+    expect(failedOverLoaded.error).toBeNull();
+    expect(failedOverLoaded.items).toBe(refreshing.items);
+    expect(failedOverLoaded.loadingFirst).toBe(false);
   });
 });
 
@@ -150,6 +154,20 @@ describe("Show older threads", () => {
     expect(failed.loadingMore).toBe(false);
     expect(failed.error).toBe("Zeke could not load more threads.");
     expect(failed.items).toHaveLength(1);
+  });
+
+  it("blocks pagination while a first-page refresh is running", () => {
+    const loaded = loadedWith([thread(m(1))], { hasMore: true, nextBefore: cursor });
+    const [refresh, refreshing] = startFirstPage(loaded, 1);
+    expect(refreshing.loadingFirst).toBe(true);
+    expect(startMore(refreshing, refresh.load)[0]).toBeUndefined();
+    const afterRefresh = withFirstPage(
+      refreshing,
+      refresh.load,
+      page([thread(m(2)), thread(m(1))], { hasMore: true, nextBefore: cursor }),
+    );
+    expect(afterRefresh.loadingFirst).toBe(false);
+    expect(startMore(afterRefresh, refresh.load)[0]?.before).toEqual(cursor);
   });
 });
 
@@ -212,5 +230,34 @@ describe("What the room says", () => {
       state: loaded,
       reload: true,
     });
+  });
+
+  it("drops an in-flight first-page response after a read or unfollow so stale data never undoes it", () => {
+    const loaded = loadedWith([thread(m(1)), thread(m(2), { hasNew: false })]);
+    const [refresh, refreshing] = startFirstPage(loaded, 1);
+    // User unfollows m(1) while the background refresh is still running.
+    const unfollowed = withThreadFollow(refreshing, general, m(1), false);
+    expect(unfollowed.reload).toBe(true);
+    expect(unfollowed.state.items.map((item) => item.parentMessageId)).toEqual([m(2)]);
+    expect(unfollowed.state.hasUnread).toBe(false);
+    // Stale refresh arrives with m(1) still present: must be ignored.
+    const afterStaleUnfollow = withFirstPage(
+      unfollowed.state,
+      refresh.load,
+      page([thread(m(1)), thread(m(2), { hasNew: false })]),
+    );
+    expect(afterStaleUnfollow).toBe(unfollowed.state);
+
+    // Same for a thread read arriving while a refresh is running.
+    const [refresh2, refreshing2] = startFirstPage(loaded, refresh.load);
+    const read = withThreadRead(refreshing2, general, m(1), 12);
+    expect(read.reload).toBe(true);
+    expect(read.state.items[0]?.hasNew).toBe(false);
+    const afterStaleRead = withFirstPage(
+      read.state,
+      refresh2.load,
+      page([thread(m(1)), thread(m(2), { hasNew: false })]),
+    );
+    expect(afterStaleRead).toBe(read.state);
   });
 });
