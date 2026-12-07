@@ -5,6 +5,7 @@ import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { SlackCard, SlackCardHeader, SlackCardIconTile } from "./slack-card.tsx";
 import { RemoveCopiesCheckbox, type SlackDialogTarget } from "./slack-dialogs.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
+import { Badge } from "./ui/badge.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -378,9 +379,17 @@ export function PersonalDmSyncRow({
           ) : null
         }
       >
-        <h2 className={`text-sm/5 font-medium ${adminDisabled ? "text-muted-foreground" : ""}`}>
-          Your direct messages
-        </h2>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <h2 className={`text-sm/5 font-medium ${adminDisabled ? "text-muted-foreground" : ""}`}>
+            Your direct messages
+          </h2>
+          {mode.kind === "active" ? (
+            <Badge variant="connected">
+              <StatusDot variant="connected" />
+              Synced
+            </Badge>
+          ) : null}
+        </div>
         <PersonalDmModeBody mode={mode} lineId={lineId} workspaceName={workspaceName} />
       </SlackCardHeader>
       {failure === null ? null : (
@@ -407,6 +416,10 @@ export function PersonalDmSyncRow({
     </SlackCard>
   );
 }
+
+/** How a person's own DM sync works, under its line while it is on. */
+export const personalDmPrivacyLine =
+  "Synced with your own Slack token. Existing Zeke DMs merge by time; external Slack Connect DMs show their company name.";
 
 /** Body copy and progress indicator for one `PersonalDmMode`. */
 function PersonalDmModeBody({
@@ -488,11 +501,14 @@ function PersonalDmModeBody({
       );
     case "active":
       return (
-        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
-          {mode.totalConversations > 0
-            ? `On. ${conversationCountWords(mode.totalConversations)} from Slack, only visible to the people in them.`
-            : "On. Direct messages from Slack come in here, only visible to the people in them."}
-        </p>
+        <>
+          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+            {mode.totalConversations > 0
+              ? `On. ${conversationCountWords(mode.totalConversations)} from Slack, only visible to the people in them.`
+              : "On. Direct messages from Slack come in here, only visible to the people in them."}
+          </p>
+          <p className="text-xs/[18px] text-muted-foreground">{personalDmPrivacyLine}</p>
+        </>
       );
     case "permission-prompt":
       return (

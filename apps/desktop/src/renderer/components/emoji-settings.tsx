@@ -4,7 +4,7 @@ import {
   customEmojiNameMaxLength,
   customEmojiNameProblem,
 } from "@zeke/shared/customEmojiNames";
-import { ImagePlusIcon } from "lucide-react";
+import { ImagePlusIcon, PlusIcon } from "lucide-react";
 import { type ChangeEvent, type DragEvent, useEffect, useId, useRef, useState } from "react";
 import { customEmojiSetOf, type ShownCustomEmoji } from "../lib/customEmoji.ts";
 import {
@@ -12,8 +12,10 @@ import {
   addedOnWords,
   emojiImageProblemSentence,
   emojiNameProblemSentence,
+  importPercent,
   importProgressWords,
   importResultLines,
+  importStatusWords,
   leftOutReasonWords,
   matchesEmojiSearch,
   suggestedEmojiName,
@@ -22,6 +24,12 @@ import type { CustomEmojiController, CustomEmojiItem } from "../lib/useCustomEmo
 import type { SettingsController } from "../lib/useSettings.ts";
 import { CustomEmojiImage } from "./custom-emoji.tsx";
 import { Notice } from "./notice.tsx";
+import {
+  SlackCard,
+  SlackCardHeader,
+  SlackCardIconTile,
+  slackCardTableClass,
+} from "./slack-card.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import {
   AlertDialog,
@@ -33,6 +41,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -45,6 +54,7 @@ import {
 import { Input } from "./ui/input.tsx";
 import { Progress } from "./ui/progress.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
+import { StatusDot } from "./ui/status-dot.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
 
 /**
@@ -95,29 +105,33 @@ export function EmojiSettings({
         <SlackImport customEmoji={customEmoji} settings={settings} workspaceName={workspaceName} />
       ) : null}
       <section aria-labelledby={allId} className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 id={allId} className="flex-1 text-sm/5 font-medium">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h2 id={allId} className="mr-auto text-sm/5 font-medium">
             All emoji{" "}
-            <span className="font-normal text-muted-foreground">
+            <span className="font-normal text-muted-foreground tabular-nums">
               {workspace.emoji.length} of {workspace.limit.toLocaleString("en")}
             </span>
           </h2>
-          <SearchInput
-            label="Search emoji"
-            className="w-56"
-            value={search}
-            onValueChange={setSearch}
-          />
-          {workspace.canAdd ? (
-            <Button
-              ref={addButton}
-              variant="outline"
-              disabled={workspace.emoji.length >= workspace.limit}
-              onClick={() => setAdding(true)}
-            >
-              Add emoji
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchInput
+              label="Search emoji"
+              className="w-56"
+              value={search}
+              onValueChange={setSearch}
+            />
+            {workspace.canAdd ? (
+              <Button
+                ref={addButton}
+                variant="default"
+                disabled={workspace.emoji.length >= workspace.limit}
+                focusableWhenDisabled
+                onClick={() => setAdding(true)}
+              >
+                <PlusIcon aria-hidden="true" />
+                Add emoji
+              </Button>
+            ) : null}
+          </div>
         </div>
         {workspace.status === "unreachable" ? (
           <div className="flex flex-wrap items-center gap-3">
@@ -140,32 +154,38 @@ export function EmojiSettings({
         ) : listed.length === 0 ? (
           <p className="text-muted-foreground">No emoji has that name.</p>
         ) : (
-          <Table aria-label="Custom emoji">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-12">
-                  <span className="sr-only">Image</span>
-                </TableHead>
-                <TableHead>Name</TableHead>
-                <TableHead className="w-44">Added by</TableHead>
-                <TableHead className="w-24">Added</TableHead>
-                <TableHead className="w-24">
-                  <span className="sr-only">Remove</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {listed.map((emoji) => (
-                <EmojiRow
-                  key={emoji.id}
-                  emoji={emoji}
-                  image={byId.get(emoji.id)}
-                  removing={workspace.removing.includes(emoji.id)}
-                  onRemove={() => setRemoving(emoji)}
-                />
-              ))}
-            </TableBody>
-          </Table>
+          <SlackCard as="div" data-emoji-list="" className="gap-0 overflow-hidden p-0">
+            <Table aria-label="Custom emoji" className={slackCardTableClass}>
+              <TableHeader className="bg-sidebar/60">
+                <TableRow>
+                  <TableHead scope="col" className="w-14">
+                    <span className="sr-only">Image</span>
+                  </TableHead>
+                  <TableHead scope="col">Name</TableHead>
+                  <TableHead scope="col" className="w-40">
+                    Source
+                  </TableHead>
+                  <TableHead scope="col" className="w-44">
+                    Added
+                  </TableHead>
+                  <TableHead scope="col" className="w-28">
+                    <span className="sr-only">Remove</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {listed.map((emoji) => (
+                  <EmojiRow
+                    key={emoji.id}
+                    emoji={emoji}
+                    image={byId.get(emoji.id)}
+                    removing={workspace.removing.includes(emoji.id)}
+                    onRemove={() => setRemoving(emoji)}
+                  />
+                ))}
+              </TableBody>
+            </Table>
+          </SlackCard>
         )}
         <p className="text-[13px]/[18px] text-muted-foreground">
           Newest first. Everyone but guests can add emoji; owners and admins can remove any of them,
@@ -200,13 +220,13 @@ function EmojiRow({
   onRemove: () => void;
 }) {
   return (
-    <TableRow>
+    <TableRow className="h-[50px]">
       <TableCell>
         {/* Still, so a list of hundreds never animates at once. */}
         {image === undefined ? null : <CustomEmojiImage emoji={image} still className="size-7" />}
       </TableCell>
-      <TableCell>
-        <p className="truncate">
+      <TableCell className="py-2">
+        <p className="truncate text-sm/5">
           <span className="font-mono">:{emoji.name}:</span>
           {emoji.animated ? <span className="ml-2 text-muted-foreground">Animated</span> : null}
         </p>
@@ -217,20 +237,30 @@ function EmojiRow({
         )}
       </TableCell>
       <TableCell>
-        <span className="flex min-w-0 items-center gap-1.5">
+        <Badge variant="tag" className="gap-1">
           {emoji.source === "slack" ? (
-            <SlackMark aria-hidden="true" className="size-3.5 shrink-0" />
+            <SlackMark aria-hidden="true" className="size-3 shrink-0" />
           ) : null}
-          <span className="truncate">{addedByWords(emoji)}</span>
+          {emoji.source === "slack" ? "Imported from Slack" : "Uploaded"}
+        </Badge>
+      </TableCell>
+      <TableCell className="py-2">
+        <span className="flex min-w-0 flex-col text-[13px]/[18px]">
+          {/* An import's source chip already says who: Slack. */}
+          {emoji.source === "slack" ? null : (
+            <span className="truncate">{addedByWords(emoji)}</span>
+          )}
+          <span className="text-muted-foreground">{addedOnWords(emoji.addedAt)}</span>
         </span>
       </TableCell>
-      <TableCell className="text-muted-foreground">{addedOnWords(emoji.addedAt)}</TableCell>
       <TableCell className="text-right">
         {emoji.canRemove ? (
           <Button
             variant="ghost"
+            size="md"
             disabled={removing}
-            aria-label={`Remove :${emoji.name}:`}
+            focusableWhenDisabled
+            aria-label={`${removing ? "Removing…" : "Remove"} :${emoji.name}:`}
             onClick={onRemove}
           >
             {removing ? "Removing…" : "Remove"}
@@ -273,6 +303,8 @@ function SlackImport({
   const startImport = () =>
     customEmoji.act(() => window.zeke.importSlackEmoji(accountId, workspaceId));
   const running = run?.state === "running";
+  const done = run?.state === "done";
+  const percent = running ? importPercent(run) : null;
   const description =
     slackImport === null
       ? "Loading…"
@@ -285,52 +317,74 @@ function SlackImport({
             : readiness === "account-needed"
               ? "Connect your own Slack account first. Nobody else needs to connect."
               : readiness === "scope-needed"
-                ? `Slack asks you once more, to let Zeke read ${workspaceName}'s custom emoji. Nothing else changes, and nobody else needs to connect again.`
+                ? `Slack asks you once more, to let Zeke Sync read ${workspaceName}'s custom emoji. Nothing else changes, and nobody else needs to connect again.`
                 : run === null
                   ? `Bring ${workspaceName}'s Slack emoji into Zeke.`
                   : "Import again picks up new ones.";
+  const action =
+    running || slackImport === null ? null : readiness === "ready" ? (
+      <Button variant="outline" size="md" pendingAnnouncement="Starting" onClick={startImport}>
+        {run === null ? "Import from Slack" : "Import again"}
+      </Button>
+    ) : readiness === "scope-needed" ? (
+      <Button variant="outline" size="md" onClick={connectOwn}>
+        Connect your Slack account again
+      </Button>
+    ) : readiness === "account-needed" ? (
+      <Button variant="outline" size="md" onClick={connectOwn}>
+        Connect your Slack account
+      </Button>
+    ) : readiness === "not-connected" ? (
+      <Button variant="outline" size="md" onClick={() => settings.open("slack")}>
+        Open Settings › Slack
+      </Button>
+    ) : null;
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3 rounded-lg border p-4">
-      <div className="flex items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-md border">
-          <SlackMark aria-hidden="true" className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
+    <SlackCard
+      aria-labelledby={titleId}
+      data-emoji-import={run?.state ?? "none"}
+      className={running || done ? "bg-sidebar/60" : undefined}
+    >
+      <SlackCardHeader
+        leading={
+          <SlackCardIconTile>
+            <SlackMark aria-hidden="true" className="size-4" />
+          </SlackCardIconTile>
+        }
+        trailing={
+          running || action !== null ? (
+            <div className="flex shrink-0 items-center gap-3">
+              {percent === null ? null : (
+                <span className="text-[13px]/[18px] font-medium text-muted-foreground tabular-nums">
+                  {percent}%
+                </span>
+              )}
+              {action}
+            </div>
+          ) : null
+        }
+      >
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h2 id={titleId} className="text-sm/5 font-medium">
-            From Slack
+            Import from Slack
           </h2>
-          <p className="text-[13px]/[18px] text-muted-foreground">{description}</p>
+          {run !== null && (running || done) ? (
+            <Badge variant="connected" data-emoji-import-status="">
+              <StatusDot variant={running ? "working" : "connected"} />
+              {importStatusWords(run)}
+            </Badge>
+          ) : null}
         </div>
-        {running || slackImport === null ? null : readiness === "ready" ? (
-          <Button variant="outline" pendingAnnouncement="Starting" onClick={startImport}>
-            {run === null ? "Import" : "Import again"}
-          </Button>
-        ) : readiness === "scope-needed" ? (
-          <Button variant="outline" onClick={connectOwn}>
-            Connect your Slack account again
-          </Button>
-        ) : readiness === "account-needed" ? (
-          <Button variant="outline" onClick={connectOwn}>
-            Connect your Slack account
-          </Button>
-        ) : readiness === "not-connected" ? (
-          <Button variant="outline" onClick={() => settings.open("slack")}>
-            Open Settings › Slack
-          </Button>
-        ) : null}
-      </div>
+        <p className="text-[13px]/[18px] text-muted-foreground">{description}</p>
+      </SlackCardHeader>
       {running ? (
-        <Progress
-          tone="clay"
-          aria-label="Importing emoji from Slack"
-          value={run.total === 0 ? null : Math.round((run.settled / run.total) * 100)}
-        />
+        <Progress tone="clay" aria-label="Importing emoji from Slack" value={percent} />
       ) : null}
       {failure === null ? null : (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px]/[18px]">
           <p className="min-w-0 flex-1 text-destructive">{failure.sentence}</p>
           {failure.kind === "scope" || failure.kind === "account" ? (
-            <Button variant="outline" onClick={connectOwn}>
+            <Button variant="outline" size="md" onClick={connectOwn}>
               {failure.kind === "scope"
                 ? "Connect your Slack account again"
                 : "Connect your Slack account"}
@@ -338,7 +392,7 @@ function SlackImport({
           ) : null}
         </div>
       )}
-      {run !== null && run.state === "done" ? (
+      {run !== null && done ? (
         <div className="flex flex-col gap-1 text-[13px]/[18px]">
           {importResultLines(run).map((line) => (
             <p key={line} className="text-muted-foreground">
@@ -346,17 +400,21 @@ function SlackImport({
             </p>
           ))}
           {run.leftOut.length === 0 ? null : (
-            <ul aria-label="Left out" className="flex flex-col gap-0.5 text-muted-foreground">
+            <ul
+              aria-label="Left out"
+              className="flex flex-col gap-0.5 border-t pt-2 text-muted-foreground"
+            >
               {run.leftOut.map((left) => (
                 <li key={left.name}>
-                  <span className="font-mono">:{left.name}:</span> {leftOutReasonWords(left.reason)}
+                  <span className="font-mono text-foreground">:{left.name}:</span>{" "}
+                  {leftOutReasonWords(left.reason)}
                 </li>
               ))}
             </ul>
           )}
         </div>
       ) : null}
-    </section>
+    </SlackCard>
   );
 }
 

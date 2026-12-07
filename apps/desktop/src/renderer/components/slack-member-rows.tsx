@@ -24,7 +24,7 @@ function MemberState({ person }: { person: SlackPersonRow }) {
     const matched = `${person.match.name} · ${matchWords[person.match.how]}`;
     return (
       <span className="flex min-w-0 flex-col">
-        <span className="flex items-center gap-1.5 text-[13px]/[18px]">
+        <span className="flex items-center gap-1.5 text-[13px]/[18px] font-medium text-pill-connected-foreground">
           <StatusDot variant="connected" />
           In Zeke
         </span>
@@ -49,7 +49,13 @@ function MemberState({ person }: { person: SlackPersonRow }) {
   }
   return (
     <span className="flex min-w-0 flex-col">
-      <span className="text-[13px]/[18px] text-muted-foreground">Not in Zeke</span>
+      <span className="flex items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
+        <span
+          aria-hidden="true"
+          className="size-[7px] shrink-0 rounded-full border border-border-strong"
+        />
+        Not in Zeke
+      </span>
       {person.pinned ? (
         <span className="text-xs/4 text-muted-foreground">Set by an admin</span>
       ) : null}
@@ -157,8 +163,9 @@ export function SlackMemberRow({
           <MemberState person={person} />
         </TableCell>
         {canMatch || canInvite ? (
-          <TableCell className="text-right">
-            <div className="flex items-center justify-end gap-2.5 whitespace-nowrap">
+          <TableCell className="py-2 text-right">
+            {/* Wraps onto a second line in a narrow window rather than squeezing. */}
+            <div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 whitespace-nowrap">
               {canEmailInvite ? (
                 <>
                   <SlackInviteRoleSelect
@@ -180,7 +187,7 @@ export function SlackMemberRow({
                     variant="row-action"
                     size="inline"
                     disabled={inviteDisabled}
-                    aria-label={`Copy invite link for ${person.name}`}
+                    aria-label={`Copy link for ${person.name}`}
                     onClick={(event) => onCopyInviteLink(person, chosenRole, event.currentTarget)}
                   >
                     Copy link
@@ -191,7 +198,7 @@ export function SlackMemberRow({
                   variant="row-action"
                   size="inline"
                   disabled={inviteDisabled}
-                  aria-label={`Invite ${person.name} to Zeke`}
+                  aria-label={`Invite to Zeke (${person.name})`}
                   onClick={(event) =>
                     onCopyInviteLink(person, defaultSlackInviteRole(person), event.currentTarget)
                   }
@@ -214,19 +221,19 @@ export function SlackMemberRow({
                 <Button
                   variant="row-action"
                   size="inline"
+                  // The visible words first, then whose (WCAG 2.5.3).
                   aria-label={
                     person.match === null
-                      ? `Match ${person.name}`
+                      ? `Match existing… (${person.name})`
                       : `Change the match of ${person.name}`
                   }
-                  // Not `disabled` while a match saves: the button keeps the
-                  // focus the picker gave back to it.
-                  aria-disabled={saving ? true : undefined}
-                  onClick={(event) => {
-                    if (!saving) onMatch(person, event.currentTarget);
-                  }}
+                  // Off while a match saves, but focusable: the button keeps
+                  // the focus the picker gave back to it.
+                  disabled={saving}
+                  focusableWhenDisabled
+                  onClick={(event) => onMatch(person, event.currentTarget)}
                 >
-                  {person.match === null ? "Match" : "Change"}
+                  {person.match === null ? "Match existing…" : "Change"}
                 </Button>
               ) : null}
             </div>

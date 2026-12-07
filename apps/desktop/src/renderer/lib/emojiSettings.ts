@@ -105,6 +105,21 @@ export const importResultLines = (run: ImportRun): ReadonlyArray<string> => {
   ];
 };
 
+/** How many an import left out, every reason together. */
+const skippedCount = (run: Pick<ImportRun, "skipped">) =>
+  Object.values(run.skipped).reduce((sum, count) => sum + count, 0);
+
+/** The import's pill: "42 imported · 3 skipped", or "42 imported" with none left out. */
+export const importStatusWords = (run: Pick<ImportRun, "added" | "skipped">) => {
+  const skipped = skippedCount(run);
+  const imported = `${run.added.toLocaleString("en")} imported`;
+  return skipped === 0 ? imported : `${imported} · ${skipped.toLocaleString("en")} skipped`;
+};
+
+/** How far a running import is, 0 to 100, or `null` before Slack said how many. */
+export const importPercent = (run: Pick<ImportRun, "settled" | "total">) =>
+  run.total === 0 ? null : Math.min(100, Math.round((run.settled / run.total) * 100));
+
 /** Why one emoji was left out, after its name. */
 export const leftOutReasonWords = (reason: SlackEmojiSkipReason) =>
   reason === "clash"

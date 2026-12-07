@@ -5,7 +5,7 @@ import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
-import { SlackCard, SlackCardHeader } from "./slack-card.tsx";
+import { SlackCard, SlackCardHeader, SlackRecoveryCard } from "./slack-card.tsx";
 import { slackBotReady } from "./slack-connect-bar.tsx";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
 import { DisconnectOwnSlackDialog, type DisconnectOwnSlackTarget } from "./slack-dialogs.tsx";
@@ -45,7 +45,8 @@ export const readMarkLines: Record<SlackReadMarkState, string> = {
  * connect it to write in linked channels as yourself, or disconnect it
  * (which asks first, about the workspace on screen when it opened). A
  * revoked account says why (Slack ended it, or this server can no longer
- * read it) and offers Connect again. When Zeke read the people from Slack
+ * read it) in an error-toned recovery box, with Connect again and Have a
+ * code? inside it. When Zeke read the people from Slack
  * and found none matched to this person, the card says so: Zeke looks for
  * them by their email. A connected account's card says whether read marks
  * are on, and why not. Once their own connection started here finishes,
@@ -95,6 +96,7 @@ export function OwnAccountRow({
       : account.status === "connected"
         ? ownAccountLines.connected
         : ownAccountLines[account.revokedReason ?? "slack"];
+  const revoked = account?.status === "revoked";
   const notFound =
     account?.status !== "connected" &&
     people !== null &&
@@ -126,7 +128,7 @@ export function OwnAccountRow({
             </Badge>
           ) : null}
         </div>
-        <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
+        {revoked ? null : <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>}
       </SlackCardHeader>
       {account?.status === "connected" && account.readMarks !== undefined ? (
         <p className="text-xs/[18px] text-muted-foreground">{readMarkLines[account.readMarks]}</p>
@@ -136,34 +138,65 @@ export function OwnAccountRow({
           Zeke found no one in Slack with your email.
         </p>
       ) : null}
-      <div className="flex items-center gap-2">
-        {account?.status === "connected" ? (
-          <Button
-            ref={actionButton}
-            variant="outline"
-            size="md"
-            disabled={view.disconnectingAccount}
-            onClick={() =>
-              setConfirming({
-                accountId: view.accountId,
-                workspaceId: view.workspaceId,
-                hasActiveDmSync: view.connection?.dmSync?.state === "active",
-              })
-            }
-          >
-            Disconnect
-          </Button>
-        ) : (
-          <Button
-            ref={actionButton}
-            size="md"
-            disabled={view.connecting !== "idle"}
-            onClick={connect}
-          >
-            {account === null ? "Connect" : "Connect again"}
-          </Button>
-        )}
-      </div>
+      {revoked ? (
+        <SlackRecoveryCard
+          tone="error"
+          title="Connect your Slack account again"
+          description={line}
+          actions={
+            <Button
+              ref={actionButton}
+              size="md"
+              disabled={view.connecting !== "idle"}
+              onClick={connect}
+            >
+              Connect again
+            </Button>
+          }
+        >
+          {waiting ? (
+            <WaitingForBrowser view={view} slack={slack} purpose="own" />
+          ) : (
+            <HaveACode view={view} slack={slack} />
+          )}
+        </SlackRecoveryCard>
+      ) : (
+        <>
+          <div className="flex items-center gap-2">
+            {account?.status === "connected" ? (
+              <Button
+                ref={actionButton}
+                variant="outline"
+                size="md"
+                disabled={view.disconnectingAccount}
+                onClick={() =>
+                  setConfirming({
+                    accountId: view.accountId,
+                    workspaceId: view.workspaceId,
+                    hasActiveDmSync: view.connection?.dmSync?.state === "active",
+                  })
+                }
+              >
+                Disconnect
+              </Button>
+            ) : (
+              <Button
+                ref={actionButton}
+                size="md"
+                disabled={view.connecting !== "idle"}
+                onClick={connect}
+              >
+                Connect
+              </Button>
+            )}
+          </div>
+          {waiting ? (
+            <WaitingForBrowser view={view} slack={slack} purpose="own" />
+          ) : account?.status === "connected" ? null : (
+            <HaveACode view={view} slack={slack} />
+          )}
+        </>
+      )}
       {view.disconnectAccountFailure === null ? null : (
         <FailureLine
           text={view.disconnectAccountFailure}
@@ -179,27 +212,6 @@ export function OwnAccountRow({
           }
         />
       )}
-      {waiting ? (
-        <WaitingForBrowser view={view} slack={slack} purpose="own" />
-      ) : account?.status === "connected" ? null : (
-        // Folded away until asked for: the code is the page's fallback
-        // when Zeke did not open, which a connection waiting here shows.
-        <Collapsible>
-          <CollapsibleTrigger variant="disclosure">
-            <ChevronRightIcon aria-hidden="true" />
-            Have a code?
-          </CollapsibleTrigger>
-          <CollapsiblePanel>
-            <CodeForm
-              slack={slack}
-              purpose="own"
-              disabled={view.connecting !== "idle"}
-              label="Code from Slack's page"
-              help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
-            />
-          </CollapsiblePanel>
-        </Collapsible>
-      )}
       <DisconnectOwnSlackDialog
         target={confirming}
         slack={slack}
@@ -207,5 +219,29 @@ export function OwnAccountRow({
         finalFocus={() => actionButton.current}
       />
     </SlackCard>
+  );
+}
+
+/**
+ * "Have a code?", folded away until asked for: the code is the page's
+ * fallback when Zeke did not open, which a connection waiting here shows.
+ */
+function HaveACode({ view, slack }: { view: SlackWorkspace; slack: SlackController }) {
+  return (
+    <Collapsible>
+      <CollapsibleTrigger variant="disclosure">
+        <ChevronRightIcon aria-hidden="true" />
+        Have a code?
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <CodeForm
+          slack={slack}
+          purpose="own"
+          disabled={view.connecting !== "idle"}
+          label="Code from Slack's page"
+          help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+        />
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }

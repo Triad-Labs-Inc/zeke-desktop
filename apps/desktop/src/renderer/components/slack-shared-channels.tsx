@@ -3,6 +3,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { useMemo } from "react";
 import { sharedChannelPartnerLabel, sharedChannelPartners } from "../lib/sharedChannelPartners.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { SlackRecoveryCard } from "./slack-card.tsx";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
 import { SlackSwitchRow } from "./slack-dms.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -53,13 +54,11 @@ export function SharedChannelsSwitchRow({
       window.zeke.setSlackSharedChannels(view.accountId, view.workspaceId, enabled),
     );
   };
-  const description = missingScopesWhileOn
-    ? "Approve Zeke Sync again so owners and admins can create shared channels with other companies. Requires a paid Slack plan."
-    : sharedChannels.enabled
-      ? "Owners and admins can create Slack Connect channels with people at other companies from Create channel. Requires a paid Slack plan."
-      : sharedChannels.hasScopes
-        ? "Let owners and admins create Slack Connect channels with people at other companies from Create channel. Requires a paid Slack plan."
-        : "Let owners and admins create Slack Connect channels with people at other companies from Create channel. Turning this on asks Slack to approve shared-channel permissions for Zeke Sync so nobody else has to reconnect. Requires a paid Slack plan.";
+  const description = sharedChannels.enabled
+    ? "Owners and admins can create Slack Connect channels with people at other companies from Create channel. Requires a paid Slack plan."
+    : sharedChannels.hasScopes
+      ? "Let owners and admins create Slack Connect channels with people at other companies from Create channel. Requires a paid Slack plan."
+      : "Let owners and admins create Slack Connect channels with people at other companies from Create channel. Turning this on asks Slack to approve shared-channel permissions for Zeke Sync so nobody else has to reconnect. Requires a paid Slack plan.";
   const stateAttr = sharedChannels.enabled
     ? sharedChannels.hasScopes
       ? "on"
@@ -74,28 +73,6 @@ export function SharedChannelsSwitchRow({
       unavailable={view.switchingSharedChannels || view.connecting !== "idle"}
       saving={view.switchingSharedChannels}
       onCheckedChange={toggle}
-      status={
-        missingScopesWhileOn ? (
-          <p className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
-            <StatusDot variant="attention" />
-            Zeke Sync needs shared-channel permissions in Slack
-          </p>
-        ) : null
-      }
-      action={
-        missingScopesWhileOn ? (
-          <div className="pt-2">
-            <Button
-              size="md"
-              variant="outline"
-              disabled={view.connecting !== "idle"}
-              onClick={approveForSharedChannels}
-            >
-              Approve in Slack
-            </Button>
-          </div>
-        ) : null
-      }
       failure={
         failure === null
           ? null
@@ -106,6 +83,65 @@ export function SharedChannelsSwitchRow({
       }
       dataAttr={{ "data-shared-channels": stateAttr }}
     >
+      {missingScopesWhileOn ? (
+        <SlackRecoveryCard
+          tone="warning"
+          title="Zeke Sync needs shared-channel permissions in Slack"
+          description="Approve Zeke Sync again so owners and admins can create shared channels with other companies. Nobody else has to reconnect."
+          actions={
+            <>
+              <Button
+                size="md"
+                disabled={view.connecting !== "idle"}
+                onClick={approveForSharedChannels}
+              >
+                Approve in Slack
+              </Button>
+              <span className="text-xs/4 text-muted-foreground">Requires a paid Slack plan</span>
+            </>
+          }
+        >
+          <SharedChannelsOAuthProgress
+            view={view}
+            slack={slack}
+            openingOAuth={openingOAuth}
+            waitingOAuth={waitingOAuth}
+            hasScopes={sharedChannels.hasScopes}
+          />
+        </SlackRecoveryCard>
+      ) : (
+        <SharedChannelsOAuthProgress
+          view={view}
+          slack={slack}
+          openingOAuth={openingOAuth}
+          waitingOAuth={waitingOAuth}
+          hasScopes={sharedChannels.hasScopes}
+        />
+      )}
+    </SlackSwitchRow>
+  );
+}
+
+/**
+ * Opening Slack, waiting for the browser, or, folded away until asked for,
+ * "Have a code?": it lets an admin paste a completed shared-channel
+ * approval code if Zeke restarted while Slack was open.
+ */
+function SharedChannelsOAuthProgress({
+  view,
+  slack,
+  openingOAuth,
+  waitingOAuth,
+  hasScopes,
+}: {
+  view: SlackWorkspace;
+  slack: SlackController;
+  openingOAuth: boolean;
+  waitingOAuth: boolean;
+  hasScopes: boolean;
+}) {
+  return (
+    <>
       {openingOAuth ? (
         <p role="status" className="text-[13px]/[18px] text-muted-foreground">
           Opening Slack in your browser…
@@ -113,9 +149,7 @@ export function SharedChannelsSwitchRow({
       ) : null}
       {waitingOAuth ? (
         <WaitingForBrowser view={view} slack={slack} purpose="workspace" />
-      ) : openingOAuth || sharedChannels.hasScopes ? null : (
-        // Folded away until asked for: lets an admin paste a completed
-        // shared-channel approval code if Zeke restarted while Slack was open.
+      ) : openingOAuth || hasScopes ? null : (
         <Collapsible>
           <CollapsibleTrigger variant="disclosure">
             <ChevronRightIcon aria-hidden="true" />
@@ -132,7 +166,7 @@ export function SharedChannelsSwitchRow({
           </CollapsiblePanel>
         </Collapsible>
       )}
-    </SlackSwitchRow>
+    </>
   );
 }
 
