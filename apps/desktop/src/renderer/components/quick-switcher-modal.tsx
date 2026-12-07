@@ -50,8 +50,10 @@ const searchAllValue = "search-all";
 export interface QuickSwitcherActions {
   /** Opens a channel or conversation; the title bar closes the switcher. */
   readonly onOpenChannel: (channelId: string) => void;
-  /** Starts (or opens) the one-to-one with someone; the title bar closes the switcher. */
+  /** Starts (or opens) the one-to-one with someone; the title bar keeps the modal pending until done. */
   readonly onMessagePerson: (userId: string) => void;
+  /** True while starting a conversation from a person pick (prevents duplicate submits). */
+  readonly pending?: boolean;
   /**
    * Searches messages and files across the workspace for `query` (trimmed,
    * never blank), already remembered as a recent search; the title bar
@@ -145,6 +147,7 @@ function QuickSwitcher({
   onClose,
   onOpenChannel,
   onMessagePerson,
+  pending = false,
   onSearchWorkspace,
 }: QuickSwitcherActions & {
   accountId: string;
@@ -194,6 +197,9 @@ function QuickSwitcher({
     setRecents(removeRecentSearch(accountId, workspaceId, text));
 
   const run = (value: string) => {
+    if (pending) {
+      return;
+    }
     if (value === searchAllValue) {
       searchWorkspace(query);
       return;

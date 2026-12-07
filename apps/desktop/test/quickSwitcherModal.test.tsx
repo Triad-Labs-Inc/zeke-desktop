@@ -410,7 +410,7 @@ describe("The quick switcher in the window", () => {
     );
   });
 
-  it("does not override newer channel navigation when a started DM resolves late", async () => {
+  it("keeps the switcher pending while starting a DM and never overrides navigation if dismissed early", async () => {
     let resolveStart!: (view: ChannelsViewEncoded) => void;
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount] },
@@ -432,20 +432,27 @@ describe("The quick switcher in the window", () => {
         lastEntryAt: null,
       },
     };
-    window.zeke.startConversation = vi.fn<typeof window.zeke.startConversation>(
+    const startMock = vi.fn<typeof window.zeke.startConversation>(
       () =>
         new Promise<ChannelsViewEncoded>((resolve) => {
           resolveStart = resolve;
         }),
     );
+    window.zeke.startConversation = startMock;
     render(<App />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: dialogName }));
     const dialog = await findDialog();
     await user.type(searchBox(dialog), "alan{Enter}");
-    await waitClosed();
 
-    // User clicks #design before the DM finishes starting.
+    // Switcher stays open while pending and ignores duplicate Enter.
+    expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeNull();
+    await user.keyboard("{Enter}");
+    expect(startMock).toHaveBeenCalledTimes(1);
+
+    // User cancels with Escape and navigates to #design before the DM finishes starting.
+    await user.keyboard("{Escape}");
+    await waitClosed();
     await user.click(await screen.findByRole("button", { name: /^design/ }));
     await waitFor(() =>
       expect(

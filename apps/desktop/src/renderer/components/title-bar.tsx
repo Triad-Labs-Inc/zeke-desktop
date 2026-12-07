@@ -126,10 +126,11 @@ export function TitleBar({
 }
 
 /**
- * Starts a one-to-one conversation from the quick switcher without letting
- * a late answer pull the person away from a newer channel, page, or workspace.
- * Because `startConversation` selects the new DM in the main process, a late
- * arrival restores the newer channel selection when the person has moved on.
+ * Starts a one-to-one conversation from the quick switcher while keeping the
+ * modal pending (matching `NewConversationDialog`) so a user cannot navigate
+ * behind an in-flight request. If the user cancels by closing the modal early,
+ * any late response skips `pages.show("channel")` and restores the channel
+ * they moved to (or were on) so main-process selection never drifts.
  */
 function useMessagePerson(
   accountId: string,
@@ -137,14 +138,18 @@ function useMessagePerson(
   channels: ChannelsController,
   pages: WorkspacePageController,
   shown: WorkspaceChannels | undefined,
+  onDone: () => void,
 ) {
+  const [pending, setPending] = useState(false);
   const mounted = useRef(true);
   const requestId = useRef(0);
+  const activeAttempt = useRef<number | null>(null);
   const latestNav = useRef({
     location: pages.location,
     page: pages.page,
     show: pages.show,
     shown,
+    onDone,
   });
   useEffect(() => {
     mounted.current = true;
@@ -158,14 +163,25 @@ function useMessagePerson(
       page: pages.page,
       show: pages.show,
       shown,
+      onDone,
     };
   });
-  return (userId: string) => {
+  const cancel = () => {
+    requestId.current += 1;
+    activeAttempt.current = null;
+    setPending(false);
+  };
+  const start = (userId: string) => {
+    if (pending) {
+      return;
+    }
     const attempt = requestId.current + 1;
     requestId.current = attempt;
+    activeAttempt.current = attempt;
+    setPending(true);
     const startLocation = latestNav.current.location;
     const startPage = latestNav.current.page;
-    let movedWhileWaiting: typeof latestNav.current | null = null;
+    let cancelledWhileWaiting: typeof latestNav.current | null = null;
     void channels
       .act(async () => {
         const next = await window.zeke.startConversation(accountId, workspaceId, [userId]);
@@ -177,30 +193,46 @@ function useMessagePerson(
           !sameLocation(current.location, startLocation) ||
           current.page !== startPage
         ) {
-          movedWhileWaiting = current;
+          cancelledWhileWaiting = current;
         }
         return next;
       })
       .then((opened) => {
-        if (!opened || !mounted.current || requestId.current !== attempt) {
+        if (!mounted.current) {
           return;
         }
-        if (movedWhileWaiting !== null) {
-          const channelId = movedWhileWaiting.location.channelId;
-          if (channelId !== null) {
-            const unjoined =
-              knownChannelOf(movedWhileWaiting.shown, channelId)?.isInChannel === false;
+        if (requestId.current === attempt) {
+          activeAttempt.current = null;
+          setPending(false);
+        }
+        if (!opened) {
+          if (requestId.current === attempt) {
+            latestNav.current.onDone();
+          }
+          return;
+        }
+        if (cancelledWhileWaiting !== null || requestId.current !== attempt) {
+          // If a newer DM start is now active, let it own the selection.
+          if (activeAttempt.current !== null && activeAttempt.current !== attempt) {
+            return;
+          }
+          const snapshot = cancelledWhileWaiting ?? latestNav.current;
+          const restoreId = snapshot.location.channelId ?? startLocation.channelId;
+          if (restoreId !== null) {
+            const unjoined = knownChannelOf(snapshot.shown, restoreId)?.isInChannel === false;
             void channels.act(() =>
               unjoined
-                ? window.zeke.viewChannel(accountId, workspaceId, channelId)
-                : window.zeke.selectChannel(accountId, workspaceId, channelId),
+                ? window.zeke.viewChannel(accountId, workspaceId, restoreId)
+                : window.zeke.selectChannel(accountId, workspaceId, restoreId),
             );
           }
           return;
         }
+        latestNav.current.onDone();
         latestNav.current.show("channel");
       });
   };
+  return { pending, start, cancel };
 }
 
 /** The bar's controls for the workspace on screen, and its keys. */
@@ -226,7 +258,12 @@ function WorkspaceTitleBar({
   const [search, setSearch] = useState({ open: false, opening: 0 });
   // Where the focus was before the switcher opened, for it to go back to.
   const returnFocus = useRef<HTMLElement | null>(null);
-  const messagePerson = useMessagePerson(accountId, workspaceId, channels, pages, shown);
+  const closeSearch = () => setSearch((previous) => ({ ...previous, open: false }));
+  const dm = useMessagePerson(accountId, workspaceId, channels, pages, shown, closeSearch);
+  const dismissSearch = () => {
+    dm.cancel();
+    closeSearch();
+  };
   const rowUnread = rowUnreadsIn(unread, { accountId, workspaceId });
   const openSearch = () => {
     if (!search.open) {
@@ -240,7 +277,6 @@ function WorkspaceTitleBar({
       previous.open ? previous : { open: true, opening: previous.opening + 1 },
     );
   };
-  const closeSearch = () => setSearch((previous) => ({ ...previous, open: false }));
   const searchHint = useShortcutHint(searchKeys);
   useShortcut(searchKeys, openSearch, { when: noModalDialog });
   useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
@@ -318,7 +354,7 @@ function WorkspaceTitleBar({
         opening={search.opening}
         onOpenChange={(open) => {
           if (open) openSearch();
-          else closeSearch();
+          else dismissSearch();
         }}
         returnFocus={returnFocus}
         workspaceName={selected.workspace.name}
@@ -328,19 +364,19 @@ function WorkspaceTitleBar({
         people={candidates?.people ?? []}
         currentChannelId={pages.location.channelId}
         badgeOf={(channel) => badgeCountOf(channel, rowUnread(channel.id))}
+        pending={dm.pending}
         onOpenChannel={(channelId) => {
-          closeSearch();
+          dismissSearch();
           pages.openChannel(channelId);
         }}
         onMessagePerson={(userId) => {
-          closeSearch();
-          messagePerson(userId);
+          dm.start(userId);
         }}
         onSearchWorkspace={
           onSearchWorkspace === undefined
             ? undefined
             : (query) => {
-                closeSearch();
+                dismissSearch();
                 onSearchWorkspace(query);
               }
         }
