@@ -129,8 +129,9 @@ export function TitleBar({
  * Starts a one-to-one conversation from the quick switcher while keeping the
  * modal pending (matching `NewConversationDialog`) so a user cannot navigate
  * behind an in-flight request. If the user cancels by closing the modal early,
- * any late response skips `pages.show("channel")` and restores the channel
- * they moved to (or were on) so main-process selection never drifts.
+ * any late response is never applied to renderer state and—when no newer DM
+ * request is in flight—restores main-process selection to the user's actual
+ * channel (a newer completed DM, a newer channel, or the starting channel).
  */
 function useMessagePerson(
   accountId: string,
@@ -144,6 +145,7 @@ function useMessagePerson(
   const mounted = useRef(true);
   const requestId = useRef(0);
   const activeAttempt = useRef<number | null>(null);
+  const lastCompletedDm = useRef<string | null>(null);
   const latestNav = useRef({
     location: pages.location,
     page: pages.page,
@@ -158,6 +160,13 @@ function useMessagePerson(
     };
   }, []);
   useEffect(() => {
+    const previousLocation = latestNav.current.location;
+    if (
+      !sameLocation(pages.location, previousLocation) &&
+      pages.location.channelId !== lastCompletedDm.current
+    ) {
+      lastCompletedDm.current = null;
+    }
     latestNav.current = {
       location: pages.location,
       page: pages.page,
@@ -181,56 +190,62 @@ function useMessagePerson(
     setPending(true);
     const startLocation = latestNav.current.location;
     const startPage = latestNav.current.page;
-    let cancelledWhileWaiting: typeof latestNav.current | null = null;
-    void channels
-      .act(async () => {
-        const next = await window.zeke.startConversation(accountId, workspaceId, [userId]);
-        // Snapshot before `channels.act` applies `next` and reconciles `pages.location`.
-        const current = latestNav.current;
-        if (
-          !mounted.current ||
-          requestId.current !== attempt ||
-          !sameLocation(current.location, startLocation) ||
-          current.page !== startPage
-        ) {
-          cancelledWhileWaiting = current;
-        }
-        return next;
-      })
-      .then((opened) => {
+    void window.zeke.startConversation(accountId, workspaceId, [userId]).then(
+      (next) => {
         if (!mounted.current) {
           return;
         }
-        if (requestId.current === attempt) {
+        const isCurrent = requestId.current === attempt;
+        if (isCurrent) {
           activeAttempt.current = null;
           setPending(false);
         }
-        if (!opened) {
-          if (requestId.current === attempt) {
+        const current = latestNav.current;
+        const moved = !sameLocation(current.location, startLocation) || current.page !== startPage;
+        if (!isCurrent || moved) {
+          // Never apply a cancelled/superseded DM view to the renderer. Only restore
+          // main-process selection when `next` succeeded and no newer DM start is active.
+          if (next.notice === null && activeAttempt.current === null) {
+            const restoreId =
+              lastCompletedDm.current ?? current.location.channelId ?? startLocation.channelId;
+            if (restoreId !== null) {
+              const unjoined = knownChannelOf(current.shown, restoreId)?.isInChannel === false;
+              void channels.act(() =>
+                unjoined
+                  ? window.zeke.viewChannel(accountId, workspaceId, restoreId)
+                  : window.zeke.selectChannel(accountId, workspaceId, restoreId),
+              );
+            }
+          }
+          return;
+        }
+        const startedChannelId =
+          next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
+        if (startedChannelId !== null) {
+          lastCompletedDm.current = startedChannelId;
+        }
+        void channels
+          .act(() => Promise.resolve(next))
+          .then((opened) => {
+            if (!mounted.current || requestId.current !== attempt) {
+              return;
+            }
             latestNav.current.onDone();
-          }
+            if (opened) {
+              latestNav.current.show("channel", startedChannelId ?? undefined);
+            }
+          });
+      },
+      (error: unknown) => {
+        if (!mounted.current || requestId.current !== attempt) {
           return;
         }
-        if (cancelledWhileWaiting !== null || requestId.current !== attempt) {
-          // If a newer DM start is now active, let it own the selection.
-          if (activeAttempt.current !== null && activeAttempt.current !== attempt) {
-            return;
-          }
-          const snapshot = cancelledWhileWaiting ?? latestNav.current;
-          const restoreId = snapshot.location.channelId ?? startLocation.channelId;
-          if (restoreId !== null) {
-            const unjoined = knownChannelOf(snapshot.shown, restoreId)?.isInChannel === false;
-            void channels.act(() =>
-              unjoined
-                ? window.zeke.viewChannel(accountId, workspaceId, restoreId)
-                : window.zeke.selectChannel(accountId, workspaceId, restoreId),
-            );
-          }
-          return;
-        }
+        activeAttempt.current = null;
+        setPending(false);
         latestNav.current.onDone();
-        latestNav.current.show("channel");
-      });
+        void channels.act(() => Promise.reject(error));
+      },
+    );
   };
   return { pending, start, cancel };
 }

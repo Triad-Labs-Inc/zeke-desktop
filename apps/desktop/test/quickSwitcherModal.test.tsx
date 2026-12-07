@@ -60,6 +60,19 @@ const channel = (
   ...extra,
 });
 
+const dmOf = (id: string, userId: string, name: string): ChannelEncoded => ({
+  ...channel(id, "", { visibility: "private" }),
+  memberCount: 2,
+  conversation: {
+    people: [
+      { userId: adaAccount.id, name: "Ada Lovelace", isYou: true, isInWorkspace: true },
+      { userId, name, isYou: false, isInWorkspace: true },
+    ],
+    isNotes: false,
+    lastEntryAt: null,
+  },
+});
+
 const general = channel("c-general", "general");
 const design = channel("c-design", "design");
 const ideas = channel("c-ideas", "ideas");
@@ -481,6 +494,80 @@ describe("The quick switcher in the window", () => {
         (call) => call.name === "selectChannel" && call.arguments[2] === design.id,
       ).length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("never lets a cancelled DM override a newer DM choice regardless of completion order", async () => {
+    const pendingResolvers = new Map<string, (view: ChannelsViewEncoded) => void>();
+    const withTwoCandidates: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        candidates: {
+          status: "loaded",
+          people: [
+            { userId: "u-alan", name: "Alan Turing", email: "alan@example.com", role: "member" },
+            { userId: "u-bob", name: "Bob Ross", email: "bob@example.com", role: "member" },
+          ],
+        },
+      },
+    };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: withTwoCandidates,
+      members,
+      unread,
+      selectsListedChannels: true,
+    });
+    const alanDm = dmOf("d-alan", "u-alan", "Alan Turing");
+    const bobDm = dmOf("d-bob", "u-bob", "Bob Ross");
+    window.zeke.startConversation = vi.fn<typeof window.zeke.startConversation>(
+      (_accountId, _workspaceId, userIds) =>
+        new Promise<ChannelsViewEncoded>((resolve) => {
+          pendingResolvers.set(userIds[0]!, resolve);
+        }),
+    );
+
+    render(<App />);
+    const user = userEvent.setup();
+    // Pick Alan, cancel with Escape, then reopen and pick Bob.
+    await user.click(await screen.findByRole("button", { name: dialogName }));
+    await user.type(searchBox(await findDialog()), "alan{Enter}");
+    await user.keyboard("{Escape}");
+    await waitClosed();
+
+    await user.click(screen.getByRole("button", { name: dialogName }));
+    await user.type(searchBox(await findDialog()), "bob{Enter}");
+
+    // Cancelled Alan resolves FIRST while Bob is still pending: must NOT hijack Bob.
+    await act(async () => {
+      pendingResolvers.get("u-alan")?.({
+        ...withTwoCandidates,
+        workspace: {
+          ...withTwoCandidates.workspace!,
+          channels: [...allChannels, alanDm],
+          selectedChannelId: alanDm.id,
+        },
+      });
+    });
+    expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeNull();
+
+    // Now Bob finishes: switcher closes and lands on Bob's DM.
+    await act(async () => {
+      pendingResolvers.get("u-bob")?.({
+        ...withTwoCandidates,
+        workspace: {
+          ...withTwoCandidates.workspace!,
+          channels: [...allChannels, alanDm, bobDm],
+          selectedChannelId: bobDm.id,
+        },
+      });
+    });
+    await waitClosed();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1, name: "Bob Ross" })).toBeTruthy(),
+    );
+    expect(zeke.channelCalls.filter((call) => call.name === "selectChannel")).toHaveLength(0);
   });
 
   it("offers no workspace search while the window has nowhere to show it", async () => {
