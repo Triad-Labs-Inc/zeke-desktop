@@ -2,6 +2,7 @@ import { slackNotSentSentence, slackRetryHelps } from "@zeke/shared/slackNotSent
 import { useEffect, useId, useRef, useState } from "react";
 import { shortWhen } from "../lib/messageGroups.ts";
 import { PlainButton } from "./ui/button.tsx";
+import { StatusDot } from "./ui/status-dot.tsx";
 
 /**
  * Where one of the person's writes stands with Slack, as a line: what did
@@ -61,26 +62,34 @@ export function SlackSyncLine({
   }
   const retrying = state.kind === "retrying";
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
-        <span className="font-medium text-foreground">{lead}</span>
-        {retrying && state.reason === null ? null : ` ${slackNotSentSentence(state.reason)}`}
-      </p>
-      {slackRetryHelps(state.reason) ? (
-        // A plain button: off while the press is out, it keeps the focus
-        // (`aria-disabled`), so the focus is never dropped on the page.
-        <PlainButton
-          variant="outline"
-          className="px-2 py-0.5"
-          aria-describedby={reasonId}
-          disabled={retrying}
-          onFocus={() => setFocusWasOnRetry(true)}
-          onBlur={() => setFocusWasOnRetry(false)}
-          onClick={() => void onRetry(messageId)}
-        >
-          {retrying ? "Trying again…" : "Try again"}
-        </PlainButton>
-      ) : null}
+    // One calm band on the danger pill's tint, a 1px hairline all round
+    // (never a coloured stripe), sized to what it says.
+    <div className="pt-0.5">
+      <div
+        data-slack-line={state.kind}
+        className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[7px] border border-destructive/20 bg-pill-danger px-2.5 py-1"
+      >
+        <StatusDot variant="attention" />
+        <p id={reasonId} className="min-w-0 text-xs/[18px] text-pill-danger-foreground">
+          <span className="font-semibold">{lead}</span>
+          {retrying && state.reason === null ? null : ` ${slackNotSentSentence(state.reason)}`}
+        </p>
+        {slackRetryHelps(state.reason) ? (
+          // A plain button: off while the press is out, it keeps the focus
+          // (`aria-disabled`), so the focus is never dropped on the page.
+          <PlainButton
+            variant="outline"
+            className="px-2 py-0.5"
+            aria-describedby={reasonId}
+            disabled={retrying}
+            onFocus={() => setFocusWasOnRetry(true)}
+            onBlur={() => setFocusWasOnRetry(false)}
+            onClick={() => void onRetry(messageId)}
+          >
+            {retrying ? "Trying again…" : "Try again"}
+          </PlainButton>
+        ) : null}
+      </div>
     </div>
   );
 }

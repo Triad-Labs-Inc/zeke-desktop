@@ -265,7 +265,8 @@ describe("downloading a Slack file left in Slack", () => {
     const card = within(within(list).getByRole("list", { name: "Files from Slack" })).getByRole(
       "listitem",
     );
-    expect(card.textContent).toBe("recording.mov300 MB · In Slack");
+    // It stays in Slack: the line says it streams from there on demand.
+    expect(card.textContent).toBe("recording.mov300 MB · Streams on demand from Slack");
     await user.click(within(card).getByRole("button", { name: "Download recording.mov" }));
     expect(zeke.messageFileCalls).toEqual([
       {
@@ -431,7 +432,7 @@ describe("why a file from Slack stays in Slack", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual([
-      "recording.mov1.4 GB · in Slack, over 1 GB",
+      "recording.mov1.4 GB · in Slack, over 1 GB · streams on demand",
       "setup.exe2 MB · in Slack, programs aren't copied",
       "map.key5 MB · In Slack",
       "notes.txt1 KB · In Slack",

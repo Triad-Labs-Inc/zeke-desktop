@@ -339,6 +339,24 @@ export const slackFileDetail = (
 };
 
 /**
+ * The line under a Slack file left in Slack that the server streams from
+ * Slack on a press (`downloadable`): its size when Slack said one, then
+ * that it streams on demand, after why it stays in Slack when the server
+ * said a reason the card words ("300 MB · Streams on demand from Slack",
+ * "1.4 GB · in Slack, over 1 GB · streams on demand").
+ */
+export const slackStreamedFileDetail = (file: Pick<SlackFileValues, "size" | "reason">): string => {
+  const where = slackFileStateWords("in-slack", file.reason);
+  const words =
+    where === slackFileStateWords("in-slack")
+      ? "Streams on demand from Slack"
+      : `${where} · streams on demand`;
+  return file.size !== null && Number.isFinite(file.size) && file.size >= 0
+    ? `${formatFileSize(file.size)} · ${words}`
+    : words;
+};
+
+/**
  * The line under a message copied into a conversation's shared history
  * whose files did not come along: "1 file was not carried over.", "3
  * files were not carried over."
