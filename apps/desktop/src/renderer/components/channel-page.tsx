@@ -694,8 +694,9 @@ function NoChannel({
 
 /**
  * In place of the text box, for a public channel the person reads without
- * having joined it: "Join to post", when they may join. Once they join,
- * the channel is theirs and the text box replaces this.
+ * having joined it: "You are previewing #channel", with "Join #channel"
+ * when they may join, pending until the main process answers. Once they
+ * join, the channel is theirs and the text box replaces this.
  */
 function ReadingBar({
   entry,
@@ -706,28 +707,41 @@ function ReadingBar({
   channel: ChannelEntry;
   channels: ChannelsController;
 }) {
+  const mayJoin = canJoinChannel({
+    kind: "channel",
+    role: entry.workspace.role,
+    visibility: channel.visibility,
+  });
   return (
     <div className="shrink-0 px-6 pb-7">
       {/* As tall as the empty text box (80), with the space the box keeps
           under it for its quiet line (28), so nothing moves when one replaces
           the other (`message-composer.tsx`). */}
-      <div className="flex min-h-[80px] flex-wrap items-center gap-3 rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
-        <p className="min-w-0 flex-1 text-muted-foreground">
-          You are reading <span className="wrap-anywhere">#{channel.name}</span>.
-        </p>
-        {canJoinChannel({
-          kind: "channel",
-          role: entry.workspace.role,
-          visibility: channel.visibility,
-        }) ? (
+      <div
+        data-preview-bar=""
+        className="flex min-h-[80px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-sidebar py-3 pr-3.5 pl-[18px]"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="text-[13.5px]/[18px] font-semibold wrap-anywhere">
+            You are previewing #{channel.name}
+          </p>
+          {mayJoin ? (
+            <p className="text-xs/5 text-muted-foreground">
+              Join this public channel to post messages, react, and get unread updates.
+            </p>
+          ) : null}
+        </div>
+        {mayJoin ? (
           <Button
+            className="h-[34px] max-w-full px-4"
+            pendingAnnouncement="Joining"
             onClick={() =>
               channels.act(() =>
                 window.zeke.joinChannel(entry.accountId, entry.workspace.id, channel.id),
               )
             }
           >
-            Join to post
+            <span className="truncate">Join #{channel.name}</span>
           </Button>
         ) : null}
       </div>
@@ -753,7 +767,7 @@ function LeftWorkspaceBar({
       {/* As tall as the empty text box (80), with the space the box keeps
           under it for its quiet line (28), so nothing moves when one replaces
           the other (`message-composer.tsx`). */}
-      <div className="flex min-h-[80px] items-center rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
+      <div className="flex min-h-[80px] items-center rounded-xl border bg-sidebar py-3 pr-3.5 pl-[18px]">
         <p className="min-w-0 flex-1 text-muted-foreground">
           <span className="wrap-anywhere">{other?.name ?? "This person"}</span> is no longer in this
           workspace.

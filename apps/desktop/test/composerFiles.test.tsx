@@ -333,7 +333,7 @@ describe("Dropping files", () => {
 
   it("has no drop area where the person cannot post", async () => {
     show({ channels: channelsWith({ ...general, isInChannel: false }) });
-    await screen.findByRole("button", { name: "Join to post" });
+    await screen.findByRole("button", { name: "Join #general" });
     fireEvent.dragEnter(document.body, filesDrag([pdf()]));
     expect(screen.queryByText(/Drop to add/)).toBeNull();
   });

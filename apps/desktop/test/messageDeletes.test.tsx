@@ -229,6 +229,10 @@ describe("Delete message… in More", () => {
     expect(within(menu).getByRole("separator")).toBeTruthy();
     const item = within(menu).getByRole("menuitem", { name: /Delete message/ });
     expect(item.getAttribute("aria-keyshortcuts")).toBe("Backspace Delete");
+    // The key's hint is for the eye, in the item's own clay; the item says the key.
+    const hint = item.querySelector("[data-slot=dropdown-menu-shortcut]");
+    expect(hint?.getAttribute("aria-hidden")).toBe("true");
+    expect(hint?.className).toContain("text-destructive");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     // Someone else's, as an admin.
@@ -337,6 +341,19 @@ describe("The confirmation", () => {
     const user = userEvent.setup();
     const dialog = await deleteFromMenu(user, rowOf(list, "onboarding"));
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("More"));
+    expect(rowOf(list, "onboarding").contains(document.activeElement)).toBe(true);
+  });
+
+  it("closes with Escape too, deleting nothing, the focus back on the row's More, never the page", async () => {
+    const zeke = renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "onboarding"));
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
     await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("More"));
@@ -625,7 +642,7 @@ describe("Saving an edit empty", () => {
     const row = rowOf(list, "onboarding");
     const box = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" });
     expect(row.textContent).toContain(
-      "Enter saves. Esc cancels. Saving it empty asks to delete it.",
+      "Esc to cancel · Enter to save · Saving it empty asks to delete it",
     );
     await user.clear(box);
     const save = within(row).getByRole("button", { name: "Save" });
@@ -675,8 +692,8 @@ describe("Saving an edit empty", () => {
     await user.keyboard("e");
     const row = rowOf(list, "onboarding");
     const box = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" });
-    expect(row.textContent).toContain("Enter saves. Esc cancels.");
-    expect(row.textContent).not.toContain("Saving it empty asks to delete it.");
+    expect(row.textContent).toContain("Esc to cancel · Enter to save");
+    expect(row.textContent).not.toContain("Saving it empty asks to delete it");
     await user.clear(box);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(callsNamed(zeke, "editMessage")).toEqual([[...at, mine.id, ""]]));
@@ -695,7 +712,7 @@ describe("Saving an edit empty", () => {
     await user.keyboard("e");
     const row = rowOf(list, "onboarding");
     const box = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" });
-    expect(row.textContent).not.toContain("Saving it empty asks to delete it.");
+    expect(row.textContent).not.toContain("Saving it empty asks to delete it");
     await user.clear(box);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(callsNamed(zeke, "editMessage")).toEqual([[...at, mine.id, ""]]));

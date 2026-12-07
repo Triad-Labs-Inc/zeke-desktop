@@ -7,7 +7,7 @@ import {
   slackMessageRefusal,
 } from "@zeke/shared";
 import { savesEmptyText } from "@zeke/shared/messageText";
-import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
+import { ChevronRightIcon, Clock3Icon, MessageSquareIcon, TrashIcon } from "lucide-react";
 import { memo, type ReactNode, useContext, useId, useMemo } from "react";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { historyLineText } from "../lib/conversations.ts";
@@ -1351,7 +1351,9 @@ function RowBar({
             >
               Delete message…
               {deleteBlocked === null ? (
-                <DropdownMenuShortcut>{deleteKey.text}</DropdownMenuShortcut>
+                <DropdownMenuShortcut className="text-destructive">
+                  {deleteKey.text}
+                </DropdownMenuShortcut>
               ) : null}
             </DropdownMenuItem>
           </>
@@ -1686,8 +1688,9 @@ const unsentStatusLabels = {
 
 /**
  * One of the person's messages the server has not saved yet, after the
- * loaded ones: its text, dimmed while it waits, and where it stands. One
- * that was not sent says why, with Try again, which sends that same
+ * loaded ones: its text, dimmed while it waits, and where it stands (a
+ * clock before "Waiting to send"). One that was not sent is a clay card
+ * that says why, with Try again, which sends that same
  * message again (the main process keeps its send-once id), unless its
  * files are no longer on the server (`canTryAgain`), and Delete, which
  * takes it off this computer. One waiting gets Delete too once a
@@ -1744,9 +1747,29 @@ const UnsentRow = memo(function UnsentRow({
   const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
   const textId = useId();
   const reasonId = useId();
+  const notSent = status === "not-sent";
+  const waitingLine = (
+    <>
+      {status === "waiting" ? <Clock3Icon aria-hidden="true" className="size-3 shrink-0" /> : null}
+      {label}
+    </>
+  );
   return (
     <li data-status={status} className="px-6">
-      <div className={cn("flex gap-3", startsGroup && "pt-3")}>
+      <div
+        data-unsent-card={notSent ? "" : undefined}
+        className={cn(
+          "flex gap-3",
+          // Not sent is a card: a hairline all round on a faint clay wash,
+          // never a stripe down one side.
+          notSent
+            ? cn(
+                "my-1.5 rounded-lg border border-destructive/25 bg-destructive/6 px-3 py-2.5 dark:bg-destructive/10",
+                startsGroup && "mt-3",
+              )
+            : startsGroup && "pt-3",
+        )}
+      >
         {startsGroup ? (
           <InitialAvatar userId={authorId} name={authorName} />
         ) : (
@@ -1774,15 +1797,15 @@ const UnsentRow = memo(function UnsentRow({
             )}
             <FileTileList files={files} />
           </div>
-          {status === "not-sent" ? (
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          {notSent ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <p id={reasonId} className="text-xs/[18px] text-destructive">
                 {label}. {problem}
               </p>
               {canTryAgain ? (
                 <Button
                   variant="outline"
-                  className="px-2 py-0.5"
+                  className="h-6 border-destructive/40 px-2.5 py-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
                   aria-describedby={`${reasonId} ${textId}`}
                   pendingAnnouncement="Sending"
                   onClick={() => onRetry(clientMessageId)}
@@ -1792,7 +1815,7 @@ const UnsentRow = memo(function UnsentRow({
               ) : null}
               <Button
                 variant="ghost"
-                className="px-2 py-0.5"
+                className="h-6 px-2.5 py-0 text-muted-foreground"
                 aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Deleting"
                 onClick={() => onDelete(clientMessageId)}
@@ -1802,8 +1825,11 @@ const UnsentRow = memo(function UnsentRow({
             </div>
           ) : canDelete ? (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
-                {label}
+              <p
+                id={reasonId}
+                className="flex items-center gap-1 text-xs/[18px] text-muted-foreground"
+              >
+                {waitingLine}
               </p>
               <Button
                 variant="ghost"
@@ -1816,7 +1842,14 @@ const UnsentRow = memo(function UnsentRow({
               </Button>
             </div>
           ) : (
-            <p className={cn("text-xs/[18px] text-muted-foreground", lateLabel)}>{label}</p>
+            <p
+              className={cn(
+                "flex items-center gap-1 text-xs/[18px] text-muted-foreground",
+                lateLabel,
+              )}
+            >
+              {waitingLine}
+            </p>
           )}
         </div>
       </div>

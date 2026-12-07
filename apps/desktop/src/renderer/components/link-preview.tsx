@@ -341,7 +341,7 @@ function PreviewCard({
           aria-label="Remove preview"
           onClick={remove}
           className={cn(
-            "group/remove absolute top-2 right-2 z-10 flex size-6 items-center justify-center rounded-md border border-border-strong bg-background text-foreground",
+            "group/remove absolute top-2 right-2 z-10 flex size-6 items-center justify-center rounded-md border border-border-strong bg-background text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:text-foreground",
             "opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 focus-visible:opacity-100",
             "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
             // Off while editing is (the list says so: no row renders for it).

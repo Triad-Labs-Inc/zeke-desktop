@@ -315,11 +315,13 @@ describe("Edit message in More", () => {
     // In place of the bar and the name line, with Cancel and Save, and the hint.
     expect(within(row).queryByRole("toolbar", { name: "Message actions" })).toBeNull();
     expect(within(row).queryByText("Ada Lovelace")).toBeNull();
-    expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Save" })).toBeTruthy();
+    // Cancel and Save are 28 high (`h-7`), as the design has them.
+    for (const name of ["Cancel", "Save"]) {
+      expect(within(row).getByRole("button", { name }).className).toMatch(/(^| )h-7( |$)/);
+    }
     expect(within(row).queryByRole("button", { name: "Send" })).toBeNull();
     expect(
-      within(row).getByText("Enter saves. Esc cancels. Saving it empty asks to delete it."),
+      within(row).getByText("Esc to cancel · Enter to save · Saving it empty asks to delete it"),
     ).toBeTruthy();
     // The channel's text box stays as it was.
     expect(mainBox().value).toBe("");
@@ -1285,6 +1287,19 @@ describe("In the thread panel", () => {
     expect(callsNamed(zeke, "closeThread")).toEqual([]);
     await user.keyboard("{Escape}");
     expect(callsNamed(zeke, "closeThread")).toHaveLength(1);
+  });
+
+  it("gives the focus back to the reply's More after Escape, never the page's body", async () => {
+    renderEdits({ messages: withThread });
+    const shown = await panel();
+    const user = userEvent.setup();
+    await editFromMenu(user, rowOf(shown, "On it"));
+    await user.keyboard("{Escape}");
+    expect(queryEditBox()).toBeNull();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More");
+    expect(rowOf(shown, "On it").contains(document.activeElement)).toBe(true);
+    expect(screen.getByRole("complementary", { name: "Thread" })).toBeTruthy();
   });
 
   it("leaves Escape in the edit box's emoji picker or link box to them, keeping the panel and the edit", async () => {

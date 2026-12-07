@@ -1653,6 +1653,37 @@ describe("Unsent messages", () => {
     ]);
   });
 
+  it("draws Not sent as a hairline card and Waiting to send with a clock, never a stripe", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({
+        unsent: [
+          unsentRow("u-1", "Refused one", "not-sent"),
+          unsentRow("u-2", "Going now", "sending"),
+          unsentRow("u-3", "Waits its turn"),
+        ],
+      }),
+    });
+    render(<App />);
+    const list = await messageList();
+    const [refused, going, waiting] = within(list).getAllByRole("listitem");
+    const card = refused?.querySelector<HTMLElement>("[data-unsent-card]");
+    expect(card?.className).toMatch(/(^| )border( |$)/);
+    expect(card?.className).not.toMatch(/border-l/);
+    expect(within(card ?? list).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(card ?? list).getByRole("button", { name: "Delete" })).toBeTruthy();
+    // Only the one not sent is a card; only the one waiting has the clock,
+    // which a screen reader skips.
+    expect(going?.querySelector("[data-unsent-card]")).toBeNull();
+    expect(waiting?.querySelector("[data-unsent-card]")).toBeNull();
+    const clock = waiting?.querySelector("svg.lucide-clock-3");
+    expect(clock?.getAttribute("aria-hidden")).toBe("true");
+    expect(going?.querySelector("svg.lucide-clock-3")).toBeNull();
+    expect(refused?.querySelector("svg.lucide-clock-3")).toBeNull();
+  });
+
   it("offers Delete beside a waiting message that failed a try, but not Try again", async () => {
     const zeke = stubZeke({
       view: oneAccount,
@@ -2106,7 +2137,7 @@ describe("Unsent messages", () => {
 });
 
 describe("Reading a channel without joining it", () => {
-  it("offers Join to post in place of the text box, then the text box once joined", async () => {
+  it("offers Join #lounge in place of the text box, then the text box once joined", async () => {
     const joined = { ...lounge, isInChannel: true, memberCount: 2 };
     const zeke = stubZeke({
       view: oneAccount,
@@ -2120,19 +2151,50 @@ describe("Reading a channel without joining it", () => {
     const user = userEvent.setup();
     render(<App />);
     await messageList("lounge");
-    expect(main().textContent).toContain("You are reading #lounge.");
+    expect(main().textContent).toContain("You are previewing #lounge");
+    expect(main().textContent).toContain(
+      "Join this public channel to post messages, react, and get unread updates.",
+    );
     expect(screen.queryByRole("textbox")).toBeNull();
     // The header lets them see who is in it, but not rename or leave it.
     const header = within(main()).getByRole("banner");
     expect(within(header).getByRole("button", { name: "1 person" })).toBeTruthy();
     expect(within(header).queryByRole("button", { name: "Channel actions" })).toBeNull();
 
-    await user.click(within(main()).getByRole("button", { name: "Join to post" }));
+    await user.click(within(main()).getByRole("button", { name: "Join #lounge" }));
     expect(zeke.channelCalls).toEqual([
       { name: "joinChannel", arguments: [adaAccount.id, engineId, lounge.id] },
     ]);
     expect(await textBox("lounge")).toBeTruthy();
-    expect(screen.queryByText("You are reading #lounge.")).toBeNull();
+    expect(main().textContent).not.toContain("You are previewing #lounge");
+  });
+
+  it("draws the bar with a hairline all round, and keeps Join pending while the join is out", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: viewingLounge,
+      messages: messagesView({ messages: manyMessages(2) }, lounge),
+    });
+    const join: { answer?: (view: ChannelsViewEncoded) => void } = {};
+    window.zeke.joinChannel = () =>
+      new Promise<ChannelsViewEncoded>((resolve) => {
+        join.answer = resolve;
+      });
+    const user = userEvent.setup();
+    render(<App />);
+    await messageList("lounge");
+    const bar = main().querySelector<HTMLElement>("[data-preview-bar]");
+    expect(bar?.className).toMatch(/(^| )border( |$)/);
+    expect(bar?.className).not.toMatch(/border-l/);
+    const button = within(main()).getByRole("button", { name: "Join #lounge" });
+    await user.click(button);
+    await waitFor(() => expect(button.hasAttribute("data-pending")).toBe(true));
+    await act(async () => {
+      join.answer?.(viewingLounge);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(button.hasAttribute("data-pending")).toBe(false));
   });
 
   it("is opened from Browse channels with View", async () => {
@@ -2159,6 +2221,6 @@ describe("Reading a channel without joining it", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("heading", { level: 1, name: "lounge" })).toBeTruthy();
-    expect(main().textContent).toContain("You are reading #lounge.");
+    expect(main().textContent).toContain("You are previewing #lounge");
   });
 });
