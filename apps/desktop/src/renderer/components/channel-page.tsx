@@ -60,6 +60,7 @@ import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
 import { SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
+import { ArchiveChannelDialog, type ArchiveChannelOpener } from "./archive-channel-dialog.tsx";
 import { ChannelActions, FavoriteButton } from "./channel-actions.tsx";
 import { ChannelNotifyButton, MutedPill } from "./channel-notify-popover.tsx";
 import { ChannelDetailsDrawer } from "./channel-details-drawer.tsx";
@@ -188,6 +189,8 @@ export function ChannelPage({
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
+  const unarchive = useRef<ArchiveChannelOpener>(null);
+  const unarchiveOpener = useRef<HTMLElement | null>(null);
   const openCreateChannel = useContext(CreateChannelContext);
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
@@ -344,10 +347,15 @@ export function ChannelPage({
   const postingBar =
     channel !== undefined && isArchived ? (
       <ArchivedBar
-        entry={entry}
         channel={channel}
-        channels={channels}
-        canUnarchive={rules?.archive === "unarchive"}
+        onUnarchive={
+          rules?.archive === "unarchive"
+            ? (trigger) => {
+                unarchiveOpener.current = trigger;
+                unarchive.current?.openFor(channel, "unarchive");
+              }
+            : undefined
+        }
       />
     ) : slackLocked && slackView !== undefined ? (
       <SlackConnectBar slack={slack} view={slackView} />
@@ -465,6 +473,17 @@ export function ChannelPage({
       </div>
     );
 
+  const unarchiveDialog = (
+    <ArchiveChannelDialog
+      ref={unarchive}
+      entry={entry}
+      channels={channels}
+      finalFocus={() =>
+        unarchiveOpener.current?.isConnected === true ? unarchiveOpener.current : focusHeading()
+      }
+    />
+  );
+
   if (view.kind !== "channel") {
     const parts: PickedPaneParts = {
       notices,
@@ -481,6 +500,7 @@ export function ChannelPage({
         ) : (
           <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />
         )}
+        {unarchiveDialog}
       </MentionPeopleContext>
     );
   }
@@ -642,6 +662,7 @@ export function ChannelPage({
           </div>
         </MentionPeopleContext>
       )}
+      {unarchiveDialog}
     </main>
   );
 }

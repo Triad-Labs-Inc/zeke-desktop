@@ -1,10 +1,9 @@
 import { canJoinChannel } from "@zeke/shared/workspacePermissions";
-import { type ReactNode, useRef } from "react";
+import type { ReactNode } from "react";
 import { isArchivedChannel } from "../lib/channelDirectory.ts";
 import { type ConversationEntry, otherOfOneToOne } from "../lib/conversations.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { ArchiveChannelDialog, type ArchiveChannelOpener } from "./archive-channel-dialog.tsx";
 import { Button } from "./ui/button.tsx";
 
 /*
@@ -60,47 +59,33 @@ export function ReadingBar({
 
 /**
  * In place of the text box in an archived channel, for everyone, its
- * people included: it is read-only. Whoever may bring it back
- * (`canUnarchive`: `archiveActionOf` offers "unarchive") gets Unarchive,
- * which asks first (`ArchiveChannelDialog`).
+ * people included: it is read-only. Whoever may bring it back gets
+ * Unarchive, which opens the page's confirmation (`onUnarchive`) so the
+ * dialog stays mounted while unarchiving replaces this bar with the
+ * composer.
  */
 export function ArchivedBar({
-  entry,
   channel,
-  channels,
-  canUnarchive,
+  onUnarchive,
 }: {
-  entry: AccountWorkspace;
   channel: ChannelEntry;
-  channels: ChannelsController;
-  canUnarchive: boolean;
+  onUnarchive?: ((trigger: HTMLElement) => void) | undefined;
 }) {
-  const confirm = useRef<ArchiveChannelOpener>(null);
-  const button = useRef<HTMLButtonElement>(null);
   return (
     <BarFrame
       archived
       title={`You are viewing archived #${channel.name}`}
       line="This channel is archived and read-only."
     >
-      {canUnarchive ? (
-        <>
-          <Button
-            ref={button}
-            variant="outline"
-            className="h-[34px] max-w-full px-4"
-            onClick={() => confirm.current?.openFor(channel, "unarchive")}
-          >
-            Unarchive
-          </Button>
-          <ArchiveChannelDialog
-            ref={confirm}
-            entry={entry}
-            channels={channels}
-            finalFocus={() => (button.current?.isConnected === true ? button.current : null)}
-          />
-        </>
-      ) : null}
+      {onUnarchive === undefined ? null : (
+        <Button
+          variant="outline"
+          className="h-[34px] max-w-full px-4"
+          onClick={(event) => onUnarchive(event.currentTarget)}
+        >
+          Unarchive
+        </Button>
+      )}
     </BarFrame>
   );
 }

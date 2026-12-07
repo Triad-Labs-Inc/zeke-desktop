@@ -644,4 +644,78 @@ describe("An archived channel", () => {
     expect(await screen.findByRole("textbox", { name: "Message #design" })).toBeTruthy();
     expect(document.querySelector("[data-archived-bar]")).toBeNull();
   });
+
+  it("closes cleanly and focuses the heading when unarchiving removes the bar before the call settles", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user, zeke } = await renderAs("member", archived);
+    let resolveArchive!: (view: ReturnType<typeof withPeople>) => void;
+    window.zeke.setChannelArchived = () =>
+      new Promise((resolve) => {
+        resolveArchive = resolve;
+      });
+    const bar = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-archived-bar]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await user.click(within(bar).getByRole("button", { name: "Unarchive" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Unarchive #design?" });
+    await user.click(within(confirm).getByRole("button", { name: "Unarchive channel" }));
+    // Real Channels.ts emits the updated channel before its reload finishes.
+    const next = withPeople(design);
+    act(() => zeke.pushChannels(next));
+    await waitFor(() => expect(document.querySelector("[data-archived-bar]")).toBeNull());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        resolveArchive(next);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+    expect(warn.mock.calls.map((call) => String(call[0]))).not.toContainEqual(
+      expect.stringContaining("[ui-sdk]"),
+    );
+  });
+
+  it("emits no ui-sdk warning if an archive dialog unmounts before its call settles", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { shown, user, zeke } = await openSettings("member", design);
+    let resolveArchive!: (view: ReturnType<typeof withPeople>) => void;
+    window.zeke.setChannelArchived = () =>
+      new Promise((resolve) => {
+        resolveArchive = resolve;
+      });
+    await user.click(within(shown).getByRole("button", { name: "Archive channel" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Archive #design?" });
+    await user.click(within(confirm).getByRole("button", { name: "Archive channel" }));
+    const next = withPeople(archived);
+    act(() => zeke.pushChannels(next));
+    await waitFor(() => expect(document.querySelector("[data-archived-bar]")).not.toBeNull());
+    // Switching channels (for instance via a live update) unmounts the drawer
+    // and its dialog while setChannelArchived is still settling.
+    act(() => zeke.pushChannels(withPeople(general)));
+    await waitFor(() => expect(drawer()).toBeNull());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        resolveArchive(next);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(warn.mock.calls.map((call) => String(call[0]))).not.toContainEqual(
+      expect.stringContaining("[ui-sdk]"),
+    );
+  });
 });
