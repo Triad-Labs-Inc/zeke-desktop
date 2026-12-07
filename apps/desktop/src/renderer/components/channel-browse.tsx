@@ -111,11 +111,10 @@ export function ChannelBrowsePage({
   };
   const actions: ChannelRowActions = {
     onOpen: (channel) =>
-      void showAfter(channel, () => window.zeke.selectChannel(accountId, workspaceId, channel.id)),
+      showAfter(channel, () => window.zeke.selectChannel(accountId, workspaceId, channel.id)),
     onPreview: (channel) =>
-      void showAfter(channel, () => window.zeke.viewChannel(accountId, workspaceId, channel.id)),
-    onJoin: (channel) =>
-      void act(() => window.zeke.joinChannel(accountId, workspaceId, channel.id)),
+      showAfter(channel, () => window.zeke.viewChannel(accountId, workspaceId, channel.id)),
+    onJoin: (channel) => act(() => window.zeke.joinChannel(accountId, workspaceId, channel.id)),
     onLeave: (channel) => {
       leaveFrom.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;

@@ -55,9 +55,13 @@ describe("directoryChannels", () => {
 
   it("prefers the person's own entry, and marks a channel left since Browse loaded", () => {
     const renamed = { ...general, memberCount: 9 };
-    const merged = directoryChannels([general, design], loaded([renamed]));
+    const zeroCount = channel("c-zero", "zero", { memberCount: 0 });
+    const merged = directoryChannels([general, design, zeroCount], loaded([renamed]));
     expect(merged.find((entry) => entry.id === "c-general")).toBe(renamed);
-    expect(merged.find((entry) => entry.id === "c-design")?.isInChannel).toBe(false);
+    const leftDesign = merged.find((entry) => entry.id === "c-design");
+    expect(leftDesign?.isInChannel).toBe(false);
+    expect(leftDesign?.memberCount).toBe(2);
+    expect(merged.find((entry) => entry.id === "c-zero")?.memberCount).toBe(0);
   });
 
   it("trusts Browse's own word while the person's list is not loaded", () => {

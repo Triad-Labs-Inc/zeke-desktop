@@ -13,10 +13,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 /** What a row of the directory does; the page carries each out. */
 export interface ChannelRowActions {
   /** Shows a channel the person is in. */
-  readonly onOpen: (channel: ChannelEntry) => void;
+  readonly onOpen: (channel: ChannelEntry) => Promise<void>;
   /** Shows a public channel without joining it (read only). */
-  readonly onPreview: (channel: ChannelEntry) => void;
-  readonly onJoin: (channel: ChannelEntry) => void;
+  readonly onPreview: (channel: ChannelEntry) => Promise<void>;
+  readonly onJoin: (channel: ChannelEntry) => Promise<boolean>;
   /** Asks to leave a channel the person is in (a confirmation follows). */
   readonly onLeave: (channel: ChannelEntry) => void;
 }
@@ -70,7 +70,7 @@ export function ChannelBrowseRow({
     >
       <button
         type="button"
-        onClick={show}
+        onClick={() => void show()}
         // Named by the channel itself; the buttons beside it say what they do.
         className={cn(
           "flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-1.5 py-1 text-left",
@@ -158,6 +158,7 @@ export function ChannelBrowseRow({
                 variant="default"
                 size="md"
                 aria-label={`Join ${label}`}
+                pendingAnnouncement="Joining"
                 onClick={() => actions.onJoin(channel)}
               >
                 Join

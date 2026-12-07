@@ -56,7 +56,10 @@ export function directoryChannels(
     const mine = ownById.get(channel.id);
     merged.set(
       channel.id,
-      mine ?? (listKnown && channel.isInChannel ? { ...channel, isInChannel: false } : channel),
+      mine ??
+        (listKnown && channel.isInChannel
+          ? { ...channel, isInChannel: false, memberCount: Math.max(0, channel.memberCount - 1) }
+          : channel),
     );
   }
   for (const channel of own) {

@@ -169,18 +169,34 @@ describe("Browse channels", () => {
     expect(search).toHaveProperty("value", "");
   });
 
-  it("joins a channel in place, the row then saying Joined", async () => {
+  it("joins a channel in place, keeping Join pending until the answer arrives", async () => {
     const joined = { ...lounge, isInChannel: true, memberCount: 2 };
-    const zeke = renderBrowse(browsing(), {
-      joinChannel: browsing([design, general, history, joined], [general, design, joined, plans]),
+    let finishJoin!: (view: ReturnType<typeof browsing>) => void;
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: browsing(),
+      answerChannels: { browseChannels: browsing() },
     });
+    const joinSpy = vi.spyOn(window.zeke, "joinChannel").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishJoin = resolve;
+        }),
+    );
     const user = userEvent.setup();
+    render(<App />);
     const page = await openBrowseChannels(user);
-    await user.click(await within(page).findByRole("button", { name: "Join #lounge" }));
-    expect(zeke.channelCalls.at(-1)).toEqual({
-      name: "joinChannel",
-      arguments: [adaAccount.id, engineId, lounge.id],
-    });
+    const joinButton = await within(page).findByRole("button", { name: "Join #lounge" });
+    await user.click(joinButton);
+    expect(joinButton.getAttribute("aria-busy")).toBe("true");
+    // A second click while pending does not fire a duplicate join.
+    await user.click(joinButton);
+    expect(joinSpy).toHaveBeenCalledTimes(1);
+    expect(joinSpy).toHaveBeenCalledWith(adaAccount.id, engineId, lounge.id);
+
+    const nextView = browsing([design, general, history, joined], [general, design, joined, plans]);
+    finishJoin(nextView);
     expect(await within(page).findByRole("button", { name: "Joined, leave #lounge" })).toBeTruthy();
     // Still on the page.
     expect(screen.getByRole("main", { name: "Browse channels" })).toBe(page);
