@@ -382,4 +382,23 @@ describe("the large view's Copy image", () => {
     expect(await within(viewer).findByText("Couldn't copy the image.")).toBeTruthy();
     expect(actions.copyImageAt).not.toHaveBeenCalled();
   });
+
+  it("falls back to a placeholder when a filmstrip thumbnail fails and retries when attempt grows", () => {
+    const { store } = renderViewer();
+    const viewer = viewerNamed("two.jpg");
+    const thumbButton = within(viewer).getByRole("button", { name: "Show one.jpg" });
+    const previewUrl = messageFileUrl(fileAt("f-1"), "preview");
+    const firstImg = thumbButton.querySelector("img")!;
+    expect(firstImg.getAttribute("src")).toBe(previewUrl);
+    fireEvent.error(firstImg);
+    expect(thumbButton.querySelector("img")).toBeNull();
+    act(() =>
+      store.setView({
+        ...noMessageFilesView,
+        attempts: [{ accountId: place.accountId, fileId: "f-1", attempt: 1 }],
+      }),
+    );
+    const retriedImg = thumbButton.querySelector("img")!;
+    expect(retriedImg.getAttribute("src")).toBe(`${previewUrl}?attempt=1`);
+  });
 });

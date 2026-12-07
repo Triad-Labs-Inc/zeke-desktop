@@ -394,6 +394,7 @@ function Thumbnail({
   onShow: () => void;
 }) {
   const state = useFileState(request.place.accountId, file.id);
+  const tries = usePictureTries(state.attempt);
   const reduced = useReducedMotion();
   const source = unavailable || state.tileRefused ? "none" : tileSourceOf(file, reduced);
   return (
@@ -413,14 +414,17 @@ function Thumbnail({
       )}
       onClick={onShow}
     >
-      {source === "none" ? (
+      {source === "none" || tries.failed ? (
         <ImageIcon aria-hidden="true" className="text-muted-foreground" />
       ) : (
         <img
-          // The tile's address, as `MessageImage` loads it.
-          src={messageFileUrl(filePlaceOf(request.place, request.messageId, file.id), "preview")}
+          // The tile's address, as `MessageImage` loads it, retrying with `?attempt=`.
+          src={tries.addressOf(
+            messageFileUrl(filePlaceOf(request.place, request.messageId, file.id), "preview"),
+          )}
           alt=""
           draggable={false}
+          onError={tries.loadFailed}
           className="size-full object-cover"
         />
       )}
