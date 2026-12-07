@@ -5,6 +5,7 @@ import type {
   AttachmentsViewEncoded,
   ChannelsViewEncoded,
   MessagesViewEncoded,
+  WorkspaceStorageViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +66,29 @@ const workspaces: WorkspacesViewEncoded = {
   ],
   selected: { accountId: adaAccount.id, workspaceId: engineId },
 };
+
+/** The workspaces, with the person as `role` in the Analytical Engine. */
+const workspacesAs = (role: "owner" | "admin" | "member" | "guest"): WorkspacesViewEncoded => ({
+  ...workspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role }],
+    },
+  ],
+});
+
+/** The storage the main process holds for the Analytical Engine: `usedBytes` of 50 GB. */
+const storageOf = (usedBytes: number): WorkspaceStorageViewEncoded => ({
+  _tag: "WorkspaceStorageView",
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    storage: { _tag: "WorkspaceStorage", usedBytes, limitBytes: 50_000_000_000, members: 1 },
+  },
+});
 
 const general = {
   id: "c-general",
@@ -256,28 +280,28 @@ describe("Dropping files", () => {
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     const file = pdf();
     fireEvent.dragEnter(list, filesDrag([file]));
-    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
-    expect(screen.getByText("Up to 10 files, 1 GB each")).toBeTruthy();
+    expect(screen.getByText("Drop files to attach to #general")).toBeTruthy();
+    expect(screen.getByText("Up to 10 files per message · 1 GB max per file")).toBeTruthy();
 
     const over = filesDrag([file]);
-    fireEvent.dragOver(screen.getByText("Drop to add to #general"), over);
+    fireEvent.dragOver(screen.getByText("Drop files to attach to #general"), over);
     expect(over.dataTransfer.dropEffect).toBe("copy");
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([file]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([file]));
     await waitFor(() =>
       expect(callsOf(zeke, "addDroppedFiles")).toEqual([
         { name: "addDroppedFiles", draft: channelBox, args: [["Northwind renewal.pdf"]] },
       ]),
     );
-    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+    expect(screen.queryByText("Drop files to attach to #general")).toBeNull();
   });
 
   it("adds to the reply box when dropped on an open thread", async () => {
     const zeke = show({ messages: withThread });
     await screen.findByRole("textbox", { name: "Reply in thread" });
     fireEvent.dragEnter(document.body, filesDrag([pdf()]));
-    const replyArea = screen.getByText("Drop to add to the reply");
+    const replyArea = screen.getByText("Drop files to attach to the reply");
     // The list keeps its own, for the channel's box.
-    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    expect(screen.getByText("Drop files to attach to #general")).toBeTruthy();
     fireEvent.drop(replyArea, filesDrag([pdf()]));
     await waitFor(() => expect(callsOf(zeke, "addDroppedFiles")).toHaveLength(1));
     expect(callsOf(zeke, "addDroppedFiles")[0]!.draft).toEqual(replyBox);
@@ -287,7 +311,7 @@ describe("Dropping files", () => {
     show();
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, { dataTransfer: { types: ["text/plain"], files: [] } });
-    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+    expect(screen.queryByText("Drop files to attach to #general")).toBeNull();
   });
 
   it("does not flicker as the pointer crosses the list's children, and hides on leaving or Escape", async () => {
@@ -297,14 +321,14 @@ describe("Dropping files", () => {
     fireEvent.dragEnter(list, filesDrag([pdf()]));
     fireEvent.dragEnter(row, filesDrag([pdf()]));
     fireEvent.dragLeave(list, filesDrag([pdf()]));
-    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    expect(screen.getByText("Drop files to attach to #general")).toBeTruthy();
     fireEvent.dragLeave(row, filesDrag([pdf()]));
-    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+    expect(screen.queryByText("Drop files to attach to #general")).toBeNull();
 
     fireEvent.dragEnter(list, filesDrag([pdf()]));
-    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    expect(screen.getByText("Drop files to attach to #general")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+    expect(screen.queryByText("Drop files to attach to #general")).toBeNull();
   });
 
   it("does nothing outside a drop area, and keeps the browser from opening the file", async () => {
@@ -326,18 +350,18 @@ describe("Dropping files", () => {
     // A picture on the page dragged: Chromium lists "Files" for it too.
     fireEvent.dragStart(list);
     fireEvent.dragEnter(list, filesDrag([]));
-    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+    expect(screen.queryByText("Drop files to attach to #general")).toBeNull();
     expect(fireEvent.dragOver(list, filesDrag([]))).toBe(true);
     fireEvent.dragEnd(list);
     fireEvent.dragEnter(list, filesDrag([pdf()]));
-    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    expect(screen.getByText("Drop files to attach to #general")).toBeTruthy();
   });
 
   it("has no drop area where the person cannot post", async () => {
     show({ channels: channelsWith({ ...general, isInChannel: false }) });
     await screen.findByRole("button", { name: "Join #general" });
     fireEvent.dragEnter(document.body, filesDrag([pdf()]));
-    expect(screen.queryByText(/Drop to add/)).toBeNull();
+    expect(screen.queryByText(/Drop files to attach/)).toBeNull();
   });
 });
 
@@ -393,12 +417,12 @@ describe("Pasting", () => {
 });
 
 describe("The tray", () => {
-  it("shows a file as a tile with its name cut in the middle, its type and its size", async () => {
+  it("shows a file as a tile with its name cut in the middle, ready with its size", async () => {
     show({ attachments: draftWith([attachment("a-1", "Northwind renewal final v3.pdf")]) });
     const tray = await screen.findByRole("list", { name: "Files to send" });
     const name = within(tray).getByText("Northwind ren…l v3.pdf");
     expect(name.getAttribute("title")).toBe("Northwind renewal final v3.pdf");
-    expect(within(tray).getByText("PDF · 2.4 MB")).toBeTruthy();
+    expect(within(tray).getByText("Ready · 2.4 MB")).toBeTruthy();
   });
 
   it("shows an image as its preview, made from the bytes the main process reads for a chosen file", async () => {
@@ -439,7 +463,7 @@ describe("The tray", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([photo]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([photo]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([photo]));
     await waitFor(() => expect(makePreview).toHaveBeenCalledWith(photo));
     await act(() => Promise.resolve());
     expect(screen.getByRole("img", { name: /^huge\.png/ }).getAttribute("src")).toBeNull();
@@ -551,25 +575,116 @@ describe("The tray", () => {
     expect(document.querySelectorAll("[data-file-problems]")).toHaveLength(1);
   });
 
-  it("shows a program with its problem and no Try again, and Send is off", async () => {
+  it("shows where each file stands, counts them toward the limit, and the uploads still to finish", async () => {
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "report.pdf"),
+        attachment("a-2", "walkthrough.mp4", {
+          status: "uploading",
+          uploadedBytes: 0.64 * 2.4 * megabyte,
+        }),
+        attachment("a-3", "notes.txt", { status: "waiting", uploadedBytes: 0 }),
+      ]),
+    });
+    const tray = await screen.findByRole("list", { name: "Files to send" });
+    const item = (name: RegExp) => within(tray).getByRole("listitem", { name });
+    expect(within(item(/^report\.pdf/)).getByText("Ready · 2.4 MB")).toBeTruthy();
+    const uploading = item(/^walkthrough\.mp4/);
+    expect(within(uploading).getByText("Uploading · 64%")).toBeTruthy();
+    expect(
+      within(uploading).getByRole("progressbar", { name: "Uploading walkthrough.mp4" }),
+    ).toBeTruthy();
+    expect(within(uploading).getByRole("button", { name: "Remove walkthrough.mp4" })).toBeTruthy();
+    expect(within(item(/^notes\.txt/)).getByText("Waiting · 2.4 MB")).toBeTruthy();
+    expect(document.querySelector("[data-file-count]")?.textContent).toBe(
+      "3 / 10 files · Waiting for 2 uploads…",
+    );
+
+    act(() =>
+      zeke.pushAttachments(
+        draftWith([attachment("a-1", "report.pdf"), attachment("a-2", "walkthrough.mp4")]),
+      ),
+    );
+    expect(document.querySelector("[data-file-count]")?.textContent).toBe("2 / 10 files");
+  });
+
+  it("draws an image's tile on the card colour with a hairline border", async () => {
     show({
+      attachments: draftWith([
+        attachment("a-1", "site.png", { kind: "png", status: "uploading", uploadedBytes: 10 }),
+      ]),
+    });
+    const tile = await screen.findByRole("img", { name: "site.png" });
+    expect(tile.classList.contains("border")).toBe(true);
+    expect(tile.classList.contains("border-border")).toBe(true);
+    expect(tile.classList.contains("bg-card")).toBe(true);
+    expect(screen.getByRole("progressbar", { name: "Uploading site.png" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove site.png" })).toBeTruthy();
+  });
+
+  it("says a program or disk image is blocked in a calm notice, and Dismiss takes it out", async () => {
+    const zeke = show({
       attachments: draftWith(
         [
-          attachment("a-1", "setup.exe", {
+          attachment("a-1", "windows-installer.iso", {
             status: "blocked",
             problem: "Programs can't be sent.",
           }),
+          attachment("a-2", "report.pdf"),
         ],
         { canSend: false },
       ),
     });
-    const sentence = await screen.findByText("Programs can't be sent.");
-    expect(sentence.closest(".h-14")?.classList.contains("w-[245px]")).toBe(true);
-    expect(sentence.classList.contains("text-destructive")).toBe(true);
+    const title = await screen.findByText("windows-installer.iso couldn't be attached");
+    const notice = title.closest("div")!;
+    expect(notice.textContent).toContain(
+      "Executable files and disk images are blocked for workspace safety",
+    );
+    // A hairline card in clay red, never a coloured stripe on one side.
+    expect(notice.classList.contains("border")).toBe(true);
+    expect(notice.classList.contains("border-destructive/35")).toBe(true);
+    expect(notice.className).not.toMatch(/border-l-/);
+    // Not in the tray, and offered no Try again; it still counts toward the limit.
+    const tray = screen.getByRole("list", { name: "Files to send" });
+    expect(within(tray).queryByText(/windows-installer/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Try again/ })).toBeNull();
-    expect(screen.getByRole("listitem", { name: "setup.exe, blocked" })).toBeTruthy();
-    const send = screen.getByRole("button", { name: "Send" });
-    expect(send.hasAttribute("data-disabled")).toBe(true);
+    expect(document.querySelector("[data-file-count]")?.textContent).toBe("2 / 10 files");
+    // Said once, in the notice's words, through the tray's status region.
+    await waitFor(() =>
+      expect(document.querySelector("[data-file-problems]")?.textContent).toBe(
+        "windows-installer.iso couldn't be attached. Executable files and disk images are blocked for workspace safety.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("data-disabled")).toBe(true);
+
+    await userEvent.setup().click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(callsOf(zeke, "removeAttachment")).toEqual([
+      { name: "removeAttachment", draft: channelBox, args: ["a-1"] },
+    ]);
+    expect(document.activeElement).toBe(await textBox());
+    act(() => zeke.pushAttachments(draftWith([attachment("a-2", "report.pdf")])));
+    expect(screen.queryByText("windows-installer.iso couldn't be attached")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("data-disabled")).toBe(false);
+  });
+
+  it("dismisses several blocked files at once", async () => {
+    const zeke = show({
+      attachments: draftWith(
+        [
+          attachment("a-1", "setup.exe", { status: "blocked", problem: "Programs can't be sent." }),
+          attachment("a-2", "disk.img", { status: "blocked", problem: "Programs can't be sent." }),
+        ],
+        { canSend: false },
+      ),
+    });
+    const title = await screen.findByText("2 files couldn't be attached");
+    // Only blocked files: no tray, and no count of files it does not show.
+    expect(screen.queryByRole("list", { name: "Files to send" })).toBeNull();
+    expect(document.querySelector("[data-file-count]")).toBeNull();
+    await userEvent
+      .setup()
+      .click(within(title.closest("div")!).getByRole("button", { name: "Dismiss" }));
+    expect(callsOf(zeke, "removeAttachment").map((call) => call.args)).toEqual([["a-1"], ["a-2"]]);
   });
 
   it("shows a file too large with its problem, and Send is off", async () => {
@@ -686,6 +801,97 @@ describe("The lines under the box", () => {
     expect(line.getAttribute("role")).toBe("alert");
     await userEvent.setup().click(within(line).getByRole("button", { name: "contact Zeke" }));
     expect(zeke.workspaceStorageCalls).toEqual([{ name: "contactZekeAboutStorage" }]);
+    // A member cannot see Settings › Messages: no link there, and the box reads no storage.
+    expect(screen.queryByRole("button", { name: "Open settings" })).toBeNull();
+    expect(zeke.workspaceStorageGets()).toBe(0);
+    expect(zeke.workspaceStorageListenerCount()).toBe(0);
+  });
+
+  it("never read the storage for a member or a guest, however full it is", async () => {
+    for (const role of ["member", "guest"] as const) {
+      const zeke = show({
+        workspaces: workspacesAs(role),
+        workspaceStorage: storageOf(49_000_000_000),
+        attachments: draftWith([attachment("a-1", "report.pdf")]),
+      });
+      await screen.findByRole("list", { name: "Files to send" });
+      expect(screen.queryByText(/Workspace storage/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open settings" })).toBeNull();
+      expect(zeke.workspaceStorageGets()).toBe(0);
+      cleanup();
+    }
+  });
+
+  it("tell an admin the storage is almost full, with a way to Settings › Messages", async () => {
+    const zeke = show({
+      workspaces: workspacesAs("admin"),
+      workspaceStorage: storageOf(48_200_000_000),
+      attachments: draftWith([attachment("a-1", "report.pdf")]),
+    });
+    const sentence = await screen.findByText("Workspace storage almost full (48.2 / 50 GB)");
+    const notice = sentence.closest("div")!;
+    expect(notice.classList.contains("border")).toBe(true);
+    expect(notice.className).not.toMatch(/border-l-/);
+    // Read from the view the main process keeps, never from the server.
+    expect(zeke.workspaceStorageCalls).toEqual([]);
+
+    await userEvent.setup().click(within(notice).getByRole("button", { name: "Open settings" }));
+    await waitFor(() =>
+      expect(zeke.workspaceStorageCalls).toContainEqual({
+        name: "showWorkspaceStorage",
+        shown: true,
+      }),
+    );
+    expect(screen.getByRole("heading", { name: "Messages" })).toBeTruthy();
+  });
+
+  it("follow the storage the main process pushes, and say nothing below the warning", async () => {
+    const zeke = show({
+      workspaces: workspacesAs("owner"),
+      workspaceStorage: storageOf(10_000_000_000),
+      attachments: draftWith([attachment("a-1", "report.pdf")]),
+    });
+    await screen.findByRole("list", { name: "Files to send" });
+    await waitFor(() => expect(zeke.workspaceStorageGets()).toBe(1));
+    expect(screen.queryByText(/Workspace storage/)).toBeNull();
+    act(() => zeke.pushWorkspaceStorage(storageOf(50_000_000_000)));
+    expect(await screen.findByText("Workspace storage full (50 / 50 GB)")).toBeTruthy();
+    // Another workspace's storage says nothing about this one.
+    act(() =>
+      zeke.pushWorkspaceStorage({
+        ...storageOf(50_000_000_000),
+        workspace: { ...storageOf(50_000_000_000).workspace!, workspaceId: "w-other" },
+      }),
+    );
+    expect(screen.queryByText(/Workspace storage/)).toBeNull();
+  });
+
+  it("read no storage for an admin's box that holds no file", async () => {
+    const zeke = show({
+      workspaces: workspacesAs("admin"),
+      workspaceStorage: storageOf(49_000_000_000),
+    });
+    await textBox();
+    expect(screen.queryByText(/Workspace storage/)).toBeNull();
+    expect(zeke.workspaceStorageGets()).toBe(0);
+  });
+
+  it("offer an admin Settings › Messages beside contact Zeke when the storage is full", async () => {
+    const zeke = show({
+      workspaces: workspacesAs("admin"),
+      attachments: draftWith(
+        [attachment("a-1", "report.pdf", { status: "failed", problem: "Storage is full." })],
+        { storageFull: true, canSend: false },
+      ),
+    });
+    const contact = await screen.findByRole("button", { name: "contact Zeke" });
+    // One line about the storage, not a second notice beside it.
+    expect(screen.queryByText(/Workspace storage/)).toBeNull();
+    const user = userEvent.setup();
+    await user.click(contact);
+    expect(zeke.workspaceStorageCalls).toEqual([{ name: "contactZekeAboutStorage" }]);
+    await user.click(screen.getByRole("button", { name: "Open settings" }));
+    expect(await screen.findByRole("heading", { name: "Messages" })).toBeTruthy();
   });
 
   it("say uploads wait while offline", async () => {
@@ -775,6 +981,10 @@ describe("Sending with files", () => {
     expect(await screen.findByText("Sending when the files are ready…")).toBeTruthy();
     expect(box.value).toBe("Signed");
     expect(box.readOnly).toBe(true);
+    // Send stays off, saying why, until the files are ready.
+    const uploading = screen.getByRole("button", { name: "Uploading…" });
+    expect(uploading.hasAttribute("data-disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
     act(() =>
       zeke.pushAttachments({
@@ -790,6 +1000,8 @@ describe("Sending with files", () => {
     await waitFor(() => expect(box.readOnly).toBe(false));
     expect(box.value).toBe("");
     expect(screen.queryByText("Sending when the files are ready…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Uploading…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
     // Taken: the main process is told to stop carrying it.
     await waitFor(() =>
       expect(callsOf(zeke, "clearAttachmentsSendEnded")).toEqual([
@@ -906,7 +1118,7 @@ describe("Image previews", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([photo]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([photo]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([photo]));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
     expect(makePreview).toHaveBeenCalledWith(photo);
     expect(callsOf(zeke, "setAttachmentPreview")[0]).toEqual({
@@ -941,7 +1153,7 @@ describe("Image previews", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([clip]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([clip]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([clip]));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
     expect(makeVideoPoster).toHaveBeenCalledWith(clip);
     expect(makePreview).not.toHaveBeenCalled();
@@ -995,7 +1207,7 @@ describe("Image previews", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([hum]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([hum]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([hum]));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
     expect(readSoundLength).toHaveBeenCalledWith(hum);
     expect(makeVideoPoster).not.toHaveBeenCalled();
@@ -1032,7 +1244,7 @@ describe("Image previews", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([notes]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([notes]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([notes]));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
     expect(makePdfPreview).toHaveBeenCalledWith(notes, expect.any(AbortSignal));
     expect(makePreview).not.toHaveBeenCalled();
@@ -1065,7 +1277,7 @@ describe("Image previews", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([notes]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([notes]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([notes]));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
     expect(callsOf(zeke, "setAttachmentPreview")[0]?.args).toEqual(["a-1", null, null, null]);
   });
@@ -1212,7 +1424,7 @@ describe("Image previews", () => {
     });
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     fireEvent.dragEnter(list, filesDrag([clip]));
-    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([clip]));
+    fireEvent.drop(screen.getByText("Drop files to attach to #general"), filesDrag([clip]));
     await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
     expect(callsOf(zeke, "setAttachmentPreview")[0]?.args).toEqual([
       "a-1",

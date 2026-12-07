@@ -1,11 +1,31 @@
-import type { WorkspaceStorage } from "@zeke/shared";
+import type { WorkspaceStorage, WorkspaceStorageViewEncoded } from "@zeke/shared";
 import { formatStorageSize, storagePoolBytesPerMember } from "@zeke/shared/storagePool";
 
 /**
- * The words of Settings › Messages' "Storage" row (`storage-settings.tsx`).
+ * The words and view helpers of a workspace's file storage
+ * (`storage-settings.tsx` and the message box's storage notice).
  * The numbers are the server's (`GET …/storage`), written in decimal units
  * as the server counts them (`formatStorageSize`).
  */
+
+export const getWorkspaceStorage = () => window.zeke.getWorkspaceStorage();
+
+export const onWorkspaceStorageChanged = (listener: (view: WorkspaceStorageViewEncoded) => void) =>
+  window.zeke.onWorkspaceStorageChanged(listener);
+
+/** The workspace's storage entry from `view` when it matches `accountId` and `workspaceId`. */
+export const workspaceStorageOf = (
+  view: WorkspaceStorageViewEncoded | undefined,
+  accountId: string,
+  workspaceId: string,
+) => {
+  const workspace = view?.workspace ?? null;
+  return workspace !== null &&
+    workspace.accountId === accountId &&
+    workspace.workspaceId === workspaceId
+    ? workspace
+    : null;
+};
 
 /** "38.2 GB" and "400 GB": what the files hold, and the pool. */
 export const storageAmountsOf = (storage: WorkspaceStorage) => ({

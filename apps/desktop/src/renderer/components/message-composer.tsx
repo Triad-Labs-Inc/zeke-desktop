@@ -2,7 +2,6 @@ import { messageMaxLength, messageTextProblem } from "@zeke/shared/messageText";
 import { slackTextMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackLengthOf } from "@zeke/shared/slackText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
-import { LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -29,7 +28,7 @@ import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
-import { AddFilesButton, AttachmentTray, FileLines } from "./composer-files.tsx";
+import { AddFilesButton, AttachmentTray, FileLines, SendButton } from "./composer-files.tsx";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
 import {
@@ -205,11 +204,11 @@ export interface ComposerEdit {
  *   They show in the tray between the text and the bottom row, and their
  *   problems in lines under the box. With files, Send sends them with the
  *   text, which may then be empty (`sendWithAttachments`, the ids the tray
- *   shows); a file too large or failed turns Send off. Files still
+ *   shows); a file too large, blocked or failed turns Send off. Files still
  *   uploading make the send wait: the box shows its text read-only, with a
- *   line saying so, until the main process says the message was queued
- *   (the box empties) or not (the text comes back to edit; see
- *   `useComposerFiles` for a window reloaded meanwhile). A box with no
+ *   line saying so and Send reading "Uploading…", until the main process
+ *   says the message was queued (the box empties) or not (the text comes
+ *   back to edit; see `useComposerFiles` for a window reloaded meanwhile). A box with no
  *   file sends exactly as above.
  *
  * With `edit`, the same box edits a saved message in place of its text
@@ -887,23 +886,12 @@ function ComposerBox({
             </div>
             {edit === undefined ? (
               <div className="flex items-center gap-1">
-                <Button
-                  variant="send"
-                  size="icon-row"
-                  aria-label="Send"
-                  // The spinner while a send is out is darker than the pale
-                  // icon of an empty box.
-                  className={cn(sending && "data-disabled:text-muted-foreground")}
+                <SendButton
+                  sending={sending}
+                  waitingForFiles={waitingText !== null}
                   disabled={!canSend}
-                  pendingAnnouncement="Sending"
-                  onClick={() => send()}
-                >
-                  {sending ? (
-                    <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
-                  ) : (
-                    <SendHorizontalIcon aria-hidden="true" strokeWidth={2} />
-                  )}
-                </Button>
+                  onSend={() => send()}
+                />
               </div>
             ) : (
               <div className="flex items-center gap-2">
@@ -965,7 +953,9 @@ function ComposerBox({
         counted={counted}
         maxLength={maxLength}
       />
-      {files === null ? null : <FileLines files={files} workspaceName={entry.workspace.name} />}
+      {files === null ? null : (
+        <FileLines files={files} entry={entry} focusText={() => textarea.current?.focus()} />
+      )}
       {edit === undefined ? (
         <>
           {hint}

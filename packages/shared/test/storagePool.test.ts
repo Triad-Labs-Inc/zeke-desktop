@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   formatStorageSize,
+  isStoragePoolFull,
+  isStoragePoolNearFull,
   storagePoolContactLink,
   storagePoolFullSentence,
   storagePoolLimit,
+  storagePoolNoticeSentence,
+  storageUsedOfLimit,
 } from "../src/storagePool.ts";
 
 describe("a workspace's file storage pool", () => {
@@ -33,5 +37,38 @@ describe("a workspace's file storage pool", () => {
       "Fernhill has used its file storage. Delete old files or ask an admin to contact Zeke.",
     );
     expect(storagePoolContactLink).toBe("mailto:founders@triadlabs.ai");
+  });
+
+  it.each([
+    [0, 50_000_000_000, false, false],
+    [42_499_999_999, 50_000_000_000, false, false],
+    [42_500_000_000, 50_000_000_000, true, false],
+    [49_999_999_999, 50_000_000_000, true, false],
+    [50_000_000_000, 50_000_000_000, false, true],
+    [51_000_000_000, 50_000_000_000, false, true],
+  ])("with %i of %i bytes used, is near full: %s, full: %s", (used, limit, near, full) => {
+    expect(isStoragePoolNearFull(used, limit)).toBe(near);
+    expect(isStoragePoolFull(used, limit)).toBe(full);
+  });
+
+  it("is never near full or full without a limit", () => {
+    expect(isStoragePoolNearFull(10, 0)).toBe(false);
+    expect(isStoragePoolFull(10, 0)).toBe(false);
+    expect(storagePoolNoticeSentence(10, 0)).toBeNull();
+  });
+
+  it("says the unit once when both totals share it", () => {
+    expect(storageUsedOfLimit(48_200_000_000, 50_000_000_000)).toBe("48.2 / 50 GB");
+    expect(storageUsedOfLimit(980_000_000_000, 1_000_000_000_000)).toBe("980 GB / 1 TB");
+  });
+
+  it("warns owners and admins from 85%, and says when it is full", () => {
+    expect(storagePoolNoticeSentence(40_000_000_000, 50_000_000_000)).toBeNull();
+    expect(storagePoolNoticeSentence(48_200_000_000, 50_000_000_000)).toBe(
+      "Workspace storage almost full (48.2 / 50 GB)",
+    );
+    expect(storagePoolNoticeSentence(50_000_000_000, 50_000_000_000)).toBe(
+      "Workspace storage full (50 / 50 GB)",
+    );
   });
 });

@@ -348,7 +348,7 @@ export function ThreadPanel({
       </header>
       {/* While files are dragged over the window, the drop area covers the thread. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {hasTextBox ? <FileDropOverlay title="Drop to add to the reply" /> : null}
+        {hasTextBox ? <FileDropOverlay title="Drop files to attach to the reply" /> : null}
         <ThreadBody
           entry={entry}
           channel={channel}

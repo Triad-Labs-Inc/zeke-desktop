@@ -25,6 +25,9 @@ Worker so channel access checks and limits cannot be bypassed:
 - When full, new uploads are refused with the `founders@triadlabs.ai` contact notice, and incoming
   Slack files stay in Slack as downloadable cards instead of being copied to R2.
 - Owners and admins view usage in **Settings › Messages**. Deleting messages or files frees space.
+- The message box's near-full storage notice reads only the workspace storage view the main process
+  already holds from Settings › Messages: it never asks the server itself, and members and guests
+  (whom `GET …/storage` refuses) never subscribe to it.
 
 ## Hourly sweep and call budget
 

@@ -847,6 +847,40 @@ describe("an attachment's upload", () => {
     );
   });
 
+  it.effect("blocks a disk image by its name, and taking it out turns Send on again", () => {
+    const world = adaWorld();
+    const image = writeTestFile(world.folder, "windows-installer.iso", patternBytes(10));
+    const notes = writeTestFile(world.folder, "notes.txt", patternBytes(10));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "path", path: image },
+          { kind: "path", path: notes },
+        ]);
+        const view = yield* waitForAttachments(
+          (current) => draftIn(current, world.draft)?.attachments[1]?.status === "ready",
+        );
+        const draft = draftIn(view, world.draft);
+        assert.deepInclude(draft?.attachments[0], {
+          status: "blocked",
+          problem: "Programs can't be sent.",
+          canRetry: false,
+        });
+        // A blocked file holds Send, though the other is ready.
+        assert.isFalse(draft?.canSend);
+        // Only the text file was started: nothing of the disk image reached the server.
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        yield* attachments.remove(world.draft, draft?.attachments[0]?.id ?? "");
+        const after = draftIn(yield* attachments.view, world.draft);
+        assert.deepStrictEqual(
+          after?.attachments.map((attachment) => attachment.status),
+          ["ready"],
+        );
+        assert.isTrue(after?.canSend);
+      }),
+    );
+  });
+
   it.effect("turns a file blocked when the server refuses its bytes as a program's", () => {
     const world = adaWorld();
     const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
