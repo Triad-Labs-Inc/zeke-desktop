@@ -13,9 +13,11 @@ import {
 import { useNow } from "../lib/useNow.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { cn } from "../lib/utils.ts";
 import { InboxCard } from "./inbox-cards.tsx";
 import { PagedDirectory } from "./paged-directory.tsx";
 import { Button } from "./ui/button.tsx";
+import { offTakesPointerClass } from "./ui/off-control.ts";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
@@ -67,7 +69,12 @@ export function InboxDirectory({
                 size="icon"
                 aria-label="Mark all read"
                 disabled={markAllOff}
-                className="size-7 shrink-0 text-muted-foreground [&_svg]:size-4"
+                focusableWhenDisabled
+                className={cn(
+                  "size-7 shrink-0 text-muted-foreground [&_svg]:size-4",
+                  offTakesPointerClass,
+                  "data-disabled:hover:text-muted-foreground",
+                )}
                 onClick={() => act(() => window.zeke.markAllInboxRead(accountId, workspaceId))}
               />
             }

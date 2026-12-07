@@ -331,7 +331,10 @@ describe("The Inbox list", () => {
     expect(callsNamed(zeke, "markAllInboxRead")).toEqual([at]);
 
     act(() => zeke.pushInbox(inboxView([doneItem])));
-    await waitFor(() => expect(markAll.hasAttribute("disabled")).toBe(true));
+    await waitFor(() => expect(markAll.getAttribute("aria-disabled")).toBe("true"));
+    expect(markAll.hasAttribute("disabled")).toBe(false);
+    await user.click(markAll);
+    expect(callsNamed(zeke, "markAllInboxRead")).toHaveLength(1);
   });
 
   it("says until when notifications are paused, and Resume ends the pause", async () => {
