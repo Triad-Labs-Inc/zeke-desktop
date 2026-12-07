@@ -15,9 +15,11 @@ import {
   filesOfKey,
   isLargeViewGone,
   isTooLargeToShow,
+  largeViewCountWords,
   largeViewLine,
   largeViewMaxBytes,
   pdfDetail,
+  pdfPageReadout,
   pdfPageWords,
   pdfUnopenableDetail,
   shapeOf,
@@ -128,17 +130,22 @@ describe("how a saved message lays its files out", () => {
 
 describe("the large view's line", () => {
   const now = new Date(2026, 10, 30, 15, 0);
-  const base = { authorName: "Ada Lovelace", placeName: "#general", index: 1, count: 3, now };
+  const file = { width: 1920, height: 1080, size: 412_000 };
+  const base = { authorName: "Ada Lovelace", placeName: "#general", now, file };
 
-  it("says who, where, when and which picture, in lower case mid-sentence", () => {
+  it("says who, where, when, its size in pixels and its size, in lower case mid-sentence", () => {
     const sentAt = new Date(2026, 10, 30, 10, 12).toISOString();
     expect(largeViewLine({ ...base, sentAt })).toBe(
-      `Ada Lovelace in #general · today at ${formatTime(sentAt)} · 2 of 3`,
+      `Ada Lovelace in #general · today at ${formatTime(sentAt)} · 1920 × 1080 · 412 KB`,
     );
     const yesterday = new Date(2026, 10, 29, 9, 5).toISOString();
-    expect(largeViewLine({ ...base, sentAt: yesterday, count: 1, index: 0 })).toBe(
-      `Ada Lovelace in #general · yesterday at ${formatTime(yesterday)}`,
-    );
+    expect(
+      largeViewLine({ ...base, sentAt: yesterday, file: { ...file, width: null, height: null } }),
+    ).toBe(`Ada Lovelace in #general · yesterday at ${formatTime(yesterday)} · 412 KB`);
+  });
+
+  it("counts the pictures of the message over the filmstrip", () => {
+    expect(largeViewCountWords(1, 4)).toBe("2 of 4 images in message");
   });
 });
 
@@ -434,5 +441,7 @@ describe("PDFs among a message's files", () => {
     expect(pdfUnopenableDetail("locked", 1_100_000)).toBe("PDF · 1.1 MB · locked with a password");
     expect(pdfUnopenableDetail("broken", 1_100_000)).toBe("PDF · 1.1 MB · can't open this here");
     expect(pdfPageWords(1, 3)).toBe("Page 1 of 3");
+    expect(pdfPageReadout(2, 14)).toBe("2 / 14");
+    expect(pdfPageReadout(1, 100_000)).toBe("1 / 100,000");
   });
 });

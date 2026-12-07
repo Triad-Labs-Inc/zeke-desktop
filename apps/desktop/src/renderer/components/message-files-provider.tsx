@@ -75,6 +75,7 @@ export function MessageFilesProvider({
       openLarge: setLarge,
       openPdf: setPdf,
       readPdf: (place) => window.zeke.readMessagePdf(place),
+      copyImageAt: (x, y) => window.zeke.copyImageAt(x, y),
       pdfOpenFailed: (accountId, fileId, reason) =>
         act(() => window.zeke.pdfOpenFailed(accountId, fileId, reason).then(tagged)),
     }),

@@ -81,6 +81,7 @@ export const MessageFiles = memo(function MessageFiles({
   filesKey,
   slackFilesKey,
   messageId,
+  authorId,
   authorName,
   sentAt,
   onOpenSlackFile,
@@ -89,6 +90,8 @@ export const MessageFiles = memo(function MessageFiles({
   /** Its Slack files not among its files, as `slackFilesKeyOf` writes them; `null` for none. */
   slackFilesKey: string | null;
   messageId: string;
+  /** For the large view's avatar; `null` for someone only in Slack or an account that no longer exists. */
+  authorId: string | null;
   /** For the large view's line; `null` for an account that no longer exists. */
   authorName: string | null;
   sentAt: string;
@@ -113,6 +116,7 @@ export const MessageFiles = memo(function MessageFiles({
           tiles={tiles}
           images={images}
           others={others}
+          authorId={authorId}
           authorName={authorName}
           sentAt={sentAt}
         />
@@ -156,6 +160,7 @@ function OwnFiles({
   tiles,
   images,
   others,
+  authorId,
   authorName,
   sentAt,
 }: {
@@ -164,10 +169,11 @@ function OwnFiles({
   tiles: ReadonlyArray<MessageFileValues>;
   images: ReadonlyArray<MessageFileValues>;
   others: ReadonlyArray<MessageFileValues>;
+  authorId: string | null;
   authorName: string | null;
   sentAt: string;
 }) {
-  const picture = { place, messageId, images, authorName, sentAt };
+  const picture = { place, messageId, images, authorId, authorName, sentAt };
   const tileOf = (file: MessageFileValues, alone: boolean) =>
     shapeOf(file) === "video" ? (
       <PlayableVideo place={place} messageId={messageId} file={file} box={tileBoxOf(file, alone)} />

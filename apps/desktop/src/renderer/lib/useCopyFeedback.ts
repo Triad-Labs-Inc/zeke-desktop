@@ -36,8 +36,9 @@ export function useCopyFeedback(
     return () => clearTimeout(timer);
   }, [state.result, state.count]);
 
-  const copy = (text: string) =>
-    copyToClipboard(text, failureLog).then((done) => {
+  /** Shows how `write` (which says whether it copied, never rejecting) ended. */
+  const copyWith = (write: () => Promise<boolean>) =>
+    write().then((done) => {
       if (!done && !reportFailure) {
         return;
       }
@@ -47,5 +48,7 @@ export function useCopyFeedback(
       }));
     });
 
-  return { result: state.result, copy };
+  const copy = (text: string) => copyWith(() => copyToClipboard(text, failureLog));
+
+  return { result: state.result, copy, copyWith };
 }

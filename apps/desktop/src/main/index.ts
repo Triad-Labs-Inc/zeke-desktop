@@ -83,6 +83,7 @@ import {
   showAppWindows,
 } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
+import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
@@ -510,6 +511,16 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     ipcMain.handle(IpcChannel.getFullScreen, (event) => {
       refuseOtherSenders(event);
       return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
+    });
+    // Not through `answerWindowCalls` either: it copies from the page that asks.
+    ipcMain.handle(IpcChannel.copyImageAt, (event, input: unknown) => {
+      refuseOtherSenders(event);
+      const point = imageCopyPoint(input, event.sender.getZoomFactor());
+      if (point === null) {
+        return false;
+      }
+      event.sender.copyImageAt(point.x, point.y);
+      return true;
     });
     answerWindowCalls(accountsChannels, accountsHandlers.promise);
     answerWindowCalls(workspacesChannels, workspacesHandlers.promise);

@@ -546,9 +546,13 @@ export const pdfUnopenableDetail = (reason: PdfUnopenableReason, size: number): 
 /** What the reader says when the PDF's bytes could not be read, above its Try again. */
 export const pdfNotLoadedSentence = "This PDF could not be loaded.";
 
-/** The reader's "Page 2 of 3". */
+/** The reader's "Page 2 of 3", which screen readers hear for its page switcher. */
 export const pdfPageWords = (page: number, count: number) =>
   `Page ${page.toLocaleString("en-US")} of ${count.toLocaleString("en-US")}`;
+
+/** The reader's page switcher as it shows: "2 / 14". */
+export const pdfPageReadout = (page: number, count: number) =>
+  `${page.toLocaleString("en-US")} / ${count.toLocaleString("en-US")}`;
 
 /** What a picture's tile says when it did not load, above its Try again. */
 export const tileNotLoadedSentence = "Could not load.";
@@ -581,20 +585,24 @@ export const fileOriginLine = (input: {
 
 /**
  * The line under the large view's name: "Ada Lovelace in #general ·
- * today at 10:12 · 2 of 3", with "N of M" only for a message of more than
- * one picture.
+ * today at 10:12 · 1920 × 1080 · 412 KB", its size in pixels only when
+ * the uploader's app said one.
  */
 export const largeViewLine = (input: {
   readonly authorName: string;
   readonly placeName: string;
   readonly sentAt: string;
-  readonly index: number;
-  readonly count: number;
   readonly now: Date;
-}): string =>
-  input.count > 1
-    ? `${fileOriginLine(input)} · ${input.index + 1} of ${input.count}`
-    : fileOriginLine(input);
+  readonly file: Pick<MessageFileValues, "width" | "height" | "size">;
+}): string => {
+  const { width, height, size } = input.file;
+  const pixels = width !== null && height !== null ? ` · ${width} × ${height}` : "";
+  return `${fileOriginLine(input)}${pixels} · ${formatFileSize(size)}`;
+};
+
+/** Which picture of its message the large view shows, over its filmstrip: "2 of 4 images in message". */
+export const largeViewCountWords = (index: number, count: number): string =>
+  `${index + 1} of ${count} images in message`;
 
 /**
  * Whether the large view of `messageId`'s pictures, opened from the list

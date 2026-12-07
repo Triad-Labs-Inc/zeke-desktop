@@ -156,6 +156,8 @@ export interface LargeViewRequest {
   /** The message's pictures, in order; the arrows move through these alone. */
   readonly images: ReadonlyArray<MessageFileValues>;
   readonly index: number;
+  /** For the author's avatar; `null` for someone only in Slack or an account that no longer exists. */
+  readonly authorId: string | null;
   /** `null` for an account that no longer exists. */
   readonly authorName: string | null;
   readonly sentAt: string;
@@ -196,6 +198,8 @@ export interface MessageFileActions {
   readonly openPdf: (request: PdfReaderRequest) => void;
   /** A held PDF's bytes, read by the main process with the account's token, for the reader alone. */
   readonly readPdf: (place: MessageFilePlaceView) => Promise<MessagePdfAnswer>;
+  /** Copies the image under a point of the window, for the large view's Copy image. */
+  readonly copyImageAt: (x: number, y: number) => Promise<boolean>;
   /** The reader could not open a PDF it was handed whole: its tile turns a card for the run. */
   readonly pdfOpenFailed: (
     accountId: string,
@@ -214,6 +218,7 @@ const noActions: MessageFileActions = {
   openLarge: () => undefined,
   openPdf: () => undefined,
   readPdf: () => Promise.resolve({ status: "unavailable" }),
+  copyImageAt: () => Promise.resolve(false),
   pdfOpenFailed: () => Promise.resolve(),
 };
 

@@ -15,3 +15,35 @@ export const copyToClipboard = (text: string, failureLog: string): Promise<boole
         return false;
       },
     );
+
+/**
+ * Copies the picture `image` shows, as the main process copies the image
+ * under a point of the window (`copyImageAt`, Electron's own Copy Image):
+ * a canvas could not read it, the `zeke-file:` scheme being another
+ * origin. The point is the middle of the part of it on screen. Says
+ * whether it did; a failure goes to the log as `failureLog`.
+ */
+export const copyImageOnScreen = (
+  image: Element,
+  copyImageAt: (x: number, y: number) => Promise<boolean>,
+  failureLog: string,
+): Promise<boolean> => {
+  const box = image.getBoundingClientRect();
+  const left = Math.max(box.left, 0);
+  const top = Math.max(box.top, 0);
+  const right = Math.min(box.right, window.innerWidth);
+  const bottom = Math.min(box.bottom, window.innerHeight);
+  return Promise.resolve()
+    .then(() =>
+      right > left && bottom > top
+        ? copyImageAt(Math.round((left + right) / 2), Math.round((top + bottom) / 2))
+        : false,
+    )
+    .catch(() => false)
+    .then((done) => {
+      if (!done) {
+        console.error(failureLog);
+      }
+      return done;
+    });
+};

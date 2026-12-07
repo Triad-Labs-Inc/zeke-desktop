@@ -44,6 +44,7 @@ export function MessageImage({
   messageId,
   images,
   index,
+  authorId,
   authorName,
   sentAt,
   box,
@@ -53,6 +54,7 @@ export function MessageImage({
   messageId: string;
   images: ReadonlyArray<MessageFileValues>;
   index: number;
+  authorId: string | null;
   authorName: string | null;
   sentAt: string;
   box: { readonly width: number; readonly height: number };
@@ -123,6 +125,7 @@ export function MessageImage({
             messageId,
             images,
             index,
+            authorId,
             authorName,
             sentAt,
             opener: event.currentTarget,
