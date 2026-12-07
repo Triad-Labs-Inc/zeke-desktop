@@ -1,10 +1,12 @@
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import { ClockIcon, SearchIcon, UsersIcon, XIcon } from "lucide-react";
+import { ClockIcon, CompassIcon, SearchIcon, UsersIcon, XIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, type RefObject, useRef, useState } from "react";
 import { conversationParticipants, isConversation } from "../lib/conversations.ts";
 import {
+  browseChannelsLabel,
   canSearchWorkspace,
   matchSegments,
+  offersBrowseChannels,
   operatorHints,
   type SwitcherChannelItem,
   type SwitcherItem,
@@ -39,6 +41,9 @@ import { useShortcutHint } from "./ui/shortcuts.tsx";
 /** The value of the "Search all messages & files" row. */
 const searchAllValue = "search-all";
 
+/** The value of the Browse channels row. */
+const browseChannelsValue = "browse-channels";
+
 /** What the switcher opens, starts and searches, for the title bar to carry out. */
 export interface QuickSwitcherActions {
   /** Opens a channel or conversation; the title bar closes the switcher. */
@@ -53,6 +58,11 @@ export interface QuickSwitcherActions {
    * closes the switcher and shows the search results.
    */
   readonly onSearchWorkspace: (query: string) => void;
+  /**
+   * Opens Browse channels; the title bar closes the switcher. Left out for
+   * who may not browse (a guest), and the switcher then never offers it.
+   */
+  readonly onBrowseChannels?: (() => void) | undefined;
 }
 
 /**
@@ -139,6 +149,7 @@ function QuickSwitcher({
   onMessagePerson,
   pending = false,
   onSearchWorkspace,
+  onBrowseChannels,
 }: QuickSwitcherActions & {
   accountId: string;
   workspaceId: string;
@@ -174,6 +185,7 @@ function QuickSwitcher({
   );
   const needle = switcherNeedle(query)?.text ?? "";
   const searchable = canSearchWorkspace(query);
+  const browsable = onBrowseChannels !== undefined && offersBrowseChannels(query);
 
   const searchWorkspace = (text: string) => {
     if (!canSearchWorkspace(text)) {
@@ -191,6 +203,10 @@ function QuickSwitcher({
     }
     if (value === searchAllValue) {
       searchWorkspace(query);
+      return;
+    }
+    if (value === browseChannelsValue) {
+      onBrowseChannels?.();
       return;
     }
     const item = items.get(value);
@@ -297,6 +313,24 @@ function QuickSwitcher({
               ))}
             </CommandGroup>
           ))}
+          {browsable ? (
+            <CommandGroup>
+              <CommandGroupLabel>Actions</CommandGroupLabel>
+              <CommandItem
+                value={browseChannelsValue}
+                label={browseChannelsLabel}
+                className="gap-2"
+              >
+                <CompassIcon
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  <Highlighted segments={matchSegments(browseChannelsLabel, needle)} />
+                </span>
+              </CommandItem>
+            </CommandGroup>
+          ) : null}
           {searchable ? (
             <CommandGroup>
               <CommandItem

@@ -135,8 +135,10 @@ describe("the channel routes", () => {
           assert.deepStrictEqual(yield* channelNames(general), ["general"]);
 
           const design = yield* createChannel(team, team.linus, "design", "public");
+          // `channelDetails.test.ts` checks when and by whom.
+          const { createdAt: _at, ...designFields } = design;
           assert.deepStrictEqual(
-            { ...design, id: "" },
+            { ...designFields, id: "" },
             {
               _tag: "Channel",
               id: "",
@@ -149,6 +151,9 @@ describe("the channel routes", () => {
               isFavorite: false,
               slack: null,
               messageRetention: { own: null, keep: "forever" },
+              description: null,
+              archivedAt: null,
+              createdByName: "Linus",
             },
           );
 

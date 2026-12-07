@@ -166,6 +166,10 @@ describe("general", () => {
             isFavorite: false,
             slack: null,
             messageRetention: { own: null, keep: "forever" },
+            description: null,
+            archivedAt: null,
+            createdAt: listed[0]?.createdAt ?? new Date(0),
+            createdByName: "Ada",
           });
         }),
       ),
@@ -522,8 +526,10 @@ describe("createChannel", () => {
               name,
               visibility: "private",
             });
+            // `channelDetails.test.ts` checks when and by whom.
+            const { createdAt: _at, createdByName: _by, ...rest } = created;
             assert.deepStrictEqual(
-              { ...created, id: "" },
+              { ...rest, id: "" },
               {
                 id: "",
                 name,
@@ -535,6 +541,8 @@ describe("createChannel", () => {
                 isFavorite: false,
                 slack: null,
                 messageRetention: { own: null, keep: "forever" },
+                description: null,
+                archivedAt: null,
               },
             );
           }

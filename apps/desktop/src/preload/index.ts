@@ -241,8 +241,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.selectChannel, { accountId, workspaceId, channelId }),
   viewChannel: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.viewChannel, { accountId, workspaceId, channelId }),
-  createChannel: (accountId, workspaceId, name, visibility) =>
-    ipcRenderer.invoke(IpcChannel.createChannel, { accountId, workspaceId, name, visibility }),
+  createChannel: (accountId, workspaceId, name, visibility, description) =>
+    ipcRenderer.invoke(IpcChannel.createChannel, {
+      accountId,
+      workspaceId,
+      name,
+      visibility,
+      ...(description === undefined || description === null ? {} : { description }),
+    }),
   createSharedChannel: (accountId, workspaceId, name, visibility, recipientEmail) =>
     ipcRenderer.invoke(IpcChannel.createSharedChannel, {
       accountId,

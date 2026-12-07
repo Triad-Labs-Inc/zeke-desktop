@@ -19,6 +19,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openBrowseChannels,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -246,11 +247,9 @@ describe("The sidebar's direct messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(
-      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
-    const list = within(dialog).getByRole("list", { name: "Public channels" });
+    const page = await openBrowseChannels(user);
+    const list = within(page).getByRole("list", { name: "All channels" });
+    // Only #general and #design: neither the notes, the group, nor the DM.
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     expect(list.textContent).not.toContain("Grace");
   });

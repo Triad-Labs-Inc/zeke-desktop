@@ -561,6 +561,19 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ) STRICT;
     `);
   },
+  (database) => {
+    // A channel's details beside its name (`ChannelView.description`,
+    // `archivedAt`, `createdAt`, `createdByName`), as one JSON object of
+    // the encoded fields (`channelDetails.ts`), NULL for none; so a start
+    // offline keeps Browse channels' descriptions and archived channels
+    // out of the sidebar.
+    //
+    // Runs and the send queue are kept: existing rows leave `details` NULL
+    // until the next channel list load fills them.
+    database.exec(`
+      ALTER TABLE channels ADD COLUMN details TEXT;
+    `);
+  },
 ];
 
 /**

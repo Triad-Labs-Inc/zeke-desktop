@@ -1,4 +1,5 @@
 import { canJoinChannel } from "@zeke/shared/workspacePermissions";
+import { isArchivedChannel } from "../lib/channelDirectory.ts";
 import { type ConversationEntry, otherOfOneToOne } from "../lib/conversations.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -24,10 +25,12 @@ export function ReadingBar({
   channel: ChannelEntry;
   channels: ChannelsController;
 }) {
+  const archived = isArchivedChannel(channel);
   const mayJoin = canJoinChannel({
     kind: "channel",
     role: entry.workspace.role,
     visibility: channel.visibility,
+    isArchived: archived,
   });
   return (
     <div className="shrink-0 px-6 pb-7">
@@ -40,11 +43,17 @@ export function ReadingBar({
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="text-[13.5px]/[18px] font-semibold wrap-anywhere">
-            You are previewing #{channel.name}
+            {archived
+              ? `You are viewing archived #${channel.name}`
+              : `You are previewing #${channel.name}`}
           </p>
           {mayJoin ? (
             <p className="text-xs/5 text-muted-foreground">
               Join this public channel to post messages, react, and get unread updates.
+            </p>
+          ) : archived ? (
+            <p className="text-xs/5 text-muted-foreground">
+              This channel is archived and read-only.
             </p>
           ) : null}
         </div>

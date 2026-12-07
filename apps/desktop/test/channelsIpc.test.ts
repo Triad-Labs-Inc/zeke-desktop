@@ -115,6 +115,40 @@ describe("Channels IPC handlers", () => {
     }),
   );
 
+  it.effect("send a channel's description trimmed, none when blank, and refuse a long one", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          const onScreen = { accountId: ada.id, workspaceId: engine, visibility: "public" };
+          yield* handlers[IpcChannel.createChannel]({
+            ...onScreen,
+            name: "ideas",
+            description: "  Plans for later  ",
+          });
+          yield* handlers[IpcChannel.createChannel]({
+            ...onScreen,
+            name: "lounge",
+            description: "   ",
+          });
+          yield* handlers[IpcChannel.createChannel]({
+            ...onScreen,
+            name: "essays",
+            description: "x".repeat(251),
+          });
+          yield* handlers[IpcChannel.createChannel]({ ...onScreen, name: "notes", description: 7 });
+        }),
+      );
+      assert.deepStrictEqual(
+        writes(world).map((request): unknown => JSON.parse(request.body ?? "null")),
+        [
+          { name: "ideas", visibility: "public", description: "Plans for later" },
+          { name: "lounge", visibility: "public" },
+        ],
+      );
+    }),
+  );
+
   it.effect("view a public channel from Browse, and nothing else", () =>
     Effect.gen(function* () {
       const { world, engine, routes } = adaWorld();

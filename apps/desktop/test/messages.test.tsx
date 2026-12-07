@@ -24,6 +24,7 @@ import {
   graceAccount,
   installDialogShims,
   openAccountsSettings,
+  openBrowseChannels,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -2197,7 +2198,7 @@ describe("Reading a channel without joining it", () => {
     await waitFor(() => expect(button.hasAttribute("data-pending")).toBe(false));
   });
 
-  it("is opened from Browse channels with View", async () => {
+  it("is opened from Browse channels with Preview", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
@@ -2209,17 +2210,14 @@ describe("Reading a channel without joining it", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
-    await user.click(await within(sidebar).findByRole("button", { name: "Browse channels" }));
-    const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
-    expect(within(dialog).getByRole("button", { name: "Join #lounge" })).toBeTruthy();
-    expect(within(dialog).queryByRole("button", { name: "View #design" })).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "View #lounge" }));
+    const page = await openBrowseChannels(user);
+    expect(within(page).getByRole("button", { name: "Join #lounge" })).toBeTruthy();
+    expect(within(page).queryByRole("button", { name: "Preview #design" })).toBeNull();
+    await user.click(within(page).getByRole("button", { name: "Preview #lounge" }));
     expect(zeke.channelCalls.at(-1)).toEqual({
       name: "viewChannel",
       arguments: [adaAccount.id, engineId, lounge.id],
     });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("heading", { level: 1, name: "lounge" })).toBeTruthy();
     expect(main().textContent).toContain("You are previewing #lounge");
   });

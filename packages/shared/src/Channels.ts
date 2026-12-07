@@ -1,5 +1,9 @@
 import { Schema } from "effect";
-import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
+import {
+  channelDescriptionMaxLength,
+  channelNameMaxLength,
+  channelNamePattern,
+} from "./channelNames.ts";
 import { slackHistoryFailures, slackHistoryWaitings } from "./slackHistoryFailures.ts";
 import { slackSharedInviteStatuses } from "./slackSharedChannels.ts";
 import { RetentionChoice, WorkspaceRole, workspacePath } from "./Workspaces.ts";
@@ -59,6 +63,16 @@ export const ChannelName = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(channelNameMaxLength),
   Schema.isPattern(channelNamePattern),
+);
+
+/**
+ * A channel description as people type it. Decoding trims the spaces
+ * around it, then allows up to {@link channelDescriptionMaxLength}
+ * characters; the server saves a blank one as none
+ * (`normalizeChannelDescription`).
+ */
+export const ChannelDescription = Schema.Trim.check(
+  Schema.isMaxLength(channelDescriptionMaxLength),
 );
 
 /**
@@ -204,6 +218,21 @@ export const Channel = Schema.TaggedStruct("Channel", {
       keep: RetentionChoice,
     }),
   ),
+  /**
+   * What it is for, in a line, or `null` for none. Optional, like the
+   * fields below, so an answer from a server before it still reads, and an
+   * app before it ignores it.
+   */
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * When it was archived, or `null` while it is active. Nobody joins an
+   * archived channel; Browse channels lists it under Archived.
+   */
+  archivedAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  /** When it was created. */
+  createdAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /** The name of who created it, or `null` once their account is gone. Never their id or email. */
+  createdByName: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type Channel = typeof Channel.Type;
@@ -380,6 +409,8 @@ export type ChannelMemberList = typeof ChannelMemberList.Type;
 export const CreateChannelRequest = Schema.Struct({
   name: ChannelName,
   visibility: ChannelVisibility,
+  /** Optional, so an app before it still creates channels; blank is saved as none. */
+  description: Schema.optionalKey(Schema.NullOr(ChannelDescription)),
 });
 
 export type CreateChannelRequest = typeof CreateChannelRequest.Type;

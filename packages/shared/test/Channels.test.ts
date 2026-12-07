@@ -4,6 +4,7 @@ import {
   AddChannelMemberRequest,
   Channel,
   ChannelList,
+  channelDescriptionMaxLength,
   ChannelMemberList,
   channelMemberPath,
   channelMembersPath,
@@ -17,6 +18,7 @@ import {
   isChannelName,
   joinChannelPath,
   leaveChannelPath,
+  normalizeChannelDescription,
   PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
@@ -113,6 +115,74 @@ describe("the channel request bodies", () => {
       yield* fails(add({ userId: "" }));
       yield* fails(add({}));
     }),
+  );
+});
+
+describe("a channel's description", () => {
+  it.effect("is optional on create, trimmed, and at most the limit after trimming", () =>
+    Effect.gen(function* () {
+      const create = Schema.decodeUnknownEffect(CreateChannelRequest);
+      assert.notProperty(yield* create({ name: "design", visibility: "public" }), "description");
+      assert.deepStrictEqual(
+        yield* create({ name: "design", visibility: "public", description: "  Specs  " }),
+        { name: "design", visibility: "public", description: "Specs" },
+      );
+      assert.strictEqual(
+        (yield* create({ name: "design", visibility: "public", description: null })).description,
+        null,
+      );
+      const longest = "x".repeat(channelDescriptionMaxLength);
+      assert.strictEqual(
+        (yield* create({ name: "design", visibility: "public", description: ` ${longest} ` }))
+          .description,
+        longest,
+      );
+      yield* fails(create({ name: "design", visibility: "public", description: `${longest}x` }));
+      yield* fails(create({ name: "design", visibility: "public", description: 42 }));
+    }),
+  );
+
+  it("is saved trimmed, and blank as none", () => {
+    assert.strictEqual(normalizeChannelDescription(undefined), null);
+    assert.strictEqual(normalizeChannelDescription(null), null);
+    assert.strictEqual(normalizeChannelDescription("   "), null);
+    assert.strictEqual(normalizeChannelDescription(" Specs and reviews "), "Specs and reviews");
+  });
+
+  it.effect(
+    "and the other new channel fields read back, and an older server's answer still reads",
+    () =>
+      Effect.gen(function* () {
+        const decode = Schema.decodeUnknownEffect(Channel);
+        const encoded = {
+          _tag: "Channel",
+          id: channelId,
+          name: "design",
+          visibility: "public",
+          isGeneral: false,
+          isInChannel: false,
+          isCreator: false,
+          memberCount: 2,
+          description: "Specs",
+          archivedAt: "2026-11-30T09:00:00.000Z",
+          createdAt: "2026-11-01T09:00:00.000Z",
+          createdByName: null,
+        } as const;
+        const decoded = yield* decode(encoded);
+        assert.strictEqual(decoded.description, "Specs");
+        assert.strictEqual(decoded.createdByName, null);
+        assert.deepStrictEqual(yield* Schema.encodeEffect(Channel)(decoded), encoded);
+        const {
+          description: _description,
+          archivedAt: _archivedAt,
+          createdAt: _createdAt,
+          createdByName: _createdByName,
+          ...older
+        } = encoded;
+        const fromOlder = yield* decode(older);
+        assert.notProperty(fromOlder, "archivedAt");
+        assert.notProperty(fromOlder, "description");
+      }),
   );
 });
 

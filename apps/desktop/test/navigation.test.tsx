@@ -490,8 +490,9 @@ describe("Search", () => {
     const user = userEvent.setup();
     await waitFor(() => expect(currentChannel()).toBe("general"));
     const { dialog } = await openSearch(user);
-    // Nothing visited yet but the channel on screen: the rest of the workspace.
-    expect(matchNames(dialog)).toEqual(["#design", "#ideas", "Grace Hopper"]);
+    // Nothing visited yet but the channel on screen: the rest of the workspace,
+    // then the Browse channels action.
+    expect(matchNames(dialog)).toEqual(["#design", "#ideas", "Grace Hopper", "Browse channels"]);
     await user.keyboard("{ArrowDown}");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(currentChannel()).toBe("ideas"));
@@ -512,7 +513,7 @@ describe("Search", () => {
 
     ({ field, dialog } = await openSearch(user));
     expect(field).toHaveProperty("value", "");
-    expect(matchNames(dialog)).toHaveLength(3);
+    expect(matchNames(dialog)).toHaveLength(4);
     await user.type(field, "gra");
     await user.keyboard("{Escape}");
     await waitFor(() =>
@@ -671,5 +672,35 @@ describe("A notification's click", () => {
     act(() => zeke.pushMessages(revealing("d-grace", 3)));
     await waitFor(() => expect(currentChannel()).toMatch(/Grace Hopper/));
     expect(isCurrent(placeButton("DMs"))).toBe(true);
+  });
+});
+
+const browseRow = () => within(sidebar()).getByRole("button", { name: /^Browse channels/ });
+
+describe("Browse channels", () => {
+  it("opens from Search, marks its sidebar row, and Back returns to the channel", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+    const { field, dialog } = await openSearch(user);
+    await user.type(field, "browse");
+    expect(matchNames(dialog)).toEqual(["Browse channels"]);
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("main", { name: "Browse channels" })).toBeTruthy();
+    expect(isCurrent(browseRow())).toBe(true);
+    await user.click(backButton());
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+    expect(isCurrent(browseRow())).toBe(false);
+    await user.click(forwardButton());
+    expect(await screen.findByRole("main", { name: "Browse channels" })).toBeTruthy();
+  });
+
+  it("is not offered in Search for a person query", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    const { field, dialog } = await openSearch(user);
+    await user.type(field, "@gr");
+    expect(matchNames(dialog)).not.toContain("Browse channels");
   });
 });

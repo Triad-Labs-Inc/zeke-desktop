@@ -30,6 +30,7 @@ import { JoinDialog } from "./join.tsx";
 import { AccountMenu } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
 import { AttachmentsProvider } from "./attachments-provider.tsx";
+import { CreateChannelProvider } from "./create-channel-provider.tsx";
 import { MessageFilesProvider } from "./message-files-provider.tsx";
 import { MainArea } from "./main-area.tsx";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
@@ -188,143 +189,150 @@ export function AppShell() {
   }
   return (
     <CustomEmojiContext value={customEmoji.set}>
-      <div className="flex h-screen flex-col overflow-hidden">
-        <TitleBar
-          workspaces={workspaces}
-          channels={channels}
-          unread={unread}
-          pages={pages}
-          onSearchWorkspace={pages.openSearch}
-        />
-        <div className="flex min-h-0 flex-1">
-          <Rail
-            accounts={accounts}
+      <CreateChannelProvider
+        entry={selectedEntry}
+        channels={channels}
+        pages={pages}
+        slack={slack}
+        fallbackFocus={() => workspaceSidebar.current}
+      >
+        <div className="flex h-screen flex-col overflow-hidden">
+          <TitleBar
             workspaces={workspaces}
-            messages={messages}
-            pages={pages}
-            settings={settings}
-            updates={updates}
-            appearance={appearance}
-            notificationSettings={notificationSettings}
+            channels={channels}
             unread={unread}
-            inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
-            onJoinWithCode={() => {
-              if (canvasScreen !== null) {
-                settings.close();
-              }
-              pasteInvite();
-            }}
-            onWorkspaceChosen={freshSignIn.dismiss}
+            pages={pages}
+            onSearchWorkspace={pages.openSearch}
           />
-          <div
-            className={directoryColumn ? directoryColumnClass : sidebarColumnClass}
-            style={directoryColumn ? undefined : { width: sidebarWidth.width }}
-          >
-            <Sidebar
-              ref={workspaceSidebar}
-              hidden={settingsOpen}
+          <div className="flex min-h-0 flex-1">
+            <Rail
+              accounts={accounts}
               workspaces={workspaces}
-              channels={channels}
+              messages={messages}
               pages={pages}
-              live={live}
-              unread={unread}
-              slack={slack}
-              threads={threads}
-              inbox={inbox}
+              settings={settings}
+              updates={updates}
+              appearance={appearance}
               notificationSettings={notificationSettings}
+              unread={unread}
+              inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
+              onJoinWithCode={() => {
+                if (canvasScreen !== null) {
+                  settings.close();
+                }
+                pasteInvite();
+              }}
+              onWorkspaceChosen={freshSignIn.dismiss}
             />
+            <div
+              className={directoryColumn ? directoryColumnClass : sidebarColumnClass}
+              style={directoryColumn ? undefined : { width: sidebarWidth.width }}
+            >
+              <Sidebar
+                ref={workspaceSidebar}
+                hidden={settingsOpen}
+                workspaces={workspaces}
+                channels={channels}
+                pages={pages}
+                live={live}
+                unread={unread}
+                threads={threads}
+                inbox={inbox}
+                notificationSettings={notificationSettings}
+              />
+              {settingsOpen ? (
+                <SettingsSidebar
+                  ref={settingsSidebar}
+                  section={settingsSection}
+                  settings={settings}
+                  workspaces={workspaces}
+                  updates={updates}
+                />
+              ) : null}
+              <SidebarFoot
+                // The DMs column has no side padding of its own; Home's and
+                // Settings' do, which the foot's hairline runs through.
+                className={directoryColumn ? "px-2" : "-mx-2 px-2"}
+                entry={selectedEntry}
+                live={live}
+                updates={updates}
+                releaseNotes={releaseNotes}
+                hasDrafts={messages.hasDrafts}
+                onSeeWhatsNew={() => settings.open("updates", "release-notes")}
+                focusWhenGone={() =>
+                  workspaceSidebar.current?.hidden === false
+                    ? workspaceSidebar.current
+                    : settingsSidebar.current
+                }
+              />
+              {directoryColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
+            </div>
+            <div hidden={settingsOpen} className="flex min-w-0 flex-1">
+              {/* Its own state, so an upload's progress renders only the message boxes. */}
+              <AttachmentsProvider>
+                {/* Its own state too, so a download's progress or the large view renders no row. */}
+                <MessageFilesProvider messagesView={messages.view}>
+                  <ComposerChoicesContext value={composerChoices}>
+                    <SlackInviteContext value={inviteFromSlack}>
+                      <OpenSettingsContext value={settings.open}>
+                        <MainArea
+                          accounts={accounts}
+                          workspaces={workspaces}
+                          members={members}
+                          channels={channels}
+                          messages={messages}
+                          live={live}
+                          unread={unread}
+                          inbox={inbox}
+                          pages={pages}
+                          slack={slack}
+                          coveredBySettings={settingsOpen}
+                          openSlackSettings={() => settings.open("slack")}
+                          openNotificationSettings={() => settings.open("notifications")}
+                          notices={outlivedNotices}
+                        />
+                      </OpenSettingsContext>
+                    </SlackInviteContext>
+                  </ComposerChoicesContext>
+                </MessageFilesProvider>
+              </AttachmentsProvider>
+            </div>
             {settingsOpen ? (
-              <SettingsSidebar
-                ref={settingsSidebar}
+              <SettingsPage
                 section={settingsSection}
                 settings={settings}
-                workspaces={workspaces}
+                accounts={accounts}
+                messages={messages}
+                appearance={appearance}
                 updates={updates}
+                releaseNotes={releaseNotes}
+                notificationSettings={notificationSettings}
+                unread={unread}
+                slack={slack}
+                workspaces={workspaces}
+                members={members}
+                channels={channels}
+                customEmoji={customEmoji}
               />
             ) : null}
-            <SidebarFoot
-              // The DMs column has no side padding of its own; Home's and
-              // Settings' do, which the foot's hairline runs through.
-              className={directoryColumn ? "px-2" : "-mx-2 px-2"}
-              entry={selectedEntry}
-              live={live}
-              updates={updates}
-              releaseNotes={releaseNotes}
-              hasDrafts={messages.hasDrafts}
-              onSeeWhatsNew={() => settings.open("updates", "release-notes")}
-              focusWhenGone={() =>
-                workspaceSidebar.current?.hidden === false
-                  ? workspaceSidebar.current
-                  : settingsSidebar.current
-              }
-            />
-            {directoryColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
           </div>
-          <div hidden={settingsOpen} className="flex min-w-0 flex-1">
-            {/* Its own state, so an upload's progress renders only the message boxes. */}
-            <AttachmentsProvider>
-              {/* Its own state too, so a download's progress or the large view renders no row. */}
-              <MessageFilesProvider messagesView={messages.view}>
-                <ComposerChoicesContext value={composerChoices}>
-                  <SlackInviteContext value={inviteFromSlack}>
-                    <OpenSettingsContext value={settings.open}>
-                      <MainArea
-                        accounts={accounts}
-                        workspaces={workspaces}
-                        members={members}
-                        channels={channels}
-                        messages={messages}
-                        live={live}
-                        unread={unread}
-                        inbox={inbox}
-                        pages={pages}
-                        slack={slack}
-                        coveredBySettings={settingsOpen}
-                        openSlackSettings={() => settings.open("slack")}
-                        openNotificationSettings={() => settings.open("notifications")}
-                        notices={outlivedNotices}
-                      />
-                    </OpenSettingsContext>
-                  </SlackInviteContext>
-                </ComposerChoicesContext>
-              </MessageFilesProvider>
-            </AttachmentsProvider>
-          </div>
-          {settingsOpen ? (
-            <SettingsPage
-              section={settingsSection}
-              settings={settings}
+          {/*
+           * Suppress JoinDialog only when Settings was opened over an existing
+           * onboarding invite or paste card (so Back returns to it untouched).
+           * A new invite link arriving while Settings is open still opens here.
+           */}
+          {settingsOpen &&
+          (hideJoinOverSettings || (canvasScreen !== null && invite === null)) ? null : (
+            <JoinDialog
               accounts={accounts}
-              messages={messages}
-              appearance={appearance}
-              updates={updates}
-              releaseNotes={releaseNotes}
-              notificationSettings={notificationSettings}
-              unread={unread}
-              slack={slack}
               workspaces={workspaces}
-              members={members}
-              channels={channels}
-              customEmoji={customEmoji}
+              join={join}
+              pasting={pastingInvite}
+              onPastingChange={setPastingInvite}
             />
-          ) : null}
+          )}
         </div>
-        {/*
-         * Suppress JoinDialog only when Settings was opened over an existing
-         * onboarding invite or paste card (so Back returns to it untouched).
-         * A new invite link arriving while Settings is open still opens here.
-         */}
-        {settingsOpen &&
-        (hideJoinOverSettings || (canvasScreen !== null && invite === null)) ? null : (
-          <JoinDialog
-            accounts={accounts}
-            workspaces={workspaces}
-            join={join}
-            pasting={pastingInvite}
-            onPastingChange={setPastingInvite}
-          />
-        )}
-      </div>
+      </CreateChannelProvider>
     </CustomEmojiContext>
   );
 }

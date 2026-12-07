@@ -4,6 +4,7 @@ import {
   type AddConversationPeopleAnswerEncoded,
   AddConversationPeopleHistory,
   ChannelId,
+  ChannelDescription,
   ChannelName,
   ChannelsView,
   type ChannelsViewEncoded,
@@ -42,7 +43,12 @@ const UserId = AccountId;
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(onWorkspace));
 const decodeChannel = Schema.decodeUnknownOption(Schema.Struct(onChannel));
 const decodeCreate = Schema.decodeUnknownOption(
-  Schema.Struct({ ...onWorkspace, name: ChannelName, visibility: ChannelVisibility }),
+  Schema.Struct({
+    ...onWorkspace,
+    name: ChannelName,
+    visibility: ChannelVisibility,
+    description: Schema.optionalKey(ChannelDescription),
+  }),
 );
 const decodeCreateShared = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -129,7 +135,13 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
         ),
     ),
     [IpcChannel.createChannel]: withRequest(decodeCreate, "a new channel", (request) =>
-      channels.create(request.accountId, request.workspaceId, request.name, request.visibility),
+      channels.create(
+        request.accountId,
+        request.workspaceId,
+        request.name,
+        request.visibility,
+        request.description,
+      ),
     ),
     [IpcChannel.createSharedChannel]: withRequest(
       decodeCreateShared,

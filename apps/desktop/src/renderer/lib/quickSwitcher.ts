@@ -376,3 +376,25 @@ export const canSearchWorkspace = (query: string) => {
   const trimmed = query.trim();
   return trimmed !== "" && trimmed.length <= searchMaxQueryLength;
 };
+
+/** What the switcher's Browse channels action says, and what typing matches. */
+export const browseChannelsLabel = "Browse channels";
+
+/**
+ * Whether the switcher offers Browse channels for `query`, to whoever may
+ * browse: with nothing typed, after a lone `#`, and while what is typed
+ * matches its words ("browse", "chan"). Never for `@` (people) or a query
+ * of search operators.
+ */
+export function offersBrowseChannels(query: string): boolean {
+  if (query.trim() === "") {
+    return true;
+  }
+  const needle = switcherNeedle(query);
+  if (needle === null || needle.scope === "people") {
+    return false;
+  }
+  return needle.text === ""
+    ? needle.scope === "channels"
+    : matchRank(browseChannelsLabel, needle.text) > 0;
+}

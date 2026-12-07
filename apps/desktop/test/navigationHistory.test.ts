@@ -25,6 +25,7 @@ const home = (channelId: string | null): Location => ({ place: "home", channelId
 const dms = (channelId: string | null): Location => ({ place: "dms", channelId });
 const inbox: Location = { place: "inbox", channelId: null };
 const members: Location = { place: "members", channelId: null };
+const browseChannels: Location = { place: "browse-channels", channelId: null };
 
 const visitAll = (locations: ReadonlyArray<Location>, from: NavigationHistory = emptyHistory) =>
   locations.reduce(visit, from);
@@ -61,6 +62,16 @@ describe("visit", () => {
     expect(history.entries).toHaveLength(historyLimit);
     expect(history.entries[0]).toEqual(home("c-10"));
     expect(currentLocation(history)).toEqual(home(`c-${historyLimit + 9}`));
+  });
+});
+
+describe("Browse channels", () => {
+  it("is a stop of its own, which Back leaves and Forward returns to", () => {
+    const history = visitAll([home("c-general"), browseChannels, home("c-design")]);
+    expect(history.entries).toEqual([home("c-general"), browseChannels, home("c-design")]);
+    expect(currentLocation(back(history))).toEqual(browseChannels);
+    expect(currentLocation(forward(back(back(history))))).toEqual(browseChannels);
+    expect(history.recents).toContainEqual(browseChannels);
   });
 });
 

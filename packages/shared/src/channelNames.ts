@@ -60,3 +60,21 @@ export const channelNameFromSlack = (slackName: string) => {
     .slice(0, channelNameMaxLength);
   return isChannelName(shaped) ? shaped : "slack-channel";
 };
+
+/**
+ * The longest channel description, counted as JavaScript string length
+ * after the spaces around it are trimmed. The `channels` CHECK in
+ * `packages/db/src/schema.ts` holds the same number; change both together.
+ */
+export const channelDescriptionMaxLength = 250;
+
+/**
+ * A channel description as it is saved: the spaces around it trimmed, and
+ * `null` for nothing at all (left out, blank, or only spaces). The server
+ * applies it to every description it receives; the window uses it to
+ * count what is left as people type.
+ */
+export const normalizeChannelDescription = (raw: string | null | undefined): string | null => {
+  const trimmed = raw?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+};

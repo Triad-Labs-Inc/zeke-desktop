@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isChangedParent, makeMessageRows } from "./cacheMessages.ts";
 import { cacheLayoutVersion, migrations } from "./cacheMigrations.ts";
+import { detailsColumnOf, detailsOfColumn } from "./channelDetails.ts";
 import {
   CacheFileUnusable,
   inTransaction,
@@ -484,7 +485,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     channels: database.prepare(
       `SELECT channel_id AS id, name, visibility, is_general AS isGeneral,
          is_in_channel AS isInChannel, is_creator AS isCreator, member_count AS memberCount,
-         is_favorite AS isFavorite, conversation, slack, message_retention AS messageRetention
+         is_favorite AS isFavorite, conversation, slack, message_retention AS messageRetention,
+         details
        FROM channels WHERE workspace_id = ? ORDER BY position`,
     ),
     runsOf: database.prepare(
@@ -525,14 +527,15 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     saveChannel: database.prepare(
       `INSERT INTO channels (channel_id, workspace_id, position, name, visibility, is_general,
          is_in_channel, is_creator, member_count, run_id, conversation, slack, message_retention,
-         is_favorite)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         is_favorite, details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (channel_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, visibility = excluded.visibility,
          is_general = excluded.is_general, is_in_channel = excluded.is_in_channel,
          is_creator = excluded.is_creator, member_count = excluded.member_count,
          conversation = excluded.conversation, slack = excluded.slack,
-         message_retention = excluded.message_retention, is_favorite = excluded.is_favorite
+         message_retention = excluded.message_retention, is_favorite = excluded.is_favorite,
+         details = excluded.details
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare(
@@ -744,8 +747,10 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     decodeChannels(
       statements.channels
         .all(workspaceId)
-        .map(({ slack, messageRetention, isFavorite, ...row }) => ({
+        .map(({ slack, messageRetention, isFavorite, details, ...row }) => ({
           ...row,
+          // NULL: a conversation, or not said; the view leaves them out.
+          ...detailsOfColumn(jsonColumn(details)),
           // NULL: not said (a row from before favorites); the view leaves it out.
           ...(isFavorite === null || isFavorite === undefined
             ? {}
@@ -1021,6 +1026,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
               ? null
               : JSON.stringify(channel.messageRetention),
             channel.isFavorite === undefined ? null : channel.isFavorite ? 1 : 0,
+            detailsColumnOf(channel),
           );
         }
         return removed;

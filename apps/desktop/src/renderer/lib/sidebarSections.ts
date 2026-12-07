@@ -1,4 +1,5 @@
 import { conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { isArchivedChannel } from "./channelDirectory.ts";
 import { type ConversationEntry, isConversation } from "./conversations.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 
@@ -187,7 +188,7 @@ export interface SidebarInput {
   /** The person's list, as the channels view holds it. */
   readonly channels: ReadonlyArray<ChannelEntry>;
   readonly viewerId: string;
-  /** The channel on screen, which every filter keeps; `null` for none. */
+  /** The channel on screen, which every filter keeps, archived or not; `null` for none. */
   readonly selectedId: string | null;
   readonly filter: SidebarFilter;
   readonly unreadOf: (channelId: string) => RowUnread;
@@ -205,6 +206,10 @@ export function sidebarSections(input: SidebarInput): ReadonlyArray<SidebarSecti
   const passes = (channel: ChannelEntry) => {
     if (channel.id === selectedId) {
       return true;
+    }
+    // Browse channels lists an archived channel under Archived.
+    if (isArchivedChannel(channel)) {
+      return false;
     }
     const unread = unreadOf(channel.id);
     return (filter.showMuted || !unread.muted) && (!filter.unreadsOnly || isUnreadRow(unread));
