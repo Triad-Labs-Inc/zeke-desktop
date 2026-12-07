@@ -89,7 +89,7 @@ describe("The first page", () => {
       accountId: ada,
       workspaceId: "w-engine",
       load: 1,
-      unreadsOnly: false,
+      query: { unreadsOnly: false },
       limit: 30,
       before: undefined,
     });
@@ -175,13 +175,13 @@ describe("The Unreads switch", () => {
   it("starts the list over with the filter, keeping the dot", () => {
     const loaded = loadedWith([thread(m(1))]);
     const unreads = withUnreadsOnly(loaded, true);
-    expect(unreads.unreadsOnly).toBe(true);
+    expect(unreads.query.unreadsOnly).toBe(true);
     expect(unreads.items).toEqual([]);
     expect(unreads.status).toBe("idle");
     expect(unreads.hasUnread).toBe(true);
     expect(withUnreadsOnly(unreads, true)).toBe(unreads);
     const [started] = startFirstPage(unreads, 1);
-    expect(started.unreadsOnly).toBe(true);
+    expect(started.query.unreadsOnly).toBe(true);
   });
 
   it("never shows a first page asked for before it was switched", () => {

@@ -1,6 +1,8 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { isThreadPicked } from "../lib/followedThreads.ts";
 import type { ReactNode } from "react";
+import { markReadRequestOf } from "../lib/inboxItems.ts";
+import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
@@ -11,14 +13,18 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
-import { ChannelPage } from "./channel-page.tsx";
+import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
 
 /**
  * The main column: the selected workspace's members page, its Inbox, or
  * its selected channel's page, as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
- * picked there (`ThreadsPane`, through the channel page). Without a usable account or a selected
+ * picked there (`ThreadsPane`, through the channel page); in the Inbox,
+ * the item picked there (`InboxPane`, through the channel page). Only a
+ * thread opened there counts as seen: a channel's list opened from the
+ * Inbox is not marked read behind the person's back, which Mark read does.
+ * Without a usable account or a selected
  * workspace the window shows the onboarding canvas (`onboardingScreen`), so this column
  * is then only an empty header under Settings.
  */
@@ -30,6 +36,7 @@ export function MainArea({
   messages,
   live,
   unread,
+  inbox,
   pages,
   slack,
   coveredBySettings,
@@ -45,6 +52,8 @@ export function MainArea({
   live: LiveViewEncoded | undefined;
   /** What is unread, for the "NEW" line in the channel on screen. */
   unread: UnreadViewEncoded | undefined;
+  /** The Inbox, for the item picked there and its Mark read. */
+  inbox: InboxController;
   pages: WorkspacePageController;
   /** The selected workspace's Slack connection: a synced channel's text box needs the person's own. */
   slack: SlackController;
@@ -61,12 +70,17 @@ export function MainArea({
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = hasUsableAccount(accounts.view);
   const showsWorkspace = signedIn && selected !== undefined;
-  // In the Threads view only the picked thread is on screen, once open.
+  // In the Threads view and the Inbox only the picked thread is on
+  // screen, once open — or a thread opened from a main-list Inbox item.
   const shownChannel = messages.view?.channel;
   const openThread = shownChannel?.thread;
+  const inboxSideThread =
+    pages.page === "inbox" &&
+    pages.inboxPick !== null &&
+    pages.inboxPick.choice.target.parentMessageId === null &&
+    shownChannel?.channelId === pages.inboxPick.choice.target.channelId;
   const threadShown =
     showsWorkspace &&
-    pages.page === "threads" &&
     !coveredBySettings &&
     shownChannel !== null &&
     shownChannel !== undefined &&
@@ -74,10 +88,11 @@ export function MainArea({
     shownChannel.workspaceId === selected.workspace.id &&
     openThread !== null &&
     openThread !== undefined &&
-    isThreadPicked(
-      { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
-      pages.thread,
-    );
+    (inboxSideThread ||
+      isThreadPicked(
+        { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
+        pages.pickedThread,
+      ));
   useReportShownPage(
     showsWorkspace && pages.page === "channel" && !coveredBySettings
       ? "channel"
@@ -88,6 +103,28 @@ export function MainArea({
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
   if (signedIn && selected !== undefined) {
+    const accountId = selected.accountId;
+    const workspaceId = selected.workspace.id;
+    /** Brings a message of the channel's main list into view, once its page shows. */
+    const revealInChannel = (channelId: string, messageId: string) =>
+      window.zeke
+        .revealThreadParent(accountId, workspaceId, channelId, messageId)
+        .catch((error: unknown) => console.error("Could not show the message", error));
+    const channelPage = (view: ChannelPageView) => (
+      <ChannelPage
+        entry={selected}
+        channels={channels}
+        members={members}
+        messages={messages}
+        live={live}
+        unread={unread}
+        pages={pages}
+        slack={slack}
+        onOpenSlackSettings={openSlackSettings}
+        notices={notices}
+        view={view}
+      />
+    );
     switch (pages.page) {
       case "pick-conversation":
         return (
@@ -97,58 +134,45 @@ export function MainArea({
             notices={notices}
           />
         );
-      case "inbox":
-        return (
-          <QuietPage
-            title="Inbox"
-            line="Mentions and replies to your threads will collect here."
-            notices={notices}
-          />
-        );
       case "channel":
-        return (
-          <ChannelPage
-            entry={selected}
-            channels={channels}
-            members={members}
-            messages={messages}
-            live={live}
-            unread={unread}
-            pages={pages}
-            slack={slack}
-            onOpenSlackSettings={openSlackSettings}
-            notices={notices}
-          />
-        );
+        return channelPage({ kind: "channel" });
       case "threads":
-        return (
-          <ChannelPage
-            entry={selected}
-            channels={channels}
-            members={members}
-            messages={messages}
-            live={live}
-            unread={unread}
-            pages={pages}
-            slack={slack}
-            onOpenSlackSettings={openSlackSettings}
-            notices={notices}
-            threadsView={{
-              picked: pages.thread,
-              onViewIn: (thread) => {
-                pages.showThreadInChannel();
-                window.zeke
-                  .revealThreadParent(
-                    selected.accountId,
-                    selected.workspace.id,
-                    thread.channelId,
-                    thread.parentMessageId,
-                  )
-                  .catch((error: unknown) => console.error("Could not show the message", error));
-              },
-            }}
-          />
-        );
+        return channelPage({
+          kind: "threads",
+          pane: {
+            picked: pages.pickedThread,
+            onViewIn: (thread) => {
+              pages.showThreadInChannel();
+              void revealInChannel(thread.channelId, thread.parentMessageId);
+            },
+          },
+        });
+      case "inbox": {
+        const pick = pages.inboxPick;
+        return channelPage({
+          kind: "inbox",
+          pane: {
+            pick,
+            item:
+              pick === null
+                ? undefined
+                : inboxOf(inbox.view, selected)?.items.find(
+                    (item) => item.itemKey === pick.choice.itemKey,
+                  ),
+            onMarkRead: (item) =>
+              inbox.act(() =>
+                window.zeke.markInboxItemRead(accountId, workspaceId, markReadRequestOf(item)),
+              ),
+            onOpenIn: (target) => {
+              pages.open({
+                place: target.isConversation ? "dms" : "home",
+                channelId: target.channelId,
+              });
+              void revealInChannel(target.channelId, target.messageId);
+            },
+          },
+        });
+      }
       case "members":
         return (
           <main className="flex min-w-0 flex-1 flex-col bg-background">

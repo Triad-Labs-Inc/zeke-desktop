@@ -42,8 +42,10 @@ import type {
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
+import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 
+export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
 
@@ -270,6 +272,7 @@ export const IpcChannel = {
   /** Main to window: open Settings at the section named, from the menu's Settings…. */
   openSettings: "settings:open",
   ...ThreadsIpcChannel,
+  ...InboxIpcChannel,
 } as const;
 
 /**
@@ -641,7 +644,7 @@ export interface SlackInviteInput {
  * so do messages calls: a message typed in one channel is never sent to
  * another.
  */
-export interface ZekeApi extends ThreadsZekeApi {
+export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi {
   getHealthReport(): Promise<HealthReportEncoded>;
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */

@@ -1,0 +1,196 @@
+import { inboxFilterLabels, inboxFilterValues, isInboxFilter } from "@zeke/shared/inboxFilters";
+import { isNotificationsPaused } from "@zeke/shared/notifySettings";
+import { CheckCheckIcon } from "lucide-react";
+import { formatUntil } from "../lib/days.ts";
+import { emptyInboxWords, inboxChoiceOf } from "../lib/inboxItems.ts";
+import { type InboxController, inboxOf } from "../lib/useInbox.ts";
+import {
+  type NotificationSettingsController,
+  saveSettings,
+  settingsInputOf,
+  settingsOf,
+} from "../lib/useNotificationSettings.ts";
+import { useNow } from "../lib/useNow.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { InboxCard } from "./inbox-cards.tsx";
+import { PagedDirectory } from "./paged-directory.tsx";
+import { Button } from "./ui/button.tsx";
+import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+
+/**
+ * The Inbox, in the sidebar's place at the DMs list's width: "Inbox" with
+ * the Unreads switch and Mark all read, the filter (All, Mentions,
+ * Threads, Reactions), a quiet line while notifications are paused, then
+ * each item, newest first, as a card (`PagedDirectory`). Picking one opens it beside the list
+ * (`InboxPane`); "Show older activity" asks for the next page. The main
+ * process keeps the list (`Inbox`), the filter and the switch included,
+ * which start over in each workspace.
+ */
+export function InboxDirectory({
+  entry,
+  pages,
+  inbox,
+  notificationSettings,
+}: {
+  entry: AccountWorkspace;
+  pages: WorkspacePageController;
+  inbox: InboxController;
+  notificationSettings: NotificationSettingsController;
+}) {
+  const now = useNow(30_000);
+  const shown = inboxOf(inbox.view, entry);
+  const { act } = inbox;
+  const accountId = entry.accountId;
+  const workspaceId = entry.workspace.id;
+  const filter = shown?.filter ?? "all";
+  const unreadsOnly = shown?.unreadsOnly ?? false;
+  const items = shown?.items ?? [];
+  const unreadCount = shown?.unreadCount ?? 0;
+  const setUnreadsOnly = (on: boolean) =>
+    act(() => window.zeke.setInboxUnreadsOnly(accountId, workspaceId, on));
+  const picked = pages.inboxPick?.choice.itemKey ?? null;
+  const markAllOff = unreadCount === 0 || shown?.markingAllRead === true;
+
+  return (
+    <PagedDirectory
+      title="Inbox"
+      unreadsOnly={unreadsOnly}
+      onUnreadsOnly={setUnreadsOnly}
+      action={
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Mark all read"
+                disabled={markAllOff}
+                className="size-7 shrink-0 text-muted-foreground [&_svg]:size-4"
+                onClick={() => act(() => window.zeke.markAllInboxRead(accountId, workspaceId))}
+              />
+            }
+          >
+            <CheckCheckIcon aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Mark all read</TooltipContent>
+        </Tooltip>
+      }
+      controls={
+        <>
+          <SegmentedControl
+            aria-label="Show in Inbox"
+            value={filter}
+            onValueChange={(next) => {
+              if (next !== null && isInboxFilter(next)) {
+                void act(() => window.zeke.setInboxFilter(accountId, workspaceId, next));
+              }
+            }}
+          >
+            {inboxFilterValues.map((value) => (
+              <SegmentedControlItem key={value} value={value} className="px-1.5 text-[12.5px]">
+                {inboxFilterLabels[value]}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+          <PausedLine accountId={accountId} notificationSettings={notificationSettings} now={now} />
+        </>
+      }
+      list={shown}
+      itemCount={items.length}
+      loadingWords="Loading your Inbox…"
+      onRetry={() => act(() => window.zeke.refreshInbox(accountId, workspaceId))}
+      empty={
+        <EmptyInbox
+          words={emptyInboxWords(filter, unreadsOnly)}
+          unreadsOnly={unreadsOnly}
+          onShowRead={() => setUnreadsOnly(false)}
+        />
+      }
+      more={{
+        label: "Show older activity",
+        announcement: "Loading older activity",
+        load: () => act(() => window.zeke.loadMoreInbox(accountId, workspaceId)),
+      }}
+    >
+      {items.map((item) => (
+        <InboxCard
+          key={item.itemKey}
+          item={item}
+          viewerId={accountId}
+          current={item.itemKey === picked}
+          now={now}
+          onOpen={() => pages.openInboxItem(inboxChoiceOf(item))}
+        />
+      ))}
+    </PagedDirectory>
+  );
+}
+
+/**
+ * While the account's notifications are paused: a quiet line saying
+ * until when, with Resume, which ends the pause. The Inbox reads the same
+ * either way.
+ */
+function PausedLine({
+  accountId,
+  notificationSettings,
+  now,
+}: {
+  accountId: string;
+  notificationSettings: NotificationSettingsController;
+  now: number;
+}) {
+  const settings = settingsOf(notificationSettings, accountId);
+  const pausedUntil = settings?.status === "loaded" ? settings.pausedUntil : null;
+  if (settings === undefined || pausedUntil === null || !isNotificationsPaused(pausedUntil, now)) {
+    return null;
+  }
+  const resume = () =>
+    saveSettings(notificationSettings, accountId, {
+      ...settingsInputOf(settings),
+      pausedUntil: null,
+    });
+  return (
+    <div
+      role="status"
+      data-paused-line=""
+      className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-[12px]/4 text-muted-foreground"
+    >
+      <p className="min-w-0 flex-1">Notifications paused until {formatUntil(pausedUntil, now)}</p>
+      <Button
+        variant="link"
+        className="h-auto shrink-0 p-0 text-[12px]/4"
+        disabled={settings.saving}
+        pendingAnnouncement="Resuming notifications"
+        onClick={resume}
+      >
+        Resume
+      </Button>
+    </div>
+  );
+}
+
+/** Nothing to list: all read with Unreads on, or nothing of the kind yet. */
+function EmptyInbox({
+  words,
+  unreadsOnly,
+  onShowRead,
+}: {
+  words: { readonly title: string; readonly line: string };
+  unreadsOnly: boolean;
+  onShowRead: () => Promise<unknown>;
+}) {
+  return (
+    <div role="status" className="flex flex-col items-start gap-1 px-2.5 py-3">
+      <p className="text-[13px]/4 font-medium text-sidebar-foreground">{words.title}</p>
+      <p className="text-[12.5px]/4 text-muted-foreground">{words.line}</p>
+      {unreadsOnly ? (
+        <Button variant="link" className="mt-1 h-auto p-0" onClick={onShowRead}>
+          Show read activity
+        </Button>
+      ) : null}
+    </div>
+  );
+}

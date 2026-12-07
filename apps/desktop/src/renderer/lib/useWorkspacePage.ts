@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isConversation } from "./conversations.ts";
+import type { InboxChoice } from "./inboxItems.ts";
 import {
   back,
   canGoBack,
@@ -42,6 +43,19 @@ export type WorkspacePage = "channel" | "pick-conversation" | "members" | "inbox
 
 /** Home's two views: the channels and conversations, or the followed threads. */
 export type HomeView = "chats" | "threads";
+
+/**
+ * The list that takes the sidebar's place, at its own width: the direct
+ * messages in DMs, the Inbox's items, or the followed threads in Home's
+ * Threads view. `null` is the workspace's own sidebar.
+ */
+export type WorkspaceDirectory = "dms" | "inbox" | "threads";
+
+/** An item picked in the Inbox, numbered so each pick brings its message into view once. */
+export interface InboxPick {
+  readonly choice: InboxChoice;
+  readonly pick: number;
+}
 
 /** A thread picked in the Threads view: its channel, and its parent. */
 export interface ThreadChoice {
@@ -92,6 +106,18 @@ export interface WorkspacePageController {
    * parent into view.
    */
   readonly showThreadInChannel: () => void;
+  /** The item picked in the Inbox, while the Inbox is the place. */
+  readonly inboxPick: InboxPick | null;
+  /**
+   * The thread picked beside a list, the only one then on screen: the
+   * Threads view's, or the Inbox's for a reply or a thread. `null` with
+   * none, or elsewhere.
+   */
+  readonly pickedThread: ThreadChoice | null;
+  /** The list in the sidebar's place, if any (see {@link WorkspaceDirectory}). */
+  readonly directory: WorkspaceDirectory | null;
+  /** Picks an item in the Inbox: its channel is selected, and its thread or message shows beside. */
+  readonly openInboxItem: (choice: InboxChoice) => void;
 }
 
 const keyOf = (entry: AccountWorkspace | undefined) =>
@@ -136,10 +162,23 @@ interface PagesState {
    * the Threads view, so the history waits for it (see `useWorkspacePage`).
    */
   readonly threadOpening: number | null;
+  /** The item picked in the Inbox; any move leaves it. */
+  readonly inboxPick: InboxPick | null;
 }
 
-const withoutThreadsView = (state: PagesState): PagesState =>
-  state.threadsView === null ? state : { ...state, threadsView: null };
+/** Leaves the Threads view and the Inbox's pick, for a move. */
+const withoutPicks = (state: PagesState): PagesState =>
+  state.threadsView === null && state.inboxPick === null
+    ? state
+    : { ...state, threadsView: null, inboxPick: null };
+
+/** The thread an Inbox pick opens, for a reply or a thread. */
+const threadOfPick = (pick: InboxPick | null): ThreadChoice | null => {
+  const target = pick?.choice.target;
+  return target === undefined || target.parentMessageId === null
+    ? null
+    : { channelId: target.channelId, parentMessageId: target.parentMessageId };
+};
 
 const navigationOf = (state: PagesState, key: string) =>
   state.navigations[key] ?? startNavigation();
@@ -169,6 +208,10 @@ const withNavigation = (state: PagesState, key: string, navigation: Navigation):
  * opening when the person leaves the Threads view (Chats, or any move)
  * may select its channel late: the history keeps waiting until it is
  * done, and then the channel the history shows is selected again.
+ *
+ * The Inbox opens a picked item the same way, by selecting its channel;
+ * the Inbox has no channel of its own in the history, so nothing is
+ * recorded, and Home afterwards shows the channel last opened there.
  */
 export function useWorkspacePage(
   selected: AccountWorkspace | undefined,
@@ -181,6 +224,7 @@ export function useWorkspacePage(
     navigations: {},
     threadsView: null,
     threadOpening: null,
+    inboxPick: null,
   });
   // The latest thread pick, or leaving the Threads view since: a pick
   // that answers after either is no longer what the person wants.
@@ -208,6 +252,7 @@ export function useWorkspacePage(
       // Chats again in each workspace picked.
       threadsView: null,
       threadOpening: null,
+      inboxPick: null,
     }));
   } else if (key !== null && threadsView === null && state.threadOpening === null) {
     // While the Threads view is shown the history waits (see above).
@@ -245,7 +290,7 @@ export function useWorkspacePage(
     if (threadsView !== null) {
       threadPicks.current += 1;
     }
-    setState((previous) => withNavigation(withoutThreadsView(previous), key, result.navigation));
+    setState((previous) => withNavigation(withoutPicks(previous), key, result.navigation));
     const waiting = result.navigation.pending;
     const channelId = result.select;
     if (channelId === null || waiting === null) {
@@ -312,7 +357,7 @@ export function useWorkspacePage(
       open(chatsLocation);
       return;
     }
-    setState(withoutThreadsView);
+    setState(withoutPicks);
   };
   const openThread = (thread: ThreadChoice) => {
     if (key === null || !inThreads || accountId === undefined || workspaceId === undefined) {
@@ -350,7 +395,22 @@ export function useWorkspacePage(
       return;
     }
     onNavigate();
-    setState(withoutThreadsView);
+    setState(withoutPicks);
+  };
+
+  const openInboxItem = (choice: InboxChoice) => {
+    if (key === null || place !== "inbox" || accountId === undefined || workspaceId === undefined) {
+      return;
+    }
+    onNavigate();
+    setState((previous) => ({
+      ...previous,
+      inboxPick: { choice, pick: (previous.inboxPick?.pick ?? 0) + 1 },
+    }));
+    void act(async () => {
+      await window.zeke.openInboxItem(accountId, workspaceId, choice.target);
+      return window.zeke.getChannels();
+    });
   };
 
   const page: WorkspacePage =
@@ -363,6 +423,8 @@ export function useWorkspacePage(
           : place === "dms" && location.channelId === null
             ? "pick-conversation"
             : "channel";
+  const inboxPick = place === "inbox" ? state.inboxPick : null;
+  const pickedThread = page === "threads" ? (threadsView?.thread ?? null) : threadOfPick(inboxPick);
   return {
     place,
     location,
@@ -381,5 +443,16 @@ export function useWorkspacePage(
     thread: threadsView?.thread ?? null,
     openThread,
     showThreadInChannel,
+    inboxPick,
+    openInboxItem,
+    pickedThread,
+    directory:
+      key === null
+        ? null
+        : place === "dms" || place === "inbox"
+          ? place
+          : page === "threads"
+            ? "threads"
+            : null,
   };
 }

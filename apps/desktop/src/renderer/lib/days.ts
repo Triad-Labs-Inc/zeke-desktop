@@ -57,3 +57,29 @@ export function dayInputValue(iso: string) {
 export function todayInputValue() {
   return dayOf(new Date());
 }
+
+const timeFormat = new Intl.DateTimeFormat(windowLocale, { hour: "numeric", minute: "2-digit" });
+
+const shortDayFormat = new Intl.DateTimeFormat(windowLocale, { day: "numeric", month: "short" });
+
+/** Whether `a` and `b` fall on the same day in this computer's time zone. */
+const sameDay = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear() &&
+  a.getMonth() === b.getMonth() &&
+  a.getDate() === b.getDate();
+
+/**
+ * When something lasts until, from `nowMs`: "15:30" later today,
+ * "tomorrow, 09:00", else "12 Dec, 09:00", for an ISO 8601 instant.
+ */
+export function formatUntil(iso: string, nowMs: number) {
+  const end = new Date(iso);
+  const time = timeFormat.format(end);
+  const now = new Date(nowMs);
+  if (sameDay(end, now)) {
+    return time;
+  }
+  const tomorrow = new Date(nowMs);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  return sameDay(end, tomorrow) ? `tomorrow, ${time}` : `${shortDayFormat.format(end)}, ${time}`;
+}

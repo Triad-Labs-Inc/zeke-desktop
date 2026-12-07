@@ -195,7 +195,7 @@ describe("Back and Forward", () => {
     await waitFor(() => expect(currentChannel()).toBe("design"));
   });
 
-  it("return to Inbox when a different channel is clicked in the sidebar from Inbox", async () => {
+  it("return to Inbox when a different channel is opened from Inbox", async () => {
     renderEngine();
     const user = userEvent.setup();
     await waitFor(() => expect(currentChannel()).toBe("general"));
@@ -204,7 +204,10 @@ describe("Back and Forward", () => {
     await user.click(placeButton("Inbox"));
     expect(await screen.findByRole("main", { name: "Inbox" })).toBeTruthy();
 
-    await pickInSidebar(user, "ideas");
+    // The Inbox's list takes the sidebar's place: search opens another channel.
+    const { field } = await openSearch(user);
+    await user.type(field, "ideas");
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(currentChannel()).toBe("ideas"));
     await user.click(backButton());
     expect(await screen.findByRole("main", { name: "Inbox" })).toBeTruthy();

@@ -1,6 +1,7 @@
 import { Context, Layer } from "effect";
 import { makeChannelsApi, type ChannelsApi } from "./serverApi/channelsApi.ts";
 import { makeFilesApi, type FilesApi } from "./serverApi/filesApi.ts";
+import { makeInboxApi, type InboxApi } from "./serverApi/inboxApi.ts";
 import { makeMessagesApi, type MessagesApi } from "./serverApi/messagesApi.ts";
 import { makeSlackApi, type SlackApi } from "./serverApi/slackApi.ts";
 import { makeThreadsApi, type ThreadsApi } from "./serverApi/threadsApi.ts";
@@ -12,7 +13,7 @@ export * from "./serverApi/types.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
- * the members, invite links, channels and messages of a workspace, the
+ * the members, invite links, channels, messages and Inbox of a workspace, the
  * live connection's check, and joining with an invite.
  * Each carries at most one account's session token, as
  * `Authorization: Bearer`, and no cookies, so several accounts never share
@@ -25,7 +26,7 @@ export * from "./serverApi/types.ts";
  */
 export class ServerApi extends Context.Service<
   ServerApi,
-  WorkspacesApi & SlackApi & ChannelsApi & MessagesApi & ThreadsApi & FilesApi
+  WorkspacesApi & SlackApi & ChannelsApi & MessagesApi & ThreadsApi & InboxApi & FilesApi
 >()("@zeke/desktop/ServerApi") {
   /**
    * Calls the server at `serverAddress`. `scheme` is the app's link scheme:
@@ -44,6 +45,7 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeChannelsApi(transport),
     ...makeMessagesApi(transport),
     ...makeThreadsApi(transport),
+    ...makeInboxApi(transport),
     ...makeFilesApi(transport),
   });
 };

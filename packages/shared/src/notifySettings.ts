@@ -67,7 +67,7 @@ export const defaultNotificationSettings: NotificationSettingsValues = {
  * Whether notifications are paused at `nowMs`: a pause is set and its end
  * is still ahead. Its end is not paused, so a pause ends by itself.
  */
-export const isNotificationsPaused = (pausedUntil: string | null, nowMs: number) => {
+export const isNotificationsPaused = (pausedUntil: string | null, nowMs: number): boolean => {
   if (pausedUntil === null) {
     return false;
   }

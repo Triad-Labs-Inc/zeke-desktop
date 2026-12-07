@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { isConversation, placeName } from "../lib/conversations.ts";
+import { isThreadPicked } from "../lib/followedThreads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
+import type { ThreadChoice } from "../lib/useWorkspacePage.ts";
 import type { ThreadPaneHeader } from "./thread-panel.tsx";
 
 /**
@@ -8,11 +10,24 @@ import type { ThreadPaneHeader } from "./thread-panel.tsx";
  * the list, and "View in …", which leaves for Chats on its message.
  */
 export interface ThreadsViewPane {
-  readonly picked: { readonly channelId: string; readonly parentMessageId: string } | null;
-  readonly onViewIn: (thread: {
-    readonly channelId: string;
-    readonly parentMessageId: string;
-  }) => void;
+  readonly picked: ThreadChoice | null;
+  readonly onViewIn: (thread: ThreadChoice) => void;
+}
+
+/**
+ * What a pane beside a list (the Threads view's, the Inbox's) takes of the
+ * channel page: the channel on screen and its open thread, and the page's
+ * own thread panel for it, drawn with the channel's posting rules.
+ */
+export interface PickedPaneParts {
+  readonly notices: ReactNode;
+  readonly viewerId: string;
+  /** The channel on screen, once there is one. */
+  readonly channel: ChannelEntry | undefined;
+  /** The parent of the thread open in `channel`, or `null`. */
+  readonly openThreadParentId: string | null;
+  /** The page's panel for the open thread of `channel`, under `header` (or as a side panel). */
+  readonly threadPanel: (channel: ChannelEntry, header: ThreadPaneHeader | undefined) => ReactNode;
 }
 
 /** The pane's header for the open thread of `channel`. */
@@ -32,11 +47,20 @@ export function threadPaneHeader(
 
 /**
  * The main column in Home's Threads view: the thread picked in the list,
- * as the channel page's own thread panel draws it (`thread`, which the
- * page builds with the channel's posting rules), filling the column; or,
- * with none open, a calm line.
+ * once it is the channel's open thread, as the channel page's own thread
+ * panel draws it, filling the column; or, with none open, a calm line.
  */
-export function ThreadsPane({ notices, thread }: { notices: ReactNode; thread: ReactNode }) {
+export function ThreadsPane({ parts, pane }: { parts: PickedPaneParts; pane: ThreadsViewPane }) {
+  const { channel, openThreadParentId, notices } = parts;
+  const thread =
+    channel !== undefined &&
+    openThreadParentId !== null &&
+    isThreadPicked({ channelId: channel.id, parentMessageId: openThreadParentId }, pane.picked)
+      ? parts.threadPanel(
+          channel,
+          threadPaneHeader(channel, parts.viewerId, openThreadParentId, pane),
+        )
+      : null;
   return (
     <main aria-label="Thread" className="flex min-w-0 flex-1 flex-col bg-background">
       {thread === null ? (

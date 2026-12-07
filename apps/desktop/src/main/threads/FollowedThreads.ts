@@ -1,30 +1,21 @@
-import {
-  type FollowedThreadsView,
-  type LiveNotice,
-  NotSignedIn,
-  type ThreadFollowState,
-} from "@zeke/shared";
-import { Context, Duration, Effect, Layer, Predicate, Ref, Result } from "effect";
-import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
+import type { FollowedThreadsView, LiveNotice, ThreadFollowState } from "@zeke/shared";
+import { Context, Duration, Effect, Layer, Predicate, Result } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
-import { makeCoalesced } from "../coalesced.ts";
-import { Live } from "../live/Live.ts";
+import { showChannelOnScreen } from "../channels/showChannel.ts";
 import type { HeardNotice } from "../live/noticeFollowers.ts";
 import { Messages } from "../messages/Messages.ts";
 import { ServerApi } from "../ServerApi.ts";
-import { Workspaces } from "../workspaces/Workspaces.ts";
+import { makeSelectedWorkspaceList } from "../workspaceLists/selectedWorkspaceList.ts";
 import {
+  type Changed,
   type FollowedThreadsState,
   isThreadsOf,
   type StartedThreadsLoad,
-  startFirstPage,
-  startMore,
   threadsFor,
+  threadsPageSizes,
   withFirstPage,
-  withFirstPageFailed,
-  withMoreFailed,
   withMorePage,
   withThreadFollow,
   withThreadRead,
@@ -36,12 +27,9 @@ import {
  * live, and following or unfollowing a thread. The rules of the list are
  * in `followedThreadLists.ts`; this file holds it, loads it and acts.
  *
- * - It follows the selected workspace (`Workspaces.follow`) and loads its
- *   first page at once, so the Threads switch's dot shows while the person
- *   is in Chats. Each account's `signed-in` token only; a token the server
- *   refused (401) is not used again by the loads that start by themselves
- *   until `Accounts` has checked it (`Accounts.follow`): the person's own
- *   asks (the Unreads switch, "Show older threads", Try again) still go.
+ * - It holds and loads the list as `selectedWorkspaceList.ts` does for
+ *   every list of the selected workspace, so the Threads switch's dot
+ *   shows while the person is in Chats.
  * - It hears every live notice (`Live.followNotices`): a thread read
  *   moves its "New" and an unfollow takes it out at once; a follow, a new
  *   message, a change (an edit, a delete, a parent gone), the channels
@@ -86,230 +74,93 @@ const changesList = (notice: LiveNotice | "caught-up") =>
   Predicate.isTagged(notice, "ChannelsChanged") ||
   Predicate.isTagged(notice, "MembersChanged");
 
+/** The list as the window gets it. */
+const viewOf = (current: FollowedThreadsState | undefined): FollowedThreadsView => ({
+  _tag: "FollowedThreadsView",
+  workspace:
+    current === undefined
+      ? null
+      : {
+          accountId: current.accountId,
+          workspaceId: current.workspaceId,
+          items: current.items,
+          hasMore: current.hasMore,
+          hasUnread: current.hasUnread,
+          unreadsOnly: current.query.unreadsOnly,
+          status: current.status,
+          reloading: current.loadingFirst,
+          loadingMore: current.loadingMore,
+          error: current.error,
+        },
+});
+
 const makeFollowedThreads = Effect.gen(function* () {
-  const accounts = yield* Accounts;
-  const workspaces = yield* Workspaces;
   const channels = yield* Channels;
   const messages = yield* Messages;
   const server = yield* ServerApi;
-  const live = yield* Live;
   const listener = yield* FollowedThreadsListener;
-  const scope = yield* Effect.scope;
-  const coalesced = yield* makeCoalesced(scope);
-  const state = yield* Ref.make<FollowedThreadsState | undefined>(undefined);
-  // One counter for every load, across workspaces and filters.
-  let lastLoad = 0;
-  /** The number of the latest `openThread`: an older one stops (see there). */
-  let lastOpen = 0;
-  /** Tokens the server answered 401 for: no load that starts by itself uses them. */
-  let refusedTokens: ReadonlySet<string> = new Set();
 
-  const view: Effect.Effect<FollowedThreadsView> = Ref.get(state).pipe(
-    Effect.map((current) => ({
-      _tag: "FollowedThreadsView" as const,
-      workspace:
-        current === undefined
-          ? null
-          : {
-              accountId: current.accountId,
-              workspaceId: current.workspaceId,
-              items: current.items,
-              hasMore: current.hasMore,
-              hasUnread: current.hasUnread,
-              unreadsOnly: current.unreadsOnly,
-              status: current.status,
-              loadingMore: current.loadingMore,
-              error: current.error,
-            },
-    })),
-  );
-
-  const publish = Effect.flatMap(view, (current) => listener.changed(current));
-
-  const modifyState = <A>(
-    modify: (
-      current: FollowedThreadsState | undefined,
-    ) => readonly [A, FollowedThreadsState | undefined],
-  ) => Ref.modify(state, modify).pipe(Effect.tap(() => publish));
-
-  /** `update` on the workspace `accountId` / `workspaceId`, if it is still the one held. */
-  const updateFor = (
-    accountId: string,
-    workspaceId: string,
-    update: (current: FollowedThreadsState) => FollowedThreadsState,
-  ) =>
-    modifyState(
-      (current) =>
-        [
-          undefined,
-          isThreadsOf(current, accountId, workspaceId) ? update(current) : current,
-        ] as const,
-    );
-
-  const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
-
-  /** The account's `signed-in` session, if any. */
-  const sessionOf = (accountId: string) =>
-    Effect.map(accounts.signedInSessions, (sessions) =>
-      sessions.find((session) => session.accountId === accountId),
-    );
-
-  /** A 401 for `session`: its token waits for `Accounts`' check. */
-  const refused = (session: SignedInSession) =>
-    Effect.gen(function* () {
-      refusedTokens = new Set(refusedTokens).add(session.token);
-      yield* checkAccountsLater;
-    });
-
-  /** Runs `started` with `session`, and records its answer. */
-  const runLoad = (started: StartedThreadsLoad, session: SignedInSession, more: boolean) =>
-    Effect.gen(function* () {
-      const answer = yield* server
-        .listFollowedThreads(session.token, started.workspaceId, {
-          unreadsOnly: started.unreadsOnly,
-          limit: started.limit,
-          before: started.before,
-        })
-        .pipe(Effect.result);
-      const { accountId, workspaceId, load } = started;
-      if (Result.isSuccess(answer)) {
-        yield* updateFor(accountId, workspaceId, (current) =>
-          more
-            ? withMorePage(current, load, answer.success)
-            : withFirstPage(current, load, answer.success),
-        );
-        return;
-      }
-      yield* Effect.logWarning(
-        `Loading followed threads failed: ${describeFailure(answer.failure)}`,
-      );
-      if (answer.failure instanceof NotSignedIn) {
-        yield* refused(session);
-      }
-      yield* updateFor(accountId, workspaceId, (current) =>
-        more
-          ? withMoreFailed(current, load, followedThreadsNotices.notLoadedMore)
-          : withFirstPageFailed(current, load, followedThreadsNotices.notLoaded),
-      );
-    });
-
-  /**
-   * Reads the first page of the workspace held again (as many as shown),
-   * and waits for it. `byPerson`: the person asked, so a refused token is
-   * tried all the same.
-   */
-  const loadFirstPage = (byPerson: boolean) =>
-    Effect.gen(function* () {
-      const current = yield* Ref.get(state);
-      if (current === undefined) {
-        return;
-      }
-      const session = yield* sessionOf(current.accountId);
-      if (session === undefined || (!byPerson && refusedTokens.has(session.token))) {
-        return;
-      }
-      const started = yield* modifyState((latest) => {
-        if (!isThreadsOf(latest, current.accountId, current.workspaceId)) {
-          return [undefined, latest] as const;
-        }
-        const [load, next] = startFirstPage(latest, lastLoad);
-        lastLoad = load.load;
-        return [load, next] as const;
-      });
-      if (started !== undefined) {
-        yield* runLoad(started, session, false);
-      }
-    });
-
-  /** A reload a moment from now, coalesced per workspace (see the top of this file). */
-  const reloadSoon = (accountId: string, workspaceId: string) =>
-    coalesced(
-      `followed threads ${accountId} ${workspaceId}`,
-      Effect.gen(function* () {
-        yield* Effect.sleep(reloadDelay);
-        if (isThreadsOf(yield* Ref.get(state), accountId, workspaceId)) {
-          yield* loadFirstPage(false);
-        }
+  const list = yield* makeSelectedWorkspaceList({
+    name: "followed threads",
+    listFor: threadsFor,
+    sizes: threadsPageSizes,
+    fetch: (token, started: StartedThreadsLoad) =>
+      server.listFollowedThreads(token, started.workspaceId, {
+        unreadsOnly: started.query.unreadsOnly,
+        limit: started.limit,
+        before: started.before,
       }),
-    );
-
-  /** The selected workspace changed, or the accounts: start over for another, load a new one. */
-  const selectionChanged = Effect.gen(function* () {
-    const selected = (yield* workspaces.view).selected;
-    const sessions = yield* accounts.signedInSessions;
-    // A refused token that is `signed-in` again was confirmed by `Accounts`.
-    const signedIn = new Set(sessions.map((session) => session.token));
-    refusedTokens = new Set([...refusedTokens].filter((token) => !signedIn.has(token)));
-    const startOver = yield* modifyState((current) => {
-      if (selected === null) {
-        return [false, undefined] as const;
-      }
-      if (isThreadsOf(current, selected.accountId, selected.workspaceId)) {
-        return [current.status === "idle" || current.status === "error", current] as const;
-      }
-      return [true, threadsFor(selected.accountId, selected.workspaceId)] as const;
-    });
-    if (startOver) {
-      yield* Effect.forkIn(loadFirstPage(false), scope);
-    }
+    withFirstPage,
+    withMorePage,
+    notices: followedThreadsNotices,
+    reloadDelay,
+    publish: (current) => listener.changed(viewOf(current)),
   });
 
-  /** A notice a connection heard (see the top of this file). Must not wait. */
-  const noticeHeard = ({ accountId, workspaceId, notice }: HeardNotice) =>
+  /** A change the list works out itself (see `withThreadRead`), reading it again when it cannot tell. */
+  const changeList = (
+    key: { readonly accountId: string; readonly workspaceId: string },
+    change: (latest: FollowedThreadsState) => Changed,
+  ) =>
     Effect.gen(function* () {
-      const current = yield* Ref.get(state);
-      if (!isThreadsOf(current, accountId, workspaceId)) {
-        return;
-      }
-      if (notice !== "caught-up" && Predicate.isTagged(notice, "ThreadRead")) {
-        const changed = yield* modifyState((latest) => {
-          if (!isThreadsOf(latest, accountId, workspaceId)) {
-            return [false, latest] as const;
-          }
-          const next = withThreadRead(
-            latest,
-            notice.channelId,
-            notice.parentMessageId,
-            notice.lastSeenSequence,
-          );
-          return [next.reload, next.state] as const;
-        });
-        if (changed) {
-          yield* reloadSoon(accountId, workspaceId);
+      const reload = yield* list.modify((latest) => {
+        if (!isThreadsOf(latest, key.accountId, key.workspaceId)) {
+          return [false, latest] as const;
         }
-        return;
-      }
-      if (notice !== "caught-up" && Predicate.isTagged(notice, "ThreadFollow")) {
-        yield* followChanged(
-          { accountId, workspaceId, channelId: notice.channelId },
-          notice.parentMessageId,
-          notice.following,
-        );
-        return;
-      }
-      if (changesList(notice)) {
-        yield* reloadSoon(accountId, workspaceId);
+        const next = change(latest);
+        return [next.reload, next.state] as const;
+      });
+      if (reload) {
+        yield* list.reloadSoon(key.accountId, key.workspaceId);
       }
     });
 
   /** The thread was followed or unfollowed: the list follows (see `withThreadFollow`). */
   const followChanged = (key: ChannelKey, parentMessageId: string, following: boolean) =>
-    Effect.gen(function* () {
-      const reload = yield* modifyState((latest) => {
-        if (!isThreadsOf(latest, key.accountId, key.workspaceId)) {
-          return [false, latest] as const;
-        }
-        const next = withThreadFollow(latest, key.channelId, parentMessageId, following);
-        return [next.reload, next.state] as const;
-      });
-      if (reload) {
-        yield* reloadSoon(key.accountId, key.workspaceId);
-      }
-    });
+    changeList(key, (latest) =>
+      withThreadFollow(latest, key.channelId, parentMessageId, following),
+    );
+
+  /** A notice a connection heard (see the top of this file). Must not wait. */
+  const noticeHeard = ({ accountId, workspaceId, notice }: HeardNotice) => {
+    if (notice !== "caught-up" && Predicate.isTagged(notice, "ThreadRead")) {
+      return changeList({ accountId, workspaceId }, (latest) =>
+        withThreadRead(latest, notice.channelId, notice.parentMessageId, notice.lastSeenSequence),
+      );
+    }
+    if (notice !== "caught-up" && Predicate.isTagged(notice, "ThreadFollow")) {
+      return followChanged(
+        { accountId, workspaceId, channelId: notice.channelId },
+        notice.parentMessageId,
+        notice.following,
+      );
+    }
+    return changesList(notice) ? list.reloadSoon(accountId, workspaceId) : Effect.void;
+  };
 
   const setThreadFollow = (key: ChannelKey, parentMessageId: string, following: boolean) =>
     Effect.gen(function* () {
-      const session = yield* sessionOf(key.accountId);
+      const session = yield* list.sessionOf(key.accountId);
       const answer =
         session === undefined
           ? undefined
@@ -323,11 +174,9 @@ const makeFollowedThreads = Effect.gen(function* () {
               )
               .pipe(Effect.result);
       if (answer === undefined || Result.isFailure(answer)) {
-        if (answer !== undefined) {
+        if (answer !== undefined && session !== undefined) {
           yield* Effect.logWarning(`Following a thread failed: ${describeFailure(answer.failure)}`);
-          if (answer.failure instanceof NotSignedIn && session !== undefined) {
-            yield* refused(session);
-          }
+          yield* list.noteRefusal(answer.failure, session);
         }
         yield* messages.showNotice(followedThreadsNotices.followNotChanged);
         return false;
@@ -346,39 +195,12 @@ const makeFollowedThreads = Effect.gen(function* () {
   const openThread = (key: ChannelKey, parentMessageId: string) =>
     Effect.gen(function* () {
       const { accountId, workspaceId, channelId } = key;
-      // Only the latest pick acts: one picked since, or another workspace
-      // selected, stops this one before its next step, and its notice.
-      lastOpen += 1;
-      const request = lastOpen;
-      const isLatest = Effect.map(
-        Ref.get(state),
-        (current) => request === lastOpen && isThreadsOf(current, accountId, workspaceId),
-      );
-      const isOnScreen = Effect.map(
-        channels.onScreen,
-        (onScreen) =>
-          onScreen?.accountId === accountId &&
-          onScreen.workspaceId === workspaceId &&
-          onScreen.channelId === channelId,
-      );
-      if (!(yield* isOnScreen)) {
-        yield* channels.select(accountId, workspaceId, channelId);
-      }
-      if (!(yield* isLatest)) {
+      const isLatest = yield* list.latestPick(accountId, workspaceId);
+      const shown = yield* showChannelOnScreen(channels, key, isLatest);
+      if (shown === "stale") {
         return;
       }
-      // A public channel the person only reads is viewed, as Browse does.
-      if (!(yield* isOnScreen)) {
-        yield* channels.browse(accountId, workspaceId);
-        if (!(yield* isLatest)) {
-          return;
-        }
-        yield* channels.viewChannel(accountId, workspaceId, channelId);
-      }
-      if (!(yield* isLatest)) {
-        return;
-      }
-      if (!(yield* isOnScreen)) {
+      if (shown === "not-shown") {
         yield* Effect.logWarning("A followed thread's channel could not be opened.");
         yield* messages.showNotice(followedThreadsNotices.threadNotOpened);
         return;
@@ -386,66 +208,14 @@ const makeFollowedThreads = Effect.gen(function* () {
       yield* messages.openThread(accountId, workspaceId, channelId, parentMessageId);
     });
 
-  yield* workspaces.follow(Effect.forkIn(selectionChanged, scope).pipe(Effect.asVoid));
-  yield* accounts.follow(Effect.forkIn(selectionChanged, scope).pipe(Effect.asVoid));
-  yield* live.followNotices((heard) =>
-    Effect.forkIn(noticeHeard(heard), scope).pipe(Effect.asVoid),
-  );
-  yield* selectionChanged;
-
-  /** Whether `accountId` / `workspaceId` is the workspace held, else logs. */
-  const holdsOrLog = (accountId: string, workspaceId: string) =>
-    Effect.gen(function* () {
-      if (isThreadsOf(yield* Ref.get(state), accountId, workspaceId)) {
-        return true;
-      }
-      yield* Effect.logWarning(
-        "The window acted on followed threads of a workspace not on screen; nothing was done.",
-      );
-      return false;
-    });
+  yield* list.start(noticeHeard);
 
   return FollowedThreads.of({
-    view,
-    refresh: (accountId, workspaceId) =>
-      Effect.gen(function* () {
-        if (yield* holdsOrLog(accountId, workspaceId)) {
-          yield* loadFirstPage(true);
-        }
-      }),
+    view: Effect.map(list.current, viewOf),
+    refresh: list.refresh,
     setUnreadsOnly: (accountId, workspaceId, unreadsOnly) =>
-      Effect.gen(function* () {
-        if (!(yield* holdsOrLog(accountId, workspaceId))) {
-          return;
-        }
-        yield* updateFor(accountId, workspaceId, (current) =>
-          withUnreadsOnly(current, unreadsOnly),
-        );
-        yield* loadFirstPage(true);
-      }),
-    loadMore: (accountId, workspaceId) =>
-      Effect.gen(function* () {
-        if (!(yield* holdsOrLog(accountId, workspaceId))) {
-          return;
-        }
-        const session = yield* sessionOf(accountId);
-        if (session === undefined) {
-          return;
-        }
-        const started = yield* modifyState((current) => {
-          if (!isThreadsOf(current, accountId, workspaceId)) {
-            return [undefined, current] as const;
-          }
-          const [load, next] = startMore(current, lastLoad);
-          if (load !== undefined) {
-            lastLoad = load.load;
-          }
-          return [load, next] as const;
-        });
-        if (started !== undefined) {
-          yield* runLoad(started, session, true);
-        }
-      }),
+      list.restartWith(accountId, workspaceId, (current) => withUnreadsOnly(current, unreadsOnly)),
+    loadMore: list.loadMore,
     setThreadFollow,
     openThread,
   });

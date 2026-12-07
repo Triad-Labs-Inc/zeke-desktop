@@ -17,6 +17,7 @@ import {
   attachmentsChannels,
   channelsChannels,
   composerChoicesChannels,
+  inboxChannels,
   IpcChannel,
   joinChannels,
   messageLinksChannels,
@@ -94,6 +95,9 @@ import {
 import { electronLiveListener } from "./live/electronServices.ts";
 import { Live } from "./live/Live.ts";
 import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
+import { electronInboxListener } from "./inbox/electronServices.ts";
+import { Inbox } from "./inbox/Inbox.ts";
+import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
 import { electronFollowedThreadsListener } from "./threads/electronServices.ts";
 import { FollowedThreads } from "./threads/FollowedThreads.ts";
 import {
@@ -406,11 +410,12 @@ const servicesLayer = (
   );
   const slackReads = SlackReads.layer.pipe(Layer.provide(server));
   const messageLinks = MessageLinks.layer({ serverAddress }).pipe(Layer.provide(electronClipboard));
-  // On top of `Live`, whose notices keep the Threads view live.
+  // On top of `Live`, whose notices keep the Threads view and the Inbox live.
   const followedThreads = FollowedThreads.layer.pipe(
     Layer.provide([server, electronFollowedThreadsListener(appPageUrl())]),
   );
-  return followedThreads.pipe(
+  const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
+  return Layer.mergeAll(followedThreads, inbox).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -492,6 +497,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
     const messageLinksHandlers = Promise.withResolvers<MessageLinksIpcHandlers>();
     const followedThreadsHandlers = Promise.withResolvers<FollowedThreadsIpcHandlers>();
+    const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
     // Not through `answerWindowCalls`: the answer is about the window that
@@ -517,6 +523,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(joinChannels, joinHandlers.promise);
     answerWindowCalls(messageLinksChannels, messageLinksHandlers.promise);
     answerWindowCalls(threadsChannels, followedThreadsHandlers.promise);
+    answerWindowCalls(inboxChannels, inboxHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -649,6 +656,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       messageLinksHandlers.resolve(yield* makeMessageLinksIpcHandlers);
       followedThreadsHandlers.resolve(yield* makeFollowedThreadsIpcHandlers);
+      inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(
         yield* Effect.context<Accounts | Join | Unread | SlackReads | Attachments | Slack>(),

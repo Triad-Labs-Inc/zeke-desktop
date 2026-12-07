@@ -121,8 +121,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   the channel's summary and the cache follow at once.
  * - Every notice, and every catch-up after the connection opened or
  *   passed a check, also goes to those that follow them
- *   (`followNotices`: the followed threads, which keep the Threads view
- *   live), in the connection's fiber, so they must not wait.
+ *   (`followNotices`: the followed threads and the Inbox, which keep the
+ *   Threads view and the Inbox live), in the connection's fiber, so they
+ *   must not wait.
  * - `ChannelNotifyChanged` (the person set a channel's notifications,
  *   maybe on another computer) → `Unread.channelNotifyChanged`.
  * - `NotificationSettingsChanged` (the person saved their account's

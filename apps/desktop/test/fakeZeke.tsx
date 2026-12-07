@@ -42,6 +42,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
+import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
 
 /**
@@ -59,7 +60,8 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * calls with `live` and `pushLive`; unread marks with `unread` and
  * `pushUnread`, the window's reports of what it shows in `shownPageReports`
  * and its channel settings in `channelNotifyCalls`;
- * followed threads as `fakeThreads.ts` says;
+ * followed threads as `fakeThreads.ts` says; the Inbox as `fakeInbox.ts`
+ * says;
  * notification settings with `notificationSettings`,
  * `answerSaveNotificationSettings`, `pushNotificationSettings` and
  * `notificationSettingsCalls`; update calls with `updates`,
@@ -510,115 +512,116 @@ export type MessageFileCallRecord =
     };
 
 export function stubZeke(
-  options: FakeThreadsOptions & {
-    view?: AccountsViewEncoded;
-    getHealthReport?: ZekeApi["getHealthReport"];
-    /** Answers the first ask for the accounts; defaults to the current view. */
-    getAccounts?: ZekeApi["getAccounts"];
-    /** The view each call answers with; defaults to the current one. */
-    answer?: Partial<Record<AccountsCall, AccountsViewEncoded>>;
-    workspaces?: WorkspacesViewEncoded;
-    /** Answers the first ask for the workspaces; defaults to the current view. */
-    getWorkspaces?: ZekeApi["getWorkspaces"];
-    /** The workspaces view each call answers with; defaults to the current one. */
-    answerWorkspaces?: Partial<Record<WorkspacesCall, WorkspacesViewEncoded>>;
-    slack?: SlackViewEncoded;
-    /** The link dialog's choices; none by default. */
-    slackLinkChoices?: (
-      accountId: string,
-      workspaceId: string,
-      slackChannelId: string,
-    ) => Promise<SlackLinkChoicesView>;
-    /** The Slack view each call answers with; defaults to the current one. */
-    answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
-    customEmoji?: CustomEmojiViewEncoded;
-    workspaceStorage?: WorkspaceStorageViewEncoded;
-    /** Answers a "Keep messages" save; defaults to saved. */
-    saveRetention?: () => Promise<MessageRetentionSaveAnswerEncoded>;
-    /** Answers an estimate; defaults to one that never settles. */
-    estimateRetention?: () => Promise<MessageRetentionEstimateAnswerEncoded>;
-    /** The custom emoji view each call answers with; defaults to the current one. */
-    answerCustomEmoji?: Partial<Record<CustomEmojiCallRecord["name"], CustomEmojiViewEncoded>>;
-    members?: MembersViewEncoded;
-    /** Answers the first ask for the members; defaults to the current view. */
-    getMembers?: ZekeApi["getMembers"];
-    /** The members view each call answers with; defaults to the current one. */
-    answerMembers?: Partial<Record<MembersCall, MembersViewEncoded>>;
-    channels?: ChannelsViewEncoded;
-    /** The channels view each call answers with; defaults to the current one. */
-    answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
-    /**
-     * Whether `selectChannel` selects the channel asked for when it is
-     * listed, or views a direct message hidden from Home, as the main
-     * process does (`Channels.ts`), and changes nothing otherwise; by
-     * default it answers as any other call.
-     */
-    selectsListedChannels?: boolean;
-    /**
-     * What `loadChannelPeopleQuietly` answers with, or "fail" for a call
-     * that never reaches the main process; defaults to the current view.
-     */
-    quietPeopleLoad?: ChannelsViewEncoded | "fail";
-    /**
-     * What became of adding people to a conversation, or a function of the
-     * history choice the window sent; `opened` by default.
-     */
-    addPeopleOutcome?:
-      | AddConversationPeopleOutcome
-      | ((history: AddConversationPeopleHistory) => AddConversationPeopleOutcome);
-    messages?: MessagesViewEncoded;
-    /** The messages view each call answers with; defaults to the current one. */
-    answerMessages?: Partial<Record<MessagesCall, MessagesViewEncoded>>;
-    /** What became of each message sent (`sendMessage`); `queued` by default. */
-    sendOutcome?: MessageSendOutcome;
-    join?: JoinViewEncoded;
-    /** Answers the first ask for the join view; defaults to the current view. */
-    getJoin?: ZekeApi["getJoin"];
-    /** The join view each call answers with; defaults to the current one. */
-    answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
-    live?: LiveViewEncoded;
-    unread?: UnreadViewEncoded;
-    /** What `copyMessageLink` answers; copied (`true`) by default. */
-    copyMessageLinkAnswer?: boolean;
-    notificationSettings?: NotificationSettingsViewEncoded;
-    /**
-     * What saving an account's notification settings answers with;
-     * defaults to the current view with the settings applied as saved.
-     */
-    answerSaveNotificationSettings?: NotificationSettingsViewEncoded;
-    updates?: UpdatesViewEncoded;
-    /** The updates view each call answers with; defaults to the current one. */
-    answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
-    releaseNotes?: ReleaseNotesViewEncoded;
-    /** The release notes view each call answers with; defaults to the current one. */
-    answerReleaseNotes?: Partial<Record<ReleaseNotesCall, ReleaseNotesViewEncoded>>;
-    appearance?: AppearanceViewEncoded;
-    macOptions?: MacOptionsViewEncoded;
-    /**
-     * The Mac options view each call answers with; by default the current
-     * one with the value asked for.
-     */
-    answerMacOptions?: Partial<Record<MacOptionsCall, MacOptionsViewEncoded>>;
-    composerChoices?: ComposerChoicesViewEncoded;
-    attachments?: AttachmentsViewEncoded;
-    /** The attachments view each call answers with; defaults to the current one. */
-    answerAttachments?: Partial<Record<AttachmentsCall, AttachmentsViewEncoded>>;
-    /** What became of a send with files, and its id; `queued` with "client-1" by default. */
-    attachmentsSend?: { outcome: AttachmentsSendOutcome; clientMessageId: string | null };
-    /** What `readAttachmentImage` answers; `null` by default. */
-    attachmentImage?: Uint8Array | null;
-    /** The names of the files `fileHasPath` says are on the disk; none by default. */
-    filesWithPaths?: ReadonlyArray<string>;
-    /** The files of saved messages, as the main process knows them; nothing known by default. */
-    messageFiles?: MessageFilesViewEncoded;
-    /** What `readMessagePdf` answers; `unavailable` by default. */
-    readMessagePdf?: ZekeApi["readMessagePdf"];
-    titleBar?: TitleBar;
-    /** The sidebar's width when the window opened; 300 by default. */
-    sidebarWidth?: number;
-    /** Answers the ask whether the window is full screen; defaults to not. */
-    isFullScreen?: ZekeApi["isFullScreen"];
-  } = {},
+  options: FakeThreadsOptions &
+    FakeInboxOptions & {
+      view?: AccountsViewEncoded;
+      getHealthReport?: ZekeApi["getHealthReport"];
+      /** Answers the first ask for the accounts; defaults to the current view. */
+      getAccounts?: ZekeApi["getAccounts"];
+      /** The view each call answers with; defaults to the current one. */
+      answer?: Partial<Record<AccountsCall, AccountsViewEncoded>>;
+      workspaces?: WorkspacesViewEncoded;
+      /** Answers the first ask for the workspaces; defaults to the current view. */
+      getWorkspaces?: ZekeApi["getWorkspaces"];
+      /** The workspaces view each call answers with; defaults to the current one. */
+      answerWorkspaces?: Partial<Record<WorkspacesCall, WorkspacesViewEncoded>>;
+      slack?: SlackViewEncoded;
+      /** The link dialog's choices; none by default. */
+      slackLinkChoices?: (
+        accountId: string,
+        workspaceId: string,
+        slackChannelId: string,
+      ) => Promise<SlackLinkChoicesView>;
+      /** The Slack view each call answers with; defaults to the current one. */
+      answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
+      customEmoji?: CustomEmojiViewEncoded;
+      workspaceStorage?: WorkspaceStorageViewEncoded;
+      /** Answers a "Keep messages" save; defaults to saved. */
+      saveRetention?: () => Promise<MessageRetentionSaveAnswerEncoded>;
+      /** Answers an estimate; defaults to one that never settles. */
+      estimateRetention?: () => Promise<MessageRetentionEstimateAnswerEncoded>;
+      /** The custom emoji view each call answers with; defaults to the current one. */
+      answerCustomEmoji?: Partial<Record<CustomEmojiCallRecord["name"], CustomEmojiViewEncoded>>;
+      members?: MembersViewEncoded;
+      /** Answers the first ask for the members; defaults to the current view. */
+      getMembers?: ZekeApi["getMembers"];
+      /** The members view each call answers with; defaults to the current one. */
+      answerMembers?: Partial<Record<MembersCall, MembersViewEncoded>>;
+      channels?: ChannelsViewEncoded;
+      /** The channels view each call answers with; defaults to the current one. */
+      answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
+      /**
+       * Whether `selectChannel` selects the channel asked for when it is
+       * listed, or views a direct message hidden from Home, as the main
+       * process does (`Channels.ts`), and changes nothing otherwise; by
+       * default it answers as any other call.
+       */
+      selectsListedChannels?: boolean;
+      /**
+       * What `loadChannelPeopleQuietly` answers with, or "fail" for a call
+       * that never reaches the main process; defaults to the current view.
+       */
+      quietPeopleLoad?: ChannelsViewEncoded | "fail";
+      /**
+       * What became of adding people to a conversation, or a function of the
+       * history choice the window sent; `opened` by default.
+       */
+      addPeopleOutcome?:
+        | AddConversationPeopleOutcome
+        | ((history: AddConversationPeopleHistory) => AddConversationPeopleOutcome);
+      messages?: MessagesViewEncoded;
+      /** The messages view each call answers with; defaults to the current one. */
+      answerMessages?: Partial<Record<MessagesCall, MessagesViewEncoded>>;
+      /** What became of each message sent (`sendMessage`); `queued` by default. */
+      sendOutcome?: MessageSendOutcome;
+      join?: JoinViewEncoded;
+      /** Answers the first ask for the join view; defaults to the current view. */
+      getJoin?: ZekeApi["getJoin"];
+      /** The join view each call answers with; defaults to the current one. */
+      answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
+      live?: LiveViewEncoded;
+      unread?: UnreadViewEncoded;
+      /** What `copyMessageLink` answers; copied (`true`) by default. */
+      copyMessageLinkAnswer?: boolean;
+      notificationSettings?: NotificationSettingsViewEncoded;
+      /**
+       * What saving an account's notification settings answers with;
+       * defaults to the current view with the settings applied as saved.
+       */
+      answerSaveNotificationSettings?: NotificationSettingsViewEncoded;
+      updates?: UpdatesViewEncoded;
+      /** The updates view each call answers with; defaults to the current one. */
+      answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
+      releaseNotes?: ReleaseNotesViewEncoded;
+      /** The release notes view each call answers with; defaults to the current one. */
+      answerReleaseNotes?: Partial<Record<ReleaseNotesCall, ReleaseNotesViewEncoded>>;
+      appearance?: AppearanceViewEncoded;
+      macOptions?: MacOptionsViewEncoded;
+      /**
+       * The Mac options view each call answers with; by default the current
+       * one with the value asked for.
+       */
+      answerMacOptions?: Partial<Record<MacOptionsCall, MacOptionsViewEncoded>>;
+      composerChoices?: ComposerChoicesViewEncoded;
+      attachments?: AttachmentsViewEncoded;
+      /** The attachments view each call answers with; defaults to the current one. */
+      answerAttachments?: Partial<Record<AttachmentsCall, AttachmentsViewEncoded>>;
+      /** What became of a send with files, and its id; `queued` with "client-1" by default. */
+      attachmentsSend?: { outcome: AttachmentsSendOutcome; clientMessageId: string | null };
+      /** What `readAttachmentImage` answers; `null` by default. */
+      attachmentImage?: Uint8Array | null;
+      /** The names of the files `fileHasPath` says are on the disk; none by default. */
+      filesWithPaths?: ReadonlyArray<string>;
+      /** The files of saved messages, as the main process knows them; nothing known by default. */
+      messageFiles?: MessageFilesViewEncoded;
+      /** What `readMessagePdf` answers; `unavailable` by default. */
+      readMessagePdf?: ZekeApi["readMessagePdf"];
+      titleBar?: TitleBar;
+      /** The sidebar's width when the window opened; 300 by default. */
+      sidebarWidth?: number;
+      /** Answers the ask whether the window is full screen; defaults to not. */
+      isFullScreen?: ZekeApi["isFullScreen"];
+    } = {},
 ) {
   let current = options.view ?? emptyView;
   const listeners = new Set<(view: AccountsViewEncoded) => void>();
@@ -735,6 +738,7 @@ export function stubZeke(
   /** What the window said about showing the channel's page, in order. */
   const shownPageReports: Array<ShownPage> = [];
   const threads = fakeThreadsApi(options);
+  const inbox = fakeInboxApi(options);
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
     accountId: string;
@@ -840,6 +844,7 @@ export function stubZeke(
 
   const zeke: ZekeApi = {
     ...threads.api,
+    ...inbox.api,
     getHealthReport: options.getHealthReport ?? (() => Promise.resolve(report)),
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
@@ -1535,6 +1540,8 @@ export function stubZeke(
     shownPageReports,
     threadCalls: threads.threadCalls,
     pushFollowedThreads: threads.pushFollowedThreads,
+    inboxCalls: inbox.inboxCalls,
+    pushInbox: inbox.pushInbox,
     channelNotifyCalls,
     markUnreadCalls,
     copyMessageLinkCalls,

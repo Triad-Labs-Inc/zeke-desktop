@@ -26,6 +26,8 @@ export const FollowedThreadsWorkspaceView = Schema.Struct({
   /** Whether only threads with news are listed (the Unreads switch). */
   unreadsOnly: Schema.Boolean,
   status: FollowedThreadsStatus,
+  /** Whether a background first-page reload is out over the shown list. */
+  reloading: Schema.optionalKey(Schema.Boolean),
   /** Whether "Show older threads" is out. */
   loadingMore: Schema.Boolean,
   /** Why the last load failed, as a plain sentence, or `null`. */

@@ -1,4 +1,8 @@
-import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
+import type {
+  ChannelMessagesViewEncoded,
+  MessageViewEncoded,
+  RevealMessageView,
+} from "@zeke/shared";
 import { type ReactNode, useCallback, useMemo } from "react";
 import {
   isConversation,
@@ -59,7 +63,9 @@ import {
  * there while the channel is on screen.
  *
  * A notification's click brings its message into view once
- * (`view.reveal`, through `useListScroll`).
+ * (`view.reveal`, through `useListScroll`). The Inbox asks the same of
+ * its pick's message from the window (`reveal`), which stands in for the
+ * main process's while it is given, and is not reported back.
  *
  * Every written message offers "Reply in thread" in the bar over it
  * (with More beside it), and one with replies the line under it; a reply sent with "Also send to" carries its
@@ -95,6 +101,7 @@ export function MessagePane({
   emptyState,
   canMarkUnread = false,
   activeThreadParentId = null,
+  reveal,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -124,6 +131,8 @@ export function MessagePane({
    * row sits on the band and says "Viewing". `null` with none.
    */
   activeThreadParentId?: string | null;
+  /** A message to bring into view once per `id`, asked by the window (the Inbox's pick). */
+  reveal?: RevealMessageView | undefined;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -175,6 +184,7 @@ export function MessagePane({
       mentions={mentions}
       canMarkUnread={canMarkUnread}
       activeThreadParentId={activeThreadParentId}
+      reveal={reveal}
     />
   );
 }
@@ -215,6 +225,7 @@ function MessageList({
   mentions,
   canMarkUnread,
   activeThreadParentId,
+  reveal,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -229,6 +240,7 @@ function MessageList({
   mentions: ComposerMentions;
   canMarkUnread: boolean;
   activeThreadParentId: string | null;
+  reveal: RevealMessageView | undefined;
 }) {
   const slackName = channel.slack?.channelName;
   const slackCopy = channel.slack?.history ?? null;
@@ -259,8 +271,9 @@ function MessageList({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: view.hasOlder, status: view.olderStatus, load: loadOlder },
-    reveal: view.reveal,
-    onRevealed,
+    // Only the main process's ask is reported back, so it drops it.
+    reveal: reveal ?? view.reveal,
+    onRevealed: reveal === undefined ? onRevealed : undefined,
   });
   const bar = useMessageBarStore();
   const filesPlace = useMessagePlace(entry, channel, null);

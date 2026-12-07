@@ -1,4 +1,5 @@
 import type { UnreadViewEncoded } from "@zeke/shared";
+import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canCreateInvite } from "@zeke/shared/workspacePermissions";
 import {
   HouseIcon,
@@ -20,6 +21,7 @@ import { cn } from "../lib/utils.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { QuickCreateMenu, WorkspaceMenu } from "./workspace-menu.tsx";
 import { CreateWorkspaceDialog } from "./workspaces.tsx";
 
@@ -28,7 +30,8 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
  * workspace on screen with its menu on top, then the places of that
  * workspace (Home, DMs, Inbox, and Invite, or Members for who may not
  * invite), and at the foot the "+" that creates or joins a workspace, the
- * account menu and App status. A place closes Settings, as every move in
+ * account menu and App status. Inbox carries a clay count of its unread
+ * items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
 export function Rail({
@@ -40,6 +43,7 @@ export function Rail({
   updates,
   appearance,
   unread,
+  inboxUnread,
   onJoinWithCode,
   onWorkspaceChosen,
 }: {
@@ -56,6 +60,8 @@ export function Rail({
   appearance: AppearanceController;
   /** Which workspaces have unread messages, for the workspace button's dot. */
   unread: UnreadViewEncoded | undefined;
+  /** How many items of the workspace's Inbox are unread, for Inbox's badge. */
+  inboxUnread: number;
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
@@ -99,6 +105,10 @@ export function Rail({
                 icon={InboxIcon}
                 label="Inbox"
                 active={pages.place === "inbox"}
+                badge={{
+                  count: inboxUnread,
+                  words: unreadCountWords(inboxUnread, "unread item", "unread items"),
+                }}
                 onClick={() => pages.go("inbox")}
               />
               <RailPlace
@@ -138,16 +148,22 @@ export function Rail({
   );
 }
 
-/** One place of the rail: its icon over its short name, 46 wide. */
+/**
+ * One place of the rail: its icon over its short name, 46 wide, with a
+ * count on the icon's corner when `badge` counts above 0 (its words for
+ * screen readers in `badge.words`).
+ */
 function RailPlace({
   icon: Icon,
   label,
   active,
+  badge,
   onClick,
 }: {
   icon: LucideIcon;
   label: string;
   active: boolean;
+  badge?: { readonly count: number; readonly words: string };
   onClick: () => void;
 }) {
   return (
@@ -157,7 +173,7 @@ function RailPlace({
         aria-current={active ? "page" : undefined}
         onClick={onClick}
         className={cn(
-          "flex w-[46px] flex-col items-center justify-center gap-[3px] rounded-lg py-[7px] text-[10px]/3",
+          "relative flex w-[46px] flex-col items-center justify-center gap-[3px] rounded-lg py-[7px] text-[10px]/3",
           "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
           active
             ? "bg-sidebar-accent font-semibold text-sidebar-foreground"
@@ -166,6 +182,19 @@ function RailPlace({
       >
         <Icon aria-hidden="true" className="size-[17px]" strokeWidth={1.75} />
         {label}
+        {badge !== undefined && badge.count > 0 ? (
+          <>
+            <Badge
+              variant="count"
+              aria-hidden="true"
+              data-rail-count=""
+              className="absolute top-0.5 left-[calc(50%+2px)] ring-2 ring-sidebar"
+            >
+              {unreadCountLabel(badge.count)}
+            </Badge>
+            <span className="sr-only">, {badge.words}</span>
+          </>
+        ) : null}
       </button>
     </li>
   );

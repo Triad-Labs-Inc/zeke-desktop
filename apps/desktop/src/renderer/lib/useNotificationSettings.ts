@@ -32,6 +32,19 @@ export function settingsOf(
   return controller.view?.accounts.find((account) => account.accountId === accountId);
 }
 
+/** The settings as a save takes them whole, to change one field of. */
+export function settingsInputOf(
+  settings: NotificationSettingsAccountView,
+): SaveNotificationSettingsRequest {
+  return {
+    notifyAbout: settings.notifyAbout,
+    showMessage: settings.showMessage,
+    playSound: settings.playSound,
+    notifyReactions: settings.notifyReactions,
+    pausedUntil: settings.pausedUntil,
+  };
+}
+
 /** Saves `settings` whole for `accountId`. */
 export function saveSettings(
   controller: NotificationSettingsController,
