@@ -630,6 +630,18 @@ export {
   listWorkspaceInbox,
 } from "./inbox.ts";
 export {
+  isSearchCursorOf,
+  type SearchChannelHitDetails,
+  type SearchCursorDetails,
+  type SearchFileHitDetails,
+  type SearchHitDetails,
+  type SearchMessageHitDetails,
+  type SearchPersonHitDetails,
+  type SearchResultsDetails,
+  searchWorkspace,
+  type WorkspaceSearchQuery,
+} from "./search.ts";
+export {
   InboxItemNotFound,
   type InboxItemMarked,
   type InboxItemToRead,

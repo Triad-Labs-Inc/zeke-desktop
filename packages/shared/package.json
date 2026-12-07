@@ -37,6 +37,7 @@
     "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",
     "./reactionEmoji": "./src/reactionEmoji.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
+    "./searchQuery": "./src/searchQuery.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
     "./slackAutoSync": "./src/slackAutoSync.ts",
     "./slackBot": "./src/slackBot.ts",

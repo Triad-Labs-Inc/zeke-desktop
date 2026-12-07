@@ -41,7 +41,7 @@ import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHi
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { retentionChoices } from "@zeke/shared/messageRetention";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
-import { defineRelationsPart, sql } from "drizzle-orm";
+import { defineRelationsPart, type SQL, sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
@@ -1048,6 +1048,27 @@ const retentionCandidateCondition = (deletedAt: AnyPgColumn, kind: AnyPgColumn) 
   sql`${deletedAt} is null and ${kind} = 'text'`;
 
 /**
+ * What workspace search matches a text by (`search.ts`): its words, in
+ * Postgres' `simple` configuration (lowercased, no stemming and no stop
+ * words, so it reads every language alike), after every run of ASCII
+ * punctuation is turned into a space, so `foo.bar`, `snake_case`, a URL's
+ * parts and a file name's words (`Q3-report_final.pdf`) are words of
+ * their own. The class is written as ASCII ranges, never `[:punct:]`, so
+ * it reads the same under any locale.
+ *
+ * `messages_search_idx` and `message_files_search_idx` are built over
+ * exactly this expression, and every search repeats it through this
+ * function: Postgres uses an expression index only for the same
+ * expression, with its constants inlined (never bound as parameters).
+ */
+export const searchVectorOf = (value: AnyPgColumn | SQL) =>
+  sql`to_tsvector('simple'::regconfig, ${searchTextOf(value)})`;
+
+/** {@link searchVectorOf}'s text before it is split into words: ASCII punctuation as space. */
+export const searchTextOf = (value: AnyPgColumn | SQL) =>
+  sql`regexp_replace(${value}, '[!-/:-@[-\`{-~]+'::text, ' '::text, 'g'::text)`;
+
+/**
  * A written message, not deleted, that took a change number: an edit or
  * a reaction stamps one (`messageReactions.ts`, `setSlackReaction`), so
  * every message with a live reaction is one. Both
@@ -1367,6 +1388,14 @@ export const messages = pgTable(
     index("messages_author_changed_idx")
       .on(table.workspaceId, table.authorUserId)
       .where(changedOwnCondition(table.deletedAt, table.kind, table.change)),
+    // Workspace search's words (`search.ts`, which repeats the expression
+    // through `searchVectorOf` and the condition through
+    // `isRetentionCandidateRow`): only messages someone wrote that a delete
+    // has not taken. Built without `concurrently` by its migration, as the
+    // others here.
+    index("messages_search_idx")
+      .using("gin", searchVectorOf(table.text))
+      .where(retentionCandidateCondition(table.deletedAt, table.kind)),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
@@ -1801,6 +1830,14 @@ export const messageFileStatuses = ["uploading", "ready", "removing"] as const;
 export type MessageFileStatus = (typeof messageFileStatuses)[number];
 
 /**
+ * A file sent with a message and ready: the only files workspace search
+ * reads. The condition of the partial index `message_files_search_idx`,
+ * which search repeats through {@link isSearchableFileRow}.
+ */
+const searchableFileCondition = (status: AnyPgColumn, messageId: AnyPgColumn) =>
+  sql`${status} = 'ready' and ${messageId} is not null`;
+
+/**
  * The files sent with messages, and the uploads not sent yet
  * (`messageFiles.ts` says the rules). The bytes are in the server's file
  * store under keys made from ids only (`files/<workspace_id>/<id>` and
@@ -1923,6 +1960,12 @@ export const messageFiles = pgTable(
     index("message_files_removing_idx")
       .on(table.removingAt)
       .where(sql`${table.status} = 'removing'`),
+    // Workspace search's file names (`search.ts`, which repeats the
+    // expression through `searchVectorOf` and the condition through
+    // `isSearchableFileRow`): only files sent with a message and ready.
+    index("message_files_search_idx")
+      .using("gin", searchVectorOf(table.name))
+      .where(searchableFileCondition(table.status, table.messageId)),
     check(
       "message_files_size_check",
       sql`${table.size} between 1 and ${sql.raw(String(maxFileSize))}`,
@@ -1967,6 +2010,15 @@ export const messageFiles = pgTable(
       sql`(${table.status} = 'removing') = (${table.removingAt} is not null)`,
     ),
   ],
+);
+
+/**
+ * {@link searchableFileCondition} over `message_files`: workspace search
+ * repeats it so `message_files_search_idx` serves it.
+ */
+export const isSearchableFileRow = searchableFileCondition(
+  messageFiles.status,
+  messageFiles.messageId,
 );
 
 /**
