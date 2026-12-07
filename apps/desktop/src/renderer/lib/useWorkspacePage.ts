@@ -335,12 +335,35 @@ export function useWorkspacePage(
     pickOpens.current += 1;
   }, [key]);
 
+  // Whether a search hit was opened since the last stop: the main process
+  // may still be paging back to its message, and would then show its
+  // channel over wherever the person went.
+  const searchJumpOut = useRef(false);
+  /** Stops a search hit still opening in the background, if any, for a move elsewhere. */
+  const stopSearchJump = () => {
+    searchJumpOut.current = false;
+    window.zeke
+      .stopOpeningSearchResult()
+      .catch((error: unknown) => console.error("Could not stop opening a search result", error));
+  };
+  const leaveSearchJump = () => {
+    if (searchJumpOut.current) {
+      stopSearchJump();
+    }
+  };
+  /** Closes Settings and cancels any pending search jump before a workspace move. */
+  const navigate = () => {
+    onNavigate();
+    leaveSearchJump();
+  };
+
   /**
    * The person moved on from any pick: a late answer puts back `channelId`
    * (the channel moved to), else the channel Chats showed when leaving the
    * Threads view, else the one on screen.
    */
   const leavePicks = (channelId: string | null) => {
+    leaveSearchJump();
     pickOpens.current += 1;
     const putBack =
       channelId ??
@@ -425,7 +448,7 @@ export function useWorkspacePage(
     if (result === undefined) {
       return;
     }
-    onNavigate();
+    navigate();
     leavePicks(result.select);
     setState((previous) => withNavigation(withoutPicks(previous), key, result.navigation));
     const waiting = result.navigation.pending;
@@ -483,6 +506,7 @@ export function useWorkspacePage(
       return;
     }
     if (view === "threads") {
+      leaveSearchJump();
       setState((previous) => ({ ...previous, threadsView: { thread: null } }));
       return;
     }
@@ -505,7 +529,7 @@ export function useWorkspacePage(
     if (key === null || !inThreads || accountId === undefined || workspaceId === undefined) {
       return;
     }
-    onNavigate();
+    navigate();
     setState((previous) => ({ ...previous, threadsView: { thread }, search: null }));
     void startPickOpen(accountId, workspaceId, thread.channelId, () =>
       window.zeke.openFollowedThread(
@@ -520,7 +544,8 @@ export function useWorkspacePage(
     if (key === null || !inThreads) {
       return;
     }
-    onNavigate();
+    // Leaving the Threads view for a channel also stops any lingering search jump.
+    navigate();
     setState(withoutPicks);
   };
 
@@ -528,7 +553,7 @@ export function useWorkspacePage(
     if (key === null || place !== "inbox" || accountId === undefined || workspaceId === undefined) {
       return;
     }
-    onNavigate();
+    navigate();
     setState((previous) => ({
       ...previous,
       inboxPick: { choice, pick: (previous.inboxPick?.pick ?? 0) + 1 },
@@ -544,16 +569,13 @@ export function useWorkspacePage(
       return;
     }
     onNavigate();
+    // Always stop unconditionally so reopening results cancels any open still running.
+    stopSearchJump();
     leavePicks(null);
     setState((previous) => ({
       ...withoutPicks(previous),
       search: { query, opening: (previous.search?.opening ?? 0) + 1 },
     }));
-    // A hit opened before may still be paging back to its message, which
-    // would then pull the window out of these results.
-    window.zeke
-      .stopOpeningSearchResult()
-      .catch((error: unknown) => console.error("Could not stop opening a search result", error));
   };
   function closeSearch() {
     if (!searching) {
@@ -568,13 +590,15 @@ export function useWorkspacePage(
       return;
     }
     const nextPlace: Place = inConversation && place === "dms" ? "dms" : "home";
+    // Leaving the results stops a hit opened before (`leavePicks`).
     move((current) => ({ navigation: goTo(current, nextPlace, screen), select: null }));
     // The main process selects the channel (or views it), which the
     // history records once it answers, and asks this window to bring the
-    // message into view (`useNotificationTarget`).
+    // message into view (`useNotificationTarget`); any move after stops it.
     void startPickOpen(accountId, workspaceId, target.channelId, () =>
       window.zeke.openSearchResult(accountId, workspaceId, target),
     );
+    searchJumpOut.current = true;
   };
   // Read when a conversation started: the moves of the render it answers in.
   const latestShow = useRef(show);

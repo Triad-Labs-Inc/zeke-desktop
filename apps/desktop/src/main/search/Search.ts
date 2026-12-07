@@ -34,7 +34,8 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
  *   (`Messages.revealMessage`), as a notification's click does. A channel
  *   found by name only shows. Each open is numbered: only the latest acts,
  *   so a slow page back never pulls the person to an older hit; the window
- *   showing its results again stops it too (`stopOpening`).
+ *   showing its results again, or moving anywhere else, stops it too
+ *   (`stopOpening`).
  *
  * Nothing here logs an id, a name or the words searched: fixed sentences,
  * with at most a failure's name.
@@ -129,13 +130,12 @@ const makeSearch = Effect.gen(function* () {
         paging,
         notice: searchNotices.notOpened,
         what: "A search result",
-        // A reply shows in its thread's panel, which opens by itself; a
-        // message of the main list is brought into view once loaded.
+        // Brought into view once loaded: a message of the main list, or a
+        // reply in its thread's panel. Not found, the channel shows alone.
         onReady: (found) =>
-          messages.revealMessage(
-            key,
-            place !== null && place.parentMessageId === null && found ? place.messageId : null,
-          ),
+          place !== null && found
+            ? messages.revealMessage(key, place.messageId, place.parentMessageId ?? undefined)
+            : messages.revealMessage(key, null),
       });
     });
 
@@ -158,8 +158,9 @@ export class Search extends Context.Service<
      */
     openResult(key: ChannelKey, place: MessagePlace | null): Effect.Effect<void>;
     /**
-     * The window shows its results again: an open still paging back stops,
-     * so its message no longer pulls the window out of them.
+     * The window shows its results again, or the person moved elsewhere
+     * (Members, the Inbox, another channel): an open still paging back
+     * stops, so its message no longer pulls the window away from there.
      */
     readonly stopOpening: Effect.Effect<void>;
   }

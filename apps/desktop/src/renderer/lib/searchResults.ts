@@ -94,22 +94,37 @@ export type NameResolution =
   | { readonly status: "pending" }
   | { readonly status: "resolved"; readonly id: string }
   /** Nothing the person may reach answers to `name`. */
-  | { readonly status: "unresolved"; readonly name: string };
+  | { readonly status: "unresolved"; readonly name: string }
+  /** `in:` only: what it may name (the public channels) could not load. */
+  | { readonly status: "unreachable"; readonly name: string }
+  /** `from:` only: more than one person answers to `name`. */
+  | {
+      readonly status: "ambiguous";
+      readonly name: string;
+      readonly matches: ReadonlyArray<SearchPersonName>;
+    };
 
 const noOperator: NameResolution = { status: "none" };
 const pending: NameResolution = { status: "pending" };
 
 const normal = (text: string) => text.trim().replace(/^[#@]/u, "").toLowerCase();
 
+/** Whether two `in:` or `from:` names are the same, as resolving reads them. */
+export const sameName = (a: string, b: string) => normal(a) === normal(b);
+
+/** Where the channels `in:` may name stand: all there, some still loading, or some that could not load. */
+export type ChannelNamesLoad = "loaded" | "loading" | "unreachable";
+
 /**
  * The channel or conversation `name` (`ParsedSearchQuery.inChannel`)
- * names, by its name in any case. While the channels still load
- * (`loading`) and none matches, it waits.
+ * names, by its name in any case. While the channels still load and none
+ * matches, it waits; when some could not load (the public channels), it
+ * says so rather than that nothing has that name.
  */
 export function resolveChannel(
   name: string | null,
   channels: ReadonlyArray<NamedChannel>,
-  loading: boolean,
+  load: ChannelNamesLoad,
 ): NameResolution {
   if (name === null) {
     return noOperator;
@@ -119,20 +134,49 @@ export function resolveChannel(
   if (match !== undefined) {
     return { status: "resolved", id: match.id };
   }
-  return loading ? pending : { status: "unresolved", name };
+  return load === "loading"
+    ? pending
+    : load === "unreachable"
+      ? { status: "unreachable", name }
+      : { status: "unresolved", name };
 }
+
+/** The person picked for `from:` by id (from its menu, or the chooser of an ambiguous name). */
+export interface PinnedAuthor {
+  readonly name: string;
+  readonly userId: string;
+}
+
+/** One answer for `matches`, the people who answer to `name`, or none (`undefined`). */
+const resolutionOf = (
+  name: string,
+  matches: ReadonlyArray<SearchPersonName>,
+): NameResolution | undefined => {
+  const distinct = [...new Map(matches.map((person) => [person.userId, person])).values()];
+  const [only] = distinct;
+  if (only === undefined) {
+    return undefined;
+  }
+  return distinct.length === 1
+    ? { status: "resolved", id: only.userId }
+    : { status: "ambiguous", name, matches: distinct };
+};
 
 /**
  * The person `name` (`ParsedSearchQuery.fromPerson`) names: `me` is the
- * viewer; else by their whole name, then the part of their email before
- * `@`, then their first name when only one person has it, in any case.
- * While people still load (`loading`) and none matches, it waits.
+ * viewer; the person picked by id (`pinned`) while the name is still
+ * theirs; else by their whole name, then the part of their email before
+ * `@`, then their first name, in any case. Two or more people answering
+ * to the same name are never one picked for the others: the answer is
+ * `ambiguous`, for the person to choose. While people still load
+ * (`loading`) and none matches, it waits.
  */
 export function resolvePerson(
   name: string | null,
   people: ReadonlyArray<SearchPersonName>,
   viewerId: string,
   loading: boolean,
+  pinned: PinnedAuthor | null = null,
 ): NameResolution {
   if (name === null) {
     return noOperator;
@@ -141,24 +185,47 @@ export function resolvePerson(
   if (wanted === "me") {
     return { status: "resolved", id: viewerId };
   }
-  const byName = people.find((person) => normal(person.name) === wanted);
-  const byHandle =
-    byName ??
-    people.find(
-      (person) => person.email !== null && normal(person.email.split("@")[0] ?? "") === wanted,
-    );
-  if (byHandle !== undefined) {
-    return { status: "resolved", id: byHandle.userId };
+  if (
+    pinned !== null &&
+    normal(pinned.name) === wanted &&
+    people.some((person) => person.userId === pinned.userId)
+  ) {
+    return { status: "resolved", id: pinned.userId };
   }
-  const byFirstName = people.filter(
-    (person) => normal(person.name.split(/\s+/u)[0] ?? "") === wanted,
-  );
-  const ids = new Set(byFirstName.map((person) => person.userId));
-  const [only] = byFirstName;
-  if (ids.size === 1 && only !== undefined) {
-    return { status: "resolved", id: only.userId };
+  const answer =
+    resolutionOf(
+      name,
+      people.filter((person) => normal(person.name) === wanted),
+    ) ??
+    resolutionOf(
+      name,
+      people.filter(
+        (person) => person.email !== null && normal(person.email.split("@")[0] ?? "") === wanted,
+      ),
+    ) ??
+    resolutionOf(
+      name,
+      people.filter((person) => normal(person.name.split(/\s+/u)[0] ?? "") === wanted),
+    );
+  if (answer !== undefined) {
+    return answer;
   }
   return loading ? pending : { status: "unresolved", name };
+}
+
+/**
+ * What tells `person` apart in a list of `people` when someone else there
+ * has the same name: their email, when known. `null` when the name alone
+ * does.
+ */
+export function personDetailOf(
+  person: SearchPersonName,
+  people: ReadonlyArray<SearchPersonName>,
+): string | null {
+  const shared = people.some(
+    (other) => other.userId !== person.userId && normal(other.name) === normal(person.name),
+  );
+  return shared ? person.email : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,13 +241,24 @@ export interface SearchControls {
 /**
  * What the page asks the server, or why it asks nothing yet: an `in:` or
  * `from:` still resolving (`pending`), one that names nothing
- * (`unresolved`, never searched without it), or nothing to search for on
- * Messages and Files (`empty`).
+ * (`unresolved`, never searched without it), an `in:` whose channels
+ * could not load (`channels-unreachable`), a `from:` that names more than
+ * one person (`ambiguous-author`), or nothing to search for on Messages
+ * and Files (`empty`).
  */
 export type SearchPlan =
   | { readonly kind: "search"; readonly key: string; readonly options: WorkspaceSearchOptions }
   | { readonly kind: "pending" }
   | { readonly kind: "unresolved"; readonly filter: "in" | "from"; readonly label: string }
+  /** The public channels `in:` may name could not load: never searched without it. */
+  | { readonly kind: "channels-unreachable"; readonly label: string }
+  /** More than one person answers to `from:`: the person chooses, never the first picked. */
+  | {
+      readonly kind: "ambiguous-author";
+      readonly name: string;
+      readonly label: string;
+      readonly matches: ReadonlyArray<SearchPersonName>;
+    }
   | { readonly kind: "empty" };
 
 /** Whether Messages and Files have something to look for: words, or a filter. */
@@ -204,8 +282,19 @@ export function searchPlanOf(
     if (channel.status === "unresolved") {
       return { kind: "unresolved", filter: "in", label: `in:#${channel.name}` };
     }
+    if (channel.status === "unreachable") {
+      return { kind: "channels-unreachable", label: `in:#${channel.name}` };
+    }
     if (person.status === "unresolved") {
       return { kind: "unresolved", filter: "from", label: `from:@${person.name}` };
+    }
+    if (person.status === "ambiguous") {
+      return {
+        kind: "ambiguous-author",
+        name: person.name,
+        label: `from:@${person.name}`,
+        matches: person.matches,
+      };
     }
     if (channel.status === "pending" || person.status === "pending") {
       return { kind: "pending" };

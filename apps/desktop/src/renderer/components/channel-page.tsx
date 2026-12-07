@@ -395,6 +395,13 @@ export function ChannelPage({
       editBlocked={editBlocked}
       canPost={canPost}
       pane={pane}
+      // A search result's reply, beside the main list only: from the
+      // Inbox or Home's Threads, the page shows the channel first.
+      reveal={
+        pane === undefined && shownMessages?.reveal?.threadParentId === open.parentMessageId
+          ? shownMessages.reveal
+          : undefined
+      }
     />
   );
   // A list of messages and its text box (`listTextBox`), at least 360

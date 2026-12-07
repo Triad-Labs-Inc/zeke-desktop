@@ -3,9 +3,11 @@ import { type ReactNode, useState } from "react";
 import type { SearchHitEncoded } from "../../searchIpc.ts";
 import { isConversation, otherOfOneToOne } from "../lib/conversations.ts";
 import {
+  personDetailOf,
   recoveryActionsOf,
   type SearchControls,
   type SearchFilterKey,
+  type SearchPersonName,
   type SearchPlan,
 } from "../lib/searchResults.ts";
 import type { ChannelEntry, WorkspaceChannels } from "../lib/useChannels.ts";
@@ -23,6 +25,7 @@ import {
   type PersonHit,
   PersonRow,
 } from "./search-result-cards.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { Button } from "./ui/button.tsx";
 
 /** The people the person may message, once asked for. */
@@ -38,7 +41,9 @@ interface MessagePerson {
 /**
  * What the search results page shows under its tabs: a calm prompt with
  * nothing to search for, a wait while filters resolve or results load, a
- * filter that names nothing (with the one click that removes it), a
+ * filter that names nothing (with the one click that removes it), an
+ * `in:` the public channels could not be loaded to check (Try again), a
+ * `from:` more than one person answers to (one button each, to choose), a
  * problem with Try again, no results (with a click out of each filter),
  * or the hits, with "Load more" while the server has more.
  */
@@ -53,6 +58,8 @@ export function SearchResultsBody({
   search,
   context,
   onRemoveFilter,
+  onRetryChannels,
+  onPickAuthor,
   onResetType,
   onSearchMessages,
 }: {
@@ -68,6 +75,10 @@ export function SearchResultsBody({
   search: WorkspaceSearch;
   context: CardContext;
   onRemoveFilter: (key: SearchFilterKey) => void;
+  /** Loads the public channels again, for an `in:` they could not be loaded to check. */
+  onRetryChannels: () => void;
+  /** Searches messages from one of the people a `from:` name answers to, by id. */
+  onPickAuthor: (person: SearchPersonName) => void;
   onResetType: () => void;
   onSearchMessages: () => void;
 }) {
@@ -99,6 +110,59 @@ export function SearchResultsBody({
             : "Nobody in this workspace has that name."}
         </p>
         <Button variant="outline" size="md" onClick={() => onRemoveFilter(plan.filter)}>
+          Remove {plan.label} filter
+        </Button>
+      </Calm>
+    );
+  }
+  if (plan.kind === "channels-unreachable") {
+    return (
+      <Calm title="Search did not start">
+        <p role="alert">Zeke could not load the public channels to find {plan.label}.</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="outline" size="md" onClick={onRetryChannels}>
+            Try again
+          </Button>
+          <Button variant="outline" size="md" onClick={() => onRemoveFilter("in")}>
+            Remove {plan.label} filter
+          </Button>
+        </div>
+      </Calm>
+    );
+  }
+  if (plan.kind === "ambiguous-author") {
+    return (
+      <Calm title={`Multiple people match “${plan.name}”`}>
+        <p>Choose who to search messages from.</p>
+        <ul aria-label="People who match" className="flex w-full flex-col gap-1.5">
+          {plan.matches.map((person) => {
+            const detail = personDetailOf(person, plan.matches);
+            return (
+              <li key={person.userId}>
+                <Button
+                  variant="outline"
+                  size="md"
+                  aria-label={
+                    detail === null
+                      ? `Search from ${person.name}`
+                      : `Search from ${person.name}, ${detail}`
+                  }
+                  onClick={() => onPickAuthor(person)}
+                  className="h-auto w-full justify-start gap-2.5 py-1.5 text-left"
+                >
+                  <InitialAvatar userId={person.userId} name={person.name} size="row" />
+                  <span className="min-w-0 flex-1 truncate text-foreground">{person.name}</span>
+                  {detail === null ? null : (
+                    <span className="max-w-48 shrink-0 truncate text-xs/4 text-muted-foreground">
+                      {detail}
+                    </span>
+                  )}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+        <Button variant="ghost" size="md" onClick={() => onRemoveFilter("from")}>
           Remove {plan.label} filter
         </Button>
       </Calm>

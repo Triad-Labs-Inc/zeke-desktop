@@ -21,9 +21,12 @@ import {
   fileTypeLabels,
   fitsSearch,
   type NamedChannel,
+  type PinnedAuthor,
+  personDetailOf,
   queryWithDraft,
   resolveChannel,
   resolvePerson,
+  sameName,
   type SearchControls,
   type SearchFilterKey,
   type SearchPersonName,
@@ -31,6 +34,7 @@ import {
   sortLabels,
   withoutFilter,
 } from "../lib/searchResults.ts";
+import { usePublicChannelsForSearch } from "../lib/usePublicChannelsForSearch.ts";
 import { type ChannelsController, channelsOf, knownChannelsOf } from "../lib/useChannels.ts";
 import { type MembersController, membersOf } from "../lib/useMembers.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -65,11 +69,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * the results covered.
  *
  * `in:` and `from:` name a channel and a person, resolved here to the ids
- * the server takes, from what the window already has (the channels and
- * conversations, public channels listed for Browse, the members and the
- * people the person may message). A name that matches nothing is never
- * dropped for an unfiltered search: the page says so, with the filter to
- * remove in one click. While those lists load, it waits.
+ * the server takes, from what the window has (the channels and
+ * conversations, the public channels listed for Browse, the members and
+ * the people the person may message). The public channels load when an
+ * `in:` names none of the person's own, or `+ in:` opens, except for a
+ * guest, who may search only their own. A name that matches nothing is
+ * never dropped for an unfiltered search: the page says so, with the
+ * filter to remove in one click; so does a name the public channels could
+ * not be loaded to check. While those lists load, it waits. A person
+ * picked from `+ from:` (or from the chooser two people with one name
+ * get) is searched by id while the `from:` still names them, so another
+ * with the same name is never searched in their place.
  *
  * The page is keyed by workspace and by each opening, so nothing of one
  * workspace's search ever shows in another.
@@ -99,6 +109,7 @@ export function SearchResultsPage({
     sort: "newest",
     fileType: "all",
   });
+  const [pinnedAuthor, setPinnedAuthor] = useState<PinnedAuthor | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const now = useNow(60_000);
 
@@ -159,13 +170,19 @@ export function SearchResultsPage({
     return [...byId.values()];
   }, [workspaceMembers, candidates, known]);
 
-  const channelsLoading = shown === undefined || shown.status === "loading";
+  const publicChannels = usePublicChannelsForSearch(
+    channels,
+    entry,
+    shown,
+    query.inChannel,
+    namedChannels,
+  );
   const peopleLoading =
     workspaceMembers?.status === "loading" ||
     candidates?.status === "loading" ||
     (workspaceMembers === undefined && candidates === null);
-  const channel = resolveChannel(query.inChannel, namedChannels, channelsLoading);
-  const person = resolvePerson(query.fromPerson, people, accountId, peopleLoading);
+  const channel = resolveChannel(query.inChannel, namedChannels, publicChannels.load);
+  const person = resolvePerson(query.fromPerson, people, accountId, peopleLoading, pinnedAuthor);
   const plan = searchPlanOf(query, controls, channel, person);
   const search = useWorkspaceSearch(
     accountId,
@@ -173,16 +190,25 @@ export function SearchResultsPage({
     plan.kind === "search" ? { key: plan.key, options: plan.options } : null,
   );
 
-  /** Shows `next` at once, its free text in the box. */
+  /** Shows `next` at once, its free text in the box; a `from:` naming someone else drops the pin. */
   const runQuery = (next: ParsedSearchQuery, remember: boolean) => {
     setQuery(next);
     setDraft(next.text);
+    const fromPerson = next.fromPerson;
+    setPinnedAuthor((pinned) =>
+      pinned !== null && fromPerson !== null && sameName(pinned.name, fromPerson) ? pinned : null,
+    );
     const written = formatSearchQuery(next);
     if (remember && canSearchWorkspace(written)) {
       recordRecentSearch(accountId, workspaceId, written);
     }
   };
   const removeFilter = (key: SearchFilterKey) => runQuery(withoutFilter(query, key), false);
+  /** Searches messages from `picked`, by id. */
+  const pickAuthor = (picked: SearchPersonName) => {
+    runQuery({ ...query, fromPerson: picked.name }, false);
+    setPinnedAuthor({ name: picked.name, userId: picked.userId });
+  };
   const submit = () => {
     const next = queryWithDraft(query, draft);
     if (fitsSearch(next)) {
@@ -295,9 +321,12 @@ export function SearchResultsPage({
         <QuickFilters
           query={query}
           channelNames={namedChannels}
+          channelsLoading={publicChannels.menuLoading}
           people={people}
           viewerId={accountId}
           onChange={(next) => runQuery(next, false)}
+          onPickAuthor={pickAuthor}
+          onOpenChannels={publicChannels.loadForMenu}
         />
       </header>
       <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
@@ -358,6 +387,8 @@ export function SearchResultsPage({
                   people,
                 }}
                 onRemoveFilter={removeFilter}
+                onRetryChannels={publicChannels.retry}
+                onPickAuthor={pickAuthor}
                 onResetType={() => setControls((previous) => ({ ...previous, fileType: "all" }))}
                 onSearchMessages={() =>
                   setControls((previous) => ({ ...previous, tab: "messages" }))
@@ -415,22 +446,35 @@ const quickClass =
 function QuickFilters({
   query,
   channelNames,
+  channelsLoading,
   people,
   viewerId,
   onChange,
+  onPickAuthor,
+  onOpenChannels,
 }: {
   query: ParsedSearchQuery;
   channelNames: ReadonlyArray<NamedChannel>;
+  /** The public channels are loading, to join the list. */
+  channelsLoading: boolean;
   people: ReadonlyArray<SearchPersonName>;
   viewerId: string;
   onChange: (next: ParsedSearchQuery) => void;
+  /** Someone picked from `+ from:`, searched by id. */
+  onPickAuthor: (person: SearchPersonName) => void;
+  /** `+ in:` opened: the public channels load if they are not there yet. */
+  onOpenChannels: () => void;
 }) {
   const others = people
     .filter((person) => person.userId !== viewerId)
     .toSorted((a, b) => a.name.localeCompare(b.name));
   return (
     <div role="group" aria-label="Add a filter" className="flex flex-wrap items-center gap-1.5">
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) onOpenChannels();
+        }}
+      >
         <DropdownMenuTrigger
           render={
             <Button variant="ghost" className={quickClass} aria-label="Add in: filter">
@@ -446,7 +490,7 @@ function QuickFilters({
         >
           <DropdownMenuGroup>
             <DropdownMenuLabel>Search in</DropdownMenuLabel>
-            {channelNames.length === 0 ? (
+            {channelNames.length === 0 && !channelsLoading ? (
               <DropdownMenuItem disabled>No channels yet.</DropdownMenuItem>
             ) : (
               channelNames.map((named) => (
@@ -459,6 +503,9 @@ function QuickFilters({
                 </DropdownMenuItem>
               ))
             )}
+            {channelsLoading ? (
+              <DropdownMenuItem disabled>Loading public channels…</DropdownMenuItem>
+            ) : null}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -481,15 +528,24 @@ function QuickFilters({
             <DropdownMenuItem label="Me" onSelect={() => onChange({ ...query, fromPerson: "me" })}>
               Me
             </DropdownMenuItem>
-            {others.map((person) => (
-              <DropdownMenuItem
-                key={person.userId}
-                label={person.name}
-                onSelect={() => onChange({ ...query, fromPerson: person.name })}
-              >
-                <span className="min-w-0 flex-1 truncate">{person.name}</span>
-              </DropdownMenuItem>
-            ))}
+            {others.map((person) => {
+              // Two people with one name: their emails tell them apart.
+              const detail = personDetailOf(person, others);
+              return (
+                <DropdownMenuItem
+                  key={person.userId}
+                  label={detail === null ? person.name : `${person.name} ${detail}`}
+                  onSelect={() => onPickAuthor(person)}
+                >
+                  <span className="min-w-0 flex-1 truncate">{person.name}</span>
+                  {detail === null ? null : (
+                    <span className="max-w-32 shrink-0 truncate text-xs/4 text-muted-foreground">
+                      {detail}
+                    </span>
+                  )}
+                </DropdownMenuItem>
+              );
+            })}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -209,6 +209,30 @@ const showing = (view: ChannelsViewEncoded, channelId: string): ChannelsViewEnco
   workspace: view.workspace === null ? null : { ...view.workspace, selectedChannelId: channelId },
 });
 
+/** `channels` once Browse's public channels came, `listed` (or could not, `unreachable`). */
+const browsing = (
+  listed: ReadonlyArray<ChannelEncoded>,
+  status: "loaded" | "unreachable" = "loaded",
+): ChannelsViewEncoded => {
+  const workspace = channels.workspace;
+  if (workspace === null) throw new Error("No workspace");
+  return { ...channels, workspace: { ...workspace, browse: { status, channels: [...listed] } } };
+};
+
+const lab = channel("c-lab", "lab", { isInChannel: false });
+
+/** Ada in the Analytical Engine as `role`. */
+const workspacesAs = (role: "owner" | "guest"): WorkspacesViewEncoded => ({
+  ...workspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role }],
+    },
+  ],
+});
+
 /**
  * Ada in the Analytical Engine, in #general. Opening a hit selects its
  * channel, as the main process does, unless `searchResultOpened` says
@@ -222,6 +246,8 @@ function renderEngine(search: FakeSearchOptions & Parameters<typeof stubZeke>[0]
     channels: shown,
     members,
     selectsListedChannels: true,
+    // Browse lists the workspace's public channels: here only Ada's own.
+    answerChannels: { browseChannels: browsing([general, design]) },
     searchResultOpened: (call) => {
       zeke.pushChannels(showing(shown, call.target.channelId));
       return Promise.resolve();
@@ -300,6 +326,184 @@ describe("The search bar's filters", () => {
     expect(await within(results).findByText(/Nobody in this workspace has that name/)).toBeTruthy();
     expect(within(results).getByRole("button", { name: "Remove from:@Linus filter" })).toBeTruthy();
     expect(zeke.searchCalls).toEqual([]);
+  });
+
+  it("loads the public channels for an in: naming one Ada is not in, waits, then searches it", async () => {
+    const zeke = renderEngine();
+    const listed = Promise.withResolvers<ChannelsViewEncoded>();
+    const browse = vi.spyOn(window.zeke, "browseChannels").mockReturnValue(listed.promise);
+    const user = userEvent.setup();
+    const results = await openResults(user, "in:#lab deploy");
+
+    // Never "no such channel" while Browse's list is on its way, nor a search without it.
+    expect(await within(results).findByText("Looking up your filters…")).toBeTruthy();
+    expect(browse.mock.calls).toEqual([[ada.userId, engineId]]);
+    expect(zeke.searchCalls).toEqual([]);
+    await act(async () => listed.resolve(browsing([general, design, lab])));
+
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy",
+        tab: "messages",
+        channelId: lab.id,
+        sort: "newest",
+      }),
+    );
+    expect(browse).toHaveBeenCalledTimes(1);
+    expect(within(results).queryByText(/No channel or conversation/)).toBeNull();
+  });
+
+  it("never browses for a guest, who searches only their own channels", async () => {
+    const zeke = renderEngine({ workspaces: workspacesAs("guest") });
+    const user = userEvent.setup();
+    const results = await openResults(user, "in:#lab deploy");
+
+    expect(
+      await within(results).findByText(/No channel or conversation you can read/),
+    ).toBeTruthy();
+    await user.click(within(results).getByRole("button", { name: "Add in: filter" }));
+    await screen.findByRole("menuitem", { name: "design" });
+    expect(zeke.channelCalls.filter((call) => call.name === "browseChannels")).toEqual([]);
+    expect(zeke.searchCalls).toEqual([]);
+  });
+
+  it("says when the public channels could not load for an in:, and Try again loads them", async () => {
+    const zeke = renderEngine();
+    const browse = vi
+      .spyOn(window.zeke, "browseChannels")
+      .mockResolvedValueOnce(browsing([], "unreachable"))
+      .mockResolvedValueOnce(browsing([general, design, lab]));
+    const user = userEvent.setup();
+    const results = await openResults(user, "in:#lab deploy");
+
+    expect((await within(results).findByRole("alert")).textContent).toBe(
+      "Zeke could not load the public channels to find in:#lab.",
+    );
+    expect(within(results).queryByText(/No channel or conversation/)).toBeNull();
+    expect(zeke.searchCalls).toEqual([]);
+
+    await user.click(within(results).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy",
+        tab: "messages",
+        channelId: lab.id,
+        sort: "newest",
+      }),
+    );
+    expect(browse).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists public channels Ada is not in under + in:, loading them as it opens", async () => {
+    const zeke = renderEngine({
+      answerChannels: { browseChannels: browsing([general, design, lab]) },
+    });
+    const user = userEvent.setup();
+    const results = await openResults(user, "deploy");
+    expect(zeke.channelCalls.filter((call) => call.name === "browseChannels")).toEqual([]);
+
+    await user.click(within(results).getByRole("button", { name: "Add in: filter" }));
+    await user.click(await screen.findByRole("menuitem", { name: "lab" }));
+    expect(zeke.channelCalls.filter((call) => call.name === "browseChannels")).toHaveLength(1);
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy",
+        tab: "messages",
+        channelId: lab.id,
+        sort: "newest",
+      }),
+    );
+  });
+
+  it("searches the person picked from + from:, not another with the same name", async () => {
+    const alex = memberOf("u-alex-1", "Alex Rivera", "member");
+    const otherAlex = memberOf("u-alex-2", "Alex Rivera", "member");
+    const workspace = members.workspace;
+    if (workspace === null) throw new Error("No members");
+    const zeke = renderEngine({
+      members: {
+        ...members,
+        workspace: { ...workspace, members: [...workspace.members, alex, otherAlex] },
+      },
+    });
+    const user = userEvent.setup();
+    const results = await openResults(user, "deploy");
+
+    await user.click(within(results).getByRole("button", { name: "Add from: filter" }));
+    const alexes = await screen.findAllByRole("menuitem", { name: /^Alex Rivera/ });
+    // Their emails tell them apart.
+    expect(alexes.map((item) => item.textContent)).toEqual([
+      "Alex Riverau-alex-1@example.com",
+      "Alex Riverau-alex-2@example.com",
+    ]);
+    await user.click(alexes[1]!);
+
+    expect(tokensOf(results)).toEqual(["from:@Alex Rivera"]);
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy",
+        tab: "messages",
+        authorUserId: otherAlex.userId,
+        sort: "newest",
+      }),
+    );
+    // Words typed after keep the person picked.
+    await user.type(searchBoxOf(results), " rollback{Enter}");
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy rollback",
+        tab: "messages",
+        authorUserId: otherAlex.userId,
+        sort: "newest",
+      }),
+    );
+  });
+
+  it("asks which person a from: two people answer to means, searching only once chosen", async () => {
+    const alex = memberOf("u-alex-1", "Alex Rivera", "member");
+    const otherAlex = memberOf("u-alex-2", "Alex Rivera", "member");
+    const workspace = members.workspace;
+    if (workspace === null) throw new Error("No members");
+    const zeke = renderEngine({
+      members: {
+        ...members,
+        workspace: { ...workspace, members: [...workspace.members, alex, otherAlex] },
+      },
+    });
+    const user = userEvent.setup();
+    const results = await openResults(user, 'from:@"Alex Rivera" deploy');
+
+    expect(
+      await within(results).findByRole("heading", { name: "Multiple people match “Alex Rivera”" }),
+    ).toBeTruthy();
+    expect(zeke.searchCalls).toEqual([]);
+    const choices = within(results).getByRole("list", { name: "People who match" });
+    expect(
+      within(choices)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual([
+      "Search from Alex Rivera, u-alex-1@example.com",
+      "Search from Alex Rivera, u-alex-2@example.com",
+    ]);
+    expect(
+      within(results).getByRole("button", { name: "Remove from:@Alex Rivera filter" }),
+    ).toBeTruthy();
+
+    await user.click(
+      within(choices).getByRole("button", {
+        name: "Search from Alex Rivera, u-alex-2@example.com",
+      }),
+    );
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy",
+        tab: "messages",
+        authorUserId: otherAlex.userId,
+        sort: "newest",
+      }),
+    );
+    expect(zeke.searchCalls).toHaveLength(1);
   });
 
   it("removes a token with its ×, and the last one with Backspace at the start", async () => {
@@ -550,7 +754,6 @@ describe("The cards", () => {
   });
 
   it("opens a public channel Ada has not joined through the main process, as from Browse", async () => {
-    const lab = channel("c-lab", "lab", { isInChannel: false });
     const zeke = renderEngine({
       searchAnswer: (options) =>
         loaded(options, [
@@ -775,6 +978,41 @@ describe("Leaving the results", () => {
     const heading = await screen.findByRole("heading", { level: 1, name: "general" });
     expect(screen.queryByRole("main", { name: "Search results" })).toBeNull();
     expect(document.activeElement).toBe(heading);
+  });
+
+  it("stops a Jump still paging back once Ada moves on to Members or the Inbox", async () => {
+    const zeke = renderEngine({
+      searchAnswer: (options) =>
+        loaded(options, [messageHit("m-1", "Mockups for the deploy", place(design))]),
+    });
+    const user = userEvent.setup();
+    let results = await openResults(user, "deploy");
+    // Opening the results stops any hit opened before.
+    expect(zeke.stopOpeningSearch.calls).toBe(1);
+    await user.click(within(await resultsList(results)).getByRole("button", { name: "Jump" }));
+    await screen.findByRole("heading", { level: 1, name: "design" });
+    expect(zeke.openSearchResultCalls).toHaveLength(1);
+    // The Jump itself stops nothing of its own.
+    expect(zeke.stopOpeningSearch.calls).toBe(1);
+
+    // Its page back is still out in the main process: Members stops it.
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(zeke.stopOpeningSearch.calls).toBe(2);
+    // Once stopped, a further move asks nothing more.
+    await user.click(within(sidebar).getByRole("button", { name: /^general/ }));
+    expect(zeke.stopOpeningSearch.calls).toBe(2);
+
+    // Another Jump, then the Inbox.
+    results = await openResults(user, "deploy");
+    expect(zeke.stopOpeningSearch.calls).toBe(3);
+    await user.click(within(await resultsList(results)).getByRole("button", { name: "Jump" }));
+    await screen.findByRole("heading", { level: 1, name: "design" });
+    const places = await screen.findByRole("navigation", { name: "Places" });
+    await user.click(within(places).getByRole("button", { name: /^Inbox/ }));
+    await screen.findByRole("navigation", { name: "Inbox" });
+    expect(zeke.stopOpeningSearch.calls).toBe(4);
   });
 
   it("lets a channel picked in the sidebar win over a Jump still opening", async () => {

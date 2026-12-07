@@ -282,8 +282,9 @@ function MessageList({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: view.hasOlder, status: view.olderStatus, load: loadOlder },
-    // Only the main process's ask is reported back, so it drops it.
-    reveal: reveal ?? view.reveal,
+    // Only the main process's ask is reported back, so it drops it. A
+    // reply's is the thread panel's to bring into view and report.
+    reveal: reveal ?? (view.reveal?.threadParentId === undefined ? view.reveal : undefined),
     onRevealed: reveal === undefined ? onRevealed : undefined,
   });
   useFindHighlights(content, find);

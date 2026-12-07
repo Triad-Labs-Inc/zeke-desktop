@@ -369,25 +369,44 @@ describe("Opening a search result", () => {
     }),
   );
 
-  it.effect("opens a reply's thread, revealing nothing in the main list", () =>
-    Effect.gen(function* () {
-      const setup = adaWorld();
-      yield* run(
-        setup.world,
-        Effect.gen(function* () {
-          yield* (yield* Search).openResult(
-            { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id },
-            { parentMessageId: setup.question.id, messageId: setup.answer.id },
-          );
-          const view = yield* waitForMessages(
-            (current) =>
-              current.channel?.thread?.parentMessageId === setup.question.id &&
-              current.channel.reveal !== undefined,
-          );
-          assert.isNull(view.channel?.reveal?.messageId ?? null);
-        }),
-      );
-    }),
+  it.effect(
+    "opens a reply's thread and brings the reply into view there, not in the main list",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        yield* run(
+          setup.world,
+          Effect.gen(function* () {
+            yield* (yield* Search).openResult(
+              { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id },
+              { parentMessageId: setup.question.id, messageId: setup.answer.id },
+            );
+            const view = yield* waitForMessages(
+              (current) =>
+                current.channel?.thread?.parentMessageId === setup.question.id &&
+                current.channel.reveal !== undefined,
+            );
+            assert.deepStrictEqual(view.channel?.reveal, {
+              messageId: setup.answer.id,
+              threadParentId: setup.question.id,
+              id: view.channel?.reveal?.id ?? -1,
+            });
+            assert.include(
+              view.channel?.thread?.replies.map((reply) => reply.id) ?? [],
+              setup.answer.id,
+            );
+
+            // Its thread closed before the window brought it into view: the
+            // ask no longer names the reply, so the window drops it.
+            yield* (yield* Messages).closeThread(ada.id, setup.engine, setup.general.id);
+            const closed = yield* waitForMessages(
+              (current) => current.channel?.thread === null && current.channel.reveal !== undefined,
+            );
+            assert.isNull(closed.channel?.reveal?.messageId ?? null);
+            assert.isUndefined(closed.channel?.reveal?.threadParentId);
+          }),
+        );
+      }),
   );
 
   it.effect("closes an open thread to show a main-list message", () =>

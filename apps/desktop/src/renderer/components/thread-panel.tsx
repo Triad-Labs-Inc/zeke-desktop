@@ -3,6 +3,7 @@ import { ArrowUpRightIcon, XIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -126,6 +127,7 @@ export function ThreadPanel({
   composerHint = null,
   reactionNote = null,
   pane,
+  reveal,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -153,7 +155,22 @@ export function ThreadPanel({
   reactionNote?: string | null;
   /** Shown as Home's Threads view's or the Inbox's pane, filling the main column. */
   pane?: ThreadPaneHeader | undefined;
+  /**
+   * The main process's ask to bring one of its replies into view (a search
+   * result's reply, `RevealMessageView.threadParentId`): reported back once
+   * done, so it drops it. A pane's own `reveal` wins, and is not reported.
+   */
+  reveal?: RevealMessageView | undefined;
 }) {
+  const { act } = messages;
+  const onRevealed = useCallback(
+    (id: number) =>
+      void act(() =>
+        window.zeke.revealHandled(entry.accountId, entry.workspace.id, channel.id, id),
+      ),
+    [act, entry.accountId, entry.workspace.id, channel.id],
+  );
+  const paneReveal = pane?.reveal;
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
   // A box open already takes the focus back.
@@ -345,7 +362,8 @@ export function ThreadPanel({
           reactionNote={reactionNote}
           canPost={canPost}
           mentions={mentions}
-          reveal={pane?.reveal}
+          reveal={paneReveal ?? reveal}
+          onRevealed={paneReveal === undefined && reveal !== undefined ? onRevealed : undefined}
         />
       </div>
       {!canReply
@@ -400,6 +418,7 @@ function ThreadBody({
   canPost,
   mentions,
   reveal,
+  onRevealed,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -414,6 +433,7 @@ function ThreadBody({
   canPost: boolean;
   mentions: ComposerMentions;
   reveal: RevealMessageView | undefined;
+  onRevealed: ((id: number) => void) | undefined;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const unsent = { entry, channel, messages, rows: thread.unsent };
@@ -481,6 +501,7 @@ function ThreadBody({
       canPost={canPost}
       mentions={mentions}
       reveal={reveal}
+      onRevealed={onRevealed}
     />
   );
 }
@@ -543,6 +564,7 @@ function ThreadReplies({
   canPost,
   mentions,
   reveal,
+  onRevealed,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -558,6 +580,8 @@ function ThreadReplies({
   mentions: ComposerMentions;
   /** A reply to bring into view once (`useListScroll`'s `reveal`). */
   reveal: RevealMessageView | undefined;
+  /** Told once `reveal` is in view, for the main process's ask only. */
+  onRevealed: ((id: number) => void) | undefined;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const loadOlder = () =>
@@ -577,6 +601,7 @@ function ThreadReplies({
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
     reveal,
+    onRevealed,
   });
   const edits = messages.view?.channel?.edits ?? noEdits;
   const deletes = messages.view?.channel?.deletes ?? noDeletes;

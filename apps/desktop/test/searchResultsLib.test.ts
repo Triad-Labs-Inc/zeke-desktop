@@ -4,6 +4,7 @@ import {
   fileBadgeOf,
   filterTokensOf,
   fitsSearch,
+  personDetailOf,
   queryWithDraft,
   recoveryActionsOf,
   resolveChannel,
@@ -69,13 +70,16 @@ describe("Filter tokens", () => {
 
 describe("Resolving names", () => {
   it("finds a channel by its name in any case, waits while loading, else says so", () => {
-    expect(resolveChannel(null, channels, false)).toEqual({ status: "none" });
-    expect(resolveChannel("#Design", channels, false)).toEqual({
+    expect(resolveChannel(null, channels, "loaded")).toEqual({ status: "none" });
+    expect(resolveChannel("#Design", channels, "loaded")).toEqual({
       status: "resolved",
       id: "c-design",
     });
-    expect(resolveChannel("lab", channels, true)).toEqual({ status: "pending" });
-    expect(resolveChannel("lab", channels, false)).toEqual({ status: "unresolved", name: "lab" });
+    expect(resolveChannel("lab", channels, "loading")).toEqual({ status: "pending" });
+    expect(resolveChannel("lab", channels, "loaded")).toEqual({
+      status: "unresolved",
+      name: "lab",
+    });
   });
 
   it("finds a person as me, by whole name, by email handle, or by a first name only one has", () => {
@@ -95,16 +99,75 @@ describe("Resolving names", () => {
       status: "resolved",
       id: "u-gracie",
     });
-    // A first name two people share names nobody.
+    // A first name two people share is theirs to choose between, never the first's.
     expect(resolvePerson("Linus", people, "u-ada", false)).toEqual({
-      status: "unresolved",
+      status: "ambiguous",
       name: "Linus",
+      matches: [
+        { userId: "u-linus", name: "Linus Torvalds", email: "torvalds@example.com" },
+        { userId: "u-pauling", name: "Linus Pauling", email: null },
+      ],
     });
     expect(resolvePerson("Ada", people, "u-ada", true)).toEqual({ status: "pending" });
     expect(resolvePerson("Ada", people, "u-ada", false)).toEqual({
       status: "unresolved",
       name: "Ada",
     });
+  });
+
+  it("says when the public channels an in: may name could not load", () => {
+    expect(resolveChannel("lab", channels, "unreachable")).toEqual({
+      status: "unreachable",
+      name: "lab",
+    });
+    // A channel already listed still resolves.
+    expect(resolveChannel("design", channels, "unreachable")).toEqual(resolved("c-design"));
+    expect(
+      searchPlanOf(
+        parseSearchQuery("in:#lab deploy"),
+        messages,
+        { status: "unreachable", name: "lab" },
+        none,
+      ),
+    ).toEqual({ kind: "channels-unreachable", label: "in:#lab" });
+  });
+
+  it("never picks one of two people with the same whole name, unless one was picked by id", () => {
+    const alex = { userId: "u-alex-1", name: "Alex Rivera", email: "alex@example.com" };
+    const otherAlex = { userId: "u-alex-2", name: "Alex Rivera", email: "arivera@example.com" };
+    const grace = { userId: "u-grace", name: "Grace Hopper", email: "grace@example.com" };
+    const twins = [alex, otherAlex, ...people];
+    const ambiguous = resolvePerson("Alex Rivera", twins, "u-ada", false);
+    expect(ambiguous).toEqual({
+      status: "ambiguous",
+      name: "Alex Rivera",
+      matches: [alex, otherAlex],
+    });
+    expect(searchPlanOf(parseSearchQuery("from:@Alex Rivera"), messages, none, ambiguous)).toEqual({
+      kind: "ambiguous-author",
+      name: "Alex Rivera",
+      label: "from:@Alex Rivera",
+      matches: [alex, otherAlex],
+    });
+    expect(
+      resolvePerson("alex rivera", twins, "u-ada", false, {
+        name: "Alex Rivera",
+        userId: "u-alex-2",
+      }),
+    ).toEqual(resolved("u-alex-2"));
+    // A pin for another name, or for someone no longer known, is not used.
+    expect(
+      resolvePerson("Alex Rivera", twins, "u-ada", false, { name: "Grace", userId: "u-alex-2" }),
+    ).toEqual(ambiguous);
+    expect(
+      resolvePerson("Alex Rivera", twins, "u-ada", false, {
+        name: "Alex Rivera",
+        userId: "u-gone",
+      }),
+    ).toEqual(ambiguous);
+    // Their emails tell them apart; a name only one has needs nothing.
+    expect(personDetailOf(otherAlex, twins)).toBe("arivera@example.com");
+    expect(personDetailOf(grace, twins)).toBeNull();
   });
 });
 
