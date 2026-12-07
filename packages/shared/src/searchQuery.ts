@@ -328,14 +328,16 @@ export interface HighlightSegment {
 const escapeForPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * A pattern that finds `parts` in a text: a phrase's words in order with
- * anything but letters and digits between, or a word by its start, each
- * only at a word's start, longest first; `undefined` for nothing to find.
+ * A pattern that finds `parts` in a text: a phrase's whole words in order
+ * with anything but letters and digits between, or a word by its start,
+ * each only at a word's start, longest first; `undefined` for nothing to
+ * find.
  */
 const highlightPattern = (parts: SearchTextParts) => {
   const alternatives = [
-    ...parts.phrases.map((phrase) =>
-      wordsOf(phrase).map(escapeForPattern).join("[^\\p{L}\\p{M}\\p{N}]+"),
+    ...parts.phrases.map(
+      (phrase) =>
+        `${wordsOf(phrase).map(escapeForPattern).join("[^\\p{L}\\p{M}\\p{N}]+")}(?![\\p{L}\\p{M}\\p{N}])`,
     ),
     ...parts.words.map(escapeForPattern),
   ].toSorted((a, b) => b.length - a.length);

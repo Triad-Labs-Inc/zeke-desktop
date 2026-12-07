@@ -242,6 +242,16 @@ describe("searchExcerptOf", () => {
     assert.include(last, "needle");
     assert.isBelow(elapsed, 500);
   });
+
+  it("requires a whole word at the end of a phrase so earlier partial matches do not steal the excerpt", () => {
+    const parts = searchTextParts('"ship it"');
+    const partialOnly = highlightSegments("we ship items daily", parts);
+    assert.deepStrictEqual(partialOnly, [{ text: "we ship items daily", matched: false }]);
+    const longText = `We ship items every day. ${"filler ".repeat(40)}Ready to ship it now!`;
+    const { excerpt } = searchExcerptOf(longText, parts, 60);
+    assert.include(excerpt, "ship it");
+    assert.notInclude(excerpt, "ship items");
+  });
 });
 
 describe("the guards", () => {
