@@ -40,9 +40,9 @@ import {
   type LinkTarget,
   linkTargetOf,
 } from "./composer-formatting.tsx";
+import { hereTextFor } from "../lib/broadcastReplace.ts";
 import {
   broadcastToAsk,
-  countedChannelWordsOf,
   type MentionCandidate,
   mentionsTooMany,
   type NamedPerson,
@@ -848,7 +848,7 @@ function ComposerBox({
             broadcast={broadcast}
             peopleInChannel={mentions.peopleInChannel}
             channelName={mentions.channelName}
-            canWriteHere={broadcast === "channel" && countedChannelWordsOf(text, picked).length > 0}
+            canWriteHere={broadcast === "channel" && hereTextFor(text, picked) !== undefined}
             disabled={sending}
             onUseHere={() =>
               writeHere({ edits, textarea, picks: drafts.pickedOf(draftKey), setPicks })

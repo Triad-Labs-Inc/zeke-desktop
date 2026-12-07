@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hereForChannel } from "../src/renderer/lib/broadcastReplace.ts";
+import { hereForChannel, hereTextFor } from "../src/renderer/lib/broadcastReplace.ts";
 
 /** The text with the caret at its end. */
 const atEnd = (text: string) => ({ text, selectionStart: text.length, selectionEnd: text.length });
@@ -37,6 +37,18 @@ describe("hereForChannel", () => {
     expect(hereForChannel(atEnd("@channel team, and @channel"), picked)).toEqual(
       atEnd("@channel team, and @here"),
     );
+  });
+
+  it("refuses to replace when @here would collide with a picked person's name", () => {
+    const picked = [{ userId: "u-here", name: "here team" }];
+    expect(hereForChannel(atEnd("@channel team, ask @here team"), picked)).toBeUndefined();
+    expect(hereTextFor("@channel team, ask @here team", picked)).toBeUndefined();
+    expect(hereForChannel(atEnd("@channel hi, ask @here team"), picked)).toEqual(
+      atEnd("@here hi, ask @here team"),
+    );
+    // Even if a person is named literally "here", the chip must not jump to the replaced position.
+    const namedHere = [{ userId: "u-here", name: "here" }];
+    expect(hereForChannel(atEnd("@channel hi @here"), namedHere)).toBeUndefined();
   });
 
   it("has nothing to change without @channel", () => {

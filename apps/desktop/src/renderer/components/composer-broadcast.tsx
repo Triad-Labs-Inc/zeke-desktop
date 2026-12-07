@@ -23,7 +23,7 @@ export function BroadcastNotice({
   broadcast: "channel" | "here" | undefined;
   peopleInChannel: number;
   channelName: string;
-  /** Whether the box writes an `@channel` that counts (`countedChannelWordsOf`). */
+  /** Whether "Use @here" can safely rewrite `@channel` without colliding with a picked name (`hereTextFor`). */
   canWriteHere: boolean;
   /** While a send is out, the text is read-only: the button is off. */
   disabled: boolean;
