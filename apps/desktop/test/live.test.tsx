@@ -257,7 +257,7 @@ describe("Presence dots", () => {
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "4 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #general" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     const list = await within(dialog).findByRole("list", { name: "People in this channel" });
     expect(dotsIn(list)).toEqual([
       ["Ada Lovelace", "Online"],

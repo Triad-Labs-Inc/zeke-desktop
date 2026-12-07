@@ -1,6 +1,8 @@
 export {
   AddChannelMemberRequest,
   Channel,
+  channelArchivePath,
+  channelDescriptionPath,
   ChannelFavoriteSaved,
   channelFavoritePath,
   ChannelId,
@@ -28,6 +30,8 @@ export {
   PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
+  SetChannelArchivedRequest,
+  SetChannelDescriptionRequest,
   SetChannelFavoriteRequest,
   SlackHistory,
   SlackHistoryFailure,
@@ -667,9 +671,12 @@ export {
   workspaceMembersPath,
 } from "./WorkspaceMembers.ts";
 export {
+  archiveActionOf,
+  archivedChannelRefusal,
   canAddAgents,
   canAddPeopleToConversation,
   canAddToChannel,
+  canArchiveChannel,
   canBrowseChannels,
   canChangeMemberRole,
   canCreateChannels,
@@ -684,6 +691,7 @@ export {
   linkPreviewRefusals,
   type LinkPreviewRefusal,
   deleteAsOf,
+  canEditChannelDescription,
   canEditMessage,
   canHideConversation,
   canJoinChannel,
@@ -704,6 +712,7 @@ export {
   canSeeChannel,
   canSeeMembers,
   canSetGuestAccessEnd,
+  canUnarchiveChannel,
   conversationHistoryCopyLimit,
   conversationPeopleLimit,
   grantableRoles,
@@ -719,6 +728,7 @@ export {
   slackModeratorDeleteRefusals,
   slackPostedAsYouRefusal,
   slackTextTooLongMessage,
+  syncedChannelArchiveRefusal,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";

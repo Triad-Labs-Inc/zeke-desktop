@@ -647,7 +647,8 @@ export const mappedIn = (
  * {@link SlackLinkChanged}), moving the link's `last_seen_ts` forward to
  * `seenTs` when given (the newest Slack message synced, for copying what
  * was missed when the pair is linked again). Answers the channel's kind
- * and visibility, or `undefined` when the link is gone.
+ * and visibility, or `undefined` when the link is gone or the channel is
+ * archived.
  *
  * With `slackPersonId` (a message's author, a reaction's reactor), it also
  * answers the active member matched to that Slack person now
@@ -698,12 +699,18 @@ export const lockLinkedWithAuthors = (
 ) =>
   Effect.gen(function* () {
     const [channel] = yield* tx
-      .select({ kind: channels.kind, visibility: channels.visibility })
+      .select({
+        kind: channels.kind,
+        visibility: channels.visibility,
+        archivedAt: channels.archivedAt,
+      })
       .from(channels)
       .where(and(eq(channels.id, linked.channelId), eq(channels.workspaceId, linked.workspaceId)))
       .for("update")
       .pipe(Effect.mapError(toDatabaseError));
-    if (channel === undefined) {
+    // An archived channel is read-only: nothing from Slack lands in it,
+    // as if its link were gone.
+    if (channel === undefined || channel.archivedAt !== null) {
       return undefined;
     }
     const authors = yield* lockAuthorsNow(tx, linked, slackPersonIds);

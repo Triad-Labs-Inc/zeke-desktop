@@ -1,11 +1,13 @@
 import {
   AddChannelMemberRequest,
   AddConversationPeopleRequest,
+  archiveActionOf,
   canAddPeopleToConversation,
   canAddToChannel,
   canBrowseChannels,
   canConverse,
   canCreateChannels,
+  canEditChannelDescription,
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
@@ -20,7 +22,10 @@ import {
   type ConversationLastEntryPreview,
   CreateChannelRequest,
   isAlwaysInGeneral,
+  normalizeChannelDescription,
   RenameChannelRequest,
+  SetChannelArchivedRequest,
+  SetChannelDescriptionRequest,
   StartConversationRequest,
 } from "@zeke/shared";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -82,7 +87,15 @@ export interface FakeChannel {
   messageRetention?: string | null;
   /** Linked Slack metadata (including `sharedInvite`), answered only once set. */
   slack?: Channel["slack"];
+  /** What it is for, answered only once set. */
+  description?: string | null;
+  /** When it was archived (ISO 8601), answered only once set; `null` while active. */
+  archivedAt?: string | null;
 }
+
+/** Whether a fake channel is archived now: read-only, as on the real server. */
+export const isArchivedFake = (channel: Pick<FakeChannel, "archivedAt">) =>
+  channel.archivedAt !== undefined && channel.archivedAt !== null;
 
 /**
  * What the message routes (`messagesFakes.ts`) tell the channel routes,
@@ -348,6 +361,8 @@ export const installChannelRoutes = (server: FakeServer) => {
     memberCount: [...channel.members].filter((member) => isActiveMember(workspace, member)).length,
     isFavorite: isFavoriteOf(channel.id, userId),
     ...(channel.slack === undefined ? {} : { slack: channel.slack }),
+    ...(channel.description === undefined ? {} : { description: channel.description }),
+    ...(channel.archivedAt === undefined ? {} : { archivedAt: channel.archivedAt }),
     ...(channel.messageRetention === undefined
       ? {}
       : {
@@ -604,6 +619,7 @@ export const installChannelRoutes = (server: FakeServer) => {
       return notFound("ChannelNotFound");
     }
     const person = { role, isInChannel, isCreator: channel.createdBy === actor.id };
+    const isArchived = isArchivedFake(channel);
     if (item === "favorite" && rawUserId === undefined && method === "PUT") {
       const parsed: unknown = saysJson ? JSON.parse(body ?? "{}") : undefined;
       const favorite =
@@ -624,10 +640,42 @@ export const installChannelRoutes = (server: FakeServer) => {
     if (item === undefined && method === "PATCH") {
       const request = saysJson ? decodeBody(RenameChannelRequest, body) : Option.none();
       if (Option.isNone(request)) return badRequest();
-      if (!canRenameChannel({ kind: "channel", actor: person, isGeneral: channel.isGeneral }))
+      if (
+        !canRenameChannel({
+          kind: "channel",
+          actor: person,
+          isGeneral: channel.isGeneral,
+          isArchived,
+        })
+      )
         return notAllowed();
       if (isNameTaken(workspace, request.value.name, channel)) return nameTaken();
       channel.name = request.value.name;
+      return json(200, channelView(workspace, channel, actor.id));
+    }
+    if (item === "description" && rawUserId === undefined && method === "PUT") {
+      const request = saysJson ? decodeBody(SetChannelDescriptionRequest, body) : Option.none();
+      if (Option.isNone(request)) return badRequest();
+      if (!canEditChannelDescription({ kind: "channel", actor: person, isArchived }))
+        return notAllowed();
+      channel.description = normalizeChannelDescription(request.value.description);
+      return json(200, channelView(workspace, channel, actor.id));
+    }
+    if (item === "archive" && rawUserId === undefined && method === "PUT") {
+      const request = saysJson ? decodeBody(SetChannelArchivedRequest, body) : Option.none();
+      if (Option.isNone(request)) return badRequest();
+      const rule = {
+        kind: "channel" as const,
+        actor: person,
+        visibility: channel.visibility,
+        isGeneral: channel.isGeneral,
+        isArchived,
+        isSyncedWithSlack: channel.slack !== undefined && channel.slack !== null,
+      };
+      if (archiveActionOf(rule) === null) return notAllowed();
+      if (request.value.archived !== isArchived) {
+        channel.archivedAt = request.value.archived ? new Date().toISOString() : null;
+      }
       return json(200, channelView(workspace, channel, actor.id));
     }
     if (item === "message-retention" && method === "PUT") {
@@ -648,7 +696,7 @@ export const installChannelRoutes = (server: FakeServer) => {
             kind: "channel",
             role,
             visibility: channel.visibility,
-            isArchived: false,
+            isArchived,
           })
         ) {
           return notAllowed();
@@ -671,7 +719,8 @@ export const installChannelRoutes = (server: FakeServer) => {
         if (targetRole === undefined || !isActiveMember(workspace, targetId)) {
           return notFound("MemberNotFound");
         }
-        if (!canAddToChannel({ kind: "channel", actor: person, targetRole })) return notAllowed();
+        if (!canAddToChannel({ kind: "channel", actor: person, targetRole, isArchived }))
+          return notAllowed();
         channel.members.add(targetId);
         return json(200, memberList(workspace, channel));
       }

@@ -153,6 +153,8 @@ export const IpcChannel = {
   createChannel: "channels:create",
   createSharedChannel: "channels:create-shared",
   renameChannel: "channels:rename",
+  setChannelDescription: "channels:set-description",
+  setChannelArchived: "channels:set-archived",
   browseChannels: "channels:browse",
   joinChannel: "channels:join",
   leaveChannel: "channels:leave",
@@ -391,6 +393,8 @@ export const channelsChannels = [
   IpcChannel.createChannel,
   IpcChannel.createSharedChannel,
   IpcChannel.renameChannel,
+  IpcChannel.setChannelDescription,
+  IpcChannel.setChannelArchived,
   IpcChannel.browseChannels,
   IpcChannel.joinChannel,
   IpcChannel.leaveChannel,
@@ -1023,6 +1027,26 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
     workspaceId: string,
     channelId: string,
     name: string,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Sets a channel's description (`null` or blank for none). The server
+   * decides who may; a refusal shows as the channels notice.
+   */
+  updateChannelDescription(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    description: string | null,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Archives a channel (`archived`) or brings it back. Its people stay in
+   * it; while archived it is read-only. Never "general".
+   */
+  setChannelArchived(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    archived: boolean,
   ): Promise<ChannelsViewEncoded>;
   /** Loads the workspace's public channels into `workspace.browse`. */
   browseChannels(accountId: string, workspaceId: string): Promise<ChannelsViewEncoded>;

@@ -13,6 +13,7 @@ import {
 } from "./Database.ts";
 import {
   type ChannelAccess,
+  ChannelArchived,
   type ChannelScope,
   lockChannel,
   type NoChannelAccess,
@@ -257,6 +258,7 @@ export const editMessage = (
   | TooManyMentions
   | NotAWorkspaceMember
   | NoChannelAccess
+  | ChannelArchived
   | EditedMessageNotFound
   | MessageNotEditable
   | EditEmptiesMessage
@@ -318,7 +320,16 @@ export const editMessage = (
             mentionsRemoved: false,
           };
         }
-        if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
+        if (channel.isArchived) {
+          return yield* new ChannelArchived();
+        }
+        if (
+          !canEditMessage({
+            isAuthor,
+            isInChannel: actor.isInChannel,
+            isArchived: channel.isArchived,
+          })
+        ) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });

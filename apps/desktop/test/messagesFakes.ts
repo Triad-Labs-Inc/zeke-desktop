@@ -45,6 +45,7 @@ import {
   conversationSentences,
   type FakeChannel,
   type installChannelRoutes,
+  isArchivedFake,
 } from "./channelsFakes.ts";
 import type { MembersWorld } from "./membersFakes.ts";
 import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./workspacesFakes.ts";
@@ -1407,7 +1408,7 @@ export const installMessageRoutes = (
     if (found.event !== null) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: reactionRefusals.notText });
     }
-    if (!canPostInChannel({ isInChannel })) {
+    if (!canPostInChannel({ isInChannel, isArchived: isArchivedFake(channel) })) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
     }
     const changed = react(found, user, emoji, method === "PUT");
@@ -1507,7 +1508,7 @@ export const installMessageRoutes = (
     if (message.author?.id !== user.id) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: editRefusals.notAuthor });
     }
-    if (!canEditMessage({ isAuthor: true, isInChannel })) {
+    if (!canEditMessage({ isAuthor: true, isInChannel, isArchived: isArchivedFake(channel) })) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
     }
     if (
@@ -1804,7 +1805,7 @@ export const installMessageRoutes = (
     if (Option.isNone(request)) {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
     }
-    if (!canPostInChannel({ isInChannel })) {
+    if (!canPostInChannel({ isInChannel, isArchived: isArchivedFake(channel) })) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
     }
     // Sending once wins over everything: a retry is answered as it was

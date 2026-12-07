@@ -43,7 +43,7 @@ import {
   settle,
   type TestWorld,
 } from "./accountsFakes.ts";
-import type { ChannelsWorld, installChannelRoutes } from "./channelsFakes.ts";
+import { type ChannelsWorld, type installChannelRoutes, isArchivedFake } from "./channelsFakes.ts";
 import type { MembersWorld } from "./membersFakes.ts";
 import {
   type FakeMessage,
@@ -301,7 +301,7 @@ export const installFileRoutes = (
       if (contentType !== "application/json") return invalid();
       const request = decodeStart(typeof init?.body === "string" ? init.body : undefined);
       if (Option.isNone(request)) return invalid();
-      if (!canPostInChannel({ isInChannel })) {
+      if (!canPostInChannel({ isInChannel, isArchived: isArchivedFake(channel) })) {
         return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
       }
       if (settings.tooManyNext > 0) {
@@ -356,7 +356,7 @@ export const installFileRoutes = (
       if (contentType !== "application/octet-stream") return invalid();
       const upload = own();
       if (upload === undefined) return fileNotFound();
-      if (!canPostInChannel({ isInChannel })) {
+      if (!canPostInChannel({ isInChannel, isArchived: isArchivedFake(channel) })) {
         return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
       }
       if (upload.status !== "uploading") return fileNotReady();

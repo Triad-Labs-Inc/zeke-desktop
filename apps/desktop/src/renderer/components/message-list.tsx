@@ -3,6 +3,7 @@ import type {
   MessageViewEncoded,
   RevealMessageView,
 } from "@zeke/shared";
+import { editOffIn } from "../lib/messageEdits.ts";
 import { type ReactNode, useCallback, useMemo } from "react";
 import {
   isConversation,
@@ -318,7 +319,7 @@ function MessageList({
     messages,
     mentions,
     editing,
-    blocked: editBlocked,
+    blocked: editOffIn(channel, editBlocked),
     edits: view.edits,
     rows: view.messages,
     deletes: view.deletes,

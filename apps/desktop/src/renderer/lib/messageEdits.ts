@@ -35,6 +35,22 @@ export const editBlockedReason = (
   return null;
 };
 
+/**
+ * Why Edit alone is off in `channel`: the list's reason (`blocked`, from
+ * {@link editBlockedReason}), else an archived channel's, which is
+ * read-only though its authors still delete there. Messages are marked
+ * editable by authorship alone, so without it E would open a box the
+ * server refuses.
+ */
+export const editOffIn = (
+  channel: { readonly archivedAt?: string | null },
+  blocked: string | null,
+): string | null =>
+  blocked ??
+  (channel.archivedAt === undefined || channel.archivedAt === null ? null : archivedEditReason);
+
+const archivedEditReason = "This channel is archived";
+
 /** What a failed edit says under its message, after "Not saved." */
 const problemSentences: Readonly<Record<MessageEditProblem, string>> = {
   offline: "You are offline.",

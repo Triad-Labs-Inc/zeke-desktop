@@ -4,6 +4,8 @@ import {
   canAddAgents,
   canAddPeopleToConversation,
   canAddToChannel,
+  archiveActionOf,
+  canArchiveChannel,
   canBrowseChannels,
   canChangeMemberRole,
   canCreateChannels,
@@ -18,6 +20,7 @@ import {
   canDeleteWorkspace,
   canRemoveLinkPreview,
   deleteAsOf,
+  canEditChannelDescription,
   canEditMessage,
   canLeaveWorkspace,
   canManageInvites,
@@ -35,6 +38,7 @@ import {
   canSeeChannel,
   canSeeMembers,
   canSetGuestAccessEnd,
+  canUnarchiveChannel,
   conversationPeopleLimit,
   GrantableRole,
   type ChannelVisibility,
@@ -400,6 +404,7 @@ describe("canAddToChannel", () => {
             kind: "channel",
             actor: { role: actorRole, isInChannel: true },
             targetRole,
+            isArchived: false,
           }),
         ),
         expected[actorRole],
@@ -416,6 +421,22 @@ describe("canAddToChannel", () => {
             kind: "channel",
             actor: { role: actorRole, isInChannel: false },
             targetRole,
+            isArchived: false,
+          }),
+        );
+      }
+    }
+  });
+
+  it("lets nobody add people to an archived channel", () => {
+    for (const actorRole of roles) {
+      for (const targetRole of roles) {
+        assert.isFalse(
+          canAddToChannel({
+            kind: "channel",
+            actor: { role: actorRole, isInChannel: true },
+            targetRole,
+            isArchived: true,
           }),
         );
       }
@@ -465,6 +486,7 @@ describe("canRenameChannel", () => {
             kind: "channel",
             actor: inChannel(role, relation.isInChannel, relation.isCreator),
             isGeneral: false,
+            isArchived: false,
           }),
         ),
         expected[relation.name],
@@ -473,18 +495,239 @@ describe("canRenameChannel", () => {
     }
   });
 
-  it("lets nobody rename general", () => {
+  it("lets nobody rename general or an archived channel", () => {
+    for (const role of roles) {
+      for (const relation of relations) {
+        const person = inChannel(role, relation.isInChannel, relation.isCreator);
+        assert.isFalse(
+          canRenameChannel({ kind: "channel", actor: person, isGeneral: true, isArchived: false }),
+        );
+        assert.isFalse(
+          canRenameChannel({ kind: "channel", actor: person, isGeneral: false, isArchived: true }),
+        );
+      }
+    }
+  });
+});
+
+/** Who runs a channel: the creator in it, and owners and admins in it, never a guest. */
+const runsChannelTable: Readonly<Record<Relation, ByRole>> = {
+  "creator in it": { owner: true, admin: true, member: true, guest: false },
+  "in it": { owner: true, admin: true, member: false, guest: false },
+  "creator not in it": { owner: false, admin: false, member: false, guest: false },
+  "not in it": { owner: false, admin: false, member: false, guest: false },
+};
+
+describe("canEditChannelDescription", () => {
+  it("lets whoever runs the channel edit its description, general included", () => {
+    // The rule takes no `isGeneral`: owners and admins describe general too.
+    for (const relation of relations) {
+      assert.deepStrictEqual(
+        answers((role) =>
+          canEditChannelDescription({
+            kind: "channel",
+            actor: inChannel(role, relation.isInChannel, relation.isCreator),
+            isArchived: false,
+          }),
+        ),
+        runsChannelTable[relation.name],
+        relation.name,
+      );
+    }
+  });
+
+  it("lets nobody edit the description of an archived channel or a conversation", () => {
+    for (const role of roles) {
+      for (const relation of relations) {
+        const person = inChannel(role, relation.isInChannel, relation.isCreator);
+        assert.isFalse(
+          canEditChannelDescription({ kind: "channel", actor: person, isArchived: true }),
+        );
+        assert.isFalse(
+          canEditChannelDescription({ kind: "conversation", actor: person, isArchived: false }),
+        );
+      }
+    }
+  });
+});
+
+describe("canArchiveChannel", () => {
+  it("lets whoever runs the channel archive it", () => {
+    for (const relation of relations) {
+      assert.deepStrictEqual(
+        answers((role) =>
+          canArchiveChannel({
+            kind: "channel",
+            actor: inChannel(role, relation.isInChannel, relation.isCreator),
+            isGeneral: false,
+            isArchived: false,
+            isSyncedWithSlack: false,
+          }),
+        ),
+        runsChannelTable[relation.name],
+        relation.name,
+      );
+    }
+  });
+
+  it("never archives a channel synced with Slack", () => {
     for (const role of roles) {
       for (const relation of relations) {
         assert.isFalse(
-          canRenameChannel({
+          canArchiveChannel({
             kind: "channel",
             actor: inChannel(role, relation.isInChannel, relation.isCreator),
-            isGeneral: true,
+            isGeneral: false,
+            isArchived: false,
+            isSyncedWithSlack: true,
           }),
         );
       }
     }
+  });
+
+  it("never archives general, an archived channel, or a conversation", () => {
+    for (const role of roles) {
+      for (const relation of relations) {
+        const person = inChannel(role, relation.isInChannel, relation.isCreator);
+        assert.isFalse(
+          canArchiveChannel({
+            kind: "channel",
+            actor: person,
+            isGeneral: true,
+            isArchived: false,
+            isSyncedWithSlack: false,
+          }),
+        );
+        assert.isFalse(
+          canArchiveChannel({
+            kind: "channel",
+            actor: person,
+            isGeneral: false,
+            isArchived: true,
+            isSyncedWithSlack: false,
+          }),
+        );
+        assert.isFalse(
+          canArchiveChannel({
+            kind: "conversation",
+            actor: person,
+            isGeneral: false,
+            isArchived: false,
+            isSyncedWithSlack: false,
+          }),
+        );
+      }
+    }
+  });
+});
+
+describe("canUnarchiveChannel", () => {
+  it("lets whoever runs a private archived channel unarchive it", () => {
+    for (const relation of relations) {
+      assert.deepStrictEqual(
+        answers((role) =>
+          canUnarchiveChannel({
+            kind: "channel",
+            actor: inChannel(role, relation.isInChannel, relation.isCreator),
+            visibility: "private",
+            isGeneral: false,
+            isArchived: true,
+          }),
+        ),
+        runsChannelTable[relation.name],
+        relation.name,
+      );
+    }
+  });
+
+  it("also lets owners and admins who are not in a public archived channel unarchive it", () => {
+    const expected: Readonly<Record<Relation, ByRole>> = {
+      "creator in it": { owner: true, admin: true, member: true, guest: false },
+      "in it": { owner: true, admin: true, member: false, guest: false },
+      "creator not in it": { owner: true, admin: true, member: false, guest: false },
+      "not in it": { owner: true, admin: true, member: false, guest: false },
+    };
+    for (const relation of relations) {
+      assert.deepStrictEqual(
+        answers((role) =>
+          canUnarchiveChannel({
+            kind: "channel",
+            actor: inChannel(role, relation.isInChannel, relation.isCreator),
+            visibility: "public",
+            isGeneral: false,
+            isArchived: true,
+          }),
+        ),
+        expected[relation.name],
+        relation.name,
+      );
+    }
+  });
+
+  it("never unarchives an active channel, general, or a conversation", () => {
+    for (const role of roles) {
+      const person = inChannel(role, true, true);
+      for (const visibility of ["public", "private"] as const) {
+        assert.isFalse(
+          canUnarchiveChannel({
+            kind: "channel",
+            actor: person,
+            visibility,
+            isGeneral: false,
+            isArchived: false,
+          }),
+        );
+        assert.isFalse(
+          canUnarchiveChannel({
+            kind: "channel",
+            actor: person,
+            visibility,
+            isGeneral: true,
+            isArchived: true,
+          }),
+        );
+        assert.isFalse(
+          canUnarchiveChannel({
+            kind: "conversation",
+            actor: person,
+            visibility,
+            isGeneral: false,
+            isArchived: true,
+          }),
+        );
+      }
+    }
+  });
+});
+
+describe("archiveActionOf", () => {
+  const owner = inChannel("owner", true, false);
+  const rule = {
+    kind: "channel",
+    actor: owner,
+    visibility: "public",
+    isGeneral: false,
+    isArchived: false,
+    isSyncedWithSlack: false,
+  } as const;
+
+  it("archives an active channel and unarchives an archived one", () => {
+    assert.strictEqual(archiveActionOf(rule), "archive");
+    assert.strictEqual(archiveActionOf({ ...rule, isArchived: true }), "unarchive");
+  });
+
+  it("offers nothing for a synced active channel, general, or someone who does not run it", () => {
+    assert.isNull(archiveActionOf({ ...rule, isSyncedWithSlack: true }));
+    assert.isNull(archiveActionOf({ ...rule, isGeneral: true }));
+    assert.isNull(archiveActionOf({ ...rule, actor: inChannel("member", true, false) }));
+  });
+
+  it("still unarchives an archived channel whatever its Slack state says", () => {
+    assert.strictEqual(
+      archiveActionOf({ ...rule, isArchived: true, isSyncedWithSlack: true }),
+      "unarchive",
+    );
   });
 });
 
@@ -580,17 +823,23 @@ describe("canReadChannel", () => {
 
 describe("canPostInChannel", () => {
   it("lets whoever is in a channel post, and nobody else", () => {
-    assert.isTrue(canPostInChannel({ isInChannel: true }));
-    assert.isFalse(canPostInChannel({ isInChannel: false }));
+    assert.isTrue(canPostInChannel({ isInChannel: true, isArchived: false }));
+    assert.isFalse(canPostInChannel({ isInChannel: false, isArchived: false }));
+  });
+
+  it("lets nobody post in an archived channel", () => {
+    assert.isFalse(canPostInChannel({ isInChannel: true, isArchived: true }));
+    assert.isFalse(canPostInChannel({ isInChannel: false, isArchived: true }));
   });
 });
 
 describe("canEditMessage", () => {
   it("lets only the author edit, and only while they are in the channel, whatever their role", () => {
-    assert.isTrue(canEditMessage({ isAuthor: true, isInChannel: true }));
-    assert.isFalse(canEditMessage({ isAuthor: true, isInChannel: false }));
-    assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: true }));
-    assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: false }));
+    assert.isTrue(canEditMessage({ isAuthor: true, isInChannel: true, isArchived: false }));
+    assert.isFalse(canEditMessage({ isAuthor: true, isInChannel: false, isArchived: false }));
+    assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: true, isArchived: false }));
+    assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: false, isArchived: false }));
+    assert.isFalse(canEditMessage({ isAuthor: true, isInChannel: true, isArchived: true }));
   });
 });
 
@@ -616,11 +865,46 @@ describe("canDeleteMessage", () => {
 
 describe("canRemoveLinkPreview", () => {
   it("lets only the author who may still post there remove a preview, never of a message from Slack", () => {
-    assert.isTrue(canRemoveLinkPreview({ isAuthor: true, isInChannel: true, fromSlack: false }));
-    assert.isFalse(canRemoveLinkPreview({ isAuthor: true, isInChannel: false, fromSlack: false }));
-    assert.isFalse(canRemoveLinkPreview({ isAuthor: false, isInChannel: true, fromSlack: false }));
-    assert.isFalse(canRemoveLinkPreview({ isAuthor: true, isInChannel: true, fromSlack: true }));
-    assert.isFalse(canRemoveLinkPreview({ isAuthor: false, isInChannel: false, fromSlack: true }));
+    assert.isTrue(
+      canRemoveLinkPreview({
+        isAuthor: true,
+        isInChannel: true,
+        isArchived: false,
+        fromSlack: false,
+      }),
+    );
+    assert.isFalse(
+      canRemoveLinkPreview({
+        isAuthor: true,
+        isInChannel: false,
+        isArchived: false,
+        fromSlack: false,
+      }),
+    );
+    assert.isFalse(
+      canRemoveLinkPreview({
+        isAuthor: false,
+        isInChannel: true,
+        isArchived: false,
+        fromSlack: false,
+      }),
+    );
+    assert.isFalse(
+      canRemoveLinkPreview({
+        isAuthor: true,
+        isInChannel: true,
+        isArchived: false,
+        fromSlack: true,
+      }),
+    );
+    assert.isFalse(
+      canRemoveLinkPreview({
+        isAuthor: false,
+        isInChannel: false,
+        isArchived: false,
+        fromSlack: true,
+      }),
+    );
   });
 });
 
@@ -673,9 +957,18 @@ describe("the channel actions on a conversation", () => {
       assert.isFalse(canLeaveChannel({ kind: "conversation", isGeneral: false }));
       for (const relation of relations) {
         const inIt = inChannel(role, relation.isInChannel, relation.isCreator);
-        assert.isFalse(canRenameChannel({ kind: "conversation", actor: inIt, isGeneral: false }));
+        assert.isFalse(
+          canRenameChannel({
+            kind: "conversation",
+            actor: inIt,
+            isGeneral: false,
+            isArchived: false,
+          }),
+        );
         for (const targetRole of roles) {
-          assert.isFalse(canAddToChannel({ kind: "conversation", actor: inIt, targetRole }));
+          assert.isFalse(
+            canAddToChannel({ kind: "conversation", actor: inIt, targetRole, isArchived: false }),
+          );
           assert.isFalse(
             canRemoveFromChannel({
               kind: "conversation",

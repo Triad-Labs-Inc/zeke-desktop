@@ -27,6 +27,7 @@ import type { BotMembership } from "./slackBotMembership.ts";
 import type { ChannelsReader } from "./slackChannelsRead.ts";
 import type { SlackLinkBoundary } from "./slackLinkBoundary.ts";
 import {
+  archivedChannelNotLinked,
   linkNotPrivate,
   linkNotPublic,
   linkTaken,
@@ -177,6 +178,7 @@ export const makeSlackChannelsService = (deps: SlackChannelsServiceDeps) => {
           SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
           // Only auto-sync's "Link to it" asks for the same visibility.
           SlackLinkNotPublic: () => Effect.fail(linkNotPublic),
+          ChannelArchived: () => Effect.fail(archivedChannelNotLinked),
           ChannelNameInUse: () => Effect.fail(channelNameTaken),
         }),
       );

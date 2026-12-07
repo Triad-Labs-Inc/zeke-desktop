@@ -116,6 +116,11 @@ class ChannelAccess {
    * are not in it.
    */
   readonly isInChannel: boolean;
+  /**
+   * Whether it was archived when this was read: a pre-check only (an
+   * upload), since every write reads it again under `lockChannel`.
+   */
+  readonly isArchived: boolean;
 
   constructor(fields: {
     readonly workspaceId: string;
@@ -127,6 +132,7 @@ class ChannelAccess {
     readonly isGeneral: boolean;
     readonly isCreator: boolean;
     readonly isInChannel: boolean;
+    readonly isArchived: boolean;
   }) {
     this.workspaceId = fields.workspaceId;
     this.channelId = fields.channelId;
@@ -137,6 +143,7 @@ class ChannelAccess {
     this.isGeneral = fields.isGeneral;
     this.isCreator = fields.isCreator;
     this.isInChannel = fields.isInChannel;
+    this.isArchived = fields.isArchived;
     Object.freeze(this);
   }
 }
@@ -176,6 +183,22 @@ export class ChannelNameInUse extends Schema.TaggedError<
   ChannelNameInUse,
   { readonly brand: unique symbol }
 >()("ChannelNameInUse", {}) {}
+
+/**
+ * The channel is archived, so read-only: no post, edit, reaction, link
+ * preview change, Slack retry or new Slack link lands in it. Read under
+ * the channel's lock.
+ */
+export class ChannelArchived extends Schema.TaggedError<
+  ChannelArchived,
+  { readonly brand: unique symbol }
+>()("ChannelArchived", {}) {}
+
+/** The channel has an active Slack link, which stops before it is archived. */
+export class ChannelSyncedWithSlack extends Schema.TaggedError<
+  ChannelSyncedWithSlack,
+  { readonly brand: unique symbol }
+>()("ChannelSyncedWithSlack", {}) {}
 
 /** The person to remove is not in this channel. */
 export class ChannelMemberNotFound extends Schema.TaggedError<
@@ -231,6 +254,7 @@ export const findChannelAccess = (
         visibility: channels.visibility,
         isGeneral: channels.isGeneral,
         createdBy: channels.createdBy,
+        archivedAt: channels.archivedAt,
         channelMemberUserId: channelMembers.userId,
       })
       .from(workspaceMembers)
@@ -279,6 +303,7 @@ export const findChannelAccess = (
       isGeneral: row.isGeneral,
       isCreator: row.createdBy === member.userId,
       isInChannel,
+      isArchived: row.archivedAt !== null,
     });
   }).pipe(Effect.withSpan("findChannelAccess"));
 
@@ -298,7 +323,8 @@ export const findChannelAccess = (
  *    channel after `access` was read.
  *
  * It returns the actor with their role as it is now, the channel (with a
- * conversation's people key), the locked member rows and who of them is
+ * conversation's people key, and `isArchived` read under its lock), the
+ * locked member rows and who of them is
  * in the channel. `messages.ts` and `conversations.ts` use it too;
  * `index.ts` does not export it.
  */
@@ -363,7 +389,12 @@ export const lockChannel = (
     ) {
       return yield* new NoChannelAccess();
     }
-    return { actor, channel, memberRows, inChannel };
+    return {
+      actor,
+      channel: { ...channel, isArchived: channel.archivedAt !== null },
+      memberRows,
+      inChannel,
+    };
   });
 
 /**
@@ -524,7 +555,14 @@ export const renameChannel = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, channel } = yield* lockChannel(tx, access, []);
-        if (!canRenameChannel({ kind: channel.kind, actor, isGeneral: channel.isGeneral })) {
+        if (
+          !canRenameChannel({
+            kind: channel.kind,
+            actor,
+            isGeneral: channel.isGeneral,
+            isArchived: channel.isArchived,
+          })
+        ) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         yield* (
@@ -576,7 +614,7 @@ export const joinChannel = (
             kind: channel.kind,
             role: actor.role,
             visibility: channel.visibility,
-            isArchived: channel.archivedAt !== null,
+            isArchived: channel.isArchived,
           })
         ) {
           return yield* new WorkspaceRoleNotAllowed();
@@ -695,7 +733,14 @@ export const addChannelMember = (
         if (target === undefined || !target.isActive) {
           return yield* new WorkspaceMemberNotFound();
         }
-        if (!canAddToChannel({ kind: channel.kind, actor, targetRole: target.role })) {
+        if (
+          !canAddToChannel({
+            kind: channel.kind,
+            actor,
+            targetRole: target.role,
+            isArchived: channel.isArchived,
+          })
+        ) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         if (inChannel.has(target.userId)) {

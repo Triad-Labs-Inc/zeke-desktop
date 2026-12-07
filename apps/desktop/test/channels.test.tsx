@@ -389,7 +389,7 @@ describe("A channel's people", () => {
     expect(button.textContent).toBe("AGA3");
     expect(screen.getByRole("button", { name: "3 people" })).toBe(button);
     await user.click(button);
-    expect(await screen.findByRole("dialog", { name: "People in #design" })).toBeTruthy();
+    expect(await screen.findByRole("complementary", { name: "Channel details" })).toBeTruthy();
   });
 
   it("shows nothing when the quiet load of the people fails", async () => {
@@ -431,7 +431,7 @@ describe("A channel's people", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     expect(zeke.channelCalls).toEqual([
       { name: "loadChannelPeople", arguments: [adaAccount.id, engineId, design.id] },
       // For "Message" beside each person, when the window has none yet.
@@ -470,7 +470,7 @@ describe("A channel's people", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     await user.click(within(dialog).getByRole("combobox", { name: "Person to add" }));
     const options = (await screen.findAllByRole("option")).map((option) => option.textContent);
     expect(options).toEqual(["Mary Somerville · Admin", "Linus Torvalds · Guest"]);
@@ -499,7 +499,7 @@ describe("A channel's people", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     await user.click(within(dialog).getByRole("combobox", { name: "Person to add" }));
     await user.click(await screen.findByRole("option", { name: "Mary Somerville · Admin" }));
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
@@ -531,7 +531,7 @@ describe("A channel's people", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     await user.click(within(dialog).getByRole("combobox", { name: "Person to add" }));
     const options = (await screen.findAllByRole("option")).map((option) => option.textContent);
     expect(options).toEqual(["Mary Somerville · Admin"]);
@@ -551,7 +551,7 @@ describe("A channel's people", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     expect(within(dialog).getByRole("list", { name: "People in this channel" })).toBeTruthy();
     expect(dialog.textContent).toContain(
       "Zeke could not load the people in this workspace, so you cannot add anyone right now.",
@@ -568,7 +568,7 @@ describe("A channel's people", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     const remove = within(dialog).getByRole("button", { name: "Remove Grace Hopper from #design" });
     expect(within(dialog).queryByRole("button", { name: /Remove Ada Lovelace/ })).toBeNull();
     await user.click(remove);
@@ -639,7 +639,7 @@ const addChannelsItems = async (user: ReturnType<typeof userEvent.setup>) => {
 
 /**
  * The buttons the person sees for `selected`, as `role`: in the sidebar's
- * Channels section, the channel header, and the people dialog.
+ * Channels section, the channel header, and the channel details drawer's Members tab.
  */
 const buttonsAs = async (role: WorkspaceRole, selected: ChannelEncoded) => {
   const people = [
@@ -665,7 +665,7 @@ const buttonsAs = async (role: WorkspaceRole, selected: ChannelEncoded) => {
   const browseRow = within(sidebar()).queryByRole("button", { name: /^Browse channels/ });
   const inHeader = await headerActions(user, main);
   await user.click(within(main).getByRole("button", { name: "3 people" }));
-  const dialog = await screen.findByRole("dialog", { name: `People in #${selected.name}` });
+  const dialog = await screen.findByRole("complementary", { name: "Channel details" });
   const inPeople = names(dialog);
   rendered.unmount();
   return {

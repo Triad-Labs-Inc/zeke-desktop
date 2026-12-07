@@ -392,6 +392,75 @@ describe("Channel actions", () => {
     }),
   );
 
+  it.effect("saves a channel's description trimmed, and a blank one as none", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const [described, cleared] = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.setDescription(ada.id, engine, design.id, "  Drawings  ");
+          const afterSave = yield* channels.view;
+          yield* channels.setDescription(ada.id, engine, design.id, null);
+          return [afterSave, yield* channels.view] as const;
+        }),
+      );
+      const descriptionOf = (view: ChannelsView) =>
+        view.workspace?.channels.find((channel) => channel.id === design.id)?.description;
+      assert.strictEqual(descriptionOf(described), "Drawings");
+      assert.isNull(descriptionOf(cleared) ?? null);
+      assert.isNull(cleared.notice);
+      const [first] = requestsTo(
+        world,
+        "PUT",
+        `/api/workspaces/${engine}/channels/${design.id}/description`,
+      );
+      assert.strictEqual(first?.body, '{"description":"Drawings"}');
+    }),
+  );
+
+  it.effect("archives a channel and brings it back", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const [archived, active] = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.setArchived(ada.id, engine, design.id, true);
+          const afterArchive = yield* channels.view;
+          yield* channels.setArchived(ada.id, engine, design.id, false);
+          return [afterArchive, yield* channels.view] as const;
+        }),
+      );
+      const archivedAtOf = (view: ChannelsView) =>
+        view.workspace?.channels.find((channel) => channel.id === design.id)?.archivedAt;
+      assert.isDefined(archivedAtOf(archived) ?? undefined);
+      assert.isNull(archivedAtOf(active) ?? null);
+      assert.isNull(active.notice);
+      assert.deepStrictEqual(
+        requestsTo(world, "PUT", `/api/workspaces/${engine}/channels/${design.id}/archive`).map(
+          (request) => request.body,
+        ),
+        ['{"archived":true}', '{"archived":false}'],
+      );
+    }),
+  );
+
+  it.effect("shows the server's refusal to archive #general as the notice", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const [view, generalId] = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          const before = yield* channels.view;
+          const id =
+            before.workspace?.channels.find((channel) => channel.name === "general")?.id ?? "";
+          yield* channels.setArchived(ada.id, engine, id, true);
+          return [yield* channels.view, id] as const;
+        }),
+      );
+      assert.isNotNull(view.notice);
+      assert.notStrictEqual(generalId, "");
+      const shown = view.workspace?.channels.find((channel) => channel.id === generalId);
+      assert.isNull(shown?.archivedAt ?? null);
+    }),
+  );
+
   it.effect("stars and unstars a channel at once, and the next load agrees", () =>
     Effect.gen(function* () {
       const { world, engine, design } = adaWorld();

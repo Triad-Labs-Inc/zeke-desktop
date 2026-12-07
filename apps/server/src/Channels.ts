@@ -1,6 +1,7 @@
 import {
   addChannelMember,
   type ChannelAccess,
+  type ChannelDetailsChange,
   type ChannelMemberDetails,
   type ChannelOfMember,
   createChannel,
@@ -15,6 +16,8 @@ import {
   removeChannelMember,
   renameChannel,
   type RetentionEstimate,
+  setChannelArchived,
+  setChannelDescription,
   setChannelFavorite,
   setChannelMessageRetention,
   type WorkspaceMember,
@@ -24,6 +27,7 @@ import {
   ChannelNotFound,
   type ChannelVisibility,
   MemberNotFound,
+  syncedChannelArchiveRefusal,
   WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
@@ -56,6 +60,11 @@ const channelNameTaken = new ChannelNameTaken({
 
 const joinChannelToFavorite = new WorkspaceActionNotAllowed({
   message: "Join this channel before you add it to your favorites.",
+});
+
+/** The answer to archiving a channel with an active Slack link (`ChannelSyncedWithSlack`). */
+const syncedChannelNotArchived = new WorkspaceActionNotAllowed({
+  message: syncedChannelArchiveRefusal,
 });
 
 const notInChannel = new MemberNotFound({
@@ -135,6 +144,25 @@ export class Channels extends Context.Service<
     ) => Effect.Effect<ChannelOfMember, ChannelWriteFailure | ChannelNameTaken>;
 
     /**
+     * Sets the channel's description (`null` or blank: none); whoever runs
+     * the channel, never in an archived one. `changed` says whether it moved.
+     */
+    readonly setDescription: (
+      access: ChannelAccess,
+      description: string | null,
+    ) => Effect.Effect<ChannelDetailsChange, ChannelWriteFailure>;
+
+    /**
+     * Archives the channel or brings it back; whoever runs it, never
+     * "general" or a channel synced with Slack. `changed` says whether it
+     * moved.
+     */
+    readonly setArchived: (
+      access: ChannelAccess,
+      archived: boolean,
+    ) => Effect.Effect<ChannelDetailsChange, ChannelWriteFailure>;
+
+    /**
      * Sets the channel's own "Keep messages" (`null`: follow the
      * workspace); owners and admins only, never for a conversation.
      * `changed` says whether it moved.
@@ -197,6 +225,8 @@ export class Channels extends Context.Service<
     listPublic: () => Effect.fail(workspacesUnavailable),
     create: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
+    setDescription: () => Effect.fail(workspacesUnavailable),
+    setArchived: () => Effect.fail(workspacesUnavailable),
     setMessageRetention: () => Effect.fail(workspacesUnavailable),
     estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
     setFavorite: () => Effect.fail(workspacesUnavailable),
@@ -251,6 +281,19 @@ export class Channels extends Context.Service<
           Effect.catchTags({
             ...channelFailures,
             ChannelNameInUse: () => Effect.fail(channelNameTaken),
+          }),
+        ),
+
+      setDescription: (access, description) =>
+        run(setChannelDescription(access, description, lists)).pipe(
+          Effect.catchTags(channelFailures),
+        ),
+
+      setArchived: (access, archived) =>
+        run(setChannelArchived(access, archived, lists)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            ChannelSyncedWithSlack: () => Effect.fail(syncedChannelNotArchived),
           }),
         ),
 

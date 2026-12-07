@@ -15,6 +15,7 @@ import {
 } from "./Database.ts";
 import {
   type ChannelAccess,
+  ChannelArchived,
   type ChannelScope,
   lockChannel,
   type NoChannelAccess,
@@ -311,6 +312,7 @@ export const sendMessage = (
   | TooManyMentions
   | NotAWorkspaceMember
   | NoChannelAccess
+  | ChannelArchived
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
   | ParentMessageNotFound
@@ -340,7 +342,10 @@ export const sendMessage = (
         const conversationKey =
           channel.peopleKey === null ? null : splitPeopleKey(channel.peopleKey);
         const conversationPeopleIds = conversationKey?.userIds ?? null;
-        if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
+        if (channel.isArchived) {
+          return yield* new ChannelArchived();
+        }
+        if (!canPostInChannel({ isInChannel: actor.isInChannel, isArchived: channel.isArchived })) {
           // The tag every refused channel action uses. Here it means "not in
           // the channel", which the server answers as "Join this channel
           // before you post in it."

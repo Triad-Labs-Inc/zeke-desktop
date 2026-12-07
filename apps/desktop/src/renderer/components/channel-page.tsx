@@ -5,18 +5,14 @@ import type {
   UnreadViewEncoded,
 } from "@zeke/shared";
 import {
-  canAddPeopleToConversation,
   canBrowseChannels,
-  canChangeMessageRetention,
   canCreateInvite,
-  canHideConversation,
-  canLeaveChannel,
   canManageSlack,
-  canPostInChannel,
-  canPostInConversation,
-  canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
-import { type ReactNode, useContext, useMemo, useRef } from "react";
+import { type ReactNode, useContext, useId, useMemo, useRef } from "react";
+import type { ChannelDetailsTab } from "../lib/channelDetails.ts";
+import { channelPageRules } from "../lib/channelPageRules.ts";
+import { useChannelDetails } from "../lib/useChannelDetails.ts";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -66,7 +62,8 @@ import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
 import { ChannelActions, FavoriteButton } from "./channel-actions.tsx";
 import { ChannelNotifyButton, MutedPill } from "./channel-notify-popover.tsx";
-import { ChannelPeopleButton } from "./channel-people.tsx";
+import { ChannelDetailsDrawer } from "./channel-details-drawer.tsx";
+import { ChannelPeopleButton, loadChannelDetails } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { ChannelLabel, SlackSyncedMark } from "./channels.tsx";
 import { GeneralSlackStrip, GeneralWelcome } from "./general-welcome.tsx";
@@ -86,7 +83,7 @@ import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { ThreadPanel, type ThreadPaneHeader } from "./thread-panel.tsx";
 import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
-import { CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
+import { ArchivedBar, CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
 import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
 import { ChannelFindBar } from "./channel-find-bar.tsx";
 
@@ -202,64 +199,52 @@ export function ChannelPage({
     members,
     live: shownLive,
   });
-  const actor = {
-    role: entry.workspace.role,
-    isInChannel: channel?.isInChannel ?? false,
-    isCreator: channel?.isCreator ?? false,
-  };
-  const renamable =
-    channel !== undefined && canRenameChannel({ kind, actor, isGeneral: channel.isGeneral })
-      ? channel
-      : undefined;
-  const leavable =
-    channel !== undefined &&
-    channel.isInChannel &&
-    canLeaveChannel({ kind, isGeneral: channel.isGeneral })
-      ? channel
-      : undefined;
-  // Only someone in the channel has a setting there: not someone reading a
-  // public channel they have not joined. Nobody else writes in the notes.
-  // "Keep messages" is a channel's own, for owners and admins, once the
-  // server said what it keeps (a conversation follows the workspace).
-  const retainable =
-    channel !== undefined &&
-    conversation === undefined &&
-    channel.messageRetention !== undefined &&
-    canChangeMessageRetention(entry.workspace.role)
-      ? channel
-      : undefined;
-  const notifiable =
-    channel !== undefined &&
-    channel.isInChannel &&
-    (conversation === undefined || !conversation.conversation.isNotes)
-      ? channel
-      : undefined;
-  const addable =
-    conversation !== undefined &&
-    canAddPeopleToConversation({
-      isNotes: conversation.conversation.isNotes,
-      slackPeople: conversation.conversation.slackPeople,
-    })
-      ? conversation
-      : undefined;
   // A hidden conversation opened from the DMs list is on screen but not in
   // the list: Star and Hide act on the list only, so neither shows until its
   // next message brings it back to Home.
   const isListed =
     channel !== undefined && (shown?.channels.some((each) => each.id === channel.id) ?? false);
-  const hideable =
-    conversation !== undefined &&
-    isListed &&
-    canHideConversation({ isNotes: conversation.conversation.isNotes })
-      ? conversation
-      : undefined;
-  const canPost =
-    channel !== undefined &&
-    canPostInChannel(channel) &&
-    (conversation === undefined || canPostInConversation(conversation.conversation));
+  const rules =
+    channel === undefined
+      ? undefined
+      : channelPageRules(entry.workspace.role, channel, { isListed });
+  const isArchived = rules?.isArchived ?? false;
+  const { renamable, leavable, retainable, notifiable, addable, hideable } = rules ?? {};
+  const canPost = rules?.canPost ?? false;
   const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
   const retryActions = useRetryActions(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
+  // The drawer is for a channel's own page, never a conversation's.
+  const details = useChannelDetails(
+    channel === undefined || conversation !== undefined || view.kind !== "channel"
+      ? null
+      : channelKey(entry, channel),
+    thread?.parentMessageId ?? null,
+  );
+  const drawerId = useId();
+  /**
+   * Opens the drawer on `tab`, or closes it when it is open there already
+   * (the header's buttons toggle it). Opening it closes an open thread,
+   * whose panel takes the same place, and loads the channel's people.
+   */
+  const toggleDetails = (tab: ChannelDetailsTab) => {
+    if (channel === undefined) {
+      return;
+    }
+    if (details.tab === tab) {
+      details.close();
+      return;
+    }
+    if (details.tab === null) {
+      loadChannelDetails(entry, channel, channels, members);
+      if (thread !== null) {
+        void messages.act(() =>
+          window.zeke.closeThread(entry.accountId, entry.workspace.id, channel.id),
+        );
+      }
+    }
+    details.show(tab);
+  };
   const find = useChannelFind({
     channel:
       channel === undefined
@@ -357,7 +342,14 @@ export function ChannelPage({
     channel !== undefined && canPost ? draftPlaceOf(entry, channel, undefined) : null,
   );
   const postingBar =
-    slackLocked && slackView !== undefined ? (
+    channel !== undefined && isArchived ? (
+      <ArchivedBar
+        entry={entry}
+        channel={channel}
+        channels={channels}
+        canUnarchive={rules?.archive === "unarchive"}
+      />
+    ) : slackLocked && slackView !== undefined ? (
       <SlackConnectBar slack={slack} view={slackView} />
     ) : channel === undefined || canPost ? null : conversation !== undefined ? (
       <LeftWorkspaceBar entry={entry} conversation={conversation} />
@@ -507,7 +499,16 @@ export function ChannelPage({
                 {entry.workspace.name}
               </span>
             ) : conversation === undefined ? (
-              <ChannelLabel channel={channel} inHeading />
+              // Its text is the heading's name; it opens the channel's About.
+              <button
+                type="button"
+                aria-expanded={details.tab === "about"}
+                aria-controls={details.tab === null ? undefined : drawerId}
+                onClick={() => toggleDetails("about")}
+                className="-mx-1 flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <ChannelLabel channel={channel} inHeading />
+              </button>
             ) : (
               <ConversationHeading
                 conversation={conversation}
@@ -545,16 +546,14 @@ export function ChannelPage({
         )}
         {channel === undefined || conversation !== undefined ? null : (
           <ChannelPeopleButton
-            // A new channel on screen (the open one was found to be gone,
-            // say) closes the dialog instead of showing the new channel's
-            // name over people it has not loaded.
+            // A new channel on screen loads its own people.
             key={`people ${channelKey(entry, channel)}`}
             entry={entry}
             channel={channel}
             channels={channels}
-            members={members}
-            live={live}
-            pages={pages}
+            expanded={details.tab === "members"}
+            controls={details.tab === null ? undefined : drawerId}
+            onToggle={() => toggleDetails("members")}
           />
         )}
         {notifiable === undefined ? null : (
@@ -612,7 +611,34 @@ export function ChannelPage({
         <MentionPeopleContext value={mentionPeople}>
           <div className="flex min-h-0 flex-1">
             {listColumn(undefined)}
-            {thread === null ? null : threadPanel(channel, thread, undefined)}
+            {details.tab !== null ? (
+              <ChannelDetailsDrawer
+                key={`details ${channelKey(entry, channel)}`}
+                id={drawerId}
+                entry={entry}
+                channel={channel}
+                channels={channels}
+                members={members}
+                messages={messages}
+                live={live}
+                unread={unread}
+                pages={pages}
+                tab={details.tab}
+                onTabChange={details.show}
+                onClose={details.close}
+                settingsAllowed={{
+                  notify: notifiable !== undefined,
+                  retain: retainable !== undefined,
+                  rename: renamable !== undefined,
+                  archive: rules?.archive ?? null,
+                  leave: leavable !== undefined,
+                }}
+                onOpenNotificationSettings={onOpenNotificationSettings}
+                focusWhenClosed={focusHeading}
+              />
+            ) : thread === null ? null : (
+              threadPanel(channel, thread, undefined)
+            )}
           </div>
         </MentionPeopleContext>
       )}

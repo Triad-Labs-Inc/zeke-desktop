@@ -931,7 +931,18 @@ const makeChannels = Effect.gen(function* () {
       }
     });
 
-  const rename = (accountId: string, workspaceId: string, channelId: string, name: string) =>
+  /**
+   * A change to one channel the server answers with the channel (a rename,
+   * its description, archiving it), put into the lists in its place.
+   * Never for a conversation.
+   */
+  const changeChannel = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    call: (token: string) => Effect.Effect<Channel, ChannelsCallFailure>,
+    words?: RefusalWords,
+  ) =>
     channelAction(
       workspaceId,
       channelId,
@@ -939,15 +950,51 @@ const makeChannels = Effect.gen(function* () {
         accountId,
         workspaceId,
         channelId,
-        (token) => server.renameChannel(token, workspaceId, channelId, name),
+        call,
         (session, channel: Channel) =>
           Effect.gen(function* () {
             if (yield* applyAnswer(session, workspaceId, fromChannel(channel), replaceChannel)) {
               yield* reload;
             }
           }),
-        channelWords(notices.invalidName),
+        words,
       ),
+    );
+
+  const rename = (accountId: string, workspaceId: string, channelId: string, name: string) =>
+    changeChannel(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.renameChannel(token, workspaceId, channelId, name),
+      channelWords(notices.invalidName),
+    );
+
+  const setDescription = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    description: string | null,
+  ) =>
+    changeChannel(accountId, workspaceId, channelId, (token) =>
+      // Trimmed, blank as none, as `create` sends it: the request's schema
+      // refuses spaces around it.
+      server.setChannelDescription(
+        token,
+        workspaceId,
+        channelId,
+        normalizeChannelDescription(description),
+      ),
+    );
+
+  const setArchived = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    archived: boolean,
+  ) =>
+    changeChannel(accountId, workspaceId, channelId, (token) =>
+      server.setChannelArchived(token, workspaceId, channelId, archived),
     );
 
   /**
@@ -1470,6 +1517,8 @@ const makeChannels = Effect.gen(function* () {
     create,
     createShared,
     rename,
+    setDescription,
+    setArchived,
     setMessageRetention,
     browse,
     join,
@@ -1650,6 +1699,20 @@ export class Channels extends Context.Service<
       workspaceId: string,
       channelId: string,
       name: string,
+    ): Effect.Effect<void>;
+    /** Sets a channel's description, `null` for none (whoever runs it; the server decides). */
+    setDescription(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      description: string | null,
+    ): Effect.Effect<void>;
+    /** Archives a channel or brings it back (whoever runs it; never "general"). */
+    setArchived(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      archived: boolean,
     ): Effect.Effect<void>;
     /**
      * Sets a channel's own choice of how long it keeps messages, or `null`

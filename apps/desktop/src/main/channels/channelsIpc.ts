@@ -62,6 +62,12 @@ const decodeFavorite = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, favorite: Schema.Boolean }),
 );
 const decodeRename = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, name: ChannelName }));
+const decodeDescription = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, description: Schema.NullOr(ChannelDescription) }),
+);
+const decodeArchived = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, archived: Schema.Boolean }),
+);
 const decodePerson = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, userId: UserId }));
 
 /**
@@ -157,6 +163,25 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
     ),
     [IpcChannel.renameChannel]: withRequest(decodeRename, "a channel rename", (request) =>
       channels.rename(request.accountId, request.workspaceId, request.channelId, request.name),
+    ),
+    [IpcChannel.setChannelDescription]: withRequest(
+      decodeDescription,
+      "a channel description",
+      (request) =>
+        channels.setDescription(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.description,
+        ),
+    ),
+    [IpcChannel.setChannelArchived]: withRequest(decodeArchived, "an archive request", (request) =>
+      channels.setArchived(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.archived,
+      ),
     ),
     [IpcChannel.browseChannels]: withRequest(decodeWorkspace, "a browse request", (request) =>
       channels.browse(request.accountId, request.workspaceId),

@@ -838,7 +838,13 @@ describe("A linked channel's Slack mark", () => {
 
     // The heading's name is the channel's; the mark sits after it, not in it.
     const heading = await screen.findByRole("heading", { level: 1, name: "general" });
-    expect(within(heading).queryByRole("button")).toBeNull();
+    // Its only button is the title, which opens the channel's details.
+    expect(
+      within(heading)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["#general"]);
+    expect(heading.querySelector("[data-slack-mark]")).toBeNull();
     const header = heading.closest("header");
     if (header === null) throw new Error("No header");
     const mark = within(header).getByRole("button", { name: "Synced with Slack # general" });

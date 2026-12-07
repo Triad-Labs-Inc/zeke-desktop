@@ -20,7 +20,7 @@ import {
   MessageBarContext,
   useMessageBarStore,
 } from "../lib/messageBar.ts";
-import { editLastOf } from "../lib/messageEdits.ts";
+import { editLastOf, editOffIn } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -640,7 +640,7 @@ function ThreadReplies({
     messages,
     mentions,
     editing,
-    blocked: editBlocked,
+    blocked: editOffIn(channel, editBlocked),
     edits,
     rows,
     deletes,

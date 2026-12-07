@@ -6,6 +6,8 @@ import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Data
 import {
   addChannelMember,
   applySlackChannelEvent,
+  ChannelArchived,
+  ChannelSyncedWithSlack,
   claimSlackChannelsRead,
   countSlackChannels,
   createChannel,
@@ -44,6 +46,8 @@ import {
   saveSlackChannelsMemberPage,
   saveSlackLinkBoundary,
   sendMessage,
+  sendSlackMessage,
+  setChannelArchived,
   skipSlackChannelsMember,
   SlackChannelMissing,
   type SlackChannelEvent,
@@ -75,7 +79,11 @@ import {
   restartChannelsRead,
 } from "../src/slack/slackChannels.ts";
 import { lockSlackOf } from "../src/slack/slackLock.ts";
-import { addWorkspaceMemberForTests, slackMessageMapForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  setChannelArchivedForTests,
+  slackMessageMapForTests,
+} from "../src/testing.ts";
 import {
   atLocalDatabase,
   analyzePlanDatabase,
@@ -625,6 +633,94 @@ describe("linking", () => {
             target: { kind: "new" },
           }).pipe(Effect.flip);
           assert.instanceOf(archived, SlackChannelMissing);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("an archived channel and Slack", () => {
+  it.live(
+    "a channel synced with Slack is never archived, and an archived one is never linked",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          const owner = yield* team.memberOf(team.owner);
+          const rows = yield* tabOf(team, team.owner);
+          const design = yield* createChannel(owner, { name: "design", visibility: "public" });
+          const made = yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(rows, "design").id,
+            target: { kind: "existing", channelId: design.id },
+          });
+          const synced = yield* setChannelArchived(
+            yield* findChannelAccess(owner, design.id),
+            true,
+          ).pipe(Effect.flip);
+          assert.instanceOf(synced, ChannelSyncedWithSlack);
+
+          // Once its sync stops it archives, and then no link takes it.
+          yield* unlinkSlackChannel(owner, made.linkId);
+          const archived = yield* setChannelArchived(
+            yield* findChannelAccess(owner, design.id),
+            true,
+          );
+          assert.isTrue(archived.changed);
+          const relinked = yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(rows, "design").id,
+            target: { kind: "existing", channelId: design.id },
+          }).pipe(Effect.flip);
+          assert.instanceOf(relinked, ChannelArchived);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "nothing from Slack lands in a linked channel archived behind the rules' back",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          const owner = yield* team.memberOf(team.owner);
+          const design = yield* createChannel(owner, { name: "design", visibility: "public" });
+          yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+            target: { kind: "existing", channelId: design.id },
+          });
+          const linked = yield* findLinkedChannel({
+            teamId: team.teamId,
+            slackChannelId: "C0000DES01",
+          });
+          assert.isDefined(linked);
+          if (linked === undefined) return;
+          yield* setChannelArchivedForTests({
+            workspaceId: team.workspaceId,
+            channelId: design.id,
+            archivedAt: new Date(),
+          });
+
+          assert.isUndefined(
+            yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
+          );
+          // Found before the archive: the write's lock reads it again. The
+          // author is no one the workspace has, so only the archive answers.
+          const sent = yield* sendSlackMessage(linked, {
+            slackTs: "1700000000.000200",
+            versionTs: "1700000000.000200",
+            clientMessageId: crypto.randomUUID(),
+            text: "Too late",
+            author: { slackPersonId: crypto.randomUUID(), matchedUserId: null },
+            threadTs: null,
+            alsoInChannel: false,
+            openInSlackUrl: null,
+            onlineUserIds: [],
+            files: [],
+            linkPreviews: null,
+          });
+          assert.deepStrictEqual(sent, { kind: "unlinked" });
         }),
       ),
     timeout,
