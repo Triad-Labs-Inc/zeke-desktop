@@ -1,14 +1,16 @@
 import type { SlackReadMarkState } from "@zeke/shared/slackReadMarks";
 import { ChevronRightIcon } from "lucide-react";
-import { type RefObject, useRef, useState } from "react";
+import { type RefObject, useId, useRef, useState } from "react";
 import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { SlackCard, SlackCardHeader } from "./slack-card.tsx";
 import { slackBotReady } from "./slack-connect-bar.tsx";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
 import { DisconnectOwnSlackDialog, type DisconnectOwnSlackTarget } from "./slack-dialogs.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
@@ -39,15 +41,16 @@ export const readMarkLines: Record<SlackReadMarkState, string> = {
 };
 
 /**
- * "Your Slack account", for every member: connect it to write in linked
- * channels as yourself, or disconnect it (which asks first, about the
- * workspace on screen when it opened). A revoked account says why (Slack
- * ended it, or this server can no longer read it) and offers Connect
- * again. When Zeke read the people from Slack and found none matched to
- * this person, the row says so: Zeke looks for them by their email. A
- * connected account's row says whether read marks are on, and why not. Once
- * their own connection started here finishes, the row takes the focus. A
- * disconnect that failed says so in the row, with Try again.
+ * "Your Slack account", the card beside the workspace's, for every member:
+ * connect it to write in linked channels as yourself, or disconnect it
+ * (which asks first, about the workspace on screen when it opened). A
+ * revoked account says why (Slack ended it, or this server can no longer
+ * read it) and offers Connect again. When Zeke read the people from Slack
+ * and found none matched to this person, the card says so: Zeke looks for
+ * them by their email. A connected account's card says whether read marks
+ * are on, and why not. Once their own connection started here finishes,
+ * the card takes the focus. A disconnect that failed says so in the card,
+ * with Try again.
  */
 export function OwnAccountRow({
   view,
@@ -64,6 +67,7 @@ export function OwnAccountRow({
 }) {
   const [confirming, setConfirming] = useState<DisconnectOwnSlackTarget | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const headingId = useId();
   // Disconnect, or Connect in its place: once the account is disconnected
   // the confirmation gives the focus to Connect.
   const actionButton = useRef<HTMLButtonElement>(null);
@@ -97,31 +101,42 @@ export function OwnAccountRow({
     people.readAt !== null &&
     !people.ownPersonFound;
   return (
-    <div className="flex flex-col border-y">
-      <div className="flex items-center gap-3.5 py-4">
-        <InitialAvatar userId={view.accountId} name={personName} size="lg" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 ref={headingRef} tabIndex={-1} className="text-sm/5 font-medium outline-none">
-            Your Slack account
-          </h2>
-          <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
-          {account?.status === "connected" && account.readMarks !== undefined ? (
-            <p className="text-[13px]/[18px] text-muted-foreground">
-              {readMarkLines[account.readMarks]}
-            </p>
-          ) : null}
-          {notFound ? (
-            <p className="text-[13px]/[18px] text-muted-foreground">
-              Zeke found no one in Slack with your email.
-            </p>
-          ) : null}
-        </div>
-        {account?.status === "revoked" ? (
-          <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
-            <StatusDot variant="attention" />
-            Needs connecting again
-          </div>
-        ) : null}
+    <SlackCard aria-labelledby={headingId}>
+      <SlackCardHeader
+        leading={<InitialAvatar userId={view.accountId} name={personName} size="lg" />}
+        trailing={
+          account?.status === "connected" ? (
+            <Badge variant="connected">
+              <StatusDot variant="connected" />
+              Connected
+            </Badge>
+          ) : account?.status === "revoked" ? (
+            <Badge variant="danger">
+              <StatusDot variant="attention" />
+              Needs connecting again
+            </Badge>
+          ) : null
+        }
+      >
+        <h2
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-sm/5 font-medium outline-none"
+        >
+          Your Slack account
+        </h2>
+        <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
+      </SlackCardHeader>
+      {account?.status === "connected" && account.readMarks !== undefined ? (
+        <p className="text-xs/[18px] text-muted-foreground">{readMarkLines[account.readMarks]}</p>
+      ) : null}
+      {notFound ? (
+        <p className="text-xs/[18px] text-muted-foreground">
+          Zeke found no one in Slack with your email.
+        </p>
+      ) : null}
+      <div className="flex items-center gap-2">
         {account?.status === "connected" ? (
           <Button
             ref={actionButton}
@@ -151,7 +166,6 @@ export function OwnAccountRow({
       </div>
       {view.disconnectAccountFailure === null ? null : (
         <FailureLine
-          className="pb-4"
           text={view.disconnectAccountFailure}
           announce={announceDisconnectFailure}
           onTryAgain={() =>
@@ -166,13 +180,11 @@ export function OwnAccountRow({
         />
       )}
       {waiting ? (
-        <div className="pb-4">
-          <WaitingForBrowser view={view} slack={slack} purpose="own" />
-        </div>
+        <WaitingForBrowser view={view} slack={slack} purpose="own" />
       ) : account?.status === "connected" ? null : (
         // Folded away until asked for: the code is the page's fallback
         // when Zeke did not open, which a connection waiting here shows.
-        <Collapsible className="pb-4">
+        <Collapsible>
           <CollapsibleTrigger variant="disclosure">
             <ChevronRightIcon aria-hidden="true" />
             Have a code?
@@ -194,6 +206,6 @@ export function OwnAccountRow({
         onClose={() => setConfirming(null)}
         finalFocus={() => actionButton.current}
       />
-    </div>
+    </SlackCard>
   );
 }

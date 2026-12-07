@@ -132,6 +132,19 @@
    */
   --connected: #2f7d4f;
   /*
+   * Status pills (components/ui/badge.tsx): a tint of the status's hue
+   * with deeper ink of the same hue, so the words read at 5.5:1 or more on
+   * the card and the sidebar. `connected` is a link that works, such as
+   * Slack's "Connected"; `external` a Slack channel shared with another
+   * company ("EXT"); `danger` something that needs the person.
+   */
+  --pill-connected: #2f7d4f1f;
+  --pill-connected-foreground: #1f6a3f;
+  --pill-external: #c98a1b24;
+  --pill-external-foreground: #7a4e06;
+  --pill-danger: #b4412f1a;
+  --pill-danger-foreground: #9a3424;
+  /*
    * The small grey Slack mark after a linked channel's name, in the
    * sidebar and the channel's header (channels.tsx): the design's grey, a
    * step closer to the background than --muted-foreground, so it reads
@@ -247,6 +260,13 @@
   --shadow-menu-sm: 0px 4px 16px #00000066;
   /* Lighter, so it stands out on the dark page. */
   --connected: #4cc47e;
+  /* The same hues on #191816: each pill's words read at 7:1 or more. */
+  --pill-connected: #4cc47e29;
+  --pill-connected-foreground: #86e0aa;
+  --pill-external: #e3a83a29;
+  --pill-external-foreground: #f2c879;
+  --pill-danger: #f0705c29;
+  --pill-danger-foreground: #f6a598;
   /* A step closer to the background than --muted-foreground, as in light. */
   --slack-mark: #85827d;
   /* #83b5f0 on #191816 is about 8.3:1. */
@@ -278,10 +298,28 @@
   --message-meta: var(--muted-foreground);
 }
 
+/*
+ * Muted text on the --thread-tint band outside the message list, such as
+ * Settings › Slack's held channels (`data-on-tint`, slack-auto-sync.tsx):
+ * in light --muted-foreground is just under 4.5:1 there, so it takes
+ * --message-meta (4.9:1). Dark's --muted-foreground already reads there
+ * (4.6:1). `@theme inline` writes the variable into each utility, so
+ * this local value reaches `text-muted-foreground`.
+ */
+:root:not(.dark) [data-on-tint] {
+  --muted-foreground: var(--message-meta);
+}
+
 @theme inline {
   --font-display: var(--font-display);
   --color-online: var(--online);
   --color-connected: var(--connected);
+  --color-pill-connected: var(--pill-connected);
+  --color-pill-connected-foreground: var(--pill-connected-foreground);
+  --color-pill-external: var(--pill-external);
+  --color-pill-external-foreground: var(--pill-external-foreground);
+  --color-pill-danger: var(--pill-danger);
+  --color-pill-danger-foreground: var(--pill-danger-foreground);
   --color-slack-mark: var(--slack-mark);
   --color-link: var(--link);
   --color-message-meta: var(--message-meta);

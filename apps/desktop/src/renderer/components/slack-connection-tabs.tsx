@@ -22,7 +22,10 @@ function TabCount({ count }: { count: number | null }) {
   }
   return (
     <>
-      <span aria-hidden="true" className="text-[13px]/[18px] font-normal text-muted-foreground">
+      <span
+        aria-hidden="true"
+        className="text-[13px]/[18px] font-normal text-muted-foreground tabular-nums"
+      >
         {count}
       </span>
       <span className="sr-only"> ({count})</span>
@@ -102,8 +105,9 @@ export function ConnectionTabs({
         if (value !== null) setTab(value);
       }}
     >
-      <div className="flex items-center justify-between gap-3">
-        <TabsList aria-label="Slack connection">
+      {/* The tabs sit on the row's hairline, the active one's underline over it. */}
+      <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2 border-b">
+        <TabsList aria-label="Slack connection" className="-mb-px">
           <TabsTrigger value="channels">
             Channels
             <TabCount count={view.connection?.channels?.count ?? null} />
@@ -126,13 +130,13 @@ export function ConnectionTabs({
           <SearchInput
             key="channels"
             label="Search channels"
-            className="w-[220px] shrink-0"
+            className="mb-2 w-[220px] shrink-0"
             value={channelsQuery}
             onValueChange={setChannelsQuery}
             maxLength={slackChannelsQueryMaxLength}
           />
         ) : shownTab === "members" ? (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="mb-2 flex shrink-0 items-center gap-2">
             {byTabs ? (
               <Select
                 value={membersFilter}
@@ -167,7 +171,7 @@ export function ConnectionTabs({
           <SearchInput
             key="apps"
             label="Search apps"
-            className="w-[220px] shrink-0"
+            className="mb-2 w-[220px] shrink-0"
             value={appsQuery}
             onValueChange={setAppsQuery}
             maxLength={slackPeopleQueryMaxLength}

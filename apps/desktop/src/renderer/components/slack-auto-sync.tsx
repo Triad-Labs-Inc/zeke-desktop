@@ -3,11 +3,19 @@ import { isChannelName, spacedChannelName } from "@zeke/shared/channelNames";
 import { slackAutoSyncHeldLineOf, slackAutoSyncNewlySeeLine } from "@zeke/shared/slackAutoSync";
 import { HashIcon } from "lucide-react";
 import { type FormEvent, useId, useRef, useState } from "react";
-import { autoSyncLine, heldPrivateUnseenLine, suggestedNewName } from "../lib/slackAutoSync.ts";
+import {
+  autoSyncLine,
+  heldHeading,
+  heldLine,
+  heldPrivateUnseenLine,
+  isNameClash,
+  suggestedNewName,
+} from "../lib/slackAutoSync.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { ChannelMark, ChannelNameField } from "./channels.tsx";
+import { SlackCard } from "./slack-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackSwitchRow } from "./slack-dms.tsx";
 import {
@@ -42,11 +50,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
  *   could not be reached. Anyone else sees whether it is on, off-limits.
  * - {@link HeldChannels}: for an owner or admin, the new Slack channels
  *   that wait because a channel in Zeke has their name ("#name already
- *   exists in Zeke."), or Zeke can make no name of theirs, each with
- *   "Link to it" (off, with why, when the server says it cannot work for
- *   them; for a private channel, first a confirmation of who would newly
- *   see its Slack history, {@link LinkHeldChannelDialog}), "Create as a
- *   new channel" (a name typed in {@link CreateHeldChannelDialog}) and
+ *   exists in Zeke."), or Zeke can make no name of theirs, in a calm
+ *   tinted band, each with "Link to #name" (off, with why, when the server
+ *   says it cannot work for them; for a private channel, first a
+ *   confirmation of who would newly see its Slack history,
+ *   {@link LinkHeldChannelDialog}), "Create new" (a name typed in
+ *   {@link CreateHeldChannelDialog}) and
  *   Dismiss, and how many held private channels the person is not in. A
  *   decision taken in a dialog says why it failed there alone. While it
  *   is mounted, the main process holds auto-sync's list
@@ -170,7 +179,11 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
     return (
       <>
         {orphanLines}
-        {unseen === null ? null : <section className="border-t pt-4">{unseen}</section>}
+        {unseen === null ? null : (
+          <SlackCard data-on-tint="" className="bg-thread-tint py-3">
+            {unseen}
+          </SlackCard>
+        )}
         {list.status === "unreachable" && !list.refused ? (
           <FailureLine
             text="Zeke could not load the new Slack channels waiting for you."
@@ -192,15 +205,14 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
     ((failure.action.kind === "create" && creating?.id === failure.slackChannelId) ||
       (failure.action.kind === "link" && confirming?.id === failure.slackChannelId));
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3 border-t pt-4">
+    // A calm tinted band with a 1px hairline all round (never a stripe):
+    // `data-on-tint` gives its muted text a grey that reads on the tint.
+    <SlackCard aria-labelledby={headingId} data-on-tint="" className="bg-thread-tint">
       <div className="flex flex-col gap-0.5">
         <h2 id={headingId} className="text-sm/5 font-medium">
-          Waiting for you <span className="text-muted-foreground">{list.held.length}</span>
+          {heldHeading(list.held)}
         </h2>
-        <p className="text-[13px]/[18px] text-muted-foreground">
-          These new Slack channels have the name of a channel already in Zeke, so they wait until
-          you choose.
-        </p>
+        <p className="text-[13px]/[18px] text-muted-foreground">{heldLine(list.held)}</p>
       </div>
       {orphanLines}
       {unseen}
@@ -248,7 +260,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
         finalFocus={() => (opener.current?.isConnected === true ? opener.current : null)}
         onClose={() => setConfirming(undefined)}
       />
-    </section>
+    </SlackCard>
   );
 }
 
@@ -280,7 +292,7 @@ function HeldRow({
   failure: AutoSyncFailure | undefined;
   onDecide: (action: AutoSyncAction) => void;
   onCreate: (element: HTMLElement) => void;
-  /** "Link to it" of a private channel some would newly see: the confirmation first. */
+  /** "Link to #name" of a private channel some would newly see: the confirmation first. */
   onConfirmLink: (element: HTMLElement) => void;
 }) {
   const reasonId = useId();
@@ -288,7 +300,7 @@ function HeldRow({
   const announceFailure = useAnnouncedLine(failure !== undefined);
   const held = row.autoSync?.state === "held" ? row.autoSync : undefined;
   const takenName = held?.name ?? row.name;
-  const nameTaken = held === undefined || held.reason === "name-taken";
+  const nameTaken = isNameClash(row);
   const canLink = held?.canLink === true;
   const off = deciding || outdated;
   // Why Link is off, said only when it is off for a reason (not while a decision is out).
@@ -328,13 +340,16 @@ function HeldRow({
             {nameTaken ? (
               <Button
                 size="md"
-                variant="outline"
-                aria-label={`Link ${spaced} to ${spacedChannelName(takenName)}`}
+                className="max-w-[220px]"
+                aria-label={
+                  takenName === row.name
+                    ? `Link to #${takenName} in Zeke`
+                    : `Link to #${takenName} from Slack ${spaced}`
+                }
                 aria-describedby={showReason ? reasonId : deciding ? savingId : undefined}
-                // Not `disabled`: the focus stays, and the reason is read with it.
-                aria-disabled={!canLink || off ? true : undefined}
+                disabled={!canLink || off}
+                focusableWhenDisabled
                 onClick={(event) => {
-                  if (!canLink || off) return;
                   if (held?.wouldNewlySee === undefined) {
                     onDecide({ kind: "link" });
                   } else {
@@ -342,28 +357,26 @@ function HeldRow({
                   }
                 }}
               >
-                Link to it
+                <span className="truncate">Link to #{takenName}</span>
               </Button>
             ) : null}
             <Button
               size="md"
               variant="outline"
-              aria-label={`Create ${spaced} as a new channel`}
-              aria-disabled={off ? true : undefined}
-              onClick={(event) => {
-                if (!off) onCreate(event.currentTarget);
-              }}
+              aria-label={`Create new channel for ${spaced}`}
+              disabled={off}
+              focusableWhenDisabled
+              onClick={(event) => onCreate(event.currentTarget)}
             >
-              Create as a new channel
+              Create new
             </Button>
             <Button
               size="md"
               variant="ghost"
               aria-label={`Dismiss ${spaced}`}
-              aria-disabled={off ? true : undefined}
-              onClick={() => {
-                if (!off) onDecide({ kind: "skip" });
-              }}
+              disabled={off}
+              focusableWhenDisabled
+              onClick={() => onDecide({ kind: "skip" })}
             >
               Dismiss
             </Button>
@@ -386,7 +399,7 @@ function HeldRow({
 }
 
 /**
- * "Create as a new channel" for a held channel: the name the admin types,
+ * "Create new" for a held channel: the name the admin types,
  * checked with the channel name rules as they type and on Create; the
  * server's refusal (a name taken meanwhile, a rule) shows in the dialog,
  * which stays open. It closes once the server took it; the held row then
@@ -495,7 +508,7 @@ function CreateForm({
 }
 
 /**
- * "Link to it" for a held private channel whose link would let people of
+ * "Link to #name" for a held private channel whose link would let people of
  * the Zeke channel newly see its Slack history: names them (the first the
  * server sends, and how many more) and links only once the admin
  * confirms, sending back the set's `key`. The server's refusal (the set

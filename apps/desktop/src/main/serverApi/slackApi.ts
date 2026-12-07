@@ -349,7 +349,7 @@ export interface SlackApi {
   ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
   /**
-   * Turns "Let people bring their own direct messages" on or off, at
+   * Turns "Allow direct message sync" on or off, at
    * `PUT …/slack/dms`, answering the connection. Owners and admins.
    */
   setSlackDmPolicy(

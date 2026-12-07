@@ -7,10 +7,12 @@ import { isNewFromSlack, type UndoState, undoStateOf } from "../lib/slackAutoSyn
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
+import { SlackCard } from "./slack-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { copyingHistoryLabel, stoppedHistoryLine, waitingHistoryLine } from "./slack-history.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
+import { Progress } from "./ui/progress.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
 import { Switch } from "./ui/switch.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
@@ -153,42 +155,44 @@ export function ChannelsBody({
       {orphaned.map((failure) => (
         <OrphanedFailure key={failure.slackChannelId} failure={failure} />
       ))}
-      <Table ref={tableRef}>
-        <TableHeader>
-          <TableRow>
-            <TableHead scope="col">Slack channel</TableHead>
-            <TableHead scope="col" className="w-[190px]">
-              In Zeke
-            </TableHead>
-            <TableHead scope="col" className="w-[200px]">
-              Status
-            </TableHead>
-            <TableHead scope="col" className="w-12 text-right">
-              Link
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {tab.channels.map((row) => (
-            <ChannelRows
-              key={row.id}
-              row={row}
-              canManage={canManage}
-              history={historyOfRow(row, copies)}
-              managedId={canManage ? undefined : managedId}
-              saving={tab.linking.includes(row.id)}
-              outdated={tab.outdated.includes(row.id)}
-              failure={failures.get(row.id)}
-              onSwitch={onSwitch}
-              onAddBot={onAddBot}
-              onSendAgain={onSendAgain}
-              undo={undoStateOf(autoSync, row.id)}
-              onUndo={onUndo}
-              onRetryUndo={onRetryUndo}
-            />
-          ))}
-        </TableBody>
-      </Table>
+      <SlackCard as="div" data-slack-channels-list="" className="gap-0 overflow-hidden p-0">
+        <Table ref={tableRef} className={cardTableClass}>
+          <TableHeader className="bg-sidebar/60">
+            <TableRow>
+              <TableHead scope="col">Slack channel</TableHead>
+              <TableHead scope="col" className="w-[190px]">
+                In Zeke
+              </TableHead>
+              <TableHead scope="col" className="w-[200px]">
+                Status
+              </TableHead>
+              <TableHead scope="col" className="w-12 text-right">
+                Link
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {tab.channels.map((row) => (
+              <ChannelRows
+                key={row.id}
+                row={row}
+                canManage={canManage}
+                history={historyOfRow(row, copies)}
+                managedId={canManage ? undefined : managedId}
+                saving={tab.linking.includes(row.id)}
+                outdated={tab.outdated.includes(row.id)}
+                failure={failures.get(row.id)}
+                onSwitch={onSwitch}
+                onAddBot={onAddBot}
+                onSendAgain={onSendAgain}
+                undo={undoStateOf(autoSync, row.id)}
+                onUndo={onUndo}
+                onRetryUndo={onRetryUndo}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </SlackCard>
       {tab.hasMore ? (
         <div className="flex items-center gap-3">
           <Button
@@ -213,6 +217,13 @@ export function ChannelsBody({
     </div>
   );
 }
+
+/**
+ * The table inside its card: the first and last columns keep the card's
+ * 16-pixel inset, and the header row is a little taller.
+ */
+const cardTableClass =
+  "[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4 [&_th]:h-9";
 
 /** A channel's row, and under it, when its link or unlink failed, why, with Try again. */
 function ChannelRows({
@@ -276,15 +287,12 @@ function ChannelRows({
             </span>
             {row.isPrivate ? <span className="sr-only">, private</span> : null}
             {row.isShared ? (
-              <Badge variant="tag" className="shrink-0">
-                Shared with another company
+              <Badge variant="external">
+                <span aria-hidden="true">EXT</span>
+                <span className="sr-only">Shared with another company</span>
               </Badge>
             ) : null}
-            {newFromSlack ? (
-              <Badge variant="tag" className="shrink-0">
-                New from Slack
-              </Badge>
-            ) : null}
+            {newFromSlack ? <Badge variant="tag">New from Slack</Badge> : null}
           </div>
         </TableCell>
         <TableCell>
@@ -307,6 +315,7 @@ function ChannelRows({
         </TableCell>
         <TableCell>
           <LinkStatus
+            channelName={row.name}
             link={link}
             history={history}
             unlinkedReason={canManage ? row.unlinkedReason : null}
@@ -330,17 +339,16 @@ function ChannelRows({
             />
           )}
           {!offersUndo ? null : (
-            <div className="pl-3.5">
+            <div className="pt-1 pl-3.5">
               <Button
-                variant="link"
-                className="h-4 px-0 py-0 text-xs/4"
-                aria-label={`Undo: remove ${spacedChannelName(row.name)} from Zeke`}
-                aria-disabled={undo.busy ? true : undefined}
-                onClick={(event) => {
-                  if (!undo.busy) onUndo(row, event.currentTarget);
-                }}
+                variant="outline"
+                className="h-6 px-2 text-xs/4"
+                aria-label={`Undo auto-sync: remove ${spacedChannelName(row.name)} from Zeke`}
+                disabled={undo.busy}
+                focusableWhenDisabled
+                onClick={(event) => onUndo(row, event.currentTarget)}
               >
-                Undo
+                Undo auto-sync
               </Button>
             </div>
           )}
@@ -469,10 +477,12 @@ function OrphanedFailure({ failure }: { failure: LinkFailure }) {
  * stopped copying, or "Needs attention" with why and what to do.
  */
 function LinkStatus({
+  channelName,
   link,
   history,
   unlinkedReason,
 }: {
+  channelName: string;
   link: SlackChannelRow["link"];
   history: SlackHistory | null;
   unlinkedReason: SlackChannelRow["unlinkedReason"];
@@ -493,9 +503,11 @@ function LinkStatus({
   if (link.attention !== null) {
     return (
       <div className="flex flex-col">
-        <span className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
-          <StatusDot variant="attention" />
-          Needs attention
+        <span className="flex">
+          <Badge variant="danger">
+            <StatusDot variant="attention" />
+            Needs attention
+          </Badge>
         </span>
         <span className="pl-3.5 text-xs/4 text-muted-foreground">
           {slackLinkAttentionLines[link.attention]}
@@ -506,10 +518,19 @@ function LinkStatus({
   if (history?.state === "copying") {
     return (
       <div className="flex flex-col">
-        <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+        <span className="flex items-center gap-[7px] text-[13px]/[18px] tabular-nums">
           <StatusDot variant="working" />
           {copyingHistoryLabel(history.percent)}
         </span>
+        {/* The 180 days of history copied so far; the words above say it too. */}
+        <div className="py-1 pl-3.5">
+          <Progress
+            tone="clay"
+            className="max-w-[140px]"
+            value={history.percent}
+            aria-label={`History of ${spacedChannelName(channelName)} copied so far`}
+          />
+        </div>
         {history.waiting === undefined ? null : (
           <span className="pl-3.5 text-xs/4 text-muted-foreground">
             {waitingHistoryLine(history.waiting)}

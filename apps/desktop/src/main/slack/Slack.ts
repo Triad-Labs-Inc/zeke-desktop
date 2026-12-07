@@ -991,7 +991,7 @@ export class Slack extends Context.Service<
     setAutoSyncShown(accountId: string, workspaceId: string, shown: boolean): Effect.Effect<void>;
     /** Turns "New Slack channels" on or off (owners and admins). */
     setAutoSync(accountId: string, workspaceId: string, on: boolean): Effect.Effect<void>;
-    /** Turns workspace "Let people bring their own direct messages" on or off (owners and admins). */
+    /** Turns workspace "Allow direct message sync" on or off (owners and admins). */
     setDmPolicy(accountId: string, workspaceId: string, allowed: boolean): Effect.Effect<void>;
     /** Starts personal Slack DM sync for the signed-in member. */
     startDmSync(accountId: string, workspaceId: string): Effect.Effect<void>;

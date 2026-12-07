@@ -22,9 +22,9 @@ import {
 /**
  * "Auto-sync new channels" in Settings › Slack, in the window: the "New
  * Slack channels" switch (who may turn it, its failure line), the held
- * channels and their three actions (Link to it off with why, Create as a
- * new channel with its name checked and the server's refusal in the
- * dialog, Dismiss), and the Channels tab's "New from Slack" tag and Undo.
+ * channels in their tinted band and their three actions (Link to #name off
+ * with why, Create new with its name checked and the server's refusal in
+ * the dialog, Dismiss), and the Channels tab's "New from Slack" tag and Undo.
  */
 
 installDialogShims();
@@ -130,6 +130,9 @@ const autoSyncList = (extra: Partial<AutoSyncView> = {}): AutoSyncView => ({
   failures: [],
   ...extra,
 });
+
+/** The held band, named by its heading: name clashes, or "waiting for you" for other holds. */
+const heldRegion = { name: /new Slack channels? (held for name clash|waiting for you)/ };
 
 const slackView = (
   workspace: Partial<SlackWorkspace> = {},
@@ -303,7 +306,7 @@ describe("Settings › Slack › New Slack channels", () => {
   });
 });
 
-describe("Settings › Slack › Waiting for you", () => {
+describe("Settings › Slack › held new Slack channels", () => {
   it("asks for the list while shown, and lists each held channel with its actions", async () => {
     const zeke = stubZeke({
       view: oneAccount,
@@ -325,17 +328,34 @@ describe("Settings › Slack › Waiting for you", () => {
       arguments: [adaAccount.id, engineId, true],
     });
     act(() => zeke.pushSlack(slackView({ autoSync: autoSyncList() })));
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
+    expect(within(held).getByRole("heading").textContent).toBe(
+      "2 new Slack channels held for name clashes",
+    );
+    // A calm tinted band with a hairline all round, never a stripe on one side.
+    expect(held.hasAttribute("data-on-tint")).toBe(true);
+    expect(held.className).toContain("bg-thread-tint");
+    expect(held.className).toContain("rounded-[10px]");
+    expect(held.className).not.toMatch(/border-l-/);
     const rows = within(held)
       .getAllByRole("row")
       .filter((row) => row.hasAttribute("data-held-channel"));
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain("#roadmap already exists in Zeke.");
+    // The visible words name the Zeke channel; the full names stay for screen readers.
+    const firstButtons = within(must(rows[0]))
+      .getAllByRole("button")
+      .map((button) => [button.textContent, button.getAttribute("data-variant")]);
+    expect(firstButtons).toEqual([
+      ["Link to #roadmap", "default"],
+      ["Create new", "outline"],
+      ["Dismiss", "ghost"],
+    ]);
     expect(rows[1]?.textContent).toContain(", private");
 
     // Link to it works where the server says it can.
     await user.click(
-      within(must(rows[0])).getByRole("button", { name: "Link # roadmap to # roadmap" }),
+      within(must(rows[0])).getByRole("button", { name: "Link to #roadmap in Zeke" }),
     );
     expect(zeke.slackCalls).toContainEqual({
       name: "decideSlackAutoSync",
@@ -343,7 +363,7 @@ describe("Settings › Slack › Waiting for you", () => {
     });
     // Off, with why, where it cannot.
     const offLink = within(must(rows[1])).getByRole("button", {
-      name: "Link # offsite to # offsite",
+      name: "Link to #offsite in Zeke",
     });
     expect(offLink.getAttribute("aria-disabled")).toBe("true");
     expect(offLink.getAttribute("aria-describedby")).not.toBeNull();
@@ -392,7 +412,7 @@ describe("Settings › Slack › Waiting for you", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
     expect(held.textContent).toContain("That channel was decided already");
     const tryAgain = within(held).getAllByRole("button", { name: "Try again" });
     expect(tryAgain).toHaveLength(1);
@@ -427,9 +447,9 @@ describe("Settings › Slack › Waiting for you", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
     await user.click(
-      within(held).getByRole("button", { name: "Create # roadmap as a new channel" }),
+      within(held).getByRole("button", { name: "Create new channel for # roadmap" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Create # roadmap as a new channel" });
     const field = within(dialog).getByRole("textbox", { name: "Channel name" });
@@ -483,9 +503,9 @@ describe("Settings › Slack › Waiting for you", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
     await user.click(
-      within(held).getByRole("button", { name: "Create # roadmap as a new channel" }),
+      within(held).getByRole("button", { name: "Create new channel for # roadmap" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Create # roadmap as a new channel" });
     await user.click(within(dialog).getByRole("button", { name: "Create channel" }));
@@ -501,7 +521,7 @@ describe("Settings › Slack › Waiting for you", () => {
   });
 });
 
-describe("Settings › Slack › Waiting for you, private and unusable channels", () => {
+describe("Settings › Slack › held new Slack channels, private and unusable channels", () => {
   const seeing = { count: 3, names: ["Grace Hopper", "Mary Somerville"], key: "f".repeat(32) };
   const privateHeld = slackChannel("00000000-0000-4000-8000-0000000000a3", "leadership", {
     isPrivate: true,
@@ -543,10 +563,8 @@ describe("Settings › Slack › Waiting for you, private and unusable channels"
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
-    await user.click(
-      within(held).getByRole("button", { name: "Link # leadership to # leadership" }),
-    );
+    const held = await within(page).findByRole("region", heldRegion);
+    await user.click(within(held).getByRole("button", { name: "Link to #leadership in Zeke" }));
     // Nothing is sent before the confirmation.
     expect(zeke.slackCalls.some((call) => call.name === "decideSlackAutoSync")).toBe(false);
     const dialog = await screen.findByRole("dialog", {
@@ -580,7 +598,7 @@ describe("Settings › Slack › Waiting for you, private and unusable channels"
     ).toHaveLength(2);
   });
 
-  it("says why Link to it is off only when it is off for a reason, and offers no Link for a name Zeke cannot use", async () => {
+  it("says why Link is off only when it is off for a reason, and offers no Link for a name Zeke cannot use", async () => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
@@ -592,15 +610,21 @@ describe("Settings › Slack › Waiting for you, private and unusable channels"
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
     const rows = within(held)
       .getAllByRole("row")
       .filter((row) => row.hasAttribute("data-held-channel"));
+    expect(within(held).getByRole("heading").textContent).toBe(
+      "2 new Slack channels waiting for you",
+    );
+    expect(held.textContent).toContain(
+      "These new Slack channels wait until you choose how to bring them into Zeke.",
+    );
     expect(rows[0]?.textContent).toContain("can't be linked");
     expect(rows[1]?.textContent).toContain("#設計 has no name Zeke can use.");
     expect(within(must(rows[1])).queryByRole("button", { name: /^Link / })).toBeNull();
     expect(
-      within(must(rows[1])).getByRole("button", { name: "Create # 設計 as a new channel" }),
+      within(must(rows[1])).getByRole("button", { name: "Create new channel for # 設計" }),
     ).not.toBeNull();
   });
 
@@ -616,7 +640,10 @@ describe("Settings › Slack › Waiting for you, private and unusable channels"
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
+    expect(within(held).getByRole("heading").textContent).toBe(
+      "1 new Slack channel held for name clash",
+    );
     expect(held.textContent).not.toContain("can't be linked");
     expect(held.textContent).toContain("2 held private channels you aren't in wait.");
   });
@@ -666,11 +693,12 @@ describe("Settings › Slack › Channels, for channels auto-sync linked", () =>
     expect(olderRow?.textContent).not.toContain("New from Slack");
     expect(within(must(olderRow)).queryByRole("button", { name: /^Undo/ })).toBeNull();
 
-    await user.click(
-      within(must(launchRow)).getByRole("button", {
-        name: "Undo: remove # launch-spring from Zeke",
-      }),
-    );
+    const undo = within(must(launchRow)).getByRole("button", {
+      name: "Undo auto-sync: remove # launch-spring from Zeke",
+    });
+    expect(undo.textContent).toBe("Undo auto-sync");
+    expect(undo.getAttribute("data-variant")).toBe("outline");
+    await user.click(undo);
     const dialog = await screen.findByRole("alertdialog", {
       name: "Remove # launch-spring from Zeke?",
     });
@@ -747,7 +775,7 @@ describe("auto-sync's failures, each where it was taken", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    const held = await within(page).findByRole("region", { name: /Waiting for you/ });
+    const held = await within(page).findByRole("region", heldRegion);
     expect(held.textContent).toContain(linkFailed.notice);
     const panel = within(page).getByRole("tabpanel");
     expect(panel.textContent).not.toContain(linkFailed.notice);
@@ -787,7 +815,7 @@ describe("auto-sync's failures, each where it was taken", () => {
         "# roadmap: That channel was decided already, or you can no longer see it.",
       ),
     );
-    expect(within(page).queryByRole("region", { name: /Waiting for you/ })).toBeNull();
+    expect(within(page).queryByRole("region", heldRegion)).toBeNull();
   });
 });
 

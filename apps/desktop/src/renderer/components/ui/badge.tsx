@@ -16,6 +16,16 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       // clay text on full clay would read below 4.5:1 at this size.
       update: `${pill} bg-clay/15 text-foreground`,
       muted: `${pill} bg-muted text-muted-foreground`,
+      // Status pills, each a tint of its hue with deeper ink (styles.css,
+      // `--pill-*`), with room for a `StatusDot` before the word: a link
+      // that works ("Connected"), and something that needs the person.
+      connected: `${pill} gap-1.5 bg-pill-connected text-pill-connected-foreground`,
+      danger: `${pill} gap-1.5 bg-pill-danger text-pill-danger-foreground`,
+      // "EXT" beside a Slack channel shared with another company: the
+      // tag's size in amber. Say "Shared with another company" in words
+      // to screen readers inside it; the three letters are for the eye.
+      external:
+        "h-5 rounded-full bg-pill-external px-[7px] text-[11px]/[14px] font-semibold tracking-[0.04em] text-pill-external-foreground",
       // A small tag beside a name, such as "Slack app" in Settings › Slack
       // › People: a round pill 20 pixels high, 11/14 text.
       tag: "h-5 rounded-full bg-muted px-[7px] text-[11px]/[14px] font-medium text-muted-foreground",
