@@ -344,6 +344,29 @@ describe("The mention picker", () => {
   });
 });
 
+describe("The mention picker's look", () => {
+  it("draws the arrow keys' place on the pressed colour, one option at a time", async () => {
+    show();
+    render(<App />);
+    const box = await textBox("#general");
+    await like.type(box, "@");
+    const list = await picker();
+    const highlighted = () =>
+      within(list)
+        .getAllByRole("option")
+        .filter((option) => option.hasAttribute("data-highlighted"));
+    await like.keys(box, "ArrowDown");
+    const first = highlighted();
+    expect(first).toHaveLength(1);
+    expect(first[0]?.className).toContain("data-highlighted:bg-pressed");
+    expect(first[0]?.className).not.toMatch(/border-l/);
+    await like.keys(box, "ArrowDown");
+    const second = highlighted();
+    expect(second).toHaveLength(1);
+    expect(second[0]).not.toBe(first[0]);
+  });
+});
+
 describe("What the text box sends", () => {
   it("sends a picked name holding token text as the person's token alone", async () => {
     const eve = { userId: "u-eve", name: "Eve <!channel>" };
@@ -536,6 +559,209 @@ describe("Sending @channel or @here", () => {
     await like.keys(box, "Escape", "Enter");
     await waitFor(() => expect(sentTexts(zeke)).toEqual(["<!here>"]));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+/** The line in the box that says what `@channel` does ahead of sending. */
+const notice = () => screen.queryByText(/@channel will notify all/);
+const useHere = () => screen.getByRole("button", { name: "Use @here" });
+
+/** #crowd, with three people named Sam in the workspace. */
+const withSams = () => {
+  const sams = [1, 2, 3].map((n) => ({ userId: `u-sam${n}`, name: "Sam" }));
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: workspacesAs(),
+    channels: channelsView(crowd),
+    members: {
+      ...membersView,
+      workspace: {
+        ...membersView.workspace!,
+        members: [...membersView.workspace!.members, ...sams.map(member)],
+      },
+    },
+    live: liveView,
+    messages: messagesView(crowd),
+  });
+  render(<App />);
+  return zeke;
+};
+/** Picks the `nth` Sam the picker lists (from 0) for the "@Sam" typed. */
+const pickSam = async (box: HTMLTextAreaElement, nth: number) => {
+  const before = box.value;
+  await like.type(box, "@Sam");
+  await picker();
+  await like.keys(box, ...Array.from({ length: nth }, () => "ArrowDown"), "Enter");
+  await waitFor(() => expect(box.value).toBe(`${before}@Sam `));
+};
+const typeChannel = async (box: HTMLTextAreaElement, text: string) => {
+  await like.type(box, text);
+  await like.keys(box, "Escape");
+};
+const sendAnyway = async (box: HTMLTextAreaElement) => {
+  box.setSelectionRange(box.value.length, box.value.length);
+  await like.keys(box, "Enter");
+  const dialog = await screen.findByRole("alertdialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Send anyway" }));
+};
+/** The chips of the people named Sam the box draws. */
+const samChips = () => boxChips().filter(([words]) => words === "@Sam");
+
+describe("Use @here", () => {
+  it("says ahead what @channel does, and writes @here in its place, the focus in the text", async () => {
+    const zeke = show(crowd, { messages: messagesView(crowd) });
+    render(<App />);
+    const box = await textBox("#crowd");
+    await like.type(box, "Release at noon @channel");
+    await like.keys(box, "Escape");
+    expect(notice()?.textContent).toBe("@channel will notify all 8 people in # crowd.");
+
+    await userEvent.click(useHere());
+    expect(box.value).toBe("Release at noon @here");
+    expect(document.activeElement).toBe(box);
+    expect(notice()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use @here" })).toBeNull();
+
+    // The question before sending still asks, now for the people online.
+    await like.keys(box, "Enter");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Notify everyone online in # crowd?" }),
+    ).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Send anyway" }));
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["Release at noon <!here>"]));
+  });
+
+  it("goes through the browser's own insert, so Cmd+Z brings @channel back", async () => {
+    show(crowd, { messages: messagesView(crowd) });
+    render(<App />);
+    const box = await textBox("#crowd");
+    await like.type(box, "Ship @channel now");
+    await like.keys(box, "Escape");
+    // jsdom has no `execCommand`: this one inserts as Chromium does, with
+    // the `input` event that makes it a step of the text area's undo.
+    const commands: Array<{ name: string; value: string | undefined; replaced: string }> = [];
+    const execCommand = (name: string, _showUi?: boolean, value?: string) => {
+      const { selectionStart, selectionEnd } = box;
+      commands.push({ name, value, replaced: box.value.slice(selectionStart, selectionEnd) });
+      box.setRangeText(value ?? "", selectionStart, selectionEnd, "end");
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+      return true;
+    };
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      await userEvent.click(useHere());
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+    expect(commands).toEqual([{ name: "insertText", value: "here", replaced: "channel" }]);
+    expect(box.value).toBe("Ship @here now");
+    expect(box.selectionStart).toBe("Ship @here now".length);
+  });
+
+  it("leaves @channel in code as typed", async () => {
+    show(crowd, { messages: messagesView(crowd) });
+    render(<App />);
+    const box = await textBox("#crowd");
+    await like.type(box, "`@channel` is the word");
+    await like.keys(box, "Escape");
+    expect(notice()).toBeNull();
+
+    await like.type(box, " and @channel");
+    await like.keys(box, "Escape");
+    await userEvent.click(useHere());
+    expect(box.value).toBe("`@channel` is the word and @here");
+  });
+
+  it("keeps two people of one name picked between two @channel", async () => {
+    const zeke = withSams();
+    const box = await textBox("#crowd");
+    await typeChannel(box, "@channel hi ");
+    await pickSam(box, 0);
+    await like.type(box, "and ");
+    await pickSam(box, 1);
+    await typeChannel(box, "@channel");
+    expect(box.value).toBe("@channel hi @Sam and @Sam @channel");
+    // As Chromium inserts: one `insertText` over the first `@channel` to the last.
+    const execCommand = (_name: string, _showUi?: boolean, value?: string) => {
+      box.setRangeText(value ?? "", box.selectionStart, box.selectionEnd, "end");
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+      return true;
+    };
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      await userEvent.click(useHere());
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+    expect(box.value).toBe("@here hi @Sam and @Sam @here");
+    expect(document.activeElement).toBe(box);
+    expect(boxChips()).toEqual([
+      ["@Sam", "other"],
+      ["@Sam", "other"],
+    ]);
+    await sendAnyway(box);
+    await waitFor(() =>
+      expect(sentTexts(zeke)).toEqual(["<!here> hi <@u-sam1> and <@u-sam2> <!here>"]),
+    );
+  });
+
+  it("keeps three people of one name around two @channel, through undo and redo", async () => {
+    const zeke = withSams();
+    const box = await textBox("#crowd");
+    await pickSam(box, 0);
+    await typeChannel(box, "@channel ");
+    await pickSam(box, 1);
+    await typeChannel(box, "@channel ");
+    await pickSam(box, 2);
+    const typed = "@Sam @channel @Sam @channel @Sam ";
+    expect(box.value).toBe(typed);
+
+    await userEvent.click(useHere());
+    const written = "@Sam @here @Sam @here @Sam ";
+    expect(box.value).toBe(written);
+    expect(document.activeElement).toBe(box);
+    expect(samChips()).toHaveLength(3);
+
+    // The text area's own undo and redo (Cmd+Z, Shift+Cmd+Z), as Chromium reports them.
+    fireEvent.input(box, { target: { value: typed }, inputType: "historyUndo" });
+    await waitFor(() => expect(box.value).toBe(typed));
+    expect(samChips()).toHaveLength(3);
+    fireEvent.input(box, { target: { value: written }, inputType: "historyRedo" });
+    await waitFor(() => expect(box.value).toBe(written));
+    expect(samChips()).toHaveLength(3);
+
+    await sendAnyway(box);
+    await waitFor(() =>
+      expect(sentTexts(zeke)).toEqual(["<@u-sam1> <!here> <@u-sam2> <!here> <@u-sam3> "]),
+    );
+  });
+
+  it("says ahead what a @channel it cannot change does, without the button", async () => {
+    show(crowd, { messages: messagesView(crowd) });
+    render(<App />);
+    const box = await textBox("#crowd");
+    // Typed as Slack's own token, it sends as one: nothing to write as `@here`.
+    await like.type(box, "Ship <!channel>");
+    await waitFor(() => expect(notice()).not.toBeNull());
+    expect(screen.queryByRole("button", { name: "Use @here" })).toBeNull();
+  });
+
+  it("is not there for @here alone, nor in a small channel", async () => {
+    show(crowd, { messages: messagesView(crowd) });
+    const { unmount } = render(<App />);
+    const box = await textBox("#crowd");
+    await like.type(box, "Lunch @here");
+    await like.keys(box, "Escape");
+    expect(notice()).toBeNull();
+    unmount();
+
+    show();
+    render(<App />);
+    const small = await textBox("#general");
+    await like.type(small, "@channel");
+    await like.keys(small, "Escape");
+    expect(notice()).toBeNull();
   });
 });
 

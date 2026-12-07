@@ -132,7 +132,10 @@ function Shortcut({
  * stop, the arrow keys between buttons (UI SDK's Toolbar). A button of a
  * format on at the caret shows pressed. Pale while neither the text nor
  * the row has the focus (the box's `group/box`). A press keeps the focus
- * in the text; a keyboard press moves it back there.
+ * in the text; a keyboard press moves it back there. It sits on the
+ * sidebar's paper with a hairline under it, so the row reads as part of
+ * the box and apart from the text; a pressed button has the `--pressed`
+ * fill and the text's full colour, which reads at a glance in both themes.
  */
 export function FormattingRow({
   active,
@@ -149,7 +152,7 @@ export function FormattingRow({
     <Toolbar
       aria-label="Formatting"
       disabled={disabled}
-      className="h-9.5 shrink-0 px-1.5 text-muted-foreground/60 group-focus-within/box:text-muted-foreground"
+      className="h-9.5 shrink-0 rounded-t-[9px] border-b bg-sidebar px-1.5 text-muted-foreground/60 group-focus-within/box:text-muted-foreground"
     >
       {formatGroups.map((group, index) => (
         <FormatGroup
@@ -232,7 +235,7 @@ function FormatToggle({
             }}
             // Keeps the focus, and the selection, in the text.
             onMouseDown={(event) => event.preventDefault()}
-            className="text-inherit"
+            className="text-inherit hover:text-foreground data-pressed:bg-pressed data-pressed:text-foreground hover:data-pressed:bg-pressed"
           />
         }
       >

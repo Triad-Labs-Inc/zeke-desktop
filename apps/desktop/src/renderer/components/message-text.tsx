@@ -1,9 +1,11 @@
-import { Fragment, memo, type MouseEvent, type ReactNode } from "react";
+import { Fragment, memo, type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import { type MessageBlock, type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
 import { type MentionNames, mentionLook, noMentionNames } from "../lib/mentions.ts";
+import { copyToClipboard } from "../lib/clipboard.ts";
 import { emojiTextPieces } from "../lib/customEmoji.ts";
 import { CustomEmojiInText } from "./custom-emoji.tsx";
 import { MentionSlackMark, mentionChipClass } from "./mention-chip.tsx";
+import { cn } from "../lib/utils.ts";
 
 /**
  * A message's text, with the bold, italics, strikethrough, links, inline
@@ -36,6 +38,12 @@ import { MentionSlackMark, mentionChipClass } from "./mention-chip.tsx";
  * the workspace does not have. This component reads no context, so a
  * change of the emoji list renders those leaves and no message.
  *
+ * A code block has a Copy button at its top right (`CodeBlock`), which
+ * puts the block's code on the clipboard as written. The button floats
+ * over the block, out of its flow and of any selection, so the block's
+ * height never changes as it says "Copied" and selecting the code copies
+ * the code alone. Inert text (no `onOpenLink`) has no button.
+ *
  * `after` (the "(edited)" mark) goes at the end of the last line of text,
  * inline after a space, or on a line of its own after a code block; it is
  * not part of the text, so a selection (and its copy) leaves it out.
@@ -55,7 +63,7 @@ export const MessageText = memo(function MessageText({
   after = null,
 }: {
   text: string;
-  /** Opens a link; without it, links show as plain text (a quote that opens nothing). */
+  /** Opens a link; without it, the text is inert: links show as plain text and code has no Copy. */
   onOpenLink?: ((url: string) => void) | undefined;
   /** What the text's mention tokens show by; none mentioned when left out. */
   mentions?: MentionNames;
@@ -101,13 +109,12 @@ function renderBlock(
   const trailing = after === null ? null : <span className="select-none"> {after}</span>;
   switch (block.kind) {
     case "code-block":
-      return (
-        <pre
-          key={key}
-          className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/5 wrap-normal whitespace-pre text-foreground"
-        >
+      return onOpenLink === undefined ? (
+        <pre key={key} className={codeBlockClass}>
           <code>{block.code}</code>
         </pre>
+      ) : (
+        <CodeBlock key={key} code={block.code} />
       );
     case "paragraph":
       return (
@@ -150,6 +157,54 @@ function renderBlock(
   }
   // A new kind of block fails to compile here until it has a case above.
   return block satisfies never;
+}
+
+const codeBlockClass =
+  "overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/5 wrap-normal whitespace-pre text-foreground";
+
+/** How long a code block's button says "Copied" before it says "Copy" again. */
+export const codeCopiedFor = 2_000;
+
+/**
+ * A code block with its Copy button. A leaf of its own, so a click renders
+ * this block and never the message. The button floats in the block's top
+ * right corner (out of the flow, so "Copied" moves nothing), the block
+ * keeps room on its right for it, and `select-none` keeps its word out of
+ * a selection of the code. A failed copy leaves the button as it was and
+ * says so in the log in a fixed sentence, never with the code.
+ */
+function CodeBlock({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) {
+      return undefined;
+    }
+    const timer = setTimeout(() => setCopied(false), codeCopiedFor);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = () => {
+    void copyToClipboard(code, "Could not copy a code block").then((done) => {
+      if (done) {
+        setCopied(true);
+      }
+    });
+  };
+  return (
+    <div className="relative">
+      <pre className={cn(codeBlockClass, "pr-[72px]")}>
+        <code>{code}</code>
+      </pre>
+      <button
+        type="button"
+        data-code-copy=""
+        aria-label={copied ? "Copied" : "Copy code"}
+        className="absolute top-[7px] right-[7px] h-[22px] rounded-[5px] border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        onClick={copy}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
 }
 
 /**

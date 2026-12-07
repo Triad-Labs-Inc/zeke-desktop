@@ -76,10 +76,14 @@ export function ComposerProblemLine({
   return null;
 }
 
+/** The keys of a sending box, at the right of its quiet line. */
+export const sendKeysHint = "Enter to send · Shift+Enter for new line";
+
 /**
- * The quiet line under a sending box: what the send queue has to say
- * (`queueLine`), with Try again, else who else is typing. Its height is
- * kept when empty, so the page does not move when it changes. Screen
+ * The quiet line under a sending box: on the left what the send queue has
+ * to say (`queueLine`), with Try again, else who else is typing; on the
+ * right the keys ({@link sendKeysHint}). Its height is kept when the left
+ * is empty, so the page does not move when it changes. Screen
  * readers hear only a change of kind (offline, the sign-in checked, not
  * saved), not each new count while the same thing holds.
  */
@@ -111,13 +115,16 @@ export function QuietLine({
       {queueLine !== null && queueLine.kind !== "not-saved" ? (
         <Button
           variant="link"
-          className="h-[18px] px-0 py-0 text-xs/[18px]"
+          className="h-[18px] shrink-0 px-0 py-0 text-xs/[18px]"
           pendingAnnouncement="Trying again"
           onClick={() => messages.act(() => window.zeke.refreshMessages())}
         >
           Try again
         </Button>
       ) : null}
+      <p className="ml-auto shrink-0 text-[11px]/[18px] whitespace-nowrap text-muted-foreground">
+        {sendKeysHint}
+      </p>
     </div>
   );
 }

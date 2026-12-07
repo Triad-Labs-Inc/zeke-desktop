@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  broadcastNeedingWarning,
+  broadcastToAsk,
   mentionCandidates,
   mentionLook,
   mentionNamesOf,
@@ -426,13 +426,24 @@ describe("mentionCandidates", () => {
   });
 });
 
-describe("broadcastNeedingWarning", () => {
+describe("broadcastToAsk", () => {
   it("asks for a broadcast in a channel of six or more, never for a plain reply", () => {
     const base = { sentText: "<!channel> hi", peopleInChannel: 6, isPlainReply: false };
-    assert.strictEqual(broadcastNeedingWarning(base), "channel");
-    assert.strictEqual(broadcastNeedingWarning({ ...base, sentText: "<!here>" }), "here");
-    assert.isUndefined(broadcastNeedingWarning({ ...base, peopleInChannel: 5 }));
-    assert.isUndefined(broadcastNeedingWarning({ ...base, isPlainReply: true }));
-    assert.isUndefined(broadcastNeedingWarning({ ...base, sentText: "@channel" }));
+    assert.strictEqual(broadcastToAsk(base), "channel");
+    assert.strictEqual(broadcastToAsk({ ...base, sentText: "<!here>" }), "here");
+    assert.isUndefined(broadcastToAsk({ ...base, peopleInChannel: 5 }));
+    assert.isUndefined(broadcastToAsk({ ...base, isPlainReply: true }));
+    assert.isUndefined(broadcastToAsk({ ...base, sentText: "@channel" }));
+  });
+
+  it("asks an edit only for a broadcast its saved text did not count", () => {
+    const base = { sentText: "<!channel> hi", peopleInChannel: 6, isPlainReply: false };
+    assert.strictEqual(broadcastToAsk({ ...base, savedText: "hi" }), "channel");
+    assert.strictEqual(broadcastToAsk({ ...base, savedText: "<!here> hi" }), "channel");
+    assert.isUndefined(broadcastToAsk({ ...base, savedText: "<!channel> hello" }));
+    assert.isUndefined(broadcastToAsk({ ...base, sentText: "<!here>", savedText: "<!channel>" }));
+    assert.isUndefined(broadcastToAsk({ ...base, sentText: "<!here>", savedText: "<!here> a" }));
+    // Saved in code, it counted nothing: saving it as a mention asks.
+    assert.strictEqual(broadcastToAsk({ ...base, savedText: "`<!channel>` hi" }), "channel");
   });
 });

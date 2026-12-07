@@ -369,6 +369,21 @@ describe('"Aa"', () => {
     expect(await screen.findByRole("dialog", { name: "Add a link" })).toBeTruthy();
   });
 
+  it("unfolds the row above the text, set apart by a hairline, its pressed buttons filled", async () => {
+    show(choices({ formattingShown: false }));
+    const box = await textBox();
+    await userEvent.click(screen.getByRole("button", { name: "Show formatting" }));
+    const row = await screen.findByRole("toolbar", { name: "Formatting" });
+    expect(row.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.className).toContain("border-b");
+    expect(row.className).not.toMatch(/border-l/);
+    await write(box, "hi", 0, 2);
+    shortcut(box, "b");
+    const bold = within(row).getByRole("button", { name: "Bold" });
+    await waitFor(() => expect(bold.getAttribute("aria-pressed")).toBe("true"));
+    expect(bold.className).toContain("data-pressed:bg-pressed");
+  });
+
   it("starts hidden when the main process remembers it so", async () => {
     show(choices({ formattingShown: false }));
     await textBox();

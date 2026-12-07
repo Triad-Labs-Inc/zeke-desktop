@@ -371,6 +371,25 @@ export const draftMentionsOf = (
 };
 
 /**
+ * Where the box's text `typed` writes `@channel` as a mention that counts
+ * in a channel, the start of each, in order: exactly the places
+ * {@link draftMentionsOf} sends as `<!channel>`, never the words in code,
+ * after a backslash, or inside a longer picked name. What "Use @here"
+ * changes (`lib/broadcastReplace.ts`).
+ */
+export const countedChannelWordsOf = (
+  typed: string,
+  picked: ReadonlyArray<NamedPerson>,
+): ReadonlyArray<number> =>
+  withTokens(typed, [
+    ...picked.map(candidateOf),
+    { words: "@channel", token: channelToken },
+    { words: "@here", token: hereToken },
+  ]).made.flatMap((token) =>
+    token.counts && token.userId === undefined && token.words === "@channel" ? [token.at] : [],
+  );
+
+/**
  * A saved message's text as the text box shows it for editing, the other
  * way round from {@link toSentText}: each person's token that counts
  * becomes `@` and their name as {@link writtenName} writes it, remembered
@@ -852,23 +871,31 @@ export const mentionCandidates = (input: {
 export const broadcastWarningFrom = 6;
 
 /**
- * Which broadcast a text about to be sent holds (`<!channel>` before
- * `<!here>`), when it needs the warning first: in a channel of
+ * Which broadcast to ask about before the text `sentText` goes out
+ * (`<!channel>` before `<!here>`): in a channel of
  * {@link broadcastWarningFrom} people or more, and not as a plain thread
- * reply, where neither notifies anyone. `undefined` for no warning.
+ * reply, where neither notifies anyone. For an edit, only a broadcast its
+ * `savedText` did not count already: saving it again notifies nobody, and
+ * `@channel` saved covers `@here`, which reaches fewer people. `undefined`
+ * for no question. The one rule for the question before sending or saving
+ * (`BroadcastWarning`) and the line that says it ahead (`BroadcastNotice`).
  */
-export const broadcastNeedingWarning = (input: {
+export const broadcastToAsk = (input: {
   readonly sentText: string;
   readonly peopleInChannel: number;
   readonly isPlainReply: boolean;
+  /** For an edit, the message's text as saved. */
+  readonly savedText?: string | undefined;
 }): "channel" | "here" | undefined => {
   if (input.isPlainReply || input.peopleInChannel < broadcastWarningFrom) {
     return undefined;
   }
   // Counted as the server counts it: never in code or after a backslash.
   const claims = mentionClaimsOf(input.sentText);
-  if (claims.channel) {
-    return "channel";
+  const broadcast = claims.channel ? "channel" : claims.here ? "here" : undefined;
+  if (broadcast === undefined || input.savedText === undefined) {
+    return broadcast;
   }
-  return claims.here ? "here" : undefined;
+  const saved = mentionClaimsOf(input.savedText);
+  return saved.channel || (broadcast === "here" && saved.here) ? undefined : broadcast;
 };
