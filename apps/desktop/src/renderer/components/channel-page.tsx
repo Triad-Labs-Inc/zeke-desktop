@@ -1,4 +1,9 @@
-import type { LiveViewEncoded, RevealMessageView, UnreadViewEncoded } from "@zeke/shared";
+import type {
+  LiveViewEncoded,
+  MessageViewEncoded,
+  RevealMessageView,
+  UnreadViewEncoded,
+} from "@zeke/shared";
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
@@ -38,10 +43,12 @@ import {
   membersOf,
   type MembersPageController,
 } from "../lib/useMembers.ts";
+import { useChannelFind } from "../lib/useChannelFind.ts";
 import { useMessageEditing } from "../lib/useMessageEditing.ts";
 import { isMutedIn, newLineIn } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import { rowNameOf } from "../lib/quickSwitcher.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
 import {
@@ -85,6 +92,7 @@ import { ThreadPanel, type ThreadPaneHeader } from "./thread-panel.tsx";
 import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
 import { CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
 import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
+import { ChannelFindBar } from "./channel-find-bar.tsx";
 
 /**
  * What the channel page shows: the channel's own page, or, beside a list,
@@ -96,6 +104,8 @@ export type ChannelPageView =
   | { readonly kind: "inbox"; readonly pane: InboxViewPane };
 
 const channelView: ChannelPageView = { kind: "channel" };
+
+const noMessages: ReadonlyArray<MessageViewEncoded> = [];
 
 /**
  * The selected channel's page: a header with its name, its people, and a
@@ -135,6 +145,11 @@ const channelView: ChannelPageView = { kind: "channel" };
  * the notes, where nobody else writes. In a one-to-one whose other person
  * left the workspace, a line saying so replaces the text box.
  *
+ * ⌘F (Ctrl+F) opens find under the header while `canFind` (the
+ * channel's own page, on screen: `useChannelFind`): it marks the loaded
+ * messages that match, and hands its words to the workspace's search
+ * results.
+ *
  * Beside a list (`view`), the page hands its thread panel, and its list
  * and text box, to that list's pane, which shows only what was picked:
  * Home's Threads view its thread (`ThreadsPane`), the Inbox its item's
@@ -154,6 +169,7 @@ export function ChannelPage({
   onOpenNotificationSettings,
   notices,
   view = channelView,
+  canFind = false,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -174,6 +190,8 @@ export function ChannelPage({
   notices: ReactNode;
   /** The channel's own page, or a list's pane showing only what was picked there. */
   view?: ChannelPageView;
+  /** Whether ⌘F finds here: the channel's own page (`view`), on screen (not under Settings). */
+  canFind?: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
@@ -247,6 +265,23 @@ export function ChannelPage({
   const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
   const retryActions = useRetryActions(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
+  const find = useChannelFind({
+    channel:
+      channel === undefined
+        ? null
+        : {
+            key: channelKey(entry, channel),
+            scope: {
+              name: rowNameOf(channel, entry.accountId),
+              isConversation: conversation !== undefined,
+            },
+          },
+    enabled: canFind,
+    messages: shownMessages?.messages ?? noMessages,
+    entry,
+    members,
+    onSearchWorkspace: pages.openSearch,
+  });
   const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
   // A channel synced with Slack takes writes only from someone whose own
   // Slack account is connected, or for whom Zeke Sync posts there: the text
@@ -401,6 +436,7 @@ export function ChannelPage({
             // The panel's thread; the Threads view shows no main list.
             activeThreadParentId={thread?.parentMessageId ?? null}
             reveal={reveal}
+            find={find.highlight}
           />
         </div>
         <SlackNotDeletedList
@@ -551,6 +587,7 @@ export function ChannelPage({
           focusWhenGone={focusHeading}
         />
       </header>
+      {find.open ? <ChannelFindBar find={find} /> : null}
       {channel !== undefined && conversation === undefined ? (
         <SlackSharedInviteBanner sharedInvite={channel.slack?.sharedInvite} />
       ) : null}

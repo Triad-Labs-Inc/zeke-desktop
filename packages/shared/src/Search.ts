@@ -2,7 +2,14 @@ import { Schema } from "effect";
 import { ChannelId, ChannelVisibility } from "./Channels.ts";
 import { FileId, FileKind } from "./MessageFiles.ts";
 import { MessageAuthor, MessageId, SlackAuthor } from "./Messages.ts";
-import { searchFileTypes, searchSorts, searchTabs } from "./searchQuery.ts";
+import {
+  searchFileTypes,
+  searchMaxAuthorUserIdLength,
+  searchMaxLimit,
+  searchMaxQueryLength,
+  searchSorts,
+  searchTabs,
+} from "./searchQuery.ts";
 import { placeFields } from "./Threads.ts";
 import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
@@ -54,20 +61,30 @@ export const SearchCursor = Schema.Struct({
 
 export type SearchCursor = typeof SearchCursor.Type;
 
-/** What `GET …/search` is asked ({@link workspaceSearchPath}). */
-export interface WorkspaceSearchOptions {
+/**
+ * What `GET …/search` is asked ({@link workspaceSearchPath}), each field
+ * checked as the server checks it; the desktop's main process decodes the
+ * window's options with it before asking anything.
+ */
+export const WorkspaceSearchOptions = Schema.Struct({
   /** Free text only: the window resolves `in:` and `from:` to ids first. */
-  readonly q?: string | undefined;
-  readonly tab?: SearchTab | undefined;
-  readonly channelId?: string | undefined;
-  readonly authorUserId?: string | undefined;
-  readonly hasFile?: boolean | undefined;
-  readonly hasLink?: boolean | undefined;
-  readonly fileType?: SearchFileType | undefined;
-  readonly sort?: SearchSort | undefined;
-  readonly limit?: number | undefined;
-  readonly cursor?: SearchCursor | undefined;
-}
+  q: Schema.optional(Schema.String.check(Schema.isMaxLength(searchMaxQueryLength))),
+  tab: Schema.optional(SearchTab),
+  channelId: Schema.optional(ChannelId),
+  authorUserId: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(searchMaxAuthorUserIdLength)),
+  ),
+  hasFile: Schema.optional(Schema.Boolean),
+  hasLink: Schema.optional(Schema.Boolean),
+  fileType: Schema.optional(SearchFileType),
+  sort: Schema.optional(SearchSort),
+  limit: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(searchMaxLimit)),
+  ),
+  cursor: Schema.optional(SearchCursor),
+});
+
+export type WorkspaceSearchOptions = typeof WorkspaceSearchOptions.Type;
 
 /**
  * `GET` a page of results ({@link SearchResults}). `q` is free text, at

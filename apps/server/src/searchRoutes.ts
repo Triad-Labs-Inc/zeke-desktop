@@ -4,6 +4,7 @@ import {
   isSearchFileType,
   isSearchSort,
   isSearchTab,
+  searchMaxAuthorUserIdLength,
   searchMaxLimit,
   searchMaxQueryLength,
   searchPageSize,
@@ -59,8 +60,6 @@ const knownNames = new Set([
   "afterRank",
 ]);
 
-const maxAuthorUserIdLength = 255;
-
 /** A text Postgres can take as a parameter: no NUL. */
 const isStorableText = (text: string) => !text.includes("\u0000");
 
@@ -99,7 +98,7 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
   if (
     authorUserId !== null &&
     (authorUserId === "" ||
-      authorUserId.length > maxAuthorUserIdLength ||
+      authorUserId.length > searchMaxAuthorUserIdLength ||
       !isStorableText(authorUserId))
   ) {
     return undefined;

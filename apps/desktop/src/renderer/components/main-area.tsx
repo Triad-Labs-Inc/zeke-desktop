@@ -1,6 +1,6 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { isThreadPicked } from "../lib/followedThreads.ts";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import type { SlackController } from "../lib/useSlack.ts";
@@ -15,13 +15,15 @@ import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
+import { SearchResultsPage } from "./search-results-page.tsx";
 
 /**
  * The main column: the selected workspace's members page, its Inbox, or
  * its selected channel's page, as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
  * picked there (`ThreadsPane`, through the channel page); in the Inbox,
- * the item picked there (`InboxPane`, through the channel page). Only a
+ * the item picked there (`InboxPane`, through the channel page); over any
+ * of them, the workspace's search results (`SearchResultsPage`). Only a
  * thread opened there counts as seen: a channel's list opened from the
  * Inbox is not marked read behind the person's back, which Mark read does.
  * Without a usable account or a selected
@@ -105,6 +107,7 @@ export function MainArea({
   );
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
+  useFocusAfterSearch(pages.page);
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;
@@ -127,9 +130,23 @@ export function MainArea({
         onOpenNotificationSettings={openNotificationSettings}
         notices={notices}
         view={view}
+        canFind={view.kind === "channel" && !coveredBySettings}
       />
     );
     switch (pages.page) {
+      case "search":
+        return (
+          <SearchResultsPage
+            // Afresh for each workspace and each opening.
+            key={`${accountId} ${workspaceId} ${pages.search?.opening ?? 0}`}
+            entry={selected}
+            channels={channels}
+            members={members}
+            pages={pages}
+            initialQuery={pages.search?.query ?? ""}
+            notices={notices}
+          />
+        );
       case "pick-conversation":
         return (
           <QuietPage
@@ -209,6 +226,23 @@ export function MainArea({
       <Header title="Zeke" />
     </main>
   );
+}
+
+/**
+ * Leaving the search results (Escape, Close, a hit) takes the focus away
+ * with them; it lands on the heading of the page they covered rather than
+ * nowhere, unless something there already took it (a text box, a thread).
+ */
+function useFocusAfterSearch(page: WorkspacePageController["page"]) {
+  const lastPage = useRef(page);
+  useEffect(() => {
+    const leftSearch = lastPage.current === "search" && page !== "search";
+    lastPage.current = page;
+    const focused = document.activeElement;
+    if (leftSearch && (focused === null || focused === document.body)) {
+      document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus({ preventScroll: true });
+    }
+  }, [page]);
 }
 
 /** A page with only a calm line under its header, for a place with nothing to show yet. */

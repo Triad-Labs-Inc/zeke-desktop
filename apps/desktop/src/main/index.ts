@@ -19,6 +19,7 @@ import {
   composerChoicesChannels,
   inboxChannels,
   IpcChannel,
+  searchChannels,
   joinChannels,
   messageLinksChannels,
   liveChannels,
@@ -98,6 +99,8 @@ import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
 import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
+import { Search } from "./search/Search.ts";
+import { makeSearchIpcHandlers, type SearchIpcHandlers } from "./search/searchIpc.ts";
 import { electronFollowedThreadsListener } from "./threads/electronServices.ts";
 import { FollowedThreads } from "./threads/FollowedThreads.ts";
 import {
@@ -415,7 +418,8 @@ const servicesLayer = (
     Layer.provide([server, electronFollowedThreadsListener(appPageUrl())]),
   );
   const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
-  return Layer.mergeAll(followedThreads, inbox).pipe(
+  const search = Search.layer.pipe(Layer.provide(server));
+  return Layer.mergeAll(followedThreads, inbox, search).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -498,6 +502,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const messageLinksHandlers = Promise.withResolvers<MessageLinksIpcHandlers>();
     const followedThreadsHandlers = Promise.withResolvers<FollowedThreadsIpcHandlers>();
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
+    const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
     // Not through `answerWindowCalls`: the answer is about the window that
@@ -524,6 +529,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(messageLinksChannels, messageLinksHandlers.promise);
     answerWindowCalls(threadsChannels, followedThreadsHandlers.promise);
     answerWindowCalls(inboxChannels, inboxHandlers.promise);
+    answerWindowCalls(searchChannels, searchHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -657,6 +663,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       messageLinksHandlers.resolve(yield* makeMessageLinksIpcHandlers);
       followedThreadsHandlers.resolve(yield* makeFollowedThreadsIpcHandlers);
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
+      searchHandlers.resolve(yield* makeSearchIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(
         yield* Effect.context<Accounts | Join | Unread | SlackReads | Attachments | Slack>(),

@@ -1,12 +1,11 @@
 import type { InboxFilter, InboxView, MarkInboxItemReadRequest } from "@zeke/shared";
 import { inboxItemKeyOf } from "@zeke/shared/inboxFilters";
-import { Context, Duration, Effect, Fiber, Layer, Result } from "effect";
+import { Context, Duration, Effect, Layer, Result } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
-import { showChannelOnScreen } from "../channels/showChannel.ts";
 import { Messages } from "../messages/Messages.ts";
-import { pageBackTimeout, pageBackTo } from "../messages/pageBackTo.ts";
+import { makePagingTask, openMessageOnScreen } from "../messages/openMessageOnScreen.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { makeSelectedWorkspaceList } from "../workspaceLists/selectedWorkspaceList.ts";
 import {
@@ -110,8 +109,7 @@ const makeInbox = Effect.gen(function* () {
   const messages = yield* Messages;
   const server = yield* ServerApi;
   const listener = yield* InboxListener;
-  const scope = yield* Effect.scope;
-  let pagingFiber: Fiber.Fiber<void> | undefined = undefined;
+  const paging = yield* makePagingTask;
 
   const list = yield* makeSelectedWorkspaceList({
     name: "the Inbox",
@@ -234,49 +232,19 @@ const makeInbox = Effect.gen(function* () {
 
   const openItem = (key: ChannelKey, target: InboxItemPlace) =>
     Effect.gen(function* () {
-      const { accountId, workspaceId, channelId } = key;
-      const { parentMessageId, messageId } = target;
-      if (!(yield* list.holdsOrLog(accountId, workspaceId))) {
+      if (!(yield* list.holdsOrLog(key.accountId, key.workspaceId))) {
         return;
       }
-      const isLatest = yield* list.latestPick(accountId, workspaceId);
-      if (pagingFiber !== undefined) {
-        // Non-blocking interrupt so `openItem` never waits on an uninterruptible fetch.
-        const previous = pagingFiber;
-        pagingFiber = undefined;
-        yield* Effect.forkIn(Fiber.interrupt(previous), scope);
-      }
-      const shown = yield* showChannelOnScreen(channels, key, isLatest);
-      if (shown === "stale") {
-        return;
-      }
-      if (shown === "not-shown") {
-        yield* Effect.logWarning("An Inbox item's channel could not be opened.");
-        yield* messages.showNotice(inboxNotices.itemNotOpened);
-        return;
-      }
-      // Another pick may have come while the channel came on screen.
-      if (!(yield* isLatest)) {
-        return;
-      }
-      if (parentMessageId !== null) {
-        yield* messages.openThread(accountId, workspaceId, channelId, parentMessageId);
-      } else {
-        // The main list alone: a thread left open there would sit beside it.
-        yield* messages.closeThread(accountId, workspaceId, channelId);
-      }
-      if (messageId !== null) {
-        // Page back in the background so `openItem` answers as soon as the
-        // channel and thread are shown; a newer pick interrupts it, and a
-        // timeout bounds an offline load that never starts.
-        pagingFiber = yield* Effect.forkIn(
-          pageBackTo(messages, key, { parentMessageId, messageId }, isLatest).pipe(
-            Effect.timeoutOption(pageBackTimeout),
-            Effect.asVoid,
-          ),
-          scope,
-        );
-      }
+      const isLatest = yield* list.latestPick(key.accountId, key.workspaceId);
+      // The window brings the item's message into view beside its list itself.
+      yield* openMessageOnScreen(channels, messages, {
+        key,
+        place: target,
+        isLatest,
+        paging,
+        notice: inboxNotices.itemNotOpened,
+        what: "An Inbox item",
+      });
     });
 
   yield* list.start((heard, held) =>

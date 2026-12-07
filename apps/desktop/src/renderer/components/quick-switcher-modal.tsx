@@ -1,14 +1,6 @@
-import type { HighlightSegment } from "@zeke/shared/searchQuery";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { ClockIcon, SearchIcon, UsersIcon, XIcon } from "lucide-react";
-import {
-  Fragment,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useRef, useState } from "react";
 import { conversationParticipants, isConversation } from "../lib/conversations.ts";
 import {
   canSearchWorkspace,
@@ -29,6 +21,7 @@ import {
 } from "../lib/quickSwitcherRecents.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { ChannelMark } from "./channels.tsx";
+import { Highlighted } from "./highlighted-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { Badge } from "./ui/badge.tsx";
 import {
@@ -57,11 +50,9 @@ export interface QuickSwitcherActions {
   /**
    * Searches messages and files across the workspace for `query` (trimmed,
    * never blank), already remembered as a recent search; the title bar
-   * closes the switcher. Left out while the window has nowhere to show
-   * results: the switcher then offers no search, no hints and no recent
-   * searches, so nothing in it leads nowhere.
+   * closes the switcher and shows the search results.
    */
-  readonly onSearchWorkspace?: ((query: string) => void) | undefined;
+  readonly onSearchWorkspace: (query: string) => void;
 }
 
 /**
@@ -118,8 +109,7 @@ export function QuickSwitcherModal({
       >
         <DialogTitle className="sr-only">Search {workspaceName}</DialogTitle>
         <DialogDescription className="sr-only">
-          Jump to a channel, direct message or person
-          {actions.onSearchWorkspace === undefined ? "." : ", or search messages and files."}
+          Jump to a channel, direct message or person, or search messages and files.
         </DialogDescription>
         <QuickSwitcher
           key={opening}
@@ -166,7 +156,6 @@ function QuickSwitcher({
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const searchAllHint = useShortcutHint("mod+enter");
-  const canSearch = onSearchWorkspace !== undefined;
 
   const sections = switcherSections(
     {
@@ -174,7 +163,7 @@ function QuickSwitcher({
       channels,
       people,
       recentChannelIds: recents.channelIds,
-      recentSearches: canSearch ? recents.searches : [],
+      recentSearches: recents.searches,
       currentChannelId,
       badgeOf,
     },
@@ -184,10 +173,10 @@ function QuickSwitcher({
     sections.flatMap((section) => section.items.map((item) => [item.key, item] as const)),
   );
   const needle = switcherNeedle(query)?.text ?? "";
-  const searchable = canSearch && canSearchWorkspace(query);
+  const searchable = canSearchWorkspace(query);
 
   const searchWorkspace = (text: string) => {
-    if (onSearchWorkspace === undefined || !canSearchWorkspace(text)) {
+    if (!canSearchWorkspace(text)) {
       return;
     }
     recordRecentSearch(accountId, workspaceId, text);
@@ -261,9 +250,7 @@ function QuickSwitcher({
             ref={input}
             aria-label="Jump to a channel or person"
             aria-keyshortcuts={searchable ? searchAllHint.ariaKeyshortcuts : undefined}
-            placeholder={
-              canSearch ? "Jump to or search for anything" : "Jump to a channel or person"
-            }
+            placeholder="Jump to or search for anything"
             className="h-9 pr-9 text-sm/5"
             onKeyDown={onKeyDown}
           />
@@ -280,21 +267,19 @@ function QuickSwitcher({
             </button>
           )}
         </div>
-        {canSearch ? (
-          <div role="group" aria-label="Search filters" className="flex flex-wrap gap-1.5">
-            {operatorHints.map((hint) => (
-              <button
-                key={hint.insert}
-                type="button"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => changeQuery(withOperator(query, hint.insert))}
-                className="h-6 rounded-[5px] border border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                {hint.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
+        <div role="group" aria-label="Search filters" className="flex flex-wrap gap-1.5">
+          {operatorHints.map((hint) => (
+            <button
+              key={hint.insert}
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => changeQuery(withOperator(query, hint.insert))}
+              className="h-6 rounded-[5px] border border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            >
+              {hint.label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         <CommandList aria-label="Matches">
@@ -343,11 +328,9 @@ function QuickSwitcher({
         <span>
           <Keys>↵</Keys> Open
         </span>
-        {canSearch ? (
-          <span>
-            <Keys>{searchAllHint.text}</Keys> Search all
-          </span>
-        ) : null}
+        <span>
+          <Keys>{searchAllHint.text}</Keys> Search all
+        </span>
         <span>
           <Keys>Esc</Keys> Close
         </span>
@@ -463,20 +446,5 @@ function ChannelIcon({ item, viewerId }: { item: SwitcherChannelItem; viewerId: 
       name={otherZeke?.name ?? otherSlack?.name ?? item.name}
       size="2xs"
     />
-  );
-}
-
-/** Text with its matched pieces in `<mark>`: React text, never HTML. */
-function Highlighted({ segments }: { segments: ReadonlyArray<HighlightSegment> }) {
-  return segments.map((segment, index) =>
-    segment.matched ? (
-      // The pieces of one name never move: the index is their key.
-      <mark key={index} className="bg-transparent font-semibold text-foreground">
-        {segment.text}
-      </mark>
-    ) : (
-      // Plain text between the marks, so the row's name reads as one string.
-      <Fragment key={index}>{segment.text}</Fragment>
-    ),
   );
 }

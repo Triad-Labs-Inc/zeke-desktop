@@ -152,10 +152,15 @@ async function openSearch(
   return { dialog, field };
 }
 
-/** The rows' words, a channel's `#` included and a person's initial (their avatar) left out. */
+/**
+ * The places and people matched, without the closing "Search all messages
+ * & files" row: a channel's `#` included and a person's initial (their
+ * avatar) left out.
+ */
 const matchNames = (dialog: HTMLElement) =>
   within(within(dialog).getByRole("listbox", { name: "Matches" }))
     .queryAllByRole("option")
+    .filter((option) => !(option.textContent ?? "").startsWith("Search all messages"))
     .map((option) => {
       const words = option.cloneNode(true);
       if (!(words instanceof HTMLElement)) {

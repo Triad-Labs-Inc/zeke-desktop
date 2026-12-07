@@ -674,15 +674,43 @@ describe("The quick switcher in the window", () => {
     ).toHaveLength(1);
   });
 
-  it("offers no workspace search while the window has nowhere to show it", async () => {
-    renderEngine();
+  it("opens the search results in the main column with Ctrl+Enter, and Escape goes back", async () => {
+    const zeke = renderEngine();
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: dialogName }));
     const dialog = await findDialog();
-    expect(within(dialog).queryByRole("group", { name: "Search filters" })).toBeNull();
-    await user.type(searchBox(dialog), "deploy");
-    expect(within(dialog).queryByRole("option", { name: /Search all messages/ })).toBeNull();
-    expect(within(dialog).getByText("Nothing matches.")).toBeTruthy();
+    await user.type(searchBox(dialog), "deploy has:file");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitClosed();
+
+    const results = await screen.findByRole("main", { name: "Search results" });
+    // The rail and the sidebar stay beside it.
+    expect(screen.getByRole("button", { name: /^design/ })).toBeTruthy();
+    const box = within(results).getByRole<HTMLInputElement>("searchbox", {
+      name: "Search messages and files",
+    });
+    expect(box.value).toBe("deploy");
+    expect(within(results).getByRole("button", { name: "Remove has:file" })).toBeTruthy();
+    expect(
+      within(results)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual(["Messages", "Files", "Channels", "People"]);
+    await waitFor(() =>
+      expect(zeke.searchCalls.at(-1)?.options).toEqual({
+        q: "deploy",
+        tab: "messages",
+        hasFile: true,
+        sort: "newest",
+      }),
+    );
+    expect(zeke.searchCalls.at(-1)?.workspaceId).toBe(engineId);
+    expect(readQuickSwitcherRecents(adaAccount.id, engineId).searches).toEqual(["deploy has:file"]);
+
+    box.focus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Search results" })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "general" })).toBeTruthy();
   });
 });
 
