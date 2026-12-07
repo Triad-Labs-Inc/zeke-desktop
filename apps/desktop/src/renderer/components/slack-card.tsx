@@ -30,13 +30,15 @@ export function SlackCard(
 
 /**
  * Two-column grid of {@link SlackCard}s: pairs cards side by side once the
- * viewport has room, spans a lone or trailing odd card across both columns,
- * and collapses away when empty.
+ * settings column itself has room (`@[640px]`), spans a lone or trailing odd
+ * card across both columns, and collapses away when empty.
  */
 export function SlackCardGrid({ children }: { children: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 gap-3 empty:hidden md:grid-cols-2 md:[&>:last-child:nth-child(odd)]:col-span-2">
-      {children}
+    <div className="@container [&:has(>div:empty)]:hidden">
+      <div className="grid grid-cols-1 gap-3 @[640px]:grid-cols-2 @[640px]:[&>:last-child:nth-child(odd)]:col-span-2">
+        {children}
+      </div>
     </div>
   );
 }

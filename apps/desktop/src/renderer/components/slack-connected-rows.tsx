@@ -154,21 +154,21 @@ export function ConnectedRows({
                 <SlackMark className="size-[18px] text-foreground" />
               </SlackCardIconTile>
             }
-            trailing={
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2
+                id={headingId}
+                ref={headingRef}
+                tabIndex={-1}
+                className="min-w-0 truncate text-sm/5 font-medium outline-none"
+              >
+                {workspace.teamName} on Slack
+              </h2>
               <Badge variant="connected">
                 <StatusDot variant="connected" />
                 Connected
               </Badge>
-            }
-          >
-            <h2
-              id={headingId}
-              ref={headingRef}
-              tabIndex={-1}
-              className="truncate text-sm/5 font-medium outline-none"
-            >
-              {workspace.teamName} on Slack
-            </h2>
+            </div>
             <p className="text-[13px]/[18px] text-muted-foreground">
               {workspace.connectedByName === null
                 ? `Connected on ${day}.`

@@ -193,7 +193,8 @@ describe("Settings › Slack, connected", () => {
     const workspaceCard = within(page).getByRole("region", { name: "Example Team on Slack" });
     const ownCard = within(page).getByRole("region", { name: "Your Slack account" });
     expect(workspaceCard.parentElement).toBe(ownCard.parentElement);
-    expect(workspaceCard.parentElement?.className).toContain("md:grid-cols-2");
+    expect(workspaceCard.parentElement?.className).toContain("@[640px]:grid-cols-2");
+    expect(workspaceCard.parentElement?.parentElement?.className).toContain("@container");
     expectHairlineCard(workspaceCard);
     expectHairlineCard(ownCard);
     expect(workspaceCard.textContent).toContain("Connected on 2 December by Grace.");
@@ -279,7 +280,8 @@ describe("Settings › Slack, connected", () => {
     const dms = within(page).getByRole("region", { name: "Allow direct message sync" });
     const auto = within(page).getByRole("region", { name: "New Slack channels" });
     const grid = shared.parentElement;
-    expect(grid?.className).toContain("md:grid-cols-2");
+    expect(grid?.className).toContain("@[640px]:grid-cols-2");
+    expect(grid?.parentElement?.className).toContain("@container");
     expect([...(grid?.children ?? [])]).toEqual([shared, dms, auto]);
     for (const card of [shared, dms, auto]) {
       expectHairlineCard(card);

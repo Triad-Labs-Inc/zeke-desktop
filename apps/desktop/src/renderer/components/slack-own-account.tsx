@@ -104,8 +104,17 @@ export function OwnAccountRow({
     <SlackCard aria-labelledby={headingId}>
       <SlackCardHeader
         leading={<InitialAvatar userId={view.accountId} name={personName} size="lg" />}
-        trailing={
-          account?.status === "connected" ? (
+      >
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <h2
+            id={headingId}
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-sm/5 font-medium outline-none"
+          >
+            Your Slack account
+          </h2>
+          {account?.status === "connected" ? (
             <Badge variant="connected">
               <StatusDot variant="connected" />
               Connected
@@ -115,17 +124,8 @@ export function OwnAccountRow({
               <StatusDot variant="attention" />
               Needs connecting again
             </Badge>
-          ) : null
-        }
-      >
-        <h2
-          id={headingId}
-          ref={headingRef}
-          tabIndex={-1}
-          className="text-sm/5 font-medium outline-none"
-        >
-          Your Slack account
-        </h2>
+          ) : null}
+        </div>
         <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
       </SlackCardHeader>
       {account?.status === "connected" && account.readMarks !== undefined ? (
