@@ -3,6 +3,7 @@ import type {
   NotificationSettingsViewEncoded,
   SaveNotificationSettingsRequest,
 } from "@zeke/shared";
+import type { Account } from "./useAccounts.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 
 /**
@@ -30,6 +31,19 @@ export function settingsOf(
   accountId: string,
 ): NotificationSettingsAccountView | undefined {
   return controller.view?.accounts.find((account) => account.accountId === accountId);
+}
+
+/** The failure notice to show outside Settings › Notifications for `account`, if any. */
+export function notificationNoticeOf(
+  controller: NotificationSettingsController,
+  account: Account | undefined,
+): string | null {
+  return (
+    controller.notice ??
+    (account === undefined || account.status === "signed-out"
+      ? null
+      : (settingsOf(controller, account.id)?.notice ?? null))
+  );
 }
 
 /** The settings as a save takes them whole, to change one field of. */

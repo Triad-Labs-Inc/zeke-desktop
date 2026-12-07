@@ -1,7 +1,7 @@
 import type { AccountsViewEncoded, ThemeChoice } from "@zeke/shared";
-import { CheckIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
 import { activePauseOf } from "@zeke/shared/notifySettings";
 import { messagesCount } from "@zeke/shared/unsentMessages";
+import { CheckIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { roleName } from "../lib/roles.ts";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../lib/sendQueueLine.ts";
 import type { SettingsSection } from "../lib/settingsSections.ts";
 import { updateBadgeOf, updateTitleOf } from "../lib/updates.ts";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, shownAccountOf } from "../lib/useAccounts.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -128,9 +128,8 @@ export function AccountMenu({
 
   const list = accounts.view?.accounts ?? [];
   const switchable = list.filter((account) => account.status !== "signed-out");
-  const activeAccountId = activeAccountIdOf(workspaces.view);
   const selected = findSelectedEntry(workspaces.view);
-  const shown = list.find((account) => account.id === activeAccountId) ?? switchable[0] ?? list[0];
+  const shown = shownAccountOf(accounts.view, workspaces.view);
   const workspace =
     shown !== undefined && selected?.accountId === shown.id ? selected.workspace : undefined;
   // Read again every 30 seconds, so a pause that ends takes its moon away.

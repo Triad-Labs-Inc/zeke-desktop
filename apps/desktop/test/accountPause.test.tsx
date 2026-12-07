@@ -202,4 +202,68 @@ describe("Pause notifications in the account menu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Notifications" })).toBeTruthy();
     expect(within(menu).queryByRole("menuitem", { name: "Pause notifications" })).toBeNull();
   });
+
+  it("shows the failure notice on the workspace page when a quick pause is refused", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      notificationSettings: adaSettings(null),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "Pause notifications" }));
+    const presets = await screen.findByRole("menu", { name: /^Pause notifications/ });
+    await user.click(within(presets).getByRole("menuitem", { name: "For 30 minutes" }));
+    await waitFor(() => expect(pausedBadge()).not.toBeNull());
+    // The server refuses: the main process puts the old pause back and explains why.
+    act(() =>
+      zeke.pushNotificationSettings({
+        _tag: "NotificationSettingsView",
+        accounts: [
+          {
+            ...adaSettings(null).accounts[0]!,
+            notice: "Zeke could not save your notification settings. Try again.",
+          },
+        ],
+      }),
+    );
+    await waitFor(() => expect(pausedBadge()).toBeNull());
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Zeke could not save your notification settings. Try again.",
+    );
+  });
+
+  it("shows a failed quick pause's notice even while another Settings section is open", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      notificationSettings: adaSettings(null),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const firstMenu = await openMenu(user);
+    await user.click(within(firstMenu).getByRole("menuitem", { name: "Settings" }));
+    const general = await screen.findByRole("main", { name: "General" });
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "Pause notifications" }));
+    const presets = await screen.findByRole("menu", { name: /^Pause notifications/ });
+    await user.click(within(presets).getByRole("menuitem", { name: "For 30 minutes" }));
+    act(() =>
+      zeke.pushNotificationSettings({
+        _tag: "NotificationSettingsView",
+        accounts: [
+          {
+            ...adaSettings(null).accounts[0]!,
+            notice: "Zeke could not save your notification settings. Try again.",
+          },
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(within(general).getByRole("alert").textContent).toBe(
+        "Zeke could not save your notification settings. Try again.",
+      ),
+    );
+  });
 });

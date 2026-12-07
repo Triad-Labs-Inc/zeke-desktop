@@ -807,4 +807,33 @@ describe("Channel overrides in Settings", () => {
     expect(group.textContent).toContain("All channels are using your usual notification setting.");
     expect(within(group).queryByRole("button", { name: /^Reset/ })).toBeNull();
   });
+
+  it("shows the channel failure notice when Reset does not stick, not an unrelated earlier one", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings(),
+      channels: { ...channelsView(general), notice: "An unrelated workspace notice." },
+      unread: unreadWith([{ channelId: general.id, setting: "nothing" }]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    // An earlier notice from the workspace column does not show before Reset is tried.
+    expect(within(part).queryByRole("alert")).toBeNull();
+    const group = within(part).getByRole("region", { name: "Channel overrides" });
+    await user.click(within(group).getByRole("button", { name: "Reset #general" }));
+    act(() => {
+      zeke.pushUnread(unreadWith([{ channelId: general.id, setting: "nothing" }]));
+      zeke.pushChannels({
+        ...channelsView(general),
+        notice: "Zeke could not reach the server. Try again.",
+      });
+    });
+    await waitFor(() =>
+      expect(within(part).getByRole("alert").textContent).toBe(
+        "Zeke could not reach the server. Try again.",
+      ),
+    );
+  });
 });

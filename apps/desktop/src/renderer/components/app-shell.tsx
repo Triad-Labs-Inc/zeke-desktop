@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { hasUsableAccount, useAccounts } from "../lib/useAccounts.ts";
+import { hasUsableAccount, shownAccountOf, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
@@ -11,7 +11,7 @@ import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
-import { useNotificationSettings } from "../lib/useNotificationSettings.ts";
+import { notificationNoticeOf, useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
 import { useSlack } from "../lib/useSlack.ts";
@@ -136,6 +136,10 @@ export function AppShell() {
     setInviteBehindSettings(false);
   }
   const onboarding = settingsOpen ? null : canvasScreen;
+  const notificationNotice = notificationNoticeOf(
+    notificationSettings,
+    shownAccountOf(accounts.view, workspaces.view),
+  );
   // The notices outlive what they are about ("You are no longer in …"),
   // so they show above every page and on the onboarding canvas after
   // losing the last workspace.
@@ -144,6 +148,7 @@ export function AppShell() {
       <Notice text={members.notice} />
       <Notice text={channels.notice} />
       <Notice text={messages.notice} />
+      <Notice text={notificationNotice} />
       <MessagesNotSentButton messages={messages} label="See messages not sent" />
     </>
   ) : null;

@@ -6,11 +6,14 @@ import {
   settingsSectionOf,
   settingsSubpageLabels,
 } from "../lib/settingsSections.ts";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, shownAccountOf } from "../lib/useAccounts.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useMacOptions } from "../lib/useMacOptions.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
-import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
+import {
+  type NotificationSettingsController,
+  notificationNoticeOf,
+} from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
@@ -84,6 +87,12 @@ export function SettingsPage({
   const description =
     section === "slack" && !isSlackConnected(slack.view) ? undefined : sectionDescription;
   const subpage = settings.subpage;
+  // A quick pause from the rail can fail while another Settings section is
+  // open; Notifications already shows every account's own notice below.
+  const notificationNotice =
+    section === "notifications"
+      ? null
+      : notificationNoticeOf(notificationSettings, shownAccountOf(accounts.view, workspaces.view));
   const releaseNotesButton = useRef<HTMLButtonElement>(null);
   const previousSubpage = useRef(subpage);
 
@@ -130,6 +139,7 @@ export function SettingsPage({
               <p className="text-muted-foreground">{description}</p>
             )}
           </div>
+          <Notice text={notificationNotice} />
           {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
           {section === "notifications" ? (
             <NotificationSettingsSection
