@@ -232,10 +232,11 @@ export function useWorkspacePage(
   // The latest pick, or a move or another workspace since: a pick that
   // answers after any of these is no longer what the person wants.
   const pickOpens = useRef(0);
-  // Where the person went after the latest pick (its workspace, and the
-  // channel moved to or on screen then): what a late pick's answer puts
-  // back. `null` until they move: a newer pick puts back nothing.
-  const destination = useRef<{ key: string; channelId: string } | null>(null);
+  // Where the person went after the latest pick (its workspace, the channel
+  // moved to or on screen then, and whether it was a public channel viewed
+  // without joining): what a late pick's answer puts back. `null` until they
+  // move: a newer pick puts back nothing.
+  const destination = useRef<{ key: string; channelId: string; viewed: boolean } | null>(null);
   const shown = selected === undefined ? undefined : channelsOf(channels, selected);
   const screen = useMemo(() => screenOf(shown), [shown]);
 
@@ -297,7 +298,9 @@ export function useWorkspacePage(
       (inThreads
         ? (chatsLocation?.channelId ?? null)
         : (screen.channels?.selectedChannelId ?? null));
-    destination.current = key === null || putBack === null ? null : { key, channelId: putBack };
+    const viewed = putBack !== null && screen.channels?.listed?.has(putBack) === false;
+    destination.current =
+      key === null || putBack === null ? null : { key, channelId: putBack, viewed };
   };
 
   /**
@@ -324,7 +327,24 @@ export function useWorkspacePage(
         movedTo.key === shownKey.current &&
         movedTo.channelId !== channelId
       ) {
-        await window.zeke.selectChannel(pickAccountId, pickWorkspaceId, movedTo.channelId);
+        if (movedTo.viewed) {
+          const settled = pickOpens.current;
+          const stillWanted = () =>
+            pickOpens.current === settled && shownKey.current === movedTo.key;
+          const afterView = await window.zeke.viewChannel(
+            pickAccountId,
+            pickWorkspaceId,
+            movedTo.channelId,
+          );
+          if (afterView.workspace?.selectedChannelId !== movedTo.channelId && stillWanted()) {
+            await window.zeke.browseChannels(pickAccountId, pickWorkspaceId);
+            if (stillWanted()) {
+              await window.zeke.viewChannel(pickAccountId, pickWorkspaceId, movedTo.channelId);
+            }
+          }
+        } else {
+          await window.zeke.selectChannel(pickAccountId, pickWorkspaceId, movedTo.channelId);
+        }
       }
       return window.zeke.getChannels();
     }).finally(() =>

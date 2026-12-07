@@ -433,6 +433,96 @@ describe("An item picked in the Inbox", () => {
     expect(screen.queryByRole("navigation", { name: "Inbox" })).toBeNull();
   });
 
+  it("restores an unjoined public channel via viewChannel when leaving Inbox mid-open", async () => {
+    const user = userEvent.setup();
+    const opening = Promise.withResolvers<void>();
+    const viewedPublic = {
+      ...general,
+      id: "c-public",
+      name: "announcements",
+      isGeneral: false,
+      isInChannel: false,
+    } as const;
+    const random = { ...general, id: "c-random", name: "random", isGeneral: false } as const;
+    const randomItem = mentionItem("m-31", random.id);
+    const viewedWorkspace = (selectedChannelId: string): ChannelsViewEncoded => ({
+      ...channelsView,
+      workspace:
+        channelsView.workspace === null
+          ? null
+          : {
+              ...channelsView.workspace,
+              channels: [general, random],
+              viewedChannel: selectedChannelId === viewedPublic.id ? viewedPublic : null,
+              selectedChannelId,
+            },
+    });
+    const zeke = renderApp({
+      channels: viewedWorkspace(viewedPublic.id),
+      inbox: inboxView([randomItem, planItem]),
+      inboxOpened: () => opening.promise,
+      answerChannels: { viewChannel: viewedWorkspace(viewedPublic.id) },
+    });
+    const list = await openInbox(user);
+    await user.click(within(list).getAllByRole("button")[0]!);
+    await user.click(within(await places()).getByRole("button", { name: /^Home/ }));
+    act(() => zeke.pushChannels(viewedWorkspace(random.id)));
+    await act(async () => opening.resolve());
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls
+          .filter((call) => call.name === "viewChannel")
+          .map((call) => call.arguments.at(-1)),
+      ).toEqual([viewedPublic.id]),
+    );
+    expect(zeke.channelCalls.filter((call) => call.name === "selectChannel")).toEqual([]);
+  });
+
+  it("reloads Browse before viewing again when restoring a public channel whose browse list was cleared", async () => {
+    const user = userEvent.setup();
+    const opening = Promise.withResolvers<void>();
+    const viewedPublic = {
+      ...general,
+      id: "c-public",
+      name: "announcements",
+      isGeneral: false,
+      isInChannel: false,
+    } as const;
+    const random = { ...general, id: "c-random", name: "random", isGeneral: false } as const;
+    const randomItem = mentionItem("m-32", random.id);
+    const viewedWorkspace = (selectedChannelId: string): ChannelsViewEncoded => ({
+      ...channelsView,
+      workspace:
+        channelsView.workspace === null
+          ? null
+          : {
+              ...channelsView.workspace,
+              channels: [general, random],
+              viewedChannel: selectedChannelId === viewedPublic.id ? viewedPublic : null,
+              selectedChannelId,
+            },
+    });
+    const zeke = renderApp({
+      channels: viewedWorkspace(viewedPublic.id),
+      inbox: inboxView([randomItem, planItem]),
+      inboxOpened: () => opening.promise,
+      // First viewChannel answers with random still selected, triggering browseChannels + viewChannel.
+      answerChannels: { viewChannel: viewedWorkspace(random.id) },
+    });
+    const list = await openInbox(user);
+    await user.click(within(list).getAllByRole("button")[0]!);
+    await user.click(within(await places()).getByRole("button", { name: /^Home/ }));
+    act(() => zeke.pushChannels(viewedWorkspace(random.id)));
+    await act(async () => opening.resolve());
+    await waitFor(() =>
+      expect(
+        zeke.channelCalls
+          .filter((call) => call.name === "viewChannel" || call.name === "browseChannels")
+          .map((call) => call.name),
+      ).toEqual(["viewChannel", "browseChannels", "viewChannel"]),
+    );
+  });
+
   it("shows a reply in its thread, with View in #general and Mark read", async () => {
     const user = userEvent.setup();
     const zeke = renderApp();
