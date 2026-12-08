@@ -24,6 +24,7 @@ import { drizzleOf } from "../src/Database.ts";
 import {
   channelFavorites,
   channels,
+  conversationPeople,
   messageFiles,
   messages,
   slackDmMerges,
@@ -733,6 +734,14 @@ describe("Slack DM merge into the Zeke DM of the same people (db)", () => {
             .from(messages)
             .where(and(eq(messages.channelId, groupDm.id), eq(messages.kind, "slack-linked")));
           assert.deepStrictEqual(lines, [{ event: { slackChannelName: "group DM" } }]);
+
+          // Someone who left the workspace still has a row in its list: it holds nothing up.
+          const departedId = yield* insertUser("Gil");
+          yield* drizzle.insert(conversationPeople).values({
+            channelId: slackOnly.channelId,
+            workspaceId: workspace.id,
+            userId: departedId,
+          });
 
           // Without files, retiring and deleting finish in one step once the copy is done.
           yield* insertCopiedMessage({

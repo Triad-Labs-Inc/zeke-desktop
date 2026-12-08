@@ -691,15 +691,23 @@ const settleMergeInTx = (
     // Removing its members and people needs their member rows (step 4 in
     // `workspaces.ts`); moving stars writes to the Zeke DM, so both channel
     // rows are held, in `id` order.
-    const locked = yield* lockMemberRows(tx, workspaceId, yield* peopleOfInTx(tx, input));
+    const people = yield* peopleOfInTx(tx, input);
+    const locked = yield* lockMemberRows(tx, workspaceId, people);
     const channelIds =
       first.intoChannelId === null ? [channelId] : [channelId, first.intoChannelId];
     if (!(yield* lockChannelRows(tx, workspaceId, channelIds)).has(channelId)) {
       return { state: "gone" };
     }
     yield* lockSlackOf(tx, workspaceId);
+    // Someone who left the workspace keeps their row in the list but has no
+    // member row: only the people and the members must be the ones locked for.
     const heldIds = new Set(locked.map((row) => row.userId));
-    if ((yield* peopleOfInTx(tx, input)).some((id) => !heldIds.has(id))) {
+    const peopleNow = yield* peopleOfInTx(tx, input);
+    if (
+      peopleNow.length !== people.length ||
+      peopleNow.some((id) => !people.includes(id)) ||
+      (yield* membersOfInTx(tx, workspaceId, channelId)).some((id) => !heldIds.has(id))
+    ) {
       return waiting;
     }
     // A copy's channel never changes, so the links to lock are known before its row is.
@@ -812,7 +820,15 @@ export const continueSlackDmMerge = (input: {
         yield* toTheBack;
         return { done: false, files: [], retiredUserIds: [] };
       }
-      const step = yield* removeChannelStep(drizzle, input);
+      // Retired in this step: its people are told even when deleting fails
+      // (the next step deletes on).
+      const step = yield* removeChannelStep(drizzle, input).pipe(
+        Effect.catch((error) =>
+          settled.userIds.length === 0
+            ? Effect.fail(error)
+            : Effect.succeed({ done: false, files: [] as ReadonlyArray<FileObjects> }),
+        ),
+      );
       if (!step.done) {
         yield* toTheBack;
       }
