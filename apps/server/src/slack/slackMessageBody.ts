@@ -14,11 +14,14 @@ import { isSlackUnfurlAttachment } from "../linkPreviews/slackUnfurls.ts";
  * only work in Slack (`hasInteractiveParts`).
  *
  * Output is Slack mrkdwn ready for `slackTextToZeke` (`packages/shared/src/slackText.ts`):
- * - `mrkdwn` fields keep Slack tokens (`<@U…>`, `<#C…|name>`, `<url|label>`,
- *   `<!here>`, formatting) so `zekeTextOf` converts them uniformly.
+ * - Block Kit `mrkdwn` text objects, and legacy attachment `pretext`, `text`,
+ *   and `fields` values enabled in `mrkdwn_in`, keep Slack tokens (`<@U…>`,
+ *   `<#C…|name>`, `<url|label>`, `<!here>`, formatting) so `zekeTextOf`
+ *   converts them uniformly.
  * - `plain_text`, `raw_text`, `markdown`, `rich_text` text runs, plain
- *   attachment headings, and `fallback` strings escape `&`, `<`, and `>` so
- *   hostile text can never smuggle mentions or links into Zeke.
+ *   attachment headings, `footer`, `fallback`, and attachment fields not
+ *   enabled in `mrkdwn_in` escape `&`, `<`, and `>` so hostile text can never
+ *   smuggle mentions or links into Zeke.
  * - Normal human messages carry both `text` and a mirroring `rich_text` block;
  *   those keep `message.text` verbatim (which also preserves `#channel` /
  *   `@usergroup` labels and outbound echo matching).
@@ -379,7 +382,7 @@ const extractTableCell = (raw: unknown): string => {
     case "raw_number": {
       const text = readTrimmed(raw, "text");
       if (text !== "") {
-        return escapeForSlack(text);
+        return escapeForSlack(text.replace(/\s+/g, " "));
       }
       const value = readNumber(raw, "value");
       return value === undefined ? "" : String(value);
@@ -405,8 +408,8 @@ const extractTableBlock = (record: Record<string, unknown>): string => {
     if (!Array.isArray(rawRow)) {
       continue;
     }
-    const cells = rawRow.map(extractTableCell).filter((cell) => cell !== "");
-    if (cells.length > 0) {
+    const cells = rawRow.map(extractTableCell);
+    if (cells.some((cell) => cell !== "")) {
       lines.push(cells.join(" | "));
     }
   }
@@ -542,7 +545,7 @@ const extractBlocks = (
   return { text: parts.join("\n\n"), hasLayoutBlock };
 };
 
-const hasLegacyActions = (value: unknown): boolean => {
+const hasActionsArray = (value: unknown): boolean => {
   if (!isRecord(value)) {
     return false;
   }
@@ -563,7 +566,7 @@ const hasInteractiveBlock = (raw: unknown, depth: number): boolean => {
   if (accessoryType !== undefined && interactiveAccessoryTypes.has(accessoryType)) {
     return true;
   }
-  if (type === "card" && hasLegacyActions(raw)) {
+  if (type === "card" && hasActionsArray(raw)) {
     return true;
   }
   if (type === "carousel") {
@@ -587,17 +590,31 @@ export const hasInteractiveParts = (message: SlackMessageBodyInput): boolean =>
   (message.blocks ?? []).some((block) => hasInteractiveBlock(block, 0)) ||
   (message.attachments ?? []).some(
     (attachment) =>
-      hasLegacyActions(attachment) ||
+      hasActionsArray(attachment) ||
       (isRecord(attachment) &&
         (readArray(attachment, "blocks") ?? []).some((block) => hasInteractiveBlock(block, 1))),
   );
+
+const readMrkdwnIn = (record: Record<string, unknown>): ReadonlySet<string> => {
+  const fields = new Set<string>();
+  for (const entry of readArray(record, "mrkdwn_in") ?? []) {
+    if (typeof entry === "string") {
+      fields.add(entry);
+    }
+  }
+  return fields;
+};
+
+const formatAttachmentField = (value: string, mrkdwnEnabled: boolean): string =>
+  mrkdwnEnabled ? value : escapeForSlack(value);
 
 /** Extracts readable Slack mrkdwn from one non-unfurl attachment in visual order. */
 const extractNonUnfurlAttachment = (raw: unknown): string => {
   if (!isRecord(raw) || isSlackUnfurlAttachment(raw)) {
     return "";
   }
-  const pretext = readTrimmed(raw, "pretext");
+  const mrkdwnIn = readMrkdwnIn(raw);
+  const pretext = formatAttachmentField(readTrimmed(raw, "pretext"), mrkdwnIn.has("pretext"));
   const nestedBlocks = extractBlocks(readArray(raw, "blocks"), 1).text;
   if (nestedBlocks !== "") {
     return pretext === "" ? nestedBlocks : `${pretext}\n\n${nestedBlocks}`;
@@ -619,14 +636,15 @@ const extractNonUnfurlAttachment = (raw: unknown): string => {
   }
   const text = readTrimmed(raw, "text");
   if (text !== "") {
-    body.push(text);
+    body.push(formatAttachmentField(text, mrkdwnIn.has("text")));
   }
+  const fieldsMrkdwn = mrkdwnIn.has("fields");
   for (const rawField of readArray(raw, "fields") ?? []) {
     if (!isRecord(rawField)) {
       continue;
     }
     const fieldTitle = readTrimmed(rawField, "title");
-    const fieldValue = readTrimmed(rawField, "value");
+    const fieldValue = formatAttachmentField(readTrimmed(rawField, "value"), fieldsMrkdwn);
     if (fieldTitle !== "" && fieldValue !== "") {
       body.push(
         fieldValue.includes("\n")
@@ -641,7 +659,8 @@ const extractNonUnfurlAttachment = (raw: unknown): string => {
   }
   const footer = readTrimmed(raw, "footer");
   if (footer !== "") {
-    body.push(footer);
+    // Slack attachment `footer` is plain text, never mrkdwn.
+    body.push(escapeForSlack(footer));
   }
   if (body.length > 0) {
     return body.join("\n");
@@ -659,10 +678,13 @@ const firstAttachmentFallback = (
     if (!isRecord(attachment)) {
       continue;
     }
+    const mrkdwnIn = readMrkdwnIn(attachment);
     for (const key of ["fallback", "text", "pretext"] as const) {
       const value = readString(attachment, key);
       if (value !== undefined && value.trim() !== "") {
-        return key === "fallback" ? escapeForSlack(value) : value;
+        return key === "fallback"
+          ? escapeForSlack(value)
+          : formatAttachmentField(value, mrkdwnIn.has(key));
       }
     }
   }
@@ -670,7 +692,7 @@ const firstAttachmentFallback = (
 };
 
 const stripSchemeAndSlash = (value: string): string => {
-  const stripped = value.replace(/^https?:\/\//i, "");
+  const stripped = value.replace(/^(?:https?:\/\/|mailto:)/i, "");
   let end = stripped.length;
   while (end > 0 && stripped.charCodeAt(end - 1) === 47) {
     end -= 1;
@@ -682,7 +704,8 @@ const stripSchemeAndSlash = (value: string): string => {
  * Normalizes Slack mrkdwn into a plain comparison fingerprint so mirrored
  * `rich_text` blocks and duplicated attachment summaries are recognized
  * despite differences in labels (`<#C1|general>` vs `<#C1>`), list bullets,
- * emoji shortcodes vs Unicode, or inline formatting.
+ * emoji shortcodes vs Unicode, or inline formatting, while preserving link
+ * destinations so distinct links are never collapsed as duplicates.
  */
 const normalizeForCompare = (mrkdwn: string): string =>
   decodeSlackEntities(
@@ -694,10 +717,20 @@ const normalizeForCompare = (mrkdwn: string): string =>
         if (target.startsWith("@") || target.startsWith("#") || target.startsWith("!")) {
           return `<${target}>`;
         }
-        return stripSchemeAndSlash(label);
+        const normalizedTarget = stripSchemeAndSlash(target);
+        const normalizedLabel = stripSchemeAndSlash(label);
+        if (
+          normalizedLabel === "" ||
+          normalizedLabel.toLowerCase() === normalizedTarget.toLowerCase()
+        ) {
+          return `<${normalizedTarget}>`;
+        }
+        return `${normalizedLabel} <${normalizedTarget}>`;
       })
-      .replace(/<(https?:\/\/[^<>|]+)>/gi, (_whole, url: string) => stripSchemeAndSlash(url))
-      .replace(/<mailto:([^<>|]+)>/gi, "$1"),
+      .replace(
+        /<((?:https?:\/\/|mailto:)[^<>|]+)>/gi,
+        (_whole, url: string) => `<${stripSchemeAndSlash(url)}>`,
+      ),
   )
     .replace(
       /:([a-z0-9_+'-]{1,64}):(?::(skin-tone-[2-6]):)?/g,
@@ -707,7 +740,7 @@ const normalizeForCompare = (mrkdwn: string): string =>
     .replaceAll("\uFE0F", "")
     .replaceAll("\uFE0E", "")
     .replace(/^[ \t]*(?:>|•|-|\d+\.)[ \t]+/gm, "")
-    .replace(/[*_~`]/g, "")
+    .replace(/(<[^<>]+>)|[*_~`]/g, (_whole, token: string | undefined) => token ?? "")
     .normalize("NFC")
     .replace(/\s+/g, " ")
     .trim()

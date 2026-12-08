@@ -209,10 +209,17 @@ describe("slackTextOf: Block Kit extraction", () => {
           rows: [
             [
               { type: "raw_text", text: "Service" },
+              { type: "raw_text", text: "Owner" },
               { type: "raw_text", text: "Latency" },
             ],
             [
+              { type: "raw_text", text: "" },
+              { type: "raw_text", text: "" },
+              { type: "raw_text", text: "" },
+            ],
+            [
               { type: "raw_text", text: "API" },
+              { type: "raw_text", text: "" },
               { type: "raw_number", value: 42, text: "42ms" },
             ],
           ],
@@ -231,7 +238,7 @@ describe("slackTextOf: Block Kit extraction", () => {
       result,
       [
         "**Summary**\n- [Release notes](https://acme.example/releases)",
-        "Service | Latency\nAPI | 42ms",
+        "Service | Owner | Latency\nAPI |  | 42ms",
         "*Notes*\n\nApproved by <@U0000ADA01>",
       ].join("\n\n"),
     );
@@ -287,14 +294,15 @@ describe("slackTextOf: attachments and unfurl separation", () => {
       attachments: [
         {
           color: "danger",
+          mrkdwn_in: ["pretext", "text", "fields"],
           pretext: "Alert from <@U0000ADA01>",
           author_name: "Acme Monitor",
           author_link: "https://acme.example/monitor",
           title: "Error rate spike",
           title_link: "https://acme.example/incidents/9",
-          text: "5xx rate exceeded *5%*.",
+          text: "5xx rate exceeded *5%* — cc <@U0000ADA01>.",
           fields: [
-            { title: "Region", value: "us-east", short: true },
+            { title: "Region", value: "us-east (<https://acme.example/r|dash>)", short: true },
             { title: "Details", value: "line 1\nline 2", short: false },
           ],
           footer: "Acme Alerts",
@@ -311,8 +319,8 @@ describe("slackTextOf: attachments and unfurl separation", () => {
           "Alert from <@U0000ADA01>",
           "<https://acme.example/monitor|Acme Monitor>",
           "*<https://acme.example/incidents/9|Error rate spike>*",
-          "5xx rate exceeded *5%*.",
-          "*Region*: us-east",
+          "5xx rate exceeded *5%* — cc <@U0000ADA01>.",
+          "*Region*: us-east (<https://acme.example/r|dash>)",
           "*Details*\nline 1\nline 2",
           "Acme Alerts",
         ].join("\n"),
@@ -452,6 +460,74 @@ describe("slackTextOf: attachments and unfurl separation", () => {
         ],
       }),
       "Intro\n\n*Duplicate block*\nSame body",
+    );
+  });
+
+  it("preserves distinct link destinations during deduplication and mirror detection", () => {
+    assert.strictEqual(
+      slackTextOf({
+        text: "",
+        attachments: [
+          { title: "View incident", title_link: "https://acme.example/incidents/a_b" },
+          { title: "View incident", title_link: "https://acme.example/incidents/ab" },
+        ],
+      }),
+      "*<https://acme.example/incidents/a_b|View incident>*\n\n*<https://acme.example/incidents/ab|View incident>*",
+    );
+    assert.strictEqual(
+      slackTextOf({
+        text: "View incident",
+        attachments: [{ title: "View incident", title_link: "https://acme.example/incidents/1" }],
+      }),
+      "*<https://acme.example/incidents/1|View incident>*",
+    );
+    assert.strictEqual(
+      slackTextOf({
+        subtype: "bot_message",
+        bot_id: "B0000ACM01",
+        text: "See <https://acme.example/old|docs>",
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "See " },
+                  { type: "link", url: "https://acme.example/new", text: "docs" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      "See <https://acme.example/new|docs>",
+    );
+    // Matching URLs (differing only by trailing slash) still mirror message.text on bot rich_text.
+    const mirrored = "See <https://acme.example/docs|docs> in <#C0000GEN01|general>";
+    assert.strictEqual(
+      slackTextOf({
+        subtype: "bot_message",
+        bot_id: "B0000ACM01",
+        text: mirrored,
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "See " },
+                  { type: "link", url: "https://acme.example/docs/", text: "docs" },
+                  { type: "text", text: " in " },
+                  { type: "channel", channel_id: "C0000GEN01" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      mirrored,
     );
   });
 
@@ -636,7 +712,17 @@ describe("slackTextOf: hostile input safety", () => {
           author_link: "!here",
           title: "<!channel> Title",
           title_link: "@U0000ADA01",
-          fields: [{ title: "<!here> Field", value: "safe" }],
+          pretext: "Plain pretext <!channel>",
+          text: "Plain text <@U0000ADA01>",
+          fields: [{ title: "<!here> Field", value: "Plain field <!here>" }],
+          footer: "Plain footer <!channel> <@U0000ADA01>",
+        },
+        {
+          mrkdwn_in: ["text", "footer"],
+          pretext: "Still plain pretext <!channel>",
+          text: "Enabled mrkdwn only",
+          fields: [{ title: "Field", value: "Still plain field <!here>" }],
+          footer: "Footer always plain <!channel>",
         },
         {
           fallback: "Plain fallback <!channel> <@U0000ADA01>",
@@ -656,12 +742,21 @@ describe("slackTextOf: hostile input safety", () => {
     const fenceLines = zekeText.split("\n").filter((line) => line === "```");
     assert.strictEqual(fenceLines.length, 2);
 
-    // Empty-text unfurl fallback also escapes hostile mentions.
+    // Empty-text unfurl fallback also escapes hostile mentions in fallback and non-mrkdwn_in text.
     const unfurlFallback = zekeTextWithPeople(
       slackTextOf({ text: "", attachments: [{ is_msg_unfurl: true, fallback: "<!channel> hi" }] }),
       namedPeople,
     );
     assert.deepStrictEqual(mentionClaimsOf(unfurlFallback), {
+      userIds: [],
+      channel: false,
+      here: false,
+    });
+    const unfurlPlainText = zekeTextWithPeople(
+      slackTextOf({ text: "", attachments: [{ is_msg_unfurl: true, text: "<!channel> hi" }] }),
+      namedPeople,
+    );
+    assert.deepStrictEqual(mentionClaimsOf(unfurlPlainText), {
       userIds: [],
       channel: false,
       here: false,
