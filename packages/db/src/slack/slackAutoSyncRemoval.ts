@@ -1,5 +1,5 @@
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -7,22 +7,20 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
-  type Transaction,
   toDatabaseError,
 } from "../Database.ts";
 import { stopSlackHistoryCopies } from "../historyBand.ts";
-import { fileObjectColumns, type FileObjects, markedRemoving } from "../messageFileRows.ts";
+import type { FileObjects } from "../messageFileRows.ts";
 import {
   channelMembers,
   channels,
   type ChannelVisibility,
-  messageFiles,
-  messages,
   slackAutoSyncs,
   slackLinks,
 } from "../schema.ts";
 import { SlackAutoSyncKept, SlackAutoSyncMissing } from "./slackAutoSync.ts";
 import { zekeWriteSeen } from "./slackAutoSyncRows.ts";
+import { markChannelFilesRemoving, removeChannelStep } from "./slackChannelRemoval.ts";
 import { findSlackChannelRow } from "./slackChannels.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import {
@@ -47,17 +45,10 @@ import {
  *    is left (the server deletes the bytes, then the rows: a
  *    `message_files` row must never cascade away while its bytes are
  *    stored, and its foreign key refuses its message's deletion), the
- *    messages in batches, then the channel, and the row `removed`.
- *
- * The messages' parent foreign key runs one lookup per deleted message
- * (`messages_thread_idx`). Postgres takes that index only while its
- * statistics know the channel is long; a channel filled since the last
- * `analyze` (a fresh copy of history) can be scanned whole per message.
- * The server's database role cannot `analyze` (it is neither the table's
- * owner nor `pg_maintain`), so the cost is bounded instead: a batch is
- * {@link removalBatchSize} messages, a step a few batches, and each step
- * moves the row to the back of the queue (`updated_at`), so one long
- * removal never holds up the others.
+ *    messages in batches, then the channel, and the row `removed`
+ *    (`removeChannelStep` in `slackChannelRemoval.ts` says why in
+ *    batches). Each step moves the row to the back of the queue
+ *    (`updated_at`), so one long removal never holds up the others.
  *
  * Lock order: the one list in the header of `slackConnections.ts`. The
  * request takes member rows, the channel row, the Slack lock, the link,
@@ -216,31 +207,6 @@ export const undoSlackAutoSync = (
   }).pipe(Effect.withSpan("undoSlackAutoSync"));
 
 /**
- * Marks `removing` every file of the channel's messages not marked yet,
- * answering what the store holds for them: through the channel's messages
- * that were sent with files (`file_count`), then
- * `message_files_message_idx`.
- */
-const markChannelFilesRemoving = (tx: Transaction, workspaceId: string, channelId: string) =>
-  tx
-    .update(messageFiles)
-    .set(markedRemoving)
-    .where(
-      and(
-        eq(messageFiles.workspaceId, workspaceId),
-        isNotNull(messageFiles.messageId),
-        sql`${messageFiles.status} <> 'removing'`,
-        sql`${messageFiles.messageId} in (select ${messages.id} from ${messages}
-          where ${messages.channelId} = ${channelId}::uuid and ${messages.fileCount} > 0)`,
-      ),
-    )
-    .returning(fileObjectColumns)
-    .pipe(Effect.mapError(toDatabaseError));
-
-/** How many messages one batch of a removal deletes. */
-export const removalBatchSize = 200;
-
-/**
  * For the hourly sweep and right after an Undo: the removals still to
  * finish, oldest first, at most `limit` (`slack_auto_syncs_removing_idx`).
  * `onlyWorkspaceIds` keeps the answer to those: tests share one Postgres.
@@ -273,15 +239,10 @@ export const listSlackAutoSyncRemovals = (input: {
 
 /**
  * One step of the removal `removalId` (an id read from our rows), for
- * nobody: while the channel still has files' rows, marks any not
- * `removing` yet and answers them, for the server to delete their bytes
- * (the files sweep forgets their rows): no file's row may cascade away
- * while its bytes are stored. Then deletes its messages, at most
- * `batches` batches of {@link removalBatchSize} (plain replies first, so
- * a deleted parent takes no reply with it beyond its batch), each under
- * the channel row's lock, and once none is left the channel itself, its
- * row then `removed`. A step that does not finish moves the row to the
- * back (`updated_at`). Answers whether it finished.
+ * nobody: one `removeChannelStep` of its channel (the files it answers are
+ * for the server to delete), and once the channel is gone its row
+ * `removed`. A step that does not finish moves the row to the back
+ * (`updated_at`). Answers whether it finished.
  */
 export const continueSlackAutoSyncRemoval = (input: {
   readonly removalId: string;
@@ -309,64 +270,13 @@ export const continueSlackAutoSyncRemoval = (input: {
       yield* markRemoved(drizzle, input.removalId);
       return { done: true, files: [] };
     }
-    const filesLeft = yield* drizzle
-      .select({ status: messageFiles.status })
-      .from(messageFiles)
-      .where(
-        and(
-          eq(messageFiles.workspaceId, workspaceId),
-          sql`${messageFiles.messageId} in (select ${messages.id} from ${messages}
-            where ${messages.channelId} = ${channelId}::uuid and ${messages.fileCount} > 0)`,
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(toDatabaseError));
-    if (filesLeft.length > 0) {
-      const files = yield* inTransaction(drizzle, (tx) =>
-        markChannelFilesRemoving(tx, workspaceId, channelId),
-      );
-      yield* toTheBack(drizzle, input.removalId);
-      return { done: false, files };
-    }
-    for (let batch = 0; batch < input.batches; batch += 1) {
-      const step = yield* inTransaction(drizzle, (tx) =>
-        Effect.gen(function* () {
-          const [held] = yield* tx
-            .select({ id: channels.id })
-            .from(channels)
-            .where(and(eq(channels.id, channelId), eq(channels.workspaceId, workspaceId)))
-            .for("update")
-            .pipe(Effect.mapError(toDatabaseError));
-          if (held === undefined) {
-            return "gone" as const;
-          }
-          const deleted = yield* tx
-            .execute<{ id: string }>(
-              sql`delete from ${messages} where ${messages.id} in (
-                  select ${messages.id} from ${messages}
-                  where ${messages.channelId} = ${channelId}::uuid
-                  order by (${messages.parentMessageId} is null), ${messages.sequence} desc
-                  limit ${removalBatchSize})
-                returning ${messages.id} as id`,
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-          if (deleted.rows.length > 0) {
-            return "more" as const;
-          }
-          yield* tx
-            .delete(channels)
-            .where(and(eq(channels.id, channelId), eq(channels.workspaceId, workspaceId)))
-            .pipe(Effect.mapError(toDatabaseError));
-          return "gone" as const;
-        }),
-      );
-      if (step === "gone") {
-        yield* markRemoved(drizzle, input.removalId);
-        return { done: true, files: [] };
-      }
-    }
-    yield* toTheBack(drizzle, input.removalId);
-    return { done: false, files: [] };
+    const step = yield* removeChannelStep(drizzle, {
+      workspaceId,
+      channelId,
+      batches: input.batches,
+    });
+    yield* step.done ? markRemoved(drizzle, input.removalId) : toTheBack(drizzle, input.removalId);
+    return step;
   }).pipe(Effect.withSpan("continueSlackAutoSyncRemoval"));
 
 /** A step that did not finish: its row goes to the back of the removals still to do. */

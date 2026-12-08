@@ -53,7 +53,7 @@ import {
   stopMemberSlackDmSyncInTx,
 } from "./slackDmSync.ts";
 import { unlinkAllSlackLinks } from "./slackLinks.ts";
-import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
+import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeopleMatches.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
   activeMember,
@@ -131,7 +131,9 @@ import {
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
  * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts`,
  * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts`,
- * `slackReadMarks.ts` and `slackAutoSync.ts`):
+ * `slackReadMarks.ts`, `slackAutoSync.ts`, `slackPeopleMatches.ts`,
+ * `slackDmLinks.ts`, `slackDmPromotion.ts`, `slackDmMerge.ts` and
+ * `slackChannelRemoval.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -140,7 +142,9 @@ import {
  *    check and the match;
  * 2. a channel row (`lockChannel`): a link to an existing channel, and
  *    a write from a Slack event into its linked channel (a link to a new
- *    channel creates its row, which nobody else waits for);
+ *    channel creates its row, which nobody else waits for); a DM
+ *    promotion that merges into the Zeke DM of the same people
+ *    (`slackDmMerge.ts`) takes both conversations' rows, in `id` order;
  * 3. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
  *    an advisory lock);
  * 4. `slack_oauth_attempts` rows, in `id` order;
@@ -177,13 +181,17 @@ import {
  *     person's `channel_members` row (key share) first, then its row, the
  *     order in which leaving the channel deletes it; no other Slack step
  *     is taken in the same transaction.
- * 19. `slack_auto_syncs` rows (`slackAutoSync.ts`), last: every writer
+ * 19. `slack_auto_syncs` rows (`slackAutoSync.ts`): every writer
  *     holds the Slack lock (a channel event's `joined` note, a link
  *     auto-sync makes, an admin's decision, an Undo), so their order among
  *     themselves is the lock's. An Undo takes the member rows, the
  *     channel row, the Slack lock, the link, its copies, the channel's
  *     files and people, then its row here; a removal's later steps take
  *     the channel row alone, then delete its messages and the channel.
+ * 20. `slack_dm_merges` rows (`slackDmMerge.ts`), last: a merge writes its
+ *     row after the new link's copy; settling one takes the member rows of
+ *     everyone the merged conversation lists, both channel rows, the Slack
+ *     lock, the links, then its row here.
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that

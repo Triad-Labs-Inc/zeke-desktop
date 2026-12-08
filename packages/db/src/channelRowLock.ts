@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import { latestChangeOf } from "./latestSequence.ts";
@@ -21,6 +21,26 @@ export const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: 
     .pipe(
       Effect.mapError(toDatabaseError),
       Effect.map(([row]) => row?.visibility ?? null),
+    );
+
+/**
+ * Locks several channels' rows in `id` order, the order every write that
+ * holds two takes them in, and answers the ids still there.
+ */
+export const lockChannelRows = (
+  tx: Transaction,
+  workspaceId: string,
+  channelIds: ReadonlyArray<string>,
+) =>
+  tx
+    .select({ id: channels.id })
+    .from(channels)
+    .where(and(eq(channels.workspaceId, workspaceId), inArray(channels.id, [...channelIds])))
+    .orderBy(asc(channels.id))
+    .for("update")
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => new Set(rows.map((row) => row.id))),
     );
 
 /**

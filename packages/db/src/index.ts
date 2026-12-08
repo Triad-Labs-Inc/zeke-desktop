@@ -327,6 +327,7 @@ export {
   type SlackPersonChoice,
   SlackPersonMissing,
 } from "./slack/slackPeople.ts";
+export { matchJoinedSlackMember } from "./slack/slackPeopleMatches.ts";
 export { type SlackPersonRow } from "./slack/slackPeopleRows.ts";
 export {
   findSlackPeopleSummary,
@@ -784,6 +785,11 @@ export {
   saveSlackDmDiscoveryCursor,
   type SlackDmDiscoveryLease,
 } from "./slack/slackDmDiscovery.ts";
+export {
+  continueSlackDmMerge,
+  listSlackDmMerges,
+  type MergedSlackDm,
+} from "./slack/slackDmMerge.ts";
 export {
   listWorkspacesWithPendingDmPromotion,
   promoteMatchedSlackPeople,

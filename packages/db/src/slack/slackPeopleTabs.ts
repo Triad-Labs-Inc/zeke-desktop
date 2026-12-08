@@ -19,7 +19,8 @@ import {
   workspaceMembers,
 } from "../schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { rematch, rematchGapSeconds } from "./slackPeople.ts";
+import { rematchGapSeconds } from "./slackPeople.ts";
+import { rematch } from "./slackPeopleMatches.ts";
 import {
   inZekeNow,
   invitedNow,

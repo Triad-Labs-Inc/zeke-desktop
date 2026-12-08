@@ -64,6 +64,7 @@ export interface SlackSweepServiceDeps {
   readonly sweepEmojiImports: (sweepOnly?: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly sweepDmDiscovery: (sweepOnly?: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly sweepDmPromotions: (sweepOnly?: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly sweepDmMerges: (sweepOnly?: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly sweepDmRemoval: (sweepOnly?: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
@@ -85,6 +86,7 @@ export const makeSlackSweepService = (deps: SlackSweepServiceDeps) => {
     sweepEmojiImports,
     sweepDmDiscovery,
     sweepDmPromotions,
+    sweepDmMerges,
     sweepDmRemoval,
   } = deps;
 
@@ -267,6 +269,9 @@ export const makeSlackSweepService = (deps: SlackSweepServiceDeps) => {
     // Paginates all workspaces with pending DM participant promotions so
     // persistent key collisions in earlier workspaces never starve later ones.
     yield* sweepDmPromotions(sweepOnly);
+    // Merges whose copy stopped outside a history step, that wait for file copies,
+    // or that are still being deleted.
+    yield* sweepDmMerges(sweepOnly);
     return mergeChanges([
       ...[...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged })),
       ...synced,

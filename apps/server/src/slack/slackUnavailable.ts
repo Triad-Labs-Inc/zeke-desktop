@@ -30,6 +30,7 @@ export const unavailableSlack: SlackService = {
   zekeWroteIn: () => Effect.succeed([]),
   channelChanged: () => Effect.fail(workspacesUnavailable),
   personChanged: () => Effect.fail(workspacesUnavailable),
+  matchJoinedMember: () => Effect.void,
   withAccountToken: () => Effect.fail(workspacesUnavailable),
   withBotToken: () => Effect.fail(workspacesUnavailable),
   deleteForModerator: () => Effect.fail(workspacesUnavailable),

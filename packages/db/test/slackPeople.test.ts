@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber } from "effect";
 import { Database, drizzleOf, inTransaction } from "../src/Database.ts";
-import { endSlackMatchesOf } from "../src/slack/slackPeople.ts";
+import { endSlackMatchesOf } from "../src/slack/slackPeopleMatches.ts";
 import { matchedUserIdsQuery } from "../src/slack/slackPeopleRows.ts";
 import {
   listingCountsQuery,
