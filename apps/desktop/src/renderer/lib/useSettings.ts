@@ -3,11 +3,13 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { modalDialogIsOpen } from "./modalDialog.ts";
 import {
   isSettingsSection,
+  sectionAfterSwitch,
   type SettingsSection,
   settingsSectionOf,
   type SettingsSubpage,
 } from "./settingsSections.ts";
-import { findSelectedEntry } from "./workspaces.ts";
+import type { WorkspacesController } from "./useWorkspaces.ts";
+import { type AccountWorkspace, entryKey, findSelectedEntry } from "./workspaces.ts";
 import { pausePlayback } from "./mediaPlayback.ts";
 
 export interface SettingsController {
@@ -24,6 +26,12 @@ export interface SettingsController {
   readonly showSubpage: (subpage: SettingsSubpage | undefined) => void;
   /** Closes Settings: the window shows what it showed before. */
   readonly close: () => void;
+  /**
+   * Switches to `entry` from Settings' own workspace switcher while keeping
+   * Settings open on it (or the first section its role lists). Clears the
+   * pending stay-open target if the switch fails or leaves selection unchanged.
+   */
+  readonly switchWorkspace: (entry: AccountWorkspace) => void;
 }
 
 /** Before the main process first answers with the workspaces. */
@@ -40,7 +48,7 @@ const selectionKeyOf = (view: WorkspacesViewEncoded | undefined): SelectionKey =
     return notLoadedYet;
   }
   const selected = findSelectedEntry(view);
-  return selected === undefined ? null : `${selected.accountId}/${selected.workspace.id}`;
+  return selected === undefined ? null : entryKey(selected);
 };
 
 /**
@@ -72,7 +80,9 @@ export function isSettingsShortcut(event: KeyboardEvent) {
  * selected workspace changes for any reason (a click in the rail, a
  * workspace created or joined), so it never hides a workspace the person
  * did not open it from; except on Accounts, where signing out is what
- * moves the selection.
+ * moves the selection, and after Settings' own workspace switcher
+ * (`switchWorkspace`), which stays on the section or the first one that
+ * workspace's role lists.
  *
  * It opens from the account menu, from ⌘, (Ctrl+, elsewhere), which the
  * window answers itself because a development run keeps Electron's default
@@ -95,15 +105,18 @@ export function isSettingsShortcut(event: KeyboardEvent) {
  * the focus on the rail.
  */
 export function useSettings(
-  workspacesView: WorkspacesViewEncoded | undefined,
+  workspaces: WorkspacesController,
   fallbackFocus: RefObject<HTMLElement | null>,
 ): SettingsController {
+  const { view: workspacesView, actView: actWorkspacesView } = workspaces;
   const selectedKey = selectionKeyOf(workspacesView);
-  // The section shown, with the selection when it was opened.
+  // The section shown, with the selection when it was opened, and the
+  // workspace Settings' own switcher is moving to, if any.
   const [opened, setOpened] = useState<{
     section: SettingsSection;
     key: SelectionKey;
     subpage?: SettingsSubpage | undefined;
+    staysFor?: SelectionKey | undefined;
   }>();
   // React's way to adjust state from a change of what it depends on.
   if (opened !== undefined && opened.key !== selectedKey) {
@@ -111,7 +124,21 @@ export function useSettings(
       // The workspaces' first answer is not a move: it stays open. So does
       // Accounts, where signing out moves the selection itself and the
       // notice about it must stay on screen.
-      setOpened({ ...opened, key: selectedKey });
+      setOpened({ section: opened.section, key: selectedKey, subpage: opened.subpage });
+    } else if (opened.staysFor !== undefined && opened.staysFor === selectedKey) {
+      // Settings' own switcher moved here: the same section, unless this
+      // workspace's role does not list it.
+      const selected = findSelectedEntry(workspacesView);
+      if (selected === undefined) {
+        setOpened(undefined);
+      } else {
+        const section = sectionAfterSwitch(opened.section, selected.workspace.role);
+        setOpened({
+          section,
+          key: selectedKey,
+          subpage: section === opened.section ? opened.subpage : undefined,
+        });
+      }
     } else {
       // The selection moved: closed, and forgotten at once, so moving back
       // to that workspace does not open Settings again.
@@ -134,7 +161,12 @@ export function useSettings(
 
   const open = useCallback(
     (next: SettingsSection = "general", subpage?: SettingsSubpage) =>
-      setOpened({ section: next, key: selectedKey, subpage }),
+      setOpened((current) => ({
+        section: next,
+        key: selectedKey,
+        subpage,
+        staysFor: current?.staysFor,
+      })),
     [selectedKey],
   );
 
@@ -145,6 +177,25 @@ export function useSettings(
   );
 
   const close = useCallback(() => setOpened(undefined), []);
+
+  const switchWorkspace = useCallback(
+    (entry: AccountWorkspace) => {
+      const targetKey = entryKey(entry);
+      setOpened((current) =>
+        current === undefined ? current : { ...current, staysFor: targetKey },
+      );
+      void actWorkspacesView(() =>
+        window.zeke.selectWorkspace(entry.accountId, entry.workspace.id),
+      ).then((next) => {
+        if (next === undefined || selectionKeyOf(next) !== targetKey) {
+          setOpened((current) =>
+            current?.staysFor === targetKey ? { ...current, staysFor: undefined } : current,
+          );
+        }
+      });
+    },
+    [actWorkspacesView],
+  );
 
   // The focus, once per opening and closing. A layout effect, so that:
   // on opening, it reads what had the focus before the page's title
@@ -205,5 +256,5 @@ export function useSettings(
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, open, close]);
 
-  return { section, subpage: opened?.subpage, open, showSubpage, close };
+  return { section, subpage: opened?.subpage, open, showSubpage, close, switchWorkspace };
 }

@@ -5,6 +5,14 @@ import { activeAccountIdOf } from "./workspaces.ts";
 export type AccountsController = MainProcessView<AccountsViewEncoded>;
 export type Account = AccountsViewEncoded["accounts"][number];
 
+/** How an account's sign-in status reads across Settings and the account menu. */
+export const accountStatusLabel: Record<Account["status"], string> = {
+  "signed-in": "Signed in",
+  checking: "Checking…",
+  unreachable: "Server not reachable",
+  "signed-out": "Signed out",
+};
+
 const getAccounts = () => window.zeke.getAccounts();
 const onAccountsChanged = (listener: (view: AccountsViewEncoded) => void) =>
   window.zeke.onAccountsChanged(listener);

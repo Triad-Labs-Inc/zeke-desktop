@@ -30,6 +30,7 @@ import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
 import { AddFilesButton, AttachmentTray, FileLines, SendButton } from "./composer-files.tsx";
 import { useTextEdits } from "../lib/useTextEdits.ts";
+import { useComposerSpellcheck } from "../lib/composerSpellcheck.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
 import {
   FormattingRow,
@@ -343,6 +344,7 @@ function ComposerBox({
   // The broadcast a send waits on, while its warning shows.
   const [warning, setWarning] = useState<"channel" | "here" | null>(null);
   const choices = useComposerChoicesContext();
+  const spellcheck = useComposerSpellcheck();
   // What the link box acts on while it is open.
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
 
@@ -809,6 +811,7 @@ function ComposerBox({
                   placeholder={placeholder}
                   autoFocus={autoFocus}
                   rows={1}
+                  spellCheck={spellcheck}
                   autoResize
                   value={boxText}
                   onValueChange={changeText}

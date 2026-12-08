@@ -106,7 +106,7 @@ the server answers. Until then Slack sends no events.
 ## Connect a workspace
 
 In Zeke (the desktop app), an owner or admin of the Zeke workspace opens
-**Settings → Slack** (under the workspace's name) and presses
+**Settings → Slack** (under Workspace settings) and presses
 **Connect Slack**. The browser opens Slack, which asks them to approve the
 scopes below; approving installs the app with their user token, and the
 browser then opens Zeke again (or shows a code to paste) to finish. The

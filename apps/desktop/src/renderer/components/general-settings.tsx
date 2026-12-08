@@ -1,0 +1,244 @@
+import type { ThemeChoice } from "@zeke/shared";
+import { useId } from "react";
+import { setComposerSpellcheck, useComposerSpellcheck } from "../lib/composerSpellcheck.ts";
+import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
+import { useMacOptions } from "../lib/useMacOptions.ts";
+import { cn } from "../lib/utils.ts";
+import { Notice } from "./notice.tsx";
+import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
+import { sectionHeadingClass } from "./sidebar.tsx";
+import { Badge } from "./ui/badge.tsx";
+import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { Switch } from "./ui/switch.tsx";
+
+/**
+ * Settings' General section: the theme, as three pictures of the window,
+ * then the Desktop group (opening at login and keeping Zeke running on
+ * macOS, and spellcheck in the message box everywhere).
+ */
+export function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
+  return (
+    <div className="flex flex-col gap-6">
+      <AppearanceTiles appearance={appearance} />
+      <Notice text={appearance.notice} />
+      <DesktopSettings />
+    </div>
+  );
+}
+
+const themeChoices: ReadonlyArray<ThemeChoice> = ["system", "light", "dark"];
+
+/** The quiet word beside a picture that is not the chosen one. */
+const themeCaptions: Record<ThemeChoice, string> = {
+  system: "Auto",
+  light: "Paper",
+  dark: "Charcoal",
+};
+
+/**
+ * The Appearance group: System, Light and Dark as a radio group of
+ * pictures of the window, the chosen one outlined with "Active" beside
+ * its name. Choosing one changes the theme at once, on this computer only.
+ * Arrow keys move the choice, as in any radio group.
+ */
+function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const chosen = appearance.view?.theme ?? "system";
+  const choose = (theme: ThemeChoice | null) => {
+    if (theme !== null) {
+      void appearance.act(() => window.zeke.setTheme(theme));
+    }
+  };
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+      <h2 id={titleId} className={sectionHeadingClass}>
+        Appearance
+      </h2>
+      <SegmentedControl<ThemeChoice>
+        aria-label="Theme"
+        aria-describedby={descriptionId}
+        value={chosen}
+        onValueChange={choose}
+        className="grid-cols-3 grid-flow-row gap-3.5 rounded-none bg-transparent p-0"
+      >
+        {themeChoices.map((theme) => (
+          <SegmentedControlItem
+            key={theme}
+            value={theme}
+            aria-label={themeLabels[theme]}
+            className={cn(
+              "h-auto flex-col items-stretch justify-start gap-2.5 rounded-xl border bg-background p-3 text-left whitespace-normal text-foreground",
+              "hover:not-data-checked:border-border-strong",
+              // The chosen picture: its outline twice as strong, never a stripe.
+              "data-checked:border-primary data-checked:bg-sidebar data-checked:shadow-[0_0_0_1px_var(--primary)]",
+            )}
+          >
+            <ThemePicture theme={theme} />
+            <span className="flex min-w-0 items-center justify-between gap-2">
+              <span className="truncate text-[13px]/4 font-semibold">{themeLabels[theme]}</span>
+              {theme === chosen ? (
+                <Badge aria-hidden="true" className="px-[7px] py-px text-[10px]/4 font-semibold">
+                  Active
+                </Badge>
+              ) : (
+                <span aria-hidden="true" className="text-[11px]/[14px] text-muted-foreground">
+                  {themeCaptions[theme]}
+                </span>
+              )}
+            </span>
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
+      <p id={descriptionId} className="text-[13px]/[18px] text-muted-foreground">
+        On this computer only.
+      </p>
+    </section>
+  );
+}
+
+/**
+ * The colors of each theme's picture. Fixed, not the window's tokens: each
+ * picture shows its own theme whichever theme the window is in (the warm
+ * paper and charcoal of `theme.css`).
+ */
+const palettes = {
+  light: {
+    page: "bg-[#ffffff]",
+    side: "bg-[#f7f6f3]",
+    line: "border-[#e9e9e7]",
+    ink: "bg-[#37352f]",
+    soft: "bg-[#d7d6d2]",
+    faint: "bg-[#e9e9e7]",
+  },
+  dark: {
+    page: "bg-[#191816]",
+    side: "bg-[#22211f]",
+    line: "border-[#2e2c2a]",
+    ink: "bg-[#f2f1ef]",
+    soft: "bg-[#4a4744]",
+    faint: "bg-[#2e2c2a]",
+  },
+} as const;
+
+/** A small picture of the window in `theme`: System's is half paper, half charcoal. */
+function ThemePicture({ theme }: { theme: ThemeChoice }) {
+  if (theme === "system") {
+    return (
+      <span aria-hidden="true" className="flex h-[82px] overflow-hidden rounded-md border">
+        <SystemHalf palette={palettes.light} background={palettes.light.side} />
+        <SystemHalf palette={palettes.dark} background={palettes.dark.page} />
+      </span>
+    );
+  }
+  const palette = palettes[theme];
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("flex h-[82px] gap-2 rounded-md border p-2.5", palette.page, palette.line)}
+    >
+      <span className={cn("w-9 shrink-0 rounded-[4px] border", palette.side, palette.line)} />
+      <span className="flex min-w-0 flex-1 flex-col gap-1.5 pt-1">
+        <span className={cn("h-1.5 w-[58px] max-w-full rounded-[3px]", palette.ink)} />
+        <span className={cn("h-[5px] w-[84px] max-w-full rounded-[3px]", palette.soft)} />
+        <span className={cn("h-[5px] w-[68px] max-w-full rounded-[3px]", palette.faint)} />
+      </span>
+    </span>
+  );
+}
+
+function SystemHalf({
+  palette,
+  background,
+}: {
+  palette: (typeof palettes)[keyof typeof palettes];
+  background: string;
+}) {
+  return (
+    <span className={cn("flex min-w-0 flex-1 flex-col gap-[5px] p-2.5", background)}>
+      <span className={cn("h-1.5 w-[34px] max-w-full rounded-[3px]", palette.ink)} />
+      <span className={cn("h-[5px] w-12 max-w-full rounded-[3px]", palette.soft)} />
+    </span>
+  );
+}
+
+/**
+ * The Desktop group: on macOS, opening Zeke at login (which only the
+ * installed app can change) and keeping it running with its window
+ * closed, once the main process answers; everywhere, spellcheck in the
+ * message box.
+ */
+function DesktopSettings() {
+  const macOptions = useMacOptions();
+  const openAtLoginTitleId = useId();
+  const openAtLoginDescriptionId = useId();
+  const keepRunningTitleId = useId();
+  const keepRunningDescriptionId = useId();
+  const spellcheckTitleId = useId();
+  const spellcheckDescriptionId = useId();
+  const spellcheck = useComposerSpellcheck();
+  const view = macOptions.view;
+  const onMac = view !== undefined && view.applies;
+  return (
+    <>
+      <SettingsGroup label="Desktop">
+        {onMac ? (
+          <>
+            <SettingsRow
+              titleId={openAtLoginTitleId}
+              descriptionId={openAtLoginDescriptionId}
+              title="Launch Zeke when you log in"
+              description={
+                <>
+                  <p>So messages and notifications are there from the start.</p>
+                  {view.canChangeOpenAtLogin ? null : (
+                    <p>Only the installed app can open at login.</p>
+                  )}
+                </>
+              }
+            >
+              <Switch
+                aria-labelledby={openAtLoginTitleId}
+                aria-describedby={openAtLoginDescriptionId}
+                checked={view.openAtLogin}
+                disabled={!view.canChangeOpenAtLogin}
+                onCheckedChange={(open) => {
+                  void macOptions.act(() => window.zeke.setOpenAtLogin(open));
+                }}
+              />
+            </SettingsRow>
+            <SettingsRow
+              titleId={keepRunningTitleId}
+              descriptionId={keepRunningDescriptionId}
+              title="Keep Zeke running when the window is closed"
+              description="Notifications keep arriving. Quit from the Dock or with ⌘Q."
+            >
+              <Switch
+                aria-labelledby={keepRunningTitleId}
+                aria-describedby={keepRunningDescriptionId}
+                checked={view.keepRunning}
+                onCheckedChange={(on) => {
+                  void macOptions.act(() => window.zeke.setKeepRunning(on));
+                }}
+              />
+            </SettingsRow>
+          </>
+        ) : null}
+        <SettingsRow
+          titleId={spellcheckTitleId}
+          descriptionId={spellcheckDescriptionId}
+          title="Spellcheck in message composer"
+          description="Underlines misspelled words as you type."
+        >
+          <Switch
+            aria-labelledby={spellcheckTitleId}
+            aria-describedby={spellcheckDescriptionId}
+            checked={spellcheck}
+            onCheckedChange={setComposerSpellcheck}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      <Notice text={macOptions.notice} />
+    </>
+  );
+}

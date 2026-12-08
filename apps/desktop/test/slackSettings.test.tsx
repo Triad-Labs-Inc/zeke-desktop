@@ -120,7 +120,7 @@ async function openSlack(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: "Account menu" }));
   await user.click(await screen.findByRole("menuitem", { name: /^Settings/ }));
   const sections = await screen.findByRole("navigation", { name: "Settings sections" });
-  const group = within(sections).getByRole("list", { name: "Analytical Engine" });
+  const group = within(sections).getByRole("list", { name: "Workspace settings" });
   await user.click(within(group).getByRole("button", { name: "Slack" }));
   return screen.findByRole("main", { name: "Slack" });
 }
@@ -185,7 +185,7 @@ const expectFramedTable = (table: HTMLElement, card: string) => {
 };
 
 describe("Settings › Slack", () => {
-  it("lists Slack under the workspace's name, and connects from the card for an owner", async () => {
+  it("lists Slack under Workspace settings, and connects from the card for an owner", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("owner"),
@@ -195,7 +195,7 @@ describe("Settings › Slack", () => {
     render(<App />);
     const page = await openSlack(user);
     const sections = screen.getByRole("navigation", { name: "Settings sections" });
-    expect(within(sections).getByRole("heading", { name: "Analytical Engine" })).toBeDefined();
+    expect(within(sections).getByRole("heading", { name: "Workspace settings" })).toBeDefined();
     expect(
       within(sections).getByRole("button", { name: "Slack" }).getAttribute("aria-current"),
     ).toBe("page");

@@ -27,10 +27,11 @@ export interface SettingsSectionEntry {
   readonly description?: string;
   /**
    * `workspace` for a section of the selected workspace's, listed under
-   * its name and only while one is selected; the others are the app's.
+   * "Workspace settings" and only while one is selected; the others are
+   * the app's, listed under "App".
    */
   readonly group?: "workspace";
-  /** `wide` for a section whose content needs 760 pixels, not 600. */
+  /** `wide` for a section whose content needs 760 pixels, not the reading measure of 640. */
   readonly width?: "wide";
   /**
    * For a workspace section only some may change: whether someone of
@@ -46,7 +47,11 @@ export interface SettingsSectionEntry {
  * here and its content in `settings-page.tsx`.
  */
 const settingsSections = {
-  general: { label: "General", icon: SettingsIcon },
+  general: {
+    label: "General",
+    icon: SettingsIcon,
+    description: "Appearance and desktop behavior on this computer.",
+  },
   notifications: { label: "Notifications", icon: BellIcon },
   accounts: {
     label: "Accounts",
@@ -69,14 +74,6 @@ const settingsSections = {
     group: "workspace",
     width: "wide",
   },
-  emoji: {
-    label: "Emoji",
-    icon: SmileIcon,
-    description: "Your own emoji, for everyone in this workspace.",
-    group: "workspace",
-    // Guests use the emoji, in messages and reactions, but add none.
-    listedFor: canAddCustomEmoji,
-  },
   messages: {
     label: "Messages",
     icon: MessageSquareIcon,
@@ -84,6 +81,16 @@ const settingsSections = {
     group: "workspace",
     // Its settings, "Show link previews" and the storage, are owners' and admins'.
     listedFor: canChangeLinkPreviews,
+  },
+  emoji: {
+    label: "Emoji",
+    icon: SmileIcon,
+    description: "Your own emoji, for everyone in this workspace.",
+    group: "workspace",
+    // The emoji grid and the Slack import table need the room.
+    width: "wide",
+    // Guests use the emoji, in messages and reactions, but add none.
+    listedFor: canAddCustomEmoji,
   },
 } satisfies Record<string, SettingsSectionEntry>;
 
@@ -122,6 +129,24 @@ export const firstWorkspaceSectionFor = (role: WorkspaceRole): SettingsSection |
  * section: Updates' release notes. The list keeps the section selected.
  */
 export type SettingsSubpage = "release-notes";
+
+/**
+ * The section to show after Settings' own workspace switcher moved to a
+ * workspace where the person has `role`: the same section when it is
+ * listed for them there (an app section always is), else the first of
+ * that workspace's sections they see, else General.
+ */
+export const sectionAfterSwitch = (
+  section: SettingsSection,
+  role: WorkspaceRole,
+): SettingsSection => {
+  if (settingsSectionOf(section).group !== "workspace") {
+    return section;
+  }
+  return isWorkspaceSectionListed(section, role)
+    ? section
+    : (firstWorkspaceSectionFor(role) ?? "general");
+};
 
 /** The title of each section's own page, as its page and its button say it. */
 export const settingsSubpageLabels: Record<SettingsSubpage, string> = {

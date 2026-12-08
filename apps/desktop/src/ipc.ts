@@ -507,7 +507,7 @@ export const appearanceChannels = [IpcChannel.getAppearance, IpcChannel.setTheme
 
 export type AppearanceChannel = (typeof appearanceChannels)[number];
 
-/** The channels the window invokes for "On this Mac", like `accountsChannels`. */
+/** The channels the window invokes for Settings › General on macOS, like `accountsChannels`. */
 export const macOptionsChannels = [
   IpcChannel.getMacOptions,
   IpcChannel.setOpenAtLogin,
@@ -1615,7 +1615,7 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAppearanceChanged(listener: (view: AppearanceViewEncoded) => void): () => void;
 
-  /** "On this Mac": the login item, as macOS reports it, and keeping Zeke running. */
+  /** Settings › General on macOS: the login item, as macOS reports it, and keeping Zeke running. */
   getMacOptions(): Promise<MacOptionsViewEncoded>;
   /** Asks macOS to open Zeke at login, or not; only the installed app on macOS can. */
   setOpenAtLogin(open: boolean): Promise<MacOptionsViewEncoded>;

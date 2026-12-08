@@ -12,7 +12,7 @@ import {
 } from "../lib/sendQueueLine.ts";
 import type { SettingsSection } from "../lib/settingsSections.ts";
 import { updateBadgeOf, updateTitleOf } from "../lib/updates.ts";
-import { type AccountsController, shownAccountOf } from "../lib/useAccounts.ts";
+import { type AccountsController, accountStatusLabel, shownAccountOf } from "../lib/useAccounts.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -65,13 +65,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { UpdateDot } from "./update-dot.tsx";
 
 type Account = AccountsViewEncoded["accounts"][number];
-
-const statusLabel: Record<Account["status"], string> = {
-  "signed-in": "Signed in",
-  checking: "Checking…",
-  unreachable: "Server not reachable",
-  "signed-out": "Signed out",
-};
 
 /**
  * The rail's account menu: the button at its foot, with the active
@@ -590,7 +583,7 @@ function AccountRow({
             : "text-muted-foreground",
         )}
       >
-        {statusLabel[account.status]}
+        {accountStatusLabel[account.status]}
       </span>
       {canSwitch && !signedOut ? (
         isActive ? (

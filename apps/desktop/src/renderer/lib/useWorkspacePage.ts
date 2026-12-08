@@ -30,7 +30,7 @@ import {
   selectedChannelOf,
   type WorkspaceChannels,
 } from "./useChannels.ts";
-import type { AccountWorkspace } from "./workspaces.ts";
+import { type AccountWorkspace, entryKey } from "./workspaces.ts";
 import { pageFor, type WorkspacePage } from "./workspacePage.ts";
 
 export type { Location, Place } from "./navigationHistory.ts";
@@ -154,7 +154,7 @@ export interface WorkspacePageController {
 }
 
 const keyOf = (entry: AccountWorkspace | undefined) =>
-  entry === undefined ? null : `${entry.accountId}/${entry.workspace.id}`;
+  entry === undefined ? null : entryKey(entry);
 
 /** What the history reads of the workspace's channels (see `Screen`). */
 function screenOf(shown: WorkspaceChannels | undefined): Screen {

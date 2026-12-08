@@ -46,6 +46,12 @@ const sectionList = () => screen.getByRole("navigation", { name: "Settings secti
 /** The row of the section `name` in that list. */
 const row = (name: string) => within(sectionList()).getByRole("button", { name });
 
+/** Every section row, in both groups, leaving out the workspace card between them. */
+const sectionRows = () =>
+  within(sectionList())
+    .getAllByRole("list")
+    .flatMap((list) => within(list).getAllByRole("button"));
+
 describe("Opening and closing Settings", () => {
   it("opens at General with Ctrl+, and puts the focus on its title; pressing again keeps it open", async () => {
     stubZeke({ view: signedIn, workspaces: adaWorkspaces });
@@ -311,8 +317,8 @@ describe("The Settings sidebar", () => {
     const sidebar = screen.getByRole("complementary", { name: "Settings" });
     expect(within(sidebar).getByRole("button", { name: `Back to ${engine.name}` })).toBeTruthy();
     expect(within(sidebar).getByRole("heading", { name: "Settings" })).toBeTruthy();
-    const rows = within(sectionList()).getAllByRole("button");
-    // The app's sections, then the selected workspace's, under its name.
+    const rows = sectionRows();
+    // The app's sections, then the selected workspace's, under "Workspace settings".
     expect(rows.map((each) => each.textContent)).toEqual([
       "General",
       "Notifications",
@@ -321,10 +327,10 @@ describe("The Settings sidebar", () => {
       // An owner's or admin's: workspace management and deletion.
       "Workspace",
       "Slack",
-      // Everyone's but a guest's: the workspace's custom emoji.
-      "Emoji",
       // An owner's: the workspace's link previews.
       "Messages",
+      // Everyone's but a guest's: the workspace's custom emoji.
+      "Emoji",
     ]);
     expect(rows.map((each) => each.getAttribute("aria-current"))).toEqual([
       "page",
@@ -336,9 +342,12 @@ describe("The Settings sidebar", () => {
       null,
       null,
     ]);
-    expect(within(sectionList()).getByRole("list", { name: engine.name }).textContent).toBe(
-      "WorkspaceSlackEmojiMessages",
+    expect(within(sectionList()).getByRole("list", { name: "App" }).textContent).toBe(
+      "GeneralNotificationsAccountsUpdates",
     );
+    expect(
+      within(sectionList()).getByRole("list", { name: "Workspace settings" }).textContent,
+    ).toBe("WorkspaceSlackMessagesEmoji");
 
     await user.click(row("Accounts"));
     const page = await settingsPage("Accounts");
@@ -369,18 +378,19 @@ describe("The Settings sidebar", () => {
     expect(document.activeElement).toBe(row("Workspace"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Slack"));
+    // The workspace card between the groups is for Tab, not the arrows.
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Messages"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Emoji"));
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(row("Messages"));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(row("Messages"));
+    expect(document.activeElement).toBe(row("Emoji"));
     await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
-    expect(document.activeElement).toBe(row("Messages"));
+    expect(document.activeElement).toBe(row("Emoji"));
     await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
@@ -411,12 +421,18 @@ describe("Settings' General section", () => {
     expect(within(page).getByRole("region", { name: "Appearance" })).toBeTruthy();
     const group = within(page).getByRole("radiogroup", { name: "Theme" });
     const radios = within(group).getAllByRole("radio");
-    expect(radios.map((radio) => radio.textContent)).toEqual(["System", "Light", "Dark"]);
-    await waitFor(() =>
-      expect(
-        within(group).getByRole("radio", { name: "System" }).getAttribute("aria-checked"),
-      ).toBe("true"),
-    );
+    expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual([
+      "System",
+      "Light",
+      "Dark",
+    ]);
+    const system = within(group).getByRole("radio", { name: "System" });
+    await waitFor(() => expect(system.getAttribute("aria-checked")).toBe("true"));
+    // The chosen picture says Active; the others their quiet word.
+    expect(within(system).getByText("Active")).toBeTruthy();
+    expect(within(group).getByRole("radio", { name: "Light" }).textContent).toBe("LightPaper");
+    expect(within(group).getByRole("radio", { name: "Dark" }).textContent).toBe("DarkCharcoal");
+    expect(page.textContent).toContain("Appearance and desktop behavior on this computer.");
     expect(page.textContent).toContain("On this computer only.");
   });
 
@@ -432,6 +448,8 @@ describe("Settings' General section", () => {
     expect(zeke.appearanceCalls).toEqual([{ name: "setTheme", theme: "dark" }]);
     const dark = within(group).getByRole("radio", { name: "Dark" });
     await waitFor(() => expect(dark.getAttribute("aria-checked")).toBe("true"));
+    expect(within(dark).getByText("Active")).toBeTruthy();
+    expect(within(group).queryAllByText("Active")).toHaveLength(1);
 
     // Arrow keys wrap, as in any radio group: from Dark to System.
     dark.focus();
@@ -460,30 +478,35 @@ describe("Settings' General section", () => {
   });
 });
 
-/** Opens Settings at General and resolves to the "On this Mac" group, once drawn. */
+/** Opens Settings at General and resolves to the Desktop group, once its macOS rows are drawn. */
 const openMacGroup = async (zeke: ReturnType<typeof stubZeke>) => {
   act(() => zeke.pushOpenSettings("general"));
   const page = await settingsPage("General");
-  return within(page).findByRole("region", { name: "On this Mac" });
+  const group = await within(page).findByRole("region", { name: "Desktop" });
+  await within(group).findByRole("switch", { name: "Keep Zeke running when the window is closed" });
+  return group;
 };
 
-describe("Settings' On this Mac group", () => {
-  it("is not drawn off macOS", async () => {
+describe("Settings' Desktop group", () => {
+  it("shows only spellcheck off macOS", async () => {
     const zeke = stubZeke({ view: signedIn });
     render(<App />);
     act(() => zeke.pushOpenSettings("general"));
     const page = await settingsPage("General");
     await waitFor(() => expect(zeke.macOptionCalls).toContainEqual({ name: "getMacOptions" }));
-    expect(within(page).queryByRole("region", { name: "On this Mac" })).toBeNull();
-    expect(within(page).queryByRole("switch")).toBeNull();
+    const group = within(page).getByRole("region", { name: "Desktop" });
+    expect(within(group).getAllByRole("switch")).toHaveLength(1);
+    expect(
+      within(group).getByRole("switch", { name: "Spellcheck in message composer" }),
+    ).toBeTruthy();
   });
 
-  it("shows both switches on macOS, named after their rows and described by their lines", async () => {
+  it("shows the macOS switches, named after their rows and described by their lines", async () => {
     const zeke = stubZeke({ view: signedIn, macOptions: installedOnMac });
     render(<App />);
     const group = await openMacGroup(zeke);
 
-    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    const atLogin = within(group).getByRole("switch", { name: "Launch Zeke when you log in" });
     expect(atLogin.getAttribute("aria-checked")).toBe("false");
     expect(atLogin.hasAttribute("disabled")).toBe(false);
     expect(atLogin.getAttribute("aria-describedby")).not.toBeNull();
@@ -506,7 +529,7 @@ describe("Settings' On this Mac group", () => {
     render(<App />);
     const group = await openMacGroup(zeke);
 
-    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    const atLogin = within(group).getByRole("switch", { name: "Launch Zeke when you log in" });
     await user.click(atLogin);
     await waitFor(() => expect(atLogin.getAttribute("aria-checked")).toBe("true"));
     const keepRunning = within(group).getByRole("switch", {
@@ -529,7 +552,7 @@ describe("Settings' On this Mac group", () => {
     render(<App />);
     const group = await openMacGroup(zeke);
 
-    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    const atLogin = within(group).getByRole("switch", { name: "Launch Zeke when you log in" });
     expect(atLogin.hasAttribute("disabled")).toBe(true);
     expect(
       document.getElementById(atLogin.getAttribute("aria-describedby") ?? "")?.textContent,
@@ -556,7 +579,7 @@ describe("Settings' On this Mac group", () => {
     render(<App />);
     const group = await openMacGroup(zeke);
 
-    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    const atLogin = within(group).getByRole("switch", { name: "Launch Zeke when you log in" });
     await user.click(atLogin);
     expect((await screen.findByRole("alert")).textContent).toBe("macOS did not change this.");
     expect(atLogin.getAttribute("aria-checked")).toBe("false");
@@ -576,7 +599,7 @@ describe("Settings' On this Mac group", () => {
     act(() => zeke.pushMacOptions({ ...installedOnMac, openAtLogin: true }));
     expect(
       within(group)
-        .getByRole("switch", { name: "Open Zeke when you log in" })
+        .getByRole("switch", { name: "Launch Zeke when you log in" })
         .getAttribute("aria-checked"),
     ).toBe("true");
   });
@@ -597,7 +620,7 @@ describe("Settings' On this Mac group", () => {
     await waitFor(() => expect(failed).toHaveBeenCalled());
     await act(async () => {});
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(within(group).getByRole("switch", { name: "Open Zeke when you log in" })).toBeTruthy();
+    expect(within(group).getByRole("switch", { name: "Launch Zeke when you log in" })).toBeTruthy();
   });
 });
 

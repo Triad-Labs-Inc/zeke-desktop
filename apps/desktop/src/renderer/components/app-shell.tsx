@@ -84,7 +84,7 @@ export function AppShell() {
   const customEmoji = useCustomEmoji(selectedEntry?.workspace.name);
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settingsSidebar = useRef<HTMLElement>(null);
-  const settings = useSettings(workspaces.view, workspaceSidebar);
+  const settings = useSettings(workspaces, workspaceSidebar);
   // Every move in the workspace closes Settings, which covers its pages.
   const pages = useWorkspacePage(selectedEntry, channels, settings.close);
   // "Invite to Zeke" on someone only in Slack: the Invite page, where
@@ -244,6 +244,7 @@ export function AppShell() {
                   ref={settingsSidebar}
                   section={settingsSection}
                   settings={settings}
+                  accounts={accounts}
                   workspaces={workspaces}
                   updates={updates}
                 />

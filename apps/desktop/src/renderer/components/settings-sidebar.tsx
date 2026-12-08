@@ -7,30 +7,34 @@ import {
   settingsSectionOf,
 } from "../lib/settingsSections.ts";
 import { updateBadgeOf } from "../lib/updates.ts";
+import type { AccountsController } from "../lib/useAccounts.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { cn } from "../lib/utils.ts";
+import { SettingsWorkspaceSwitcher } from "./settings-workspace-switcher.tsx";
 import { pageButtonClass, sectionHeadingClass, sidebarBodyClass } from "./sidebar.tsx";
 import { UpdateDot } from "./update-dot.tsx";
 
 /**
  * The sidebar column while Settings is open, in place of the workspace's:
  * Back (to the workspace on screen), the "Settings" heading, and the list
- * of sections, which look like the sidebar's pages: the app's, then,
- * under the selected workspace's name, that workspace's (Slack, and
- * Messages for its owners and admins), shown only while a workspace is
- * selected. Updates carries the clay dot while
- * an update is ready or available. Tab reaches each row; the arrow keys,
- * Home and End move between them, across both groups. It fills the
- * sidebar column, which keeps the workspace's sidebar mounted, hidden,
- * beside it.
+ * of sections, which look like the sidebar's pages, in two groups: "App"
+ * (General, Notifications, Accounts, Updates), then, only while a
+ * workspace is selected, "Workspace settings": that workspace in a card
+ * that switches to another (`SettingsWorkspaceSwitcher`), and its sections
+ * its role lists (`workspacePermissions.ts`). Updates carries the clay dot
+ * while an update is ready or available. Tab reaches each row; the arrow
+ * keys, Home and End move between the section rows, across both groups.
+ * It fills the sidebar column, which keeps the workspace's sidebar
+ * mounted, hidden, beside it.
  */
 export function SettingsSidebar({
   ref,
   section,
   settings,
+  accounts,
   workspaces,
   updates,
 }: {
@@ -38,15 +42,18 @@ export function SettingsSidebar({
   /** The section on screen. */
   section: SettingsSection;
   settings: SettingsController;
+  /** For the workspace card's pictures and each account's sign-in. */
+  accounts: AccountsController;
   workspaces: WorkspacesController;
   updates: UpdatesController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const updateBadge = updateBadgeOf(updates.view);
+  const appGroupId = useId();
   const workspaceGroupId = useId();
   return (
     <aside ref={ref} tabIndex={-1} aria-label="Settings" className={sidebarBodyClass}>
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-2">
         <button
           type="button"
           onClick={settings.close}
@@ -66,7 +73,10 @@ export function SettingsSidebar({
         className="flex min-h-0 flex-col overflow-y-auto"
         onKeyDown={moveBetweenRows}
       >
-        <ul className="flex flex-col gap-0.5">
+        <h3 id={appGroupId} className={cn(sectionHeadingClass, "px-2 pb-1.5")}>
+          App
+        </h3>
+        <ul aria-labelledby={appGroupId} className="flex flex-col gap-0.5">
           {settingsSectionIds
             .filter((id) => settingsSectionOf(id).group === undefined)
             .map((id) => (
@@ -81,13 +91,16 @@ export function SettingsSidebar({
         </ul>
         {selected === undefined ? null : (
           <>
-            <h3
-              id={workspaceGroupId}
-              className={cn(sectionHeadingClass, "truncate px-2 pt-4 pb-1.5")}
-            >
-              {selected.workspace.name}
+            <div aria-hidden="true" className="mx-2 my-3.5 h-px shrink-0 bg-sidebar-border" />
+            <h3 id={workspaceGroupId} className={cn(sectionHeadingClass, "px-2 pb-1.5")}>
+              Workspace settings
             </h3>
-            <ul aria-labelledby={workspaceGroupId} className="flex flex-col gap-0.5">
+            <SettingsWorkspaceSwitcher
+              accounts={accounts}
+              workspaces={workspaces}
+              settings={settings}
+            />
+            <ul aria-labelledby={workspaceGroupId} className="mt-1.5 flex flex-col gap-0.5">
               {settingsSectionIds
                 .filter(
                   (id) =>
@@ -129,6 +142,7 @@ function SectionRow({
       <button
         type="button"
         aria-current={current ? "page" : undefined}
+        data-section-row=""
         onClick={() => settings.open(id)}
         className={pageButtonClass}
       >
@@ -161,9 +175,13 @@ function rowAfterKey(key: string, current: number, count: number): number | unde
   }
 }
 
-/** ArrowUp and ArrowDown move the focus to the row above or below; Home and End to the ends. */
+/**
+ * ArrowUp and ArrowDown move the focus to the section row above or below;
+ * Home and End to the ends. The workspace card between the groups is
+ * reached with Tab, not these keys.
+ */
 function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
-  const rows = [...event.currentTarget.querySelectorAll("button")];
+  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-section-row]")];
   const current = rows.findIndex((row) => row === document.activeElement);
   const next = current === -1 ? undefined : rowAfterKey(event.key, current, rows.length);
   if (next === undefined) {
