@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { HealthReportEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,26 +22,36 @@ afterEach(() => {
 });
 
 describe("AppShell", () => {
-  it("offers sign-in when no account is signed in", async () => {
+  it("shows the onboarding canvas, not an empty rail and sidebar, when no account is signed in", async () => {
     stubZeke();
     render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1, name: "Zeke" })).toBeTruthy();
-    expect(screen.getByText("No workspace yet")).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Workspace" })).toBeNull();
+    expect(screen.queryByText("No workspace yet")).toBeNull();
+    // The strip on top moves the window, clear of the traffic lights.
+    expect(document.querySelector(".window-drag")?.className).toContain("h-10");
   });
 
   it("waits quietly for the workspaces once an account is signed in", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     render(<App />);
 
-    const user = userEvent.setup();
-    const page = await openAccountsSettings(user);
-    expect(await within(page).findByText("ada@test.invalid")).toBeTruthy();
-    await user.keyboard("{Escape}");
+    expect((await screen.findByRole("status")).textContent).toBe("Loading your workspaces…");
+    expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
+    // Nothing in the corner while loading, so a usual launch flashes nothing.
+    expect(screen.queryByRole("button", { name: "Account menu" })).toBeNull();
+  });
 
-    expect(screen.getByRole("status").textContent).toBe("Loading your workspaces…");
-    expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();
+  it("keeps Settings in reach from the canvas's corner", async () => {
+    stubZeke();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "Continue with Google" });
+    const page = await openAccountsSettings(user);
+    expect(page.textContent).toContain("No accounts yet.");
   });
 
   it("opens App status with the report, and Escape closes it back to the trigger", async () => {

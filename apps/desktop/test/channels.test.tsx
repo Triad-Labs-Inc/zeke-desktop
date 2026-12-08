@@ -132,6 +132,8 @@ const membersView: MembersViewEncoded = {
 };
 
 const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
+// The shell mounts once the main process has answered with the accounts.
+const findSidebar = () => screen.findByRole("complementary", { name: "Workspace" });
 const channelList = () => within(sidebar()).getByRole("list", { name: "Channels" });
 
 describe("The sidebar's channels", () => {
@@ -163,7 +165,7 @@ describe("The sidebar's channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Members" }));
+    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
     await user.click(within(channelList()).getByRole("button", { name: "design" }));
     expect(zeke.channelCalls).toEqual([
       // The Members page loads the people the person may message.
@@ -187,7 +189,7 @@ describe("The sidebar's channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    expect(await within(sidebar()).findByText("Loading channels…")).toBeTruthy();
+    expect(await within(await findSidebar()).findByText("Loading channels…")).toBeTruthy();
     act(() => zeke.pushChannels(channelsView(general, { status: "unreachable" })));
     expect(within(channelList()).getAllByRole("button")).toHaveLength(3);
     expect(within(sidebar()).getByText("Zeke could not load the channels.")).toBeTruthy();
@@ -222,7 +224,7 @@ describe("The sidebar's channels", () => {
       },
     });
     render(<App />);
-    expect(await within(sidebar()).findByText("Loading channels…")).toBeTruthy();
+    expect(await within(await findSidebar()).findByText("Loading channels…")).toBeTruthy();
     expect(within(sidebar()).queryByRole("button", { name: "design" })).toBeNull();
   });
 });
@@ -466,7 +468,9 @@ const slackView = (connected: boolean): SlackViewEncoded => ({
 
 /** Opens the Create channel dialog from the sidebar. */
 const openCreate = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(await within(sidebar()).findByRole("button", { name: "Create channel" }));
+  await user.click(
+    await within(await findSidebar()).findByRole("button", { name: "Create channel" }),
+  );
   return screen.findByRole("dialog", { name: "Create channel" });
 };
 
@@ -496,7 +500,7 @@ describe("Create channel", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Members" }));
+    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
     const dialog = await openCreate(user);
     const field = within(dialog).getByRole("textbox", { name: "Channel name" });
     await user.type(field, "Big Ideas");
@@ -600,7 +604,9 @@ describe("Browse channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Browse channels" }));
+    await user.click(
+      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
     expect(zeke.channelCalls).toEqual([
       { name: "browseChannels", arguments: [adaAccount.id, engineId] },
@@ -632,7 +638,9 @@ describe("Browse channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Browse channels" }));
+    await user.click(
+      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
     await user.click(await within(dialog).findByRole("button", { name: "Open #design" }));
     expect(zeke.channelCalls.at(-1)).toEqual({
@@ -651,7 +659,9 @@ describe("Browse channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Browse channels" }));
+    await user.click(
+      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
     expect(within(dialog).getByRole("status").textContent).toBe("Loading the channels…");
     act(() =>

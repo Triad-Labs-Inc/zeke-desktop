@@ -151,6 +151,8 @@ const live = (online: ReadonlyArray<string>): LiveViewEncoded => ({
 });
 
 const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
+// The shell mounts once the main process has answered with the accounts.
+const findSidebar = () => screen.findByRole("complementary", { name: "Workspace" });
 const directMessages = () => within(sidebar()).getByRole("list", { name: "Direct messages" });
 const header = () => within(screen.getByRole("main")).getByRole("banner");
 /** A button in the page's header, once the page has drawn it. */
@@ -217,7 +219,9 @@ describe("The sidebar's direct messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Grace Hopper" }));
+    await user.click(
+      await within(await findSidebar()).findByRole("button", { name: "Grace Hopper" }),
+    );
     expect(zeke.channelCalls).toEqual([
       { name: "selectChannel", arguments: [adaAccount.id, engineId, withGrace.id] },
     ]);
@@ -239,7 +243,9 @@ describe("The sidebar's direct messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Browse channels" }));
+    await user.click(
+      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
     const list = within(dialog).getByRole("list", { name: "Public channels" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
@@ -249,7 +255,7 @@ describe("The sidebar's direct messages", () => {
 
 /** Opens New message from the sidebar. */
 const openNewMessage = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(await within(sidebar()).findByRole("button", { name: "New message" }));
+  await user.click(await within(await findSidebar()).findByRole("button", { name: "New message" }));
   return screen.findByRole("dialog", { name: "New message" });
 };
 
@@ -266,7 +272,7 @@ describe("New message", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Members" }));
+    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
     const dialog = await openNewMessage(user);
     expect(zeke.channelCalls.at(-1)).toEqual({
       name: "loadConversationCandidates",
@@ -359,7 +365,7 @@ describe("New message", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const trigger = await within(sidebar()).findByRole("button", { name: "New message" });
+    const trigger = await within(await findSidebar()).findByRole("button", { name: "New message" });
     trigger.focus();
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", { name: "New message" });
@@ -412,7 +418,7 @@ describe("Message beside a person", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Members" }));
+    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
     const message = await screen.findByRole("button", { name: "Message Grace Hopper" });
     expect(zeke.channelCalls[0]).toEqual({
       name: "loadConversationCandidates",

@@ -75,7 +75,7 @@ describe("The join dialog", () => {
     const dialog = await screen.findByRole("dialog", { name: "Join Compilers as a member" });
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();
     expect(dialog.textContent).toContain("You will join as Ada Lovelace (ada@test.invalid).");
-    await user.click(within(dialog).getByRole("button", { name: "Join" }));
+    await user.click(within(dialog).getByRole("button", { name: "Join workspace" }));
     expect(zeke.joinCalls).toEqual([{ name: "joinWorkspace", arguments: [adaAccount.id] }]);
   });
 
@@ -102,7 +102,7 @@ describe("The join dialog", () => {
         .map((radio) => radio.getAttribute("aria-checked")),
     ).toEqual(["false", "true"]);
     await user.click(within(group).getByText("Ada Lovelace"));
-    await user.click(within(dialog).getByRole("button", { name: "Join" }));
+    await user.click(within(dialog).getByRole("button", { name: "Join workspace" }));
     expect(zeke.joinCalls).toEqual([{ name: "joinWorkspace", arguments: [adaAccount.id] }]);
   });
 
@@ -115,7 +115,7 @@ describe("The join dialog", () => {
     render(<App />);
     const dialog = await screen.findByRole("dialog", { name: "Join Compilers as a member" });
     expect(within(dialog).getByRole("status").textContent).toBe("Joining…");
-    const join = within(dialog).getByRole("button", { name: "Join" });
+    const join = within(dialog).getByRole("button", { name: "Join workspace" });
     expect(join.hasAttribute("disabled") || join.hasAttribute("data-disabled")).toBe(true);
     const problem = "Zeke could not reach the server. Check your connection, then try again.";
     act(() => zeke.pushJoin({ ...inviteIn("ready"), notice: problem }));
@@ -209,31 +209,70 @@ describe("The join dialog", () => {
 });
 
 describe("An invite before signing in", () => {
-  it("keeps the invite through the sign-in, then offers to join", async () => {
+  it("shows the invite as the canvas's card, with no rail, and keeps it through the sign-in", async () => {
     const zeke = stubZeke({ view: emptyView, join: inviteIn("sign-in-first") });
     const user = userEvent.setup();
     render(<App />);
-    const dialog = await screen.findByRole("dialog", { name: "Join Compilers" });
-    expect(dialog.textContent).toContain(
-      "Sign in to join as a member. Zeke keeps this invite while you sign in, so you will not need the link again.",
+    const card = await screen.findByRole("region", { name: "Join Compilers" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Zeke" })).toBeNull();
+    expect(card.textContent).toContain(
+      "You are invited to join as a member. Zeke keeps this invite while you sign in, so you will not need the link again.",
     );
-    await user.click(within(dialog).getByRole("button", { name: "Sign in with Google" }));
+    await user.click(within(card).getByRole("button", { name: "Continue with Google to join" }));
     expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
 
-    // The browser is open: the dialog offers the pasted sign-in code too.
+    // The browser is open: the card is the wait, still naming the workspace.
     act(() => zeke.push({ ...emptyView, signIn: "waiting" }));
-    expect(await within(dialog).findByRole("textbox", { name: "Paste code" })).toBeTruthy();
+    expect(await screen.findByRole("textbox", { name: "Paste code" })).toBeTruthy();
+    expect(screen.getByText("Joining Compilers as a member")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Re-open browser" })).toBeTruthy();
     expect(zeke.joinCalls).toEqual([]);
 
-    // Signed in: the main process sends the same invite, now ready.
+    // Signed in, with no workspace yet: the main process sends the same invite, now ready.
     act(() => {
       zeke.push(oneAccount);
       zeke.pushWorkspaces(noWorkspaces);
       zeke.pushJoin(inviteIn("ready"));
     });
-    const ready = await screen.findByRole("dialog", { name: "Join Compilers as a member" });
-    await user.click(within(ready).getByRole("button", { name: "Join" }));
+    const ready = await screen.findByRole("region", { name: "Join Compilers as a member" });
+    await user.click(within(ready).getByRole("button", { name: "Join workspace" }));
     expect(zeke.joinCalls).toEqual([{ name: "joinWorkspace", arguments: [adaAccount.id] }]);
+  });
+
+  it("forgets the invite with Not now, back to sign-in", async () => {
+    const zeke = stubZeke({
+      view: emptyView,
+      join: inviteIn("sign-in-first"),
+      answerJoin: { dismissInvite: emptyJoin },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByRole("region", { name: "Join Compilers" });
+    await user.click(within(card).getByRole("button", { name: "Not now" }));
+    expect(zeke.joinCalls).toEqual([{ name: "dismissInvite", arguments: [] }]);
+    expect(await screen.findByRole("heading", { name: "Sign in to Zeke" })).toBeTruthy();
+  });
+
+  it("never traps a sign-in through an invite on Choose where to start", async () => {
+    const zeke = stubZeke({ view: emptyView, join: inviteIn("sign-in-first") });
+    render(<App />);
+    await screen.findByRole("region", { name: "Join Compilers" });
+    act(() => zeke.push({ ...emptyView, signIn: "waiting" }));
+    act(() => {
+      zeke.push(oneAccount);
+      zeke.pushWorkspaces({
+        ...emptyWorkspaces,
+        accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine, compilers] }],
+        selected: { accountId: adaAccount.id, workspaceId: engine.id },
+      });
+      zeke.pushJoin(inviteIn("ready"));
+    });
+    // The workspace shows, with the join dialog over it.
+    const dialog = await screen.findByRole("dialog", { name: "Join Compilers as a member" });
+    expect(within(dialog).getByRole("button", { name: "Join workspace" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Choose where to start" })).toBeNull();
+    expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
   });
 
   it("asks to check again, not to sign in, while an account is not confirmed", async () => {
@@ -243,10 +282,50 @@ describe("An invite before signing in", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const dialog = await screen.findByRole("dialog", { name: "Join Compilers" });
-    expect(within(dialog).queryByRole("button", { name: "Sign in with Google" })).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "Check again" }));
+    const card = await screen.findByRole("region", { name: "Join Compilers" });
+    expect(within(card).queryByRole("button", { name: "Continue with Google to join" })).toBeNull();
+    await user.click(within(card).getByRole("button", { name: "Check again" }));
     expect(zeke.calls).toEqual([{ name: "checkAccounts" }]);
+  });
+});
+
+describe("An invite with no workspace on screen", () => {
+  it("offers a choice of account on the canvas's card when several are signed in", async () => {
+    const zeke = stubZeke({
+      view: twoAccounts,
+      workspaces: noWorkspaces,
+      join: inviteIn("ready"),
+      answerJoin: { dismissInvite: emptyJoin },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByRole("region", { name: "Join Compilers as a member" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const group = within(card).getByRole("radiogroup", { name: "Join with" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(2);
+    await user.click(within(group).getByText("Grace Hopper"));
+    await user.click(within(card).getByRole("button", { name: "Join workspace" }));
+    expect(zeke.joinCalls).toEqual([{ name: "joinWorkspace", arguments: [grace.id] }]);
+  });
+
+  it.each([
+    {
+      status: "not-valid",
+      role: "alert",
+      text: "This invite does not work any more. Ask for a new one.",
+    },
+    { status: "checking", role: "status", text: "Checking the invite…" },
+    {
+      status: "unreachable",
+      role: "alert",
+      text: "Zeke could not reach the server to check this invite.",
+    },
+  ] as const)("says $status calmly on the card, never the create screen", async (each) => {
+    stubZeke({ view: oneAccount, workspaces: noWorkspaces, join: inviteIn(each.status) });
+    render(<App />);
+    const card = await screen.findByRole("region", { name: "Join a workspace" });
+    expect(within(card).getByRole(each.role).textContent).toBe(each.text);
+    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
   });
 });
 
@@ -263,14 +342,16 @@ describe("Join with a code", () => {
     await user.click(
       within(screen.getByRole("main")).getByRole("button", { name: "Join with a code" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "Join with a code" });
-    const field = within(dialog).getByRole("textbox", { name: "Invite link or code" });
+    // No workspace on screen: the canvas's card, not a dialog.
+    const card = await screen.findByRole("region", { name: "Join with a code" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const field = within(card).getByRole("textbox", { name: "Invite link or code" });
     expect(field.getAttribute("maxlength")).toBe("2048");
     await user.type(field, "http://localhost:1337/invite#abc{Enter}");
     expect(zeke.joinCalls).toEqual([
       { name: "pasteInviteCode", arguments: ["http://localhost:1337/invite#abc"] },
     ]);
-    expect(await screen.findByRole("dialog", { name: "Join a workspace" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Join a workspace" })).toBeTruthy();
   });
 
   it("is offered in the rail, shows a problem beside the field, and Cancel sends nothing more", async () => {
@@ -306,7 +387,7 @@ describe("Join with a code", () => {
   it("is not in the rail while nobody is signed in", async () => {
     stubZeke({ view: emptyView });
     render(<App />);
-    await screen.findByRole("button", { name: "Sign in with Google" });
+    await screen.findByRole("button", { name: "Continue with Google" });
     expect(screen.queryByRole("button", { name: "Join with a code" })).toBeNull();
   });
 });
