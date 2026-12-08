@@ -95,9 +95,9 @@ export function AppShell() {
   const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
-  // In DMs the list of direct messages takes the sidebar's column, at its
-  // own width, as the Inbox's items do in the Inbox; Home (both Chats and
-  // Threads) and Settings keep the width the person dragged to.
+  // In DMs and Inbox the directory manages its own horizontal padding, while
+  // keeping the exact same user-resizable `sidebarWidth` across every place
+  // (Home Chats & Threads, DMs, Inbox, and Settings) so nothing jumps.
   const directoryColumn = !settingsOpen && pages.directory !== null;
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
@@ -220,7 +220,7 @@ export function AppShell() {
             />
             <div
               className={directoryColumn ? directoryColumnClass : sidebarColumnClass}
-              style={directoryColumn ? undefined : { width: sidebarWidth.width }}
+              style={{ width: sidebarWidth.width }}
             >
               <Sidebar
                 ref={workspaceSidebar}
@@ -245,8 +245,8 @@ export function AppShell() {
                 />
               ) : null}
               <SidebarFoot
-                // The DMs column has no side padding of its own; Home's and
-                // Settings' do, which the foot's hairline runs through.
+                // Directory columns (DMs and Inbox) have no side padding of
+                // their own; Home's and Settings' do, which the foot's hairline runs through.
                 className={directoryColumn ? "px-2" : "-mx-2 px-2"}
                 entry={selectedEntry}
                 live={live}
@@ -260,7 +260,7 @@ export function AppShell() {
                     : settingsSidebar.current
                 }
               />
-              {directoryColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
+              <SidebarResizer sidebar={sidebarWidth} />
             </div>
             <div hidden={settingsOpen} className="flex min-w-0 flex-1">
               {/* Its own state, so an upload's progress renders only the message boxes. */}

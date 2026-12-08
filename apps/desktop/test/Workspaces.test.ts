@@ -566,6 +566,167 @@ describe("Create and rename", () => {
     }),
   );
 
+  it.effect(
+    "renames optimistically while PATCH is in flight, and rolls back with a notice on failure",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine } = signedInWorld();
+        yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+          Effect.gen(function* () {
+            const held = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+            const renaming = yield* Effect.forkChild(
+              workspaces.rename(ada.id, engine, "Babbage Labs"),
+            );
+            yield* waitForWorkspaces(() => held.held() === 1);
+            // Updated immediately before the server responds.
+            assert.strictEqual(
+              (yield* workspaces.view).accounts[0]?.workspaces[0]?.name,
+              "Babbage Labs",
+            );
+            held.release();
+            yield* Fiber.join(renaming);
+            assert.strictEqual(
+              (yield* workspaces.view).accounts[0]?.workspaces[0]?.name,
+              "Babbage Labs",
+            );
+            assert.isNull((yield* workspaces.view).notice);
+
+            // Now fail the server: optimistic name rolls back to "Babbage Labs" with a notice.
+            const failHold = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+            const failing = yield* Effect.forkChild(
+              workspaces.rename(ada.id, engine, "Broken Name"),
+            );
+            yield* waitForWorkspaces(() => failHold.held() === 1);
+            assert.strictEqual(
+              (yield* workspaces.view).accounts[0]?.workspaces[0]?.name,
+              "Broken Name",
+            );
+            failHold.release("fail");
+            yield* Fiber.join(failing);
+            const after = yield* workspaces.view;
+            assert.strictEqual(after.accounts[0]?.workspaces[0]?.name, "Babbage Labs");
+            assert.strictEqual(after.notice, notices.unreachable);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "serializes rapid overlapping renames, reconciles without clobbering concurrent fields, and clears stale notices",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine } = signedInWorld();
+        yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+          Effect.gen(function* () {
+            const firstHold = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+            const first = yield* Effect.forkChild(workspaces.rename(ada.id, engine, "Step One"));
+            yield* waitForWorkspaces(() => firstHold.held() === 1);
+            assert.strictEqual(
+              (yield* workspaces.view).accounts[0]?.workspaces[0]?.name,
+              "Step One",
+            );
+
+            // Second rename starts while first is still on the wire.
+            const second = yield* Effect.forkChild(workspaces.rename(ada.id, engine, "Step Two"));
+            yield* waitForWorkspaces(
+              (view) => view.accounts[0]?.workspaces[0]?.name === "Step Two",
+            );
+
+            // First succeeds (server now holds "Step One"), second starts and is held.
+            const secondHold = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+            firstHold.release();
+            yield* Fiber.join(first);
+            yield* waitForWorkspaces(() => secondHold.held() === 1);
+
+            // Meanwhile, another field (`linkPreviews`) changes and is confirmed on the workspace.
+            yield* workspaces.setLinkPreviews(ada.id, engine, false);
+            assert.strictEqual(
+              (yield* workspaces.view).accounts[0]?.workspaces[0]?.linkPreviews,
+              false,
+            );
+
+            // Second rename fails: name rolls back to "Step One" without clobbering `linkPreviews: false`.
+            secondHold.release("fail");
+            yield* Fiber.join(second);
+            const afterFail = yield* workspaces.view;
+            assert.strictEqual(afterFail.accounts[0]?.workspaces[0]?.name, "Step One");
+            assert.strictEqual(afterFail.accounts[0]?.workspaces[0]?.linkPreviews, false);
+            assert.strictEqual(afterFail.notice, notices.unreachable);
+
+            // Now first rename fails while a second rename is queued and succeeds: no stale notice remains.
+            const failFirstHold = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+            const third = yield* Effect.forkChild(workspaces.rename(ada.id, engine, "Flaky Name"));
+            yield* waitForWorkspaces(() => failFirstHold.held() === 1);
+            const fourth = yield* Effect.forkChild(workspaces.rename(ada.id, engine, "Final Name"));
+            yield* waitForWorkspaces(
+              (view) => view.accounts[0]?.workspaces[0]?.name === "Final Name",
+            );
+            failFirstHold.release("fail");
+            yield* Fiber.join(third);
+            yield* Fiber.join(fourth);
+            const afterRecover = yield* workspaces.view;
+            assert.strictEqual(afterRecover.accounts[0]?.workspaces[0]?.name, "Final Name");
+            assert.isNull(afterRecover.notice);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "restarts a dropped in-flight workspace list load after optimistic rename settles",
+    () =>
+      Effect.gen(function* () {
+        for (const outcome of ["succeeds", "fails"] as const) {
+          const { world, adaToken, engine } = signedInWorld();
+          yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+            Effect.gen(function* () {
+              // Start a background list refresh and hold its GET response.
+              const heldGet = holdRequests(world, "/api/workspaces", {
+                count: 1,
+                token: adaToken,
+              });
+              const refreshing = yield* Effect.forkChild(workspaces.refresh);
+              yield* waitForWorkspaces(() => heldGet.held() === 1);
+
+              // Server gains a second workspace after the held GET was issued.
+              world.server.addWorkspace("New Workspace", [[ada, "member"]]);
+
+              // Optimistic rename drops the in-flight GET; when PATCH settles, a fresh GET runs.
+              const heldPatch = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+              const renaming = yield* Effect.forkChild(
+                workspaces.rename(ada.id, engine, "Renamed Engine"),
+              );
+              yield* waitForWorkspaces(() => heldPatch.held() === 1);
+              heldGet.release();
+              yield* Fiber.join(refreshing);
+
+              if (outcome === "fails") {
+                heldPatch.release("fail");
+              } else {
+                heldPatch.release();
+              }
+              yield* Fiber.join(renaming);
+
+              // Fresh list load brings in "New Workspace" either way.
+              const settled = yield* waitForWorkspaces(
+                (view) =>
+                  (view.accounts[0]?.workspaces.some(
+                    (workspace) => workspace.name === "New Workspace",
+                  ) ??
+                    false) &&
+                  noneLoading(view),
+              );
+              assert.strictEqual(
+                settled.accounts[0]?.workspaces.find((workspace) => workspace.id === engine)?.name,
+                outcome === "succeeds" ? "Renamed Engine" : "Analytical Engine",
+                outcome,
+              );
+            }),
+          );
+        }
+      }),
+  );
+
   it.effect("says plainly why a create or rename failed, and clears it on the next action", () =>
     Effect.gen(function* () {
       const { world, engine, compilers } = signedInWorld();

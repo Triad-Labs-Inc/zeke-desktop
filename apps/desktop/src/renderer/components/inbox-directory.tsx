@@ -22,7 +22,7 @@ import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.t
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
- * The Inbox, in the sidebar's place at the DMs list's width: "Inbox" with
+ * The Inbox, in the sidebar's place at the sidebar's width: "Inbox" with
  * the Unreads switch and Mark all read, the filter (All, Mentions,
  * Threads, Reactions), a quiet line while notifications are paused, then
  * each item, newest first, as a card (`PagedDirectory`). Picking one opens it beside the list
@@ -88,6 +88,7 @@ export function InboxDirectory({
         <>
           <SegmentedControl
             aria-label="Show in Inbox"
+            className="flex min-w-0"
             value={filter}
             onValueChange={(next) => {
               if (next !== null && isInboxFilter(next)) {
@@ -96,7 +97,11 @@ export function InboxDirectory({
             }}
           >
             {inboxFilterValues.map((value) => (
-              <SegmentedControlItem key={value} value={value} className="px-1.5 text-[12.5px]">
+              <SegmentedControlItem
+                key={value}
+                value={value}
+                className="min-w-0 flex-auto truncate px-1 text-[11.5px]"
+              >
                 {inboxFilterLabels[value]}
               </SegmentedControlItem>
             ))}

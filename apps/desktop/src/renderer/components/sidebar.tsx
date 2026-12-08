@@ -60,7 +60,6 @@ import {
 } from "./ui/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { HomeViewSwitch, ThreadsDirectory } from "./threads-directory.tsx";
-import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
  * The look of a page in the sidebar: Members, each channel, and the
@@ -84,12 +83,12 @@ export const sidebarColumnClass =
   "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
 
 /**
- * The column in the DMs place, where the list of direct messages
- * (`DmsDirectory`) takes the sidebar's place, and in the Inbox
- * (`InboxDirectory`): 320 wide, with no resize and its own padding.
+ * The column in the DMs place (`DmsDirectory`) and the Inbox
+ * (`InboxDirectory`): shares the same user-resizable width as Home and
+ * Settings (`useSidebarWidth`), with its own horizontal padding.
  */
 export const directoryColumnClass =
-  "relative flex w-80 shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar pb-3.5";
+  "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar pb-3.5";
 
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
 export const sidebarBodyClass =
@@ -108,21 +107,18 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
 };
 
 /**
- * The workspace's sidebar: the selected workspace's name, with Rename for
- * its owner, then the rail's place. In Home: Chats | Threads, the view
- * menu ("View options") and New message, then Members and four sections
- * that collapse (Shared channels, Favorites, Channels, Direct messages;
- * see `sidebarSections.ts` for what goes where). In DMs, the list of
- * direct messages (`DmsDirectory`) in place of all of it, in the Inbox
- * its items (`InboxDirectory`), and in Home's Threads view, the followed
- * threads (`ThreadsDirectory`). An unread row's name is semibold, and a count shows beside it
- * as `ChannelLabel` and `ConversationLabel` say; a muted one is grey.
- * "Reconnecting…" shows under it, at the column's foot (`SidebarFoot`).
- * When Rename's dialog closes after its button has gone, the sidebar
- * itself takes focus; see
- * `RenameWorkspaceButton` for the rest. `ref` is the sidebar, which also
- * takes the focus when Settings closes and what had it is gone. While
- * Settings is open it stays mounted, `hidden`, so nothing in it is lost.
+ * The workspace's sidebar: the selected workspace's name, then the rail's
+ * place. In Home: Chats | Threads, the view menu ("View options") and New
+ * message, then Members and four sections that collapse (Shared channels,
+ * Favorites, Channels, Direct messages; see `sidebarSections.ts` for what
+ * goes where). In DMs, the list of direct messages (`DmsDirectory`) in
+ * place of all of it, in the Inbox its items (`InboxDirectory`), and in
+ * Home's Threads view, the followed threads (`ThreadsDirectory`). An unread
+ * row's name is semibold, and a count shows beside it as `ChannelLabel` and
+ * `ConversationLabel` say; a muted one is grey. "Reconnecting…" shows under
+ * it, at the column's foot (`SidebarFoot`). `ref` is the sidebar, which
+ * takes focus when Settings closes and what had it is gone. While Settings
+ * is open it stays mounted, `hidden`, so nothing in it is lost.
  */
 export function Sidebar({
   ref: sidebar,
@@ -152,7 +148,6 @@ export function Sidebar({
   notificationSettings: NotificationSettingsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
-  const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
   if (selected !== undefined && pages.directory === "dms") {
     return (
       <aside
@@ -211,11 +206,6 @@ export function Sidebar({
             {selected.workspace.name}
           </h2>
         )}
-        <RenameWorkspaceButton
-          entry={ownedSelection}
-          workspaces={workspaces}
-          focusWhenGone={() => sidebar.current}
-        />
       </div>
       {selected === undefined ? null : (
         <HomeSidebar
@@ -439,7 +429,10 @@ function HomeChatsNav({
           </p>
         </div>
       ) : null}
-      <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
+      <nav
+        aria-label="Workspace pages"
+        className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+      >
         <ul className="flex flex-col gap-0.5">
           <li>
             <button

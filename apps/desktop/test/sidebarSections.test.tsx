@@ -125,20 +125,41 @@ describe("sidebarSections", () => {
     ]);
   });
 
-  it("keeps every unread direct message, past the cap if need be, and the one on screen", () => {
+  it("keeps every unread direct message, past the cap if need be, and counts the selected DM toward the cap", () => {
     const unread = Object.fromEntries(
       ["d-p1", "d-p2", "d-p3"].map((id) => [id, { unreadCount: 1 }]),
     );
     const { directMessages } = idsBy(sectionsOf(twelve, { unread, cap: 4, selectedId: "d-p4" }));
-    // The three unread, the one on screen, and one read one to fill the cap.
-    expect(directMessages).toEqual(["d-p12", "d-p4", "d-p3", "d-p2", "d-p1"]);
+    // Three unread plus the selected read DM fill the cap of 4 without popping a 5th row in.
+    expect(directMessages).toEqual(["d-p4", "d-p3", "d-p2", "d-p1"]);
     const many = Object.fromEntries(twelve.map((each) => [each.id, { unreadCount: 2 }]));
     expect(idsBy(sectionsOf(twelve, { unread: many })).directMessages).toHaveLength(12);
   });
 
-  it("caps by the ids it keeps, the selected one counting outside the cap", () => {
+  it("never pops a 9th DM row in or out when switching between a channel and a top-8 DM", () => {
+    const withNotes = [notes, ...twelve];
+    const onChannel = idsBy(sectionsOf(withNotes, { selectedId: "general" })).directMessages;
+    const onTopDm = idsBy(sectionsOf(withNotes, { selectedId: "d-p12" })).directMessages;
+    const onEighthDm = idsBy(sectionsOf(withNotes, { selectedId: "d-p5" })).directMessages;
+    const onNotes = idsBy(sectionsOf(withNotes, { selectedId: "d-notes" })).directMessages;
+    expect(onChannel).toHaveLength(9); // notes + 8 DMs
+    expect(onTopDm).toEqual(onChannel);
+    expect(onEighthDm).toEqual(onChannel);
+    expect(onNotes).toEqual(onChannel);
+  });
+
+  it("caps by the ids it keeps, counting a selected non-notes DM toward the cap", () => {
     const kept = capConversations(twelve, unreadMap({}), "d-p1", 2);
-    expect([...kept].toSorted()).toEqual(["d-p1", "d-p11", "d-p12"]);
+    expect([...kept].toSorted()).toEqual(["d-p1", "d-p12"]);
+
+    // A selected unread DM also counts once toward the cap rather than adding an extra slot.
+    const keptUnread = capConversations(
+      twelve,
+      unreadMap({ "d-p1": { unreadCount: 2 } }),
+      "d-p1",
+      2,
+    );
+    expect([...keptUnread].toSorted()).toEqual(["d-p1", "d-p12"]);
   });
 
   it("leaves archived channels out, unless one is on screen", () => {

@@ -27,7 +27,7 @@ export function noAccountReason(
     : "Sign in to create a workspace.";
 }
 
-/** The "Workspace name" field of the create form and the rename dialog. */
+/** The "Workspace name" field of the create form. */
 export function WorkspaceNameField({
   value,
   onChange,

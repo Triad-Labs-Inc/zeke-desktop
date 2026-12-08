@@ -145,8 +145,10 @@ export function sortConversations(
 /**
  * The direct messages Home shows of `conversations`: the notes, every
  * unread one, the one on screen, and the most recent read ones up to
- * `cap` in all (the notes not counted). Never a "show more" row: the DMs
- * place lists the rest.
+ * `cap` in all (the notes not counted). A selected non-notes DM counts
+ * toward `cap` so selecting a top-`cap` DM never pops an extra row in or
+ * out at the bottom of the Direct messages list. Never a "show more" row:
+ * the DMs place lists the rest.
  */
 export function capConversations(
   conversations: ReadonlyArray<ConversationEntry>,
@@ -156,9 +158,13 @@ export function capConversations(
 ): ReadonlySet<string> {
   const kept = new Set<string>();
   const others: Array<ConversationEntry> = [];
+  let selectedIsNonNotesDm = false;
   for (const conversation of conversations) {
-    if (conversation.conversation.isNotes || conversation.id === selectedId) {
+    if (conversation.conversation.isNotes) {
       kept.add(conversation.id);
+    } else if (conversation.id === selectedId) {
+      kept.add(conversation.id);
+      selectedIsNonNotesDm = true;
     } else {
       others.push(conversation);
     }
@@ -170,7 +176,7 @@ export function capConversations(
   for (const id of unreadIds) {
     kept.add(id);
   }
-  let room = cap - unreadIds.length;
+  let room = cap - unreadIds.length - (selectedIsNonNotesDm ? 1 : 0);
   for (const conversation of recent) {
     if (room <= 0) {
       break;

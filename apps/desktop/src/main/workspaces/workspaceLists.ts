@@ -6,6 +6,7 @@ import type {
   WorkspacesView,
   WorkspaceView,
 } from "@zeke/shared";
+import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
 import type { SignedInSession } from "../accounts/Accounts.ts";
 import type { RememberedSelection } from "./SelectionFile.ts";
 
@@ -338,6 +339,84 @@ export const replaceRenamedWorkspace = (
   putIntoList(lists, session, (workspaces) =>
     isIn(workspaces, workspace) ? replaceById(workspaces, workspace) : undefined,
   );
+
+/** Snapshot returned when {@link previewWorkspaceRename} applies an optimistic rename. */
+export interface OptimisticWorkspaceRename {
+  readonly beforeName: string;
+  readonly droppedLoad: boolean;
+}
+
+/**
+ * Optimistically renames `workspaceId` to `name` in memory before the server
+ * answers, dropping any earlier in-flight list load so a stale `GET /workspaces`
+ * cannot overwrite the new name. Skips when the session is no longer current,
+ * the workspace is not listed, the person is not its owner, or the name already
+ * matches.
+ */
+export const previewWorkspaceRename = (
+  lists: WorkspaceLists,
+  session: SignedInSession,
+  workspaceId: string,
+  name: string,
+): readonly [OptimisticWorkspaceRename | undefined, WorkspaceLists] => {
+  const known = lists.byAccount.get(session.accountId);
+  if (known === undefined || known.session !== session.token) {
+    return [undefined, lists];
+  }
+  const target = known.workspaces.find((workspace) => workspace.id === workspaceId);
+  if (target === undefined || !canRenameWorkspace(target.role) || target.name === name) {
+    return [undefined, lists];
+  }
+  const next = withEntry(lists, session.accountId, {
+    ...known,
+    workspaces: known.workspaces.map((workspace) =>
+      workspace.id === workspaceId ? { ...workspace, name } : workspace,
+    ),
+    load: undefined,
+  });
+  return [{ beforeName: target.name, droppedLoad: known.load !== undefined }, next];
+};
+
+/**
+ * Reverts ONLY the `name` field of `workspaceId` from `optimisticName` back to
+ * `beforeName` if the session still matches and nothing newer changed the name,
+ * preserving concurrent changes to other fields (icon, link previews, retention).
+ * Restarts a dropped list load if no newer load is in flight and the session
+ * was not refused.
+ */
+export const revertWorkspaceRenameIfUnchanged = (
+  lists: WorkspaceLists,
+  session: SignedInSession,
+  workspaceId: string,
+  optimisticName: string,
+  beforeName: string,
+  restartIfDropped: boolean,
+): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
+  const known = lists.byAccount.get(session.accountId);
+  if (known === undefined || known.session !== session.token) {
+    return [[], lists];
+  }
+  const current = known.workspaces.find((workspace) => workspace.id === workspaceId);
+  const next =
+    current !== undefined && current.name === optimisticName
+      ? withEntry(lists, session.accountId, {
+          ...known,
+          workspaces: known.workspaces.map((workspace) =>
+            workspace.id === workspaceId ? { ...workspace, name: beforeName } : workspace,
+          ),
+        })
+      : lists;
+  const updated = next.byAccount.get(session.accountId);
+  if (
+    restartIfDropped &&
+    updated !== undefined &&
+    updated.load === undefined &&
+    updated.refusedToken !== session.token
+  ) {
+    return startLoads(next, [session]);
+  }
+  return [[], next];
+};
 
 /**
  * Takes a workspace out of the account's list at once, because the server

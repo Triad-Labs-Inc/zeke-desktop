@@ -205,8 +205,8 @@ describe("The DMs list", () => {
     expect(within(list()).queryByText(/general/)).toBeNull();
     // Nothing here is an agent's: no badge says so.
     expect(sidebar().textContent).not.toMatch(/agent/i);
-    // No resizing: the list is 320 wide; Home keeps its own width.
-    expect(screen.queryByRole("separator", { name: "Resize sidebar" })).toBeNull();
+    // Keeps the same user-resizable width as Home so switching places never jumps.
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
     await user.click(placeButton("Home"));
     expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
   });
