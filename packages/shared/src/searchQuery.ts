@@ -74,6 +74,9 @@ export const searchMaxLimit = 50;
 /** The longest `q` the server takes, in UTF-16 code units (`String.length`). */
 export const searchMaxQueryLength = 200;
 
+/** The longest `authorUserId` (`from:`) the server takes. */
+export const searchMaxAuthorUserIdLength = 255;
+
 /** The most words and phrases one search matches; the rest are ignored. */
 export const searchMaxTerms = 12;
 

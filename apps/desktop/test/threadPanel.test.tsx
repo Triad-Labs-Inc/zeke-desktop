@@ -747,6 +747,74 @@ describe("The mark on a reply shown in the main list", () => {
   });
 });
 
+describe("A search result's reply", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  });
+
+  it("is brought into view in its thread's panel and reported, never in the main list", async () => {
+    // Lays out the lists (jsdom lays out nothing), so a reveal can scroll; and records it.
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-list-scroller") ? 400 : 0;
+      },
+    });
+    const scrolledTo: Array<string | undefined> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolledTo.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
+    });
+    const older = reply(5, "The older reply found", shipIt);
+    const replies = [
+      older,
+      ...Array.from({ length: 8 }, (_, index) => reply(6 + index, `Reply ${index}`, shipIt)),
+    ];
+    const zeke = renderThreads({ messages: withThread({ replies }) });
+    await findPanel();
+    await mainList();
+    expect(scrolledTo).toEqual([]);
+
+    act(() =>
+      zeke.pushMessages(
+        withThread(
+          { replies },
+          { reveal: { messageId: older.id, threadParentId: shipIt.id, id: 12 } },
+        ),
+      ),
+    );
+    await waitFor(() => expect(scrolledTo).toEqual([older.id]));
+    expect(within(panel()).getByText("The older reply found")).toBeTruthy();
+    await waitFor(() => expect(callsNamed(zeke, "revealHandled")).toEqual([[...at, 12]]));
+  });
+
+  it("of another thread is left to the main process, the main list taking nothing", async () => {
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-list-scroller") ? 400 : 0;
+      },
+    });
+    const scrolledTo: Array<string | undefined> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolledTo.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
+    });
+    const zeke = renderThreads({ messages: withThread({ replies: [reply(5, "Here", shipIt)] }) });
+    await findPanel();
+    // Names a message of the main list, but as a reply of another thread.
+    act(() =>
+      zeke.pushMessages(
+        withThread(
+          { replies: [reply(5, "Here", shipIt)] },
+          { reveal: { messageId: lunch.id, threadParentId: "m-other", id: 13 } },
+        ),
+      ),
+    );
+    await mainList();
+    expect(scrolledTo).toEqual([]);
+    expect(callsNamed(zeke, "revealHandled")).toEqual([]);
+  });
+});
+
 describe("The thread panel", () => {
   it("shows the message, how many replies, and the replies in order, grouped as in the main list", async () => {
     renderThreads({

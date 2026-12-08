@@ -197,7 +197,7 @@ export {
   SearchResults,
   SearchSort,
   SearchTab,
-  type WorkspaceSearchOptions,
+  WorkspaceSearchOptions,
   workspaceSearchPath,
 } from "./Search.ts";
 export {
@@ -215,6 +215,7 @@ export {
   type SearchExcerpt,
   searchExcerptOf,
   searchFileTypes,
+  searchMaxAuthorUserIdLength,
   searchMaxLimit,
   searchMaxQueryLength,
   searchMaxTerms,

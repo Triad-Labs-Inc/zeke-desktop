@@ -543,6 +543,11 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.inboxChanged, handler);
     };
   },
+  searchWorkspace: (accountId, workspaceId, options) =>
+    ipcRenderer.invoke(IpcChannel.searchWorkspace, { accountId, workspaceId, options }),
+  openSearchResult: (accountId, workspaceId, target) =>
+    ipcRenderer.invoke(IpcChannel.openSearchResult, { accountId, workspaceId, target }),
+  stopOpeningSearchResult: () => ipcRenderer.invoke(IpcChannel.stopOpeningSearchResult),
   setChannelNotify: (accountId, workspaceId, channelId, setting) =>
     ipcRenderer.invoke(IpcChannel.setChannelNotify, {
       accountId,

@@ -915,9 +915,10 @@ export const finishSavedSend = (
 
 /**
  * Asks the window, once, to show the channel's page and, with a
- * `messageId`, to bring that message of the main list into view (a
- * notification's click), numbered `id`; only while `key` is the channel on
- * screen. `null` asks for the page alone (a plain reply's click, whose
+ * `messageId`, to bring that message into view (a notification's click):
+ * of the main list, or a reply of the open thread of `threadParentId` (a
+ * search result's reply), numbered `id`; only while `key` is the channel
+ * on screen. `null` asks for the page alone (a plain reply's click, whose
  * thread opens). Another channel drops it, and so does
  * {@link revealHandled}.
  */
@@ -926,10 +927,20 @@ export const revealMessage = (
   key: ChannelKey,
   messageId: string | null,
   id: number,
+  threadParentId?: string,
 ): MessagesState =>
   state.channel === undefined || !isOnScreen(state, key)
     ? state
-    : { ...state, channel: { ...state.channel, reveal: { messageId, id } } };
+    : {
+        ...state,
+        channel: {
+          ...state.channel,
+          reveal:
+            messageId === null || threadParentId === undefined
+              ? { messageId, id }
+              : { messageId, threadParentId, id },
+        },
+      };
 
 /** The window acted on the target numbered `id` of channel `key`: it is dropped. */
 export const revealHandled = (state: MessagesState, key: ChannelKey, id: number): MessagesState =>
@@ -942,22 +953,41 @@ export const revealHandled = (state: MessagesState, key: ChannelKey, id: number)
  * newest are (no load or catch-up out) is not waited for: it would only
  * arrive with an older page, much later, and scroll away from where the
  * person reads. The target keeps asking for the channel's page, without
- * the message, so the list stays at the bottom.
+ * the message, so the list stays at the bottom. A reply's target is
+ * looked for in its thread: once that thread is closed or another one
+ * opened, it no longer can be revealed, so it is not left waiting.
  */
 export const withoutUnreachableReveal = (state: MessagesState): MessagesState => {
   const channel = state.channel;
-  const messageId = channel?.reveal?.messageId ?? null;
-  if (
-    channel?.reveal === undefined ||
-    messageId === null ||
-    channel.status === "loading" ||
-    channel.load !== undefined ||
-    channel.catchUp !== undefined ||
-    channel.messages.some((message) => message.id === messageId)
-  ) {
+  const reveal = channel?.reveal;
+  const messageId = reveal?.messageId ?? null;
+  if (channel === undefined || reveal === undefined || messageId === null) {
     return state;
   }
-  return { ...state, channel: { ...channel, reveal: { ...channel.reveal, messageId: null } } };
+  const { threadParentId } = reveal;
+  if (threadParentId === undefined) {
+    if (
+      channel.status === "loading" ||
+      channel.load !== undefined ||
+      channel.catchUp !== undefined ||
+      channel.messages.some((message) => message.id === messageId)
+    ) {
+      return state;
+    }
+  } else {
+    const { thread } = state;
+    if (
+      thread !== undefined &&
+      thread.parentMessageId === threadParentId &&
+      (thread.status === "loading" ||
+        thread.load !== undefined ||
+        thread.olderLoad !== undefined ||
+        thread.replies.some((reply) => reply.id === messageId))
+    ) {
+      return state;
+    }
+  }
+  return { ...state, channel: { ...channel, reveal: { messageId: null, id: reveal.id } } };
 };
 
 /**

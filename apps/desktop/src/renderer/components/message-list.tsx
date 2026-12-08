@@ -15,6 +15,7 @@ import {
 import { channelKeepOf, keptForLineOf } from "../lib/messageRetention.ts";
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
+import { type FindHighlight, useFindHighlights } from "../lib/useFindHighlights.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
 import { MessageBarContext, useMessageBarStore } from "../lib/messageBar.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
@@ -62,6 +63,10 @@ import {
  * (`newAfterSequence`, from the main process's unread view), and stays
  * there while the channel is on screen.
  *
+ * Find (⌘F, `useChannelFind`) tints the loaded messages it matched,
+ * the one stepped to a step stronger and in the middle of the list
+ * (`find`, `useFindHighlights`).
+ *
  * A notification's click brings its message into view once
  * (`view.reveal`, through `useListScroll`). The Inbox asks the same of
  * its pick's message from the window (`reveal`), which stands in for the
@@ -102,6 +107,7 @@ export function MessagePane({
   canMarkUnread = false,
   activeThreadParentId = null,
   reveal,
+  find,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -133,6 +139,8 @@ export function MessagePane({
   activeThreadParentId?: string | null;
   /** A message to bring into view once per `id`, asked by the window (the Inbox's pick). */
   reveal?: RevealMessageView | undefined;
+  /** What find matched in the loaded messages, while it is open. */
+  find?: FindHighlight | undefined;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -185,6 +193,7 @@ export function MessagePane({
       canMarkUnread={canMarkUnread}
       activeThreadParentId={activeThreadParentId}
       reveal={reveal}
+      find={find}
     />
   );
 }
@@ -226,6 +235,7 @@ function MessageList({
   canMarkUnread,
   activeThreadParentId,
   reveal,
+  find,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -241,6 +251,7 @@ function MessageList({
   canMarkUnread: boolean;
   activeThreadParentId: string | null;
   reveal: RevealMessageView | undefined;
+  find: FindHighlight | undefined;
 }) {
   const slackName = channel.slack?.channelName;
   const slackCopy = channel.slack?.history ?? null;
@@ -271,10 +282,12 @@ function MessageList({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: view.hasOlder, status: view.olderStatus, load: loadOlder },
-    // Only the main process's ask is reported back, so it drops it.
-    reveal: reveal ?? view.reveal,
+    // Only the main process's ask is reported back, so it drops it. A
+    // reply's is the thread panel's to bring into view and report.
+    reveal: reveal ?? (view.reveal?.threadParentId === undefined ? view.reveal : undefined),
     onRevealed: reveal === undefined ? onRevealed : undefined,
   });
+  useFindHighlights(content, find);
   const bar = useMessageBarStore();
   const filesPlace = useMessagePlace(entry, channel, null);
   const { listDeleting, ask, dialogRef } = useListDeleting({

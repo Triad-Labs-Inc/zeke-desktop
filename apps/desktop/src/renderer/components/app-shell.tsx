@@ -188,7 +188,13 @@ export function AppShell() {
   return (
     <CustomEmojiContext value={customEmoji.set}>
       <div className="flex h-screen flex-col overflow-hidden">
-        <TitleBar workspaces={workspaces} channels={channels} unread={unread} pages={pages} />
+        <TitleBar
+          workspaces={workspaces}
+          channels={channels}
+          unread={unread}
+          pages={pages}
+          onSearchWorkspace={pages.openSearch}
+        />
         <div className="flex min-h-0 flex-1">
           <Rail
             accounts={accounts}

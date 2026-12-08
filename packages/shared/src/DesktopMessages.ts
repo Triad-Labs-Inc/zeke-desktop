@@ -734,14 +734,17 @@ export type OpenThreadView = typeof OpenThreadView.Type;
 /**
  * What a click on a desktop notification asks the window to do, once:
  * show the channel's page (not Members) and, with a `messageId`, bring
- * that message of the main list into view once its row is drawn. `null`
- * asks for the page alone: a plain reply (its thread opens), or a message
- * that did not come with the newest messages. `id` numbers each ask; the
- * window says it acted on it (`revealHandled`), and the main process then
- * drops it.
+ * that message into view once its row is drawn: of the main list, or,
+ * with a `threadParentId`, a reply in that thread's panel (a search
+ * result's reply). `null` asks for the page alone: a plain reply (its
+ * thread opens), or a message that did not come with the newest messages.
+ * `id` numbers each ask; the window says it acted on it (`revealHandled`),
+ * and the main process then drops it.
  */
 export const RevealMessageView = Schema.Struct({
   messageId: Schema.NullOr(Schema.String),
+  /** The open thread's parent when `messageId` is one of its replies; missing for the main list. */
+  threadParentId: Schema.optionalKey(Schema.String),
   id: Schema.Int,
 });
 

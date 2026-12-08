@@ -43,6 +43,7 @@ import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
+import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
 
 /**
@@ -61,7 +62,7 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * `pushUnread`, the window's reports of what it shows in `shownPageReports`
  * and its channel settings in `channelNotifyCalls`;
  * followed threads as `fakeThreads.ts` says; the Inbox as `fakeInbox.ts`
- * says;
+ * says; workspace search as `fakeSearch.ts` says;
  * notification settings with `notificationSettings`,
  * `answerSaveNotificationSettings`, `pushNotificationSettings` and
  * `notificationSettingsCalls`; update calls with `updates`,
@@ -513,7 +514,8 @@ export type MessageFileCallRecord =
 
 export function stubZeke(
   options: FakeThreadsOptions &
-    FakeInboxOptions & {
+    FakeInboxOptions &
+    FakeSearchOptions & {
       view?: AccountsViewEncoded;
       getHealthReport?: ZekeApi["getHealthReport"];
       /** Answers the first ask for the accounts; defaults to the current view. */
@@ -739,6 +741,7 @@ export function stubZeke(
   const shownPageReports: Array<ShownPage> = [];
   const threads = fakeThreadsApi(options);
   const inbox = fakeInboxApi(options);
+  const search = fakeSearchApi(options);
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
     accountId: string;
@@ -845,6 +848,7 @@ export function stubZeke(
   const zeke: ZekeApi = {
     ...threads.api,
     ...inbox.api,
+    ...search.api,
     getHealthReport: options.getHealthReport ?? (() => Promise.resolve(report)),
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
@@ -1542,6 +1546,9 @@ export function stubZeke(
     pushFollowedThreads: threads.pushFollowedThreads,
     inboxCalls: inbox.inboxCalls,
     pushInbox: inbox.pushInbox,
+    searchCalls: search.searchCalls,
+    openSearchResultCalls: search.openSearchResultCalls,
+    stopOpeningSearch: search.stopOpening,
     channelNotifyCalls,
     markUnreadCalls,
     copyMessageLinkCalls,

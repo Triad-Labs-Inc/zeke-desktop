@@ -1,4 +1,6 @@
+import type { ChannelsViewEncoded } from "@zeke/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
 import type { InboxChoice } from "./inboxItems.ts";
 import {
@@ -39,7 +41,23 @@ export type { Location, Place } from "./navigationHistory.ts";
  * selected is the main process's (`ChannelsView`), since it is
  * remembered across restarts.
  */
-export type WorkspacePage = "channel" | "pick-conversation" | "members" | "inbox" | "threads";
+export type WorkspacePage =
+  "channel" | "pick-conversation" | "members" | "inbox" | "threads" | "search";
+
+/**
+ * The search results shown over the place, with the query they opened
+ * with; `opening` counts the openings, so each one starts the page afresh.
+ */
+export interface SearchPage {
+  readonly query: string;
+  readonly opening: number;
+}
+
+/** A search hit to open: where it is, and whether that is a conversation (which may stay in DMs). */
+export interface SearchOpening {
+  readonly target: SearchResultTarget;
+  readonly isConversation: boolean;
+}
 
 /** Home's two views: the channels and conversations, or the followed threads. */
 export type HomeView = "chats" | "threads";
@@ -118,6 +136,29 @@ export interface WorkspacePageController {
   readonly directory: WorkspaceDirectory | null;
   /** Picks an item in the Inbox: its channel is selected, and its thread or message shows beside. */
   readonly openInboxItem: (choice: InboxChoice) => void;
+  /** The search results on screen, if any (`page` is then `search`). */
+  readonly search: SearchPage | null;
+  /**
+   * Shows the search results for `query` in the main column, over the
+   * place: the rail and the sidebar stay. Any move leaves them, and so
+   * does Back, which returns to what was on screen before.
+   */
+  readonly openSearch: (query: string) => void;
+  /** Leaves the search results for what was on screen before (Escape, Close). */
+  readonly closeSearch: () => void;
+  /**
+   * Leaves the search results for a hit: the main process shows its
+   * channel (a public one only viewed too) and, for a message, its thread,
+   * and brings it into view. A conversation stays in DMs while DMs is the
+   * place. A pick like the Inbox's: any move meanwhile wins.
+   */
+  readonly openSearchResult: (opening: SearchOpening) => void;
+  /**
+   * Starts a one-to-one with someone found in People, the results staying
+   * until it opens; any move meanwhile (Escape too) wins, and the channel
+   * moved to comes back. Resolves once the main process answered.
+   */
+  readonly startSearchConversation: (userId: string) => Promise<void>;
 }
 
 const keyOf = (entry: AccountWorkspace | undefined) =>
@@ -165,13 +206,15 @@ interface PagesState {
   readonly pickOpening: number | null;
   /** The item picked in the Inbox; any move leaves it. */
   readonly inboxPick: InboxPick | null;
+  /** The search results over the place; any move leaves them. */
+  readonly search: SearchPage | null;
 }
 
-/** Leaves the Threads view and the Inbox's pick, for a move. */
+/** Leaves the Threads view, the Inbox's pick and the search results, for a move. */
 const withoutPicks = (state: PagesState): PagesState =>
-  state.threadsView === null && state.inboxPick === null
+  state.threadsView === null && state.inboxPick === null && state.search === null
     ? state
-    : { ...state, threadsView: null, inboxPick: null };
+    : { ...state, threadsView: null, inboxPick: null, search: null };
 
 /** The thread an Inbox pick opens, for a reply or a thread. */
 const threadOfPick = (pick: InboxPick | null): ThreadChoice | null => {
@@ -211,8 +254,12 @@ const withNavigation = (state: PagesState, key: string, navigation: Navigation):
  * the Inbox has no channel of its own in the history, so nothing is
  * recorded, and Home afterwards shows the channel last opened there.
  *
- * A pick of either still opening when the person moves on (Chats, any
- * move, another workspace) may select its channel late: the history
+ * The search results open a hit, or a conversation started from People,
+ * as a pick too: the main process selects or views its channel, and the
+ * history records it once that answered.
+ *
+ * A pick of any of these still opening when the person moves on (Chats,
+ * any move, closing the results, another workspace) may select its channel late: the history
  * keeps waiting until it is done, and then the channel the person moved
  * to (or the one on screen when they did) is selected again.
  */
@@ -228,6 +275,7 @@ export function useWorkspacePage(
     threadsView: null,
     pickOpening: null,
     inboxPick: null,
+    search: null,
   });
   // The latest pick, or a move or another workspace since: a pick that
   // answers after any of these is no longer what the person wants.
@@ -254,10 +302,11 @@ export function useWorkspacePage(
               ...previous.navigations,
               [key]: startNavigation(previous.navigations[key]?.history),
             },
-      // Chats again in each workspace picked.
+      // Chats again in each workspace picked, and no other workspace's results.
       threadsView: null,
       pickOpening: null,
       inboxPick: null,
+      search: null,
     }));
   } else if (key !== null && threadsView === null && state.pickOpening === null) {
     // While the Threads view is shown the history waits (see above).
@@ -274,7 +323,7 @@ export function useWorkspacePage(
 
   const accountId = selected?.accountId;
   const workspaceId = selected?.workspace.id;
-  const { act } = channels;
+  const { act, actView } = channels;
   const inThreads = place === "home" && threadsView !== null;
   const chatsLocation = history === undefined ? undefined : currentLocation(history);
 
@@ -286,12 +335,35 @@ export function useWorkspacePage(
     pickOpens.current += 1;
   }, [key]);
 
+  // Whether a search hit was opened since the last stop: the main process
+  // may still be paging back to its message, and would then show its
+  // channel over wherever the person went.
+  const searchJumpOut = useRef(false);
+  /** Stops a search hit still opening in the background, if any, for a move elsewhere. */
+  const stopSearchJump = () => {
+    searchJumpOut.current = false;
+    window.zeke
+      .stopOpeningSearchResult()
+      .catch((error: unknown) => console.error("Could not stop opening a search result", error));
+  };
+  const leaveSearchJump = () => {
+    if (searchJumpOut.current) {
+      stopSearchJump();
+    }
+  };
+  /** Closes Settings and cancels any pending search jump before a workspace move. */
+  const navigate = () => {
+    onNavigate();
+    leaveSearchJump();
+  };
+
   /**
    * The person moved on from any pick: a late answer puts back `channelId`
    * (the channel moved to), else the channel Chats showed when leaving the
    * Threads view, else the one on screen.
    */
   const leavePicks = (channelId: string | null) => {
+    leaveSearchJump();
     pickOpens.current += 1;
     const putBack =
       channelId ??
@@ -304,29 +376,30 @@ export function useWorkspacePage(
   };
 
   /**
-   * Asks the main process to open a pick in `channelId` (`openInMain`):
-   * the history waits for it, and once it answers, a person who moved on
-   * meanwhile gets their channel back (see {@link leavePicks}).
+   * Asks the main process to open a pick in `channelId` (`openInMain`, or
+   * `null` while the channel is not known yet): the history waits for it,
+   * and once it answers, a person who moved on meanwhile gets their
+   * channel back (see {@link leavePicks}); otherwise its answer is shown,
+   * and `onOpened` follows with it when it has no notice.
    */
   const startPickOpen = (
     pickAccountId: string,
     pickWorkspaceId: string,
-    channelId: string,
-    openInMain: () => Promise<void>,
-  ) => {
+    channelId: string | null,
+    openInMain: () => Promise<ChannelsViewEncoded | void>,
+    onOpened?: (opened: ChannelsViewEncoded) => void,
+  ): Promise<void> => {
     pickOpens.current += 1;
     const pick = pickOpens.current;
     destination.current = null;
     setState((previous) => ({ ...previous, pickOpening: pick }));
-    void act(async () => {
-      await openInMain();
+    return actView(async () => {
+      const answered = await openInMain();
       const movedTo = destination.current;
-      if (
-        pickOpens.current !== pick &&
-        movedTo !== null &&
-        movedTo.key === shownKey.current &&
-        movedTo.channelId !== channelId
-      ) {
+      if (pickOpens.current === pick) {
+        return answered ?? window.zeke.getChannels();
+      }
+      if (movedTo !== null && movedTo.key === shownKey.current && movedTo.channelId !== channelId) {
         if (movedTo.viewed) {
           const settled = pickOpens.current;
           const stillWanted = () =>
@@ -347,11 +420,17 @@ export function useWorkspacePage(
         }
       }
       return window.zeke.getChannels();
-    }).finally(() =>
-      setState((previous) =>
-        previous.pickOpening === pick ? { ...previous, pickOpening: null } : previous,
-      ),
-    );
+    })
+      .then((opened) => {
+        if (opened !== undefined && opened.notice === null && pickOpens.current === pick) {
+          onOpened?.(opened);
+        }
+      })
+      .finally(() =>
+        setState((previous) =>
+          previous.pickOpening === pick ? { ...previous, pickOpening: null } : previous,
+        ),
+      );
   };
 
   const move = (
@@ -369,7 +448,7 @@ export function useWorkspacePage(
     if (result === undefined) {
       return;
     }
-    onNavigate();
+    navigate();
     leavePicks(result.select);
     setState((previous) => withNavigation(withoutPicks(previous), key, result.navigation));
     const waiting = result.navigation.pending;
@@ -404,7 +483,15 @@ export function useWorkspacePage(
     go(page === "members" ? "members" : placeForChannel(channelId));
   const open = (target: Location) => move((current) => openLocation(current, target, screen));
   const openChannel = (channelId: string) => open({ place: placeForChannel(channelId), channelId });
-  const goBack = () => move((current) => traverse(current, back, screen));
+  const searching = key !== null && state.search !== null;
+  const goBack = () => {
+    // The results were never a stop of their own: Back returns to what they covered.
+    if (searching) {
+      closeSearch();
+    } else {
+      move((current) => traverse(current, back, screen));
+    }
+  };
   const goForward = () => move((current) => traverse(current, forward, screen));
 
   // While a pick is still opening, the history's channel, not the one it
@@ -419,6 +506,7 @@ export function useWorkspacePage(
       return;
     }
     if (view === "threads") {
+      leaveSearchJump();
       setState((previous) => ({ ...previous, threadsView: { thread: null } }));
       return;
     }
@@ -441,9 +529,9 @@ export function useWorkspacePage(
     if (key === null || !inThreads || accountId === undefined || workspaceId === undefined) {
       return;
     }
-    onNavigate();
-    setState((previous) => ({ ...previous, threadsView: { thread } }));
-    startPickOpen(accountId, workspaceId, thread.channelId, () =>
+    navigate();
+    setState((previous) => ({ ...previous, threadsView: { thread }, search: null }));
+    void startPickOpen(accountId, workspaceId, thread.channelId, () =>
       window.zeke.openFollowedThread(
         accountId,
         workspaceId,
@@ -456,7 +544,8 @@ export function useWorkspacePage(
     if (key === null || !inThreads) {
       return;
     }
-    onNavigate();
+    // Leaving the Threads view for a channel also stops any lingering search jump.
+    navigate();
     setState(withoutPicks);
   };
 
@@ -464,18 +553,79 @@ export function useWorkspacePage(
     if (key === null || place !== "inbox" || accountId === undefined || workspaceId === undefined) {
       return;
     }
-    onNavigate();
+    navigate();
     setState((previous) => ({
       ...previous,
       inboxPick: { choice, pick: (previous.inboxPick?.pick ?? 0) + 1 },
+      search: null,
     }));
-    startPickOpen(accountId, workspaceId, choice.target.channelId, () =>
+    void startPickOpen(accountId, workspaceId, choice.target.channelId, () =>
       window.zeke.openInboxItem(accountId, workspaceId, choice.target),
     );
   };
 
-  const page: WorkspacePage =
-    place === "members"
+  const openSearch = (query: string) => {
+    if (key === null) {
+      return;
+    }
+    onNavigate();
+    // Always stop unconditionally so reopening results cancels any open still running.
+    stopSearchJump();
+    leavePicks(null);
+    setState((previous) => ({
+      ...withoutPicks(previous),
+      search: { query, opening: (previous.search?.opening ?? 0) + 1 },
+    }));
+  };
+  function closeSearch() {
+    if (!searching) {
+      return;
+    }
+    // A conversation still starting from People is no longer wanted.
+    leavePicks(null);
+    setState((previous) => (previous.search === null ? previous : { ...previous, search: null }));
+  }
+  const openSearchResult = ({ target, isConversation: inConversation }: SearchOpening) => {
+    if (!searching || accountId === undefined || workspaceId === undefined) {
+      return;
+    }
+    const nextPlace: Place = inConversation && place === "dms" ? "dms" : "home";
+    // Leaving the results stops a hit opened before (`leavePicks`).
+    move((current) => ({ navigation: goTo(current, nextPlace, screen), select: null }));
+    // The main process selects the channel (or views it), which the
+    // history records once it answers, and asks this window to bring the
+    // message into view (`useNotificationTarget`); any move after stops it.
+    void startPickOpen(accountId, workspaceId, target.channelId, () =>
+      window.zeke.openSearchResult(accountId, workspaceId, target),
+    );
+    searchJumpOut.current = true;
+  };
+  // Read when a conversation started: the moves of the render it answers in.
+  const latestShow = useRef(show);
+  useEffect(() => {
+    latestShow.current = show;
+  });
+  const startSearchConversation = (userId: string) => {
+    if (!searching || accountId === undefined || workspaceId === undefined) {
+      return Promise.resolve();
+    }
+    return startPickOpen(
+      accountId,
+      workspaceId,
+      null,
+      () => window.zeke.startConversation(accountId, workspaceId, [userId]),
+      (opened) => {
+        const channelId = opened.workspace?.selectedChannelId ?? null;
+        if (channelId !== null) {
+          latestShow.current("channel", channelId);
+        }
+      },
+    );
+  };
+
+  const page: WorkspacePage = searching
+    ? "search"
+    : place === "members"
       ? "members"
       : place === "inbox"
         ? "inbox"
@@ -485,6 +635,7 @@ export function useWorkspacePage(
             ? "pick-conversation"
             : "channel";
   const inboxPick = place === "inbox" ? state.inboxPick : null;
+  // The results leave every pick (`withoutPicks`), so none shows under them.
   const pickedThread = page === "threads" ? (threadsView?.thread ?? null) : threadOfPick(inboxPick);
   return {
     place,
@@ -494,7 +645,7 @@ export function useWorkspacePage(
     go,
     open,
     openChannel,
-    canGoBack: history !== undefined && canGoBack(history),
+    canGoBack: searching || (history !== undefined && canGoBack(history)),
     canGoForward: history !== undefined && canGoForward(history),
     goBack,
     goForward,
@@ -507,6 +658,11 @@ export function useWorkspacePage(
     inboxPick,
     openInboxItem,
     pickedThread,
+    search: searching ? state.search : null,
+    openSearch,
+    closeSearch,
+    openSearchResult,
+    startSearchConversation,
     directory:
       key === null
         ? null

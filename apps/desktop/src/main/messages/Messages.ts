@@ -405,11 +405,11 @@ const makeMessages = Effect.gen(function* () {
       }),
     closeThread: (accountId, workspaceId, channelId) =>
       threads.close({ accountId, workspaceId, channelId }),
-    revealMessage: (key, messageId) =>
+    revealMessage: (key, messageId, threadParentId) =>
       Effect.gen(function* () {
         revealsAsked += 1;
         const id = revealsAsked;
-        yield* updateState((current) => revealMessage(current, key, messageId, id));
+        yield* updateState((current) => revealMessage(current, key, messageId, id, threadParentId));
       }),
     revealHandled: (key, id) => updateState((current) => revealHandled(current, key, id)),
     threadRead: (key, parentMessageId, lastSeenSequence) =>
@@ -603,11 +603,16 @@ export class Messages extends Context.Service<
     closeThread(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * For `Notifications`: asks the window, once, to show the page of `key`
-     * and, with a `messageId`, to bring that message of the main list into
-     * view (`revealMessage` in `messageLists.ts`). Nothing unless `key` is
-     * the channel on screen.
+     * and, with a `messageId`, to bring that message into view: of the main
+     * list, or a reply of the open thread of `threadParentId`
+     * (`revealMessage` in `messageLists.ts`). Nothing unless `key` is the
+     * channel on screen.
      */
-    revealMessage(key: ChannelKey, messageId: string | null): Effect.Effect<void>;
+    revealMessage(
+      key: ChannelKey,
+      messageId: string | null,
+      threadParentId?: string,
+    ): Effect.Effect<void>;
     /** For the window: it acted on the target numbered `id` of `key`, which is dropped. */
     revealHandled(key: ChannelKey, id: number): Effect.Effect<void>;
     /**

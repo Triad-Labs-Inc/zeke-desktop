@@ -436,3 +436,19 @@
     transform: rotate(270deg) translateX(-100%);
   }
 }
+
+/*
+ * Find in the channel (⌘F, channel-find-bar.tsx, useFindHighlights.ts):
+ * every loaded message it matched on a faint clay tint, and the one
+ * stepped to a step stronger, inside a 1px hairline of clay all round
+ * (never a stripe on one side). Unlayered, so it wins over a row's own
+ * background (the open thread's band), in both themes.
+ */
+[data-find-match="match"] {
+  background-color: color-mix(in oklab, var(--clay) 7%, transparent);
+}
+
+[data-find-match="active"] {
+  background-color: color-mix(in oklab, var(--clay) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--clay) 45%, transparent);
+}
