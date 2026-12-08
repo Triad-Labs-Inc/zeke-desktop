@@ -157,9 +157,14 @@ describe("Settings › Slack direct messages UI", () => {
     const main = await openSlackSettings(user);
 
     const policySwitch = within(main).getByRole("switch", {
-      name: "Let people bring their own direct messages",
+      name: "Allow direct message sync",
     });
     expect(policySwitch.getAttribute("aria-checked")).toBe("true");
+    const policyCard = within(main).getByRole("region", { name: "Allow direct message sync" });
+    expect(policyCard.textContent).toContain(
+      "Each member opts in separately; admins never read others' DMs.",
+    );
+    expect(policyCard.className).toContain("rounded-[10px]");
     await user.click(policySwitch);
     expect(zeke.slackCalls).toContainEqual({
       name: "setSlackDmPolicy",
@@ -181,9 +186,7 @@ describe("Settings › Slack direct messages UI", () => {
     render(<App />);
     const main = await openSlackSettings(user);
 
-    expect(
-      within(main).queryByRole("switch", { name: "Let people bring their own direct messages" }),
-    ).toBeNull();
+    expect(within(main).queryByRole("switch", { name: "Allow direct message sync" })).toBeNull();
     expect(main.textContent).toContain("Just for you");
     expect(main.textContent).toContain("Turned off for Fernhill by an admin.");
     const dmSwitch = within(main).getByRole("switch", { name: "Your direct messages" });

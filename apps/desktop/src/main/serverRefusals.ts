@@ -111,7 +111,7 @@ export const refusalSentence = (failure: WorkspaceActionNotAllowed) =>
 /** The longest refusal sentence kept; a longer one is not our server's, and is dropped. */
 const refusalSentenceMaxLength = 300;
 
-/** How many people a refused "Link to it" would let newly see a private channel's history. */
+/** How many people a refused "Link to #name" would let newly see a private channel's history. */
 const WidensAccessBody = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
@@ -351,7 +351,7 @@ export const slackLinkTaken = new SlackLinkTaken({ message: "That channel is lin
 /** Only linking answers it: a private Slack channel to a public Zeke channel. */
 export const slackLinkNotPrivate = new SlackLinkNotPrivate({ message: "Not a private channel." });
 
-/** Only auto-sync's "Link to it" answers it: a public Slack channel to a private Zeke channel. */
+/** Only auto-sync's "Link to #name" answers it: a public Slack channel to a private Zeke channel. */
 export const slackLinkNotPublic = new SlackLinkNotPublic({ message: "Not a public channel." });
 
 /** Only auto-sync's decisions answer it: no such held or auto-synced channel. */
@@ -360,7 +360,7 @@ export const slackAutoSyncNotFound = new SlackAutoSyncNotFound({
 });
 
 /**
- * Only auto-sync's "Link to it" answers it: people would newly see a held
+ * Only auto-sync's "Link to #name" answers it: people would newly see a held
  * private channel's history, unconfirmed. Its `count` is read from the
  * body ({@link withSentence}); 0 when the body says none.
  */

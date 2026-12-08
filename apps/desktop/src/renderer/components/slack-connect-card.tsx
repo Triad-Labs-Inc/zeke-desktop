@@ -1,8 +1,10 @@
 import { maxPastedSlackCodeLength } from "@zeke/shared/desktopSlackLinks";
+import { ChevronRightIcon } from "lucide-react";
 import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 
@@ -43,9 +45,9 @@ export function ConnectCard({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-col items-start gap-4 rounded-[10px] border bg-card p-7"
+      className="flex flex-col items-start gap-4 rounded-[10px] border bg-card p-6"
     >
-      <div className="flex size-10 items-center justify-center rounded-lg border">
+      <div className="flex size-10 items-center justify-center rounded-lg border bg-background">
         <SlackMark className="size-5 text-foreground" />
       </div>
       <div className="flex flex-col gap-1">
@@ -54,6 +56,9 @@ export function ConnectCard({
         </h2>
         <p className="text-sm/5 text-muted-foreground">
           You choose which channels. Nothing is copied until you link one.
+        </p>
+        <p className="text-[13px]/[18px] text-muted-foreground">
+          Zeke Sync carries messages both ways between the channels you link.
         </p>
         {removedBySlack ? (
           <p className="text-sm/5 text-muted-foreground">
@@ -82,13 +87,22 @@ export function ConnectCard({
           >
             {removedBySlack ? "Connect Slack again" : "Connect Slack"}
           </Button>
-          <CodeForm
-            slack={slack}
-            purpose="workspace"
-            disabled={view.connecting === "opening"}
-            label="Have a code from Slack's page?"
-            help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
-          />
+          {/* Folded away until asked for: the page's fallback when Zeke did not open. */}
+          <Collapsible className="w-full">
+            <CollapsibleTrigger variant="disclosure">
+              <ChevronRightIcon aria-hidden="true" />
+              Have a code?
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <CodeForm
+                slack={slack}
+                purpose="workspace"
+                disabled={view.connecting === "opening"}
+                label="Code from Slack's page"
+                help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+              />
+            </CollapsiblePanel>
+          </Collapsible>
         </>
       )}
     </section>

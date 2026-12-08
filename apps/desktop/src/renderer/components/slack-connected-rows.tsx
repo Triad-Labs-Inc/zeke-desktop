@@ -1,9 +1,10 @@
-import { EllipsisIcon } from "lucide-react";
-import { type RefObject, useRef } from "react";
+import { EllipsisIcon, RefreshCwIcon } from "lucide-react";
+import { type RefObject, useId, useRef } from "react";
 import { windowLocale } from "../lib/days.ts";
 import { connectionKeyOf, keyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { SlackCard, SlackCardGrid, SlackCardHeader, SlackCardIconTile } from "./slack-card.tsx";
 import { slackBotReady } from "./slack-connect-bar.tsx";
 import { AutoSyncSwitchRow } from "./slack-auto-sync.tsx";
 import { WaitingForBrowser } from "./slack-connect-card.tsx";
@@ -12,6 +13,7 @@ import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { OwnAccountRow } from "./slack-own-account.tsx";
 import { SharedChannelsSwitchRow } from "./slack-shared-channels.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -37,14 +39,20 @@ export function connectedDay(iso: string) {
 }
 
 /**
- * The workspace's row and the person's own account, while Slack is
- * connected. When a connection started here for this very workspace has
- * just finished (`focusWhenConnectedRef`), the row it connected takes the
+ * The workspace's connection and the person's own account, while Slack is
+ * connected. For an owner or admin, the bar above them holds Refresh from
+ * Slack and the ⋯ menu (Disconnect Slack…). Then, side by side, the
+ * workspace's card and "Your Slack account"; Zeke Sync's Approve card
+ * when the server offers it; and the workspace's switches (shared
+ * channels, direct message sync, for an owner or admin, and "New Slack
+ * channels", for everyone but guests: `showAutoSync`). Last, "Just for
+ * you": the person's own direct messages.
+ *
+ * When a connection started here for this very workspace has just
+ * finished (`focusWhenConnectedRef`), the card it connected takes the
  * focus (its heading) and asks the page to say so (`onConnected`,
- * `onOwnConnected`). A Refresh from Slack that failed says so under the
- * workspace's row, with Try again. Under the person's own account, for
- * everyone but guests (`showAutoSync`), the "New Slack channels" row
- * (`slack-auto-sync.tsx`).
+ * `onOwnConnected`). A Refresh from Slack that failed says so in the
+ * workspace's card, with Try again.
  */
 export function ConnectedRows({
   view,
@@ -70,10 +78,11 @@ export function ConnectedRows({
   onOwnConnected: () => void;
   /** Disconnect Slack… was chosen: the confirmation opens. */
   onDisconnect: () => void;
-  /** Whether the "New Slack channels" row shows: never for a guest. */
+  /** Whether the "New Slack channels" card shows: never for a guest. */
   showAutoSync: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const headingId = useId();
   const workspace = view.connection?.workspace;
   const announceRefreshFailure = useAnnouncedLine(view.refreshFailure !== null);
   useFocusWhenConnected({
@@ -89,87 +98,119 @@ export function ConnectedRows({
   const day = connectedDay(workspace.connectedAt);
   const refresh = () =>
     void slack.act(() => window.zeke.refreshSlackPeople(view.accountId, view.workspaceId));
+  // What the connection does beyond the channels, said once in its card.
+  const summary = [
+    slackBotReady(view) ? "Zeke Sync approved" : null,
+    showAutoSync && workspace.autoSync?.on === true
+      ? "New Slack channels link automatically"
+      : null,
+  ].filter((part) => part !== null);
+  const refreshBusy = view.refreshing || view.disconnecting;
   return (
-    <div className="flex flex-col">
-      <div className="flex flex-col gap-2 border-t py-4">
-        <div className="flex items-center gap-3.5">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border">
-            <SlackMark className="size-[18px] text-foreground" />
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2
-              ref={headingRef}
-              tabIndex={-1}
-              className="truncate text-sm/5 font-medium outline-none"
+    <div className="flex flex-col gap-3">
+      {canManage ? (
+        <div data-slack-actions="" className="flex items-center justify-end gap-2">
+          <Button
+            variant="outline"
+            size="md"
+            className={view.refreshing ? "data-disabled:cursor-progress" : ""}
+            disabled={refreshBusy}
+            focusableWhenDisabled
+            onClick={refresh}
+          >
+            <RefreshCwIcon
+              aria-hidden="true"
+              className={view.refreshing ? "motion-safe:animate-spin" : undefined}
+            />
+            Refresh from Slack
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  ref={menuButtonRef}
+                  variant="outline"
+                  size="icon-md"
+                  aria-label="More Slack actions"
+                  disabled={view.disconnecting}
+                />
+              }
             >
-              {workspace.teamName} on Slack
-            </h2>
+              <EllipsisIcon aria-hidden="true" className="text-muted-foreground" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem variant="destructive" onSelect={onDisconnect}>
+                Disconnect Slack…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      ) : null}
+      <SlackCardGrid>
+        <SlackCard aria-labelledby={headingId}>
+          <SlackCardHeader
+            leading={
+              <SlackCardIconTile>
+                <SlackMark className="size-[18px] text-foreground" />
+              </SlackCardIconTile>
+            }
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2
+                id={headingId}
+                ref={headingRef}
+                tabIndex={-1}
+                className="min-w-0 truncate text-sm/5 font-medium outline-none"
+              >
+                {workspace.teamName} on Slack
+              </h2>
+              <Badge variant="connected">
+                <StatusDot variant="connected" />
+                Connected
+              </Badge>
+            </div>
             <p className="text-[13px]/[18px] text-muted-foreground">
               {workspace.connectedByName === null
                 ? `Connected on ${day}.`
                 : `Connected on ${day} by ${workspace.connectedByName}.`}
             </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
-            <StatusDot variant="connected" />
-            Connected
-          </div>
-          {canManage ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    ref={menuButtonRef}
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="More Slack actions"
-                    disabled={view.disconnecting}
-                  />
-                }
-              >
-                <EllipsisIcon aria-hidden="true" className="text-muted-foreground" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                <DropdownMenuItem disabled={view.refreshing} onSelect={refresh}>
-                  Refresh from Slack
-                </DropdownMenuItem>
-                <DropdownMenuItem variant="destructive" onSelect={onDisconnect}>
-                  Disconnect Slack…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </div>
-        {view.refreshFailure === null ? null : (
-          <FailureLine
-            className="pl-[50px]"
-            text={view.refreshFailure}
-            announce={announceRefreshFailure}
-            onTryAgain={refresh}
-          />
-        )}
-      </div>
+          </SlackCardHeader>
+          {summary.length === 0 ? null : (
+            <p className="pl-12 text-xs/4 text-muted-foreground">{summary.join(" · ")}</p>
+          )}
+          {view.refreshFailure === null ? null : (
+            <FailureLine
+              className="pl-12"
+              text={view.refreshFailure}
+              announce={announceRefreshFailure}
+              onTryAgain={refresh}
+            />
+          )}
+        </SlackCard>
+        <OwnAccountRow
+          view={view}
+          slack={slack}
+          personName={personName}
+          focusWhenConnectedRef={focusWhenConnectedRef}
+          onConnected={onOwnConnected}
+        />
+      </SlackCardGrid>
       {workspace.canApproveBot === true ? <ApproveBotCard view={view} slack={slack} /> : null}
-      <DmPolicySwitchRow key={`dm-policy ${keyOf(view)}`} view={view} slack={slack} />
-      <SharedChannelsSwitchRow key={`shared-channels ${keyOf(view)}`} view={view} slack={slack} />
+      <SlackCardGrid>
+        <SharedChannelsSwitchRow key={`shared-channels ${keyOf(view)}`} view={view} slack={slack} />
+        <DmPolicySwitchRow key={`dm-policy ${keyOf(view)}`} view={view} slack={slack} />
+        {showAutoSync ? <AutoSyncSwitchRow view={view} slack={slack} /> : null}
+      </SlackCardGrid>
       {workspace.dmSync !== undefined ||
       (view.connection?.dmSync !== undefined && view.connection.dmSync !== null) ? (
         <JustForYouHeader />
       ) : null}
-      <OwnAccountRow
-        view={view}
-        slack={slack}
-        personName={personName}
-        focusWhenConnectedRef={focusWhenConnectedRef}
-        onConnected={onOwnConnected}
-      />
       <PersonalDmSyncRow
         key={`dm-sync ${keyOf(view)}`}
         view={view}
         slack={slack}
         workspaceName={workspaceName}
       />
-      {showAutoSync ? <AutoSyncSwitchRow view={view} slack={slack} /> : null}
     </div>
   );
 }
@@ -209,40 +250,40 @@ function ApproveBotCard({ view, slack }: { view: SlackWorkspace; slack: SlackCon
   const approvedBy =
     approved && bot?.approvedByName !== undefined ? ` Approved by ${bot.approvedByName}.` : "";
   return (
-    <section
-      aria-label="Zeke Sync"
-      data-approve-bot={state}
-      className="flex flex-col gap-3 border-t py-4"
-    >
-      <div className="flex items-center gap-3.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="text-sm/5 font-medium">Zeke Sync</h2>
-          <p className="text-[13px]/[18px] text-muted-foreground">
-            {approveBotLines[state]}
-            {approvedBy}
-          </p>
-          {approved ? (
-            <p className="text-[13px]/[18px] text-muted-foreground">{approveAgainLine}</p>
-          ) : null}
-        </div>
-        {approved ? (
-          <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
-            <StatusDot variant="connected" />
-            Approved
+    <SlackCard aria-label="Zeke Sync" data-approve-bot={state}>
+      <SlackCardHeader
+        className="flex-wrap"
+        trailing={
+          <div className="flex items-center gap-2">
+            {approved ? (
+              <Badge variant="connected">
+                <StatusDot variant="connected" />
+                Approved
+              </Badge>
+            ) : null}
+            <Button
+              size="md"
+              variant={approved ? "outline" : "default"}
+              disabled={view.connecting !== "idle"}
+              onClick={() =>
+                void slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
+              }
+            >
+              {approved ? "Approve again" : "Approve Zeke Sync in Slack"}
+            </Button>
           </div>
+        }
+      >
+        <h2 className="text-sm/5 font-medium">Zeke Sync</h2>
+        <p className="text-[13px]/[18px] text-muted-foreground">
+          {approveBotLines[state]}
+          {approvedBy}
+        </p>
+        {approved ? (
+          <p className="text-[13px]/[18px] text-muted-foreground">{approveAgainLine}</p>
         ) : null}
-        <Button
-          size="md"
-          variant={approved ? "outline" : "default"}
-          disabled={view.connecting !== "idle"}
-          onClick={() =>
-            void slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
-          }
-        >
-          {approved ? "Approve again" : "Approve Zeke Sync in Slack"}
-        </Button>
-      </div>
+      </SlackCardHeader>
       {waiting ? <WaitingForBrowser view={view} slack={slack} purpose="workspace" /> : null}
-    </section>
+    </SlackCard>
   );
 }

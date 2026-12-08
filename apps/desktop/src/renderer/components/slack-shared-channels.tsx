@@ -1,14 +1,11 @@
 import type { SlackSharedInvite } from "@zeke/shared";
 import { ChevronRightIcon } from "lucide-react";
-import { useId } from "react";
-import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
-import { FailureLine } from "./slack-failure-line.tsx";
+import { SlackSwitchRow } from "./slack-dms.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
-import { Switch } from "./ui/switch.tsx";
 
 /**
  * Slack Connect shared channels UI (issue #101):
@@ -30,11 +27,8 @@ export function SharedChannelsSwitchRow({
   view: SlackWorkspace;
   slack: SlackController;
 }) {
-  const lineId = useId();
-  const savingId = useId();
   const sharedChannels = view.connection?.workspace?.sharedChannels;
   const failure = view.sharedChannelsFailure;
-  const announceFailure = useAnnouncedLine(failure !== null);
   if (sharedChannels === undefined || sharedChannels.canChange !== true) {
     return null;
   }
@@ -67,47 +61,46 @@ export function SharedChannelsSwitchRow({
       : "missing-scopes"
     : "off";
   return (
-    <section
-      aria-label="Shared channels (Slack Connect)"
-      data-shared-channels={stateAttr}
-      className="flex flex-col gap-3 border-t py-4"
-    >
-      <div className="flex items-center gap-3.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="text-sm/5 font-medium">Shared channels (Slack Connect)</h2>
-          {missingScopesWhileOn ? (
-            <p className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
-              <StatusDot variant="attention" />
-              Zeke Sync needs shared-channel permissions in Slack
-            </p>
-          ) : null}
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
-            {description}
+    <SlackSwitchRow
+      title="Shared channels (Slack Connect)"
+      description={description}
+      switchLabel="Shared channels (Slack Connect)"
+      checked={sharedChannels.enabled}
+      unavailable={view.switchingSharedChannels || view.connecting !== "idle"}
+      saving={view.switchingSharedChannels}
+      onCheckedChange={toggle}
+      status={
+        missingScopesWhileOn ? (
+          <p className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
+            <StatusDot variant="attention" />
+            Zeke Sync needs shared-channel permissions in Slack
           </p>
-        </div>
-        {missingScopesWhileOn ? (
-          <Button
-            size="md"
-            variant="outline"
-            disabled={view.connecting !== "idle"}
-            onClick={approveForSharedChannels}
-          >
-            Approve in Slack
-          </Button>
-        ) : null}
-        {view.switchingSharedChannels ? (
-          <span id={savingId} className="sr-only">
-            Saving…
-          </span>
-        ) : null}
-        <Switch
-          aria-label="Shared channels (Slack Connect)"
-          aria-describedby={view.switchingSharedChannels ? `${lineId} ${savingId}` : lineId}
-          checked={sharedChannels.enabled}
-          unavailable={view.switchingSharedChannels || view.connecting !== "idle"}
-          onCheckedChange={toggle}
-        />
-      </div>
+        ) : null
+      }
+      action={
+        missingScopesWhileOn ? (
+          <div className="pt-2">
+            <Button
+              size="md"
+              variant="outline"
+              disabled={view.connecting !== "idle"}
+              onClick={approveForSharedChannels}
+            >
+              Approve in Slack
+            </Button>
+          </div>
+        ) : null
+      }
+      failure={
+        failure === null
+          ? null
+          : {
+              notice: failure.notice,
+              onTryAgain: failure.canRetry ? () => toggle(failure.enabled) : undefined,
+            }
+      }
+      dataAttr={{ "data-shared-channels": stateAttr }}
+    >
       {openingOAuth ? (
         <p role="status" className="text-[13px]/[18px] text-muted-foreground">
           Opening Slack in your browser…
@@ -134,14 +127,7 @@ export function SharedChannelsSwitchRow({
           </CollapsiblePanel>
         </Collapsible>
       )}
-      {failure === null ? null : (
-        <FailureLine
-          text={failure.notice}
-          announce={announceFailure}
-          onTryAgain={failure.canRetry ? () => toggle(failure.enabled) : undefined}
-        />
-      )}
-    </section>
+    </SlackSwitchRow>
   );
 }
 

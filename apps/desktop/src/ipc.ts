@@ -840,7 +840,7 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
     workspaceId: string,
     removeCopies?: boolean,
   ): Promise<SlackViewEncoded>;
-  /** Turns workspace "Let people bring their own direct messages" on or off (owners and admins). */
+  /** Turns workspace "Allow direct message sync" on or off (owners and admins). */
   setSlackDmPolicy(
     accountId: string,
     workspaceId: string,

@@ -274,7 +274,10 @@ describe("Settings › Slack", () => {
     render(<App />);
     const page = await openSlack(user);
     const card = within(page).getByRole("region", { name: "Bring your Slack channels into Zeke" });
-    const field = within(card).getByRole("textbox", { name: "Have a code from Slack's page?" });
+    // Folded away behind "Have a code?" until asked for.
+    expect(within(card).queryByRole("textbox", { name: "Code from Slack's page" })).toBeNull();
+    await user.click(within(card).getByRole("button", { name: "Have a code?" }));
+    const field = within(card).getByRole("textbox", { name: "Code from Slack's page" });
     expect(field.getAttribute("aria-describedby")).toBeTruthy();
     expect(
       within(card).getByRole("button", { name: "Continue" }).hasAttribute("data-disabled"),
@@ -912,8 +915,7 @@ describe("Settings › Slack › Members", () => {
       ),
     ).toHaveLength(1);
 
-    await user.click(within(page).getByRole("button", { name: "More Slack actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Refresh from Slack" }));
+    await user.click(within(page).getByRole("button", { name: "Refresh from Slack" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "refreshSlackPeople",
       arguments: [adaAccount.id, engineId],

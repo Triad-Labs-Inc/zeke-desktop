@@ -2,6 +2,7 @@ import { LockIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { SlackCard, SlackCardHeader, SlackCardIconTile } from "./slack-card.tsx";
 import { RemoveCopiesCheckbox, type SlackDialogTarget } from "./slack-dialogs.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import {
@@ -34,8 +35,8 @@ import { Switch } from "./ui/switch.tsx";
  * - {@link SlackSwitchRow}: shared bordered settings switch row used by
  *   {@link DmPolicySwitchRow} and `AutoSyncSwitchRow`.
  * - {@link DmPolicySwitchRow}: workspace-level switch for owners and admins
- *   ("Let people bring their own direct messages"). Turning it off stops
- *   everyone's DM sync and keeps copies.
+ *   ("Allow direct message sync"). Turning it off stops everyone's DM sync
+ *   and keeps copies; it never turns anyone's on, nor shows their messages.
  * - {@link JustForYouHeader}: section heading above the personal rows
  *   ("Your Slack account" and "Your direct messages").
  * - {@link PersonalDmSyncRow}: each member's and guest's own "Your direct
@@ -50,7 +51,10 @@ interface StartDmSyncTarget extends SlackDialogTarget {
   readonly hasScopes: boolean;
 }
 
-/** Shared bordered settings switch row for workspace-level Slack toggles. */
+/**
+ * A workspace-level Slack switch as a {@link SlackCard}, which the connected
+ * rows pair side by side (`SlackCardGrid`).
+ */
 export function SlackSwitchRow({
   title,
   description,
@@ -60,6 +64,9 @@ export function SlackSwitchRow({
   saving,
   onCheckedChange,
   icon,
+  status,
+  action,
+  children,
   failure,
   dataAttr,
 }: {
@@ -71,6 +78,9 @@ export function SlackSwitchRow({
   saving: boolean;
   onCheckedChange: (next: boolean) => void;
   icon?: ReactNode;
+  status?: ReactNode;
+  action?: ReactNode;
+  children?: ReactNode;
   failure: { readonly notice: string; readonly onTryAgain?: (() => void) | undefined } | null;
   dataAttr: Record<string, string>;
 }) {
@@ -78,41 +88,44 @@ export function SlackSwitchRow({
   const savingId = useId();
   const announceFailure = useAnnouncedLine(failure !== null);
   return (
-    <section aria-label={title} {...dataAttr} className="flex flex-col gap-2 border-t py-4">
-      <div className="flex items-center gap-3.5">
-        {icon === undefined ? null : (
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border">
-            {icon}
-          </div>
-        )}
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="text-sm/5 font-medium">{title}</h2>
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
-            {description}
-          </p>
-        </div>
-        {saving ? (
-          <span id={savingId} className="sr-only">
-            Saving…
-          </span>
-        ) : null}
-        <Switch
-          aria-label={switchLabel}
-          aria-describedby={saving ? `${lineId} ${savingId}` : lineId}
-          checked={checked}
-          unavailable={unavailable}
-          onCheckedChange={onCheckedChange}
-        />
-      </div>
+    <SlackCard aria-label={title} {...dataAttr}>
+      <SlackCardHeader
+        leading={icon === undefined ? undefined : <SlackCardIconTile>{icon}</SlackCardIconTile>}
+        trailing={
+          <>
+            {saving ? (
+              <span id={savingId} className="sr-only">
+                Saving…
+              </span>
+            ) : null}
+            <Switch
+              className="mt-0.5"
+              aria-label={switchLabel}
+              aria-describedby={saving ? `${lineId} ${savingId}` : lineId}
+              checked={checked}
+              unavailable={unavailable}
+              onCheckedChange={onCheckedChange}
+            />
+          </>
+        }
+      >
+        <h2 className="text-sm/5 font-medium">{title}</h2>
+        {status}
+        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+          {description}
+        </p>
+        {action}
+      </SlackCardHeader>
+      {children}
       {failure === null ? null : (
         <FailureLine
-          {...(icon === undefined ? {} : { className: "pl-[50px]" })}
+          {...(icon === undefined ? {} : { className: "pl-12" })}
           text={failure.notice}
           announce={announceFailure}
           onTryAgain={failure.onTryAgain}
         />
       )}
-    </section>
+    </SlackCard>
   );
 }
 
@@ -136,9 +149,9 @@ export function DmPolicySwitchRow({
     void slack.act(() => window.zeke.setSlackDmPolicy(view.accountId, view.workspaceId, allowed));
   return (
     <SlackSwitchRow
-      title="Let people bring their own direct messages"
-      description="Each person still chooses for themselves. You never see their messages."
-      switchLabel="Let people bring their own direct messages"
+      title="Allow direct message sync"
+      description="Each member opts in separately; admins never read others' DMs."
+      switchLabel="Allow direct message sync"
       checked={dmPolicy.allowed}
       unavailable={view.switchingDmPolicy}
       saving={view.switchingDmPolicy}
@@ -321,60 +334,58 @@ export function PersonalDmSyncRow({
     adminDisabled || state === "removing" || view.switchingDmSync || view.disconnectingAccount;
 
   return (
-    <section
-      aria-label="Your direct messages"
-      data-dm-sync={adminDisabled ? "disabled" : state}
-      className="flex flex-col gap-3 border-b py-4"
-    >
-      <div className="flex items-start gap-3.5">
-        <div
-          className={`flex size-9 shrink-0 items-center justify-center rounded-lg border ${
-            adminDisabled ? "text-muted-foreground/50" : "text-foreground"
-          }`}
-        >
-          <LockIcon aria-hidden="true" className="size-[17px]" />
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h2 className={`text-sm/5 font-medium ${adminDisabled ? "text-muted-foreground" : ""}`}>
-            Your direct messages
-          </h2>
-          <PersonalDmModeBody mode={mode} lineId={lineId} workspaceName={workspaceName} />
-        </div>
-        {reconnectButton !== undefined ? (
-          <Button
-            ref={reconnectButton.attachRef ? reconnectRef : undefined}
-            size="md"
-            variant={reconnectButton.variant}
-            disabled={view.connecting !== "idle"}
-            onClick={reconnectForDms}
+    <SlackCard aria-label="Your direct messages" data-dm-sync={adminDisabled ? "disabled" : state}>
+      <SlackCardHeader
+        leading={
+          <SlackCardIconTile
+            className={adminDisabled ? "text-muted-foreground/50" : "text-foreground"}
           >
-            {reconnectButton.label}
-          </Button>
-        ) : showSwitch ? (
-          <Switch
-            ref={switchRef}
-            aria-label="Your direct messages"
-            aria-describedby={lineId}
-            checked={!adminDisabled && state === "active"}
-            unavailable={switchUnavailable}
-            onCheckedChange={(next) => {
-              if (next) {
-                setStartTarget({
-                  accountId: view.accountId,
-                  workspaceId: view.workspaceId,
-                  workspaceName,
-                  hasScopes: dmSync?.hasScopes === true,
-                });
-              } else {
-                setStopTarget({ accountId: view.accountId, workspaceId: view.workspaceId });
-              }
-            }}
-          />
-        ) : null}
-      </div>
+            <LockIcon aria-hidden="true" className="size-[17px]" />
+          </SlackCardIconTile>
+        }
+        trailing={
+          reconnectButton !== undefined ? (
+            <Button
+              ref={reconnectButton.attachRef ? reconnectRef : undefined}
+              size="md"
+              variant={reconnectButton.variant}
+              disabled={view.connecting !== "idle"}
+              onClick={reconnectForDms}
+            >
+              {reconnectButton.label}
+            </Button>
+          ) : showSwitch ? (
+            <Switch
+              ref={switchRef}
+              className="mt-0.5"
+              aria-label="Your direct messages"
+              aria-describedby={lineId}
+              checked={!adminDisabled && state === "active"}
+              unavailable={switchUnavailable}
+              onCheckedChange={(next) => {
+                if (next) {
+                  setStartTarget({
+                    accountId: view.accountId,
+                    workspaceId: view.workspaceId,
+                    workspaceName,
+                    hasScopes: dmSync?.hasScopes === true,
+                  });
+                } else {
+                  setStopTarget({ accountId: view.accountId, workspaceId: view.workspaceId });
+                }
+              }}
+            />
+          ) : null
+        }
+      >
+        <h2 className={`text-sm/5 font-medium ${adminDisabled ? "text-muted-foreground" : ""}`}>
+          Your direct messages
+        </h2>
+        <PersonalDmModeBody mode={mode} lineId={lineId} workspaceName={workspaceName} />
+      </SlackCardHeader>
       {failure === null ? null : (
         <FailureLine
-          className="pl-[50px]"
+          className="pl-12"
           text={failure.notice}
           announce={announceFailure}
           onTryAgain={failure.canRetry ? retryFailure : undefined}
@@ -393,7 +404,7 @@ export function PersonalDmSyncRow({
         onClose={() => setStopTarget(null)}
         finalFocus={() => switchRef.current}
       />
-    </section>
+    </SlackCard>
   );
 }
 

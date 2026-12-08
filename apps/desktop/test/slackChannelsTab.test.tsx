@@ -275,10 +275,23 @@ describe("Settings › Slack › Channels", () => {
     expect(rowNamed(table, "hiring").textContent).toContain(
       "Needs attentionNobody who connected their Slack is in it. Ask someone who has connected to join it in Slack.",
     );
+    expect(
+      within(rowNamed(table, "hiring"))
+        .getByText("Needs attention")
+        .closest("[data-slot=badge]")
+        ?.getAttribute("data-variant"),
+    ).toBe("danger");
     expect(rowNamed(table, "design").textContent).toContain("Not in ZekeNot linked");
     expect(rowNamed(table, "northwind").textContent).toContain("Shared with another company");
+    // An amber EXT pill for the eye, its meaning in words for screen readers.
     const shared = within(rowNamed(table, "northwind")).getByText("Shared with another company");
-    expect(shared.getAttribute("data-variant")).toBe("tag");
+    expect(shared.className).toContain("sr-only");
+    const ext = shared.closest("[data-slot=badge]");
+    expect(ext?.getAttribute("data-variant")).toBe("external");
+    expect(ext?.textContent).toBe("EXTShared with another company");
+    expect(ext?.querySelector("[aria-hidden=true]")?.textContent).toBe("EXT");
+    // The list sits in a card with a hairline all round.
+    expect(table.closest("[data-slack-channels-list]")?.className).toContain("rounded-[10px]");
     // A private Zeke channel the person is not in is not named, nor said to be private.
     const board = within(rowNamed(table, "board")).getAllByRole("cell");
     expect(board[1]?.textContent).toBe("Linked");
@@ -313,6 +326,10 @@ describe("Settings › Slack › Channels", () => {
     act(() => zeke.pushSlack(slackView(base === null ? null : { ...base, channels: tabRows })));
     const table = await within(page).findByRole("table");
     expect(rowNamed(table, "general").textContent).toBe("#general#generalCopying history · 62%");
+    const bar = within(rowNamed(table, "general")).getByRole("progressbar", {
+      name: "History of # general copied so far",
+    });
+    expect(bar.getAttribute("aria-valuenow")).toBe("62");
     // The channel list hears the copy go on (the rooms tell it): its number wins.
     const moved = channelsView();
     act(() =>
@@ -335,6 +352,7 @@ describe("Settings › Slack › Channels", () => {
       }),
     );
     expect(rowNamed(table, "general").textContent).toBe("#general#generalCopying history · 80%");
+    expect(bar.getAttribute("aria-valuenow")).toBe("80");
   });
 
   it("says a copy is paused and why, a stopped one's reason, and takes the channel list's no copy over the tab's stale one", async () => {

@@ -23,11 +23,12 @@ import { Button } from "./ui/button.tsx";
 /**
  * Settings › Slack, for the selected workspace: before Slack is connected,
  * a card that connects it (owners and admins; others are told to ask
- * one, `slack-connect-card.tsx`), and while it is connected, the
- * workspace's row with its ⋯ menu (Refresh from Slack, and Disconnect
- * Slack…, which asks first) and the person's own Slack account, which
- * every member connects and disconnects for themselves
- * (`slack-connected-rows.tsx`, `slack-own-account.tsx`). When the person's
+ * one, `slack-connect-card.tsx`), and while it is connected, for owners
+ * and admins a bar with Refresh from Slack and the ⋯ menu (Disconnect
+ * Slack…, which asks first), then the workspace's card beside the
+ * person's own Slack account, which every member connects and
+ * disconnects for themselves (`slack-connected-rows.tsx`,
+ * `slack-own-account.tsx`). When the person's
  * own token stopped working (Slack ended it, or this server can no longer
  * read it), their row says why, with Connect again. The card, and the
  * account's row while it is not connected (behind "Have a code?"), always
@@ -178,13 +179,13 @@ export function SlackSettings({
           />
           {connection.workspace?.autoSync?.canChange === true ? (
             // Keyed like the tabs: another workspace asks for its own list.
-            <HeldChannels key={keyOf(view)} view={view} slack={slack} />
+            <HeldChannels key={`held ${keyOf(view)}`} view={view} slack={slack} />
           ) : null}
           {canSeeSlackPeople(selected.workspace.role) ? (
             <ConnectionTabs
               // Another workspace starts its tabs afresh: the tab, the
               // search and what each tab asked for.
-              key={keyOf(view)}
+              key={`tabs ${keyOf(view)}`}
               view={view}
               slack={slack}
               members={members}
