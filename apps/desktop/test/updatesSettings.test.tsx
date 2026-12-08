@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
+  HealthReportEncoded,
   MessagesViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { UpdatesSettings } from "../src/renderer/components/updates-settings.tsx";
+import { useHealthReport } from "../src/renderer/lib/useHealthReport.ts";
+import { useReleaseNotes } from "../src/renderer/lib/useReleaseNotes.ts";
+import { useUpdates } from "../src/renderer/lib/useUpdates.ts";
 import {
   adaAccount,
   adaInEngine,
@@ -17,6 +23,7 @@ import {
   emptyView,
   idleUpdates,
   installDialogShims,
+  report,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -180,6 +187,9 @@ describe("Settings › Updates' card", () => {
       "You have 0.1.0. Restart to finish updating; it takes a few seconds.",
     );
     expect(region.textContent).toContain("Messages you sent or queued are kept.");
+    expect(region.textContent).toContain(
+      "If you have typed text you haven't sent, Zeke asks before restarting.",
+    );
     expect(checkButton(page).hasAttribute("disabled")).toBe(false);
 
     await user.click(within(region).getByRole("button", { name: "Restart to update" }));
@@ -246,6 +256,45 @@ describe("Settings › Updates' card", () => {
   });
 });
 
+/** The section alone, over the fake main process, with or without text not sent. */
+function Section({ hasDrafts }: { hasDrafts: boolean }) {
+  const releaseNotesButton = useRef<HTMLButtonElement>(null);
+  return (
+    <UpdatesSettings
+      updates={useUpdates()}
+      releaseNotes={useReleaseNotes()}
+      hasDrafts={() => hasDrafts}
+      releaseNotesButton={releaseNotesButton}
+      onOpenReleaseNotes={() => {}}
+    />
+  );
+}
+
+describe("Settings › Updates' Restart to update", () => {
+  it("never restarts on its own, and asks first when text typed would be lost", async () => {
+    const zeke = stubZeke({ updates: ready, answerUpdates: { installUpdate: restarting } });
+    const user = userEvent.setup();
+    render(<Section hasDrafts />);
+    const region = await screen.findByRole("region", { name: "Zeke 0.2.0 is ready" });
+    expect(zeke.updateCalls).toEqual([]);
+
+    const restart = within(region).getByRole("button", { name: "Restart to update" });
+    await user.click(restart);
+    const question = await screen.findByRole("alertdialog", { name: "Restart to update?" });
+    await user.click(within(question).getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(zeke.updateCalls).toEqual([]);
+    expect(document.activeElement).toBe(restart);
+
+    await user.click(restart);
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Restart" }),
+    );
+    expect(zeke.updateCalls).toEqual([{ name: "installUpdate" }]);
+    expect(await screen.findByRole("region", { name: "Restarting to update…" })).toBeTruthy();
+  });
+});
+
 describe("Settings › Updates' rows", () => {
   it("checks now with the one Check now button", async () => {
     const zeke = stubZeke({
@@ -278,6 +327,47 @@ describe("Settings › Updates' rows", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
   });
 
+  it("says the app's status from the main process's health report", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      getHealthReport: () => Promise.resolve({ ...report, checkedAt: new Date().toISOString() }),
+    });
+    const page = await openUpdates(zeke);
+    expect(await within(page).findByText("App status: OK · checked just now")).toBeTruthy();
+  });
+
+  it("says it is checking the app's status until the main process answers", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      getHealthReport: () => new Promise<HealthReportEncoded>(() => {}),
+    });
+    const page = await openUpdates(zeke);
+    expect(within(page).getByText("Checking app status…")).toBeTruthy();
+  });
+
+  it("says the app is not answering when the health report fails", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaInEngine,
+      getHealthReport: () => Promise.reject(new Error("no answer")),
+    });
+    const page = await openUpdates(zeke);
+    expect(await within(page).findByText("App status: not answering")).toBeTruthy();
+    expect(within(page).queryByText(/App status: OK/)).toBeNull();
+    expect(logged).toHaveBeenCalled();
+  });
+
+  it("opens the release notes from the version row's button", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
+    const user = userEvent.setup();
+    const page = await openUpdates(zeke);
+    await user.click(within(page).getByRole("button", { name: "Release notes" }));
+    expect(await screen.findByRole("main", { name: "Release notes" })).toBeTruthy();
+  });
+
   it("names the version running and its chip", async () => {
     const zeke = stubZeke({ view: signedIn, workspaces: adaInEngine });
     const page = await openUpdates(zeke);
@@ -286,6 +376,40 @@ describe("Settings › Updates' rows", () => {
     expect(await within(page).findByText("Zeke 0.1.0 for Mac (Intel)")).toBeTruthy();
     act(() => zeke.pushUpdates({ ...unavailable, platform: "linux", chip: "x64" }));
     expect(await within(page).findByText("Zeke 0.1.0 for Linux")).toBeTruthy();
+  });
+});
+
+describe("useHealthReport", () => {
+  it("asks once on mount, asks again with recheck, and drops an answer after unmount", async () => {
+    const answers: Array<(answer: HealthReportEncoded) => void> = [];
+    stubZeke({ getHealthReport: () => new Promise((resolve) => answers.push(resolve)) });
+    const { result, unmount } = renderHook(() => useHealthReport());
+    expect(answers).toHaveLength(1);
+    expect(result.current.report).toBeUndefined();
+
+    act(() => answers[0]?.(report));
+    await waitFor(() => expect(result.current.report).toEqual(report));
+
+    let rechecked: Promise<void> | undefined;
+    act(() => {
+      rechecked = result.current.recheck();
+    });
+    expect(answers).toHaveLength(2);
+    const later = { ...report, checkedAt: "2026-11-26T12:05:00.000Z" };
+    await act(async () => {
+      answers[1]?.(later);
+      await rechecked;
+    });
+    expect(result.current.report).toEqual(later);
+
+    const logged = vi.spyOn(console, "error");
+    const second = renderHook(() => useHealthReport());
+    second.unmount();
+    act(() => answers[2]?.(report));
+    await Promise.resolve();
+    expect(second.result.current.report).toBeUndefined();
+    expect(logged).not.toHaveBeenCalled();
+    unmount();
   });
 });
 
