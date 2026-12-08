@@ -1,8 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { WorkspacesView } from "@zeke/shared";
-import { Effect, Fiber } from "effect";
+import { Effect, Fiber, type Layer } from "effect";
+import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
 import { notices, Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import {
   ada,
   contentsOf,
@@ -23,7 +26,9 @@ import {
   type WorkspacesWorld,
 } from "./workspacesFakes.ts";
 
-type Services = Workspaces | Accounts;
+type Services = Workspaces | Accounts | Cache;
+
+afterEach(removeCacheFolders);
 
 /**
  * Gives answers released by a test, and the work they start, time to
@@ -60,8 +65,8 @@ const run = <A, E>(
  * Ada and Grace, signed in on this computer and on the server. Ada owns the
  * Analytical Engine workspace; Grace is a member of Compilers.
  */
-const signedInWorld = () => {
-  const world = makeWorld();
+const signedInWorld = (options?: { cache?: Layer.Layer<Cache> }) => {
+  const world = makeWorld(options);
   const adaToken = world.server.addSession(ada);
   const graceToken = world.server.addSession(grace);
   world.file.contents = JSON.stringify({
@@ -724,6 +729,56 @@ describe("Create and rename", () => {
             }),
           );
         }
+      }),
+  );
+
+  it.effect(
+    "never persists an unconfirmed optimistic rename to cache when another workspace action saves the list",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const { world, engine } = signedInWorld({ cache: Cache.layer({ folder }) });
+        const selection = makeSelectionFile();
+        yield* run(world, makeWorkspacesWorld({ selection }), (workspaces) =>
+          Effect.gen(function* () {
+            const cache = yield* Cache;
+            // Start an optimistic rename for Analytical Engine and hold its PATCH.
+            const heldPatch = holdRequests(world, `/api/workspaces/${engine}`, { count: 1 });
+            const renaming = yield* Effect.forkChild(
+              workspaces.rename(ada.id, engine, "Unsaved Name"),
+            );
+            yield* waitForWorkspaces(() => heldPatch.held() === 1);
+            assert.strictEqual(
+              (yield* workspaces.view).accounts[0]?.workspaces[0]?.name,
+              "Unsaved Name",
+            );
+
+            // Creating another workspace saves Ada's whole list to cache while the rename is pending.
+            yield* workspaces.create(ada.id, "Babbage");
+            // Disk cache must still hold the confirmed name, never the pending optimistic name.
+            assert.deepStrictEqual(
+              (yield* cache.workspaces(ada.id)).map((workspace) => workspace.name),
+              ["Analytical Engine", "Babbage"],
+            );
+
+            // Now fail the pending rename: memory rolls back to "Analytical Engine".
+            heldPatch.release("fail");
+            yield* Fiber.join(renaming);
+            const afterFail = yield* workspaces.view;
+            assert.strictEqual(
+              afterFail.accounts[0]?.workspaces.find((workspace) => workspace.id === engine)?.name,
+              "Analytical Engine",
+            );
+          }),
+        );
+
+        // Reopening offline reads the disk cache: must show "Analytical Engine" (never "Unsaved Name") plus "Babbage".
+        world.server.mode = "down";
+        const offline = yield* run(world, makeWorkspacesWorld({ selection }), (w) => w.view);
+        assert.deepStrictEqual(
+          offline.accounts[0]?.workspaces.map((workspace) => workspace.name),
+          ["Analytical Engine", "Babbage"],
+        );
       }),
   );
 

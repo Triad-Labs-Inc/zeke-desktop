@@ -1,4 +1,10 @@
-import { NotSignedIn, type Workspace, WorkspaceName, WorkspaceNotFound } from "@zeke/shared";
+import {
+  NotSignedIn,
+  type Workspace,
+  WorkspaceName,
+  WorkspaceNotFound,
+  type WorkspaceView,
+} from "@zeke/shared";
 import { Effect, Option, Result, Schema, Semaphore } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { SignedInSession } from "../accounts/Accounts.ts";
@@ -23,7 +29,6 @@ interface PendingWorkspaceRename {
     | {
         beforeName: string;
         droppedLoad: boolean;
-        hasConfirmed: boolean;
       }
     | undefined;
 }
@@ -59,15 +64,40 @@ export interface OptimisticRenameDeps {
  * Coordinates optimistic workspace renames: applies valid owner renames
  * immediately, serializes overlapping requests per workspace, preserves the
  * confirmed rollback baseline across rapid edits without clobbering concurrent
- * field changes, restarts any dropped in-flight list load on settle, and cleans
- * up reliably on interruption.
+ * field changes, keeps unconfirmed pending names out of disk cache writes,
+ * restarts any dropped in-flight list load on settle, and cleans up reliably on
+ * interruption.
  */
 export const makeOptimisticWorkspaceRename = (deps: OptimisticRenameDeps) =>
   Effect.gen(function* () {
     const pendingRenames = new Map<string, PendingWorkspaceRename>();
     const renameStartLock = yield* Semaphore.make(1);
 
-    return (accountId: string, workspaceId: string, name: string): Effect.Effect<void> =>
+    /** Replaces any unconfirmed optimistic workspace name with its confirmed baseline before caching. */
+    const sanitizeForCache = (
+      accountId: string,
+      workspaces: ReadonlyArray<WorkspaceView>,
+    ): ReadonlyArray<WorkspaceView> => {
+      if (pendingRenames.size === 0) {
+        return workspaces;
+      }
+      let changed = false;
+      const sanitized = workspaces.map((workspace) => {
+        const pending = pendingRenames.get(`${accountId}\0${workspace.id}`);
+        if (
+          pending?.baseline !== undefined &&
+          pending.lastOptimisticName !== undefined &&
+          workspace.name === pending.lastOptimisticName
+        ) {
+          changed = true;
+          return { ...workspace, name: pending.baseline.beforeName };
+        }
+        return workspace;
+      });
+      return changed ? sanitized : workspaces;
+    };
+
+    const rename = (accountId: string, workspaceId: string, name: string): Effect.Effect<void> =>
       Effect.gen(function* () {
         yield* deps.clearNotice;
         const session = yield* deps.sessionFor(accountId);
@@ -107,7 +137,6 @@ export const makeOptimisticWorkspaceRename = (deps: OptimisticRenameDeps) =>
                 current.baseline = {
                   beforeName: previewed.beforeName,
                   droppedLoad: (current.baseline?.droppedLoad ?? false) || previewed.droppedLoad,
-                  hasConfirmed: false,
                 };
               } else if (previewed.droppedLoad) {
                 current.baseline.droppedLoad = true;
@@ -141,6 +170,8 @@ export const makeOptimisticWorkspaceRename = (deps: OptimisticRenameDeps) =>
                 if (baseline === undefined || lastOptimisticName === undefined) {
                   return;
                 }
+                entry.baseline = undefined;
+                entry.lastOptimisticName = undefined;
                 const restarted = yield* deps.modifyLists((state) =>
                   revertWorkspaceRenameIfUnchanged(
                     state,
@@ -151,9 +182,7 @@ export const makeOptimisticWorkspaceRename = (deps: OptimisticRenameDeps) =>
                     baseline.droppedLoad,
                   ),
                 );
-                if (baseline.hasConfirmed) {
-                  yield* deps.saveToCache(session.accountId);
-                }
+                yield* deps.saveToCache(session.accountId);
                 yield* deps.forkLoads(restarted);
               }).pipe(Semaphore.withPermit(renameStartLock));
 
@@ -186,37 +215,27 @@ export const makeOptimisticWorkspaceRename = (deps: OptimisticRenameDeps) =>
                 }
                 return;
               }
-              const { shouldApply, shouldRestartLoad } = yield* Effect.sync(() => {
+              yield* Effect.gen(function* () {
                 if (!isLatest()) {
                   if (entry.baseline !== undefined) {
                     entry.baseline.beforeName = answer.success.name;
-                    entry.baseline.hasConfirmed = true;
                   } else {
                     entry.baseline = {
                       beforeName: answer.success.name,
                       droppedLoad: false,
-                      hasConfirmed: true,
                     };
                   }
-                  return { shouldApply: false, shouldRestartLoad: false };
+                  return;
                 }
-                return {
-                  shouldApply: true,
-                  shouldRestartLoad: entry.baseline?.droppedLoad ?? false,
-                };
-              }).pipe(
-                Effect.tap((outcome) =>
-                  outcome.shouldApply ? deps.clearNoticeQuietly : Effect.void,
-                ),
-                Semaphore.withPermit(renameStartLock),
-              );
-              if (!shouldApply) {
-                return;
-              }
-              yield* deps.putConfirmed(session, answer.success, replaceRenamedWorkspace);
-              if (shouldRestartLoad) {
-                yield* deps.restartDroppedLoad(session);
-              }
+                const shouldRestartLoad = entry.baseline?.droppedLoad ?? false;
+                entry.baseline = undefined;
+                entry.lastOptimisticName = undefined;
+                yield* deps.clearNoticeQuietly;
+                yield* deps.putConfirmed(session, answer.success, replaceRenamedWorkspace);
+                if (shouldRestartLoad) {
+                  yield* deps.restartDroppedLoad(session);
+                }
+              }).pipe(Semaphore.withPermit(renameStartLock));
             }).pipe(
               Semaphore.withPermit(entry.lock),
               Effect.onInterrupt(() => (settled ? Effect.void : rollback(false))),
@@ -225,4 +244,6 @@ export const makeOptimisticWorkspaceRename = (deps: OptimisticRenameDeps) =>
           release,
         );
       });
+
+    return { rename, sanitizeForCache } as const;
   });
