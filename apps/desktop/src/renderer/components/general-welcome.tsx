@@ -1,7 +1,7 @@
 import type { WorkspaceRole } from "@zeke/shared";
 import {
   canCreateChannels,
-  canCreateInvite,
+  canInvitePeople,
   isAlwaysInGeneral,
 } from "@zeke/shared/workspacePermissions";
 import { XIcon } from "lucide-react";
@@ -27,7 +27,7 @@ import { Button } from "./ui/button.tsx";
 
 /** Whether `role` may see the solo first-run card (and open its Create channel dialog). */
 export const canShowSoloCard = (role: WorkspaceRole) =>
-  canCreateInvite(role, "member") && canCreateChannels(role);
+  canInvitePeople(role) && canCreateChannels(role);
 
 /**
  * What an empty #general shows in place of "No messages yet." For an owner
@@ -205,8 +205,8 @@ function GeneralIntro({
 /**
  * Under #general's header, while the workspace is connected to Slack and
  * has channels linked: how many, and Invite from Slack, for those who may
- * invite. It opens the Members page's Invite from Slack dialog right here
- * when email invites are on, and the Members page, where invite links
+ * invite. It opens the Invite page's Invite from Slack dialog right here
+ * when email invites are on, and the Invite page, where invite links
  * are, when they are not. Dismiss is remembered per account and workspace.
  */
 export function GeneralSlackStrip({
@@ -242,7 +242,7 @@ export function GeneralSlackStrip({
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
             variant="outline"
-            onClick={() => (dialogReady ? setInviting(true) : pages.show("members"))}
+            onClick={() => (dialogReady ? setInviting(true) : pages.go("invite"))}
           >
             Invite from Slack
           </Button>

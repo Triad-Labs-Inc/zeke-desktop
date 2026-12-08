@@ -149,6 +149,9 @@ export const canMatchSlackPeople = (role: WorkspaceRole) => runsWorkspace(role);
 export const canCreateInvite = (role: WorkspaceRole, inviteRole: GrantableRole) =>
   inviteRole === "admin" ? role === "owner" : runsWorkspace(role);
 
+/** Whether `role` may invite anyone at all: the Invite page and its buttons. */
+export const canInvitePeople = (role: WorkspaceRole) => canCreateInvite(role, "member");
+
 /**
  * Whether an invite giving `inviteRole` is spent by its first use. A copyable
  * member link is for passing around a team and works until it expires or is

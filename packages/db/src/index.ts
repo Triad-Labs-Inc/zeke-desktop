@@ -148,6 +148,7 @@ export {
   InviteNotValid,
   listLiveWorkspaceInvites,
   type ResentWorkspaceInvite,
+  regenerateWorkspaceInvite,
   resendWorkspaceInvite,
   revokeFailedEmailInvites,
   revokeWorkspaceInvite,

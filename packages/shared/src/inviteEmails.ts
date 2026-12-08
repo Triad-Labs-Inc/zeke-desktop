@@ -80,9 +80,19 @@ export const isInviteEmail = (raw: string): boolean => {
   return labels.every((label) => domainLabelPattern.test(label));
 };
 
+/** Whether `text` holds a separator between addresses: a comma, semicolon, space or new line. */
+export const hasInviteEmailSeparator = (text: string) => /[\s,;]/.test(text);
+
 /**
- * Splits text entered by a person (commas, semicolons, spaces or newlines)
- * into unique normalized valid email addresses (preserving first-seen order)
+ * Splits text entered by a person at commas, semicolons, spaces and new
+ * lines into its non-empty pieces, as typed, in order.
+ */
+export const splitInviteEmailInput = (raw: string): ReadonlyArray<string> =>
+  raw.split(/[\s,;]+/).filter((piece) => piece !== "");
+
+/**
+ * Splits text entered by a person (`splitInviteEmailInput`) into unique
+ * normalized valid email addresses (preserving first-seen order)
  * and any tokens that did not look like valid email addresses.
  */
 export const parseInviteEmailInput = (
@@ -95,11 +105,7 @@ export const parseInviteEmailInput = (
   const invalid: Array<string> = [];
   const seen = new Set<string>();
   const seenInvalid = new Set<string>();
-  for (const piece of raw.split(/[\s,;]+/)) {
-    const trimmed = piece.trim();
-    if (trimmed === "") {
-      continue;
-    }
+  for (const trimmed of splitInviteEmailInput(raw)) {
     const normalized = normalizeInviteEmail(trimmed);
     if (isInviteEmail(normalized)) {
       if (!seen.has(normalized)) {

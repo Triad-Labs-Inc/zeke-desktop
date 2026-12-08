@@ -22,6 +22,7 @@ import {
   WorkspaceList,
   workspaceEmailInvitesPath,
   workspaceInvitePath,
+  workspaceInviteRegeneratePath,
   workspaceInviteResendPath,
   workspaceInvitesPath,
   WorkspaceNotFound,
@@ -158,6 +159,81 @@ describe("creating and listing invite links", () => {
           );
           assert.strictEqual(new URL(created.link).origin, publicOrigin);
           assert.match(created.link, /^https:\/\/zeke-test\.trycloudflare\.com\/invite#/);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("regenerating an invite link", () => {
+  it.live(
+    "swaps a live link for a fresh one in one call, answering it like creating does",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const regenerate = (token: string, inviteId: string) =>
+            team.fetch(workspaceInviteRegeneratePath(team.workspaceId, inviteId), {
+              method: "POST",
+              headers: jsonHeaders(token),
+            });
+          const old = yield* expectJson(
+            yield* team.createInvite(team.grace, { role: "member" }),
+            200,
+            CreatedInvite,
+          );
+
+          // Members cannot; the JSON header is required.
+          yield* expectJson(
+            yield* regenerate(team.linus.token, old.id),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(
+            yield* team.fetch(workspaceInviteRegeneratePath(team.workspaceId, old.id), {
+              method: "POST",
+              headers: bearer(team.grace.token),
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+
+          const fresh = yield* expectJson(
+            yield* regenerate(team.grace.token, old.id),
+            200,
+            CreatedInvite,
+          );
+          assert.notStrictEqual(fresh.id, old.id);
+          assert.strictEqual(fresh.role, "member");
+          assert.notStrictEqual(codeOf(fresh.link), codeOf(old.link));
+          const listed = yield* expectJson(
+            yield* team.fetch(workspaceInvitesPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            InviteList,
+          );
+          assert.deepStrictEqual(
+            listed.invites.map((invite) => invite.id),
+            [fresh.id],
+          );
+          yield* expectJson(
+            yield* team.fetch(invitePreviewPath, anonymousJson({ code: codeOf(old.link) })),
+            404,
+            InviteNotFound,
+          );
+
+          // The old link is gone; an admin cannot regenerate the owner's admin link.
+          yield* expectJson(yield* regenerate(team.grace.token, old.id), 404, InviteNotFound);
+          const adminLink = yield* expectJson(
+            yield* team.createInvite(team.ada, { role: "admin" }),
+            200,
+            CreatedInvite,
+          );
+          yield* expectJson(
+            yield* regenerate(team.grace.token, adminLink.id),
+            403,
+            WorkspaceActionNotAllowed,
+          );
         }),
       ),
     timeout,

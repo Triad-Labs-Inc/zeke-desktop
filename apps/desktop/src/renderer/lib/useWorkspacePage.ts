@@ -1,4 +1,5 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
+import { canInvitePeople } from "@zeke/shared/workspacePermissions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
@@ -30,20 +31,10 @@ import {
   type WorkspaceChannels,
 } from "./useChannels.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
+import { pageFor, type WorkspacePage } from "./workspacePage.ts";
 
 export type { Location, Place } from "./navigationHistory.ts";
-
-/**
- * What the main area shows: the selected channel's page (Home, and DMs
- * with a conversation picked), a quiet line in DMs until a conversation
- * is picked, the members page, the Inbox, Home's Threads view (the
- * followed threads beside a thread opened on its own), or Browse
- * channels, the workspace's channel directory. Which channel is selected
- * is the main process's (`ChannelsView`), since it is remembered across
- * restarts.
- */
-export type WorkspacePage =
-  "channel" | "pick-conversation" | "members" | "inbox" | "threads" | "search" | "browse-channels";
+export type { WorkspacePage } from "./workspacePage.ts";
 
 /**
  * The search results shown over the place, with the query they opened
@@ -624,15 +615,11 @@ export function useWorkspacePage(
     );
   };
 
-  const page: WorkspacePage = searching
-    ? "search"
-    : place === "members" || place === "browse-channels" || place === "inbox"
-      ? place
-      : inThreads
-        ? "threads"
-        : place === "dms" && location.channelId === null
-          ? "pick-conversation"
-          : "channel";
+  const page = pageFor(place, location, {
+    searching,
+    inThreads,
+    canInvite: selected !== undefined && canInvitePeople(selected.workspace.role),
+  });
   const inboxPick = place === "inbox" ? state.inboxPick : null;
   // The results leave every pick (`withoutPicks`), so none shows under them.
   const pickedThread = page === "threads" ? (threadsView?.thread ?? null) : threadOfPick(inboxPick);

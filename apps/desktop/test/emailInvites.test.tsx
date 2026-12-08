@@ -97,9 +97,19 @@ const membersAs = (
   },
 });
 
-const openMembers = async (user: ReturnType<typeof userEvent.setup>) => {
-  const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
-  await user.click(await within(sidebar).findByRole("button", { name: "Members" }));
+const openInvite = async (user: ReturnType<typeof userEvent.setup>) => {
+  const places = await screen.findByRole("navigation", { name: "Places" });
+  await user.click(await within(places).findByRole("button", { name: "Invite" }));
+};
+
+/** The addresses shown as chips in the field, in order. */
+const chipsOf = () => {
+  const list = screen.queryByRole("list", { name: "Recipients" });
+  return list === null
+    ? []
+    : within(list)
+        .getAllByRole("listitem")
+        .map((chip) => chip.querySelector("span")?.textContent);
 };
 
 describe("Invite by email", () => {
@@ -111,7 +121,7 @@ describe("Invite by email", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openMembers(user);
+    await openInvite(user);
     expect(await screen.findByRole("heading", { name: "Invite by email" })).toBeTruthy();
     expect(
       screen.getByText(
@@ -132,7 +142,7 @@ describe("Invite by email", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openMembers(user);
+    await openInvite(user);
 
     await user.click(await screen.findByRole("button", { name: "Send invites" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -145,11 +155,15 @@ describe("Invite by email", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Check these email addresses: not-an-email.",
     );
+    expect(chipsOf()).toEqual(["valid@test.invalid", "not-an-email"]);
+    await user.click(screen.getByRole("button", { name: "Remove not-an-email" }));
+    await user.click(screen.getByRole("button", { name: "Remove valid@test.invalid" }));
+    expect(chipsOf()).toEqual([]);
 
     const fiftyOne = Array.from({ length: 51 }, (_, index) => `p${index}@test.invalid`).join(", ");
-    await user.clear(field);
     await user.click(field);
     await user.paste(fiftyOne);
+    expect(chipsOf()).toHaveLength(51);
     await user.click(screen.getByRole("button", { name: "Send invites" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Enter at most 50 email addresses at a time.",
@@ -175,7 +189,7 @@ describe("Invite by email", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openMembers(user);
+    await openInvite(user);
 
     const form = await screen.findByRole("form", { name: "Invite people by email" });
     await user.click(within(form).getByRole("combobox", { name: "Role for email invites" }));
@@ -199,7 +213,8 @@ describe("Invite by email", () => {
       },
     ]);
     expect(await screen.findByText("Sent invite to newcomer@test.invalid.")).toBeTruthy();
-    expect(field instanceof HTMLTextAreaElement && field.value).toBe("");
+    expect(field instanceof HTMLInputElement && field.value).toBe("");
+    expect(chipsOf()).toEqual([]);
   });
 
   it("sends guest email invites with an end date, shows the outcome, and keeps only failed addresses", async () => {
@@ -220,11 +235,17 @@ describe("Invite by email", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openMembers(user);
+    await openInvite(user);
 
     const form = await screen.findByRole("form", { name: "Invite people by email" });
     const field = within(form).getByLabelText("Email addresses");
-    await user.type(field, "Newcomer@test.invalid, u-member@test.invalid\nbounce@test.invalid");
+    // Enter makes a chip without sending the form.
+    await user.type(
+      field,
+      "Newcomer@test.invalid, u-member@test.invalid{Enter}bounce@test.invalid",
+    );
+    expect(chipsOf()).toEqual(["newcomer@test.invalid", "u-member@test.invalid"]);
+    expect(zeke.memberCalls).toEqual([]);
 
     await user.click(within(form).getByRole("combobox", { name: "Role for email invites" }));
     await user.click(await screen.findByRole("option", { name: "Guest" }));
@@ -252,7 +273,7 @@ describe("Invite by email", () => {
     expect(
       screen.getByText("Could not send to bounce@test.invalid: Could not deliver email."),
     ).toBeTruthy();
-    expect(field instanceof HTMLTextAreaElement && field.value).toBe("bounce@test.invalid");
+    expect(chipsOf()).toEqual(["bounce@test.invalid"]);
   });
 
   it("disables email form inputs while sending and ignores double submits", async () => {
@@ -271,7 +292,7 @@ describe("Invite by email", () => {
     );
     const user = userEvent.setup();
     render(<App />);
-    await openMembers(user);
+    await openInvite(user);
 
     const form = await screen.findByRole("form", { name: "Invite people by email" });
     const field = within(form).getByLabelText("Email addresses");
@@ -296,7 +317,8 @@ describe("Invite by email", () => {
       );
     });
     await waitFor(() => expect(field.hasAttribute("disabled")).toBe(false));
-    expect(field instanceof HTMLTextAreaElement && field.value).toBe("");
+    expect(field instanceof HTMLInputElement && field.value).toBe("");
+    expect(chipsOf()).toEqual([]);
   });
 
   it("shows email invite rows with Resend and Revoke, respecting role permissions and clearing stale resend status on failure", async () => {
@@ -311,18 +333,23 @@ describe("Invite by email", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openMembers(user);
+    await openInvite(user);
 
-    const live = await screen.findByRole("list", { name: "Live links" });
+    const live = await screen.findByRole("list", { name: "Pending email invites" });
     expect(
       within(live)
         .getAllByRole("listitem")
         .map((row) => row.firstChild?.textContent),
     ).toEqual([
-      "newcomer@test.invalidMemberSent by Ada Lovelace · Expires 4 Dec 2026",
-      "lead@test.invalidAdminSent by Ada Lovelace · Expires 4 Dec 2026",
-      "Member linkMade by Ada Lovelace · Expires 4 Dec 2026",
+      "newcomer@test.invalidMemberSingle-use · Expires 4 Dec 2026 · Sent by Ada Lovelace",
+      "lead@test.invalidAdminSingle-use · Expires 4 Dec 2026 · Sent by Ada Lovelace",
     ]);
+    // Email invites are listed here only, never again among the links.
+    expect(
+      within(screen.getByRole("list", { name: "Live links" }))
+        .getAllByRole("listitem")
+        .map((row) => row.firstChild?.textContent),
+    ).toEqual(["Member linkMemberMulti-use · Expires 4 Dec 2026 · Made by Ada Lovelace"]);
 
     // An admin can resend a member email invite, but cannot resend an admin email invite.
     expect(
@@ -368,5 +395,110 @@ describe("Invite by email", () => {
       name: "revokeInvite",
       arguments: [adaAccount.id, engine.id, emailInvite.id],
     });
+  });
+});
+
+const showEmailOn = (you: WorkspaceRole = "owner") =>
+  stubZeke({
+    view: oneAccount,
+    workspaces: engineSelected,
+    members: membersAs(you, { emailEnabled: true }),
+  });
+
+describe("The email addresses field", () => {
+  it("makes chips at a comma, a space or Enter, once per address, and Backspace takes the last back", async () => {
+    showEmailOn();
+    const user = userEvent.setup();
+    render(<App />);
+    await openInvite(user);
+    const field = await screen.findByLabelText("Email addresses");
+    await user.type(field, "one@test.invalid,two@test.invalid three@test.invalid{Enter}");
+    expect(chipsOf()).toEqual(["one@test.invalid", "two@test.invalid", "three@test.invalid"]);
+    // The same address again, whatever its case, is not a second chip.
+    await user.type(field, "TWO@test.invalid ");
+    expect(chipsOf()).toEqual(["one@test.invalid", "two@test.invalid", "three@test.invalid"]);
+    expect(field instanceof HTMLInputElement && field.value).toBe("");
+
+    await user.keyboard("{Backspace}");
+    expect(chipsOf()).toEqual(["one@test.invalid", "two@test.invalid"]);
+    await user.type(field, "fou");
+    await user.keyboard("{Backspace}");
+    expect(field instanceof HTMLInputElement && field.value).toBe("fo");
+    expect(chipsOf()).toHaveLength(2);
+  });
+
+  it("makes a chip of each pasted address, and marks one that is not an address", async () => {
+    showEmailOn();
+    const user = userEvent.setup();
+    render(<App />);
+    await openInvite(user);
+    const field = await screen.findByLabelText("Email addresses");
+    await user.click(field);
+    await user.paste("a@test.invalid\nb@test.invalid; nope, a@test.invalid");
+    expect(chipsOf()).toEqual(["a@test.invalid", "b@test.invalid", "nope"]);
+    const recipients = screen.getByRole("list", { name: "Recipients" });
+    expect(
+      within(recipients)
+        .getAllByRole("listitem")
+        .map((chip) => chip.hasAttribute("data-invalid")),
+    ).toEqual([false, false, true]);
+    expect(recipients.textContent).toContain("nope, not an email address");
+  });
+
+  it("pastes a list where the caret is, not after what is typed", async () => {
+    showEmailOn();
+    const user = userEvent.setup();
+    render(<App />);
+    await openInvite(user);
+    const field = await screen.findByLabelText("Email addresses");
+    if (!(field instanceof HTMLInputElement)) throw new Error("Expected a text field");
+    await user.type(field, "ada@test.invalid");
+    // The caret just before "@test.invalid", with "ada" selected.
+    field.setSelectionRange(0, 3);
+    await user.paste("bob@x.io charles");
+    expect(chipsOf()).toEqual(["bob@x.io", "charles@test.invalid"]);
+  });
+
+  it("sends what is typed without Enter first", async () => {
+    const zeke = showEmailOn();
+    const user = userEvent.setup();
+    render(<App />);
+    await openInvite(user);
+    const form = await screen.findByRole("form", { name: "Invite people by email" });
+    await user.type(
+      within(form).getByLabelText("Email addresses"),
+      "a@test.invalid b@test.invalid",
+    );
+    await user.click(within(form).getByRole("button", { name: "Send invites" }));
+    expect(zeke.memberCalls).toEqual([
+      {
+        name: "sendEmailInvites",
+        arguments: [adaAccount.id, engine.id, ["a@test.invalid", "b@test.invalid"], "member", null],
+      },
+    ]);
+  });
+
+  it("offers the owner Member, Guest and Admin in that order, and says where each starts", async () => {
+    showEmailOn();
+    const user = userEvent.setup();
+    render(<App />);
+    await openInvite(user);
+    const form = await screen.findByRole("form", { name: "Invite people by email" });
+    const summary = () => form.querySelector("[data-default-channels]")?.textContent;
+    expect(summary()).toBe("#generalJoins #general automatically and can browse public channels.");
+
+    await user.click(within(form).getByRole("combobox", { name: "Role for email invites" }));
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Member",
+      "Guest",
+      "Admin",
+    ]);
+    await user.click(screen.getByRole("option", { name: "Guest" }));
+    expect(summary()).toBe(
+      "Guests join no channels by default — add them from a channel’s Members tab.",
+    );
+    await user.click(within(form).getByRole("combobox", { name: "Role for email invites" }));
+    await user.click(await screen.findByRole("option", { name: "Admin" }));
+    expect(summary()).toContain("Joins #general automatically");
   });
 });

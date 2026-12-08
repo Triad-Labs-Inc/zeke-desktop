@@ -20,6 +20,7 @@ import {
   SlackInvitesSent,
   workspaceEmailInvitesPath,
   workspaceInvitePath,
+  workspaceInviteRegeneratePath,
   workspaceInviteResendPath,
   workspaceInvitesPath,
   workspaceSlackInvitesPath,
@@ -54,6 +55,10 @@ describe("the invite paths", () => {
     assert.strictEqual(
       workspaceInviteResendPath(workspaceId, inviteId),
       `/api/workspaces/${workspaceId}/invites/${inviteId}/resend`,
+    );
+    assert.strictEqual(
+      workspaceInviteRegeneratePath(workspaceId, inviteId),
+      `/api/workspaces/${workspaceId}/invites/${inviteId}/regenerate`,
     );
   });
 

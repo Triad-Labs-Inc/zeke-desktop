@@ -1088,7 +1088,7 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     expect(
       await within(dialog).findByDisplayValue("http://localhost:1337/invite#abc"),
     ).toBeTruthy();
-    expect(dialog.textContent).toContain("It works once.");
+    expect(dialog.textContent).toContain("Single-use · Expires");
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Invite Dana Example to Zeke" })).toBeNull(),

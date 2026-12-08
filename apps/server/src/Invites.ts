@@ -8,6 +8,7 @@ import {
   findInviteByCodeHash,
   listLiveWorkspaceInvites,
   planWorkspaceSlackInvites,
+  regenerateWorkspaceInvite,
   resendWorkspaceInvite,
   revokeFailedEmailInvites,
   revokeWorkspaceInvite,
@@ -220,6 +221,19 @@ export class Invites extends Context.Service<
       | WorkspacesUnavailable
     >;
 
+    /**
+     * Swaps a live copyable link for a fresh one with the same role and
+     * guest end date in one write (`regenerateWorkspaceInvite`), and returns
+     * it with the whole link to share, like `create`.
+     */
+    readonly regenerate: (
+      member: WorkspaceMember,
+      rawInviteId: string,
+    ) => Effect.Effect<
+      { readonly invite: WorkspaceInviteDetails; readonly link: string },
+      WorkspaceNotFound | WorkspaceActionNotAllowed | InviteNotFound | WorkspacesUnavailable
+    >;
+
     /** The workspace's live links and email invites, for the owner and admins. */
     readonly list: (
       member: WorkspaceMember,
@@ -274,6 +288,7 @@ export class Invites extends Context.Service<
     sendByEmail: () => Effect.fail(invitesUnavailable),
     sendToSlackPeople: () => Effect.fail(invitesUnavailable),
     resend: () => Effect.fail(invitesUnavailable),
+    regenerate: () => Effect.fail(invitesUnavailable),
     list: () => Effect.fail(invitesUnavailable),
     revoke: () => Effect.fail(invitesUnavailable),
     preview: () => Effect.fail(invitesUnavailable),
@@ -589,6 +604,21 @@ export class Invites extends Context.Service<
           );
           return resent.invite;
         }),
+
+      regenerate: (member, rawInviteId) =>
+        Effect.gen(function* () {
+          const code = yield* generateOneTimeValue;
+          const codeHash = yield* hashOneTimeValue(code);
+          const invite = yield* run(
+            regenerateWorkspaceInvite(member, { inviteId: rawInviteId, codeHash }),
+          );
+          return { invite, link: invitePageLink(publicOrigin, code) };
+        }).pipe(
+          Effect.catchTags({
+            ...writeFailures,
+            WorkspaceInviteNotFound: () => Effect.fail(inviteNotFound),
+          }),
+        ),
 
       list: (member) =>
         run(listLiveWorkspaceInvites(member)).pipe(

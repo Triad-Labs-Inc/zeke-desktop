@@ -110,6 +110,8 @@ const api: ZekeApi = {
     }),
   resendInvite: (accountId, workspaceId, inviteId) =>
     ipcRenderer.invoke(IpcChannel.resendInvite, { accountId, workspaceId, inviteId }),
+  regenerateInvite: (accountId, workspaceId, inviteId) =>
+    ipcRenderer.invoke(IpcChannel.regenerateInvite, { accountId, workspaceId, inviteId }),
   revokeInvite: (accountId, workspaceId, inviteId) =>
     ipcRenderer.invoke(IpcChannel.revokeInvite, { accountId, workspaceId, inviteId }),
   copyInviteLink: (accountId, workspaceId) =>

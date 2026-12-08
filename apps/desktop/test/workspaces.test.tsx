@@ -182,13 +182,13 @@ describe("The rail's workspace menu and switcher", () => {
     expect(await screen.findByRole("main", { name: "Workspace" })).toBeTruthy();
   });
 
-  it("shows the Members page from Invite teammates, for who may invite", async () => {
+  it("shows the Invite page from Invite teammates, for who may invite", async () => {
     stubZeke({ view: oneAccount, workspaces: twoAccountsWorkspaces });
     const user = userEvent.setup();
     render(<App />);
     const menu = await openWorkspaceMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "Invite teammates" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
     const places = screen.getByRole("navigation", { name: "Places" });
     expect(
       within(places).getByRole("button", { name: "Invite" }).getAttribute("aria-current"),

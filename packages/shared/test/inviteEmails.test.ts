@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  hasInviteEmailSeparator,
   isInviteEmail,
   maxInviteEmailLength,
   normalizeInviteEmail,
   parseInviteEmailInput,
+  splitInviteEmailInput,
 } from "../src/inviteEmails.ts";
 
 describe("inviteEmails", () => {
@@ -62,6 +64,18 @@ describe("inviteEmails", () => {
       emails: ["alice@example.com", "bob@example.com", "carol@test.io"],
       invalid: ["not-an-email", "bad@"],
     });
+  });
+
+  it("splits typed text into its pieces, as typed, and tells a separator", () => {
+    assert.deepStrictEqual(splitInviteEmailInput(" Ada@x.io,,bob;\n not-one "), [
+      "Ada@x.io",
+      "bob",
+      "not-one",
+    ]);
+    assert.deepStrictEqual(splitInviteEmailInput(" ,; \n"), []);
+    assert.isTrue(hasInviteEmailSeparator("a@x.io b@x.io"));
+    assert.isTrue(hasInviteEmailSeparator("a@x.io;"));
+    assert.isFalse(hasInviteEmailSeparator("a@x.io"));
   });
 
   it("returns empty lists for whitespace-only input", () => {

@@ -284,11 +284,11 @@ describe("#general for an owner alone in it", () => {
     expect(within(main()).queryByText("No messages yet.")).toBeNull();
   });
 
-  it("opens the Members page from Invite teammates", async () => {
+  it("opens the Invite page from Invite teammates", async () => {
     show({ role: "owner", general });
     const user = userEvent.setup();
     await user.click(within(await soloCard()).getByRole("button", { name: "Invite teammates" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
   });
 
   it("opens Create channel from Create a channel, and creates it as the sidebar does", async () => {
@@ -541,7 +541,7 @@ describe("#general with Slack connected", () => {
     expect(await screen.findByRole("dialog", { name: "Invite from Slack" })).toBeTruthy();
   });
 
-  it("goes to the Members page instead while email invites are off", async () => {
+  it("goes to the Invite page instead while email invites are off", async () => {
     show({
       role: "owner",
       general: linkedGeneral(null),
@@ -552,7 +552,7 @@ describe("#general with Slack connected", () => {
     await user.click(
       await within(await channelPage()).findByRole("button", { name: "Invite from Slack" }),
     );
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Invite from Slack" })).toBeNull();
   });
 

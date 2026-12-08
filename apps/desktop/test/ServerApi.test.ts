@@ -628,6 +628,7 @@ describe("ServerApi member calls", () => {
             ])
             .pipe(Effect.flip),
           api.resendInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
+          api.regenerateInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
           api.revokeInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
         ]),
       );
@@ -699,6 +700,29 @@ describe("ServerApi invite calls", () => {
       // Not a 400 from the server, which the window would explain as a date.
       assert.instanceOf(failure, RequestNotEncoded);
       assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+
+  it.effect("regenerate a link with one call, answering the new link", () =>
+    Effect.gen(function* () {
+      const { server, routes, token, id } = membersServer();
+      const old = routes.addInvite(id, ada, "member");
+      const created = yield* withFetch(server.fetch, (api) =>
+        api.regenerateInvite(token, id, old.id),
+      );
+      assert.strictEqual(created.role, "member");
+      assert.notStrictEqual(created.id, old.id);
+      assert.include(created.link, "/invite#");
+      assert.strictEqual(server.requests[0]?.method, "POST");
+      assert.strictEqual(
+        server.requests[0]?.path,
+        `/api/workspaces/${id}/invites/${old.id}/regenerate`,
+      );
+      assert.strictEqual(server.requests[0]?.headers["content-type"], "application/json");
+      const gone = yield* withFetch(server.fetch, (api) =>
+        api.regenerateInvite(token, id, old.id).pipe(Effect.flip),
+      );
+      assert.deepInclude(gone, { _tag: "InviteNotFound" });
     }),
   );
 

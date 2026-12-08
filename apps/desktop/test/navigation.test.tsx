@@ -584,14 +584,34 @@ describe("The rail's places", () => {
     expect(within(sidebar()).getByRole("heading", { name: "Channels" })).toBeTruthy();
   });
 
-  it("Invite shows the Members page, and Home goes back to the channel", async () => {
+  it("Invite shows the Invite page, and Home goes back to the channel", async () => {
     renderEngine();
     const user = userEvent.setup();
     await waitFor(() => expect(currentChannel()).toBe("general"));
     await user.click(placeButton("Invite"));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    expect(isCurrent(placeButton("Invite"))).toBe(true);
     await user.click(placeButton("Home"));
     await waitFor(() => expect(currentChannel()).toBe("general"));
+  });
+
+  it("Members and Invite are stops of their own for Back and Forward", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+    await pickInSidebar(user, "Members");
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", { name: "Invite people" }),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    await user.click(backButton());
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(isCurrent(placeButton("Invite"))).toBe(false);
+    await user.click(forwardButton());
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    await user.click(within(screen.getByRole("main")).getByRole("button", { name: /^Members/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
   });
 });
 

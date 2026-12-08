@@ -156,6 +156,12 @@ const openSlackMembersTab = async (user: ReturnType<typeof userEvent.setup>) => 
   await user.click(await screen.findByRole("tab", { name: /^Members/ }));
 };
 
+/** The Invite page, from the rail, for the owner and admins. */
+const openInvitePage = async (user: ReturnType<typeof userEvent.setup>) => {
+  const places = await screen.findByRole("navigation", { name: "Places" });
+  await user.click(await within(places).findByRole("button", { name: "Invite" }));
+};
+
 const openWorkspaceMembersPage = async (user: ReturnType<typeof userEvent.setup>) => {
   const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
   await user.click(await within(sidebar).findByRole("button", { name: "Members" }));
@@ -946,7 +952,7 @@ describe("Settings › Slack › Members invites", () => {
   });
 });
 
-describe("Workspace Members page Invite from Slack dialog", () => {
+describe("The Invite page's Import from Slack", () => {
   it("hides Invite from Slack when Slack is not connected", async () => {
     stubZeke({
       view: oneAccount,
@@ -956,9 +962,27 @@ describe("Workspace Members page Invite from Slack dialog", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openWorkspaceMembersPage(user);
+    await openInvitePage(user);
     expect(await screen.findByRole("heading", { name: "Invite by email" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Import from Slack" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Invite from Slack" })).toBeNull();
+  });
+
+  it("shows the Import from Slack card with its button while Slack is connected", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      members: membersAs("admin"),
+      slack: connectedSlack(null),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openInvitePage(user);
+    const card = (await screen.findByRole("heading", { name: "Import from Slack" })).closest(
+      "section",
+    );
+    expect(card).not.toBeNull();
+    expect(within(card!).getByRole("button", { name: "Invite from Slack" })).toBeTruthy();
   });
 
   it("hides Invite from Slack when email invites are disabled", async () => {
@@ -970,8 +994,11 @@ describe("Workspace Members page Invite from Slack dialog", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openWorkspaceMembersPage(user);
-    expect(await screen.findByRole("heading", { name: "Invite by email" })).toBeTruthy();
+    await openInvitePage(user);
+    expect(await screen.findByRole("heading", { name: "Import from Slack" })).toBeTruthy();
+    expect(
+      screen.getByText(/Email invites are not set up on this server, so Zeke cannot email people/),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Invite from Slack" })).toBeNull();
   });
 
@@ -985,7 +1012,8 @@ describe("Workspace Members page Invite from Slack dialog", () => {
     const user = userEvent.setup();
     render(<App />);
     await openWorkspaceMembersPage(user);
-    expect(await screen.findByRole("heading", { name: "People" })).toBeTruthy();
+    expect(await screen.findByRole("list", { name: "People" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Import from Slack" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Invite from Slack" })).toBeNull();
   });
 
@@ -1023,7 +1051,7 @@ describe("Workspace Members page Invite from Slack dialog", () => {
     );
     const user = userEvent.setup();
     render(<App />);
-    await openWorkspaceMembersPage(user);
+    await openInvitePage(user);
 
     await user.click(await screen.findByRole("button", { name: "Invite from Slack" }));
 
@@ -1125,7 +1153,7 @@ describe("Workspace Members page Invite from Slack dialog", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await openWorkspaceMembersPage(user);
+    await openInvitePage(user);
 
     await user.click(await screen.findByRole("button", { name: "Invite from Slack" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite from Slack" });

@@ -1,6 +1,6 @@
 import type { UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import { canBrowseChannels, canCreateInvite } from "@zeke/shared/workspacePermissions";
+import { canBrowseChannels, canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
   HouseIcon,
   InboxIcon,
@@ -75,7 +75,7 @@ export function Rail({
   const [creating, setCreating] = useState(false);
   const selected = findSelectedEntry(workspaces.view);
   const createWorkspace = () => setCreating(true);
-  const canInvite = selected !== undefined && canCreateInvite(selected.workspace.role, "member");
+  const canInvite = selected !== undefined && canInvitePeople(selected.workspace.role);
   // The channel items are for the workspace on screen, and only for who may.
   const openCreateChannel = useContext(CreateChannelContext);
   return (
@@ -119,12 +119,21 @@ export function Rail({
                 }}
                 onClick={() => pages.go("inbox")}
               />
-              <RailPlace
-                icon={canInvite ? UserPlusIcon : UsersRoundIcon}
-                label={canInvite ? "Invite" : "Members"}
-                active={pages.place === "members"}
-                onClick={() => pages.go("members")}
-              />
+              {canInvite ? (
+                <RailPlace
+                  icon={UserPlusIcon}
+                  label="Invite"
+                  active={pages.page === "invite"}
+                  onClick={() => pages.go("invite")}
+                />
+              ) : (
+                <RailPlace
+                  icon={UsersRoundIcon}
+                  label="Members"
+                  active={pages.page === "members"}
+                  onClick={() => pages.go("members")}
+                />
+              )}
             </ul>
           </nav>
         )}

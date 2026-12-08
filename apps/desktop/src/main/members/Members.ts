@@ -30,6 +30,7 @@ import { type MembersCallFailure, RequestNotEncoded, ServerApi } from "../Server
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   addCreatedInvite,
+  withoutInvite,
   clearEmailInviteOutcome,
   clearSlackInviteOutcome,
   endOfLocalDay,
@@ -638,6 +639,16 @@ const makeMembers = ({ build }: MembersSettings) =>
         applyAnswer(workspaceId, (current, answer) => replaceInvites(current, answer.invites)),
       ).pipe(Semaphore.withPermit(inviteWriteLock));
 
+    const regenerateInvite = (accountId: string, workspaceId: string, inviteId: string) =>
+      act(
+        accountId,
+        workspaceId,
+        (token) => server.regenerateInvite(token, workspaceId, inviteId),
+        applyAnswer(workspaceId, (current, created) =>
+          addCreatedInvite(withoutInvite(current, inviteId), created),
+        ),
+      ).pipe(Semaphore.withPermit(inviteWriteLock));
+
     const copyInviteLink = (accountId: string, workspaceId: string) =>
       Effect.gen(function* () {
         const current = yield* Ref.get(state);
@@ -670,6 +681,7 @@ const makeMembers = ({ build }: MembersSettings) =>
       sendEmailInvites,
       sendSlackInvites,
       resendInvite,
+      regenerateInvite,
       revokeInvite,
       copyInviteLink,
       dismissInviteLink,
@@ -727,6 +739,11 @@ export class Members extends Context.Service<
       people: ReadonlyArray<SlackInviteChoiceInput>,
     ): Effect.Effect<void>;
     resendInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
+    /**
+     * Swaps a live copyable link for a fresh one with the same role and end
+     * date in one write, and keeps the new one to show once.
+     */
+    regenerateInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     revokeInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     /** Copies the link just created to the clipboard. */
     copyInviteLink(accountId: string, workspaceId: string): Effect.Effect<void>;

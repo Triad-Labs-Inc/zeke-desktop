@@ -4,38 +4,46 @@ import {
   isPickableEndDay,
   pickableEndYears,
 } from "@zeke/shared/desktopInvites";
-import { maxEmailInvitesPerBatch, parseInviteEmailInput } from "@zeke/shared/inviteEmails";
-import { canCreateInvite } from "@zeke/shared/workspacePermissions";
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import { maxEmailInvitesPerBatch } from "@zeke/shared/inviteEmails";
+import { canCreateInvite, isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
+import { type FormEvent, useId, useRef, useState } from "react";
+import { addChips, chipsProblem, type EmailChip, validEmailsOf } from "../lib/inviteEmailsInput.ts";
+import { type EmailInvite, inviteSummaryLine } from "../lib/inviteSummary.ts";
 import { inviteRoleOrder, roleName } from "../lib/roles.ts";
-import type { Member, MembersPageController, WorkspaceMembers } from "../lib/useMembers.ts";
+import type { Invite, Member, MembersPageController, WorkspaceMembers } from "../lib/useMembers.ts";
+import { EmailInviteChips } from "./email-invite-chips.tsx";
 import { GuestEndDateField } from "./guest-end-date.tsx";
+import { RevokeInviteButton } from "./invite-revoke.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Label } from "./ui/label.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
-import { Textarea } from "./ui/textarea.tsx";
 
 /**
- * The "Invite by email" section of the members page, for the owner and admins:
- * enter up to 50 email addresses, pick a role (and optional guest end date),
- * and send single-use 7-day links. Falls back quietly when email invites are
- * not configured on the server.
+ * The "Invite by email" card of the Invite page, for the owner and admins:
+ * addresses as chips (`email-invite-chips.tsx`), up to 50 at a time, a role
+ * (and optional guest end date), the channels they will be in, and the
+ * invites sent and not yet used, with Resend and Revoke. Falls back quietly
+ * when email invites are not configured on the server.
  */
 export function InviteByEmail({
   workspace,
+  invites,
   you,
   members,
-  headerAction,
 }: {
   workspace: WorkspaceMembers;
+  /** The live invites sent by email. */
+  invites: ReadonlyArray<EmailInvite<Invite>>;
   you: Member;
   members: MembersPageController;
-  headerAction?: ReactNode;
 }) {
   const titleId = useId();
   const emailsId = useId();
+  const hintId = useId();
   const choices = inviteRoleOrder.filter((role) => canCreateInvite(you.role, role));
-  const [rawEmails, setRawEmails] = useState("");
+  const [chips, setChips] = useState<ReadonlyArray<EmailChip>>([]);
+  const [draft, setDraft] = useState("");
   const [role, setRole] = useState<GrantableRole>("member");
   const [endDay, setEndDay] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -51,19 +59,13 @@ export function InviteByEmail({
     event.preventDefault();
     if (inFlightRef.current) return;
 
-    const parsed = parseInviteEmailInput(rawEmails);
-    if (parsed.invalid.length > 0) {
-      const sample = parsed.invalid.slice(0, 3).join(", ");
-      const more = parsed.invalid.length > 3 ? ` and ${parsed.invalid.length - 3} more` : "";
-      setValidationError(`Check these email addresses: ${sample}${more}.`);
-      return;
-    }
-    if (parsed.emails.length === 0) {
-      setValidationError("Enter at least one email address.");
-      return;
-    }
-    if (parsed.emails.length > maxEmailInvitesPerBatch) {
-      setValidationError(`Enter at most ${maxEmailInvitesPerBatch} email addresses at a time.`);
+    // What is still typed counts, as if Enter had made it a chip.
+    const all = addChips(chips, draft);
+    setChips(all);
+    setDraft("");
+    const problem = chipsProblem(all, maxEmailInvitesPerBatch);
+    if (problem !== null) {
+      setValidationError(problem);
       return;
     }
     const guestEnd = chosen === "guest" && endDay !== "" ? endDay : null;
@@ -82,7 +84,7 @@ export function InviteByEmail({
         window.zeke.sendEmailInvites(
           workspace.accountId,
           workspace.workspaceId,
-          parsed.emails,
+          validEmailsOf(all),
           chosen,
           guestEnd,
         ),
@@ -96,7 +98,12 @@ export function InviteByEmail({
       ) {
         // Clear the field when every address succeeded or was already a member;
         // keep only failed addresses so the person can retry them directly.
-        setRawEmails(view.workspace.emailInviteOutcome.failed.map((item) => item.email).join(", "));
+        setChips(
+          addChips(
+            [],
+            view.workspace.emailInviteOutcome.failed.map((item) => item.email).join(" "),
+          ),
+        );
       }
     } finally {
       inFlightRef.current = false;
@@ -105,18 +112,18 @@ export function InviteByEmail({
   };
 
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id={titleId} className="font-display text-base/5 font-bold">
-            Invite by email
-          </h2>
-          <p className="text-muted-foreground">
-            Each person gets their own single-use link by email. Links stop working{" "}
-            {inviteLifetimeDays} days after they are sent.
-          </p>
-        </div>
-        {headerAction === undefined ? null : <div className="shrink-0">{headerAction}</div>}
+    <section
+      aria-labelledby={titleId}
+      className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
+    >
+      <div className="flex flex-col gap-1">
+        <h2 id={titleId} className="font-display text-base/5 font-bold">
+          Invite by email
+        </h2>
+        <p className="text-muted-foreground">
+          Each person gets their own single-use link by email. Links stop working{" "}
+          {inviteLifetimeDays} days after they are sent.
+        </p>
       </div>
 
       {workspace.emailEnabled !== true ? (
@@ -131,25 +138,25 @@ export function InviteByEmail({
         >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={emailsId}>Email addresses</Label>
-            <Textarea
+            <EmailInviteChips
               id={emailsId}
-              rows={3}
-              value={rawEmails}
+              chips={chips}
+              draft={draft}
               disabled={pending}
-              onValueChange={(value) => {
-                setRawEmails(value);
-                if (validationError !== null) {
-                  setValidationError(null);
-                }
+              invalid={validationError !== null}
+              describedBy={hintId}
+              onChipsChange={(next) => {
+                setChips(next);
+                if (validationError !== null) setValidationError(null);
               }}
-              placeholder="name@example.com, other@example.com"
-              aria-invalid={validationError !== null}
-              spellCheck={false}
-              className="min-h-20"
+              onDraftChange={(next) => {
+                setDraft(next);
+                if (validationError !== null) setValidationError(null);
+              }}
             />
-            <p className="text-xs/[18px] text-muted-foreground">
-              Separate addresses with commas, spaces, or new lines. Up to {maxEmailInvitesPerBatch}{" "}
-              at a time.
+            <p id={hintId} className="text-xs/[18px] text-muted-foreground">
+              Press Enter, a comma or a space after each address, or paste a list. Up to{" "}
+              {maxEmailInvitesPerBatch} at a time.
             </p>
             {validationError === null ? null : (
               <p role="alert" className="text-xs/[18px] text-destructive">
@@ -200,12 +207,41 @@ export function InviteByEmail({
             </Button>
           </div>
 
+          <DefaultChannels role={chosen} />
+
           {workspace.emailInviteOutcome !== undefined ? (
             <EmailInviteOutcomeSummary outcome={workspace.emailInviteOutcome} />
           ) : null}
         </form>
       )}
+
+      <PendingEmailInvites workspace={workspace} invites={invites} you={you} members={members} />
     </section>
+  );
+}
+
+/**
+ * Where people joining with `role` start, as the server puts them: everyone
+ * but a guest is always in #general (`isAlwaysInGeneral`); a guest is in
+ * no channel until someone adds them.
+ */
+function DefaultChannels({ role }: { role: GrantableRole }) {
+  return (
+    <div
+      data-default-channels=""
+      className="flex flex-wrap items-center gap-2 rounded-md bg-sidebar px-3.5 py-2.5 text-xs/[18px] text-muted-foreground"
+    >
+      {isAlwaysInGeneral(role) ? (
+        <>
+          <Badge variant="tag" className="bg-background font-mono text-foreground">
+            #general
+          </Badge>
+          <span>Joins #general automatically and can browse public channels.</span>
+        </>
+      ) : (
+        <span>Guests join no channels by default — add them from a channel’s Members tab.</span>
+      )}
+    </div>
   );
 }
 
@@ -222,7 +258,7 @@ function EmailInviteOutcomeSummary({
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded-md border bg-muted/40 px-3.5 py-2.5 text-xs/[18px]"
+      className="flex flex-col gap-1 rounded-md border border-border px-3.5 py-2.5 text-xs/[18px]"
     >
       {sentEmails.length > 0 ? (
         <p className="text-foreground">
@@ -242,5 +278,124 @@ function EmailInviteOutcomeSummary({
         </p>
       ))}
     </div>
+  );
+}
+
+/** The email invites not used yet, with Resend (while email is on) and Revoke. */
+function PendingEmailInvites({
+  workspace,
+  invites,
+  you,
+  members,
+}: {
+  workspace: WorkspaceMembers;
+  invites: ReadonlyArray<EmailInvite<Invite>>;
+  you: Member;
+  members: MembersPageController;
+}) {
+  const [resentEmail, setResentEmail] = useState<string | null>(null);
+  if (invites.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex flex-col gap-2 border-t border-border pt-4">
+      <h3 className="font-medium">Pending email invites</h3>
+      {workspace.emailEnabled === true && resentEmail !== null ? (
+        <p role="status" className="text-xs/[18px] text-muted-foreground">
+          Sent a fresh invite to {resentEmail}. The previous link no longer works.
+        </p>
+      ) : null}
+      <ul aria-label="Pending email invites" className="flex flex-col divide-y divide-border">
+        {invites.map((invite) => (
+          <PendingEmailInviteRow
+            key={invite.id}
+            invite={invite}
+            workspace={workspace}
+            you={you}
+            members={members}
+            onResent={setResentEmail}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function PendingEmailInviteRow({
+  invite,
+  workspace,
+  you,
+  members,
+  onResent,
+}: {
+  invite: EmailInvite<Invite>;
+  workspace: WorkspaceMembers;
+  you: Member;
+  members: MembersPageController;
+  onResent: (email: string | null) => void;
+}) {
+  const [resending, setResending] = useState(false);
+  const resendingRef = useRef(false);
+  const { email } = invite;
+  const canResend = workspace.emailEnabled === true && canCreateInvite(you.role, invite.role);
+
+  const resend = async () => {
+    if (resendingRef.current) return;
+    resendingRef.current = true;
+    setResending(true);
+    onResent(null);
+    try {
+      const ok = await members.act(() =>
+        window.zeke.resendInvite(workspace.accountId, workspace.workspaceId, invite.id),
+      );
+      if (ok) onResent(email);
+    } finally {
+      resendingRef.current = false;
+      setResending(false);
+    }
+  };
+
+  return (
+    <li className="flex items-center gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <p className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-medium">{email}</span>
+          <Badge variant="tag" data-role-badge={invite.role}>
+            {roleName[invite.role]}
+          </Badge>
+        </p>
+        <p className="text-xs/[18px] text-muted-foreground">
+          {inviteSummaryLine(invite)}
+          {invite.createdByName === null
+            ? " · Sent by someone no longer here"
+            : ` · Sent by ${invite.createdByName}`}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {canResend ? (
+          <Button
+            variant="ghost"
+            aria-label={`Resend invite to ${email}`}
+            disabled={resending}
+            focusableWhenDisabled
+            onClick={resend}
+          >
+            Resend
+          </Button>
+        ) : null}
+        <RevokeInviteButton
+          label={`Revoke the invite for ${email}`}
+          title={`Revoke the invite for ${email}?`}
+          disabled={resending}
+          onRevoke={async () => {
+            const ok = await members.act(() =>
+              window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, invite.id),
+            );
+            if (ok) onResent(null);
+            return ok;
+          }}
+        />
+      </div>
+    </li>
   );
 }
