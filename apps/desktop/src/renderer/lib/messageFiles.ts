@@ -9,7 +9,6 @@ import {
   fileKinds,
   type FileKind,
   isMediaKind,
-  maxImageSide,
   maxMediaDurationMillis,
   maxPdfPages,
   type MediaFamily,
@@ -170,8 +169,7 @@ const isTile = (file: MessageFileValues) => {
 /**
  * A message's files split as they show: its tiles first (pictures, videos
  * and PDFs, in the message's order, in one wrapping row), then its rows
- * (sounds and cards, stacked in the message's order, each
- * {@link fileCardHeight} high); `images` is its pictures alone, in order,
+ * (sounds and cards, stacked in the message's order); `images` is its pictures alone, in order,
  * for the large view, which shows only pictures.
  */
 export const splitFiles = (files: ReadonlyArray<MessageFileValues>) => ({
@@ -219,18 +217,6 @@ export const tileSourceOf = (
   return stillOnly && source === "image" && mayAnimate(file) ? "none" : source;
 };
 
-/** The largest box one picture of a message shows in. */
-export const singleImageMax = { width: 360, height: 280 } as const;
-
-/** The box of a picture whose size the server did not say. */
-export const unknownImageBox = { width: 320, height: 200 } as const;
-
-/** One of several pictures of a message: a tile, cover-cropped. */
-export const imageTile = { width: 150, height: 110 } as const;
-
-/** Whether `side` can be a real image's width or height: a whole number from 1 to `maxImageSide`. */
-const isImageSide = (side: number) => Number.isInteger(side) && side >= 1 && side <= maxImageSide;
-
 /** The largest picture, in bytes, the large view loads whole: 50 MiB. */
 export const largeViewMaxBytes = 50 * 1024 * 1024;
 
@@ -248,208 +234,6 @@ export const largeViewMaxBytes = 50 * 1024 * 1024;
 export const isTooLargeToShow = (file: Pick<MessageFileValues, "size" | "width" | "height">) =>
   file.size > largeViewMaxBytes ||
   (file.width !== null && file.height !== null && file.width * file.height > largeViewMaxPixels);
-
-/** No side of a single picture's box is narrower than this, however thin the picture. */
-const smallestSide = 40;
-
-/**
- * The box a message's only picture shows in, from its size: its own shape
- * within {@link singleImageMax}, never larger than it is, so the row has
- * its height before the picture loads and nothing jumps; a picture of no
- * known size gets {@link unknownImageBox}. A very thin picture is
- * cropped to a box no side of which is under 40 pixels. The size is the
- * uploader's claim, never read from the bytes: whatever it says, the box
- * stays within {@link singleImageMax}, and a size that is not a real
- * image's (0, not a whole number, past `maxImageSide`) gets the unknown
- * box.
- */
-export const singleImageBox = (
-  width: number | null,
-  height: number | null,
-): { readonly width: number; readonly height: number } => {
-  if (width === null || height === null || !isImageSide(width) || !isImageSide(height)) {
-    return unknownImageBox;
-  }
-  const scale = Math.min(singleImageMax.width / width, singleImageMax.height / height, 1);
-  return {
-    width: Math.max(smallestSide, Math.round(width * scale)),
-    height: Math.max(smallestSide, Math.round(height * scale)),
-  };
-};
-
-/** The widest a message's only video shows, and one that shares a row. */
-export const videoMaxWidth = { alone: 440, shared: 320 } as const;
-
-/** The tallest a video's tile shows. */
-export const videoMaxHeight = 280;
-
-/** The line under a video's tile ("name · size"), 12 on 16. */
-export const videoCaptionLineHeight = 16;
-
-/** That line with the gap of 4 above it, as a row's estimate counts it. */
-export const videoCaptionHeight = 4 + videoCaptionLineHeight;
-
-/**
- * The box a video's tile shows in, from the size its uploader's app read:
- * `maxWidth` wide (440 alone, 320 sharing a row) at its own shape, no
- * taller than {@link videoMaxHeight}, so a portrait video makes a narrower
- * tile and is never stretched. A video of no known size is 16 by 9. The
- * size is a claim: one that is not a real frame's gets 16 by 9 too.
- */
-export const videoBox = (
-  width: number | null,
-  height: number | null,
-  maxWidth: number,
-): { readonly width: number; readonly height: number } => {
-  const known = width !== null && height !== null && isImageSide(width) && isImageSide(height);
-  const [shapeWidth, shapeHeight] = known ? [width, height] : [16, 9];
-  const tall = Math.round((maxWidth * shapeHeight) / shapeWidth);
-  if (tall <= videoMaxHeight) {
-    return { width: maxWidth, height: Math.max(smallestSide, tall) };
-  }
-  return {
-    width: Math.max(smallestSide, Math.round((videoMaxHeight * shapeWidth) / shapeHeight)),
-    height: videoMaxHeight,
-  };
-};
-
-/** A PDF's tile's width: 260 alone, 240 sharing a row. */
-export const pdfTileWidth = { alone: 260, shared: 240 } as const;
-
-/** The top of a PDF's tile, where its first page shows: 180 high. */
-export const pdfTileTopHeight = 180;
-
-/**
- * The footer of a PDF's tile (its icon, name and detail line): 55 high,
- * its 1-pixel border above included (the box is `border-box`).
- */
-export const pdfTileFooterHeight = 55;
-
-/**
- * A PDF's tile's whole height, whatever its page's shape: its border (1
- * above and 1 below, `border-box`), its top and its footer, which fill
- * it exactly. Fixed, so a row's estimate counts it exactly.
- */
-export const pdfTileHeight = 2 + pdfTileTopHeight + pdfTileFooterHeight;
-
-/**
- * The box `file` takes among a message's tiles, its caption excluded for
- * a video: its own box when it is the message's only tile (a picture's
- * {@link singleImageBox}, a video's {@link videoBox} at 440, a PDF's 260
- * by {@link pdfTileHeight}), else a picture's {@link imageTile}, a video's
- * box at 320 or a PDF's 240 wide.
- */
-export const tileBoxOf = (
-  file: MessageFileValues,
-  alone: boolean,
-): { readonly width: number; readonly height: number } => {
-  const shape = shapeOf(file);
-  if (shape === "video") {
-    return videoBox(file.width, file.height, alone ? videoMaxWidth.alone : videoMaxWidth.shared);
-  }
-  if (shape === "pdf") {
-    return { width: alone ? pdfTileWidth.alone : pdfTileWidth.shared, height: pdfTileHeight };
-  }
-  return alone ? singleImageBox(file.width, file.height) : imageTile;
-};
-
-/**
- * The height a tile takes in a column `width` wide, a video's caption
- * included: a picture or a video scaled down whole when the column is
- * narrower than its box ({@link singleImageHeight}); a PDF's tile only
- * narrows, its height fixed.
- */
-const tileHeightIn = (file: MessageFileValues, alone: boolean, width: number): number => {
-  const shape = shapeOf(file);
-  const box = tileBoxOf(file, alone);
-  if (shape === "pdf") {
-    return box.height;
-  }
-  return singleImageHeight(box, width) + (shape === "video" ? videoCaptionHeight : 0);
-};
-
-/** The gap between a message's tiles and cards, and above its files. */
-export const filesGap = 6;
-
-/** A file card's height, and a sound's row's (`message-audio.tsx`). */
-export const fileCardHeight = 56;
-
-/** What a row takes from its list's width before its column: its padding (24 on each side), the avatar's 32 and the gap's 12. */
-export const rowChromeWidth = 92;
-
-/**
- * The column of a list `listWidth` wide. A message's column has no cap of
- * its own: the stream uses the full width, 24 in from each side.
- */
-export const filesColumnWidth = (listWidth: number) => Math.max(0, listWidth - rowChromeWidth);
-
-/** How many tiles fit in a row of a column `width` wide: at least one. */
-export const tilesPerRow = (width: number) =>
-  Math.max(1, Math.floor((width + filesGap) / (imageTile.width + filesGap)));
-
-/**
- * The height a message's only picture takes in a column `width` wide: its
- * box ({@link singleImageBox}), scaled down whole, its shape kept, when
- * the column is narrower than the box.
- */
-export const singleImageHeight = (
-  box: { readonly width: number; readonly height: number },
-  width: number,
-): number => (box.width <= width ? box.height : Math.round((box.height * width) / box.width));
-
-/**
- * The height a message's files take under its text in a column `width`
- * wide, gap above included, for the row's estimate
- * (`contain-intrinsic-size`): its one picture's box (scaled down whole in
- * a narrow column), or its tiles' rows (as many per row as fit), then its
- * cards. 0 for none.
- */
-export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: number): number => {
-  if (files.length === 0) {
-    return 0;
-  }
-  const { tiles, others } = splitFiles(files);
-  const parts: Array<number> = [];
-  if (tiles.length === 1) {
-    parts.push(tileHeightIn(tiles[0]!, true, width));
-  } else if (tiles.length > 1 && tiles.every((file) => shapeOf(file) === "image")) {
-    const rows = Math.ceil(tiles.length / tilesPerRow(width));
-    parts.push(rows * imageTile.height + (rows - 1) * filesGap);
-  } else if (tiles.length > 1) {
-    parts.push(wrappedTilesHeight(tiles, width));
-  }
-  if (others.length > 0) {
-    parts.push(others.length * fileCardHeight + (others.length - 1) * filesGap);
-  }
-  return parts.reduce((sum, part) => sum + filesGap + part, 0);
-};
-
-/**
- * The height of tiles of several shapes (pictures, videos and PDFs) in
- * rows that wrap at `width`, as the browser's flex wrap lays them out:
- * each row as tall as its tallest tile (a video's caption included), the
- * rows `filesGap` apart. A tile wider than the column takes a row of its
- * own, scaled down whole (a PDF's narrowed).
- */
-const wrappedTilesHeight = (tiles: ReadonlyArray<MessageFileValues>, width: number): number => {
-  const rows: Array<number> = [];
-  let rowWidth = 0;
-  let rowHeight = 0;
-  for (const tile of tiles) {
-    const box = tileBoxOf(tile, false);
-    const height = tileHeightIn(tile, false, width);
-    const tileWidth = Math.min(box.width, width);
-    if (rowWidth > 0 && rowWidth + filesGap + tileWidth > width) {
-      rows.push(rowHeight);
-      rowWidth = 0;
-      rowHeight = 0;
-    }
-    rowWidth += (rowWidth > 0 ? filesGap : 0) + tileWidth;
-    rowHeight = Math.max(rowHeight, height);
-  }
-  rows.push(rowHeight);
-  return rows.reduce((sum, row) => sum + row, 0) + (rows.length - 1) * filesGap;
-};
 
 /**
  * One Slack file of a message from Slack that is not among its files, as
@@ -553,14 +337,6 @@ export const slackFileDetail = (
     ? `${formatFileSize(file.size)} · ${words}`
     : words;
 };
-
-/**
- * The height `count` Slack file cards take under a message's text and
- * files, gap above included, for the row's estimate: one card each, as
- * {@link filesHeightOf} counts a message's own cards. 0 for none.
- */
-export const slackFilesHeightOf = (count: number): number =>
-  count === 0 ? 0 : filesGap + count * fileCardHeight + (count - 1) * filesGap;
 
 /**
  * The line under a message copied into a conversation's shared history

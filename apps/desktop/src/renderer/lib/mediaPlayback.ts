@@ -56,6 +56,18 @@ export const playerDurationMillis = (seconds: number): number | null => {
   return millis <= maxMediaDurationMillis ? millis : null;
 };
 
+/** The speeds a sound's row plays at, in the order its speed button steps through them. */
+export const playbackSpeeds = [1, 1.5, 2] as const;
+
+export type PlaybackSpeed = (typeof playbackSpeeds)[number];
+
+/** The speed after `speed` on a press of the speed button: 1, 1.5, 2, then 1 again. */
+export const nextPlaybackSpeed = (speed: PlaybackSpeed): PlaybackSpeed =>
+  playbackSpeeds[(playbackSpeeds.indexOf(speed) + 1) % playbackSpeeds.length]!;
+
+/** A speed as its button shows it: "1×", "1.5×", "2×". */
+export const playbackSpeedWord = (speed: PlaybackSpeed): string => `${speed}×`;
+
 /** How far the arrow keys move a player: 5 seconds. */
 export const seekStepMillis = 5000;
 

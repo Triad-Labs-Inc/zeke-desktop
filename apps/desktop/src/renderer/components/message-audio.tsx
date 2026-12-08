@@ -1,12 +1,15 @@
 import { messageMediaUrl } from "@zeke/shared/messageFileUrls";
 import { DownloadIcon, FolderOpenIcon, PauseIcon, PlayIcon } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { percentOf } from "../lib/fileWords.ts";
 import {
   claimPlayback,
   formatPlaybackTime,
   mediaNotPlayedWords,
+  nextPlaybackSpeed,
+  type PlaybackSpeed,
   playbackLine,
+  playbackSpeedWord,
   playbackWords,
   playerEvents,
   releasePlayback,
@@ -32,10 +35,13 @@ import { SeekBar } from "./ui/seek-bar.tsx";
 
 /**
  * A message's sound, as a row a file card's size (340 by 56, narrower in
- * a narrower column), among the message's cards: a round play button, the
- * file's name with its length at the right ("3:41 / 14:03" once it
- * started; nothing before play when no length is known), a seek bar under
- * them (`SeekBar`'s card tone) and Download at its right end.
+ * a narrower column), among the message's cards, in a 1px hairline border
+ * on the card colour: a round play button, the file's name with its
+ * length at the right ("3:41 / 14:03" once it started; nothing before
+ * play when no length is known), a seek bar under them (`SeekBar`'s card
+ * tone), then its speed ("1×", "1.5×", "2×", a press steps to the next)
+ * and Download at its right end. The speed holds across pause and play,
+ * and a speed chosen before play is the one it starts at.
  *
  * Nothing of the sound loads until the person presses play: the `<audio>`
  * mounts then, `preload="none"`, from the main process's
@@ -78,6 +84,7 @@ export function MessageAudio({
   const [notPlayed, setNotPlayed] = useState(false);
   const [current, setCurrent] = useState(0);
   const [length, setLength] = useState<number | null>(file.media?.durationMillis ?? null);
+  const [speed, setSpeed] = useState<PlaybackSpeed>(1);
   // Where a seek made before play starts it.
   const startAt = useRef(0);
   // Each press that mounts the player is an attempt: a judgement of an
@@ -85,6 +92,9 @@ export function MessageAudio({
   const attempt = useRef(0);
   const filePlace = filePlaceOf(place, messageId, file.id);
   const name = file.name;
+
+  // The row's speed as the player mounts; a later change sets it on the press.
+  const takeSpeed = useEffectEvent((audio: HTMLAudioElement) => applySpeed(audio, speed));
 
   // The player mounts with the first press and plays at once; going away
   // (another channel, the thread closed, a failed play) stops it.
@@ -96,6 +106,8 @@ export function MessageAudio({
     if (startAt.current > 0) {
       audio.currentTime = startAt.current / 1000;
     }
+    // Before play, so a speed chosen before play is the one it starts at.
+    takeSpeed(audio);
     claimPlayback(audio);
     audio.play().catch(() => {
       // A refused play leaves it paused, its play button ready; a broken
@@ -150,6 +162,16 @@ export function MessageAudio({
     return actions.download(filePlace);
   };
 
+  const changeSpeed = () => {
+    const next = nextPlaybackSpeed(speed);
+    setSpeed(next);
+    // At once, not a render later: a playing sound speeds up on the press.
+    const audio = player.current;
+    if (audio !== null) {
+      applySpeed(audio, next);
+    }
+  };
+
   // The arrows skip while the focus is in the row; the seek bar handles its own.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
@@ -191,7 +213,7 @@ export function MessageAudio({
       data-audio-row=""
       onKeyDown={onKeyDown}
       // The row's box is the design's (card fill, radius 8, its padding), not `FileCard`'s.
-      className="flex h-14 w-[340px] max-w-full shrink-0 items-center gap-3 rounded-md border bg-card pr-2 pl-2.5"
+      className="flex h-14 w-[340px] max-w-full shrink-0 items-center gap-3 rounded-lg border border-border bg-card pr-1.5 pl-2.5"
     >
       <PlainButton
         variant="default"
@@ -237,30 +259,42 @@ export function MessageAudio({
           className="flex-none"
         />
       </div>
-      {savedName !== null ? (
+      <div className="flex shrink-0 items-center gap-0.5">
         <PlainButton
           variant="ghost"
-          size="icon-sm"
-          aria-label={showInFinderLabel(savedName)}
-          title={showInFinderLabel(savedName)}
-          className="shrink-0 text-muted-foreground"
-          onClick={() => void actions.showInFinder(place.accountId, file.id)}
+          aria-label={`Playback speed ${playbackSpeedWord(speed)}`}
+          title="Change playback speed"
+          data-audio-speed=""
+          className="h-6 min-w-9 rounded-full px-1.5 text-[11px]/4 font-medium text-muted-foreground tabular-nums"
+          onClick={changeSpeed}
         >
-          <FolderOpenIcon />
+          {playbackSpeedWord(speed)}
         </PlainButton>
-      ) : (
-        <PlainButton
-          variant="ghost"
-          size="icon-sm"
-          aria-label={status === "failed" ? downloadAgainLabel(name) : `Download ${name}`}
-          title={status === "failed" ? downloadAgainLabel(name) : `Download ${name}`}
-          disabled={status === "downloading"}
-          className="shrink-0 text-muted-foreground"
-          onClick={() => void save()}
-        >
-          <DownloadIcon />
-        </PlainButton>
-      )}
+        {savedName !== null ? (
+          <PlainButton
+            variant="ghost"
+            size="icon-sm"
+            aria-label={showInFinderLabel(savedName)}
+            title={showInFinderLabel(savedName)}
+            className="shrink-0 text-muted-foreground"
+            onClick={() => void actions.showInFinder(place.accountId, file.id)}
+          >
+            <FolderOpenIcon />
+          </PlainButton>
+        ) : (
+          <PlainButton
+            variant="ghost"
+            size="icon-sm"
+            aria-label={status === "failed" ? downloadAgainLabel(name) : `Download ${name}`}
+            title={status === "failed" ? downloadAgainLabel(name) : `Download ${name}`}
+            disabled={status === "downloading"}
+            className="shrink-0 text-muted-foreground"
+            onClick={() => void save()}
+          >
+            <DownloadIcon />
+          </PlainButton>
+        )}
+      </div>
       {started ? (
         <audio
           ref={player}
@@ -274,4 +308,10 @@ export function MessageAudio({
       ) : null}
     </div>
   );
+}
+
+/** `audio` plays at `speed`, and so does a source it loads next. */
+function applySpeed(audio: HTMLAudioElement, speed: PlaybackSpeed) {
+  audio.defaultPlaybackRate = speed;
+  audio.playbackRate = speed;
 }

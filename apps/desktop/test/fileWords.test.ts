@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  fileCardDetail,
   fileDetail,
   fileTypeWord,
+  isDownloadOnlyName,
   isFileDrag,
   middleCut,
   pastedFileName,
@@ -31,6 +33,25 @@ describe("the line under a file's name", () => {
     expect(fileDetail("Northwind renewal.pdf", 2_400_077)).toBe("PDF · 2.4 MB");
     expect(fileDetail("all-hands-recording.mov", 312_000_000)).toBe("MOV · 312 MB");
     expect(fileDetail("LICENSE", 512)).toBe("File · 512 bytes");
+  });
+});
+
+describe("a saved message's file card line", () => {
+  it("says an SVG or an HTML page only downloads, by its extension in any case", () => {
+    expect(fileCardDetail("shell.svg", 18_000)).toBe("SVG · 18 KB · Download only");
+    expect(fileCardDetail("landing.html", 42_000)).toBe("HTML · 42 KB · Download only");
+    expect(fileCardDetail("old.HTM", 42_000)).toBe("HTM · 42 KB · Download only");
+    expect(fileCardDetail("feed.xhtml", 42_000)).toBe("XHTML · 42 KB · Download only");
+    expect(["a.svg", "b.SVG", "c.Html", "d.htm", "e.xhtml"].every(isDownloadOnlyName)).toBe(true);
+  });
+
+  it("is the plain type and size for every other file, or a name that only looks like one", () => {
+    expect(fileCardDetail("Northwind renewal.pdf", 2_400_077)).toBe("PDF · 2.4 MB");
+    expect(isDownloadOnlyName("svg")).toBe(false);
+    expect(isDownloadOnlyName(".html")).toBe(false);
+    expect(isDownloadOnlyName("logo.svg.png")).toBe(false);
+    expect(isDownloadOnlyName("page.html5")).toBe(false);
+    expect(isDownloadOnlyName("notes.shtml")).toBe(false);
   });
 });
 

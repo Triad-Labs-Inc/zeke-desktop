@@ -1,16 +1,14 @@
-import { messageFileUrl } from "@zeke/shared/messageFileUrls";
 import {
   ExternalLinkIcon,
   FileAudioIcon,
+  FileCodeIcon,
   FileTextIcon,
-  ImageIcon,
   type LucideIcon,
   VideoIcon,
 } from "lucide-react";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import {
   memo,
-  type CSSProperties,
   type FocusEvent,
   type ReactNode,
   useContext,
@@ -20,7 +18,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { fileDetail, percentOf } from "../lib/fileWords.ts";
+import { fileCardDetail, isDownloadOnlyName, percentOf } from "../lib/fileWords.ts";
+import { tileBoxOf } from "../lib/messageFileLayout.ts";
 import {
   downloadAgainLabel,
   downloadFailedLine,
@@ -29,11 +28,9 @@ import {
   filePlaceOf,
   filesNotCarriedOverWords,
   filesOfKey,
-  imageTile,
   type MessageFileValues,
   type MessagePlace,
   pdfUnopenableDetail,
-  singleImageBox,
   slackFileDetail,
   slackFilePlaceOf,
   type SlackFileValues,
@@ -41,12 +38,10 @@ import {
   shapeOf,
   showInFinderLabel,
   splitFiles,
-  tileBoxOf,
-  tileNotLoadedSentence,
-  tileSourceOf,
   tilesLabel,
 } from "../lib/messageFiles.ts";
 import { MessageAudio } from "./message-audio.tsx";
+import { MessageImage } from "./message-image.tsx";
 import { listScroller, listTextBox } from "./message-delete.tsx";
 import { MessagePdf } from "./message-pdf.tsx";
 import { MessageVideo } from "./message-video.tsx";
@@ -55,7 +50,6 @@ import {
   slackFileTryLaterWords,
   slackFileUnreachableSentence,
 } from "@zeke/shared/slackFiles";
-import { useReducedMotion } from "../lib/useReducedMotion.ts";
 import {
   createDownloadAnnouncer,
   DownloadAnnouncerContext,
@@ -63,7 +57,6 @@ import {
   useFileState,
   useMessageFileActions,
   useDownloadAnnouncement,
-  usePictureTries,
   useSlackFileDownload,
 } from "../lib/useMessageFiles.ts";
 import { DownloadMark, FileCard } from "./file-tile.tsx";
@@ -71,9 +64,10 @@ import { Button, PlainButton } from "./ui/button.tsx";
 import { Progress } from "./ui/progress.tsx";
 
 /**
- * The files of a saved message, under its text: its pictures first (one
- * in a box of its own shape up to 360 by 280, several as 150 by 110 tiles
- * in wrapping rows; videos and PDFs among them), then a sound's row or a card for
+ * The files of a saved message, under its text: its pictures first, each
+ * a hairline card with its name and size under it (one in a frame of its
+ * own shape up to 360 by 280, several as 148 by 110 frames in wrapping
+ * rows; videos and PDFs among them), then a sound's row or a card for
  * every other file, in order, then, for a
  * message from Slack, a card for each Slack file not among its files
  * ({@link SlackFileCard}). Memoised on plain values, like the row that
@@ -190,7 +184,7 @@ function OwnFiles({
       <MessageImage
         {...picture}
         index={images.indexOf(file)}
-        box={alone ? singleImageBox(file.width, file.height) : imageTile}
+        box={tileBoxOf(file, alone)}
         scales={alone}
       />
     );
@@ -508,129 +502,6 @@ function DownloadableFileCard({
 }
 
 /**
- * One picture of a message, in `box` (reserved before it loads, so the
- * row never jumps), radius 8. A tile keeps its box and crops the picture
- * to it; a message's only picture (`scales`) keeps the box's shape, its
- * picture's own, and scales down whole when the column is narrower (the
- * thread panel, a narrow window: `aspect-ratio` with `max-width`), so it
- * is never cropped at the sides. It is a button named "Open <name>"
- * that opens the large view at it. Its picture is an `<img>` of the main
- * process's `zeke-file:` address (`previewSourceOf` says which bytes), or
- * for one with no picture small enough to show, a placeholder. A file the
- * server no longer has says so and loads nothing; a picture that waits for
- * the connection, or failed to load, says {@link tileNotLoadedSentence} with Try
- * again, and loads again by itself when the view's `attempt` grows. One
- * the main process refused for its own header (`tileRefused`) is a
- * placeholder, whatever its `<img>` said, and asks nothing again. With
- * reduced motion on, an animated picture (a GIF) shows only its preview,
- * a still, never the whole picture: a placeholder when it has none.
- */
-function MessageImage({
-  place,
-  messageId,
-  images,
-  index,
-  authorName,
-  sentAt,
-  box,
-  scales = false,
-}: {
-  place: MessagePlace;
-  messageId: string;
-  images: ReadonlyArray<MessageFileValues>;
-  index: number;
-  authorName: string | null;
-  sentAt: string;
-  box: { readonly width: number; readonly height: number };
-  /** A message's only picture: scales down whole in a narrower column. */
-  scales?: boolean;
-}) {
-  const file = images[index]!;
-  const state = useFileState(place.accountId, file.id);
-  const actions = useMessageFileActions();
-  const tries = usePictureTries(state.attempt);
-  // With reduced motion, an animated picture shows only its still preview.
-  const reduced = useReducedMotion();
-  // `max-w-full` on each: a tile's box is fixed, the only picture's
-  // height follows its width.
-  const size: CSSProperties = scales
-    ? { width: box.width, aspectRatio: `${box.width} / ${box.height}` }
-    : { width: box.width, height: box.height };
-
-  if (state.unavailable) {
-    return (
-      <div
-        style={size}
-        className="flex max-w-full items-center justify-center rounded-lg border bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
-      >
-        {fileGoneSentence}
-      </div>
-    );
-  }
-  if ((state.waiting || tries.failed) && !state.tileRefused) {
-    return (
-      <div
-        style={size}
-        className="flex max-w-full flex-col items-center justify-center gap-0.5 rounded-lg bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
-      >
-        <span>{tileNotLoadedSentence}</span>
-        <Button
-          variant="inline"
-          size="inline"
-          className="text-xs/4 font-medium text-foreground underline decoration-1"
-          aria-label={`Try again: ${file.name}`}
-          onClick={() => {
-            tries.tryAgain();
-            return actions.retry(place.accountId, file.id);
-          }}
-        >
-          Try again
-        </Button>
-      </div>
-    );
-  }
-  const source = state.tileRefused ? "none" : tileSourceOf(file, reduced);
-  return (
-    // A plain button: a channel of pictures mounts one per tile.
-    <PlainButton
-      variant="ghost"
-      aria-label={`Open ${file.name}`}
-      title={file.name}
-      style={size}
-      className="max-w-full overflow-hidden rounded-lg bg-secondary p-0 hover:bg-secondary"
-      onClick={(event) =>
-        actions.openLarge({
-          place,
-          messageId,
-          images,
-          index,
-          authorName,
-          sentAt,
-          opener: event.currentTarget,
-        })
-      }
-    >
-      {source === "none" ? (
-        <ImageIcon aria-hidden="true" className="text-muted-foreground" />
-      ) : (
-        <img
-          // The tile's address, whichever bytes it shows (`source`): the
-          // main process serves a whole image there only within a tile's
-          // bounds, never the large view's.
-          src={tries.addressOf(messageFileUrl(filePlaceOf(place, messageId, file.id), "preview"))}
-          alt={file.name}
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          onError={tries.loadFailed}
-          className="size-full object-cover"
-        />
-      )}
-    </PlainButton>
-  );
-}
-
-/**
  * A video as its tile ({@link MessageVideo}), or, once the main process
  * judged this run that it cannot be played here (`unplayable`), as a card
  * that says so and downloads: "Video · 64 MB · can't play this here".
@@ -801,7 +672,8 @@ function PlayableAudio({
  * no longer has says so and offers nothing.
  *
  * The card's button is described by the line under its name ("PDF ·
- * 2.4 MB", "Downloading… 40%", "Download failed. Try again"), and a card
+ * 2.4 MB", "SVG · 18 KB · Download only" for an SVG or an HTML page,
+ * "Downloading… 40%", "Download failed. Try again"), and a card
  * whose press started the download says once, in its list's polite region
  * ({@link DownloadAnnouncements}), that it was saved or failed.
  */
@@ -828,13 +700,15 @@ function MessageFileCard({
     markAsked();
     return actions.download(filePlaceOf(place, messageId, file.id));
   };
+  // An SVG or an HTML page: never drawn inline, its card says it only downloads.
+  const shownIcon = icon ?? (isDownloadOnlyName(file.name) ? FileCodeIcon : undefined);
   if (state.unavailable || download?.status === "gone") {
     return (
       <FileCard
         name={file.name}
         detail={fileGoneSentence}
         dimmed
-        {...(icon === undefined ? {} : { icon })}
+        {...(shownIcon === undefined ? {} : { icon: shownIcon })}
       />
     );
   }
@@ -855,8 +729,8 @@ function MessageFileCard({
   return (
     <DownloadableFileCard
       name={file.name}
-      icon={icon}
-      detail={detail ?? fileDetail(file.name, file.size)}
+      icon={shownIcon}
+      detail={detail ?? fileCardDetail(file.name, file.size)}
       savedName={download?.status === "done" ? (download.savedName ?? file.name) : undefined}
       onPress={save}
       onShowInFinder={() => actions.showInFinder(place.accountId, file.id)}

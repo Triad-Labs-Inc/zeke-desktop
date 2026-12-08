@@ -1,9 +1,15 @@
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
 import {
+  imageCardBorder,
+  imageTile,
+  pdfTileHeight,
+  singleImageBox,
+  tileBoxOf,
+  videoBox,
+} from "../src/renderer/lib/messageFileLayout.ts";
+import {
   fileStateOf,
-  filesColumnWidth,
-  filesHeightOf,
   filesKeyOf,
   filesNotCarriedOverWords,
   filesOfKey,
@@ -13,17 +19,11 @@ import {
   largeViewMaxBytes,
   pdfDetail,
   pdfPageWords,
-  pdfTileHeight,
   pdfUnopenableDetail,
   shapeOf,
   shownPictureIndex,
-  singleImageBox,
-  singleImageHeight,
   splitFiles,
-  tileBoxOf,
   tilesLabel,
-  tilesPerRow,
-  videoBox,
 } from "../src/renderer/lib/messageFiles.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
@@ -114,29 +114,10 @@ describe("how a saved message lays its files out", () => {
     expect(largeViewMaxPixels).toBe(100_000_000);
   });
 
-  it("counts the files' height for the row's estimate", () => {
-    expect(filesHeightOf([], 720)).toBe(0);
-    expect(filesHeightOf([photo], 720)).toBe(6 + 270);
-    const tiles = Array.from({ length: 5 }, (_, index) => ({ ...photo, id: `p-${index}` }));
-    // Two rows of tiles, then two cards.
-    expect(filesHeightOf([...tiles, notes, { ...notes, id: "n-2" }], 720)).toBe(
-      6 + (110 * 2 + 6) + 6 + (56 * 2 + 6),
-    );
-  });
-
-  it("follows the column's width: a single picture scales down whole, fewer tiles fit a row", () => {
-    // The thread panel's column: 400 less the row's 92.
-    expect(filesColumnWidth(400)).toBe(308);
-    // The stream is full width: no cap past the row's padding, avatar and gap.
-    expect(filesColumnWidth(2000)).toBe(1908);
-    expect(tilesPerRow(720)).toBe(4);
-    expect(tilesPerRow(308)).toBe(2);
-    expect(tilesPerRow(100)).toBe(1);
-    // 640 by 480 is a 360 by 270 box; 308 wide, it is 231 high.
-    expect(singleImageHeight({ width: 360, height: 270 }, 308)).toBe(231);
-    expect(filesHeightOf([photo], 308)).toBe(6 + 231);
-    const tiles = Array.from({ length: 4 }, (_, index) => ({ ...photo, id: `p-${index}` }));
-    expect(filesHeightOf(tiles, 308)).toBe(6 + 110 * 2 + 6);
+  it("keeps a tile's card 150 wide with its border, so two share the thread panel's 308px row", () => {
+    expect(imageTile).toEqual({ width: 148, height: 110 });
+    expect(imageTile.width + imageCardBorder).toBe(150);
+    expect(2 * (imageTile.width + imageCardBorder) + 6).toBeLessThanOrEqual(308);
   });
 
   it("says how many files a copied history left behind", () => {
@@ -380,31 +361,12 @@ describe("videos among a message's files", () => {
     expect(shapeOf({ ...report, size: mediaSourceMaxSize + 1 })).toBe("card");
   });
 
-  it("counts a sound's row as a card's height in the row's estimate", () => {
-    expect(filesHeightOf([sound], 720)).toBe(6 + 56);
-    const pdf = { ...sound, id: "d", name: "notes.pdf", media: undefined };
-    // Under a video's tile, a sound and a card: two rows of 56.
-    expect(filesHeightOf([sound, clip, pdf], 720)).toBe(6 + 248 + 20 + 6 + (56 * 2 + 6));
-  });
-
   it("gives a video its own shape, 440 alone or 320 sharing a row, at most 280 high", () => {
     expect(videoBox(1280, 720, 440)).toEqual({ width: 440, height: 248 });
     expect(videoBox(1280, 720, 320)).toEqual({ width: 320, height: 180 });
     expect(videoBox(1080, 1920, 440)).toEqual({ width: 158, height: 280 });
     expect(videoBox(null, null, 440)).toEqual({ width: 440, height: 248 });
     expect(videoBox(0, 720, 440)).toEqual({ width: 440, height: 248 });
-  });
-
-  it("counts a video's box and its caption in the row's estimate", () => {
-    expect(filesHeightOf([clip], 720)).toBe(6 + 248 + 20);
-    // Narrower than its box, it scales down whole.
-    expect(filesHeightOf([clip], 220)).toBe(6 + 124 + 20);
-    // With a picture: one row, as tall as the video and its caption.
-    expect(filesHeightOf([clip, photo], 720)).toBe(6 + 180 + 20);
-    // Too narrow for both side by side: two rows.
-    expect(filesHeightOf([clip, photo], 400)).toBe(6 + 180 + 20 + 6 + 110);
-    // Narrower than a shared video: it scales down whole, as the tile does.
-    expect(filesHeightOf([clip, photo], 160)).toBe(6 + 90 + 20 + 6 + 110);
   });
 });
 
@@ -462,18 +424,6 @@ describe("PDFs among a message's files", () => {
       width: 260,
       height: 237,
     });
-  });
-
-  it("counts a PDF's tile exactly in the row's estimate, narrowed but never shorter", () => {
-    expect(filesHeightOf([report], 720)).toBe(6 + 237);
-    expect(filesHeightOf([report], 200)).toBe(6 + 237);
-    // Beside a picture, one row as tall as the PDF; beside a video too.
-    expect(filesHeightOf([report, photo], 720)).toBe(6 + 237);
-    expect(filesHeightOf([report, clip], 720)).toBe(6 + 237);
-    // Two PDFs and a picture wrap at 400: 240 + 6 + 240 is too wide.
-    expect(filesHeightOf([report, { ...report, id: "r-2" }, photo], 400)).toBe(6 + 237 + 6 + 237);
-    // Then a sound's row under the tiles.
-    expect(filesHeightOf([report, sound], 720)).toBe(6 + 237 + 6 + 56);
   });
 
   it("says a PDF's pages and size, and why one is only a card", () => {
