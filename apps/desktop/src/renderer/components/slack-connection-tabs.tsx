@@ -1,6 +1,6 @@
 import type { SlackMembersFilter } from "@zeke/shared";
 import { slackChannelsQueryMaxLength } from "@zeke/shared/slackChannelLimits";
-import { slackMembersFilters, slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
+import { slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
 import { useState } from "react";
 import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { MembersPageController } from "../lib/useMembers.ts";
@@ -9,8 +9,8 @@ import { SlackChannels } from "./slack-channels.tsx";
 import { SlackApps } from "./slack-apps.tsx";
 import { membersFilterWords, SlackMembers } from "./slack-people.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
+import { Toggle } from "./ui/toggle.tsx";
 
 /** The connection's tabs. */
 type ConnectionTab = "channels" | "members" | "apps";
@@ -33,27 +33,66 @@ function TabCount({ count }: { count: number | null }) {
   );
 }
 
-/** A count after a filter's name, read once by screen readers as "(3)". */
-function ChoiceCount({ count }: { count: number | undefined }) {
-  if (count === undefined) {
-    return null;
-  }
+/**
+ * The Members filter pills, the ones that need the person first: who is
+ * not in Zeke yet, then who is, who is invited, and everyone.
+ */
+const membersFilterPills: ReadonlyArray<SlackMembersFilter> = [
+  "notInZeke",
+  "inZeke",
+  "invited",
+  "all",
+];
+
+/**
+ * The Members tab's filter as pills, each with how many it holds once the
+ * first page said (read once by screen readers as "(3)"); the chosen one
+ * filled with the primary colour.
+ */
+function MembersFilterPills({
+  value,
+  counts,
+  onChange,
+}: {
+  value: SlackMembersFilter;
+  counts: Partial<Record<SlackMembersFilter, number>> | null;
+  onChange: (next: SlackMembersFilter) => void;
+}) {
   return (
-    <>
-      <span aria-hidden="true" className="ml-auto pl-3 text-muted-foreground tabular-nums">
-        {count}
-      </span>
-      <span className="sr-only"> ({count})</span>
-    </>
+    <div role="group" aria-label="Filter Slack members" className="flex flex-wrap gap-1.5">
+      {membersFilterPills.map((choice) => {
+        const count = counts?.[choice];
+        return (
+          <Toggle
+            key={choice}
+            pressed={value === choice}
+            onPressedChange={() => onChange(choice)}
+            className="h-7 rounded-full border bg-background px-3 text-muted-foreground hover:bg-background hover:text-foreground data-pressed:border-transparent data-pressed:bg-primary data-pressed:text-primary-foreground data-pressed:hover:bg-primary data-pressed:hover:text-primary-foreground"
+          >
+            {membersFilterWords[choice]}
+            {count === undefined ? null : (
+              <>
+                <span aria-hidden="true" className="font-normal tabular-nums opacity-80">
+                  {count}
+                </span>
+                <span className="sr-only"> ({count})</span>
+              </>
+            )}
+          </Toggle>
+        );
+      })}
+    </div>
   );
 }
 
 /**
  * The connection's tabs, each with its count (Channels first, then
  * Members and Apps), and the active tab's search box at the end of their
- * row, each tab's search its own; on Members, its filter before the box
- * (All, In Zeke, Invited, Not in Zeke, each with how many it holds once
- * the first page said). A server before tabs has no Apps tab and no
+ * row, each tab's search its own; on Members, its filter pills (Not in
+ * Zeke, In Zeke, Invited, All, each with how many it holds once the first
+ * page said) on a row of their own under the tabs, the search box beside
+ * them, wrapping under them when the column is narrow. A server before
+ * tabs has no Apps tab and no
  * filter here: Members shows its pages as they come, as 0.1.10 did. Only
  * the active tab is mounted, so the main process
  * holds only its rows. Settings keys it by the workspace, so another one
@@ -136,37 +175,16 @@ export function ConnectionTabs({
             maxLength={slackChannelsQueryMaxLength}
           />
         ) : shownTab === "members" ? (
-          <div className="mb-2 flex shrink-0 items-center gap-2">
-            {byTabs ? (
-              <Select
-                value={membersFilter}
-                onValueChange={(value) => {
-                  const chosen = slackMembersFilters.find((choice) => choice === value);
-                  if (chosen !== undefined) setMembersFilter(chosen);
-                }}
-              >
-                <SelectTrigger aria-label="Show members" className="min-w-[110px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {slackMembersFilters.map((choice) => (
-                    <SelectItem key={choice} value={choice} label={membersFilterWords[choice]}>
-                      {membersFilterWords[choice]}
-                      <ChoiceCount count={counts?.[choice]} />
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
+          byTabs ? null : (
             <SearchInput
               key="members"
               label="Search members"
-              className="w-[220px]"
+              className="mb-2 w-[220px] shrink-0"
               value={membersQuery}
               onValueChange={setMembersQuery}
               maxLength={slackPeopleQueryMaxLength}
             />
-          </div>
+          )
         ) : (
           <SearchInput
             key="apps"
@@ -178,6 +196,19 @@ export function ConnectionTabs({
           />
         )}
       </div>
+      {shownTab === "members" && byTabs ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-3">
+          <MembersFilterPills value={membersFilter} counts={counts} onChange={setMembersFilter} />
+          <SearchInput
+            key="members"
+            label="Search members"
+            className="w-[220px] shrink-0"
+            value={membersQuery}
+            onValueChange={setMembersQuery}
+            maxLength={slackPeopleQueryMaxLength}
+          />
+        </div>
+      ) : null}
       {/* Each tab's content is drawn only while it is active: it tells the main process. */}
       <TabsContent value="channels">
         {shownTab === "channels" ? (

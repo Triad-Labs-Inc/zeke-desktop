@@ -173,6 +173,17 @@ const whileConnecting = (
   workspace: view.workspace === null ? null : { ...view.workspace, connecting, connectingPurpose },
 });
 
+/** A Settings › Slack table framed edge to edge in a hairline card, header on the sidebar tint. */
+const expectFramedTable = (table: HTMLElement, card: string) => {
+  const frame = table.closest<HTMLElement>(card);
+  expect(frame).not.toBeNull();
+  expect(frame!.className).toContain("rounded-[10px]");
+  expect(frame!.className).toContain("border");
+  expect(frame!.className).toContain("overflow-hidden");
+  expect(frame!.className).not.toMatch(/border-l-/);
+  expect(table.querySelector("thead")?.className).toContain("bg-sidebar/60");
+};
+
 describe("Settings › Slack", () => {
   it("lists Slack under the workspace's name, and connects from the card for an owner", async () => {
     const zeke = stubZeke({
@@ -844,6 +855,15 @@ describe("Settings › Slack › Members", () => {
     ]);
     // A member sees no Match, Change or Invite to Zeke.
     expect(within(table).queryByRole("button")).toBeNull();
+    // In a hairline card, its header row on the sidebar tint.
+    expectFramedTable(table, "[data-slack-members-list]");
+    // In Zeke in the connected ink beside its green dot; Not in Zeke muted.
+    const inZeke = within(rows[1]!).getByText("In Zeke");
+    expect(inZeke.className).toContain("text-pill-connected-foreground");
+    expect(inZeke.querySelector("[data-slot=status-dot]")?.getAttribute("data-variant")).toBe(
+      "connected",
+    );
+    expect(within(rows[3]!).getByText("Not in Zeke").className).toContain("text-muted-foreground");
   });
 
   it("lets an admin match by hand, change a match to Not in Zeke, search, show more and refresh", async () => {
@@ -859,10 +879,14 @@ describe("Settings › Slack › Members", () => {
     await user.click(within(page).getByRole("tab", { name: /^Members/ }));
     const table = await within(page).findByRole("table");
     // Apps and people of another company are never matched.
-    expect(within(table).queryByRole("button", { name: "Match Alerts Example" })).toBeNull();
-    expect(within(table).queryByRole("button", { name: "Match Partner Example" })).toBeNull();
+    expect(
+      within(table).queryByRole("button", { name: "Match existing… (Alerts Example)" }),
+    ).toBeNull();
+    expect(
+      within(table).queryByRole("button", { name: "Match existing… (Partner Example)" }),
+    ).toBeNull();
 
-    await user.click(within(table).getByRole("button", { name: "Match Dana Example" }));
+    await user.click(within(table).getByRole("button", { name: "Match existing… (Dana Example)" }));
     const dialog = await screen.findByRole("dialog", { name: "Match Dana Example" });
     const choices = within(dialog).getAllByRole("radio");
     // Ada is matched already and the guest's access ended: Grace, or Not in Zeke.
@@ -967,12 +991,28 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     const page = await openSlack(user);
     await user.click(within(page).getByRole("tab", { name: /^Members/ }));
     await within(page).findByRole("table");
-    const filter = within(page).getByRole("combobox", { name: "Show members" });
-    expect(filter.textContent).toContain("All");
-    await user.click(filter);
-    const options = (await screen.findAllByRole("option")).map((option) => option.textContent);
-    expect(options).toEqual(["All5 (5)", "In Zeke3 (3)", "Invited1 (1)", "Not in Zeke1 (1)"]);
-    await user.click(screen.getByRole("option", { name: /^Invited/ }));
+    const filter = within(page).getByRole("group", { name: "Filter Slack members" });
+    const pills = within(filter).getAllByRole("button");
+    // Who needs the person first; All, the one chosen, last.
+    expect(pills.map((pill) => pill.textContent)).toEqual([
+      "Not in Zeke1 (1)",
+      "In Zeke3 (3)",
+      "Invited1 (1)",
+      "All5 (5)",
+    ]);
+    expect(pills.map((pill) => pill.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+      "true",
+    ]);
+    expect(pills[3]!.className).toContain("data-pressed:bg-primary");
+    await user.click(within(filter).getByRole("button", { name: /^Invited/ }));
+    expect(
+      within(filter)
+        .getByRole("button", { name: /^Invited/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
         name: "searchSlackPeople",
@@ -1030,10 +1070,12 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     expect(within(page).queryByRole("tab", { name: /^Apps/ })).toBeNull();
     await user.click(tab);
     const table = await within(page).findByRole("table");
-    expect(within(page).queryByRole("combobox", { name: "Show members" })).toBeNull();
+    expect(within(page).queryByRole("group", { name: "Filter Slack members" })).toBeNull();
     // That server would make a link for anyone: no Invite to Zeke, Match stays.
-    expect(within(table).queryByRole("button", { name: /^Invite .* to Zeke$/ })).toBeNull();
-    expect(within(table).getByRole("button", { name: "Match Dana Example" })).toBeTruthy();
+    expect(within(table).queryByRole("button", { name: /^Invite to Zeke \(/ })).toBeNull();
+    expect(
+      within(table).getByRole("button", { name: "Match existing… (Dana Example)" }),
+    ).toBeTruthy();
   });
 
   it("lets an admin invite a member not in Zeke from their row, and shows the link once", async () => {
@@ -1077,11 +1119,16 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
             .map((button) => button.textContent);
     };
     // Not in Zeke: invite or match; Invited: match; In Zeke: change.
-    expect(controlsOf("Dana Example")).toEqual(["Invite to Zeke", "Match"]);
-    expect(controlsOf("Ines Example")).toEqual(["Match"]);
+    expect(controlsOf("Dana Example")).toEqual(["Invite to Zeke", "Match existing…"]);
+    expect(controlsOf("Ines Example")).toEqual(["Match existing…"]);
     expect(controlsOf("Ada Example")).toEqual(["Change"]);
+    // Every row button's name starts with the words it shows (WCAG 2.5.3).
+    for (const button of within(table).getAllByRole("button")) {
+      const name = button.getAttribute("aria-label") ?? "";
+      expect(name.startsWith(button.textContent ?? "")).toBe(true);
+    }
 
-    await user.click(within(table).getByRole("button", { name: "Invite Dana Example to Zeke" }));
+    await user.click(within(table).getByRole("button", { name: "Invite to Zeke (Dana Example)" }));
     expect(zeke.memberCalls).toContainEqual({
       name: "createInvite",
       arguments: [adaAccount.id, engineId, "member", null, "00000000-0000-4000-8000-0000000000a3"],
@@ -1138,7 +1185,7 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     const page = await openSlack(user);
     await user.click(within(page).getByRole("tab", { name: /^Members/ }));
     const table = await within(page).findByRole("table");
-    await user.click(within(table).getByRole("button", { name: "Invite Dana Example to Zeke" }));
+    await user.click(within(table).getByRole("button", { name: "Invite to Zeke (Dana Example)" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite Dana Example to Zeke" });
     expect(
       await within(dialog).findByText(
@@ -1168,7 +1215,7 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         arguments: [adaAccount.id, engineId, "", "apps", null],
       }),
     );
-    expect(within(page).queryByRole("combobox", { name: "Show members" })).toBeNull();
+    expect(within(page).queryByRole("group", { name: "Filter Slack members" })).toBeNull();
     act(() =>
       zeke.pushSlack(
         withPeople({
@@ -1183,6 +1230,8 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         .map((row) => row.textContent),
     ).toEqual(["App in Slack", "AAlerts ExampleSlack app"]);
     expect(within(table).queryByRole("button")).toBeNull();
+    // Framed as the Channels and Members tables are.
+    expectFramedTable(table, "[data-slack-apps-list]");
     await user.type(within(page).getByRole("searchbox", { name: "Search apps" }), "al");
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
@@ -1283,7 +1332,7 @@ describe("Settings › Slack › People across workspaces, the search box and th
     expect(await within(main).findByRole("table")).toBeTruthy();
   });
 
-  it("puts the search box in the tabs row, as a search field with no clear button of Chromium's", async () => {
+  it("puts the search box in the tabs row, beside the Members filter, as a search field with no clear button of Chromium's", async () => {
     stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), slack: withPeople() });
     const user = userEvent.setup();
     render(<App />);
@@ -1295,8 +1344,12 @@ describe("Settings › Slack › People across workspaces, the search box and th
     await user.click(within(page).getByRole("tab", { name: /^Members/ }));
     const search = within(page).getByRole("searchbox", { name: "Search members" });
     expect(search.getAttribute("type")).toBe("text");
-    // The tabs and the search share one row.
-    expect(tabs.parentElement?.contains(search)).toBe(true);
+    // On Members the search sits beside the filter pills, on a row of its
+    // own under the tabs that wraps rather than squeezes.
+    const filters = within(page).getByRole("group", { name: "Filter Slack members" });
+    expect(tabs.parentElement?.contains(search)).toBe(false);
+    expect(filters.parentElement?.contains(search)).toBe(true);
+    expect(filters.parentElement?.className).toContain("flex-wrap");
     expect(within(page).getByRole("tabpanel").contains(search)).toBe(false);
     expect(within(page).getByRole("tabpanel").className).toContain("focus-visible:outline-2");
   });
@@ -1310,7 +1363,7 @@ describe("Settings › Slack › People across workspaces, the search box and th
     expect(panel.className).toContain("focus-visible:outline-2");
   });
 
-  it("gives the focus back to Match after a match, and never disables it while saving", async () => {
+  it("gives the focus back to Match existing… after a match, and keeps it focusable while it saves", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
@@ -1322,7 +1375,7 @@ describe("Settings › Slack › People across workspaces, the search box and th
     const page = await openSlack(user);
     await user.click(within(page).getByRole("tab", { name: /^Members/ }));
     const table = await within(page).findByRole("table");
-    const match = within(table).getByRole("button", { name: "Match Dana Example" });
+    const match = within(table).getByRole("button", { name: "Match existing… (Dana Example)" });
     await user.click(match);
     const dialog = await screen.findByRole("dialog", { name: "Match Dana Example" });
     await user.click(within(dialog).getByRole("radio", { name: "Grace" }));
@@ -1416,7 +1469,7 @@ describe("Settings › Slack › People: the match picker", () => {
     render(adminPage(withPeople()));
     await showPeopleTab();
     const table = await screen.findByRole("table");
-    await user.click(within(table).getByRole("button", { name: "Match Dana Example" }));
+    await user.click(within(table).getByRole("button", { name: "Match existing… (Dana Example)" }));
     const dialog = await screen.findByRole("dialog", { name: "Match Dana Example" });
     expect(dialog.textContent).toContain("Now: not matched to anyone in Zeke.");
     expect(
@@ -1459,7 +1512,9 @@ describe("Settings › Slack › People: the match picker", () => {
     expect(within(table).getAllByRole("row")[1]?.textContent).toContain(
       "Not in ZekeSet by an admin",
     );
-    await user.click(within(table).getByRole("button", { name: "Match Pinned Example" }));
+    await user.click(
+      within(table).getByRole("button", { name: "Match existing… (Pinned Example)" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Match Pinned Example" });
     expect(dialog.textContent).toContain("Now: Not in Zeke. Set by an admin.");
     expect(

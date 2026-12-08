@@ -191,6 +191,53 @@ describe("Settings › Slack direct messages UI", () => {
     expect(main.textContent).toContain("Turned off for Fernhill by an admin.");
     const dmSwitch = within(main).getByRole("switch", { name: "Your direct messages" });
     expect(dmSwitch.getAttribute("aria-disabled")).toBe("true");
+    expect(within(main).queryByText("Synced")).toBeNull();
+  });
+
+  it("shows a green Synced pill and the privacy line on the private DM card while it is on", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: slackConnected({
+        account: "connected",
+        dmSync: dmSyncOf("active", { totalConversations: 3, syncedConversations: 3 }),
+      }),
+    });
+    render(<App />);
+    const main = await openSlackSettings(user);
+
+    const card = within(main).getByRole("region", { name: "Your direct messages" });
+    expect(card.className).toContain("rounded-[10px]");
+    expect(card.className).not.toMatch(/border-l-/);
+    const pill = within(card).getByText("Synced");
+    expect(pill.getAttribute("data-variant")).toBe("connected");
+    expect(pill.querySelector("[data-slot=status-dot]")?.getAttribute("data-variant")).toBe(
+      "connected",
+    );
+    expect(card.textContent).toContain(
+      "Synced with your own Slack token. Existing Zeke DMs merge by time; external Slack Connect DMs show their company name.",
+    );
+    expect(within(card).getByRole("switch", { name: "Your direct messages" })).toBeTruthy();
+  });
+
+  it("shows no Synced pill while an admin turned DM sync off, even with the person's sync active", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: slackConnected({
+        dmPolicyAllowed: false,
+        account: "connected",
+        dmSync: dmSyncOf("active", { totalConversations: 3, syncedConversations: 3 }),
+      }),
+    });
+    render(<App />);
+    const main = await openSlackSettings(user);
+    const card = within(main).getByRole("region", { name: "Your direct messages" });
+    expect(card.textContent).toContain("Turned off for Fernhill by an admin.");
+    expect(within(card).queryByText("Synced")).toBeNull();
+    expect(card.textContent).not.toContain("Synced with your own Slack token.");
   });
 
   it("shows 'Connect your Slack account first.' without a switch when not connected", async () => {
@@ -268,6 +315,9 @@ describe("Settings › Slack direct messages UI", () => {
     const main = await openSlackSettings(user);
 
     expect(main.textContent).toContain("Bringing them in · 34 of 120 conversations");
+    // Still bringing them in: no Synced pill yet.
+    const card = within(main).getByRole("region", { name: "Your direct messages" });
+    expect(within(card).queryByText("Synced")).toBeNull();
     expect(
       within(main).getByRole("progressbar", { name: "Direct messages brought in so far" }),
     ).toBeTruthy();
@@ -600,6 +650,8 @@ describe("Synced Slack DMs in sidebar, conversation header, history pill, compos
 
     // "Only in Zeke" muted line under the Zeke-only message.
     expect(screen.getByText("Only in Zeke")).toBeTruthy();
+    // A DM inside the same Slack workspace carries no EXT DM pill.
+    expect(document.querySelector("[data-ext-dm]")).toBeNull();
 
     // Composer stays enabled (never locked) and shows Zeke-only hint with link to Settings › Slack.
     expect(screen.getByRole("textbox", { name: "Message Maya Chen" })).toBeTruthy();
@@ -653,6 +705,14 @@ describe("Synced Slack DMs in sidebar, conversation header, history pill, compos
     expect(heading.textContent).toContain("Kestrel Freight");
     expect(heading.textContent).toContain("Slack");
     expect(screen.getByText("Dana uses Slack only. Your replies reach Dana there.")).toBeTruthy();
+    // The amber EXT DM pill beside the company name: letters for the eye,
+    // words for screen readers, and no tooltip saying it twice.
+    const ext = heading.parentElement!.querySelector<HTMLElement>("[data-ext-dm]");
+    expect(ext).not.toBeNull();
+    expect(ext!.getAttribute("data-variant")).toBe("external");
+    expect(ext!.hasAttribute("title")).toBe(false);
+    expect(ext!.querySelector("[aria-hidden=true]")?.textContent).toBe("EXT DM");
+    expect(within(ext!).getByText("External Slack direct message").className).toContain("sr-only");
   });
 
   it("renders group DM people popover listing Zeke and Slack-only participants plus group history pill", async () => {

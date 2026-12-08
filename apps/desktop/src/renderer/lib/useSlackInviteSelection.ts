@@ -6,6 +6,7 @@ import { slackPersonGoneNotice } from "../../memberNotices.ts";
 import {
   activeRecentlyInvitedIds,
   buildSlackInviteBatch,
+  effectiveSlackInviteRole,
   hasSelectedGuestRole,
   pruneUnavailableSlackSelection,
   retainFailedSlackSelection,
@@ -115,6 +116,17 @@ export function useSlackInviteSelection({
     [effectiveSelected, roles],
   );
   const atLimit = effectiveSelected.size >= maxEmailInvitesPerBatch;
+  // The role every selected person gets, "mixed" while they differ, or
+  // `null` with nobody selected: the bulk bar's Role picker shows it.
+  const selectedRole = useMemo((): SlackInviteRole | "mixed" | null => {
+    let shared: SlackInviteRole | null = null;
+    for (const [personId, entry] of effectiveSelected) {
+      const role = effectiveSlackInviteRole(personId, entry.isGuest, roles);
+      if (shared !== null && shared !== role) return "mixed";
+      shared = role;
+    }
+    return shared;
+  }, [effectiveSelected, roles]);
 
   const setEndDay = (value: string) => {
     setEndDayState(value);
@@ -156,6 +168,19 @@ export function useSlackInviteSelection({
   const changePersonRole = (personId: string, role: SlackInviteRole) => {
     setValidationError(null);
     setRoles((current) => ({ ...current, [personId]: role }));
+  };
+
+  /** Gives every selected person the same role, from the bulk bar's Role picker. */
+  const setSelectedRole = (role: SlackInviteRole) => {
+    if (effectiveSelected.size === 0) return;
+    setValidationError(null);
+    setRoles((current) => {
+      const next = { ...current };
+      for (const personId of effectiveSelected.keys()) {
+        next[personId] = role;
+      }
+      return next;
+    });
   };
 
   const clearSelection = () => {
@@ -322,6 +347,7 @@ export function useSlackInviteSelection({
     effectiveRecentlyInvited,
     hasSelectedGuest,
     atLimit,
+    selectedRole,
     roles,
     endDay,
     setEndDay,
@@ -332,6 +358,7 @@ export function useSlackInviteSelection({
     toggleSelected,
     deselect,
     changePersonRole,
+    setSelectedRole,
     clearSelection,
     markRecentlyInvited,
     resolveCopyLinkEndDay,

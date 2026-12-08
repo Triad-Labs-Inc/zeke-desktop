@@ -3,6 +3,7 @@ import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { SlackCard, slackCardTableClass } from "./slack-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { notAllowedToSeePeople, ShowMore, useFocusAfterMore } from "./slack-people-pages.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -86,26 +87,30 @@ export function SlackApps({
           onTryAgain={searchAgain}
         />
       ) : null}
-      <Table ref={tableRef}>
-        <TableHeader>
-          <TableRow>
-            <TableHead scope="col">App in Slack</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {apps.people.map((app) => (
-            <TableRow key={app.id} data-person="" tabIndex={-1} className="h-[50px]">
-              <TableCell>
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <InitialAvatar userId={null} name={app.name} size="row" shape="square" />
-                  <span className="min-w-0 truncate text-sm/5 font-medium">{app.name}</span>
-                  <Badge variant="tag">Slack app</Badge>
-                </div>
-              </TableCell>
+      <SlackCard as="div" data-slack-apps-list="" className="gap-0 overflow-hidden p-0">
+        <Table ref={tableRef} className={slackCardTableClass}>
+          <TableHeader className="bg-sidebar/60">
+            <TableRow>
+              <TableHead scope="col">App in Slack</TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {apps.people.map((app) => (
+              <TableRow key={app.id} data-person="" tabIndex={-1} className="h-[50px]">
+                <TableCell>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <InitialAvatar userId={null} name={app.name} size="row" shape="square" />
+                    <span className="min-w-0 truncate text-sm/5 font-medium" title={app.name}>
+                      {app.name}
+                    </span>
+                    <Badge variant="tag">Slack app</Badge>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </SlackCard>
       {apps.hasMore ? (
         <ShowMore
           loadingMore={apps.loadingMore}

@@ -18,6 +18,7 @@ import { useSlackInviteSelection } from "../lib/useSlackInviteSelection.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { CreatedInvite } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
+import { SlackCard, slackCardTableClass } from "./slack-card.tsx";
 import { SlackPeopleEmptyState, SlackPeopleUnreachableBanner } from "./slack-invite-controls.tsx";
 import { SlackInviteOutcomeSummary } from "./slack-invite-outcome.tsx";
 import { MatchDialog } from "./slack-match-dialog.tsx";
@@ -203,6 +204,8 @@ export function SlackMembers({
       {canBulkEmail ? (
         <SlackMembersBulkBar
           selectedCount={selection.effectiveSelected.size}
+          selectedRole={selection.selectedRole}
+          onRoleChange={selection.setSelectedRole}
           hasGuest={selection.hasSelectedGuest}
           endDay={selection.endDay}
           onEndDayChange={selection.setEndDay}
@@ -421,55 +424,57 @@ function MembersBody({
   return (
     <div className="flex flex-col gap-3">
       <SlackPeopleUnreachableBanner people={people} onTryAgain={onTryAgain} />
-      <Table ref={tableRef}>
-        <TableHeader>
-          <TableRow>
-            {showSelectColumn ? (
-              <TableHead scope="col" className="w-9">
-                <span className="sr-only">Select</span>
+      <SlackCard as="div" data-slack-members-list="" className="gap-0 overflow-hidden p-0">
+        <Table ref={tableRef} className={slackCardTableClass}>
+          <TableHeader className="bg-sidebar/60">
+            <TableRow>
+              {showSelectColumn ? (
+                <TableHead scope="col" className="w-9">
+                  <span className="sr-only">Select</span>
+                </TableHead>
+              ) : null}
+              <TableHead scope="col">Member in Slack</TableHead>
+              <TableHead scope="col" className={showSelectColumn ? "w-[160px]" : "w-[240px]"}>
+                In Zeke
               </TableHead>
-            ) : null}
-            <TableHead scope="col">Member in Slack</TableHead>
-            <TableHead scope="col" className={showSelectColumn ? "w-[160px]" : "w-[240px]"}>
-              In Zeke
-            </TableHead>
-            {withActions ? (
-              <TableHead scope="col" className={showSelectColumn ? "w-[310px]" : "w-[190px]"}>
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            ) : null}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {people.people.map((person) => (
-            <SlackMemberRow
-              key={person.id}
-              person={person}
-              canMatch={canMatch}
-              canInvite={canInvite}
-              emailEnabled={emailEnabled}
-              showSelectColumn={showSelectColumn}
-              isSelected={selected.has(person.id)}
-              atLimit={atLimit}
-              chosenRole={effectiveSlackInviteRole(person.id, person.isGuest === true, roles)}
-              busy={busy}
-              recentlyInvited={recentlyInvitedIds.has(person.id)}
-              alreadyResent={
-                person.emailInviteId != null && resentInviteIds.has(person.emailInviteId)
-              }
-              saving={people.matching.includes(person.id)}
-              failure={failures.get(person.id)}
-              onToggleSelect={onToggleSelect}
-              onRoleChange={onRoleChange}
-              onMatch={onMatch}
-              onEmailInvite={onEmailInvite}
-              onCopyInviteLink={onCopyInviteLink}
-              onResend={onResend}
-              onMatchAgain={onMatchAgain}
-            />
-          ))}
-        </TableBody>
-      </Table>
+              {withActions ? (
+                <TableHead scope="col" className={showSelectColumn ? "w-[340px]" : "w-[210px]"}>
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              ) : null}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {people.people.map((person) => (
+              <SlackMemberRow
+                key={person.id}
+                person={person}
+                canMatch={canMatch}
+                canInvite={canInvite}
+                emailEnabled={emailEnabled}
+                showSelectColumn={showSelectColumn}
+                isSelected={selected.has(person.id)}
+                atLimit={atLimit}
+                chosenRole={effectiveSlackInviteRole(person.id, person.isGuest === true, roles)}
+                busy={busy}
+                recentlyInvited={recentlyInvitedIds.has(person.id)}
+                alreadyResent={
+                  person.emailInviteId != null && resentInviteIds.has(person.emailInviteId)
+                }
+                saving={people.matching.includes(person.id)}
+                failure={failures.get(person.id)}
+                onToggleSelect={onToggleSelect}
+                onRoleChange={onRoleChange}
+                onMatch={onMatch}
+                onEmailInvite={onEmailInvite}
+                onCopyInviteLink={onCopyInviteLink}
+                onResend={onResend}
+                onMatchAgain={onMatchAgain}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      </SlackCard>
       {people.hasMore ? (
         <ShowMore
           loadingMore={people.loadingMore}

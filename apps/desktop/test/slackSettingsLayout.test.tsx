@@ -250,6 +250,30 @@ describe("Settings › Slack, connected", () => {
     expect(pillIn(ownCard, "Needs connecting again").getAttribute("data-variant")).toBe("danger");
     expect(within(ownCard).getByRole("button", { name: "Connect again" })).toBeTruthy();
     expect(within(ownCard).getByRole("button", { name: "Have a code?" })).toBeTruthy();
+    // The recovery sits in an error-toned hairline box: no stripe, a red dot
+    // beside its title, why in words, Connect again and Have a code? inside.
+    const recovery = within(ownCard).getByRole("group", {
+      name: "Connect your Slack account again",
+    });
+    expect(recovery.getAttribute("data-recovery")).toBe("error");
+    expect(recovery.className).toContain("rounded-[10px]");
+    expect(recovery.className).toContain("border-destructive/20");
+    expect(recovery.className).toContain("bg-pill-danger");
+    expect(recovery.className).not.toMatch(/border-l-/);
+    expect(recovery.querySelector("h3 [data-slot=status-dot]")?.getAttribute("data-variant")).toBe(
+      "attention",
+    );
+    expect(recovery.textContent).toContain("Slack disconnected your account.");
+    expect(within(recovery).getByRole("button", { name: "Connect again" })).toBeTruthy();
+    expect(within(recovery).getByRole("button", { name: "Have a code?" })).toBeTruthy();
+  });
+
+  it("keeps a connected or never-connected account out of a recovery box", async () => {
+    const { page } = await renderSlack("member", connectedView({ account: null }));
+    const ownCard = within(page).getByRole("region", { name: "Your Slack account" });
+    expect(ownCard.querySelector("[data-recovery]")).toBeNull();
+    expect(within(ownCard).getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(within(ownCard).getByRole("button", { name: "Have a code?" })).toBeTruthy();
   });
 
   it("draws Zeke Sync's Approve card as a hairline card, naming the bot Zeke Sync", async () => {

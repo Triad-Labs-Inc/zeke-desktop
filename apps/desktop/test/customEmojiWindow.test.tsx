@@ -15,7 +15,9 @@ import { emojiTextPieces, unknownCustomEmojiTip } from "../src/renderer/lib/cust
 import { loadEmojiData, withCustomEmoji } from "../src/renderer/lib/emojiData.ts";
 import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import {
+  importPercent,
   importResultLines,
+  importStatusWords,
   matchesEmojiSearch,
   suggestedEmojiName,
 } from "../src/renderer/lib/emojiSettings.ts";
@@ -509,6 +511,17 @@ describe("Settings › Emoji's words", () => {
       "1 left out: larger than 256 KB.",
     ]);
   });
+
+  it("sums up an import's pill and how far it is", () => {
+    const none = { clash: 0, name: 0, tooLarge: 0, unsupported: 0, limit: 0, failed: 0 };
+    expect(importStatusWords({ added: 42, skipped: none })).toBe("42 imported");
+    expect(importStatusWords({ added: 1200, skipped: { ...none, clash: 2, failed: 1 } })).toBe(
+      "1,200 imported · 3 skipped",
+    );
+    expect(importPercent({ settled: 0, total: 0 })).toBeNull();
+    expect(importPercent({ settled: 1, total: 3 })).toBe(33);
+    expect(importPercent({ settled: 5, total: 4 })).toBe(100);
+  });
 });
 
 const openEmoji = async (zeke: ReturnType<typeof stubZeke>) => {
@@ -536,9 +549,18 @@ describe("Settings › Emoji", () => {
       new Date(stone.addedAt),
     );
     expect(rows.map((row) => row.textContent)).toEqual([
-      `:party-time:AnimatedAda Lovelace${day}Remove`,
-      `:stone:Also :pebble:From Slack${day}`,
+      `:party-time:AnimatedUploadedAda Lovelace${day}Remove`,
+      `:stone:Also :pebble:Imported from Slack${day}`,
     ]);
+    // Framed in a hairline card, its header row on the sidebar tint.
+    expect(table.closest("[data-emoji-list]")?.className).toContain("rounded-[10px]");
+    expect(within(table).getAllByRole("columnheader")[0]?.closest("thead")?.className).toContain(
+      "bg-sidebar/60",
+    );
+    // Add emoji is the primary action, its plus for the eye only.
+    const add = screen.getByRole("button", { name: "Add emoji" });
+    expect(add.getAttribute("data-variant")).toBe("default");
+    expect(add.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(zeke.customEmojiCalls).toContainEqual({ name: "showCustomEmojiSettings", shown: true });
     // Still in the list, so hundreds never move at once; loaded once near the screen.
     expect(rows[0]?.querySelector("canvas[data-still]")).toBeTruthy();
@@ -644,6 +666,8 @@ describe("Settings › Emoji", () => {
     it("connects the person's own Slack account again, asking for the emoji", async () => {
       const zeke = renderApp({ customEmoji: importView("scope-needed") });
       await openEmoji(zeke);
+      // The Slack app is always called Zeke Sync.
+      expect(await screen.findByText(/to let Zeke Sync read/)).toBeTruthy();
       const user = userEvent.setup();
       await user.click(
         await screen.findByRole("button", { name: "Connect your Slack account again" }),
@@ -658,7 +682,13 @@ describe("Settings › Emoji", () => {
       const zeke = renderApp({ customEmoji: importView("ready") });
       await openEmoji(zeke);
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("button", { name: "Import" }));
+      const card = (await screen.findByRole("heading", { name: "Import from Slack" })).closest(
+        "section",
+      )!;
+      // Not started yet: a plain card, no pill.
+      expect(card.className).toContain("bg-card");
+      expect(card.querySelector("[data-emoji-import-status]")).toBeNull();
+      await user.click(within(card).getByRole("button", { name: "Import from Slack" }));
       expect(zeke.customEmojiCalls).toContainEqual({
         name: "importSlackEmoji",
         accountId: adaAccount.id,
@@ -679,6 +709,10 @@ describe("Settings › Emoji", () => {
         await screen.findByText("Importing · 120 of 214. You can leave this page."),
       ).toBeTruthy();
       expect(screen.getByRole("progressbar", { name: "Importing emoji from Slack" })).toBeTruthy();
+      // Running: the sidebar tint, how many so far, and how far in per cent.
+      expect(card.className).toContain("bg-sidebar/60");
+      expect(card.querySelector("[data-emoji-import-status]")?.textContent).toBe("100 imported");
+      expect(within(card).getByText("56%")).toBeTruthy();
       act(() =>
         zeke.pushCustomEmoji(
           importView("ready", {
@@ -695,6 +729,10 @@ describe("Settings › Emoji", () => {
       expect(await screen.findByText("213 emoji imported.")).toBeTruthy();
       expect(screen.getByText("Import again picks up new ones.")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Import again" })).toBeTruthy();
+      expect(card.querySelector("[data-emoji-import-status]")?.textContent).toBe(
+        "213 imported · 1 skipped",
+      );
+      expect(within(card).queryByText("100%")).toBeNull();
       expect(
         within(screen.getByRole("list", { name: "Left out" })).getByRole("listitem").textContent,
       ).toBe(":fern: has the name of one of Zeke's own");

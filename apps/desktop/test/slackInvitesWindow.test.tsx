@@ -276,17 +276,17 @@ describe("Settings › Slack › Members invites", () => {
     // Select Dana (default Member): no guest end date until a guest is selected or role overridden.
     await user.click(within(danaRow).getByRole("checkbox", { name: "Select Dana Member" }));
     const bulkBar = await screen.findByRole("region", { name: "Selected Slack members" });
-    expect(within(bulkBar).getByText("1 selected")).toBeTruthy();
+    expect(within(bulkBar).getByText("1 Slack member selected")).toBeTruthy();
     expect(within(bulkBar).queryByLabelText("Last day of access (optional)")).toBeNull();
 
     // Override Dana to Guest and Eli to Member: guest end date applies only to Dana.
     await chooseRole(user, danaRow, "Dana Member", "Guest");
     await chooseRole(user, eliRow, "Eli Guest", "Member");
     await user.click(within(eliRow).getByRole("checkbox", { name: "Select Eli Guest" }));
-    expect(within(bulkBar).getByText("2 selected")).toBeTruthy();
+    expect(within(bulkBar).getByText("2 Slack members selected")).toBeTruthy();
     await user.type(within(bulkBar).getByLabelText("Last day of access (optional)"), "2099-01-01");
 
-    await user.click(within(bulkBar).getByRole("button", { name: "Send invites" }));
+    await user.click(within(bulkBar).getByRole("button", { name: "Send 2 invites" }));
     expect(zeke.memberCalls).toContainEqual({
       name: "sendSlackInvites",
       arguments: [
@@ -304,10 +304,67 @@ describe("Settings › Slack › Members invites", () => {
     expect(screen.getByText("No email on file in Slack: No Mail.")).toBeTruthy();
     expect(screen.getByText("Skipped duplicate email: Twin Mail.")).toBeTruthy();
     expect(screen.getByText("Could not send to Eli Guest: Could not deliver email.")).toBeTruthy();
-    expect(within(bulkBar).getByText("1 selected")).toBeTruthy();
+    expect(within(bulkBar).getByText("1 Slack member selected")).toBeTruthy();
     expect(zeke.slackCalls).toContainEqual({
       name: "searchSlackPeople",
       arguments: [adaAccount.id, engineId, "", "members", "all"],
+    });
+  });
+
+  it("sets one role for everyone selected from the bulk bar, saying Mixed while their rows differ", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      members: membersAs("owner"),
+      slack: connectedSlack(peoplePage(rosterPeople)),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openSlackMembersTab(user);
+
+    const danaRow = (await screen.findByText("Dana Member")).closest("tr")!;
+    const eliRow = screen.getByText("Eli Guest").closest("tr")!;
+    await user.click(within(danaRow).getByRole("checkbox", { name: "Select Dana Member" }));
+    const bulkBar = await screen.findByRole("region", { name: "Selected Slack members" });
+    // A calm hairline card on the sidebar tint, never a stripe on one side.
+    expect(bulkBar.className).toContain("rounded-[10px]");
+    expect(bulkBar.className).toContain("bg-sidebar/60");
+    expect(bulkBar.className).not.toMatch(/border-l-/);
+    const role = within(bulkBar).getByRole("combobox", { name: "Role for selected Slack members" });
+    expect(role.textContent).toContain("Member");
+    expect(within(bulkBar).getByRole("button", { name: "Send 1 invite" })).toBeTruthy();
+
+    // Eli is a guest in Slack: the two rows differ.
+    await user.click(within(eliRow).getByRole("checkbox", { name: "Select Eli Guest" }));
+    expect(role.textContent).toContain("Mixed");
+    expect(within(bulkBar).getByLabelText("Last day of access (optional)")).toBeTruthy();
+
+    // Member for both: every selected row follows, and no guest end date.
+    await user.click(role);
+    await user.click(await screen.findByRole("option", { name: "Member" }));
+    expect(role.textContent).toContain("Member");
+    expect(
+      within(eliRow).getByRole("combobox", { name: "Role for Eli Guest" }).textContent,
+    ).toContain("Member");
+    expect(within(bulkBar).queryByLabelText("Last day of access (optional)")).toBeNull();
+
+    // Guest for both, then send.
+    await user.click(role);
+    await user.click(await screen.findByRole("option", { name: "Guest" }));
+    expect(
+      within(danaRow).getByRole("combobox", { name: "Role for Dana Member" }).textContent,
+    ).toContain("Guest");
+    await user.click(within(bulkBar).getByRole("button", { name: "Send 2 invites" }));
+    expect(zeke.memberCalls).toContainEqual({
+      name: "sendSlackInvites",
+      arguments: [
+        adaAccount.id,
+        engineId,
+        [
+          { slackPersonId: danaId, role: "guest", guestAccessEndDay: null },
+          { slackPersonId: eliGuestId, role: "guest", guestAccessEndDay: null },
+        ],
+      ],
     });
   });
 
@@ -330,9 +387,7 @@ describe("Settings › Slack › Members invites", () => {
     await chooseRole(user, danaRow, "Dana Member", "Guest");
     const bulkBar = await screen.findByRole("region", { name: "Selected Slack members" });
     await user.type(within(bulkBar).getByLabelText("Last day of access (optional)"), "2099-03-03");
-    await user.click(
-      within(danaRow).getByRole("button", { name: "Copy invite link for Dana Member" }),
-    );
+    await user.click(within(danaRow).getByRole("button", { name: "Copy link for Dana Member" }));
 
     expect(zeke.memberCalls).toContainEqual({
       name: "createInvite",
@@ -370,7 +425,7 @@ describe("Settings › Slack › Members invites", () => {
     // Row without email keeps Invite to Zeke passing guest role for Slack guests.
     expect(within(noMailRow).queryByRole("checkbox")).toBeNull();
     await user.click(
-      within(noMailRow).getByRole("button", { name: "Invite NoMail Guest to Zeke" }),
+      within(noMailRow).getByRole("button", { name: "Invite to Zeke (NoMail Guest)" }),
     );
     expect(zeke.memberCalls).toContainEqual({
       name: "createInvite",
@@ -448,7 +503,7 @@ describe("Settings › Slack › Members invites", () => {
     const eliRow = screen.getByText("Eli Guest").closest("tr")!;
     await user.click(within(danaRow).getByRole("checkbox", { name: "Select Dana Member" }));
     await user.click(within(eliRow).getByRole("checkbox", { name: "Select Eli Guest" }));
-    await user.click(screen.getByRole("button", { name: "Send invites" }));
+    await user.click(screen.getByRole("button", { name: /^Send \d+ invites?$/ }));
 
     await waitFor(() => {
       expect(resolveReload).toBeDefined();
@@ -531,7 +586,7 @@ describe("Settings › Slack › Members invites", () => {
     await user.click(within(eliRow).getByRole("checkbox", { name: "Select Eli Guest" }));
 
     // Send invites: Dana (off-page) is emailed, Eli (on-page) is skipped as duplicateEmail.
-    await user.click(screen.getByRole("button", { name: "Send invites" }));
+    await user.click(screen.getByRole("button", { name: /^Send \d+ invites?$/ }));
     expect(await screen.findByText("Sent 1 invite.")).toBeTruthy();
 
     // After the reload of "Eli" settles, skipped Eli must unlock even though Dana is off-page.
@@ -578,7 +633,7 @@ describe("Settings › Slack › Members invites", () => {
     const eliRow = screen.getByText("Eli Guest").closest("tr")!;
     await user.click(within(danaRow).getByRole("checkbox", { name: "Select Dana Member" }));
     await user.click(within(eliRow).getByRole("checkbox", { name: "Select Eli Guest" }));
-    await user.click(screen.getByRole("button", { name: "Send invites" }));
+    await user.click(screen.getByRole("button", { name: /^Send \d+ invites?$/ }));
 
     // Even after searchSlackPeople returns, both rows stay locked while loadingMore / refreshing.
     expect(await screen.findByText("Sent 1 invite.")).toBeTruthy();
@@ -664,7 +719,7 @@ describe("Settings › Slack › Members invites", () => {
 
     const endDateInput = await screen.findByLabelText("Last day of access (optional)");
     await user.type(endDateInput, "2099-01-01");
-    await user.click(screen.getByRole("button", { name: "Send invites" }));
+    await user.click(screen.getByRole("button", { name: /^Send \d+ invites?$/ }));
 
     expect(zeke.memberCalls).toContainEqual({
       name: "sendSlackInvites",
@@ -700,7 +755,7 @@ describe("Settings › Slack › Members invites", () => {
 
     const danaRow = (await screen.findByText("Dana Member")).closest("tr")!;
     await user.click(within(danaRow).getByRole("checkbox", { name: "Select Dana Member" }));
-    await user.click(screen.getByRole("button", { name: "Send invites" }));
+    await user.click(screen.getByRole("button", { name: /^Send \d+ invites?$/ }));
 
     expect(await screen.findByText("Already in this workspace: Dana Member.")).toBeTruthy();
     expect(zeke.slackCalls).toContainEqual({
@@ -811,7 +866,7 @@ describe("Settings › Slack › Members invites", () => {
     const danaRow = (await screen.findByText("Dana Member")).closest("tr")!;
     await user.click(within(danaRow).getByRole("checkbox", { name: "Select Dana Member" }));
     const bulkBar = await screen.findByRole("region", { name: "Selected Slack members" });
-    await user.click(within(bulkBar).getByRole("button", { name: "Send invites" }));
+    await user.click(within(bulkBar).getByRole("button", { name: /^Send \d+ invites?$/ }));
 
     const slackMain = screen.getByRole("main", { name: "Slack" });
     expect(await within(slackMain).findByText(slackPersonGoneNotice)).toBeTruthy();
@@ -845,7 +900,7 @@ describe("Settings › Slack › Members invites", () => {
     for (let index = 0; index < 50; index += 1) {
       await user.click(checkboxes[index]!);
     }
-    expect(screen.getByText("50 selected (max 50)")).toBeTruthy();
+    expect(screen.getByText("50 Slack members selected (max 50)")).toBeTruthy();
     expect(checkboxes[50]!.getAttribute("aria-disabled")).toBe("true");
   });
 
@@ -863,7 +918,7 @@ describe("Settings › Slack › Members invites", () => {
     expect(await screen.findByText("Eli Guest")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: /Resend/ })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Invite Eli Guest to Zeke" }));
+    await user.click(screen.getByRole("button", { name: "Invite to Zeke (Eli Guest)" }));
     expect(zeke.memberCalls).toContainEqual({
       name: "createInvite",
       arguments: [adaAccount.id, engineId, "guest", null, eliGuestId],
@@ -888,8 +943,9 @@ describe("Settings › Slack › Members invites", () => {
     expect(within(emailedRow).getByText("Invite emailed")).toBeTruthy();
     expect(within(linkedRow).getByText("Invite link made")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Invite/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Resend/ })).toBeNull();
+    const table = screen.getByRole("table");
+    expect(within(table).queryByRole("button", { name: /Invite/ })).toBeNull();
+    expect(within(table).queryByRole("button", { name: /Resend/ })).toBeNull();
   });
 
   it("reloads using the latest filter and search query when they change while a send is in flight", async () => {
@@ -920,8 +976,11 @@ describe("Settings › Slack › Members invites", () => {
     expect(resolveSend).toBeDefined();
 
     // While the send is unresolved, switch the Members filter and type a new search query.
-    await user.click(screen.getByRole("combobox", { name: "Show members" }));
-    await user.click(await screen.findByRole("option", { name: /^Invited/ }));
+    await user.click(
+      within(screen.getByRole("group", { name: "Filter Slack members" })).getByRole("button", {
+        name: /^Invited/,
+      }),
+    );
     const searchBox = screen.getByRole("searchbox", { name: "Search members" });
     await user.type(searchBox, "Dana");
 

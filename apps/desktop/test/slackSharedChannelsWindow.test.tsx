@@ -278,7 +278,27 @@ describe("Settings › Slack shared channels UI", () => {
     expect(sharedSection.textContent).toContain(
       "Zeke Sync needs shared-channel permissions in Slack",
     );
-    await user.click(within(sharedSection).getByRole("button", { name: "Approve in Slack" }));
+    // A warning-toned hairline box on the thread tint, never a stripe, with
+    // the workspace switch still on above it.
+    const recovery = within(sharedSection).getByRole("group", {
+      name: "Zeke Sync needs shared-channel permissions in Slack",
+    });
+    expect(recovery.getAttribute("data-recovery")).toBe("warning");
+    expect(recovery.hasAttribute("data-on-tint")).toBe(true);
+    expect(recovery.className).toContain("rounded-[10px]");
+    expect(recovery.className).toContain("bg-thread-tint");
+    expect(recovery.className).not.toMatch(/border-l-/);
+    expect(recovery.querySelector("h3 [data-slot=status-dot]")?.getAttribute("data-variant")).toBe(
+      "working",
+    );
+    expect(recovery.textContent).toContain("Requires a paid Slack plan");
+    expect(within(recovery).getByRole("button", { name: "Have a code?" })).toBeTruthy();
+    expect(
+      within(sharedSection)
+        .getByRole("switch", { name: "Shared channels (Slack Connect)" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(within(recovery).getByRole("button", { name: "Approve in Slack" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "connectSlack",
       arguments: [adaAccount.id, engineId, true],

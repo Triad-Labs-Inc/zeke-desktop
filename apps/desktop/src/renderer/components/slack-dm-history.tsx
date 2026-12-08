@@ -4,6 +4,7 @@ import { conversationParticipants, isSyncedSlackDm, namesInWords } from "../lib/
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { historyLineDay } from "./slack-history.tsx";
 import { SlackMark } from "./slack-mark.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
@@ -11,7 +12,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * Synced Slack DM indicators inside a conversation:
  *
  * - {@link SlackDmSyncedMark}: small grey Slack mark beside a synced DM's
- *   heading, with a plain-word tooltip.
+ *   heading, with a plain-word tooltip, plus an amber "EXT DM" pill for an
+ *   external Slack Connect DM.
  * - {@link SlackDmHistoryLine}: padlock pill line between hairlines at the
  *   top of a synced DM's messages saying who brought it in, since/on when,
  *   and that only its participants can see it.
@@ -35,26 +37,39 @@ const numberWords: Readonly<Record<number, string>> = {
 
 const groupCountWord = (count: number) => numberWords[count] ?? String(count);
 
-/** Slack's small grey mark after a synced direct message's heading. */
+/**
+ * Slack's small grey mark after a synced direct message's heading, and,
+ * for a Slack Connect DM with someone at another company, the amber
+ * "EXT DM" pill beside the company name the heading already shows. The
+ * pill's letters are for the eye; screen readers hear it in words.
+ */
 export function SlackDmSyncedMark({ external }: { external: boolean }) {
   const label = external
     ? "Synced with an external Slack direct message"
     : "Synced with Slack direct message";
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <PlainButton
-            variant="ghost"
-            aria-label={label}
-            className="size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground"
-          />
-        }
-      >
-        <SlackMark className="size-[13px]" />
-      </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
-    </Tooltip>
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <PlainButton
+              variant="ghost"
+              aria-label={label}
+              className="size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground"
+            />
+          }
+        >
+          <SlackMark className="size-[13px]" />
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{label}</TooltipContent>
+      </Tooltip>
+      {external ? (
+        <Badge variant="external" data-ext-dm="" className="shrink-0">
+          <span aria-hidden="true">EXT DM</span>
+          <span className="sr-only">External Slack direct message</span>
+        </Badge>
+      ) : null}
+    </>
   );
 }
 

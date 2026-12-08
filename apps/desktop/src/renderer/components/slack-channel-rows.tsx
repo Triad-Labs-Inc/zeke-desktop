@@ -7,7 +7,7 @@ import { isNewFromSlack, type UndoState, undoStateOf } from "../lib/slackAutoSyn
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
-import { SlackCard } from "./slack-card.tsx";
+import { SlackCard, slackCardTableClass } from "./slack-card.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { copyingHistoryLabel, stoppedHistoryLine, waitingHistoryLine } from "./slack-history.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -156,7 +156,7 @@ export function ChannelsBody({
         <OrphanedFailure key={failure.slackChannelId} failure={failure} />
       ))}
       <SlackCard as="div" data-slack-channels-list="" className="gap-0 overflow-hidden p-0">
-        <Table ref={tableRef} className={cardTableClass}>
+        <Table ref={tableRef} className={slackCardTableClass}>
           <TableHeader className="bg-sidebar/60">
             <TableRow>
               <TableHead scope="col">Slack channel</TableHead>
@@ -217,13 +217,6 @@ export function ChannelsBody({
     </div>
   );
 }
-
-/**
- * The table inside its card: the first and last columns keep the card's
- * 16-pixel inset, and the header row is a little taller.
- */
-const cardTableClass =
-  "[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4 [&_th]:h-9";
 
 /** A channel's row, and under it, when its link or unlink failed, why, with Try again. */
 function ChannelRows({
