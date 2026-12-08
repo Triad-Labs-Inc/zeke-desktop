@@ -920,6 +920,7 @@ describe("what layout 9 leaves on the disk", () => {
       raw.exec(`
         UPDATE messages SET parent_message_id = 'p', parent_sequence = 1,
           parent_excerpt = '${kept}' WHERE sequence = 3;
+        ALTER TABLE channels DROP COLUMN is_favorite;
         ALTER TABLE workspaces DROP COLUMN icon_version;
         ALTER TABLE channels DROP COLUMN slack;
         ALTER TABLE messages DROP COLUMN only_in_zeke;

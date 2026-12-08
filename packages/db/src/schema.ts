@@ -747,6 +747,38 @@ export const channelMembers = pgTable(
 );
 
 /**
+ * The channels and conversations one person starred ("Favorites" in the
+ * desktop sidebar), one row each, per workspace (`channelFavorites.ts`).
+ * Only someone in the channel has one: the foreign key to their
+ * `channel_members` row deletes it when they leave the channel, are
+ * removed from it or from the workspace, or the channel goes. The one to
+ * `channels` keeps `workspace_id` the channel's own. A guest whose end
+ * date has passed keeps their rows, as for `channel_members`.
+ */
+export const channelFavorites = pgTable(
+  "channel_favorites",
+  {
+    channelId: uuid("channel_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.channelId, table.userId] }),
+    foreignKey({
+      name: "channel_favorites_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "channel_favorites_channel_member_fkey",
+      columns: [table.channelId, table.userId],
+      foreignColumns: [channelMembers.channelId, channelMembers.userId],
+    }).onDelete("cascade"),
+  ],
+);
+
+/**
  * One person's notification settings, for every workspace of their
  * account: the account's "Notify me about", whether a notification shows
  * the message, whether it plays a sound, and whether someone else's

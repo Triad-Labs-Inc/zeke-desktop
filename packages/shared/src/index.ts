@@ -1,6 +1,8 @@
 export {
   AddChannelMemberRequest,
   Channel,
+  ChannelFavoriteSaved,
+  channelFavoritePath,
   ChannelId,
   ChannelKind,
   ChannelList,
@@ -24,6 +26,7 @@ export {
   PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
+  SetChannelFavoriteRequest,
   SlackHistory,
   SlackHistoryFailure,
   SlackSharedInvite,

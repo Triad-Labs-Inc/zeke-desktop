@@ -34,6 +34,8 @@ const avatarVariants = cva(
         xs: "size-5 text-[10px]",
         // A direct message in the sidebar.
         "2xs": "size-[18px] text-[10px]",
+        // One of the two stacked circles of a group direct message in the sidebar.
+        stack: "size-3 text-[7px]",
       },
       // A person is a circle; an app (a Slack app in the Apps tab) a
       // rounded square.

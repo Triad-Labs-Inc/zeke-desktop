@@ -96,6 +96,11 @@ export const ChannelView = Schema.Struct({
   isInChannel: Schema.Boolean,
   isCreator: Schema.Boolean,
   memberCount: Schema.Int,
+  /**
+   * Whether the person starred it ("Favorites" in the sidebar). Left out
+   * (a server or cache from before it) reads as not starred.
+   */
+  isFavorite: Schema.optionalKey(Schema.Boolean),
   /** `null` for a channel; what only a conversation has, for a conversation. */
   conversation: Schema.NullOr(ConversationView),
   /**
@@ -109,6 +114,8 @@ export const ChannelView = Schema.Struct({
     Schema.NullOr(
       Schema.Struct({
         channelName: Schema.String,
+        /** Whether it is a Slack Connect channel shared with another company; missing reads as no. */
+        shared: Schema.optionalKey(Schema.Boolean),
         /** How its Slack history copy stands (`SlackHistory`); missing for none. */
         history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
         /**

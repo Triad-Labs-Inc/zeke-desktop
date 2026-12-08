@@ -527,6 +527,19 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE workspaces ADD COLUMN icon_version INTEGER;
     `);
   },
+  (database) => {
+    // Favorites. `is_favorite`, on a channel's row, is 1 when the person
+    // starred the channel or conversation (`ChannelView.isFavorite`), 0
+    // when not, NULL not said; so a start offline keeps the sidebar's
+    // Favorites. (`slack.shared`, for Shared channels, rides in the
+    // existing `slack` JSON.)
+    //
+    // Runs and the send queue are kept: existing rows read as not starred
+    // until the next channel list load fills them.
+    database.exec(`
+      ALTER TABLE channels ADD COLUMN is_favorite INTEGER;
+    `);
+  },
 ];
 
 /**

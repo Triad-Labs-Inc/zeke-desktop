@@ -80,6 +80,7 @@
 export { Database, DatabaseError, isDeterministicDatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
+export { setChannelFavorite } from "./channelFavorites.ts";
 export {
   findNotificationSettings,
   type SavedNotificationSettings,

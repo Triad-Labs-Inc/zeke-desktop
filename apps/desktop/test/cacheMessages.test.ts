@@ -785,6 +785,7 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE channels DROP COLUMN is_favorite;
       ALTER TABLE workspaces DROP COLUMN icon_version;
       ALTER TABLE channels DROP COLUMN slack;
       ALTER TABLE messages DROP COLUMN only_in_zeke;
@@ -2260,6 +2261,31 @@ describe('layout 20: "Keep messages"', () => {
       reopened.channels(engine).map((channel) => channel.messageRetention),
       [{ own: "30d", keep: "30d" }],
     );
+    reopened.close();
+  });
+});
+
+describe("favorites and Shared channels in the cache", () => {
+  it("keeps each channel's star and Slack Connect mark across a reopen", () => {
+    const { filePath, database } = openFile();
+    database.replaceChannels(engine, [
+      {
+        ...general,
+        isFavorite: true,
+        slack: { channelName: "general", shared: true, synced: true },
+      },
+    ]);
+    database.close();
+    const reopened = openCacheDatabase(filePath);
+    const [cached] = reopened.channels(engine);
+    assert.isTrue(cached?.isFavorite);
+    assert.isTrue(cached?.slack?.shared);
+    // Unstarred: saved as 0, read as not starred.
+    reopened.replaceChannels(engine, [{ ...general, isFavorite: false }]);
+    assert.isFalse(reopened.channels(engine)[0]?.isFavorite);
+    // Not said (an older list): left out of the view.
+    reopened.replaceChannels(engine, [general]);
+    assert.notProperty(reopened.channels(engine)[0] ?? {}, "isFavorite");
     reopened.close();
   });
 });

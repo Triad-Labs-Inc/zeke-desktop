@@ -796,6 +796,9 @@ export const tellConversationPeopleAdded = (
   );
 };
 
+/** The person starred or unstarred a channel: only their own apps reload their list. */
+export const tellFavoriteChanged = (access: ChannelAccess) => tellOwnListChanged(access);
+
 /** A conversation was hidden: only the person's own apps reload their list. */
 export const tellConversationHidden = (access: ChannelAccess) => tellOwnListChanged(access);
 

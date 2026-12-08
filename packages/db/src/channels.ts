@@ -25,6 +25,7 @@ import { WorkspaceMemberNotFound } from "./members.ts";
 import {
   type ChannelKind,
   type ChannelVisibility,
+  channelFavorites,
   channelMembers,
   channels,
   slackChannels,
@@ -193,12 +194,16 @@ export interface ChannelOfMember {
   readonly isCreator: boolean;
   /** The people who can reach it now: guests whose end date passed are not counted. */
   readonly memberCount: number;
+  /** Whether the person starred it (`channelFavorites.ts`). */
+  readonly isFavorite: boolean;
   /**
    * The Slack channel it is synced with (`slackLinks.ts`), or `null` for
    * none: the sidebar and the header show Slack's mark.
    */
   readonly slack: {
     readonly channelName: string;
+    /** Whether the Slack channel is shared with another company (Slack Connect). */
+    readonly shared: boolean;
     /** How its history copy stands (`historyBand.ts`), or `null` for none. */
     readonly history: SlackHistoryStatus | null;
     /**
@@ -323,6 +328,7 @@ export const channelListQuery = (
         isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
         isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
         memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
+        isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
         retentionOwn: channels.messageRetention,
         // Its own choice, else its workspace's (its primary key), else forever.
         retentionKeep: sql<RetentionChoice>`coalesce(${channels.messageRetention}, (
@@ -330,6 +336,7 @@ export const channelListQuery = (
           where ${workspaces.id} = ${channels.workspaceId}
         ), 'forever')`,
         slackChannelName: slackChannels.name,
+        slackShared: slackChannels.isShared,
         // As `slackSyncOf`: only for a linked channel, a few key lookups.
         slackSynced: sql<boolean>`case when ${slackLinks.id} is null then false else (
           not ${slackChannels.gone} and not ${slackChannels.isDeleted}
@@ -375,6 +382,11 @@ export const channelListQuery = (
         ),
       )
       .leftJoin(memberCounts, eq(memberCounts.channelId, channels.id))
+      // The person's own star, through its primary key: at most one row.
+      .leftJoin(
+        channelFavorites,
+        and(eq(channelFavorites.channelId, channels.id), eq(channelFavorites.userId, userId)),
+      )
       // A channel's active link, through its partial unique index, and the
       // Slack channel's name through `slack_channels`' unique key: at most one
       // row each per channel. Never a private Slack channel's name on a
@@ -421,6 +433,7 @@ const selectChannels = (
       rows.map(
         ({
           slackChannelName,
+          slackShared,
           slackHistory,
           slackSharedInvite,
           slackSynced,
@@ -438,6 +451,7 @@ const selectChannels = (
                 ? null
                 : {
                     channelName: slackChannelName,
+                    shared: slackShared ?? false,
                     history: historyStatusOf(slackHistory),
                     synced: slackSynced,
                     ...(slackBotPosts === null ? {} : { botPosts: slackBotPosts }),

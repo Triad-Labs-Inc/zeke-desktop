@@ -27,6 +27,7 @@ import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./his
 import { latestSequenceOf } from "./latestSequence.ts";
 import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import {
+  channelFavorites,
   channelMembers,
   channels,
   conversationPeople,
@@ -130,6 +131,8 @@ export interface ConversationOfMember {
   readonly lastEntryAt: Date | null;
   /** Whether it is the asker's notes: its people key names only them ({@link peopleKey}). */
   readonly isNotes: boolean;
+  /** Whether the asker starred it (`channelFavorites.ts`). */
+  readonly isFavorite: boolean;
 }
 
 /** What {@link startConversation} answers. */
@@ -246,53 +249,64 @@ const selectConversations = (
       where ${slackLinks.workspaceId} = ${channels.workspaceId}
         and ${slackLinks.channelId} = ${channels.id}
         and ${slackLinks.status} = 'active')`;
-    const rows = yield* db
-      .select({
-        id: channels.id,
-        peopleKey: channels.peopleKey,
-        lastEntryAt: newest.createdAt,
-        isNotes,
-        hasSlackLink,
-      })
-      .from(conversationPeople)
-      .innerJoin(
-        channels,
-        and(
-          eq(channels.id, conversationPeople.channelId),
-          eq(channels.workspaceId, conversationPeople.workspaceId),
-        ),
-      )
-      .innerJoin(
-        channelMembers,
-        and(
-          eq(channelMembers.channelId, conversationPeople.channelId),
-          eq(channelMembers.workspaceId, conversationPeople.workspaceId),
-          eq(channelMembers.userId, conversationPeople.userId),
-        ),
-      )
-      .innerJoin(
-        workspaceMembers,
-        and(
-          eq(workspaceMembers.workspaceId, conversationPeople.workspaceId),
-          eq(workspaceMembers.userId, conversationPeople.userId),
-        ),
-      )
-      .leftJoinLateral(newest, sql`true`)
-      .where(
-        and(
-          eq(conversationPeople.workspaceId, workspaceId),
-          eq(conversationPeople.userId, userId),
-          eq(channels.kind, "conversation"),
-          activeMember,
-          filter,
-        ),
-      )
-      .orderBy(
-        desc(isNotes),
-        desc(sql`coalesce(${newest.createdAt}, ${channels.createdAt})`),
-        asc(channels.id),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
+    const rows = yield* (
+      db
+        .select({
+          id: channels.id,
+          peopleKey: channels.peopleKey,
+          lastEntryAt: newest.createdAt,
+          isNotes,
+          hasSlackLink,
+          isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
+        })
+        .from(conversationPeople)
+        .innerJoin(
+          channels,
+          and(
+            eq(channels.id, conversationPeople.channelId),
+            eq(channels.workspaceId, conversationPeople.workspaceId),
+          ),
+        )
+        .innerJoin(
+          channelMembers,
+          and(
+            eq(channelMembers.channelId, conversationPeople.channelId),
+            eq(channelMembers.workspaceId, conversationPeople.workspaceId),
+            eq(channelMembers.userId, conversationPeople.userId),
+          ),
+        )
+        .innerJoin(
+          workspaceMembers,
+          and(
+            eq(workspaceMembers.workspaceId, conversationPeople.workspaceId),
+            eq(workspaceMembers.userId, conversationPeople.userId),
+          ),
+        )
+        // The asker's own star, through its primary key: at most one row.
+        .leftJoin(
+          channelFavorites,
+          and(
+            eq(channelFavorites.channelId, conversationPeople.channelId),
+            eq(channelFavorites.userId, conversationPeople.userId),
+          ),
+        )
+        .leftJoinLateral(newest, sql`true`)
+        .where(
+          and(
+            eq(conversationPeople.workspaceId, workspaceId),
+            eq(conversationPeople.userId, userId),
+            eq(channels.kind, "conversation"),
+            activeMember,
+            filter,
+          ),
+        )
+        .orderBy(
+          desc(isNotes),
+          desc(sql`coalesce(${newest.createdAt}, ${channels.createdAt})`),
+          asc(channels.id),
+        )
+        .pipe(Effect.mapError(toDatabaseError))
+    );
     if (rows.length === 0) {
       return [];
     }
@@ -434,6 +448,7 @@ const selectConversations = (
       slack: slackByConversation.get(row.id) ?? null,
       lastEntryAt: row.lastEntryAt,
       isNotes: row.isNotes,
+      isFavorite: row.isFavorite,
     }));
   });
 

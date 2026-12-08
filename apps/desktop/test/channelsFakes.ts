@@ -138,6 +138,10 @@ const decodeBody = <A>(schema: Schema.Decoder<A>, body: string | undefined) =>
  */
 export const installChannelRoutes = (server: FakeServer) => {
   const channels: Array<FakeChannel> = [];
+  // Each person's stars, as `${channelId} ${userId}`.
+  const favorites = new Set<string>();
+  const isFavoriteOf = (channelId: string, userId: string) =>
+    favorites.has(`${channelId} ${userId}`);
   let clock = 0;
   const hooks: ChannelMessageHooks = {
     latestOf: () => 0,
@@ -279,6 +283,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     })),
     lastEntryAt: hooks.lastEntryAtOf(conversation.id),
     isNotes: isNotesOf(conversation, viewerId),
+    isFavorite: isFavoriteOf(conversation.id, viewerId),
   });
 
   /**
@@ -326,6 +331,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     isInChannel: channel.members.has(userId),
     isCreator: channel.createdBy === userId,
     memberCount: [...channel.members].filter((member) => isActiveMember(workspace, member)).length,
+    isFavorite: isFavoriteOf(channel.id, userId),
     ...(channel.slack === undefined ? {} : { slack: channel.slack }),
     ...(channel.messageRetention === undefined
       ? {}
@@ -573,6 +579,18 @@ export const installChannelRoutes = (server: FakeServer) => {
       return notFound("ChannelNotFound");
     }
     const person = { role, isInChannel, isCreator: channel.createdBy === actor.id };
+    if (item === "favorite" && rawUserId === undefined && method === "PUT") {
+      const parsed: unknown = saysJson ? JSON.parse(body ?? "{}") : undefined;
+      const favorite =
+        typeof parsed === "object" && parsed !== null && "favorite" in parsed
+          ? parsed.favorite
+          : undefined;
+      if (typeof favorite !== "boolean") return badRequest();
+      if (!isInChannel) return notAllowed();
+      if (favorite) favorites.add(`${channel.id} ${actor.id}`);
+      else favorites.delete(`${channel.id} ${actor.id}`);
+      return json(200, { _tag: "ChannelFavoriteSaved", channelId: channel.id, favorite });
+    }
     // The channel actions answer 403 to someone in a conversation.
     if (channel.kind === "conversation" && !(item === "members" && method === "GET")) {
       return notAllowed();

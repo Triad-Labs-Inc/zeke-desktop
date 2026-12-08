@@ -2,12 +2,14 @@ import type { ChannelMemberDetails } from "@zeke/db";
 import {
   AddChannelMemberRequest,
   Channel,
+  ChannelFavoriteSaved,
   ChannelMemberList,
   channelNameMaxLength,
   CreateChannelRequest,
   InvalidWorkspaceRequest,
   PublicChannelList,
   RenameChannelRequest,
+  SetChannelFavoriteRequest,
 } from "@zeke/shared";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -25,7 +27,7 @@ import { routeFiles } from "./fileRoutes.ts";
 import { routeChannelRetention } from "./messageRetentionRoutes.ts";
 import { routeChannelRead, routeChannelSequences, routeMessages } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
-import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
+import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
 
 /**
  * The channel routes, under `/api/workspaces/<id>`; `workspaceRoutes.ts`
@@ -50,6 +52,10 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  *   `GET channels/<channelId>/messages/<messageId>/replies`,
  *   `POST channels/<channelId>/read` and `GET channel-sequences`: the
  *   message routes, in `messageRoutes.ts`.
+ * - `PUT channels/<channelId>/favorite` with `{ "favorite": true | false }`:
+ *   stars or unstars the channel or conversation for the person, answered
+ *   with `ChannelFavoriteSaved`. Someone only viewing a public channel gets
+ *   403. Only the person's own apps hear that their list changed.
  * - `PUT channels/<channelId>/notification-setting`: the person's own
  *   notification setting for the channel, in `channelNotifyRoutes.ts`.
  * - `PUT channels/<channelId>/message-retention` and its
@@ -80,6 +86,7 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
 const encodeChannel = HttpServerResponse.schemaJson(Channel);
 const encodePublicChannelList = HttpServerResponse.schemaJson(PublicChannelList);
 const encodeChannelMemberList = HttpServerResponse.schemaJson(ChannelMemberList);
+const encodeChannelFavoriteSaved = HttpServerResponse.schemaJson(ChannelFavoriteSaved);
 
 const nameRule = `a name of 1 to ${channelNameMaxLength} lowercase letters, digits, - and _, starting with a letter or digit`;
 
@@ -89,6 +96,10 @@ const invalidCreateRequest = new InvalidWorkspaceRequest({
 
 const invalidRenameRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "name": "…" } with ${nameRule}.`,
+});
+
+const invalidFavoriteRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "favorite": true } or { "favorite": false }.',
 });
 
 const invalidAddMemberRequest = new InvalidWorkspaceRequest({
@@ -148,6 +159,19 @@ const renameChannel = (rawWorkspaceId: string, rawChannelId: string) =>
     const channel = yield* (yield* Channels).rename(access, body.name);
     yield* tellChannelRenamed(access);
     return yield* encodeChannel(toChannel(channel), privateResponse);
+  });
+
+/** `PUT /api/workspaces/<id>/channels/<channelId>/favorite`. */
+const setChannelFavorite = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(SetChannelFavoriteRequest, invalidFavoriteRequest);
+    const favorite = yield* (yield* Channels).setFavorite(access, body.favorite);
+    yield* tellFavoriteChanged(access);
+    return yield* encodeChannelFavoriteSaved(
+      { _tag: "ChannelFavoriteSaved", channelId: access.channelId, favorite },
+      privateResponse,
+    );
   });
 
 /** `POST /api/workspaces/<id>/channels/<channelId>/join` and `…/leave`. */
@@ -250,6 +274,11 @@ export const routeChannels = (
   }
   if (item === "read" && rawUserId === undefined) {
     return routeChannelRead(method, workspaceId, channelId);
+  }
+  if (item === "favorite" && rawUserId === undefined) {
+    return method === "PUT"
+      ? answerFailures(setChannelFavorite(workspaceId, channelId))
+      : undefined;
   }
   if (item === "notification-setting" && rawUserId === undefined) {
     return routeChannelNotify(method, workspaceId, channelId);

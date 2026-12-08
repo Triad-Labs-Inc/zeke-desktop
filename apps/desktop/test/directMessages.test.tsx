@@ -191,13 +191,16 @@ describe("The sidebar's direct messages", () => {
     expect(
       within(list)
         .getAllByRole("button")
-        .map((button) => button.textContent),
+        .map((button) => button.getAttribute("aria-label") ?? button.textContent),
     ).toEqual([
       "AAda Lovelace (you)",
-      "Grace Hopper, Alan Turing3, 3 people",
+      "GAGrace Hopper, Alan Turing, 3 people",
+      "Hide conversation with Grace Hopper, Alan Turing",
       "GGrace Hopper, online",
+      "Hide conversation with Grace Hopper",
     ]);
-    // The one-to-one shows Grace's presence dot; the group its count.
+    // The one-to-one shows Grace's presence dot; the group its two avatars and,
+    // for screen readers, its count.
     expect(within(list).getByRole("button", { name: "Grace Hopper, online" })).toBeTruthy();
     expect(
       within(list).getByRole("button", { name: "Grace Hopper, Alan Turing, 3 people" }),
@@ -468,7 +471,7 @@ describe("The conversation page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Ada Lovelace (you)" }),
     ).toBeTruthy();
-    expect(headerButtons()).toEqual([]);
+    expect(headerButtons()).toEqual(["Add to favorites"]);
     expect(screen.getByRole("textbox", { name: "Write a note" })).toBeTruthy();
   });
 
@@ -483,7 +486,12 @@ describe("The conversation page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Grace Hopper, online" }),
     ).toBeTruthy();
-    expect(headerButtons()).toEqual(["Conversation actions", "Add people", "Hide"]);
+    expect(headerButtons()).toEqual([
+      "Add to favorites",
+      "Conversation actions",
+      "Add people",
+      "Hide",
+    ]);
     expect(screen.getByRole("textbox", { name: "Message Grace Hopper" })).toBeTruthy();
   });
 
@@ -498,7 +506,12 @@ describe("The conversation page", () => {
       await screen.findByRole("heading", { level: 1, name: "Grace Hopper, Alan Turing" }),
     ).toBeTruthy();
     expect(header().textContent).toContain("3 people");
-    expect(headerButtons()).toEqual(["Conversation actions", "Add people", "Hide"]);
+    expect(headerButtons()).toEqual([
+      "Add to favorites",
+      "Conversation actions",
+      "Add people",
+      "Hide",
+    ]);
     expect(header().textContent).not.toContain("#");
     expect(screen.getByRole("textbox", { name: "Message Grace Hopper, Alan Turing" })).toBeTruthy();
   });
@@ -628,7 +641,9 @@ describe("Add people", () => {
       },
     ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Should they see the messages so far?" }),
+    ).toBeNull();
     expect(
       screen.getByRole("heading", { level: 1, name: "Grace Hopper, Alan Turing" }),
     ).toBeTruthy();

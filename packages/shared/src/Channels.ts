@@ -29,6 +29,15 @@ export const joinChannelPath = (workspaceId: string, channelId: string) =>
 export const leaveChannelPath = (workspaceId: string, channelId: string) =>
   `${channelPath(workspaceId, channelId)}/leave`;
 
+/**
+ * The signed-in person's star on a channel or conversation: `PUT` with
+ * {@link SetChannelFavoriteRequest}, answered with {@link ChannelFavoriteSaved}.
+ * Only someone in it may (403 `WorkspaceActionNotAllowed` otherwise). Their
+ * own other computers then load their channels again.
+ */
+export const channelFavoritePath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/favorite`;
+
 /** The people in a channel: `GET` lists them, `POST` adds one. */
 export const channelMembersPath = (workspaceId: string, channelId: string) =>
   `${channelPath(workspaceId, channelId)}/members`;
@@ -137,6 +146,12 @@ export const Channel = Schema.TaggedStruct("Channel", {
   /** How many people can reach it now: guests whose end date passed are not counted. */
   memberCount: Schema.Int,
   /**
+   * Whether the signed-in person starred it ("Favorites" in the sidebar).
+   * Optional, so an answer from a server before it still reads (as not
+   * starred), and an app before it ignores it.
+   */
+  isFavorite: Schema.optionalKey(Schema.Boolean),
+  /**
    * The Slack channel it is synced with, or `null` for none: the window
    * shows Slack's mark after its name. Optional, so an answer from a
    * server before it still reads, and an app before it ignores it.
@@ -145,6 +160,12 @@ export const Channel = Schema.TaggedStruct("Channel", {
     Schema.NullOr(
       Schema.Struct({
         channelName: Schema.String,
+        /**
+         * Whether the Slack channel is shared with another company (Slack
+         * Connect): the sidebar lists it under "Shared channels". Missing
+         * (from a server before it) reads as not shared.
+         */
+        shared: Schema.optionalKey(Schema.Boolean),
         /** How its Slack history copy stands; missing (or `null`) for none, and from a server before it. */
         history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
         /**
@@ -254,6 +275,8 @@ export const Conversation = Schema.TaggedStruct("Conversation", {
    * one person and is still not notes.
    */
   isNotes: Schema.Boolean,
+  /** Whether the signed-in person starred it; optional like `Channel.isFavorite`. */
+  isFavorite: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Conversation = typeof Conversation.Type;
@@ -329,6 +352,19 @@ export type CreateChannelRequest = typeof CreateChannelRequest.Type;
 export const RenameChannelRequest = Schema.Struct({ name: ChannelName });
 
 export type RenameChannelRequest = typeof RenameChannelRequest.Type;
+
+/** The JSON body of `PUT …/channels/<channelId>/favorite`. Other fields are ignored. */
+export const SetChannelFavoriteRequest = Schema.Struct({ favorite: Schema.Boolean });
+
+export type SetChannelFavoriteRequest = typeof SetChannelFavoriteRequest.Type;
+
+/** The answer to starring or unstarring: whether it is starred now. */
+export const ChannelFavoriteSaved = Schema.TaggedStruct("ChannelFavoriteSaved", {
+  channelId: ChannelId,
+  favorite: Schema.Boolean,
+});
+
+export type ChannelFavoriteSaved = typeof ChannelFavoriteSaved.Type;
 
 /** The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/members`. */
 export const AddChannelMemberRequest = Schema.Struct({

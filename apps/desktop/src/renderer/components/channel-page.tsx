@@ -59,7 +59,7 @@ import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
 import { SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
-import { ChannelActions } from "./channel-actions.tsx";
+import { ChannelActions, FavoriteButton } from "./channel-actions.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
@@ -343,6 +343,11 @@ export function ChannelPage({
           {conversation === undefined ? (
             <SlackHistoryPill history={channel?.slack?.history} />
           ) : null}
+          <FavoriteButton
+            entry={entry}
+            channel={channel?.isInChannel === true ? channel : undefined}
+            channels={channels}
+          />
         </div>
         {conversation === undefined ? null : (
           <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />

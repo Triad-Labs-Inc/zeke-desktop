@@ -2,6 +2,8 @@ import {
   AddChannelMemberRequest,
   AddConversationPeopleRequest,
   Channel,
+  ChannelFavoriteSaved,
+  channelFavoritePath,
   ChannelList,
   ChannelMemberList,
   channelMemberPath,
@@ -26,6 +28,7 @@ import {
   PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
+  SetChannelFavoriteRequest,
   SetChannelNotifyRequest,
   StartConversationRequest,
   workspaceChannelsPath,
@@ -50,6 +53,8 @@ const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
 const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeChannelNotifySaved = Schema.decodeUnknownEffect(ChannelNotifySaved);
 const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
+const decodeChannelFavoriteSaved = Schema.decodeUnknownEffect(ChannelFavoriteSaved);
+const encodeSetChannelFavorite = Schema.encodeEffect(SetChannelFavoriteRequest);
 const decodeCandidates = Schema.decodeUnknownEffect(ConversationCandidateList);
 const decodeFoundConversation = Schema.decodeUnknownEffect(FoundConversation);
 const decodeOpenedConversation = Schema.decodeUnknownEffect(OpenedConversation);
@@ -137,6 +142,19 @@ export interface ChannelsApi {
     channelId: string,
     setting: ChannelNotify,
   ): Effect.Effect<ChannelNotifySaved, ChannelsCallFailure>;
+
+  /**
+   * Stars or unstars a channel or conversation for the token's person, at
+   * `PUT …/channels/<channelId>/favorite`, and answers whether it is
+   * starred now. A 403 `WorkspaceActionNotAllowed` means the person is not
+   * in the channel.
+   */
+  setChannelFavorite(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+    favorite: boolean,
+  ): Effect.Effect<ChannelFavoriteSaved, ChannelsCallFailure>;
 
   /**
    * The people the token's person may start a one-to-one with, from
@@ -283,6 +301,17 @@ export const makeChannelsApi = ({ sendReadingRefusals }: ServerApiTransport): Ch
         jsonRequest("PUT", body, bearer(token)),
         [noSuchWorkspace, noSuchChannel],
         decodeChannelNotifySaved,
+      );
+    }),
+
+  setChannelFavorite: (token, workspaceId, channelId, favorite) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetChannelFavorite({ favorite }));
+      return yield* sendReadingRefusals(
+        channelFavoritePath(workspaceId, channelId),
+        jsonRequest("PUT", body, bearer(token)),
+        [noSuchWorkspace, noSuchChannel],
+        decodeChannelFavoriteSaved,
       );
     }),
 

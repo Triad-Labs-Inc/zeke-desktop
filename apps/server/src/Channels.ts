@@ -15,6 +15,7 @@ import {
   removeChannelMember,
   renameChannel,
   type RetentionEstimate,
+  setChannelFavorite,
   setChannelMessageRetention,
   type WorkspaceMember,
 } from "@zeke/db";
@@ -23,7 +24,7 @@ import {
   ChannelNotFound,
   type ChannelVisibility,
   MemberNotFound,
-  type WorkspaceActionNotAllowed,
+  WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -51,6 +52,10 @@ export const channelNotFound = new ChannelNotFound({
 
 const channelNameTaken = new ChannelNameTaken({
   message: "Another channel in this workspace already has this name.",
+});
+
+const joinChannelToFavorite = new WorkspaceActionNotAllowed({
+  message: "Join this channel before you add it to your favorites.",
 });
 
 const notInChannel = new MemberNotFound({
@@ -144,6 +149,15 @@ export class Channels extends Context.Service<
       keep: RetentionChoice,
     ) => Effect.Effect<RetentionEstimate, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
 
+    /**
+     * Stars or unstars the channel or conversation for the person; only
+     * someone in it may. Answers whether it is starred now.
+     */
+    readonly setFavorite: (
+      access: ChannelAccess,
+      favorite: boolean,
+    ) => Effect.Effect<boolean, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
     /** The person joins a public channel. */
     readonly join: (access: ChannelAccess) => Effect.Effect<void, ChannelWriteFailure>;
 
@@ -181,6 +195,7 @@ export class Channels extends Context.Service<
     rename: () => Effect.fail(workspacesUnavailable),
     setMessageRetention: () => Effect.fail(workspacesUnavailable),
     estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
+    setFavorite: () => Effect.fail(workspacesUnavailable),
     join: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
     listMembers: () => Effect.fail(workspacesUnavailable),
@@ -245,6 +260,14 @@ export class Channels extends Context.Service<
           Effect.catchTags({
             ...databaseFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+          }),
+        ),
+
+      setFavorite: (access, favorite) =>
+        run(setChannelFavorite(access, favorite)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToFavorite),
           }),
         ),
 

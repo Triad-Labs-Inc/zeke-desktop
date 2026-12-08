@@ -1,12 +1,13 @@
 import type { ChannelNotify, UnreadViewEncoded } from "@zeke/shared";
 import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySettings";
 import { canJoinChannel } from "@zeke/shared/workspacePermissions";
-import { EllipsisIcon } from "lucide-react";
+import { EllipsisIcon, StarIcon } from "lucide-react";
 import { Fragment, type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
 import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { notifySettingIn, setChannelNotify } from "../lib/useUnread.ts";
+import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DialogOpener, RenameChannelDialog } from "./channels.tsx";
 import { KeepMessagesDialog, type KeepMessagesRequest } from "./keep-messages-dialog.tsx";
@@ -171,6 +172,56 @@ export function ChannelActions({
       />
       <KeepMessagesDialog request={asking} onClose={() => setAsking(null)} />
     </>
+  );
+}
+
+/**
+ * The star after a channel's or conversation's name in its header: adds it
+ * to the person's Favorites in the sidebar, or takes it out. The main
+ * process shows the change at once and puts it back, with the channels
+ * notice, if the server refuses. Only for one the person is in; the page
+ * passes no `channel` otherwise (a public channel viewed without joining).
+ */
+export function FavoriteButton({
+  entry,
+  channel,
+  channels,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry | undefined;
+  channels: ChannelsController;
+}) {
+  if (channel === undefined) {
+    return null;
+  }
+  const favorite = channel.isFavorite === true;
+  const label = favorite ? "Remove from favorites" : "Add to favorites";
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={label}
+            className="size-7 shrink-0 text-muted-foreground [&_svg]:size-4"
+            onClick={() =>
+              channels.act(() =>
+                window.zeke.setChannelFavorite(
+                  entry.accountId,
+                  entry.workspace.id,
+                  channel.id,
+                  !favorite,
+                ),
+              )
+            }
+          />
+        }
+      >
+        <StarIcon aria-hidden="true" className={cn(favorite && "fill-clay text-clay")} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
 }
 

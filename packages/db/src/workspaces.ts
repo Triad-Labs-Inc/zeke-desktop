@@ -280,6 +280,10 @@ export const findWorkspaceMember = (input: {
  * insert takes a share lock on the channel row it already holds and on the
  * author's `users` row, which no write in this package locks.
  *
+ * Starring or unstarring (`setChannelFavorite` in `channelFavorites.ts`)
+ * takes step 3 (`channels` with `FOR KEY SHARE`) before step 4
+ * (`channel_members` with `FOR SHARE`), then writes `channel_favorites`.
+ *
  * The Slack writes (`slackConnections.ts`, `slackPeople.ts`,
  * `slackChannels.ts`, `slackLinks.ts`) lock their member rows (step 2:
  * the actor's, and for an admin's choice of a member in the People tab

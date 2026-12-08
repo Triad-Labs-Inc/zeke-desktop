@@ -449,6 +449,7 @@ describe("linking", () => {
           // Its history copy waits for the boundary the server reads next.
           assert.deepStrictEqual(created?.slack, {
             channelName: "Hiring Team",
+            shared: false,
             history: { state: "copying", percent: 0, since: null },
             synced: true,
           });
@@ -1193,6 +1194,7 @@ describe("channel events", () => {
             // Linked with no boundary yet: its copy waits for one.
             {
               channelName: "recruiting",
+              shared: true,
               history: { state: "copying", percent: 0, since: null },
               synced: true,
             },

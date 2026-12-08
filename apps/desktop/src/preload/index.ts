@@ -277,6 +277,13 @@ const api: ZekeApi = {
     }),
   hideConversation: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.hideConversation, { accountId, workspaceId, channelId }),
+  setChannelFavorite: (accountId, workspaceId, channelId, favorite) =>
+    ipcRenderer.invoke(IpcChannel.setChannelFavorite, {
+      accountId,
+      workspaceId,
+      channelId,
+      favorite,
+    }),
   loadConversationCandidates: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.loadConversationCandidates, { accountId, workspaceId }),
   onChannelsChanged: (listener) => {
