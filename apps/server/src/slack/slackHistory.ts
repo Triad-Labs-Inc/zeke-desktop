@@ -514,10 +514,14 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   const toCopied = (linked: LinkedChannel, planned: ReadonlyArray<Planned>) =>
     Effect.gen(function* () {
       const people = yield* peopleOf(linked, planned);
+      const extracted = planned.map((item) => ({
+        ...item,
+        slackText: item.message.subtype === "tombstone" ? "" : slackTextOf(item.message),
+      }));
       // Each person named once, looked up a hundred at a time (the most
       // `findSlackPeopleNamed` takes): a page names up to 200 messages' people.
       const namedIds = [
-        ...new Set(planned.flatMap(({ message }) => slackUserIdsIn(slackTextOf(message)))),
+        ...new Set(extracted.flatMap(({ slackText }) => slackUserIdsIn(slackText))),
       ];
       const named: Array<SlackPersonNamed> = [];
       for (let start = 0; start < namedIds.length; start += namedMaxPeople) {
@@ -531,7 +535,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       const nothingShown: Array<string> = [];
       let permalinks = 0;
       let skipped = 0;
-      for (const { message, threadTs, aboveBand } of planned) {
+      for (const { message, threadTs, aboveBand, slackText } of extracted) {
         const hasReplies = (message.reply_count ?? 0) > 0;
         const clientMessageId = yield* slackClientMessageId(linked.slackChannelId, message.ts);
         if (message.subtype === "tombstone") {
@@ -565,7 +569,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           skipped += 1;
           continue;
         }
-        const text = zekeTextWithPeople(slackTextOf(message), named);
+        const text = zekeTextWithPeople(slackText, named);
         const files = slackFilesOf(message);
         if (text.trim() === "" && files.length === 0) {
           // Nothing to show: recorded as skipped in the map, as live does.

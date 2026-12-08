@@ -50,6 +50,40 @@ const SlackAttachment = Schema.Struct({
 
 const decodeAttachment = Schema.decodeUnknownOption(SlackAttachment);
 
+/** An `http(s)` address that passes `safeLinkUrl`, else `undefined`. */
+const httpLinkOf = (link: unknown): string | undefined => {
+  if (typeof link !== "string") {
+    return undefined;
+  }
+  const url = safeLinkUrl(link);
+  return url !== undefined && /^https?:/.test(url) ? url : undefined;
+};
+
+const isSlackFlagTrue = (value: unknown): boolean => value === true || value === 1;
+
+/**
+ * Whether `raw` is a Slack link/message/app unfurl attachment rather than a
+ * standalone bot/webhook attachment: shared with `slackMessageBody.ts` so
+ * link previews and Slack permalink unfurls are never duplicated into the
+ * message body or treated as text edits on `message_changed`.
+ *
+ * Each marker field is checked independently so a quirky sibling field (such
+ * as a numeric `0`/`1` boolean flag) can never defeat unfurl detection and
+ * cause `isSlackUnfurlAttachment` to disagree with `slackLinkPreviewsOf`.
+ */
+export const isSlackUnfurlAttachment = (raw: unknown): boolean => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return false;
+  }
+  return (
+    isSlackFlagTrue(Reflect.get(raw, "is_msg_unfurl")) ||
+    isSlackFlagTrue(Reflect.get(raw, "is_app_unfurl")) ||
+    httpLinkOf(Reflect.get(raw, "from_url")) !== undefined ||
+    httpLinkOf(Reflect.get(raw, "original_url")) !== undefined ||
+    httpLinkOf(Reflect.get(raw, "app_unfurl_url")) !== undefined
+  );
+};
+
 /** Slack's link markup, `<target|label>` and `<target>`, read as its label or target. */
 const slackLink = /<([^<>|]*)\|([^<>]*)>|<([^<>|]*)>/g;
 
@@ -85,9 +119,8 @@ export const slackLinkPreviewsOf = (
       continue;
     }
     const attachment = decoded.value;
-    const link = attachment.from_url ?? attachment.original_url ?? null;
-    const url = link === null ? undefined : safeLinkUrl(link);
-    if (url === undefined || !/^https?:/.test(url) || previews.some((kept) => kept.url === url)) {
+    const url = httpLinkOf(attachment.from_url) ?? httpLinkOf(attachment.original_url);
+    if (url === undefined || previews.some((kept) => kept.url === url)) {
       continue;
     }
     const title = slackText(attachment.title, linkPreviewTitleMaxLength);

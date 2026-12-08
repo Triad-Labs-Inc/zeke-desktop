@@ -72,6 +72,7 @@ import {
   type SlackUnavailable,
 } from "./slackApi.ts";
 import type { ReadAsBot } from "./slackBotReads.ts";
+import { hasInteractiveParts, slackTextOf } from "./slackMessageBody.ts";
 import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
 import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
@@ -134,9 +135,11 @@ import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
  *   the map (`recordSkippedSlackMessage`), and a reply to it is settled at
  *   once. An app's message with buttons or menus keeps its Slack
  *   permalink.
- * - `message_changed`: the edit, only when Slack's own text changed
- *   (`previous_message`; a reply added, a preview or the language
- *   detected is no edit), and only when its version (`edited.ts`) is later
+ * - `message_changed`: the edit, only when Slack's extracted message body
+ *   changed (`slackTextOf` across `text`, Block Kit `blocks`, and
+ *   non-unfurl `attachments` vs `previous_message`; a reply added, a link
+ *   preview or the language detected is no edit), and only when its
+ *   version (`edited.ts`) is later
  *   than the one Zeke holds, so a retried older edit never writes over a
  *   newer one; an edit with no version is read again from Slack. An edit
  *   of a top-level message Zeke does not have, at or before the boundary,
@@ -601,67 +604,7 @@ export const newMessageSubtypes = new Set([
   "bot_message",
 ]);
 
-const hasActions = (value: unknown) =>
-  typeof value === "object" &&
-  value !== null &&
-  "actions" in value &&
-  Array.isArray(value.actions) &&
-  value.actions.length > 0;
-
-/** Interactive elements that only work in Slack (https://docs.slack.dev/reference/block-kit/blocks). */
-const interactiveTypes = new Set([
-  "button",
-  "static_select",
-  "external_select",
-  "users_select",
-  "conversations_select",
-  "channels_select",
-  "multi_static_select",
-  "multi_external_select",
-  "multi_users_select",
-  "multi_conversations_select",
-  "multi_channels_select",
-  "overflow",
-  "datepicker",
-  "timepicker",
-  "checkboxes",
-  "radio_buttons",
-]);
-
-/**
- * Whether the message has buttons or menus, which do not work in Zeke: an
- * `actions` block, a block's interactive `accessory`, or a legacy
- * attachment's `actions`.
- */
-export const hasInteractiveParts = (message: SlackMessage) =>
-  (message.blocks ?? []).some(
-    (block) =>
-      typeof block === "object" &&
-      block !== null &&
-      (("type" in block && block.type === "actions") ||
-        ("accessory" in block &&
-          typeof block.accessory === "object" &&
-          block.accessory !== null &&
-          "type" in block.accessory &&
-          typeof block.accessory.type === "string" &&
-          interactiveTypes.has(block.accessory.type))),
-  ) || (message.attachments ?? []).some(hasActions);
-
-/** The text of an attachment Slack gives every client that cannot draw it. */
-const attachmentText = (attachment: unknown) => {
-  if (typeof attachment !== "object" || attachment === null) {
-    return "";
-  }
-  for (const key of ["fallback", "text", "pretext"] as const) {
-    if (key in attachment) {
-      const value: unknown = Reflect.get(attachment, key);
-      if (typeof value === "string" && value.trim() !== "") {
-        return value;
-      }
-    }
-  }
-  return "";
-};
+export { hasInteractiveParts, slackTextOf };
 
 /**
  * `url` when it is a Slack address (`https:`, on `slack.com` or one of
@@ -671,15 +614,6 @@ const attachmentText = (attachment: unknown) => {
  * Slack answer held, and an address too long to keep is dropped.
  */
 export const slackPermalinkOf = (url: string): string | null => slackFileLinkOf(url);
-
-/** A message's Slack text: its `text`, else its first attachment's fallback. */
-export const slackTextOf = (message: SlackMessage) => {
-  const text = message.text ?? "";
-  if (text.trim() !== "") {
-    return text;
-  }
-  return attachmentText(message.attachments?.[0]);
-};
 
 export interface SlackInboundDeps {
   readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
@@ -1454,8 +1388,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
   /**
    * Slack's `message_changed`. It also comes for changes that are not an
    * edit (a reply added to the thread, a link's preview, the language
-   * detected): only a change of Slack's own text is an edit, never one
-   * the conversion makes because a person named was matched since. A
+   * detected): only a change in Slack's extracted body (`slackTextOf` over
+   * `text`, Block Kit `blocks`, and non-unfurl `attachments`) is an edit,
+   * never one the conversion makes because a person named was matched since. A
    * change that is no edit only saves a live message the map does not
    * hold (one read without a lock, never the channel's). An edit applies
    * only when its version (`edited.ts`) is later than Zeke's; one that
@@ -1483,7 +1418,8 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         }
       }
       yield* syncFiles(linked, message, previous, attempts);
-      if (Option.isSome(previous) && slackTextOf(previous.value) === slackTextOf(message)) {
+      const slackText = slackTextOf(message);
+      if (Option.isSome(previous) && slackTextOf(previous.value) === slackText) {
         if (!isSlackTs(message.ts)) {
           return;
         }
@@ -1525,7 +1461,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         // Slack's event of an edit Zeke made there: its version is noted, nothing more.
         return;
       }
-      const text = yield* zekeTextOf(linked, slackTextOf(message), attempts);
+      const text = yield* zekeTextOf(linked, slackText, attempts);
       if (text.trim() === "") {
         return;
       }
