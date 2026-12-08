@@ -53,6 +53,7 @@ import {
   MessageMoreMenu,
 } from "./message-actions.tsx";
 import type { ListDeleting } from "./message-delete.tsx";
+import { type ListMarking, noMarking, offersMarkUnread } from "./message-marking.tsx";
 import {
   DraftNotSavedLine,
   EditedMark,
@@ -79,7 +80,11 @@ import {
   slackFilesKeyOf,
 } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
-import { MessagePlaceContext, useMessageFileActions } from "../lib/useMessageFiles.ts";
+import {
+  DownloadAnnouncerContext,
+  MessagePlaceContext,
+  useMessageFileActions,
+} from "../lib/useMessageFiles.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { LinkPreviews, type ListPreviewing, type PreviewActions } from "./link-preview.tsx";
@@ -194,6 +199,7 @@ export function MessageRows({
   deleting,
   reacting,
   previewing,
+  marking = noMarking,
   onOpenLink,
   onOpenInSlack,
   onOpenSlackFile,
@@ -218,6 +224,8 @@ export function MessageRows({
   reacting: ListReacting;
   /** Link previews: whether they show, the author's changes and their calls. */
   previewing: ListPreviewing;
+  /** "Copy link" and "Mark unread"; neither by default. */
+  marking?: ListMarking;
   onOpenLink: (url: string) => void;
   /** "Open in Slack" on a message: the main process opens the address it holds for it. */
   onOpenInSlack: (messageId: string) => void;
@@ -339,6 +347,10 @@ export function MessageRows({
         previewsKey={rowPreviewsKeyOf(message, previewing.canPost)}
         previewChangeKey={previewing.changes.get(message.id) ?? null}
         previewActions={previewing.actions}
+        onCopyLink={marking.onCopyLink}
+        onMarkUnread={
+          marking.onMarkUnread !== null && offersMarkUnread(message) ? marking.onMarkUnread : null
+        }
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
@@ -677,6 +689,8 @@ const MessageRow = memo(function MessageRow({
   previewsKey,
   previewChangeKey,
   previewActions,
+  onCopyLink,
+  onMarkUnread,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -789,6 +803,10 @@ const MessageRow = memo(function MessageRow({
   previewChangeKey: string | null;
   /** The list's calls for previews, the same object for the list's life. */
   previewActions: PreviewActions;
+  /** "Copy link" in More (`ListMarking`); `null` for none. */
+  onCopyLink: ((messageId: string) => Promise<boolean>) | null;
+  /** "Mark unread" in More, and U (`ListMarking`); `null` where it is not offered. */
+  onMarkUnread: ((messageId: string) => void) | null;
 }) {
   const time = formatTime(sentAt);
   const deleting = deleteStatus === "deleting";
@@ -835,6 +853,8 @@ const MessageRow = memo(function MessageRow({
       // Backspace (`useListDeleting` in `message-delete.tsx`).
       data-can-edit={canEdit ? "true" : undefined}
       data-can-delete={canDelete && !deleting ? "true" : undefined}
+      // For the U key (`useListMarking` in `message-marking.tsx`).
+      data-can-mark-unread={onMarkUnread !== null && !deleting ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
       // For tests: the mention band is the only sign on screen.
       data-mentions-reader={mentionsReader ? "true" : undefined}
@@ -1102,6 +1122,8 @@ const MessageRow = memo(function MessageRow({
             previewChangeOut={previewChange?.status === "out"}
             previewActions={previewActions}
             filesKey={filesKey}
+            onCopyLink={onCopyLink}
+            onMarkUnread={onMarkUnread}
           />
         ) : (
           <MessageBarStandIn />
@@ -1118,9 +1140,12 @@ const MessageRow = memo(function MessageRow({
  * `openThreadId`, then More, whose menu has "Edit message" on the
  * person's own (`canEdit`; off, with the reason as its description under
  * it, while editing is blocked, which it reads from the list's
- * `RowsBlockedContext`; its key's hint only while on), then
- * "Copy text", which copies the text the row shows: an edit not saved yet
- * (`pendingText`) when there is one, then, on a message the person may
+ * `RowsBlockedContext`; its key's hint only while on), then "Copy link"
+ * where the list offers it (`ListMarking`; the list's polite region says
+ * whether it was copied), then "Copy text", which copies the text the row
+ * shows: an edit not saved yet (`pendingText`) when there is one, then
+ * "Mark unread" with its key's hint where the list offers it, then, on a
+ * message the person may
  * delete (`canDelete`), a separator and "Delete message…" in the
  * destructive colour, with its key's hint (Backspace, ⌫ on a Mac); off
  * with the reason under it while deleting is blocked, as Edit is. It opens the
@@ -1155,6 +1180,8 @@ function RowBar({
   previewChangeOut,
   previewActions,
   filesKey,
+  onCopyLink,
+  onMarkUnread,
 }: {
   messageId: string;
   /** Mounted but out of sight: it holds the focus while another row shows its bar. */
@@ -1183,8 +1210,17 @@ function RowBar({
   previewActions: PreviewActions;
   /** Its files (`filesKeyOf`): a video, a sound and a PDF offer their download here too. */
   filesKey: string | null;
+  onCopyLink: ((messageId: string) => Promise<boolean>) | null;
+  onMarkUnread: ((messageId: string) => void) | null;
 }) {
   const { people, inChannel } = useMentionPeople();
+  // The list's one polite region says whether the link was copied.
+  const announcer = useContext(DownloadAnnouncerContext);
+  const copyLink = (copy: (messageId: string) => Promise<boolean>) => {
+    void copy(messageId).then((copied) => {
+      announcer?.announce(copied ? linkCopiedWords : linkNotCopiedWords);
+    });
+  };
   const filePlace = useContext(MessagePlaceContext);
   const fileActions = useMessageFileActions();
   // A video's tile, a sound's row and a PDF's tile press to play or read,
@@ -1246,7 +1282,21 @@ function RowBar({
             Edit message
           </DropdownMenuItem>
         ) : null}
+        {onCopyLink === null ? null : (
+          <DropdownMenuItem onSelect={() => copyLink(onCopyLink)}>Copy link</DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+        {onMarkUnread === null ? null : (
+          <DropdownMenuItem
+            // The children hold the shortcut too: typeahead takes the label alone.
+            label="Mark unread"
+            aria-keyshortcuts="U"
+            onSelect={() => onMarkUnread(messageId)}
+          >
+            Mark unread
+            <DropdownMenuShortcut>U</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
         {filePlace === null
           ? null
           : downloadable.map((file) => (
@@ -1316,6 +1366,10 @@ function RowBar({
     </MessageActionBar>
   );
 }
+
+/** What the list's polite region says after "Copy link". */
+export const linkCopiedWords = "Link copied.";
+export const linkNotCopiedWords = "Zeke could not copy the link.";
 
 /**
  * Puts `text` on the system clipboard, for "Copy text". The page's own

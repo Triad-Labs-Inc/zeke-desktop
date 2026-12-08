@@ -10,19 +10,25 @@ import {
   createChannel,
   createWorkspace,
   Database,
+  deleteMessage,
   findChannelAccess,
   findWorkspaceMember,
   joinChannel,
   listChannelSequences,
   listChannelsOf,
   markChannelRead,
+  markChannelUnread,
   NoChannelAccess,
   sendMessage,
   startConversation,
+  UnreadMessageNotFound,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
+import { channelUnreadStatement } from "../src/readPositions.ts";
 import { channelSequencesQuery } from "../src/messages.ts";
-import { channelMembers, users, type WorkspaceRole } from "../src/schema.ts";
+import { personToken } from "@zeke/shared/mentionTokens";
+import { and } from "drizzle-orm";
+import { channelMembers, users, workspaceMembers, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
@@ -396,6 +402,194 @@ describe("markChannelRead", () => {
         }),
       ),
     timeout,
+  );
+});
+
+describe("markChannelUnread", () => {
+  it.live(
+    "moves the position to just before the message, back or forward, and answers the counts from it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const general = team.generalId;
+          const one = yield* team.send(team.owner, general, "one");
+          const mine = yield* team.send(team.member, general, "mine");
+          const three = yield* team.send(team.owner, general, `three ${personToken(team.member)}`);
+          yield* team.send(team.owner, general, "four");
+          const access = yield* team.accessOf(team.member, general);
+          yield* markChannelRead(access, 4);
+          assert.deepStrictEqual(yield* team.readState(team.member, general), state(4, 0));
+
+          // Back to before "three": it and "four" are unread, with its mention.
+          assert.deepStrictEqual(yield* markChannelUnread(access, three.message.id), {
+            lastReadSequence: 2,
+            latestSequence: 4,
+            unreadCount: 2,
+            mentionCount: 1,
+          });
+          assert.deepStrictEqual(yield* team.readState(team.member, general), state(2, 2));
+
+          // From the first message: the person's own message never counts.
+          assert.deepStrictEqual(yield* markChannelUnread(access, one.message.id), {
+            lastReadSequence: 0,
+            latestSequence: 4,
+            unreadCount: 3,
+            mentionCount: 1,
+          });
+          // Their own message is a place to mark from too, and forward is allowed.
+          assert.deepStrictEqual(yield* markChannelUnread(access, mine.message.id), {
+            lastReadSequence: 1,
+            latestSequence: 4,
+            unreadCount: 2,
+            mentionCount: 1,
+          });
+          // A mark read afterwards moves forward again as usual.
+          assert.strictEqual((yield* markChannelRead(access, 4)).lastReadSequence, 4);
+          // Nobody else's position moves.
+          assert.deepStrictEqual(yield* team.readState(team.otherMember, general), state(0, 4));
+          // Each mark raised the person's floor for reads from Slack to the
+          // latest sequence, and only theirs (`slackReadsFromSlack.ts`).
+          const floors = yield* drizzleOf(yield* Database)
+            .select({
+              userId: channelMembers.userId,
+              floor: channelMembers.slackReadsFloorSequence,
+            })
+            .from(channelMembers)
+            .where(eq(channelMembers.channelId, general))
+            .pipe(Effect.mapError(toDatabaseError));
+          const floorOf = (userId: string) => floors.find((row) => row.userId === userId)?.floor;
+          assert.strictEqual(floorOf(team.member), 4);
+          assert.strictEqual(floorOf(team.otherMember), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "finds only a message of the channel that can be unread, and only for someone still in it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const general = team.generalId;
+          const parent = yield* team.send(team.owner, general, "parent");
+          const reply = yield* team.send(team.owner, general, "plain reply", {
+            parentMessageId: parent.message.id,
+            alsoInChannel: false,
+          });
+          const gone = yield* team.send(team.owner, general, "deleted");
+          yield* deleteMessage(yield* team.accessOf(team.owner, general), {
+            messageId: gone.message.id,
+          });
+          const news = yield* team.channel(team.owner, "news");
+          yield* joinChannel(yield* team.accessOf(team.member, news));
+          const elsewhere = yield* team.send(team.owner, news, "in news");
+          const access = yield* team.accessOf(team.member, general);
+          yield* markChannelRead(access, 10);
+          const notFound = (messageId: string) =>
+            Effect.gen(function* () {
+              assert.instanceOf(
+                yield* Effect.flip(markChannelUnread(access, messageId)),
+                UnreadMessageNotFound,
+                messageId,
+              );
+            });
+          yield* notFound(reply.message.id);
+          yield* notFound(gone.message.id);
+          // Another channel's message, even one the person can read.
+          yield* notFound(elsewhere.message.id);
+          yield* notFound(crypto.randomUUID());
+          yield* notFound("not-a-uuid");
+          // Nothing moved.
+          assert.deepStrictEqual(yield* team.readState(team.member, general), state(3, 0));
+
+          // Another workspace's message cannot be named through this channel.
+          const grace = yield* insertUser("Grace");
+          const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
+          const graceMember = yield* findWorkspaceMember({ workspaceId: graces.id, userId: grace });
+          const gracesGeneral = (yield* listChannelsOf(graceMember))[0]?.id ?? "";
+          const graces1 = yield* sendMessage(yield* findChannelAccess(graceMember, gracesGeneral), {
+            clientMessageId: crypto.randomUUID(),
+            text: "grace's",
+            reply: null,
+          });
+          yield* notFound(graces1.message.id);
+
+          // Someone who only sees a public channel has no position.
+          const viewing = yield* team.accessOf(team.otherMember, news);
+          assert.isFalse(viewing.isInChannel);
+          assert.instanceOf(
+            yield* Effect.flip(markChannelUnread(viewing, elsewhere.message.id)),
+            WorkspaceRoleNotAllowed,
+          );
+
+          // A guest whose end date passed since their access was read.
+          const guest = yield* team.add("Guest", "guest");
+          yield* addChannelMember(yield* team.accessOf(team.owner, news), guest);
+          const guestAccess = yield* team.accessOf(guest, news);
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .update(workspaceMembers)
+            .set({ accessEndsAt: new Date(Date.now() - 60_000) })
+            .where(
+              and(
+                eq(workspaceMembers.workspaceId, team.workspaceId),
+                eq(workspaceMembers.userId, guest),
+              ),
+            );
+          assert.instanceOf(
+            yield* Effect.flip(markChannelUnread(guestAccess, elsewhere.message.id)),
+            WorkspaceRoleNotAllowed,
+          );
+
+          // Someone removed from the workspace since their access was read.
+          const leaver = yield* team.add("Leaver");
+          const leaversAccess = yield* team.accessOf(leaver, general);
+          yield* drizzle.delete(users).where(eq(users.id, leaver));
+          assert.instanceOf(
+            yield* Effect.flip(markChannelUnread(leaversAccess, parent.message.id)),
+            WorkspaceRoleNotAllowed,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "counts through messages_unread_idx, as the listed count does",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const first = yield* team.send(team.owner, team.generalId, "first");
+          yield* insertMessagesForTests({
+            workspaceId: team.workspaceId,
+            channelId: team.generalId,
+            authorUserId: team.owner,
+            count: 2_000,
+            copiedFromSlack: true,
+          });
+          yield* team.send(team.owner, team.generalId, "after the band");
+          yield* analyzePlanDatabase;
+          const access = yield* team.accessOf(team.member, team.generalId);
+          const drizzle = drizzleOf(yield* Database);
+          const plan = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              yield* tx.execute(sql`set local enable_bitmapscan = off`);
+              const result = yield* tx.execute(
+                sql`explain (format json) ${channelUnreadStatement(access, first.message.id)}`,
+              );
+              return JSON.stringify(result.rows);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          assert.include(plan, `"Index Name":"messages_unread_idx"`);
+          const marked = yield* markChannelUnread(access, first.message.id);
+          assert.strictEqual(marked.unreadCount, 2);
+        }),
+      ),
+    planTestTimeout,
   );
 });
 

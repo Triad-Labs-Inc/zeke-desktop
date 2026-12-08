@@ -1,0 +1,1 @@
+ALTER TABLE "channel_members" ADD COLUMN "slack_reads_floor_sequence" bigint DEFAULT 0 NOT NULL;

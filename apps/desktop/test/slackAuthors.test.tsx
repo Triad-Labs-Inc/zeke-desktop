@@ -389,8 +389,13 @@ describe("changing a message from Slack", () => {
     // Their shortcuts show beside them, as on any of the person's messages.
     expect(
       items.map((item) => item.textContent?.replace(/(E|\u2066Backspace\u2069)$/, "")),
-    ).toEqual(["Edit message", "Copy text", "Delete message…"]);
-    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([null, null, null]);
+    ).toEqual(["Edit message", "Copy link", "Copy text", "Delete message…"]);
+    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
     expect(zeke.messageCalls.map((call) => call.name)).toContain("setReaction");
   });
 });
@@ -420,7 +425,9 @@ describe("a moderator's More menu on a message from Slack", () => {
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map(menuItemWords)).toEqual([
+      "Copy link",
       "Copy text",
+      "Mark unreadU",
       `Delete message…, ${slackMessageRefusal}`,
     ]);
     expect(
@@ -428,9 +435,9 @@ describe("a moderator's More menu on a message from Slack", () => {
         name: "Delete message…",
         description: slackMessageRefusal,
       }),
-    ).toBe(items[1]);
-    expect(items[1]!.getAttribute("aria-disabled")).toBe("true");
-    await user.click(items[1]!);
+    ).toBe(items[3]);
+    expect(items[3]!.getAttribute("aria-disabled")).toBe("true");
+    await user.click(items[3]!);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(zeke.messageCalls.some((call) => call.name === "deleteMessage")).toBe(false);
   });
@@ -460,7 +467,7 @@ describe("a moderator's More menu on a message from Slack", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Copy text"]);
+    ).toEqual(["Copy link", "Copy text", "Mark unreadU"]);
   });
 });
 

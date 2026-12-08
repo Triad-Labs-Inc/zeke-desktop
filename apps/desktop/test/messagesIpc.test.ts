@@ -3,6 +3,7 @@ import { MessagesView } from "@zeke/shared";
 import { Effect, Layer, Schema } from "effect";
 import { IpcChannel } from "../src/ipc.ts";
 import { ComposerChoices } from "../src/main/composer/ComposerChoices.ts";
+import { MessageLinks } from "../src/main/messageLinks/MessageLinks.ts";
 import type { Messages } from "../src/main/messages/Messages.ts";
 import { makeMessagesIpcHandlers } from "../src/main/messages/messagesIpc.ts";
 import {
@@ -69,6 +70,12 @@ const countingComposerChoices = Layer.succeed(
   }),
 );
 
+/** Message links that take no link, so every one goes to the browser (`MessageLinks.test.ts` has the rest). */
+const noMessageLinks = Layer.succeed(
+  MessageLinks,
+  MessageLinks.of({ open: () => Effect.succeed(false), copy: () => Effect.succeed(false) }),
+);
+
 const withHandlers = <A, E>(
   world: TestWorld,
   use: (handlers: Effect.Success<typeof makeMessagesIpcHandlers>) => Effect.Effect<A, E, Messages>,
@@ -79,7 +86,11 @@ const withHandlers = <A, E>(
     yield* waitForChannels((view) => view.workspace?.status === "loaded");
     yield* waitForMessages((view) => view.channel?.status === "loaded");
     counted.length = 0;
-    return yield* use(yield* makeMessagesIpcHandlers.pipe(Effect.provide(countingComposerChoices)));
+    return yield* use(
+      yield* makeMessagesIpcHandlers.pipe(
+        Effect.provide(Layer.mergeAll(countingComposerChoices, noMessageLinks)),
+      ),
+    );
   }).pipe(
     Effect.provide(
       messagesLayer(

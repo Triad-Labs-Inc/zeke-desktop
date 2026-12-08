@@ -116,7 +116,17 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
       channels.select(request.accountId, request.workspaceId, request.channelId),
     ),
     [IpcChannel.viewChannel]: withRequest(decodeChannel, "a channel to view", (request) =>
-      channels.viewChannel(request.accountId, request.workspaceId, request.channelId),
+      channels
+        .viewChannel(request.accountId, request.workspaceId, request.channelId)
+        .pipe(
+          Effect.flatMap((viewed) =>
+            viewed
+              ? Effect.void
+              : Effect.logWarning(
+                  "The window asked to view a channel that Browse does not offer on screen; nothing was done.",
+                ),
+          ),
+        ),
     ),
     [IpcChannel.createChannel]: withRequest(decodeCreate, "a new channel", (request) =>
       channels.create(request.accountId, request.workspaceId, request.name, request.visibility),

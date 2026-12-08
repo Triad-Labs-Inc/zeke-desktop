@@ -265,7 +265,12 @@ export {
   unsentFileLifetimeHours,
   UploadLimitReached,
 } from "./messageFiles.ts";
-export { markChannelRead } from "./readPositions.ts";
+export {
+  type ChannelUnreadPosition,
+  markChannelRead,
+  markChannelUnread,
+  UnreadMessageNotFound,
+} from "./readPositions.ts";
 export {
   claimSlackTokensToRevoke,
   type ClaimedSlackRevoke,

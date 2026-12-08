@@ -38,6 +38,7 @@ import { useListPreviewing } from "./link-preview.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
+import { useListMarking } from "./message-marking.tsx";
 import {
   CouldNotLoadMessages,
   messageListClass,
@@ -580,6 +581,8 @@ function ThreadReplies({
     bar,
     askDelete: ask,
   });
+  // Copy link on the parent only: a link opens a message of the main list.
+  const parentMarking = useListMarking({ entry, channel, markUnread: false, content, bar });
   const replyCount = parent.thread?.replyCount ?? 0;
   const loadingReplies =
     thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
@@ -617,6 +620,7 @@ function ThreadReplies({
                       deleting={listDeleting}
                       reacting={listReacting}
                       previewing={listPreviewing}
+                      marking={parentMarking}
                       onOpenLink={messages.openLink}
                       onOpenInSlack={actions.openInSlack}
                       onOpenSlackFile={actions.openSlackFile}

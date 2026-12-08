@@ -578,9 +578,9 @@ export const mentionRowsOfChange = (
  * too), and none is ever the person's own message.
  */
 export const mentionCountOf = (row: {
-  readonly channelId: AnyColumn;
-  readonly userId: AnyColumn;
-  readonly lastReadSequence: AnyColumn;
+  readonly channelId: AnyColumn | SQL;
+  readonly userId: AnyColumn | SQL;
+  readonly lastReadSequence: AnyColumn | SQL;
 }) =>
   sql<number>`(select count(*) from (
     select 1 from ${messageMentions}

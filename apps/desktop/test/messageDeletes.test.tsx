@@ -222,6 +222,7 @@ describe("Delete message… in More", () => {
     let menu = await openMore(user, rowOf(list, "onboarding"));
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Edit messageE",
+      "Copy link",
       "Copy text",
       "Delete message…Backspace",
     ]);
@@ -233,7 +234,9 @@ describe("Delete message… in More", () => {
     // Someone else's, as an admin.
     menu = await openMore(user, rowOf(list, "Staging"));
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
+      "Copy link",
       "Copy text",
+      "Mark unreadU",
       "Delete message…Backspace",
     ]);
     await user.keyboard("{Escape}");
@@ -241,7 +244,11 @@ describe("Delete message… in More", () => {
     // Where the person may not delete others' messages: only their own.
     zeke.pushMessages(messagesView({ moderates: false }));
     menu = await openMore(user, rowOf(list, "Staging"));
-    expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual(["Copy text"]);
+    expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
+      "Copy link",
+      "Copy text",
+      "Mark unreadU",
+    ]);
     expect(within(menu).queryByRole("separator")).toBeNull();
   });
 
@@ -430,6 +437,7 @@ describe("A delete not done yet", () => {
     const user = userEvent.setup();
     const menu = await openMore(user, rowOf(list, "onboarding"));
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
+      "Copy link",
       "Copy text",
       "Delete message…Backspace",
     ]);

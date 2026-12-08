@@ -9,6 +9,7 @@ import {
   EditMessageRequest,
   editRefusals,
   MarkChannelReadRequest,
+  MarkChannelUnreadRequest,
   MarkThreadReadRequest,
   SetChannelNotifyRequest,
   type MessagesViewEncoded,
@@ -251,6 +252,9 @@ const isMainList = (message: FakeMessage) => message.parent === null || message.
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
 const decodeEdit = Schema.decodeUnknownOption(Schema.fromJsonString(EditMessageRequest));
 const decodeMarkRead = Schema.decodeUnknownOption(Schema.fromJsonString(MarkChannelReadRequest));
+const decodeMarkUnread = Schema.decodeUnknownOption(
+  Schema.fromJsonString(MarkChannelUnreadRequest),
+);
 const decodeSetNotify = Schema.decodeUnknownOption(Schema.fromJsonString(SetChannelNotifyRequest));
 const decodeMarkThreadRead = Schema.decodeUnknownOption(
   Schema.fromJsonString(MarkThreadReadRequest),
@@ -992,6 +996,70 @@ export const installMessageRoutes = (
     });
   };
 
+  /** `POST /api/workspaces/<id>/channels/<channelId>/unread`, as the real server answers it. */
+  const answerMarkUnread = (
+    workspaceId: string,
+    channelId: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    if (method !== "POST") return new Response("Not found", { status: 404 });
+    const request =
+      headers["content-type"] === "application/json" ? decodeMarkUnread(body) : Option.none();
+    if (Option.isNone(request)) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    if (!isInChannel) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+    }
+    const target = messagesOf(channel.id).find(
+      (message) =>
+        message.id === request.value.messageId &&
+        isMainList(message) &&
+        message.event === null &&
+        message.deletedAt === null,
+    );
+    if (target === undefined) return notFound("MessageNotFound");
+    setReadPosition(channel.id, user.id, Math.max(target.sequence - 1, 0));
+    return json(200, {
+      _tag: "ChannelUnreadPosition",
+      channelId: channel.id,
+      markId: request.value.markId,
+      lastReadSequence: readPositionOf(channel.id, user.id),
+      latestSequence: latestOf(channel.id),
+      unreadCount: unreadCountOf(channel.id, user.id),
+      mentionCount: mentionCountOf(channel.id, user.id),
+    });
+  };
+
   /** `POST /api/workspaces/<id>/channels/<channelId>/read`, as the real server answers it. */
   const answerMarkRead = (
     workspaceId: string,
@@ -1514,6 +1582,17 @@ export const installMessageRoutes = (
     const sequences = /^\/api\/workspaces\/([^/]+)\/channel-sequences$/.exec(url.pathname);
     if (sequences !== null) {
       return answerSequences(sequences[1] ?? "", url, init);
+    }
+    const markedUnread = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/unread$/.exec(
+      url.pathname,
+    );
+    if (markedUnread !== null) {
+      return answerMarkUnread(
+        markedUnread[1] ?? "",
+        decodeURIComponent(markedUnread[2] ?? ""),
+        url,
+        init,
+      );
     }
     const read = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/read$/.exec(url.pathname);
     if (read !== null) {

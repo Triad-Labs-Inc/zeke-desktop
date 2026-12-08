@@ -3,9 +3,12 @@ import {
   ChannelReadPosition,
   ChannelSequences,
   channelSequencesPath,
+  channelUnreadPath,
+  ChannelUnreadPosition,
   EditMessageRequest,
   linkPreviewPicturePath,
   MarkChannelReadRequest,
+  MarkChannelUnreadRequest,
   MarkThreadReadRequest,
   MessageChanges,
   MessageDeleted,
@@ -88,6 +91,8 @@ const decodePositionedThreadPage = (body: unknown) =>
 const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeChannelReadPosition = Schema.decodeUnknownEffect(ChannelReadPosition);
 const encodeMarkChannelRead = Schema.encodeEffect(MarkChannelReadRequest);
+const decodeChannelUnreadPosition = Schema.decodeUnknownEffect(ChannelUnreadPosition);
+const encodeMarkChannelUnread = Schema.encodeEffect(MarkChannelUnreadRequest);
 const decodeThreadReadPosition = Schema.decodeUnknownEffect(ThreadReadPosition);
 const encodeMarkThreadRead = Schema.encodeEffect(MarkThreadReadRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
@@ -284,6 +289,23 @@ export interface MessagesApi {
   ): Effect.Effect<ChannelReadPosition, ChannelsCallFailure>;
 
   /**
+   * Marks a channel unread from message `messageId`, at
+   * `POST …/channels/<channelId>/unread`: the read position moves to just
+   * before it, and the answer carries the server's counts from there and
+   * `markId`, which the room's `ChannelUnread` echo carries too. A
+   * 403 `WorkspaceActionNotAllowed` means the person is not in the
+   * channel; a 404 `MessageNotFound`, that the message is not one of the
+   * channel's that can be unread.
+   */
+  markChannelUnread(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    markId: string,
+  ): Effect.Effect<ChannelUnreadPosition, ThreadCallFailure>;
+
+  /**
    * Moves the token's person's seen position in the thread of message
    * `messageId` forward to `sequence`, at
    * `POST …/messages/<messageId>/thread-read`, and answers the position
@@ -442,6 +464,17 @@ export const makeMessagesApi = ({
         jsonRequest("POST", body, bearer(token)),
         [noSuchWorkspace, noSuchChannel],
         decodeChannelReadPosition,
+      );
+    }),
+
+  markChannelUnread: (token, workspaceId, channelId, messageId, markId) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeMarkChannelUnread({ messageId, markId }));
+      return yield* sendReadingRefusals(
+        channelUnreadPath(workspaceId, channelId),
+        jsonRequest("POST", body, bearer(token)),
+        [noSuchWorkspace, noSuchChannel, noSuchMessage],
+        decodeChannelUnreadPosition,
       );
     }),
 

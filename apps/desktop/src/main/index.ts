@@ -19,6 +19,7 @@ import {
   composerChoicesChannels,
   IpcChannel,
   joinChannels,
+  messageLinksChannels,
   liveChannels,
   macOptionsChannels,
   membersChannels,
@@ -84,6 +85,11 @@ import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowCl
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
 import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
+import { MessageLinks } from "./messageLinks/MessageLinks.ts";
+import {
+  makeMessageLinksIpcHandlers,
+  type MessageLinksIpcHandlers,
+} from "./messageLinks/messageLinksIpc.ts";
 import { electronLiveListener } from "./live/electronServices.ts";
 import { Live } from "./live/Live.ts";
 import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
@@ -392,7 +398,8 @@ const servicesLayer = (
     Layer.provide([server, LiveSocket.layer, electronLiveListener(appPageUrl())]),
   );
   const slackReads = SlackReads.layer.pipe(Layer.provide(server));
-  return Layer.mergeAll(live, slackReads).pipe(
+  const messageLinks = MessageLinks.layer({ serverAddress }).pipe(Layer.provide(electronClipboard));
+  return Layer.mergeAll(live, slackReads, messageLinks).pipe(
     Layer.provideMerge(
       notifications.pipe(
         Layer.provideMerge(
@@ -471,6 +478,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const unreadHandlers = Promise.withResolvers<UnreadIpcHandlers>();
     const notificationSettingsHandlers = Promise.withResolvers<NotificationSettingsIpcHandlers>();
     const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
+    const messageLinksHandlers = Promise.withResolvers<MessageLinksIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
     // Not through `answerWindowCalls`: the answer is about the window that
@@ -494,6 +502,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(unreadChannels, unreadHandlers.promise);
     answerWindowCalls(notificationSettingsChannels, notificationSettingsHandlers.promise);
     answerWindowCalls(joinChannels, joinHandlers.promise);
+    answerWindowCalls(messageLinksChannels, messageLinksHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -624,6 +633,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
+      messageLinksHandlers.resolve(yield* makeMessageLinksIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(
         yield* Effect.context<Accounts | Join | Unread | SlackReads | Attachments | Slack>(),

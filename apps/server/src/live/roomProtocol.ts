@@ -1,4 +1,4 @@
-import { WorkspaceRole } from "@zeke/shared";
+import { type LiveChannelUnread, WorkspaceRole } from "@zeke/shared";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { Effect, Schema } from "effect";
 
@@ -231,6 +231,9 @@ export interface RoomReaction {
  *   arrive at the room apart.
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
+ * - `ChannelUnread`: the person `userId` marked a channel unread, moving
+ *   their read position back: tell their own connections, and nobody
+ *   else's, with the counts from it.
  * - `ThreadRead`: the person `userId` moved their seen position in a
  *   thread: tell their own connections, and nobody else's.
  * - `ChannelNotifyChanged`: the person `userId` set their own notification
@@ -306,6 +309,10 @@ export type RoomCommand =
       readonly channelId: string;
       readonly lastReadSequence: number;
     }
+  | ({
+      readonly kind: "ChannelUnread";
+      readonly userId: string;
+    } & Omit<LiveChannelUnread, "_tag">)
   | {
       readonly kind: "ThreadRead";
       readonly userId: string;

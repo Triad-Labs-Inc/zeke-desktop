@@ -25,7 +25,12 @@ import {
 import { routeChannelNotify } from "./channelNotifyRoutes.ts";
 import { routeFiles } from "./fileRoutes.ts";
 import { routeChannelRetention } from "./messageRetentionRoutes.ts";
-import { routeChannelRead, routeChannelSequences, routeMessages } from "./messageRoutes.ts";
+import {
+  routeChannelRead,
+  routeChannelSequences,
+  routeChannelUnread,
+  routeMessages,
+} from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
 
@@ -274,6 +279,9 @@ export const routeChannels = (
   }
   if (item === "read" && rawUserId === undefined) {
     return routeChannelRead(method, workspaceId, channelId);
+  }
+  if (item === "unread" && rawUserId === undefined) {
+    return routeChannelUnread(method, workspaceId, channelId);
   }
   if (item === "favorite" && rawUserId === undefined) {
     return method === "PUT"

@@ -1,6 +1,7 @@
 import type {
   ChannelAccess,
   ChannelMessage,
+  ChannelUnreadPosition,
   DeletedMessage,
   EditedMessage,
   PeopleAddedToConversation,
@@ -549,6 +550,28 @@ export const tellChannelRead = (access: ChannelAccess, lastReadSequence: number)
       userId: access.userId,
       channelId: access.channelId,
       lastReadSequence,
+    });
+  });
+
+/**
+ * The person marked a channel unread: only their own connections hear it
+ * (`ChannelUnread`), with the position stored and the counts from it, so
+ * their other computers show it unread too, and the request's `markId`,
+ * so the app that made the mark knows it as its own. Nobody else learns
+ * anyone's read state, and no text goes.
+ */
+export const tellChannelUnread = (
+  access: ChannelAccess,
+  markId: string,
+  position: ChannelUnreadPosition,
+) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ChannelUnread",
+      userId: access.userId,
+      channelId: access.channelId,
+      markId,
+      ...position,
     });
   });
 

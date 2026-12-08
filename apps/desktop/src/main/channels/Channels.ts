@@ -838,24 +838,16 @@ const makeChannels = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setNotice(null);
       if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
-        yield* Effect.logWarning(
-          "The window asked to view a channel in a workspace that is not on screen; nothing was done.",
-        );
-        return;
+        return false;
       }
       // Only a channel in the loaded Browse list can be viewed, and the
       // server never gives that list to a guest. The role is not checked
       // again here: the server decides who may read a channel, and answers
       // `ChannelNotFound` to the messages load of one they may not.
-      const started = yield* modifyState((current) => {
+      return yield* modifyState((current) => {
         const next = startViewingChannel(current, channelId);
         return next === undefined ? ([false, current] as const) : ([true, next] as const);
       });
-      if (!started) {
-        yield* Effect.logWarning(
-          "The window asked to view a channel that Browse does not offer; nothing was done.",
-        );
-      }
     });
 
   const create = (
@@ -1618,11 +1610,12 @@ export class Channels extends Context.Service<
     select(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * Shows a public channel from the loaded Browse list that the person is
-     * not in, to read it without joining. Not remembered. A channel that
-     * is not in the loaded Browse list does nothing (the server never
-     * gives a guest the Browse list).
+     * not in, to read it without joining. Not remembered. Answers whether
+     * it did: a channel that is not in the loaded Browse list, or a
+     * workspace not on screen, does nothing (the server never gives a
+     * guest the Browse list).
      */
-    viewChannel(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    viewChannel(accountId: string, workspaceId: string, channelId: string): Effect.Effect<boolean>;
     /** Creates a channel with the person in it, and selects it. */
     create(
       accountId: string,

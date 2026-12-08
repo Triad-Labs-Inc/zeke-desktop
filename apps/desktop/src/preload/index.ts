@@ -491,6 +491,10 @@ const api: ZekeApi = {
       channelId,
       setting,
     }),
+  markUnread: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.markUnread, { accountId, workspaceId, channelId, messageId }),
+  copyMessageLink: (workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.copyMessageLink, { workspaceId, channelId, messageId }),
   onUnreadChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: UnreadViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.unreadChanged, handler);

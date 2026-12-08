@@ -2,6 +2,7 @@ import {
   type ChannelNotify,
   type ChannelSequences,
   type LiveChannelMessage,
+  type LiveChannelUnread,
   type LiveMessagesChanged,
   NotSignedIn,
   type UnreadView,
@@ -9,7 +10,7 @@ import {
 import { Context, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
-import { type ChannelKey, channelKeyText } from "../channelKey.ts";
+import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
@@ -22,6 +23,7 @@ import {
   isNotifySettled,
   type HeldNotify,
   onlyWorkspaces,
+  readStateOf,
   startSequencesRead,
   settleVisit,
   type UnreadState,
@@ -32,6 +34,7 @@ import {
   withChannelNotify,
   withChannelOnScreen,
   withFocus,
+  withMarkedUnread,
   withMarkFailed,
   withNotifyFailed,
   withNotifyConfirmed,
@@ -41,8 +44,16 @@ import {
   withPageShown,
   withReadPosition,
   withSequencesAnswer,
+  withUnreadHold,
   workspaceKey,
+  type UnreadPosition,
 } from "./unreadLists.ts";
+import {
+  arrivalOf,
+  noOwnUnreadMarks,
+  type OwnUnreadMarks,
+  withOwnUnreadMark,
+} from "./ownUnreadMarks.ts";
 
 /**
  * Unread marks: which channels and conversations of each workspace in the
@@ -66,7 +77,10 @@ import {
  *
  * Calls to the server carry a `signed-in` account's token only. Marking
  * read posts one mark at a time per channel, so a burst of messages read
- * at once makes at most one more request (`makeCoalesced`). A mark that
+ * at once makes at most one more request (`makeCoalesced`). Marking a
+ * message unread (`markUnread`, the window's "Mark unread") goes through
+ * the same one-at-a-time post per channel, so it always reaches the server
+ * after a read mark already out, and is never undone by it. A mark that
  * fails is undone and waits for the next trigger (`withMarkFailed`); asking
  * for a workspace's `channel-sequences` again, when something cannot be
  * counted exactly, is coalesced the same way per workspace, and a failed
@@ -119,8 +133,22 @@ const makeUnread = Effect.gen(function* () {
   const watchedFollowers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
   /** The channel being looked at when the watched followers were last told, as `channelKeyText`. */
   let lastWatched = "";
-  /** The latest sequence to post for each channel waiting for its mark, by `channelKeyText`. */
-  const pendingMarks = new Map<string, { readonly key: ChannelKey; readonly sequence: number }>();
+  /**
+   * The mark to post for each channel waiting for one, by `channelKeyText`:
+   * the latest sequence read, or the message to mark unread from.
+   */
+  const pendingMarks = new Map<
+    string,
+    | { readonly kind: "read"; readonly key: ChannelKey; readonly sequence: number }
+    | {
+        readonly kind: "unread";
+        readonly key: ChannelKey;
+        readonly messageId: string;
+        readonly markId: string;
+      }
+  >();
+  /** The marks unread posted from here, waiting for their answer and echo (`ownUnreadMarks.ts`). */
+  const ownMarks = yield* Ref.make<OwnUnreadMarks>(noOwnUnreadMarks);
   /**
    * The setting being sent for each channel, by `channelKeyText`, and
    * whether the room's echo of it, arriving before the answer, asked for
@@ -234,6 +262,10 @@ const makeUnread = Effect.gen(function* () {
       if (pending === undefined) {
         return;
       }
+      if (pending.kind === "unread") {
+        yield* postUnread(pending.key, pending.messageId, pending.markId);
+        return;
+      }
       const token = yield* tokenOf(pending.key.accountId);
       if (token === undefined) {
         // Signed out or being checked: undone, posted again at the next trigger.
@@ -250,14 +282,99 @@ const makeUnread = Effect.gen(function* () {
         if (answer.failure instanceof NotSignedIn) {
           yield* checkAccountsLater;
         }
-        // A newer mark of the same channel waits for the next trigger too.
-        pendingMarks.delete(markKey);
+        // A newer read mark of the same channel waits for the next trigger
+        // too; a mark unread still goes.
+        if (pendingMarks.get(markKey)?.kind === "read") {
+          pendingMarks.delete(markKey);
+        }
         yield* changeState((current) => withMarkFailed(current, pending.key));
         return;
       }
       yield* changeAndReload(pending.key, (current) =>
         withReadPosition(current, pending.key, answer.success.lastReadSequence),
       );
+    });
+
+  /**
+   * Takes a mark unread of channel `key`, the server's answer to one posted
+   * here or the room's `ChannelUnread` notice, by its `markId`
+   * (`ownUnreadMarks.ts`): the second arrival of a mark posted here is
+   * dropped, the first is taken without starting a hold, and a notice of
+   * a mark from another computer holds the channel if it is on screen.
+   */
+  const takeUnread = (
+    key: ChannelKey,
+    markId: string,
+    position: UnreadPosition,
+    from: "answer" | "notice",
+  ) =>
+    Effect.gen(function* () {
+      const arrival = yield* Ref.modify(ownMarks, (marks) => arrivalOf(marks, markId));
+      if (arrival === "repeat") {
+        return;
+      }
+      const startsHold = arrival === "elsewhere" && from === "notice";
+      yield* changeAndReload(key, (current) =>
+        withMarkedUnread(current, key, position, startsHold),
+      );
+    });
+
+  /**
+   * Posts "mark unread from `messageId`" for channel `key`, as mark
+   * `markId`. The answer goes through {@link takeUnread}, as the room's echo
+   * of it does; a failure ends the hold, so the channel is marked read
+   * again as usual, and is logged in a fixed sentence. No notice: the
+   * person sees the channel stay read.
+   */
+  const postUnread = (key: ChannelKey, messageId: string, markId: string) =>
+    Effect.gen(function* () {
+      const token = yield* tokenOf(key.accountId);
+      if (token === undefined) {
+        yield* changeState((current) => withUnreadHold(current, key, false));
+        return;
+      }
+      yield* Ref.update(ownMarks, (marks) => withOwnUnreadMark(marks, markId));
+      const answer = yield* server
+        .markChannelUnread(token, key.workspaceId, key.channelId, messageId, markId)
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* Effect.logWarning(
+          `Marking a channel unread failed: ${describeFailure(answer.failure)}`,
+        );
+        if (answer.failure instanceof NotSignedIn) {
+          yield* checkAccountsLater;
+        }
+        yield* changeState((current) => withUnreadHold(current, key, false));
+        return;
+      }
+      yield* takeUnread(key, markId, answer.success, "answer");
+    });
+
+  /**
+   * The window's "Mark unread" on message `messageId` of channel `key`:
+   * only for the channel on screen, one the person is in (it has read
+   * state). The visit is held unread at once, so nothing marks it read
+   * while the mark is out; it replaces a read mark, or a mark unread,
+   * still waiting: one never posted, whose id never comes back.
+   */
+  const markUnread = (key: ChannelKey, messageId: string) =>
+    Effect.gen(function* () {
+      const onScreen = yield* channels.onScreen;
+      if (
+        onScreen === undefined ||
+        !isSameChannel(onScreen, key) ||
+        readStateOf(yield* Ref.get(state), key) === undefined
+      ) {
+        yield* Effect.logWarning(
+          "The window marked unread a channel that is not on screen or not joined; nothing was done.",
+        );
+        return;
+      }
+      yield* changeState((current) => withUnreadHold(current, key, true));
+      const markKey = channelKeyText(key);
+      const markId = yield* Effect.sync(() => crypto.randomUUID());
+      pendingMarks.set(markKey, { kind: "unread", key, messageId, markId });
+      yield* coalesced(`mark ${markKey}`, postMark(markKey));
     });
 
   /**
@@ -281,8 +398,9 @@ const makeUnread = Effect.gen(function* () {
     const markKey = channelKeyText(mark.key);
     const waiting = pendingMarks.get(markKey);
     pendingMarks.set(markKey, {
+      kind: "read",
       key: mark.key,
-      sequence: Math.max(mark.sequence, waiting?.sequence ?? 0),
+      sequence: Math.max(mark.sequence, waiting?.kind === "read" ? waiting.sequence : 0),
     });
     yield* coalesced(`mark ${markKey}`, postMark(markKey));
   });
@@ -496,6 +614,8 @@ const makeUnread = Effect.gen(function* () {
       }),
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
+    channelUnread: (key, notice) => takeUnread(key, notice.markId, notice, "notice"),
+    markUnread,
     channelNotifyChanged: (key, setting) =>
       Effect.gen(function* () {
         const notifyKey = channelKeyText(key);
@@ -585,6 +705,19 @@ export class Unread extends Context.Service<
     messagesChanged(key: ChannelKey, notice: LiveMessagesChanged): Effect.Effect<void>;
     /** For `Live`: the person read channel `key` up to `lastReadSequence`, maybe elsewhere. */
     channelRead(key: ChannelKey, lastReadSequence: number): Effect.Effect<void>;
+    /**
+     * For `Live`: the person marked channel `key` unread, here or
+     * elsewhere: its position moves back, with the server's counts
+     * (`withMarkedUnread`), unless it is the echo of a mark posted here
+     * whose answer was taken already (`ownUnreadMarks.ts`).
+     */
+    channelUnread(key: ChannelKey, notice: LiveChannelUnread): Effect.Effect<void>;
+    /**
+     * For the window: "Mark unread" on message `messageId` of channel `key`,
+     * the channel on screen. It stays unread there until the person leaves
+     * it or sends a message in it (`holdUnread` in `unreadLists.ts`).
+     */
+    markUnread(key: ChannelKey, messageId: string): Effect.Effect<void>;
     /** For `Live`: the person's own setting for channel `key` is now `setting`, maybe set elsewhere. */
     channelNotifyChanged(key: ChannelKey, setting: ChannelNotify): Effect.Effect<void>;
     /**

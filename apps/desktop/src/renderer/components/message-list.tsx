@@ -21,6 +21,7 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
+import { useListMarking } from "./message-marking.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { useListPreviewing } from "./link-preview.tsx";
 import { SlackDmHistoryLine } from "./slack-dm-history.tsx";
@@ -65,6 +66,10 @@ import {
  * "replied to a thread" mark. Each opens the thread in the panel beside
  * the list (`thread-panel.tsx`); the rows are in `message-rows.tsx`.
  *
+ * Every written message offers "Copy link" in More, and one someone else
+ * wrote "Mark unread" and U, in a channel the person is in
+ * (`message-marking.tsx`): the "NEW" line then moves above it.
+ *
  * The person's own messages offer "Edit message" in More, and E: the edit
  * box opens in the message's place (`editing`, which the page shares with
  * the text box's Up arrow; `message-edit.tsx`). A message the person may
@@ -88,6 +93,7 @@ export function MessagePane({
   reactionNote = null,
   mentions,
   emptyState,
+  canMarkUnread = false,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -110,6 +116,8 @@ export function MessagePane({
   mentions: ComposerMentions;
   /** What stands in for "No messages yet." (#general's welcome, `general-welcome.tsx`). */
   emptyState?: ReactNode;
+  /** Whether "Mark unread" is offered: the person is in the channel, and it is listed. */
+  canMarkUnread?: boolean;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -159,6 +167,7 @@ export function MessagePane({
       editBlocked={editBlocked}
       reactionNote={reactionNote}
       mentions={mentions}
+      canMarkUnread={canMarkUnread}
     />
   );
 }
@@ -197,6 +206,7 @@ function MessageList({
   editBlocked,
   reactionNote,
   mentions,
+  canMarkUnread,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -209,6 +219,7 @@ function MessageList({
   editBlocked: string | null;
   reactionNote: string | null;
   mentions: ComposerMentions;
+  canMarkUnread: boolean;
 }) {
   const slackName = channel.slack?.channelName;
   const slackCopy = channel.slack?.history ?? null;
@@ -281,6 +292,13 @@ function MessageList({
     content,
     bar,
     askDelete: ask,
+  });
+  const listMarking = useListMarking({
+    entry,
+    channel,
+    markUnread: canMarkUnread,
+    content,
+    bar,
   });
 
   const unsentReplies = useMemo(
@@ -381,6 +399,7 @@ function MessageList({
                         deleting={listDeleting}
                         reacting={listReacting}
                         previewing={listPreviewing}
+                        marking={listMarking}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
                         onOpenSlackFile={actions.openSlackFile}

@@ -2,9 +2,11 @@ import type { ChannelAccess, ChannelMessagePage, PageBy, WorkspaceMember } from 
 import {
   ChannelReadPosition,
   ChannelSequences,
+  ChannelUnreadPosition,
   EditMessageRequest,
   InvalidWorkspaceRequest,
   MarkChannelReadRequest,
+  MarkChannelUnreadRequest,
   MarkThreadReadRequest,
   MessageChanges,
   messageChangesMaxLimit,
@@ -46,6 +48,7 @@ import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
   tellChannelRead,
+  tellChannelUnread,
   tellMessageDeleted,
   tellMessageEdited,
   tellMessageSent,
@@ -179,6 +182,16 @@ import { routeSlackFiles } from "./slackFileRoutes.ts";
  *   with the position stored. Someone who only sees a public channel, not
  *   being in it, gets 403 `WorkspaceActionNotAllowed`. The person's own
  *   connections then hear `ChannelRead`, so their other computers follow.
+ * - `POST unread` with `{ "messageId": "<uuid>", "markId": "<uuid>" }`:
+ *   moves the person's read position to just before that message, back
+ *   or forward, and answers `ChannelUnreadPosition` with the position
+ *   stored and the server's counts from it. The message is looked up in
+ *   this channel: one that is not a written, undeleted main-list message
+ *   of it is the one 404 `MessageNotFound`. Someone not in the channel
+ *   gets 403 `WorkspaceActionNotAllowed`. The person's own connections
+ *   then hear `ChannelUnread`. Both carry `markId` back, stored nowhere,
+ *   so the app that sent it knows the two as one mark. Nothing is marked
+ *   in Slack.
  * - `GET /api/workspaces/<id>/channel-sequences` (no channel in the path,
  *   no query): answers `ChannelSequences`, the latest sequence of each
  *   channel the person is in and each conversation in their list, with
@@ -210,6 +223,7 @@ const encodeChannelSequences = HttpServerResponse.schemaJson(ChannelSequences);
 const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
 const encodeChannelReadPosition = HttpServerResponse.schemaJson(ChannelReadPosition);
+const encodeChannelUnreadPosition = HttpServerResponse.schemaJson(ChannelUnreadPosition);
 const encodeThreadReadPosition = HttpServerResponse.schemaJson(ThreadReadPosition);
 const encodeMessageEdited = HttpServerResponse.schemaJson(MessageEdited);
 const encodeMessageDeleted = HttpServerResponse.schemaJson(MessageDeleted);
@@ -728,6 +742,28 @@ const markChannelRead = (rawWorkspaceId: string, rawChannelId: string) =>
     );
   });
 
+const invalidMarkUnreadRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "messageId": "<uuid>", "markId": "<uuid>" }.',
+});
+
+/** `POST /api/workspaces/<id>/channels/<channelId>/unread`. */
+const markChannelUnread = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(MarkChannelUnreadRequest, invalidMarkUnreadRequest);
+    const position = yield* (yield* Messages).markUnread(access, body.messageId);
+    yield* tellChannelUnread(access, body.markId, position);
+    return yield* encodeChannelUnreadPosition(
+      {
+        _tag: "ChannelUnreadPosition",
+        channelId: access.channelId,
+        markId: body.markId,
+        ...position,
+      },
+      privateResponse,
+    );
+  });
+
 const invalidMarkThreadReadRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "sequence": <a whole number of 0 or more> }.',
 });
@@ -757,6 +793,10 @@ const markThreadRead = (rawWorkspaceId: string, rawChannelId: string, rawMessage
       privateResponse,
     );
   });
+
+/** The route for `method` on `…/channels/<channelId>/unread`, or `undefined`. */
+export const routeChannelUnread = (method: string, rawWorkspaceId: string, rawChannelId: string) =>
+  method === "POST" ? answerFailures(markChannelUnread(rawWorkspaceId, rawChannelId)) : undefined;
 
 /** The route for `method` on `…/channels/<channelId>/read`, or `undefined`. */
 export const routeChannelRead = (method: string, rawWorkspaceId: string, rawChannelId: string) =>

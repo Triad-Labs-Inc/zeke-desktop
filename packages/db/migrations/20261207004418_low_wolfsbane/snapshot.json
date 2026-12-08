@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2010dbae-0a44-4946-a839-5768702eb405",
+  "prevIds": [
+    "dd69c9fa-211e-44f3-9c4c-d3c80eae93be"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channel_members",
+        "slack_reads_floor_sequence"
+      ],
+      "writes": [
+        "s|col|public.channel_members.slack_reads_floor_sequence",
+        "n|col|public.channel_members.slack_reads_floor_sequence",
+        "e|col|public.channel_members.slack_reads_floor_sequence"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "slack_reads_floor_sequence",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

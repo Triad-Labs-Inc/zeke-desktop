@@ -1,4 +1,12 @@
-import { ChannelNotify, UnreadView, type UnreadViewEncoded } from "@zeke/shared";
+import {
+  AccountId,
+  ChannelId,
+  ChannelNotify,
+  MessageId,
+  UnreadView,
+  type UnreadViewEncoded,
+  WorkspaceId,
+} from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel } from "../../ipc.ts";
 import { Unread } from "./Unread.ts";
@@ -10,7 +18,8 @@ import { Unread } from "./Unread.ts";
  * and the window's real focus, which comes from Electron, never from the
  * page. The page tells only which of its own pages it shows, decoded
  * before use; a bad value changes nothing. A channel's notification
- * setting names the account, workspace and channel, decoded the same way.
+ * setting names the account, workspace and channel, decoded the same way,
+ * as does "Mark unread", with the message.
  */
 
 /** The view as it crosses IPC, for answers and for pushes. */
@@ -27,10 +36,20 @@ const decodeSetChannelNotify = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeMarkUnread = Schema.decodeUnknownOption(
+  Schema.Struct({
+    accountId: AccountId,
+    workspaceId: WorkspaceId,
+    channelId: ChannelId,
+    messageId: MessageId,
+  }),
+);
+
 export interface UnreadIpcHandlers {
   readonly [IpcChannel.getUnread]: (input: unknown) => Effect.Effect<UnreadViewEncoded>;
   readonly [IpcChannel.reportChannelPageShown]: (input: unknown) => Effect.Effect<void>;
   readonly [IpcChannel.setChannelNotify]: (input: unknown) => Effect.Effect<UnreadViewEncoded>;
+  readonly [IpcChannel.markUnread]: (input: unknown) => Effect.Effect<void>;
 }
 
 export const makeUnreadIpcHandlers = Effect.gen(function* () {
@@ -59,6 +78,20 @@ export const makeUnreadIpcHandlers = Effect.gen(function* () {
             "The window sent a notification setting that is not valid; nothing was done.",
           );
       return action.pipe(Effect.andThen(unread.view), Effect.map(encodeUnreadView));
+    },
+    // Only for the channel on screen, which `Unread` checks.
+    [IpcChannel.markUnread]: (input) => {
+      const request = decodeMarkUnread(input);
+      return Option.isSome(request)
+        ? unread.markUnread(
+            {
+              accountId: request.value.accountId,
+              workspaceId: request.value.workspaceId,
+              channelId: request.value.channelId,
+            },
+            request.value.messageId,
+          )
+        : Effect.logWarning("The window sent a mark unread that is not valid; nothing was done.");
     },
   };
   return handlers;

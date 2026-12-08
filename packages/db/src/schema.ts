@@ -708,6 +708,11 @@ export const channels = pgTable(
  * `last_read_sequence` is this person's read position: `readPositions.ts`
  * says the rules, and where each new row starts.
  *
+ * `slack_reads_floor_sequence` is the channel's latest sequence when this
+ * person last marked a message unread (`markChannelUnread`): a read from
+ * Slack (`slackReadsFromSlack.ts`) moves their position only to a message
+ * past it, so Slack's cursor from before the mark never undoes it.
+ *
  * `notify` is this person's own notification setting for the channel (or
  * conversation): `usual` defers to their account's
  * (`notification_settings`). Every new row starts at `usual`; rows keep
@@ -721,6 +726,9 @@ export const channelMembers = pgTable(
     userId: text("user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     lastReadSequence: bigint("last_read_sequence", { mode: "number" }).default(0).notNull(),
+    slackReadsFloorSequence: bigint("slack_reads_floor_sequence", { mode: "number" })
+      .default(0)
+      .notNull(),
     notify: text("notify", { enum: channelNotifyValues }).default(defaultChannelNotify).notNull(),
   },
   (table) => [

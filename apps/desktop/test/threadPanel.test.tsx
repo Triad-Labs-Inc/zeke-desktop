@@ -522,7 +522,7 @@ describe("The bar over a message", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Copy text"]);
+    ).toEqual(["Copy link", "Copy text", "Mark unreadU"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Copy text" }));
     expect(await navigator.clipboard.readText()).toBe(
       "*Ready*, @Grace Hopper? Ask @unknown and @here\nthen `<@u-grace>`",

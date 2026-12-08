@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
-import { MessageId, ShownEmoji } from "./Messages.ts";
+import { channelUnreadPositionFields, MessageId, ShownEmoji } from "./Messages.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -437,6 +437,19 @@ export const LiveChannelRead = Schema.TaggedStruct("ChannelRead", {
 export type LiveChannelRead = typeof LiveChannelRead.Type;
 
 /**
+ * The person marked a channel unread on one of their computers
+ * (`channelUnreadPath`): their read position there is now
+ * `lastReadSequence`, which may be behind what the app knows, with the
+ * server's counts from it through `latestSequence`. Sent only to the
+ * person's own connections, never with a message's text. Unlike
+ * {@link LiveChannelRead}, it moves the position back. An app that does
+ * not know it ignores it.
+ */
+export const LiveChannelUnread = Schema.TaggedStruct("ChannelUnread", channelUnreadPositionFields);
+
+export type LiveChannelUnread = typeof LiveChannelUnread.Type;
+
+/**
  * The person opened a thread on one of their computers: their seen
  * position in the thread of `parentMessageId` is now `lastSeenSequence`
  * (see `threadReadPath`). Sent only to the person's own connections, so
@@ -516,6 +529,7 @@ export const LiveNotice = Schema.Union([
   LiveMessagesChanged,
   LiveMessageReacted,
   LiveChannelRead,
+  LiveChannelUnread,
   LiveThreadRead,
   LiveChannelNotifyChanged,
   LiveNotificationSettingsChanged,

@@ -3,10 +3,11 @@ import { slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { and, type AnyColumn, eq, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
+import { mentionCountOf } from "./mentions.ts";
 import {
   channelMembers,
   isUnreadCandidateRow,
@@ -14,7 +15,7 @@ import {
   messages,
   workspaceMembers,
 } from "./schema.ts";
-import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
+import { activeMember, uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 
 /**
  * Read positions: how far each person has read each channel they are in,
@@ -25,7 +26,9 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * `messages.ts`), never kept up to date on a send: sending a message adds
  * no statement, no write and no round trip for anyone's read position.
  * Marking read ({@link markChannelRead}) moves a position
- * forward only, and never past the channel's latest sequence.
+ * forward only, and never past the channel's latest sequence. Marking a
+ * message unread ({@link markChannelUnread}) is the one move back: to just
+ * before a message of the channel the statement itself finds.
  *
  * Where a new row starts (see `channel_members` in `schema.ts`):
  *
@@ -235,3 +238,138 @@ const mayMarkInSlack = (access: ChannelAccess) =>
         )
       )
   )`;
+
+/**
+ * The message to mark unread from is not one of the channel's messages
+ * that can be unread: not a uuid, another channel's (or workspace's), a
+ * plain reply, a history line, copied history, or deleted. One error for
+ * all of them, so nobody learns of a message they may not see.
+ */
+export class UnreadMessageNotFound extends Schema.TaggedError<
+  UnreadMessageNotFound,
+  { readonly brand: unique symbol }
+>()("UnreadMessageNotFound", {}) {}
+
+/** What {@link markChannelUnread} stored, with the channel's counts from it. */
+export interface ChannelUnreadPosition {
+  readonly lastReadSequence: number;
+  /** The channel's latest sequence the counts cover. */
+  readonly latestSequence: number;
+  /** As `unreadCountOf` counts it from the stored position. */
+  readonly unreadCount: number;
+  /** As `mentionCountOf` counts it from the stored position. */
+  readonly mentionCount: number;
+}
+
+/**
+ * Marks the channel `access` names unread from message `messageId`: the
+ * person's read position moves to just before that message (its sequence
+ * less one), back or forward, in one statement, which answers the position
+ * stored and the unread and mention counts from it, so the app shows the
+ * server's own count at once.
+ *
+ * The message is looked up in the statement, scoped by `access`'s
+ * workspace and channel, never trusted from the request: only a message
+ * that can be unread (`isUnreadCandidateRow`, a written message, not
+ * deleted) is a place to mark from, else {@link UnreadMessageNotFound}.
+ * The person's own message is allowed; their own messages never count, so
+ * the count may stay 0 (the app offers the action on others' messages).
+ *
+ * Only someone in the channel has a read position, as for
+ * {@link markChannelRead}: someone who only sees a public channel, who left
+ * it, or whose member row is no longer active (re-checked in the
+ * statement) fails with {@link WorkspaceRoleNotAllowed}. It locks only the
+ * person's own `channel_members` row, as a mark does.
+ *
+ * Nothing is marked in Slack: a read mark there only ever moves forward
+ * (`slackReadMarks.ts`), so Slack keeps its own cursor. The same update
+ * raises the person's `slack_reads_floor_sequence` to the channel's latest
+ * sequence, so a read from Slack (`markChannelReadFromSlack`) moves the
+ * position forward again only once they read a message newer than the
+ * mark there, never on Slack's cursor from before it.
+ */
+export const markChannelUnread = (
+  access: ChannelAccess,
+  messageId: string,
+): Effect.Effect<
+  ChannelUnreadPosition,
+  WorkspaceRoleNotAllowed | UnreadMessageNotFound | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!access.isInChannel) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    if (!uuidShape.test(messageId)) {
+      return yield* new UnreadMessageNotFound();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .execute<{
+        readonly last_read_sequence: string | number | null;
+        readonly latest_sequence: string | number;
+        readonly unread_count: string | number | null;
+        readonly mention_count: string | number | null;
+      }>(channelUnreadStatement(access, messageId), "objects")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return yield* new UnreadMessageNotFound();
+    }
+    if (row.last_read_sequence === null) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    return {
+      lastReadSequence: Number(row.last_read_sequence),
+      latestSequence: Number(row.latest_sequence),
+      unreadCount: Number(row.unread_count ?? 0),
+      mentionCount: Number(row.mention_count ?? 0),
+    };
+  }).pipe(Effect.withSpan("markChannelUnread"));
+
+/**
+ * The statement of {@link markChannelUnread}. Its own function so a test
+ * can `EXPLAIN` exactly what it runs. The message first, then the move for
+ * someone still in the channel, then the counts from the moved position:
+ * one statement, so "no such message" and "not in the channel" are told
+ * apart without a second round trip. The counts read `moved`, the row as
+ * updated; the counts' `messages` conditions repeat `isUnreadMessageFor`,
+ * so `messages_unread_idx` serves them as it serves the listed count.
+ */
+export const channelUnreadStatement = (access: ChannelAccess, messageId: string) => {
+  const workspaceId = sql`${access.workspaceId}::uuid`;
+  const channelId = sql`${access.channelId}::uuid`;
+  const userId = sql`${access.userId}`;
+  const moved = {
+    workspaceId,
+    channelId,
+    userId,
+    lastReadSequence: sql`moved.last_read_sequence`,
+  };
+  return sql`with target as (
+      select ${messages.sequence} as sequence from ${messages}
+      where ${messages.workspaceId} = ${workspaceId}
+        and ${messages.channelId} = ${channelId}
+        and ${messages.id} = ${messageId}::uuid
+        and ${isUnreadCandidateRow}
+        and ${messages.kind} = 'text'
+        and ${isNotDeleted}
+    ), moved as (
+      update ${channelMembers}
+        set last_read_sequence = greatest(target.sequence - 1, 0),
+          slack_reads_floor_sequence = greatest(${channelMembers.slackReadsFloorSequence},
+            ${latestSequenceOf(access.workspaceId, access.channelId)})
+      from target
+      where ${channelMembers.workspaceId} = ${workspaceId}
+        and ${channelMembers.channelId} = ${channelId}
+        and ${channelMembers.userId} = ${userId}
+        and ${isStillActiveMember(access)}
+      returning ${channelMembers.lastReadSequence} as last_read_sequence
+    )
+    select moved.last_read_sequence,
+      ${latestSequenceOf(access.workspaceId, access.channelId)} as latest_sequence,
+      case when moved.last_read_sequence is null then null
+        else ${unreadCountOf(moved)} end as unread_count,
+      case when moved.last_read_sequence is null then null
+        else ${mentionCountOf(moved)} end as mention_count
+    from target left join moved on true`;
+};
