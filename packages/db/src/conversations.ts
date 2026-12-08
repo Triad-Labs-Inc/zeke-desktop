@@ -6,8 +6,14 @@ import {
   conversationPeopleLimit,
   type PersonForConversation,
 } from "@zeke/shared/workspacePermissions";
+import {
+  conversationPreviewOf,
+  conversationPreviewSourceLength,
+  type ConversationPreviewKind,
+} from "@zeke/shared/conversationPreviews";
 import { and, asc, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -19,19 +25,22 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, NoChannelAccess } from "./channels.ts";
-import { hasEntry, isListedFor } from "./conversationLists.ts";
+import { hasEntry, isListedFor, isRoutedTo } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import { copyHistory } from "./historyCopy.ts";
 import { readLatestSequence } from "./messageRows.ts";
 import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
 import { checkedPosition, livePositionNow } from "./messagePositions.ts";
+import { joinedChannelCutoff } from "./messageRetention.ts";
 import {
   channelFavorites,
   channelMembers,
   channels,
   conversationPeople,
   conversationSlackPeople,
+  isMainListRow,
+  isShownRow,
   isSlackDmChannel,
   messages,
   type PeopleAddedEvent,
@@ -42,6 +51,7 @@ import {
   type WorkspaceRole,
   users,
   workspaceMembers,
+  workspaces,
 } from "./schema.ts";
 import {
   activeMember,
@@ -118,6 +128,20 @@ export interface ConversationSlackDetails {
   readonly history: SlackHistoryStatus | null;
 }
 
+/**
+ * A conversation's last entry for the DMs list: its newest main-list
+ * message that pages show and the workspace still keeps, by Postgres'
+ * clock (`conversationPreviews.ts` says the words).
+ */
+export interface ConversationLastEntryPreviewDetails {
+  readonly kind: ConversationPreviewKind;
+  readonly text: string;
+  /** Who sent it: a Zeke person's name, else someone only in Slack's; `null` when unknown. */
+  readonly authorName: string | null;
+  /** Whether the asker sent it. */
+  readonly isSelf: boolean;
+}
+
 /** A conversation as one of its people sees it. */
 export interface ConversationOfMember {
   readonly id: string;
@@ -133,6 +157,20 @@ export interface ConversationOfMember {
   readonly isNotes: boolean;
   /** Whether the asker starred it (`channelFavorites.ts`). */
   readonly isFavorite: boolean;
+  /** Whether it is out of the asker's list (`isListedFor`): in practice, they hid it. */
+  readonly isHidden: boolean;
+  /** Its last entry for the DMs list, `null` while it has none the asker can read. */
+  readonly lastEntryPreview: ConversationLastEntryPreviewDetails | null;
+}
+
+/**
+ * Every conversation the member can reach that has an entry or that they
+ * opened (`listConversationDirectory`): those in their list, and those
+ * out of it (hidden), each in the list's order.
+ */
+export interface ConversationDirectory {
+  readonly listed: ReadonlyArray<ConversationOfMember>;
+  readonly hidden: ReadonlyArray<ConversationOfMember>;
 }
 
 /** What {@link startConversation} answers. */
@@ -221,6 +259,166 @@ const personIsInWorkspace = sql<boolean>`exists (
 )`;
 
 /**
+ * How many of a conversation's newest main-list rows the DMs list looks
+ * through for its last entry (`selectConversations`).
+ */
+export const previewWindowSize = 50;
+
+/**
+ * {@link selectConversations}' one row per conversation, before its
+ * people: exported for the plan test.
+ */
+export const conversationRowsQuery = (
+  db: EffectPgDatabase | Transaction,
+  workspaceId: string,
+  userId: string,
+  filter: SQL | undefined,
+) => {
+  const isNotes = sql<boolean>`${channels.peopleKey} = ${peopleKey([userId])}`;
+  // The newest entry of each conversation, read once per row from the
+  // `(channel_id, sequence)` index, and both selected and sorted on.
+  const newest = db
+    .select({ createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.workspaceId, channels.workspaceId), eq(messages.channelId, channels.id)))
+    .orderBy(desc(messages.sequence))
+    .limit(1)
+    .as("newest");
+  // The last entry the DMs list shows: among the newest
+  // `previewWindowSize` main-list rows (one bounded walk of
+  // `messages_main_list_idx`, newest first), the newest that pages show,
+  // written by someone (no history line), and not older than what the
+  // workspace keeps now, so an expired message the sweep has not reached
+  // yet never shows. The window keeps a quiet conversation's run of
+  // tombstones from being walked to its start on every list load; one
+  // whose newest rows are all hidden shows no preview. A deleted row
+  // carries no text (and none is read for it), and only the start of a
+  // long text travels.
+  const previewWindow = db
+    .select({
+      deletedAt: sql<Date | null>`${messages.deletedAt}`.as("window_deleted_at"),
+      text: sql<string>`case when ${messages.deletedAt} is null
+          then left(${messages.text}, ${sql.raw(String(conversationPreviewSourceLength))})
+          else '' end`.as("window_text"),
+      fileCount: sql<number>`${messages.fileCount}`.as("window_file_count"),
+      authorUserId: sql<string | null>`${messages.authorUserId}`.as("window_author_user_id"),
+      slackAuthorId: sql<string | null>`${messages.slackAuthorId}`.as("window_slack_author_id"),
+      isShown: sql<boolean>`${isShownRow}`.as("window_is_shown"),
+      kind: sql<string>`${messages.kind}`.as("window_kind"),
+      createdAt: sql<Date>`${messages.createdAt}`.as("window_created_at"),
+      sequence: sql<number>`${messages.sequence}`.as("window_sequence"),
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.workspaceId, channels.workspaceId),
+        eq(messages.channelId, channels.id),
+        isMainListRow,
+      ),
+    )
+    .orderBy(desc(messages.sequence))
+    .limit(previewWindowSize)
+    .as("preview_window");
+  const previewAuthor = alias(users, "preview_author");
+  const previewSlackAuthor = alias(slackPeople, "preview_slack_author");
+  const lastEntry = db
+    .select({
+      previewText: sql<string>`${previewWindow.text}`.as("preview_text"),
+      previewDeleted: sql<boolean>`${previewWindow.deletedAt} is not null`.as("preview_deleted"),
+      previewFileCount: sql<number>`${previewWindow.fileCount}`.as("preview_file_count"),
+      previewAuthorUserId: sql<string | null>`${previewWindow.authorUserId}`.as(
+        "preview_author_user_id",
+      ),
+      previewAuthorName: sql<
+        string | null
+      >`coalesce(${previewAuthor.name}, ${previewSlackAuthor.name})`.as("preview_author_name"),
+    })
+    .from(previewWindow)
+    .leftJoin(previewAuthor, eq(previewAuthor.id, previewWindow.authorUserId))
+    .leftJoin(previewSlackAuthor, eq(previewSlackAuthor.id, previewWindow.slackAuthorId))
+    .where(
+      and(
+        sql`${previewWindow.isShown}`,
+        sql`${previewWindow.kind} = 'text'`,
+        sql`${previewWindow.createdAt} >= coalesce(${joinedChannelCutoff}, '-infinity'::timestamptz)`,
+      ),
+    )
+    .orderBy(desc(previewWindow.sequence))
+    .limit(1)
+    .as("last_entry");
+  const hasSlackLink = sql<boolean>`exists (select 1 from ${slackLinks}
+      where ${slackLinks.workspaceId} = ${channels.workspaceId}
+        and ${slackLinks.channelId} = ${channels.id}
+        and ${slackLinks.status} = 'active')`;
+  return (
+    db
+      .select({
+        id: channels.id,
+        peopleKey: channels.peopleKey,
+        lastEntryAt: newest.createdAt,
+        isNotes,
+        hasSlackLink,
+        isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
+        isHidden: sql<boolean>`not coalesce(${isListedFor(userId)}, false)`,
+        previewText: lastEntry.previewText,
+        previewDeleted: lastEntry.previewDeleted,
+        previewFileCount: lastEntry.previewFileCount,
+        previewAuthorUserId: lastEntry.previewAuthorUserId,
+        previewAuthorName: lastEntry.previewAuthorName,
+      })
+      .from(conversationPeople)
+      .innerJoin(
+        channels,
+        and(
+          eq(channels.id, conversationPeople.channelId),
+          eq(channels.workspaceId, conversationPeople.workspaceId),
+        ),
+      )
+      .innerJoin(
+        channelMembers,
+        and(
+          eq(channelMembers.channelId, conversationPeople.channelId),
+          eq(channelMembers.workspaceId, conversationPeople.workspaceId),
+          eq(channelMembers.userId, conversationPeople.userId),
+        ),
+      )
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.workspaceId, conversationPeople.workspaceId),
+          eq(workspaceMembers.userId, conversationPeople.userId),
+        ),
+      )
+      // What the workspace keeps, for the last entry's cutoff.
+      .innerJoin(workspaces, eq(workspaces.id, conversationPeople.workspaceId))
+      // The asker's own star, through its primary key: at most one row.
+      .leftJoin(
+        channelFavorites,
+        and(
+          eq(channelFavorites.channelId, conversationPeople.channelId),
+          eq(channelFavorites.userId, conversationPeople.userId),
+        ),
+      )
+      .leftJoinLateral(newest, sql`true`)
+      .leftJoinLateral(lastEntry, sql`true`)
+      .where(
+        and(
+          eq(conversationPeople.workspaceId, workspaceId),
+          eq(conversationPeople.userId, userId),
+          eq(channels.kind, "conversation"),
+          activeMember,
+          filter,
+        ),
+      )
+      .orderBy(
+        desc(isNotes),
+        desc(sql`coalesce(${newest.createdAt}, ${channels.createdAt})`),
+        asc(channels.id),
+      )
+  );
+};
+
+/**
  * The conversations of `userId` in the workspace that match `filter`: the
  * ones they can reach now (a `channel_members` row) while they are an
  * active member, their notes first, then by newest entry (an empty one by
@@ -233,79 +431,8 @@ const selectConversations = (
   filter: SQL | undefined,
 ) =>
   Effect.gen(function* () {
-    const isNotes = sql<boolean>`${channels.peopleKey} = ${peopleKey([userId])}`;
-    // The newest entry of each conversation, read once per row from the
-    // `(channel_id, sequence)` index, and both selected and sorted on.
-    const newest = db
-      .select({ createdAt: messages.createdAt })
-      .from(messages)
-      .where(
-        and(eq(messages.workspaceId, channels.workspaceId), eq(messages.channelId, channels.id)),
-      )
-      .orderBy(desc(messages.sequence))
-      .limit(1)
-      .as("newest");
-    const hasSlackLink = sql<boolean>`exists (select 1 from ${slackLinks}
-      where ${slackLinks.workspaceId} = ${channels.workspaceId}
-        and ${slackLinks.channelId} = ${channels.id}
-        and ${slackLinks.status} = 'active')`;
-    const rows = yield* (
-      db
-        .select({
-          id: channels.id,
-          peopleKey: channels.peopleKey,
-          lastEntryAt: newest.createdAt,
-          isNotes,
-          hasSlackLink,
-          isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
-        })
-        .from(conversationPeople)
-        .innerJoin(
-          channels,
-          and(
-            eq(channels.id, conversationPeople.channelId),
-            eq(channels.workspaceId, conversationPeople.workspaceId),
-          ),
-        )
-        .innerJoin(
-          channelMembers,
-          and(
-            eq(channelMembers.channelId, conversationPeople.channelId),
-            eq(channelMembers.workspaceId, conversationPeople.workspaceId),
-            eq(channelMembers.userId, conversationPeople.userId),
-          ),
-        )
-        .innerJoin(
-          workspaceMembers,
-          and(
-            eq(workspaceMembers.workspaceId, conversationPeople.workspaceId),
-            eq(workspaceMembers.userId, conversationPeople.userId),
-          ),
-        )
-        // The asker's own star, through its primary key: at most one row.
-        .leftJoin(
-          channelFavorites,
-          and(
-            eq(channelFavorites.channelId, conversationPeople.channelId),
-            eq(channelFavorites.userId, conversationPeople.userId),
-          ),
-        )
-        .leftJoinLateral(newest, sql`true`)
-        .where(
-          and(
-            eq(conversationPeople.workspaceId, workspaceId),
-            eq(conversationPeople.userId, userId),
-            eq(channels.kind, "conversation"),
-            activeMember,
-            filter,
-          ),
-        )
-        .orderBy(
-          desc(isNotes),
-          desc(sql`coalesce(${newest.createdAt}, ${channels.createdAt})`),
-          asc(channels.id),
-        )
-        .pipe(Effect.mapError(toDatabaseError))
+    const rows = yield* conversationRowsQuery(db, workspaceId, userId, filter).pipe(
+      Effect.mapError(toDatabaseError),
     );
     if (rows.length === 0) {
       return [];
@@ -441,15 +568,37 @@ const selectConversations = (
         history: historyStatusOf(row.history),
       });
     }
-    return rows.map((row): ConversationOfMember => ({
-      id: row.id,
-      people: peopleByConversation.get(row.id) ?? [],
-      slackPeople: slackPeopleByConversation.get(row.id) ?? [],
-      slack: slackByConversation.get(row.id) ?? null,
-      lastEntryAt: row.lastEntryAt,
-      isNotes: row.isNotes,
-      isFavorite: row.isFavorite,
-    }));
+    return rows.map((row): ConversationOfMember => {
+      const conversationPeopleList = peopleByConversation.get(row.id) ?? [];
+      const conversationSlackPeopleList = slackPeopleByConversation.get(row.id) ?? [];
+      return {
+        id: row.id,
+        people: conversationPeopleList,
+        slackPeople: conversationSlackPeopleList,
+        slack: slackByConversation.get(row.id) ?? null,
+        lastEntryAt: row.lastEntryAt,
+        isNotes: row.isNotes,
+        isFavorite: row.isFavorite,
+        isHidden: row.isHidden,
+        lastEntryPreview:
+          row.previewDeleted === null
+            ? null
+            : {
+                ...conversationPreviewOf({
+                  text: row.previewText ?? "",
+                  deleted: row.previewDeleted,
+                  fileCount: row.previewFileCount ?? 0,
+                  // A mention in a conversation names its people (a Slack
+                  // one, its Slack person's id); anyone else reads "@unknown".
+                  nameOf: (mentioned) =>
+                    conversationPeopleList.find((person) => person.userId === mentioned)?.name ??
+                    conversationSlackPeopleList.find((person) => person.id === mentioned)?.name,
+                }),
+                authorName: row.previewAuthorName,
+                isSelf: row.previewAuthorUserId === userId,
+              },
+      };
+    });
   });
 
 /** One conversation as `userId` sees it, read inside the write that just opened or made it. */
@@ -490,6 +639,35 @@ export const listConversationsOf = (
       isListedFor(member.userId),
     );
   }).pipe(Effect.withSpan("listConversationsOf"));
+
+/**
+ * The DMs list: every conversation the member can reach now that is in
+ * their list or in their routing note (`conversationLists.ts`), so a
+ * hidden one with an entry is there and an empty one someone else started
+ * is not, split by whether their list shows it, each part in the list's
+ * order (their notes first, then by newest entry), each with its last
+ * entry (`lastEntryPreview`). One read, so a conversation is in exactly
+ * one part; its hidden ids are what `listUnlistedConversationIds` would
+ * answer beside the listed ones. Empty for a person whose member row is
+ * no longer active (an expired guest included). This is a read, so it
+ * trusts `member` from this request.
+ */
+export const listConversationDirectory = (
+  member: WorkspaceMember,
+): Effect.Effect<ConversationDirectory, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const reachable = yield* selectConversations(
+      drizzle,
+      member.workspaceId,
+      member.userId,
+      or(isListedFor(member.userId), isRoutedTo),
+    );
+    return {
+      listed: reachable.filter((conversation) => !conversation.isHidden),
+      hidden: reachable.filter((conversation) => conversation.isHidden),
+    };
+  }).pipe(Effect.withSpan("listConversationDirectory"));
 
 /**
  * The conversations the member can reach now (a `channel_members` row,

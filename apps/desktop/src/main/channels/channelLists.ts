@@ -7,11 +7,20 @@ import {
   type ChannelView,
   type Conversation,
   type ConversationCandidate,
+  type ConversationLastEntryPreview,
   conversationTitleOf,
+  type Message,
   rememberedConversationName,
   type WorkspaceChannelsView,
 } from "@zeke/shared";
+import { conversationPreviewOf } from "@zeke/shared/conversationPreviews";
 import type { ChannelKey } from "../channelKey.ts";
+import {
+  freshViewedChannel,
+  maxRememberedChannels,
+  selectedChannelId,
+  viewedAfterList,
+} from "./viewedChannels.ts";
 
 /**
  * What the app knows about the channels of the selected workspace. Plain
@@ -52,8 +61,15 @@ import type { ChannelKey } from "../channelKey.ts";
  *   gone (`removeChannel`, or a Browse list without it), and when a load
  *   shows the person is now in it: then it is in the list, and
  *   `adoptViewedChannel` remembers it, as a join would.
+ * - A hidden conversation (`hiddenConversations`, out of the list but
+ *   reachable) opened from the DMs list is viewed the same way
+ *   (`startViewingConversation`): on screen without coming back to the
+ *   list, so Home still leaves it out. Its next message brings it back to
+ *   the list (a load, which `Live` starts for a channel the list lacks),
+ *   and `adoptViewedChannel` then remembers it. A load that no longer
+ *   names it among the hidden or listed ones stops viewing it.
  * - The choices are remembered per account and workspace, the most recent
- *   first, at most {@link maxRememberedChannels} of them. `Channels` writes
+ *   first, at most `maxRememberedChannels` of them. `Channels` writes
  *   them only when the person chooses, creates or joins a channel, or a load
  *   shows they joined the channel they were viewing, so an outage at
  *   start-up cannot overwrite them.
@@ -94,13 +110,6 @@ export interface RememberedChannel {
   readonly channelId: string;
 }
 
-/**
- * How many workspaces' choices are remembered. Each is three ids, so the
- * file stays small however many workspaces someone has passed through;
- * the oldest choice is dropped first.
- */
-export const maxRememberedChannels = 100;
-
 /** The people of one channel, loaded when the window asks. */
 export interface ChannelPeople {
   readonly channelId: string;
@@ -137,11 +146,20 @@ export interface ChannelsState {
   readonly channels: ReadonlyArray<ChannelView>;
   /**
    * The conversations the person can reach that the list leaves out
-   * (those with an entry: in practice hidden), as the server last answered
-   * with the list: out of the list, not lost, so the cache keeps their
-   * unsent messages waiting (see `ChannelList`).
+   * (those with an entry: in practice hidden), newest entry first, as the
+   * server last answered with the list (see
+   * `ChannelList.hiddenConversations`; empty from a server before it): for
+   * the DMs list, and out of the list but not lost, so the cache keeps
+   * their unsent messages waiting. Never one the list names.
    */
-  readonly unlistedConversationIds: ReadonlyArray<string>;
+  readonly hiddenConversations: ReadonlyArray<ChannelView>;
+  /**
+   * The conversations out of the list the person can still reach, by id,
+   * as the server last answered with the list (`ChannelList.unlistedConversationIds`):
+   * a server before `hiddenConversations` names them only so, and the
+   * cache must still keep their unsent messages waiting.
+   */
+  readonly unlistedIds: ReadonlyArray<string>;
   /**
    * The newest sequence heard for each conversation of the list since the
    * list was last put in place, from a live notice or the person's own
@@ -171,7 +189,10 @@ export interface ChannelsState {
   readonly people: ChannelPeople | null;
   readonly browse: PublicChannels | null;
   readonly candidates: ConversationCandidates | null;
-  /** A public channel the person opened from Browse without joining it, or `null`. */
+  /**
+   * A public channel the person opened from Browse without joining it, a
+   * hidden conversation opened from the DMs list, or `null`.
+   */
   readonly viewedChannel: ChannelView | null;
   /** Every workspace's remembered choice, the most recent first. */
   readonly remembered: ReadonlyArray<RememberedChannel>;
@@ -183,7 +204,8 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   target: undefined,
   status: "loading",
   channels: [],
-  unlistedConversationIds: [],
+  hiddenConversations: [],
+  unlistedIds: [],
   conversationSequences: new Map(),
   bumpedDuringLoad: false,
   hidesOut: new Set(),
@@ -299,6 +321,7 @@ export const followSelection = (
   state: ChannelsState,
   selection: ChannelsTarget | null,
   cached: ReadonlyArray<ChannelView>,
+  cachedHidden: ReadonlyArray<ChannelView> = [],
 ): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
   const empty = { ...noChannels(state.remembered), lastLoad: state.lastLoad };
   if (selection === null) {
@@ -310,6 +333,7 @@ export const followSelection = (
       ...empty,
       target,
       channels: cached,
+      hiddenConversations: cachedHidden,
       status: selection.token === undefined ? statusWithoutToken(selection) : "loading",
     });
   }
@@ -347,11 +371,21 @@ export interface LoadedList<A> {
 
 /**
  * What a load of the person's own channel list answered: the list, and the
- * conversations out of it they can still reach (see `ChannelList`).
+ * conversations out of it they can still reach, in full (see
+ * `ChannelList.hiddenConversations`).
  */
 export interface LoadedChannelList extends LoadedList<ChannelView> {
-  readonly unlistedConversationIds: ReadonlyArray<string>;
+  readonly hiddenConversations: ReadonlyArray<ChannelView>;
+  /**
+   * The ids of the conversations out of the list (`unlistedConversationIds`);
+   * left out, they are those of `hiddenConversations`.
+   */
+  readonly unlistedIds?: ReadonlyArray<string>;
 }
+
+/** The ids of the conversations out of the list a loaded list names. */
+const unlistedIdsOf = (loaded: LoadedChannelList) =>
+  loaded.unlistedIds ?? loaded.hiddenConversations.map((conversation) => conversation.id);
 
 /** What a load's answer was: what it loaded, or a failure. */
 export type ChannelsLoadOutcome<Loaded> =
@@ -376,7 +410,13 @@ export const finishLoad = (
         ...state,
         status: "loaded",
         channels: outcome.list,
-        unlistedConversationIds: outcome.unlistedConversationIds,
+        hiddenConversations: outcome.hiddenConversations,
+        unlistedIds: unlistedIdsOf(outcome),
+        viewedChannel: viewedAfterList(
+          state.viewedChannel,
+          outcome.list,
+          outcome.hiddenConversations,
+        ),
         conversationSequences: new Map(),
         hidesOut: new Set(),
         load: undefined,
@@ -442,9 +482,11 @@ export const finishBrowseLoad = (
     browse: { status: "loaded", channels: outcome.list, load: undefined },
     // Browse lists every public channel, so a channel being viewed that it
     // no longer lists was deleted or made private: it stops being viewed.
+    // A hidden conversation being viewed is never in Browse; the channel
+    // list's loads keep it (`viewedAfterList`).
     viewedChannel:
-      state.viewedChannel === null
-        ? null
+      state.viewedChannel === null || state.viewedChannel.conversation !== null
+        ? state.viewedChannel
         : (outcome.list.find((channel) => channel.id === state.viewedChannel?.id) ?? null),
   };
 };
@@ -503,6 +545,9 @@ export const fromConversation = (conversation: Conversation, accountId: string):
     ...(conversation.slack !== undefined ? { slack: conversation.slack } : {}),
     isNotes: conversation.isNotes,
     lastEntryAt: conversation.lastEntryAt,
+    ...(conversation.lastEntryPreview === undefined
+      ? {}
+      : { lastEntryPreview: conversation.lastEntryPreview }),
   },
 });
 
@@ -515,8 +560,27 @@ export const fromChannelList = (list: ChannelList, accountId: string): LoadedCha
     ...list.channels.map(fromChannel),
     ...list.conversations.map((conversation) => fromConversation(conversation, accountId)),
   ],
-  unlistedConversationIds: list.unlistedConversationIds,
+  hiddenConversations: (list.hiddenConversations ?? []).map((conversation) =>
+    fromConversation(conversation, accountId),
+  ),
+  // A server before `hiddenConversations` names them only by id.
+  unlistedIds:
+    list.hiddenConversations === undefined
+      ? list.unlistedConversationIds
+      : list.hiddenConversations.map((conversation) => conversation.id),
 });
+
+/**
+ * Every conversation out of the list whose unsent messages the cache keeps
+ * waiting: those the server named, and the hidden ones known here (a hide
+ * answered since).
+ */
+export const unlistedIdsOfState = (state: ChannelsState): ReadonlyArray<string> => [
+  ...new Set([
+    ...state.unlistedIds,
+    ...state.hiddenConversations.map((conversation) => conversation.id),
+  ]),
+];
 
 /**
  * Puts the person's channels from a join or leave answer in place, and
@@ -536,16 +600,18 @@ export const fromChannelList = (list: ChannelList, accountId: string): LoadedCha
 export const setChannels = (
   state: ChannelsState,
   channels: ReadonlyArray<ChannelView>,
-  unlistedConversationIds: ReadonlyArray<string>,
+  hiddenConversations: ReadonlyArray<ChannelView>,
+  unlistedIds: ReadonlyArray<string> = hiddenConversations.map((conversation) => conversation.id),
 ): ChannelsState => ({
   ...state,
   status: "loaded",
   channels,
-  unlistedConversationIds,
+  hiddenConversations,
+  unlistedIds,
   conversationSequences: new Map(),
   hidesOut: new Set(),
   load: undefined,
-  viewedChannel: freshViewedChannel(state.viewedChannel, channels),
+  viewedChannel: viewedAfterList(state.viewedChannel, channels, hiddenConversations),
   browse:
     state.browse === null
       ? null
@@ -557,9 +623,30 @@ export const setChannels = (
         },
 });
 
-/** The channel being viewed, with its fields from `channels` when they list it. */
-const freshViewedChannel = (viewed: ChannelView | null, channels: ReadonlyArray<ChannelView>) =>
-  viewed === null ? null : (channels.find((channel) => channel.id === viewed.id) ?? viewed);
+/** When a conversation's newest entry was saved, in milliseconds; none sorts last. */
+const newestEntryOf = (entry: ChannelView) =>
+  entry.conversation?.lastEntryAt === null || entry.conversation?.lastEntryAt === undefined
+    ? Number.NEGATIVE_INFINITY
+    : entry.conversation.lastEntryAt.epochMilliseconds;
+
+/**
+ * The hidden conversations with `conversation` among them, newest entry
+ * first, as the server orders them (an empty one, which has none, last).
+ */
+const withHiddenConversation = (
+  hiddenConversations: ReadonlyArray<ChannelView>,
+  conversation: ChannelView,
+) =>
+  [
+    ...hiddenConversations.filter((candidate) => candidate.id !== conversation.id),
+    conversation,
+  ].toSorted((left, right) => newestEntryOf(right) - newestEntryOf(left));
+
+/** The hidden conversations without `channelId`: it is in the list now. */
+const withoutHidden = (state: ChannelsState, channelId: string) =>
+  state.hiddenConversations.some((conversation) => conversation.id === channelId)
+    ? state.hiddenConversations.filter((conversation) => conversation.id !== channelId)
+    : state.hiddenConversations;
 
 /** Adds a channel just created to the list, in the list's order. */
 export const addChannel = (state: ChannelsState, channel: ChannelView): ChannelsState => ({
@@ -568,14 +655,17 @@ export const addChannel = (state: ChannelsState, channel: ChannelView): Channels
     ...state.channels.filter((candidate) => candidate.id !== channel.id),
     channel,
   ]),
+  hiddenConversations: withoutHidden(state, channel.id),
 });
 
 /**
  * Adds a conversation just started or opened to the list: first among the
  * conversations, after the notes (its newest entry is the newest, or it
- * is the one just opened), or in place of the one with its id. It holds
- * that place only until the next load, which `startConversation` starts
- * at once and which puts the server's order back.
+ * is the one just opened), or in place of the one with its id, and out
+ * of the hidden ones (starting a conversation the person hid lists it
+ * again). It holds that place only until the next load, which
+ * `startConversation` starts at once and which puts the server's order
+ * back.
  */
 export const addConversation = (state: ChannelsState, conversation: ChannelView): ChannelsState => {
   const others = state.channels.filter((candidate) => candidate.id !== conversation.id);
@@ -588,6 +678,7 @@ export const addConversation = (state: ChannelsState, conversation: ChannelView)
       conversation.conversation?.isNotes === true
         ? [...channels, conversation, ...notes, ...rest]
         : [...channels, ...notes, conversation, ...rest],
+    hiddenConversations: withoutHidden(state, conversation.id),
   };
 };
 
@@ -641,8 +732,9 @@ export const startHide = (state: ChannelsState, channelId: string): ChannelsStat
 /**
  * The server answered the hide of `channelId`. When nothing moved it
  * while the hide was out (it is still in `hidesOut`), it leaves the list
- * at once, so the selection moves on, and joins the unlisted ones, so
- * what the cache saves meanwhile keeps its unsent messages waiting. When
+ * at once, so the selection moves on, and joins the hidden ones, so the
+ * DMs list still shows it and what the cache saves meanwhile keeps its
+ * unsent messages waiting. When
  * a list was put in place, or a newer entry moved it, meanwhile, the
  * answer may be older than what is on screen (a message brought it back),
  * so nothing is taken out. Either way the server's own list comes from a
@@ -659,13 +751,14 @@ export const hideConversationHere = (
     return startLoad({ ...state, hidesOut });
   }
   // With no load out, `removeChannel` starts none: the one below replaces it.
+  const hidden = state.channels.find((channel) => channel.id === channelId);
   const [, removed] = removeChannel({ ...state, load: undefined, hidesOut }, channelId);
   return startLoad({
     ...removed,
-    unlistedConversationIds: [
-      ...removed.unlistedConversationIds.filter((id) => id !== channelId),
-      channelId,
-    ],
+    hiddenConversations:
+      hidden?.conversation === null || hidden === undefined
+        ? removed.hiddenConversations
+        : withHiddenConversation(removed.hiddenConversations, hidden),
   });
 };
 
@@ -678,12 +771,22 @@ export const hideConversationHere = (
  * state). A move while the list's load is out makes one more load follow
  * that load's answer ({@link loadAgainAfterBump}), and a move cancels a
  * hide still out ({@link hideConversationHere}).
+ *
+ * `preview` is the entry's preview when it is known here (the person's own
+ * send saved, {@link savedEntryPreview}). A live notice carries no words:
+ * its caller loads the list after a move for the server's preview
+ * (`loadFollows`), so that load, sent after the move, takes the place of
+ * {@link loadAgainAfterBump}'s.
  */
 export const bumpConversation = (
   state: ChannelsState,
   channelId: string,
   sequence: number,
   now: DateTime.Utc,
+  options: {
+    readonly preview?: ConversationLastEntryPreview;
+    readonly loadFollows?: boolean;
+  } = {},
 ): ChannelsState => {
   const conversation = state.channels.find((channel) => channel.id === channelId);
   if (
@@ -699,13 +802,55 @@ export const bumpConversation = (
   hidesOut.delete(channelId);
   const bumped = addConversation(state, {
     ...conversation,
-    conversation: { ...conversation.conversation, lastEntryAt: now },
+    conversation: {
+      ...conversation.conversation,
+      lastEntryAt: now,
+      ...(options.preview === undefined ? {} : { lastEntryPreview: options.preview }),
+    },
   });
   return {
     ...bumped,
     conversationSequences,
     hidesOut,
-    bumpedDuringLoad: state.bumpedDuringLoad || state.load !== undefined,
+    bumpedDuringLoad:
+      state.bumpedDuringLoad || (options.loadFollows !== true && state.load !== undefined),
+  };
+};
+
+/**
+ * The preview of `message`, the person's own message just saved in
+ * conversation `channelId`, made as the server makes it (mentions named
+ * from the conversation's people, see `conversationPreviews.ts`), so the
+ * DMs list shows its words at once; `undefined` when the lists do not know
+ * the conversation.
+ */
+export const savedEntryPreview = (
+  state: ChannelsState,
+  channelId: string,
+  message: Pick<Message, "text" | "author" | "files"> & {
+    readonly reply: { readonly alsoInChannel: boolean } | null;
+  },
+): ConversationLastEntryPreview | undefined => {
+  // Thread-only replies never appear in a channel's main list, so they never
+  // replace the directory's main-list preview (matching the server's query).
+  if (message.reply !== null && !message.reply.alsoInChannel) {
+    return undefined;
+  }
+  const conversation = channelOf(state, channelId)?.conversation;
+  if (conversation === null || conversation === undefined) {
+    return undefined;
+  }
+  return {
+    ...conversationPreviewOf({
+      text: message.text,
+      deleted: false,
+      fileCount: message.files?.length ?? 0,
+      nameOf: (mentioned) =>
+        conversation.people.find((person) => person.userId === mentioned)?.name ??
+        conversation.slackPeople?.find((person) => person.id === mentioned)?.name,
+    }),
+    authorName: message.author?.name ?? null,
+    isSelf: true,
   };
 };
 
@@ -727,6 +872,8 @@ export const removeChannel = (
   const removed: ChannelsState = {
     ...state,
     channels: state.channels.filter((channel) => channel.id !== channelId),
+    hiddenConversations: state.hiddenConversations.filter((channel) => channel.id !== channelId),
+    unlistedIds: state.unlistedIds.filter((id) => id !== channelId),
     load: undefined,
     people: state.people?.channelId === channelId ? null : state.people,
     viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,
@@ -760,41 +907,19 @@ export const setPeople = (
   ),
 });
 
-/** The remembered choice of the target's workspace, if any. */
-const rememberedFor = (state: ChannelsState) =>
-  state.remembered.find(
-    (entry) =>
-      entry.accountId === state.target?.accountId &&
-      entry.workspaceId === state.target?.workspaceId,
-  )?.channelId;
-
 /**
- * The channel on screen: the one being viewed, else the remembered one if
- * the person is still in it, else "general", else the first, else `null`.
+ * Whether `channelId` is one of the person's conversations, as far as the
+ * lists know: in the list, hidden, or being viewed.
  */
-export const selectedChannelId = (state: ChannelsState): string | null => {
-  if (state.viewedChannel !== null) {
-    return state.viewedChannel.id;
-  }
-  const remembered = rememberedFor(state);
-  const chosen =
-    state.channels.find((channel) => channel.id === remembered) ??
-    state.channels.find((channel) => channel.isGeneral) ??
-    state.channels[0];
-  return chosen?.id ?? null;
+export const isConversation = (state: ChannelsState, channelId: string) => {
+  const channel = channelOf(state, channelId);
+  return channel !== undefined && channel.conversation !== null;
 };
-
-/** Whether the person is in `channelId`, as far as the list knows. */
-export const isListed = (state: ChannelsState, channelId: string) =>
-  state.channels.some((channel) => channel.id === channelId);
-
-/** Whether `channelId` is one of the person's conversations, as far as the list knows. */
-export const isConversation = (state: ChannelsState, channelId: string) =>
-  state.channels.some((channel) => channel.id === channelId && channel.conversation !== null);
 
 /** The channel `channelId` as the lists know it, if they do. */
 const channelOf = (state: ChannelsState, channelId: string) =>
   state.channels.find((channel) => channel.id === channelId) ??
+  state.hiddenConversations.find((channel) => channel.id === channelId) ??
   state.browse?.channels.find((channel) => channel.id === channelId) ??
   (state.viewedChannel?.id === channelId ? state.viewedChannel : undefined);
 
@@ -838,75 +963,6 @@ export const placeNameOf = (
 };
 
 /**
- * The remembered choices with `choice` first, in place of its workspace's
- * earlier one, keeping at most {@link maxRememberedChannels}.
- */
-export const rememberChannel = (
-  remembered: ReadonlyArray<RememberedChannel>,
-  choice: RememberedChannel,
-): ReadonlyArray<RememberedChannel> =>
-  [
-    choice,
-    ...remembered.filter(
-      (entry) => entry.accountId !== choice.accountId || entry.workspaceId !== choice.workspaceId,
-    ),
-  ].slice(0, maxRememberedChannels);
-
-/**
- * The state with `choice` remembered as the person's choice in its
- * workspace, and no channel viewed any more: what choosing, creating or
- * joining a channel does.
- */
-export const rememberChoice = (state: ChannelsState, choice: RememberedChannel): ChannelsState => ({
-  ...state,
-  remembered: rememberChannel(state.remembered, choice),
-  viewedChannel: null,
-});
-
-/**
- * Starts viewing `channelId`, a public channel the loaded Browse list shows
- * and the person is not in. Returns `undefined` for any other channel: the
- * window asked for something it does not offer.
- */
-export const startViewingChannel = (
-  state: ChannelsState,
-  channelId: string,
-): ChannelsState | undefined => {
-  const channel = state.browse?.channels.find((candidate) => candidate.id === channelId);
-  if (
-    state.target === undefined ||
-    channel === undefined ||
-    channel.visibility !== "public" ||
-    channel.isInChannel ||
-    isListed(state, channelId)
-  ) {
-    return undefined;
-  }
-  return { ...state, viewedChannel: channel };
-};
-
-/**
- * When a load shows the person is now in the channel being viewed (they
- * joined it elsewhere), it stops being viewed and becomes their remembered
- * choice, as a join would make it, so it stays on screen. Returns the
- * remembered choices to write, or `undefined` when nothing changed.
- */
-export const adoptViewedChannel = (
-  state: ChannelsState,
-): readonly [ReadonlyArray<RememberedChannel> | undefined, ChannelsState] => {
-  const { target, viewedChannel } = state;
-  if (target === undefined || viewedChannel === null || !isListed(state, viewedChannel.id)) {
-    return [undefined, state];
-  }
-  const next = rememberChoice(state, {
-    accountId: target.accountId,
-    workspaceId: target.workspaceId,
-    channelId: viewedChannel.id,
-  });
-  return [next.remembered, next];
-};
-
-/**
  * The channel on screen, with the token to read it with. `Messages` keeps
  * it as the channel its messages are for.
  */
@@ -947,6 +1003,7 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
     workspaceId: target.workspaceId,
     status: state.status,
     channels: state.channels,
+    hiddenConversations: state.hiddenConversations,
     selectedChannelId: selectedChannelId(state),
     viewedChannel: state.viewedChannel,
     people:

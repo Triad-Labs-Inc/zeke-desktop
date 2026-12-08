@@ -1323,7 +1323,7 @@ describe("What the room says", () => {
   );
 
   it.effect(
-    "brings a conversation someone else started into the list at its first message, and moves it up without a load after that",
+    "brings a conversation someone else started into the list at its first message, then moves it up at once and loads the list once for its preview",
     () =>
       Effect.gen(function* () {
         const { world, liveWorld, room, engine, general, messageRoutes, routes } = adaWorld();
@@ -1332,10 +1332,8 @@ describe("What the room says", () => {
           world.server.requests.filter(
             (request) => request.method === "GET" && request.path === channelsPath,
           ).length;
-        const [view, afterChannelMessage, afterConversationMessage, before, after] = yield* run(
-          world,
-          liveWorld,
-          () =>
+        const [view, afterChannelMessage, afterConversationMessage, before, after, preview] =
+          yield* run(world, liveWorld, () =>
             Effect.gen(function* () {
               yield* settleALot;
               const socket = room.openSockets(engine)[0];
@@ -1355,30 +1353,100 @@ describe("What the room says", () => {
                 (current.workspace?.channels ?? []).some((channel) => channel.id === started.id),
               );
               yield* settleALot;
-              const entryOf = (current: ChannelsView) =>
+              const conversationOf = (current: ChannelsView) =>
                 current.workspace?.channels.find((channel) => channel.id === started.id)
-                  ?.conversation?.lastEntryAt;
-              const entryBefore = entryOf(listed);
+                  ?.conversation;
+              const entryBefore = conversationOf(listed)?.lastEntryAt;
               // A message in a conversation of the list moves it to the
-              // top here, with no load of the list.
+              // top here at once, and one load brings its words.
               const listedLoads = loads();
               messageRoutes.post(started, grace, "Again");
               socket?.notify({ _tag: "ChannelMessage", channelId: started.id, sequence: 2 });
-              const bumped = yield* waitForChannels((current) => entryOf(current) !== entryBefore);
+              const bumped = yield* waitForChannels(
+                (current) => conversationOf(current)?.lastEntryPreview?.text === "Again",
+              );
               yield* settleALot;
               return [
                 listed,
                 afterChannel,
                 loads() - listedLoads,
                 entryBefore,
-                entryOf(bumped),
+                conversationOf(bumped)?.lastEntryAt,
+                conversationOf(bumped)?.lastEntryPreview,
               ] as const;
             }),
-        );
+          );
         assert.isNotNull(view.workspace);
         assert.strictEqual(afterChannelMessage, 0);
-        assert.strictEqual(afterConversationMessage, 0);
+        assert.strictEqual(afterConversationMessage, 1);
         assert.notDeepEqual(after, before);
+        assert.deepStrictEqual(preview, {
+          kind: "message",
+          text: "Again",
+          authorName: grace.name,
+          isSelf: false,
+        });
+      }),
+  );
+
+  it.effect(
+    "loads the list again when a conversation's message is edited or deleted, never for a reaction, so its preview never keeps old words",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine, messageRoutes, routes } = adaWorld();
+        const channelsPath = `/api/workspaces/${engine}/channels`;
+        const loads = () =>
+          world.server.requests.filter(
+            (request) => request.method === "GET" && request.path === channelsPath,
+          ).length;
+        const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+        const last = messageRoutes.post(withGrace, grace, "Meet at noon");
+        const previewOf = (current: ChannelsView) =>
+          current.workspace?.channels.find((channel) => channel.id === withGrace.id)?.conversation
+            ?.lastEntryPreview?.text;
+        const [listed, edited, deleted, reactionLoads] = yield* run(world, liveWorld, () =>
+          Effect.gen(function* () {
+            const first = yield* waitForChannels(
+              (current) => previewOf(current) === "Meet at noon",
+            );
+            yield* settleALot;
+            const socket = room.openSockets(engine)[0];
+            messageRoutes.edit(last, "Meet at one");
+            socket?.notify({
+              _tag: "MessagesChanged",
+              channelId: withGrace.id,
+              change: messageRoutes.latestChangeOf(withGrace.id),
+            });
+            const afterEdit = yield* waitForChannels(
+              (current) => previewOf(current) === "Meet at one",
+            );
+            yield* settleALot;
+            messageRoutes.remove(last);
+            socket?.notify({
+              _tag: "MessagesChanged",
+              channelId: withGrace.id,
+              change: messageRoutes.latestChangeOf(withGrace.id),
+              deletedSequence: last.sequence,
+            });
+            const afterDelete = yield* waitForChannels(
+              (current) => previewOf(current) === "Message deleted",
+            );
+            yield* settleALot;
+            const beforeReaction = loads();
+            socket?.notify({
+              _tag: "MessagesChanged",
+              channelId: withGrace.id,
+              change: messageRoutes.latestChangeOf(withGrace.id) + 1,
+              reactionOnly: true,
+            });
+            yield* settleALot;
+            return [first, afterEdit, afterDelete, loads() - beforeReaction] as const;
+          }),
+        );
+        assert.strictEqual(previewOf(listed), "Meet at noon");
+        assert.strictEqual(previewOf(edited), "Meet at one");
+        assert.strictEqual(previewOf(deleted), "Message deleted");
+        assert.strictEqual(reactionLoads, 0);
       }),
   );
 

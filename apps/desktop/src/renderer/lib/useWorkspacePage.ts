@@ -21,6 +21,7 @@ import {
 import {
   type ChannelsController,
   channelsOf,
+  knownChannelOf,
   selectedChannelOf,
   type WorkspaceChannels,
 } from "./useChannels.ts";
@@ -78,8 +79,15 @@ function screenOf(shown: WorkspaceChannels | undefined): Screen {
     channels: {
       selectedChannelId: shown.selectedChannelId,
       selectedIsConversation: selected !== undefined && isConversation(selected),
+      // The direct messages hidden from Home are selected too, from the DMs list.
       listed:
-        shown.status === "loaded" ? new Set(shown.channels.map((channel) => channel.id)) : null,
+        shown.status === "loaded"
+          ? new Set(
+              [...shown.channels, ...(shown.hiddenConversations ?? [])].map(
+                (channel) => channel.id,
+              ),
+            )
+          : null,
     },
   };
 }
@@ -194,7 +202,7 @@ export function useWorkspacePage(
     if (channelId === undefined) {
       return "dms";
     }
-    const channel = shown?.channels.find((candidate) => candidate.id === channelId);
+    const channel = knownChannelOf(shown, channelId);
     return channel !== undefined && isConversation(channel) ? "dms" : "home";
   };
 

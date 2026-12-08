@@ -45,6 +45,12 @@ interface PendingRemovals {
    * noted by `saveChannels` before it writes, as for the workspaces.
    */
   readonly keepOnly: Map<string, ReadonlySet<string>>;
+  /**
+   * The only hidden conversations to keep, by workspace: the server's
+   * conversations out of the list, from `keepOnlyChannels`. A channel
+   * list's save replaces them itself.
+   */
+  readonly keepOnlyHidden: Map<string, ReadonlySet<string>>;
   /** Removed rows may still be in the write-ahead log: truncate it. */
   checkpoint: boolean;
 }
@@ -70,6 +76,7 @@ export const makePendingRemovals = () => {
       workspaces: new Set(),
       channels: new Map(),
       keepOnly: new Map(),
+      keepOnlyHidden: new Map(),
       checkpoint: false,
     };
     pending.set(accountId, created);
@@ -109,12 +116,21 @@ export const makePendingRemovals = () => {
       }
     },
 
-    /** As {@link noteWorkspaceList}, for the list of a workspace's channels. */
-    noteChannelList: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+    /** As {@link noteWorkspaceList}, for the list of a workspace's channels and hidden DMs. */
+    noteChannelList: (
+      accountId: string,
+      workspaceId: string,
+      kept: ReadonlySet<string>,
+      keptHidden: ReadonlySet<string>,
+    ) => {
       const removals = of(accountId);
       removals.keepOnly.set(workspaceId, kept);
+      removals.keepOnlyHidden.set(workspaceId, keptHidden);
       const removedHere = removals.channels.get(workspaceId);
       for (const channelId of kept) {
+        removedHere?.delete(channelId);
+      }
+      for (const channelId of keptHidden) {
         removedHere?.delete(channelId);
       }
       if (removedHere?.size === 0) {
@@ -122,8 +138,13 @@ export const makePendingRemovals = () => {
       }
     },
 
-    /** As {@link workspaceListSaved}, for the list of a workspace's channels. */
-    channelListSaved: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+    /** As {@link workspaceListSaved}, for the list of a workspace's channels and hidden DMs. */
+    channelListSaved: (
+      accountId: string,
+      workspaceId: string,
+      kept: ReadonlySet<string>,
+      keptHidden: ReadonlySet<string>,
+    ) => {
       const removals = pending.get(accountId);
       if (removals === undefined) {
         return;
@@ -132,11 +153,29 @@ export const makePendingRemovals = () => {
       if (removals.keepOnly.get(workspaceId) === kept) {
         removals.keepOnly.delete(workspaceId);
       }
+      if (removals.keepOnlyHidden.get(workspaceId) === keptHidden) {
+        removals.keepOnlyHidden.delete(workspaceId);
+      }
     },
 
-    /** Notes the removal of every channel of the workspace but `kept` (`keepOnlyChannels`). */
-    keepOnlyChannels: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
-      of(accountId).keepOnly.set(workspaceId, kept);
+    /**
+     * Notes the removal of every channel of the workspace but `kept`, and,
+     * with `keptHidden`, of every hidden conversation but those
+     * (`keepOnlyChannels`).
+     */
+    keepOnlyChannels: (
+      accountId: string,
+      workspaceId: string,
+      kept: ReadonlySet<string>,
+      keptHidden?: ReadonlySet<string>,
+    ) => {
+      const removals = of(accountId);
+      removals.keepOnly.set(workspaceId, kept);
+      if (keptHidden === undefined) {
+        removals.keepOnlyHidden.delete(workspaceId);
+      } else {
+        removals.keepOnlyHidden.set(workspaceId, keptHidden);
+      }
     },
 
     /** Notes the removal of a channel. */
@@ -207,6 +246,30 @@ export const makePendingRemovals = () => {
     },
 
     /**
+     * Whether a pending removal names the workspace, the hidden
+     * conversation `channelId` in it, or a list of the hidden
+     * conversations to keep that leaves it out. A pending list of the
+     * channels to keep does not: a hidden conversation is never in it.
+     */
+    isHiddenConversationGone: (accountId: string, workspaceId: string, channelId: string) => {
+      const removals = pending.get(accountId);
+      if (removals === undefined) {
+        return false;
+      }
+      if (
+        removals.workspaces.has(workspaceId) ||
+        (removals.keepOnlyWorkspaces !== undefined && !removals.keepOnlyWorkspaces.has(workspaceId))
+      ) {
+        return true;
+      }
+      const keptHidden = removals.keepOnlyHidden.get(workspaceId);
+      return (
+        removals.channels.get(workspaceId)?.has(channelId) === true ||
+        (keptHidden !== undefined && !keptHidden.has(channelId))
+      );
+    },
+
+    /**
      * Does the account's pending removals, each in its own transaction,
      * and forgets each once done. Throws at the first that fails; the
      * rest stay pending. Sets `outcome.removed` when one took rows away,
@@ -245,10 +308,18 @@ export const makePendingRemovals = () => {
         removals.channels.delete(workspaceId);
       }
       for (const [workspaceId, channelIds] of removals.keepOnly) {
-        if (database.keepOnlyChannels(workspaceId, Array.from(channelIds))) {
+        const hiddenIds = removals.keepOnlyHidden.get(workspaceId);
+        if (
+          database.keepOnlyChannels(
+            workspaceId,
+            Array.from(channelIds),
+            hiddenIds === undefined ? undefined : Array.from(hiddenIds),
+          )
+        ) {
           removed();
         }
         removals.keepOnly.delete(workspaceId);
+        removals.keepOnlyHidden.delete(workspaceId);
       }
     },
   };

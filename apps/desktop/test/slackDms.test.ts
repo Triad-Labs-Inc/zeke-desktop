@@ -582,7 +582,7 @@ describe("SQLite cache layout 21 (only_in_zeke & synced DM ConversationView)", (
     const file = prepareCacheFile(folder, cacheFileName(accountId));
     const seed = openCacheDatabase(file);
     seed.replaceWorkspaces([{ id: workspaceId, name: "Analytical Engine", role: "owner" }]);
-    seed.replaceChannels(workspaceId, [sampleSyncedDm()]);
+    seed.replaceChannels(workspaceId, [sampleSyncedDm()], []);
     const { onlyInZeke: _omitted, ...existing } = sampleMessage({ text: "Pre-migration message" });
     seed.saveMessages(
       workspaceId,
@@ -625,7 +625,7 @@ describe("SQLite cache layout 21 (only_in_zeke & synced DM ConversationView)", (
     const file = prepareCacheFile(folder, cacheFileName(accountId));
     const cache1 = openCacheDatabase(file);
     cache1.replaceWorkspaces([{ id: workspaceId, name: "Analytical Engine", role: "owner" }]);
-    cache1.replaceChannels(workspaceId, [sampleSyncedDm()]);
+    cache1.replaceChannels(workspaceId, [sampleSyncedDm()], []);
     cache1.saveMessages(
       workspaceId,
       dmId,
@@ -662,7 +662,7 @@ describe("SQLite cache layout 21 (only_in_zeke & synced DM ConversationView)", (
     const file = prepareCacheFile(folder, cacheFileName(accountId));
     const cache = openCacheDatabase(file);
     cache.replaceWorkspaces([{ id: workspaceId, name: "Analytical Engine", role: "owner" }]);
-    cache.replaceChannels(workspaceId, [sampleSyncedDm()]);
+    cache.replaceChannels(workspaceId, [sampleSyncedDm()], []);
     const marked = sampleMessage();
     cache.saveMessages(
       workspaceId,
@@ -702,7 +702,7 @@ describe("SQLite cache layout 21 (only_in_zeke & synced DM ConversationView)", (
     const file = prepareCacheFile(folder, cacheFileName(accountId));
     const cache = openCacheDatabase(file);
     cache.replaceWorkspaces([{ id: workspaceId, name: "Analytical Engine", role: "owner" }]);
-    cache.replaceChannels(workspaceId, [sampleSyncedDm()]);
+    cache.replaceChannels(workspaceId, [sampleSyncedDm()], []);
     const marked = sampleMessage();
     cache.saveMessages(
       workspaceId,

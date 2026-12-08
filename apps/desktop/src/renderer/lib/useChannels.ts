@@ -65,6 +65,25 @@ export function selectedChannelOf(shown: WorkspaceChannels | undefined): Channel
 }
 
 /**
+ * A channel the window knows by `channelId`: listed, a direct message
+ * hidden from Home (the DMs list shows those), or the one viewed without
+ * being listed.
+ */
+export function knownChannelOf(
+  shown: WorkspaceChannels | undefined,
+  channelId: string,
+): ChannelEntry | undefined {
+  if (shown === undefined) {
+    return undefined;
+  }
+  return (
+    shown.channels.find((channel) => channel.id === channelId) ??
+    shown.hiddenConversations?.find((channel) => channel.id === channelId) ??
+    (shown.viewedChannel?.id === channelId ? shown.viewedChannel : undefined)
+  );
+}
+
+/**
  * What people type, turned into the shape of a channel name as they type:
  * lowercase, with spaces as hyphens. Anything else that does not fit is
  * left for `isChannelName` to point out.

@@ -204,7 +204,7 @@ try {
     ...(hugeCount > 0 ? [{ id: hugeWorkspaceId, name: "Huge", role: "member" as const }] : []),
   ]);
   for (let workspace = 0; workspace < workspaceCount; workspace += 1) {
-    database.replaceChannels(workspaceIdOf(workspace), channelsOfWorkspace(workspace));
+    database.replaceChannels(workspaceIdOf(workspace), channelsOfWorkspace(workspace), []);
   }
 
   console.log(
@@ -226,7 +226,7 @@ try {
 
   if (hugeCount > 0) {
     console.log(`Building one channel of ${hugeCount.toLocaleString("en")} messages in one run…`);
-    database.replaceChannels(hugeWorkspaceId, [channelOf(hugeChannelId, "huge", true)]);
+    database.replaceChannels(hugeWorkspaceId, [channelOf(hugeChannelId, "huge", true)], []);
     const hugeStart = performance.now();
     // Saved a page at a time, as scrolling or catching up would, so the
     // last pages are saved onto a run of nearly the whole channel.
@@ -353,7 +353,11 @@ try {
       ...database.workspaces(),
       { id: threadsWorkspaceId, name: "Threads", role: "member" },
     ]);
-    database.replaceChannels(threadsWorkspaceId, [channelOf(threadsChannelId, "threads", true)]);
+    database.replaceChannels(
+      threadsWorkspaceId,
+      [channelOf(threadsChannelId, "threads", true)],
+      [],
+    );
     const parentCount = Math.min(1000, repliesCount);
     const parents = Array.from({ length: parentCount }, (_, index) =>
       messageOf(threadsChannelId, index + 1),
@@ -621,6 +625,7 @@ try {
     database.replaceChannels(
       workspaceIdOf(workspace),
       channelsOfWorkspace(workspace).filter((_, index) => index !== run + 1),
+      [],
     );
   });
   record(
@@ -656,6 +661,7 @@ try {
     database.replaceChannels(
       workspaceIdOf(workspace),
       channelsOfWorkspace(workspace).filter((_, index) => index !== 50 + run),
+      [],
     );
     while (database.deleteDroppedChunk()) {
       // Drained untimed: only the checkpoint is measured here.

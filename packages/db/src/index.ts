@@ -110,7 +110,9 @@ export {
 export {
   addConversationPeople,
   type ConversationCandidateDetails,
+  type ConversationDirectory,
   ConversationHistoryTooLong,
+  type ConversationLastEntryPreviewDetails,
   ConversationNotAllowed,
   type ConversationOfMember,
   type ConversationPersonDetails,
@@ -120,6 +122,7 @@ export {
   findConversation,
   hideConversation,
   listConversationCandidates,
+  listConversationDirectory,
   listConversationsOf,
   listUnlistedConversationIds,
   type PeopleAddedToConversation,

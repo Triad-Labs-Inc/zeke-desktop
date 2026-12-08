@@ -153,6 +153,17 @@ const cutoffOfColumn = (choice: SQL) =>
 const keepOf = (channel: SQL, workspace: SQL) =>
   sql`coalesce(${channel}.message_retention, ${workspace}.message_retention, 'forever')`;
 
+/**
+ * The cutoff now of the outer query's `channels` row, with its
+ * `workspaces` row joined: Postgres' `now()` stepped back by what the
+ * channel keeps (its own choice, else its workspace's), or null when it
+ * keeps everything. For a read that must never show an expired message
+ * the sweep has not reached yet (the DMs list's previews).
+ */
+export const joinedChannelCutoff = sql`(${cutoffOfColumn(
+  sql`coalesce(${channels.messageRetention}, ${workspaces.messageRetention}, 'forever')`,
+)})`;
+
 /** A choice read back from Postgres: one of the list, or `forever` for anything else. */
 const choiceOf = (value: unknown): RetentionChoice =>
   isRetentionChoice(value) ? value : retentionForever;

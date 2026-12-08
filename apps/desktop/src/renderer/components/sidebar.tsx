@@ -13,7 +13,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useId, useState } from "react";
-import { conversationsIn, isConversation } from "../lib/conversations.ts";
+import { isConversation } from "../lib/conversations.ts";
 import { useSidebarPreferences, type SidebarPreferences } from "../lib/sidebarPreferences.ts";
 import {
   type RowUnread,
@@ -36,6 +36,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
+import { DmsDirectory } from "./dms-directory.tsx";
 import { ChannelLabel, CreateChannelButton } from "./channels.tsx";
 import {
   ConversationLabel,
@@ -81,6 +82,14 @@ export const pageButtonClass = cn(
 export const sidebarColumnClass =
   "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
 
+/**
+ * The column in the DMs place, where the list of direct messages
+ * (`DmsDirectory`) takes the sidebar's place: 320 wide, with no resize and
+ * its own padding.
+ */
+export const dmsColumnClass =
+  "relative flex w-80 shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar pb-3.5";
+
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
 export const sidebarBodyClass =
   "flex min-h-0 flex-1 flex-col gap-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
@@ -102,8 +111,8 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
  * its owner, then the rail's place. In Home: Chats | Threads, the view
  * menu ("View options") and New message, then Members and four sections
  * that collapse (Shared channels, Favorites, Channels, Direct messages;
- * see `sidebarSections.ts` for what goes where). In DMs: every direct
- * message. An unread row's name is semibold, and a count shows beside it
+ * see `sidebarSections.ts` for what goes where). In DMs, the list of
+ * direct messages (`DmsDirectory`) in place of all of it. An unread row's name is semibold, and a count shows beside it
  * as `ChannelLabel` and `ConversationLabel` say; a muted one is grey.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
  * connection has been down for more than a moment. When Rename's dialog
@@ -143,6 +152,31 @@ export function Sidebar({
   const reconnecting =
     selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
+  const reconnectingLine = reconnecting ? (
+    <p role="status" className="mt-auto px-2 text-[13px]/4 text-muted-foreground">
+      Reconnecting…
+    </p>
+  ) : null;
+  if (selected !== undefined && pages.place === "dms") {
+    return (
+      <aside
+        ref={sidebar}
+        hidden={hidden}
+        aria-label="Workspace"
+        tabIndex={-1}
+        className={cn(sidebarBodyClass, "gap-2")}
+      >
+        <DmsDirectory
+          entry={selected}
+          channels={channels}
+          pages={pages}
+          live={live}
+          unread={unread}
+        />
+        {reconnectingLine === null ? null : <div className="px-2">{reconnectingLine}</div>}
+      </aside>
+    );
+  }
   return (
     <aside
       ref={sidebar}
@@ -168,17 +202,7 @@ export function Sidebar({
           focusWhenGone={() => sidebar.current}
         />
       </div>
-      {selected === undefined ? null : pages.place === "dms" ? (
-        <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
-          <AllConversations
-            entry={selected}
-            channels={channels}
-            pages={pages}
-            live={live}
-            unread={unread}
-          />
-        </nav>
-      ) : (
+      {selected === undefined ? null : (
         <HomeSidebar
           entry={selected}
           channels={channels}
@@ -189,11 +213,7 @@ export function Sidebar({
           canCreateSharedChannel={canCreateSharedChannel}
         />
       )}
-      {reconnecting ? (
-        <p role="status" className="mt-auto px-2 text-[13px]/4 text-muted-foreground">
-          Reconnecting…
-        </p>
-      ) : null}
+      {reconnectingLine}
     </aside>
   );
 }
@@ -550,55 +570,6 @@ function SidebarSectionView({
         </div>
         <CollapsiblePanel>{children(headingId)}</CollapsiblePanel>
       </Collapsible>
-    </section>
-  );
-}
-
-/**
- * The DMs place's list: every direct message in the list's order, the
- * notes first, each with the hover × that hides it. While the channels
- * load it lists nothing.
- */
-function AllConversations({
-  entry,
-  channels,
-  pages,
-  live,
-  unread,
-}: {
-  entry: AccountWorkspace;
-  channels: ChannelsController;
-  pages: WorkspacePageController;
-  live: LiveViewEncoded | undefined;
-  unread: UnreadViewEncoded | undefined;
-}) {
-  const headingId = useId();
-  const shown = channelsOf(channels, entry);
-  const conversations = conversationsIn(shown?.channels ?? []);
-  const shownLive = liveOf(live, entry);
-  const context: RowContext = {
-    entry,
-    channels,
-    pages,
-    shown,
-    unreadOf: rowUnreadsIn(unread, { accountId: entry.accountId, workspaceId: entry.workspace.id }),
-    presenceOf: (userId) => presenceOf(shownLive, userId),
-  };
-  return (
-    <section aria-labelledby={headingId} className="flex flex-col">
-      <div className="flex items-center gap-0.5 px-2 pt-3 pb-1.5">
-        <h3 id={headingId} className={cn("min-w-0 flex-1", sectionHeadingClass)}>
-          Direct messages
-        </h3>
-        <NewMessageButton entry={entry} channels={channels} pages={pages} />
-      </div>
-      {conversations.length === 0 ? null : (
-        <ul aria-labelledby={headingId} className="flex flex-col gap-0.5">
-          {conversations.map((conversation) => (
-            <SidebarRow key={conversation.id} channel={conversation} context={context} />
-          ))}
-        </ul>
-      )}
     </section>
   );
 }

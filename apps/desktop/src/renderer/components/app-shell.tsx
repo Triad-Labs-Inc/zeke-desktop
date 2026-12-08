@@ -34,7 +34,7 @@ import { Onboarding } from "./onboarding.tsx";
 import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
-import { Sidebar, sidebarColumnClass } from "./sidebar.tsx";
+import { dmsColumnClass, Sidebar, sidebarColumnClass } from "./sidebar.tsx";
 import { TitleBar } from "./title-bar.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
 import { UpdateReady } from "./update-ready.tsx";
@@ -89,6 +89,9 @@ export function AppShell() {
   const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
+  // In DMs the list of direct messages takes the sidebar's column, at its
+  // own width; Home and Settings keep the width the person dragged to.
+  const dmsColumn = !settingsOpen && selectedEntry !== undefined && pages.place === "dms";
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
   // Once an invite is active (pasted or from a link), clear the paste-form
@@ -190,7 +193,10 @@ export function AppShell() {
             }}
             onWorkspaceChosen={freshSignIn.dismiss}
           />
-          <div className={sidebarColumnClass} style={{ width: sidebarWidth.width }}>
+          <div
+            className={dmsColumn ? dmsColumnClass : sidebarColumnClass}
+            style={dmsColumn ? undefined : { width: sidebarWidth.width }}
+          >
             <Sidebar
               ref={workspaceSidebar}
               hidden={settingsOpen}
@@ -209,13 +215,15 @@ export function AppShell() {
                 updates={updates}
               />
             ) : null}
-            <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
-            <UpdatedNotice
-              releaseNotes={releaseNotes}
-              updates={updates}
-              onSeeWhatsNew={() => settings.open("updates", "release-notes")}
-            />
-            <SidebarResizer sidebar={sidebarWidth} />
+            <div className={dmsColumn ? "flex flex-col gap-4 px-2 empty:hidden" : "contents"}>
+              <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
+              <UpdatedNotice
+                releaseNotes={releaseNotes}
+                updates={updates}
+                onSeeWhatsNew={() => settings.open("updates", "release-notes")}
+              />
+            </div>
+            {dmsColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
           </div>
           <div hidden={settingsOpen} className="flex min-w-0 flex-1">
             {/* Its own state, so an upload's progress renders only the message boxes. */}

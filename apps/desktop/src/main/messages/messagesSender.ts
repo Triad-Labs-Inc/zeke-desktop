@@ -199,8 +199,9 @@ export const makeMessagesSender = (deps: {
           } else {
             yield* sendControl.recordSaved(key, entry, session.token, message, latestPosition);
             // A conversation moves to the top of the list at once, as for
-            // anyone's message (`Channels.bumpConversation`).
-            yield* channels.bumpConversation(key, message.sequence);
+            // anyone's message, with this message's preview
+            // (`Channels.bumpConversation`).
+            yield* channels.bumpConversation(key, message.sequence, message);
           }
           // Sends work in the workspace: a pause there ends, and its tries'
           // count starts again.

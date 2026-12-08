@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   chmodSync,
   existsSync,
@@ -16,6 +17,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
+import { retentionPositionBelow } from "../src/main/cache/retentionRuns.ts";
 import {
   classifyCacheFailure,
   describeCacheError,
@@ -44,6 +46,7 @@ import {
   removeCacheFolders,
   stretchOf,
   spanOf,
+  toLayout24,
 } from "./cacheFakes.ts";
 
 /**
@@ -156,8 +159,9 @@ const seed = (cache: Cache["Service"]) =>
       engine,
       [channel(generalId, "general"), channel(designId, "design")],
       [],
+      [],
     );
-    yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")], []);
+    yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")], [], []);
   });
 
 /** Opens an account's file directly, to look at what is on the disk. */
@@ -401,13 +405,13 @@ describe("cleaning up", () => {
           );
 
           // A channel list without general drops its messages.
-          yield* cache.saveChannels(ada, engine, [channel(designId, "design")], []);
+          yield* cache.saveChannels(ada, engine, [channel(designId, "design")], [], []);
           assert.deepStrictEqual(
             cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
             [],
           );
           // Back in the list, it starts afresh.
-          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], []);
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], [], []);
           assert.deepStrictEqual(
             cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
             [],
@@ -420,7 +424,7 @@ describe("cleaning up", () => {
             [],
           );
           // A channel list for a workspace that is gone writes nothing.
-          yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")], []);
+          yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")], [], []);
           assert.deepStrictEqual(yield* cache.channels(ada, compilers), []);
 
           // A workspace list without engine takes everything of it.
@@ -480,7 +484,7 @@ describe("cleaning up", () => {
       const filePath = prepareCacheFile(folder, cacheFileName(ada));
       const database = openCacheDatabase(filePath);
       database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-      database.replaceChannels(engine, [channel(generalId, "general")]);
+      database.replaceChannels(engine, [channel(generalId, "general")], []);
       database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 2500)));
       database.forgetChannel(engine, generalId);
       database.close();
@@ -672,7 +676,7 @@ describe("the run rule", () => {
         const random = randomSource(scenario + 1);
         // Each scenario has its own channel, so they cannot interfere.
         const channelId = uuid(20, scenario);
-        database.replaceChannels(engine, [channel(channelId, `c${scenario}`)]);
+        database.replaceChannels(engine, [channel(channelId, `c${scenario}`)], []);
         const of = (sequences: ReadonlyArray<number>) =>
           sequences.map((s) => scenarioMessage(channelId, s));
         // The run the cache must hold, kept by the rule alone.
@@ -748,7 +752,7 @@ describe("the run rule", () => {
     const folder = makeCacheFolder();
     const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-    database.replaceChannels(engine, [channel(generalId, "general")]);
+    database.replaceChannels(engine, [channel(generalId, "general")], []);
     const run = () => sequencesOf(cachedMessages(database.newestMessages(engine, generalId, 1000)));
     assert.strictEqual(
       database.saveMessages(engine, generalId, stretchOf(range(generalId, 10, 12))),
@@ -786,7 +790,11 @@ describe("saving lists", () => {
     const folder = makeCacheFolder();
     const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
     database.replaceWorkspaces([workspace(engine, "Analytical Engine"), workspace(compilers, "C")]);
-    database.replaceChannels(engine, [channel(generalId, "general"), channel(designId, "design")]);
+    database.replaceChannels(
+      engine,
+      [channel(generalId, "general"), channel(designId, "design")],
+      [],
+    );
     database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 3)));
     const rowIds = () => {
       const raw = rawFile(folder);
@@ -802,7 +810,11 @@ describe("saving lists", () => {
     const before = rowIds();
     // The same lists again, one renamed: every row stays where it was.
     database.replaceWorkspaces([workspace(engine, "Engine"), workspace(compilers, "C")]);
-    database.replaceChannels(engine, [channel(generalId, "general"), channel(designId, "ideas")]);
+    database.replaceChannels(
+      engine,
+      [channel(generalId, "general"), channel(designId, "ideas")],
+      [],
+    );
     assert.deepStrictEqual(rowIds(), before);
     assert.deepStrictEqual(
       database.workspaces().map((entry) => entry.name),
@@ -817,8 +829,8 @@ describe("saving lists", () => {
       [1, 2, 3],
     );
     // A list without one deletes that one only, and says so.
-    assert.isTrue(database.replaceChannels(engine, [channel(generalId, "general")]));
-    assert.isFalse(database.replaceChannels(engine, [channel(generalId, "general")]));
+    assert.isTrue(database.replaceChannels(engine, [channel(generalId, "general")], []));
+    assert.isFalse(database.replaceChannels(engine, [channel(generalId, "general")], []));
     assert.isTrue(database.replaceWorkspaces([workspace(engine, "Engine")]));
     assert.deepStrictEqual(
       rowIds().channels.map((row) => row["channel_id"]),
@@ -831,7 +843,7 @@ describe("saving lists", () => {
     const folder = makeCacheFolder();
     const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-    database.replaceChannels(engine, [channel(generalId, "general")]);
+    database.replaceChannels(engine, [channel(generalId, "general")], []);
     const sent = (sequence: number) =>
       database.saveMessages(engine, generalId, sentStretch(message(generalId, sequence)));
     // No history yet: one message alone is not the channel's history.
@@ -1521,6 +1533,7 @@ describe("keeping only the channels the server listed", () => {
             engine,
             [channel(generalId, "general"), channel(designId, "design")],
             [],
+            [],
           );
           yield* cache.keepOnlyChannels(ada, engine, [generalId], [], stale);
           const afterStale = (yield* cache.channels(ada, engine)).map((entry) => entry.name);
@@ -1576,7 +1589,7 @@ describe("a full disk", () => {
     // A transaction that fills the file: SQLite rolls it back itself.
     const database = openCacheDatabase(filePath, { maxPageCount: 30 });
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-    database.replaceChannels(engine, [channel(generalId, "general")]);
+    database.replaceChannels(engine, [channel(generalId, "general")], []);
     let full: unknown;
     try {
       database.saveMessages(engine, generalId, stretchOf(longMessages(generalId, 1, 200)));
@@ -1724,7 +1737,7 @@ describe("a removal that cannot be done at once", () => {
           yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 1, 3)));
           const other = rawFile(folder);
           other.exec("BEGIN IMMEDIATE");
-          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], []);
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], [], []);
           const whileLocked = {
             channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
             design: cachedMessages(yield* cache.newestMessages(keyOf(designId), 50)),
@@ -1741,6 +1754,7 @@ describe("a removal that cannot be done at once", () => {
             ada,
             engine,
             [channel(generalId, "general"), channel(designId, "design")],
+            [],
             [],
           );
           return {
@@ -1786,6 +1800,7 @@ describe("a removal that cannot be done at once", () => {
             ada,
             engine,
             [channel(generalId, "general"), channel(designId, "design")],
+            [],
             [],
           );
           return {
@@ -2164,7 +2179,7 @@ describe("how a write waits for the disk", () => {
     };
     try {
       database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-      database.replaceChannels(engine, [channel(generalId, "general")]);
+      database.replaceChannels(engine, [channel(generalId, "general")], []);
       database.saveUnsent(unsent(first));
       database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 1)));
       database.setUnsentStatuses([{ ...unsent(first), status: "not-sent", problem: "invalid" }]);
@@ -2309,6 +2324,7 @@ describe("conversations in the cache", () => {
             engine,
             [channel(generalId, "general"), channel(designId, "design"), conversation],
             [],
+            [],
           );
           return yield* cache.channels(ada, engine);
         }),
@@ -2331,7 +2347,13 @@ describe("conversations in the cache", () => {
       yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveChannels(ada, engine, [channel(generalId, "general"), conversation], []);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general"), conversation],
+            [],
+            [],
+          );
           yield* cache.saveMessages(
             key,
             stretchOf([message(conversationId, 1), historyLine(conversationId, 2)]),
@@ -2379,6 +2401,7 @@ describe("conversations in the cache", () => {
               conversation,
               { ...conversation, id: larger, memberCount: 3 },
             ],
+            [],
             [],
           );
           yield* cache.queueUnsent(queued);
@@ -2490,7 +2513,13 @@ describe("conversations in the cache", () => {
       const [listed, queue] = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveChannels(ada, engine, [channel(generalId, "general"), conversation], []);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general"), conversation],
+            [],
+            [],
+          );
           yield* cache.saveMessages(keyOf(conversationId), stretchOf([message(conversationId, 1)]));
           yield* cache.queueUnsent({
             accountId: ada,
@@ -2527,6 +2556,312 @@ describe("conversations in the cache", () => {
         cache.newestMessages(keyOf(conversationId), 10),
       );
       assert.deepStrictEqual(cachedMessages(rows), []);
+    }),
+  );
+});
+
+/** A conversation hidden from Home, as the DMs list caches it. */
+const hiddenConversationView = (id: string, text: string, lastEntryAt: string): ChannelView => ({
+  id,
+  name: "",
+  visibility: "private",
+  isGeneral: false,
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 2,
+  conversation: {
+    people: [
+      { userId: ada, name: "Ada", isYou: true, isInWorkspace: true },
+      { userId: grace, name: "Grace", isYou: false, isInWorkspace: true },
+    ],
+    isNotes: false,
+    lastEntryAt: DateTime.makeUnsafe(lastEntryAt),
+    lastEntryPreview: { kind: "message", text, authorName: "Grace", isSelf: false },
+  },
+});
+
+/** The words of each conversation's preview among `views`. */
+const previews = (views: ReadonlyArray<ChannelView>) =>
+  views.map((view) => view.conversation?.lastEntryPreview?.text);
+
+describe("hidden conversations for the DMs list", () => {
+  const hiddenId = "20000000-0000-4000-8000-000000000009";
+
+  it.effect("round-trips with their previews, and leaves with the workspace or when gone", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const hidden = hiddenConversationView(hiddenId, "see you", "2026-11-02T00:00:00.000Z");
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general")],
+            [hiddenId],
+            [hidden],
+          );
+          assert.deepStrictEqual(yield* cache.hiddenConversations(ada, engine), [hidden]);
+          // Not among the channels, whose list Home shows.
+          assert.deepStrictEqual(
+            (yield* cache.channels(ada, engine)).map((entry) => entry.id),
+            [generalId],
+          );
+          assert.deepStrictEqual(yield* cache.hiddenConversations(ada, compilers), []);
+          yield* cache.forgetChannel(keyOf(hiddenId));
+          assert.deepStrictEqual(yield* cache.hiddenConversations(ada, engine), []);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general")],
+            [hiddenId],
+            [hidden],
+          );
+          yield* cache.saveWorkspaces(ada, [workspace(compilers, "Compilers")]);
+          assert.deepStrictEqual(yield* cache.hiddenConversations(ada, engine), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("counts a preview whose words changed with no newer entry as text put over", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      database.takeTextOverwritten();
+      const at = "2026-11-02T00:00:00.000Z";
+      database.replaceChannels(engine, [hiddenConversationView(hiddenId, "first words", at)], []);
+      assert.isFalse(database.takeTextOverwritten());
+      // A newer message: no older words to clear.
+      const later = "2026-11-03T00:00:00.000Z";
+      database.replaceChannels(
+        engine,
+        [hiddenConversationView(hiddenId, "newer words", later)],
+        [],
+      );
+      assert.isFalse(database.takeTextOverwritten());
+      // The same newest entry with other words: edited or deleted.
+      database.replaceChannels(
+        engine,
+        [],
+        [hiddenConversationView(hiddenId, "Message deleted", later)],
+      );
+      assert.isTrue(database.takeTextOverwritten());
+      database.close();
+    }),
+  );
+
+  it.effect("counts a preview or a hidden conversation that is gone as text to clear", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      database.takeTextOverwritten();
+      const at = "2026-11-02T00:00:00.000Z";
+      const hidden = hiddenConversationView(hiddenId, "secret words", at);
+      database.replaceChannels(engine, [], [hidden]);
+      assert.isFalse(database.takeTextOverwritten());
+      // Its preview went (its last message expired): the old words are to clear.
+      const { lastEntryPreview: _gone, ...withoutPreview } = hidden.conversation ?? {
+        people: [],
+        isNotes: false,
+        lastEntryAt: null,
+      };
+      database.replaceChannels(engine, [], [{ ...hidden, conversation: withoutPreview }]);
+      assert.isTrue(database.takeTextOverwritten());
+      // The hidden row itself goes: so do its people's names.
+      database.replaceChannels(engine, [], []);
+      assert.isTrue(database.takeTextOverwritten());
+      // Forgotten, a hidden row counts as a removal.
+      database.replaceChannels(engine, [], [hidden]);
+      database.takeTextOverwritten();
+      assert.isTrue(database.forgetChannel(engine, hiddenId));
+      assert.isFalse(database.forgetChannel(engine, hiddenId));
+      database.close();
+    }),
+  );
+
+  it.effect(
+    "takes previews past Keep messages off the disk, listed and hidden, and keeps the newer ones",
+    () =>
+      Effect.sync(() => {
+        const folder = makeCacheFolder();
+        const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+        database.replaceWorkspaces([
+          { ...workspace(engine, "Analytical Engine"), messageRetention: "30d" },
+        ]);
+        const listedId = "20000000-0000-4000-8000-000000000010";
+        const freshListedId = "20000000-0000-4000-8000-000000000011";
+        const freshHiddenId = "20000000-0000-4000-8000-000000000012";
+        const old = "2026-09-01T00:00:00.000Z";
+        const fresh = "2026-11-05T00:00:00.000Z";
+        const nowMillis = Date.parse("2026-11-10T00:00:00.000Z");
+        const positionBelow = (keep: RetentionChoice) => retentionPositionBelow(keep, nowMillis);
+        database.replaceChannels(
+          engine,
+          [
+            hiddenConversationView(listedId, "expired listed words", old),
+            hiddenConversationView(freshListedId, "fresh listed words", fresh),
+          ],
+          [
+            hiddenConversationView(hiddenId, "expired hidden words", old),
+            hiddenConversationView(freshHiddenId, "fresh hidden words", fresh),
+          ],
+        );
+        database.takeTextOverwritten();
+
+        // Read before the drop ran: the expired words never show, though
+        // the disk still holds them.
+        assert.deepStrictEqual(previews(database.channels(engine, positionBelow)), [
+          undefined,
+          "fresh listed words",
+        ]);
+        assert.deepStrictEqual(previews(database.hiddenConversations(engine, positionBelow)), [
+          undefined,
+          "fresh hidden words",
+        ]);
+        assert.deepStrictEqual(previews(database.channels(engine)), [
+          "expired listed words",
+          "fresh listed words",
+        ]);
+
+        database.dropRunsPastRetention(engine, positionBelow);
+        // Their words are still in the write-ahead log: it is to be truncated.
+        assert.isTrue(database.takeTextOverwritten());
+        assert.deepStrictEqual(previews(database.channels(engine)), [
+          undefined,
+          "fresh listed words",
+        ]);
+        assert.deepStrictEqual(previews(database.hiddenConversations(engine)), [
+          undefined,
+          "fresh hidden words",
+        ]);
+        // The conversations themselves stay, with their newest entry.
+        assert.deepStrictEqual(
+          database.hiddenConversations(engine).map((view) => view.id),
+          [hiddenId, freshHiddenId],
+        );
+        assert.strictEqual(database.channels(engine)[0]?.conversation?.lastEntryAt?.toJSON(), old);
+        // Nothing left to take: no truncation asked for again.
+        database.dropRunsPastRetention(engine, positionBelow);
+        assert.isFalse(database.takeTextOverwritten());
+        database.close();
+      }),
+  );
+
+  it.effect("keeps every preview of a workspace that keeps messages forever", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      const hidden = hiddenConversationView(hiddenId, "old words", "2020-01-01T00:00:00.000Z");
+      database.replaceChannels(engine, [], [hidden]);
+      database.takeTextOverwritten();
+      const nowMillis = Date.parse("2026-11-10T00:00:00.000Z");
+      const positionBelow = (keep: RetentionChoice) => retentionPositionBelow(keep, nowMillis);
+      assert.deepStrictEqual(database.hiddenConversations(engine, positionBelow), [hidden]);
+      database.dropRunsPastRetention(engine, positionBelow);
+      assert.isFalse(database.takeTextOverwritten());
+      assert.deepStrictEqual(database.hiddenConversations(engine), [hidden]);
+      database.close();
+    }),
+  );
+
+  it.effect(
+    "leaves no expired preview in any file once the drop past Keep messages ran, and none shows meanwhile",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const listedMarker = "zq-expired-listed-preview-61201";
+        const hiddenMarker = "zq-expired-hidden-preview-61202";
+        const listedId = "20000000-0000-4000-8000-000000000010";
+        const old = "2026-09-01T00:00:00.000Z";
+        const nowMillis = Date.parse("2026-11-10T00:00:00.000Z");
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* cache.saveWorkspaces(ada, [
+              { ...workspace(engine, "Analytical Engine"), messageRetention: "30d" },
+            ]);
+            yield* cache.saveChannels(
+              ada,
+              engine,
+              [hiddenConversationView(listedId, listedMarker, old)],
+              [hiddenId],
+              [hiddenConversationView(hiddenId, hiddenMarker, old)],
+            );
+            const raw = rawFile(folder);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            assert.isTrue(markerOnDisk(folder, listedMarker));
+            assert.isTrue(markerOnDisk(folder, hiddenMarker));
+
+            // Offline, past what the workspace keeps: no expired words show.
+            yield* TestClock.setTime(nowMillis);
+            const listed = yield* cache.channels(ada, engine);
+            const hidden = yield* cache.hiddenConversations(ada, engine);
+            assert.isUndefined(listed[0]?.conversation?.lastEntryPreview);
+            assert.isUndefined(hidden[0]?.conversation?.lastEntryPreview);
+            assert.deepStrictEqual(
+              hidden.map((view) => view.id),
+              [hiddenId],
+            );
+
+            yield* cache.dropRunsPastRetention(ada, engine, nowMillis);
+            // The truncation's timer: the words leave the log too.
+            yield* TestClock.adjust("1 second");
+            assert.strictEqual(walSize(folder), 0);
+            assert.isFalse(markerOnDisk(folder, listedMarker));
+            assert.isFalse(markerOnDisk(folder, hiddenMarker));
+          }),
+        );
+        assert.isFalse(markerOnDisk(folder, listedMarker));
+        assert.isFalse(markerOnDisk(folder, hiddenMarker));
+      }),
+  );
+
+  it.effect("keeps only the hidden conversations the server still says are reachable", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      const hidden = hiddenConversationView(hiddenId, "see you", "2026-11-02T00:00:00.000Z");
+      database.replaceChannels(engine, [channel(generalId, "general")], [hidden]);
+      // Without the reachable ones, the hidden conversations stay.
+      assert.isFalse(database.keepOnlyChannels(engine, [generalId]));
+      assert.deepStrictEqual(database.hiddenConversations(engine), [hidden]);
+      assert.isFalse(database.keepOnlyChannels(engine, [generalId], [hiddenId]));
+      assert.deepStrictEqual(database.hiddenConversations(engine), [hidden]);
+      assert.isTrue(database.keepOnlyChannels(engine, [generalId], []));
+      assert.deepStrictEqual(database.hiddenConversations(engine), []);
+      database.close();
+    }),
+  );
+
+  it.effect("brings a file of layout 24 up with no hidden ones, keeping its list", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const filePath = prepareCacheFile(folder, cacheFileName(ada));
+      const before = openCacheDatabase(filePath);
+      before.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      const listed = hiddenConversationView(hiddenId, "see you", "2026-11-02T00:00:00.000Z");
+      before.replaceChannels(engine, [listed], []);
+      before.close();
+      toLayout24(filePath);
+
+      const after = openCacheDatabase(filePath);
+      assert.deepStrictEqual(
+        after.channels(engine).map((entry) => entry.id),
+        [hiddenId],
+      );
+      assert.deepStrictEqual(after.hiddenConversations(engine), []);
+      after.close();
+      const raw = new DatabaseSync(filePath);
+      assert.strictEqual(
+        raw.prepare("PRAGMA user_version").get()?.["user_version"],
+        cacheLayoutVersion,
+      );
+      raw.close();
     }),
   );
 });

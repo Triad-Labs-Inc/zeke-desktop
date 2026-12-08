@@ -120,3 +120,25 @@ export function PresenceDot({ presence }: { presence: Presence | undefined }) {
     </>
   );
 }
+
+/**
+ * A person's presence as a dot on the lower right of a larger avatar, as
+ * the DMs list shows it, ringed in the list's colour. Decoration only:
+ * the row says the presence to screen readers after the name.
+ */
+export function AvatarPresenceDot({ presence }: { presence: Presence | undefined }) {
+  if (presence === undefined) {
+    return null;
+  }
+  return (
+    <span
+      aria-hidden="true"
+      data-presence={presence}
+      title={presenceLabel[presence]}
+      className={cn(
+        "absolute -right-px -bottom-px size-2.5 rounded-full ring-2 ring-sidebar",
+        dotClass[presence],
+      )}
+    />
+  );
+}

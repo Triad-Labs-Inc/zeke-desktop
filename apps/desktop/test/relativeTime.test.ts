@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { relativeTime } from "../src/renderer/lib/relativeTime.ts";
+import { relativeTime, shortRelativeTime } from "../src/renderer/lib/relativeTime.ts";
 
 // Days are this computer's days; fix the zone so "yesterday" holds.
 vi.stubEnv("TZ", "UTC");
@@ -26,5 +26,30 @@ describe("relativeTime", () => {
   it("says yesterday for the day before, then the date", () => {
     expect(relativeTime(hours(30), now)).toBe("yesterday");
     expect(relativeTime(hours(60), now)).toBe("on 23 Nov 2026");
+  });
+});
+
+const days = (count: number) => hours(count * 24);
+
+describe("shortRelativeTime", () => {
+  it("says now under a minute, and for a time ahead of the clock", () => {
+    expect(shortRelativeTime(now, now)).toBe("now");
+    expect(shortRelativeTime(now - 59_999, now)).toBe("now");
+    expect(shortRelativeTime(now + 5_000, now)).toBe("now");
+  });
+
+  it("counts minutes, then hours earlier today", () => {
+    expect(shortRelativeTime(minutes(2), now)).toBe("2m");
+    expect(shortRelativeTime(minutes(59), now)).toBe("59m");
+    expect(shortRelativeTime(hours(3), now)).toBe("3h");
+    expect(shortRelativeTime(hours(12), now)).toBe("12h");
+  });
+
+  it("says Yesterday, then the weekday within a week, then the date", () => {
+    expect(shortRelativeTime(hours(13), now)).toBe("Yesterday");
+    expect(shortRelativeTime(days(2), now)).toBe("Mon");
+    expect(shortRelativeTime(days(6), now)).toBe("Thu");
+    expect(shortRelativeTime(days(7), now)).toBe("Nov 18");
+    expect(shortRelativeTime(days(330), now)).toBe("Dec 30, 2025");
   });
 });
