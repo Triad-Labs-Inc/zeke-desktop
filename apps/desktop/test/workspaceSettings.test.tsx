@@ -335,3 +335,195 @@ describe("Workspace picture in Settings › Workspace", () => {
     expect(within(page).queryByRole("button", { name: "Remove" })).toBeNull();
   });
 });
+
+describe("Workspace name in Settings › Workspace", () => {
+  it("lets an owner edit the name inline with Save or Enter, and disables Save when empty or unchanged", async () => {
+    const renamed: WorkspacesViewEncoded = {
+      ...workspacesAs("owner"),
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [
+            { id: engineId, name: "Babbage Labs", role: "owner" },
+            { id: otherId, name: "Difference Engine", role: "member" },
+          ],
+        },
+      ],
+    };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("owner"),
+      answerWorkspaces: { renameWorkspace: renamed },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+    const user = userEvent.setup();
+
+    const input = within(page).getByRole<HTMLInputElement>("textbox", { name: "Workspace name" });
+    const save = within(page).getByRole("button", { name: "Save" });
+    expect(input.value).toBe("Analytical Engine");
+    expect(save.hasAttribute("disabled")).toBe(true);
+
+    // Whitespace-only or unchanged name keeps Save disabled.
+    await user.clear(input);
+    await user.type(input, "   ");
+    expect(save.hasAttribute("disabled")).toBe(true);
+
+    await user.clear(input);
+    await user.type(input, "  Analytical Engine  ");
+    expect(save.hasAttribute("disabled")).toBe(true);
+
+    // Typing a new name enables Save; pressing Enter submits it without dropping focus.
+    await user.clear(input);
+    await user.type(input, "Babbage Labs{Enter}");
+    await waitFor(() =>
+      expect(zeke.workspaceCalls.filter((call) => call.name === "renameWorkspace")).toEqual([
+        { name: "renameWorkspace", arguments: [adaAccount.id, engineId, "Babbage Labs"] },
+      ]),
+    );
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Babbage Labs");
+    expect(save.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("syncs external workspace renames when idle without clobbering unsaved edits", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("owner"),
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+    const user = userEvent.setup();
+
+    const input = within(page).getByRole<HTMLInputElement>("textbox", { name: "Workspace name" });
+    expect(input.value).toBe("Analytical Engine");
+
+    // Idle input adopts an external rename (e.g. from another device).
+    const externalFirst: WorkspacesViewEncoded = {
+      ...workspacesAs("owner"),
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [
+            { id: engineId, name: "Babbage Cloud", role: "owner" },
+            { id: otherId, name: "Difference Engine", role: "member" },
+          ],
+        },
+      ],
+    };
+    act(() => zeke.pushWorkspaces(externalFirst));
+    await waitFor(() => expect(input.value).toBe("Babbage Cloud"));
+
+    // Unsaved typing is preserved when another external rename arrives.
+    await user.type(input, " Draft");
+    expect(input.value).toBe("Babbage Cloud Draft");
+    const externalSecond: WorkspacesViewEncoded = {
+      ...workspacesAs("owner"),
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [
+            { id: engineId, name: "Lovelace Labs", role: "owner" },
+            { id: otherId, name: "Difference Engine", role: "member" },
+          ],
+        },
+      ],
+    };
+    act(() => zeke.pushWorkspaces(externalSecond));
+    await screen.findByRole("button", { name: "Back to Lovelace Labs" });
+    expect(input.value).toBe("Babbage Cloud Draft");
+  });
+
+  it("syncs the workspace name input when switching workspaces in Settings", async () => {
+    const twoOwned: WorkspacesViewEncoded = {
+      _tag: "WorkspacesView",
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [
+            { id: engineId, name: "Analytical Engine", role: "owner" },
+            { id: otherId, name: "Difference Engine", role: "owner" },
+          ],
+        },
+      ],
+      selected: { accountId: adaAccount.id, workspaceId: engineId },
+      notice: null,
+    };
+    const switched: WorkspacesViewEncoded = {
+      ...twoOwned,
+      selected: { accountId: adaAccount.id, workspaceId: otherId },
+    };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: twoOwned,
+      answerWorkspaces: { selectWorkspace: switched },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+    const user = userEvent.setup();
+
+    const firstInput = within(page).getByRole<HTMLInputElement>("textbox", {
+      name: "Workspace name",
+    });
+    await user.type(firstInput, " Draft");
+    expect(firstInput.value).toBe("Analytical Engine Draft");
+
+    // Switching workspaces via the Settings workspace switcher replaces the input cleanly.
+    await user.click(screen.getByRole("button", { name: /^Switch workspace:/ }));
+    await user.click(await screen.findByRole("option", { name: /Difference Engine/ }));
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Workspace name" }).value).toBe(
+        "Difference Engine",
+      ),
+    );
+  });
+
+  it("shows a read-only workspace name with explanation for a non-owner admin", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("admin"),
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+
+    expect(within(page).queryByRole("textbox", { name: "Workspace name" })).toBeNull();
+    expect(within(page).queryByRole("button", { name: "Save" })).toBeNull();
+    expect(within(page).getByText("Analytical Engine")).toBeTruthy();
+    expect(within(page).getByText("Only the workspace owner can rename it.")).toBeTruthy();
+  });
+
+  it("shows the server notice and keeps the typed name for retry when rename fails", async () => {
+    const problem = "Zeke could not reach the server. Try again in a moment.";
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("owner"),
+      answerWorkspaces: { renameWorkspace: { ...workspacesAs("owner"), notice: problem } },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+    act(() => zeke.pushOpenSettings("workspace"));
+    const page = await screen.findByRole("main", { name: "Workspace" });
+    const user = userEvent.setup();
+
+    const input = within(page).getByRole<HTMLInputElement>("textbox", { name: "Workspace name" });
+    await user.clear(input);
+    await user.type(input, "Babbage Labs");
+    await user.click(within(page).getByRole("button", { name: "Save" }));
+
+    expect((await within(page).findByRole("alert")).textContent).toBe(problem);
+    expect(input.value).toBe("Babbage Labs");
+    expect(within(page).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+  });
+});

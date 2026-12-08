@@ -22,7 +22,7 @@ import {
 import { mentionItem, reactionItem, threadItem } from "./inboxFakes.ts";
 
 /*
- * The Inbox in the window: its clay count on the rail, the 320-wide list
+ * The Inbox in the window: its clay count on the rail, the sidebar-width list
  * with Unreads, Mark all read, the filters and the paused line, its
  * cards, and an item picked into the pane beside it, a mention in its
  * channel's list and a reply in its thread, each with Mark read and the
@@ -264,12 +264,14 @@ describe("Inbox on the rail", () => {
 });
 
 describe("The Inbox list", () => {
-  it("sits in the 320-wide column with a card for each item, and a calm pane", async () => {
+  it("keeps the user's resizable sidebar width with a card for each item, and a calm pane", async () => {
     const user = userEvent.setup();
     const zeke = renderApp();
     const list = await openInbox(user);
     const column = screen.getByRole("complementary", { name: "Workspace" }).parentElement;
-    expect(column?.classList.contains("w-80")).toBe(true);
+    expect(column?.classList.contains("w-80")).toBe(false);
+    expect(column?.style.width).toBe("300px");
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Inbox" })).toBeTruthy();
     const [mention, thread, reaction] = within(list).getAllByRole("listitem");
     expect(mention?.textContent).toContain("@you");

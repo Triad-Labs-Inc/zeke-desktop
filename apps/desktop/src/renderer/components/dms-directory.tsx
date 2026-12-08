@@ -113,7 +113,7 @@ export function DmsDirectory({
       </div>
       <nav
         aria-label="Direct messages"
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]"
       >
         {loading ? (
           <p role="status" className="px-2.5 py-1.5 text-[13px]/4 text-muted-foreground">

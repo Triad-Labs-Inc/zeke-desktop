@@ -70,7 +70,7 @@ export function SettingsSidebar({
       </div>
       <nav
         aria-label="Settings sections"
-        className="flex min-h-0 flex-col overflow-y-auto"
+        className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
         onKeyDown={moveBetweenRows}
       >
         <h3 id={appGroupId} className={cn(sectionHeadingClass, "px-2 pb-1.5")}>

@@ -32,6 +32,7 @@ import {
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { ServerApi, type WorkspaceCallFailure } from "../ServerApi.ts";
+import { makeOptimisticWorkspaceRename } from "./optimisticRename.ts";
 import {
   readSelection,
   type RememberedSelection,
@@ -249,15 +250,24 @@ const makeWorkspaces = Effect.gen(function* () {
   /** Asks `Accounts`, the one place that drops a token, to check the accounts again. */
   const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
 
+  let sanitizeForCache:
+    | ((
+        accountId: string,
+        workspaces: ReadonlyArray<WorkspaceView>,
+      ) => ReadonlyArray<WorkspaceView>)
+    | undefined;
+
   /**
    * Saves the account's list in the cache, once a load has succeeded this
    * run: before that, the list on screen is the cached one, or empty.
+   * Unconfirmed optimistic renames are stripped before writing.
    */
   const saveToCache = (accountId: string) =>
     Effect.gen(function* () {
       const list = (yield* Ref.get(lists)).byAccount.get(accountId);
       if (list?.everLoaded === true) {
-        yield* cache.saveWorkspaces(accountId, list.workspaces);
+        const workspaces = sanitizeForCache?.(accountId, list.workspaces) ?? list.workspaces;
+        yield* cache.saveWorkspaces(accountId, workspaces);
       }
     });
 
@@ -523,22 +533,31 @@ const makeWorkspaces = Effect.gen(function* () {
       }
     });
 
-  const rename = (accountId: string, workspaceId: string, name: string) =>
+  const restartDroppedLoad = (session: SignedInSession) =>
     Effect.gen(function* () {
-      yield* setNotice(null);
-      const session = yield* sessionFor(accountId);
-      if (session === undefined) {
-        return;
-      }
-      const answer = yield* server
-        .renameWorkspace(session.token, workspaceId, name)
-        .pipe(Effect.result);
-      if (Result.isFailure(answer)) {
-        yield* actionFailed(session, answer.failure, workspaceId);
-        return;
-      }
-      yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
+      const started = yield* withAccounts((state, _accountsView, sessions) => {
+        const known = state.byAccount.get(session.accountId);
+        return stillSignedIn(sessions, session) && known?.load === undefined
+          ? startLoads(state, [session])
+          : ([[], state] as const);
+      });
+      yield* Effect.forkIn(runLoads(started), scope);
     });
+
+  const optimisticRename = yield* makeOptimisticWorkspaceRename({
+    clearNotice: setNotice(null),
+    clearNoticeQuietly: Ref.set(notice, null),
+    sessionFor,
+    modifyLists,
+    renameOnServer: (token, workspaceId, name) => server.renameWorkspace(token, workspaceId, name),
+    actionFailed: (session, failure, workspaceId) => actionFailed(session, failure, workspaceId),
+    putConfirmed: putAnswer,
+    saveToCache,
+    restartDroppedLoad,
+    forkLoads: (started) => Effect.forkIn(runLoads(started), scope).pipe(Effect.asVoid),
+  });
+  sanitizeForCache = optimisticRename.sanitizeForCache;
+  const rename = optimisticRename.rename;
 
   /**
    * Permanently deletes a workspace (owners and admins; the server decides).

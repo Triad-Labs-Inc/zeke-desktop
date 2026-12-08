@@ -55,7 +55,7 @@ export interface SearchOpening {
 export type HomeView = "chats" | "threads";
 
 /**
- * The list that takes the sidebar's place, at its own width: the direct
+ * The list that takes the sidebar's place, at the sidebar's width: the direct
  * messages in DMs or the Inbox's items. `null` is the workspace's own
  * sidebar (Home's Chats and Threads views both stay inside it).
  */

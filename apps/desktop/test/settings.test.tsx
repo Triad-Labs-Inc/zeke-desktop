@@ -150,16 +150,16 @@ describe("Opening and closing Settings", () => {
     const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Rename workspace" }));
-    const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
-    const field = within(dialog).getByRole("textbox");
-    await user.clear(field);
+    await user.click(await screen.findByRole("button", { name: "Create or join" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Create a workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create a workspace" });
+    const field = within(dialog).getByRole("textbox", { name: "Workspace name" });
     await user.type(field, "Difference Engine");
 
     await user.keyboard("{Control>},{/Control}");
     act(() => zeke.pushOpenSettings("general"));
     expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Rename workspace" })).toBe(dialog);
+    expect(screen.getByRole("dialog", { name: "Create a workspace" })).toBe(dialog);
     expect(field).toHaveProperty("value", "Difference Engine");
 
     // Once the dialog has closed, both open Settings again.

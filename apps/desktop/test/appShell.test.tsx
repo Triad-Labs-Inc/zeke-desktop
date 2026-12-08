@@ -20,6 +20,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const sidebarColumn = () => screen.getByRole("separator", { name: "Resize sidebar" }).parentElement;
+
 describe("AppShell", () => {
   it("shows the onboarding canvas, not an empty rail and sidebar, when no account is signed in", async () => {
     stubZeke();
@@ -59,5 +61,48 @@ describe("AppShell", () => {
     render(<App />);
     expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^App status/ })).toBeNull();
+  });
+
+  it("keeps one consistent sidebar width and active resizer across Home, DMs, Inbox, and Settings", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: adaInEngine,
+      sidebarWidth: 264,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Analytical Engine" }),
+    ).toBeTruthy();
+    expect(sidebarColumn()?.style.width).toBe("264px");
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
+
+    // Switch to DMs: exact same width, resizer still active.
+    await user.click(screen.getByRole("button", { name: "DMs" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Direct messages" })).toBeTruthy();
+    expect(sidebarColumn()?.style.width).toBe("264px");
+    expect(sidebarColumn()?.classList.contains("w-80")).toBe(false);
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
+
+    // Switch to Inbox: exact same width, resizer still active.
+    await user.click(screen.getByRole("button", { name: "Inbox" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Inbox" })).toBeTruthy();
+    expect(sidebarColumn()?.style.width).toBe("264px");
+    expect(sidebarColumn()?.classList.contains("w-80")).toBe(false);
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
+
+    // Open Settings: exact same width, resizer still active.
+    await user.click(screen.getByRole("button", { name: "Home" }));
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Analytical Engine" }),
+    ).toBeTruthy();
+    expect(sidebarColumn()?.style.width).toBe("264px");
+    await user.click(screen.getByRole("button", { name: "Account menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
+    expect(await screen.findByRole("navigation", { name: "Settings sections" })).toBeTruthy();
+    expect(sidebarColumn()?.style.width).toBe("264px");
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeTruthy();
+    expect(zeke.sidebarWidthCalls).toEqual([]);
   });
 });
