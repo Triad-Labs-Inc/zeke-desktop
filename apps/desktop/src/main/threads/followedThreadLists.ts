@@ -194,3 +194,25 @@ export const withThreadFollow = (
     reload: unread.reload || state.loadingFirst,
   };
 };
+
+/**
+ * Restores a thread item removed by an optimistic unfollow when the server
+ * refuses, preserving `lastReplyAt` descending order and `hasUnread`.
+ */
+export const withThreadFollowRestored = (
+  state: FollowedThreadsState,
+  item: FollowedThreadItem,
+  previousHasUnread: boolean,
+): FollowedThreadsState => {
+  if (state.items.some((existing) => isThread(existing, item.channelId, item.parentMessageId))) {
+    return state;
+  }
+  const items = [...state.items, item].toSorted(
+    (left, right) => right.lastReplyAt.epochMilliseconds - left.lastReplyAt.epochMilliseconds,
+  );
+  return {
+    ...state,
+    items,
+    hasUnread: previousHasUnread || state.hasUnread || item.hasNew,
+  };
+};

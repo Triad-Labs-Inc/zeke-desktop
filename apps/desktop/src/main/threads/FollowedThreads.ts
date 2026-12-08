@@ -1,12 +1,22 @@
-import type { FollowedThreadsView, LiveNotice, ThreadFollowState } from "@zeke/shared";
-import { Context, Duration, Effect, Layer, Predicate, Result } from "effect";
+import {
+  ChannelNotFound,
+  type FollowedThreadItem,
+  type FollowedThreadsView,
+  type LiveNotice,
+  MessageNotFound,
+  type ThreadFollowState,
+  WorkspaceNotFound,
+} from "@zeke/shared";
+import { Context, Duration, Effect, Layer, Predicate, Result, Semaphore } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { showChannelOnScreen } from "../channels/showChannel.ts";
 import type { HeardNotice } from "../live/noticeFollowers.ts";
 import { Messages } from "../messages/Messages.ts";
+import { type ThreadFollowSnapshot, threadMarkKey } from "../messages/threadSeen.ts";
 import { ServerApi } from "../ServerApi.ts";
+import type { ThreadCallFailure } from "../serverApi/types.ts";
 import { makeSelectedWorkspaceList } from "../workspaceLists/selectedWorkspaceList.ts";
 import {
   type Changed,
@@ -18,6 +28,7 @@ import {
   withFirstPage,
   withMorePage,
   withThreadFollow,
+  withThreadFollowRestored,
   withThreadRead,
   withUnreadsOnly,
 } from "./followedThreadLists.ts";
@@ -36,10 +47,11 @@ import {
  *   changing and every catch-up after a connection opened read the first
  *   page again, coalesced and a moment later, so a burst reads it once or
  *   twice, never emptying what is shown meanwhile.
- * - Following or unfollowing (`setThreadFollow`) asks the server, then
- *   says it at once everywhere: the open thread and the channel's summary
- *   and the cache (`Messages.threadFollowed`), and this list. A failure
- *   changes nothing and shows one calm notice over the messages.
+ * - Following or unfollowing (`setThreadFollow`) flips the open thread and
+ *   channel summary immediately (and removes the thread from this list on
+ *   unfollow), then reconciles with the server's answer (saving to the cache
+ *   and reloading the list on follow). A failure rolls back the optimistic
+ *   change unless a newer toggle superseded it and shows one calm notice.
  * - Opening a thread of the list (`openThread`) shows its channel (the
  *   person's own, or a public one only viewed) and opens the thread
  *   there, exactly as from the channel, so replying, editing, reacting,
@@ -93,6 +105,35 @@ const viewOf = (current: FollowedThreadsState | undefined): FollowedThreadsView 
           error: current.error,
         },
 });
+
+/** Whether a failed follow call says the thread, channel, or workspace is gone. */
+const isGoneThreadFailure = (failure: ThreadCallFailure) =>
+  failure instanceof MessageNotFound ||
+  failure instanceof ChannelNotFound ||
+  failure instanceof WorkspaceNotFound;
+
+interface PendingFollow {
+  generation: number;
+  inFlight: number;
+  readonly lock: Semaphore.Semaphore;
+  liveConfirmed: boolean;
+  lastConfirmed: ThreadFollowState | undefined;
+  baseline:
+    | {
+        readonly snapshot: ThreadFollowSnapshot;
+        readonly removed:
+          | {
+              readonly item: FollowedThreadItem;
+              readonly hasUnread: boolean;
+              readonly load: number;
+              readonly unreadsOnly: boolean;
+            }
+          | undefined;
+        readonly droppedFirstLoad: boolean;
+        readonly needsReloadOnConfirm: boolean;
+      }
+    | undefined;
+}
 
 const makeFollowedThreads = Effect.gen(function* () {
   const channels = yield* Channels;
@@ -149,6 +190,15 @@ const makeFollowedThreads = Effect.gen(function* () {
       );
     }
     if (notice !== "caught-up" && Predicate.isTagged(notice, "ThreadFollow")) {
+      const pending = pendingFollows.get(
+        threadMarkKey(
+          { accountId, workspaceId, channelId: notice.channelId },
+          notice.parentMessageId,
+        ),
+      );
+      if (pending !== undefined) {
+        pending.liveConfirmed = true;
+      }
       return followChanged(
         { accountId, workspaceId, channelId: notice.channelId },
         notice.parentMessageId,
@@ -158,38 +208,181 @@ const makeFollowedThreads = Effect.gen(function* () {
     return changesList(notice) ? list.reloadSoon(accountId, workspaceId) : Effect.void;
   };
 
+  // Per-thread pending state and serialization lock: rapid Follow ↔ Unfollow
+  // toggles apply optimistically immediately, send HTTP requests in order,
+  // preserve the original confirmed baseline for rollback, and prune on settle.
+  const pendingFollows = new Map<string, PendingFollow>();
+  const followStartLock = yield* Semaphore.make(1);
+
   const setThreadFollow = (key: ChannelKey, parentMessageId: string, following: boolean) =>
     Effect.gen(function* () {
       const session = yield* list.sessionOf(key.accountId);
-      const answer =
-        session === undefined
-          ? undefined
-          : yield* server
-              .setThreadFollow(
-                session.token,
-                key.workspaceId,
-                key.channelId,
-                parentMessageId,
-                following,
-              )
-              .pipe(Effect.result);
-      if (answer === undefined || Result.isFailure(answer)) {
-        if (answer !== undefined && session !== undefined) {
-          yield* Effect.logWarning(`Following a thread failed: ${describeFailure(answer.failure)}`);
-          yield* list.noteRefusal(answer.failure, session);
-        }
+      if (session === undefined) {
         yield* messages.showNotice(followedThreadsNotices.followNotChanged);
         return false;
       }
-      const stored: ThreadFollowState = answer.success;
-      yield* messages.threadFollowed(
-        key,
-        stored.parentMessageId,
-        stored.following,
-        stored.lastSeenSequence,
+      const genKey = threadMarkKey(key, parentMessageId);
+      const { entry, generation } = yield* Effect.gen(function* () {
+        let current = pendingFollows.get(genKey);
+        if (current === undefined) {
+          current = {
+            generation: 0,
+            inFlight: 0,
+            lock: Semaphore.makeUnsafe(1),
+            liveConfirmed: false,
+            lastConfirmed: undefined,
+            baseline: undefined,
+          };
+          pendingFollows.set(genKey, current);
+        }
+        current.generation += 1;
+        current.inFlight += 1;
+        const gen = current.generation;
+
+        // Apply optimistically at once so the button and Threads list respond immediately.
+        const snapshot = yield* messages.previewThreadFollow(key, parentMessageId, following);
+        let removed:
+          | {
+              readonly item: FollowedThreadItem;
+              readonly hasUnread: boolean;
+              readonly load: number;
+              readonly unreadsOnly: boolean;
+            }
+          | undefined;
+        let droppedFirstLoad = false;
+        let needsReloadOnConfirm = false;
+        if (!following) {
+          const [removedInfo, dropped, reloadOnConfirm] = yield* list.modify((latest) => {
+            if (!isThreadsOf(latest, key.accountId, key.workspaceId)) {
+              return [[undefined, false, false] as const, latest] as const;
+            }
+            const found = latest.items.find(
+              (item) =>
+                item.channelId === key.channelId && item.parentMessageId === parentMessageId,
+            );
+            const next = withThreadFollow(latest, key.channelId, parentMessageId, false);
+            return [
+              [
+                found === undefined
+                  ? undefined
+                  : {
+                      item: found,
+                      hasUnread: latest.hasUnread,
+                      load: next.state.load,
+                      unreadsOnly: latest.query.unreadsOnly,
+                    },
+                latest.loadingFirst,
+                next.reload,
+              ] as const,
+              next.state,
+            ] as const;
+          });
+          removed = removedInfo;
+          droppedFirstLoad = dropped;
+          needsReloadOnConfirm = reloadOnConfirm;
+        } else if (current.baseline?.removed !== undefined) {
+          const saved = current.baseline.removed;
+          yield* list.updateFor(key.accountId, key.workspaceId, (latest) =>
+            latest.load === saved.load && latest.query.unreadsOnly === saved.unreadsOnly
+              ? withThreadFollowRestored(latest, saved.item, saved.hasUnread)
+              : latest,
+          );
+        }
+
+        if (current.baseline === undefined || current.liveConfirmed) {
+          current.baseline = { snapshot, removed, droppedFirstLoad, needsReloadOnConfirm };
+          current.liveConfirmed = false;
+          current.lastConfirmed = undefined;
+        } else {
+          current.baseline = {
+            ...current.baseline,
+            removed: current.baseline.removed ?? removed,
+            droppedFirstLoad: current.baseline.droppedFirstLoad || droppedFirstLoad,
+            needsReloadOnConfirm: current.baseline.needsReloadOnConfirm || needsReloadOnConfirm,
+          };
+        }
+        return { entry: current, generation: gen };
+      }).pipe(Semaphore.withPermit(followStartLock));
+
+      const isLatest = () =>
+        pendingFollows.get(genKey) === entry && entry.generation === generation;
+
+      return yield* Effect.gen(function* () {
+        // Superseded before its turn on the wire: skip sending an obsolete toggle.
+        if (!isLatest()) {
+          return true;
+        }
+        const answer = yield* server
+          .setThreadFollow(
+            session.token,
+            key.workspaceId,
+            key.channelId,
+            parentMessageId,
+            following,
+          )
+          .pipe(Effect.result);
+        if (Result.isFailure(answer)) {
+          yield* Effect.logWarning(`Following a thread failed: ${describeFailure(answer.failure)}`);
+          yield* list.noteRefusal(answer.failure, session);
+          if (isLatest()) {
+            const baseline = entry.baseline;
+            const gone = isGoneThreadFailure(answer.failure);
+            if (!gone && entry.lastConfirmed !== undefined) {
+              const confirmed = entry.lastConfirmed;
+              yield* messages.threadFollowed(
+                key,
+                confirmed.parentMessageId,
+                confirmed.following,
+                confirmed.lastSeenSequence,
+              );
+              yield* followChanged(key, confirmed.parentMessageId, confirmed.following);
+            } else if (!gone && !entry.liveConfirmed && baseline !== undefined) {
+              yield* messages.restoreThreadFollow(key, parentMessageId, baseline.snapshot);
+              if (baseline.removed !== undefined) {
+                const { item, hasUnread, load, unreadsOnly } = baseline.removed;
+                yield* list.updateFor(key.accountId, key.workspaceId, (latest) =>
+                  latest.load === load && latest.query.unreadsOnly === unreadsOnly
+                    ? withThreadFollowRestored(latest, item, hasUnread)
+                    : latest,
+                );
+              }
+              if (baseline.droppedFirstLoad) {
+                yield* list.reloadSoon(key.accountId, key.workspaceId);
+              }
+            } else if (entry.liveConfirmed || baseline?.droppedFirstLoad) {
+              yield* list.reloadSoon(key.accountId, key.workspaceId);
+            }
+            yield* messages.showNotice(followedThreadsNotices.followNotChanged);
+          }
+          return false;
+        }
+        const stored: ThreadFollowState = answer.success;
+        if (!isLatest()) {
+          entry.lastConfirmed = stored;
+          return true;
+        }
+        yield* messages.threadFollowed(
+          key,
+          stored.parentMessageId,
+          stored.following,
+          stored.lastSeenSequence,
+        );
+        yield* followChanged(key, stored.parentMessageId, stored.following);
+        if (entry.baseline?.droppedFirstLoad || entry.baseline?.needsReloadOnConfirm) {
+          yield* list.reloadSoon(key.accountId, key.workspaceId);
+        }
+        return true;
+      }).pipe(
+        Semaphore.withPermit(entry.lock),
+        Effect.ensuring(
+          Effect.sync(() => {
+            entry.inFlight -= 1;
+            if (entry.inFlight === 0 && pendingFollows.get(genKey) === entry) {
+              pendingFollows.delete(genKey);
+            }
+          }),
+        ),
       );
-      yield* followChanged(key, stored.parentMessageId, stored.following);
-      return true;
     });
 
   const openThread = (key: ChannelKey, parentMessageId: string) =>

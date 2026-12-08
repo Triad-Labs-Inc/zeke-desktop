@@ -4,6 +4,7 @@ import {
   type FollowedThreadsView,
   type LiveNotice,
   publicChannelsPath,
+  threadFollowPath,
 } from "@zeke/shared";
 import { Effect, Fiber, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
@@ -380,6 +381,134 @@ describe("Following a thread", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "flips the thread button and removes from the list immediately while in flight, and rolls back on failure",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, plan, key } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const threads = yield* FollowedThreads;
+            const messages = yield* Messages;
+            yield* messages.openThread(ada.id, setup.engine, key.channelId, plan.id);
+            yield* waitForMessages((view) => view.channel?.thread?.following === true);
+
+            const held = holdRequests(
+              world,
+              threadFollowPath(setup.engine, key.channelId, plan.id),
+              {
+                count: 1,
+              },
+            );
+            const unfollowing = yield* Effect.forkChild(
+              threads.setThreadFollow(key, plan.id, false),
+            );
+            yield* waitUntil("follow request held", () => held.held() === 1);
+
+            // Already unfollowed in the thread panel and removed from the Threads list before server answers.
+            const midMessages = yield* messages.view;
+            assert.isFalse(midMessages.channel?.thread?.following);
+            assert.deepStrictEqual(shownIds(yield* threads.view), [setup.question.id]);
+
+            held.release();
+            assert.isTrue(yield* Fiber.join(unfollowing));
+
+            // Now fail follow on the server: optimistic flip rolls back cleanly with a notice.
+            const failFollow = holdRequests(
+              world,
+              threadFollowPath(setup.engine, key.channelId, plan.id),
+              { count: 1 },
+            );
+            const failingFollow = yield* Effect.forkChild(
+              threads.setThreadFollow(key, plan.id, true),
+            );
+            yield* waitUntil("failing follow held", () => failFollow.held() === 1);
+            assert.isTrue((yield* messages.view).channel?.thread?.following);
+            failFollow.release("fail");
+            assert.isFalse(yield* Fiber.join(failingFollow));
+            const afterFailedFollow = yield* messages.view;
+            assert.isFalse(afterFailedFollow.channel?.thread?.following);
+            assert.strictEqual(afterFailedFollow.notice, followedThreadsNotices.followNotChanged);
+
+            // Re-follow with server up, then fail unfollow: list item and button both roll back.
+            assert.isTrue(yield* threads.setThreadFollow(key, plan.id, true));
+            yield* TestClock.adjust("300 millis");
+            yield* waitForThreads((view) => shownIds(view).includes(plan.id));
+
+            const failUnfollow = holdRequests(
+              world,
+              threadFollowPath(setup.engine, key.channelId, plan.id),
+              { count: 1 },
+            );
+            const failingUnfollow = yield* Effect.forkChild(
+              threads.setThreadFollow(key, plan.id, false),
+            );
+            yield* waitUntil("failing unfollow held", () => failUnfollow.held() === 1);
+            assert.isFalse((yield* messages.view).channel?.thread?.following);
+            assert.notInclude(shownIds(yield* threads.view), plan.id);
+            failUnfollow.release("fail");
+            assert.isFalse(yield* Fiber.join(failingUnfollow));
+            assert.isTrue((yield* messages.view).channel?.thread?.following);
+            assert.include(shownIds(yield* threads.view), plan.id);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "serializes rapid Unfollow → Follow toggles on the wire and restores the original confirmed state if both fail",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, plan, key } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const threads = yield* FollowedThreads;
+            const messages = yield* Messages;
+            yield* messages.openThread(ada.id, setup.engine, key.channelId, plan.id);
+            yield* waitForMessages((view) => view.channel?.thread?.following === true);
+
+            const path = threadFollowPath(setup.engine, key.channelId, plan.id);
+            const firstHold = holdRequests(world, path, { count: 1 });
+            const unfollowing = yield* Effect.forkChild(
+              threads.setThreadFollow(key, plan.id, false),
+            );
+            yield* waitUntil("first unfollow held", () => firstHold.held() === 1);
+            assert.isFalse((yield* messages.view).channel?.thread?.following);
+
+            // Second toggle starts while first is still on the wire: UI flips back immediately,
+            // and the second HTTP request waits until the first finishes.
+            const refollowing = yield* Effect.forkChild(
+              threads.setThreadFollow(key, plan.id, true),
+            );
+            yield* waitForMessages((view) => view.channel?.thread?.following === true);
+            assert.include(shownIds(yield* threads.view), plan.id);
+            assert.strictEqual(firstHold.held(), 1);
+
+            // First succeeds (server now has following=false), then hold and fail the second toggle:
+            // rollback reconciles to the server's confirmed state (following=false) with one notice.
+            const secondHold = holdRequests(world, path, { count: 1 });
+            firstHold.release();
+            assert.isTrue(yield* Fiber.join(unfollowing));
+            yield* waitUntil("second follow held", () => secondHold.held() === 1);
+            secondHold.release("fail");
+            assert.isFalse(yield* Fiber.join(refollowing));
+
+            const after = yield* waitForMessages(
+              (view) => view.channel?.thread?.following === false,
+            );
+            assert.strictEqual(after.notice, followedThreadsNotices.followNotChanged);
+            assert.notInclude(shownIds(yield* threads.view), plan.id);
+          }),
+        );
+      }),
   );
 });
 

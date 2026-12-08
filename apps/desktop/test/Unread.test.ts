@@ -1,7 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { MarkChannelUnreadRequest, type UnreadView } from "@zeke/shared";
+import {
+  channelUnreadPath,
+  leaveChannelPath,
+  MarkChannelUnreadRequest,
+  type UnreadView,
+} from "@zeke/shared";
 import { hereToken, personToken } from "@zeke/shared/mentionTokens";
-import { Effect, Random, Schema } from "effect";
+import { Effect, Fiber, Random, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
@@ -612,12 +617,16 @@ describe("Mark unread", () => {
             let view = yield* waitForUnread(
               (current) => countIn(current, engine, general.id) === 2,
             );
+            assert.deepStrictEqual(view.newLine, { ...key, afterSequence: three.sequence - 1 });
+            yield* waitUntil(
+              "the mark unread is posted",
+              () => unreadMarksPosted(world).length === 1,
+            );
             assert.deepStrictEqual(unreadMarksPosted(world), [[general.id, three.id]]);
             assert.strictEqual(
               messageRoutes.readPositionOf(general.id, ada.id),
               three.sequence - 1,
             );
-            assert.deepStrictEqual(view.newLine, { ...key, afterSequence: three.sequence - 1 });
             // The window's push carried it too (the sidebar and the Dock follow it).
             assert.strictEqual(countIn(liveWorld.unreadViews.at(-1)!, engine, general.id), 2);
 
@@ -1085,5 +1094,71 @@ describe("Mark unread", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "shows the unread count and NEW line immediately while POST /unread is held, and rolls back on failure",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, engine, general } = setup;
+        const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+        yield* run(world, liveWorld, (unread) =>
+          Effect.gen(function* () {
+            yield* unread.shownPageChanged("channel");
+            yield* unread.windowFocusChanged(true);
+            yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+            const three = graceWrites(setup, engine, general, "Three");
+            yield* waitForMessages((current) =>
+              (current.channel?.messages ?? []).some((m) => m.id === three.id),
+            );
+            yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+            yield* settleALot;
+
+            const before = yield* unread.view;
+            // Hold POST /unread so we verify immediate optimistic update before the server responds.
+            const held = holdRequests(world, channelUnreadPath(engine, general.id), { count: 1 });
+            const handlers = yield* makeUnreadIpcHandlers;
+            yield* handlers[IpcChannel.markUnread]({ ...key, messageId: three.id });
+            yield* waitUntil("unread mark held", () => held.held() === 1);
+
+            const mid = yield* unread.view;
+            assert.strictEqual(countIn(mid, engine, general.id), 1);
+            assert.deepStrictEqual(mid.newLine, { ...key, afterSequence: three.sequence - 1 });
+
+            // Server rejects: optimistic unread count and NEW line roll back to pre-mark state.
+            held.release("fail");
+            yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+            assert.deepStrictEqual((yield* unread.view).newLine, before.newLine);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "reloads unread counts when a channel is restored after a failed optimistic leave",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, engine, plans } = setup;
+        yield* run(world, liveWorld, () =>
+          Effect.gen(function* () {
+            graceWrites(setup, engine, plans, "Unread in plans");
+            yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+
+            const channels = yield* Channels;
+            const held = holdRequests(world, leaveChannelPath(engine, plans.id), { count: 1 });
+            const leaving = yield* Effect.forkChild(channels.leave(ada.id, engine, plans.id));
+            yield* waitUntil("leave held", () => held.held() === 1);
+            // Leaving optimistically drops plans' unread count immediately.
+            yield* waitForUnread((current) => countIn(current, engine, plans.id) === 0);
+
+            // Server rejects leave: channel is restored and Unread reloads its count back to 1.
+            held.release("fail");
+            yield* Fiber.join(leaving);
+            yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+          }),
+        );
+      }),
   );
 });

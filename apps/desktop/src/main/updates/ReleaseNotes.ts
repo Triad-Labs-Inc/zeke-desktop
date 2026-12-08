@@ -281,16 +281,12 @@ const makeReleaseNotes = ({
 
     /** Hides "Updated to" for good: remembers the running version as welcomed. */
     const dismissUpdatedNotice = Effect.gen(function* () {
-      const wasShown = yield* Ref.modify(
-        state,
-        (current): readonly [boolean, ReleaseNotesState] => [
-          current.justUpdated,
-          { ...current, justUpdated: false },
-        ],
+      const wasShown = yield* Ref.modify(state, (current): readonly [boolean, ReleaseNotesState] =>
+        current.justUpdated ? [true, { ...current, justUpdated: false }] : [false, current],
       );
       if (wasShown) {
-        yield* settings.setLastWelcomedVersion(runningVersion);
         yield* publish;
+        yield* settings.setLastWelcomedVersion(runningVersion);
       }
     });
 

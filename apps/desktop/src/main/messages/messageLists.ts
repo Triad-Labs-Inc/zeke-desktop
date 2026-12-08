@@ -6,6 +6,7 @@ import {
   type UnsentMessageView,
 } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import type { OptimisticUnreadPosition } from "../unread/optimisticUnread.ts";
 import { type ChannelOnScreen, statusWithoutToken } from "../channels/channelLists.ts";
 import {
   asPosition,
@@ -1119,5 +1120,55 @@ export const messagesForView = (
     ...(slackModerated === true ? { slackModerated: true as const } : {}),
     reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
     ...linkPreviewChangesForView(state.linkPreviewChanges, channel.target),
+  };
+};
+
+/**
+ * Computes an optimistic unread preview when marking `messageId` unread in
+ * `key`, mirroring the server's `markChannelUnread` / `isUnreadMessageFor`
+ * rules over the loaded main-list messages. Returns `undefined` when `key`
+ * is not on screen or `messageId` is not a markable main-list message.
+ */
+export const unreadPreviewIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+): OptimisticUnreadPosition | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
+    return undefined;
+  }
+  const target = state.channel.messages.find((message) => message.id === messageId);
+  if (
+    target === undefined ||
+    target.sequence <= 0 ||
+    target.deleted ||
+    target.event !== null ||
+    target.copiedFromSlack === true ||
+    (target.reply !== null && !target.reply.alsoInChannel)
+  ) {
+    return undefined;
+  }
+  let unreadCount = 0;
+  let mentionCount = 0;
+  for (const message of state.channel.messages) {
+    if (
+      message.sequence < target.sequence ||
+      message.isOwn ||
+      message.deleted ||
+      message.copiedFromSlack === true
+    ) {
+      continue;
+    }
+    if (message.event === null && (message.reply === null || message.reply.alsoInChannel)) {
+      unreadCount += 1;
+    }
+    if (message.mentionsReader) {
+      mentionCount += 1;
+    }
+  }
+  return {
+    lastReadSequence: target.sequence - 1,
+    unreadCount,
+    mentionCount,
   };
 };

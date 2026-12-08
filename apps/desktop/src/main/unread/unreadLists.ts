@@ -8,6 +8,7 @@ import type {
 import { type ChannelNotify, defaultChannelNotify } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import type { PendingUnreadMark } from "./optimisticUnread.ts";
 
 /**
  * The rules of unread marks, as pure functions over {@link UnreadState}.
@@ -153,6 +154,8 @@ export interface ChannelReadState {
    * request started before it may hold the older, forward position.
    */
   readonly unreadMarkedAt: number;
+  /** An optimistic "Mark unread" in flight for this channel, if any. */
+  readonly pendingUnreadMark: PendingUnreadMark | undefined;
 }
 
 /** The read state of one workspace through one account. */
@@ -256,7 +259,11 @@ export const readStateOf = (state: UnreadState, key: ChannelKey) =>
   state.workspaces.get(keyOfChannel(key))?.channels.get(key.channelId);
 
 /** `state` with channel `key`'s read state replaced by `next`. */
-const withChannel = (state: UnreadState, key: ChannelKey, next: ChannelReadState): UnreadState => {
+export const withChannel = (
+  state: UnreadState,
+  key: ChannelKey,
+  next: ChannelReadState,
+): UnreadState => {
   const workspace = state.workspaces.get(keyOfChannel(key));
   if (workspace === undefined) {
     return state;
@@ -299,6 +306,12 @@ const confirmRead = (
   position: number,
 ): { readonly channel: ChannelReadState; readonly needsReload: boolean } => {
   const confirmedReadSequence = Math.max(channel.confirmedReadSequence, position);
+  if (channel.pendingUnreadMark !== undefined) {
+    return {
+      channel: { ...channel, confirmedReadSequence },
+      needsReload: false,
+    };
+  }
   const lastReadSequence = Math.max(channel.lastReadSequence, position);
   if (position >= channel.countedThrough) {
     return {
@@ -371,6 +384,18 @@ export const withSequencesAnswer = (
       settingsAreNewer || known === undefined
         ? (answer.notifySetting ?? defaultChannelNotify)
         : known.notify;
+    if (known !== undefined && known.pendingUnreadMark !== undefined) {
+      // An optimistic mark-unread is still in flight: keep its preview intact,
+      // while recording server progress so rollback knows whether to reload.
+      next.set(answer.channelId, {
+        ...known,
+        confirmedReadSequence: Math.max(known.confirmedReadSequence, answer.lastReadSequence),
+        countedThrough: Math.max(known.countedThrough, answer.latestSequence),
+        markBlocked: false,
+        notify,
+      });
+      continue;
+    }
     if (known !== undefined && startedAt <= known.unreadMarkedAt) {
       // Read before the channel was marked unread: its position may be the
       // forward one the mark moved back from. What is held stays.
@@ -405,6 +430,7 @@ export const withSequencesAnswer = (
             hiddenMentions: 0,
             markBlocked: false,
             unreadMarkedAt: known?.unreadMarkedAt ?? 0,
+            pendingUnreadMark: undefined,
           },
     );
   }
@@ -473,7 +499,11 @@ const withOwnMessageSent = (
   notice.authorUserId === ownUserId &&
   notice.inMainList === true &&
   notice.sequence > (readStateOf(state, key)?.countedThrough ?? 0)
-    ? withUnreadHold(state, key, false)
+    ? updateChannel(withUnreadHold(state, key, false), key, (channel) =>
+        channel.pendingUnreadMark === undefined
+          ? channel
+          : { ...channel, pendingUnreadMark: undefined },
+      )
     : state;
 
 const countChannelMessage = (
@@ -593,15 +623,34 @@ export const withReadPosition = (
  * trigger (see the top of this file).
  */
 export const withMarkFailed = (state: UnreadState, key: ChannelKey): UnreadState =>
-  updateChannel(state, key, (channel) => ({
-    ...channel,
-    lastReadSequence: channel.confirmedReadSequence,
-    unreadCount: Math.min(channel.unreadCount + channel.hiddenUnread, unreadCountCap),
-    hiddenUnread: 0,
-    mentionCount: Math.min(channel.mentionCount + channel.hiddenMentions, unreadCountCap),
-    hiddenMentions: 0,
-    markBlocked: true,
-  }));
+  updateChannel(state, key, (channel) => {
+    if (channel.pendingUnreadMark !== undefined) {
+      const { previous } = channel.pendingUnreadMark;
+      return {
+        ...channel,
+        pendingUnreadMark: {
+          ...channel.pendingUnreadMark,
+          previous: {
+            ...previous,
+            lastReadSequence: channel.confirmedReadSequence,
+            unreadCount: Math.min(previous.unreadCount + previous.hiddenUnread, unreadCountCap),
+            hiddenUnread: 0,
+            mentionCount: Math.min(previous.mentionCount + previous.hiddenMentions, unreadCountCap),
+            hiddenMentions: 0,
+          },
+        },
+      };
+    }
+    return {
+      ...channel,
+      lastReadSequence: channel.confirmedReadSequence,
+      unreadCount: Math.min(channel.unreadCount + channel.hiddenUnread, unreadCountCap),
+      hiddenUnread: 0,
+      mentionCount: Math.min(channel.mentionCount + channel.hiddenMentions, unreadCountCap),
+      hiddenMentions: 0,
+      markBlocked: true,
+    };
+  });
 
 /**
  * What the server stored when the channel was marked unread, and its
@@ -628,10 +677,35 @@ export const withMarkedUnread = (
   key: ChannelKey,
   position: UnreadPosition,
   startsHold: boolean,
+  markId?: string,
 ): WithReload => {
   const channel = readStateOf(state, key);
   if (channel === undefined) {
     return { state, needsReload: false };
+  }
+  // A newer own optimistic mark-unread superseded this own response; let the
+  // newer mark stay shown while recording that the server moved to `position`.
+  // Never drop an external mark-unread from another computer (`startsHold`).
+  if (
+    !startsHold &&
+    channel.pendingUnreadMark !== undefined &&
+    markId !== undefined &&
+    channel.pendingUnreadMark.markId !== markId
+  ) {
+    const order = state.lastOrder + 1;
+    return {
+      state: withChannel({ ...state, lastOrder: order }, key, {
+        ...channel,
+        confirmedReadSequence: position.lastReadSequence,
+        countedThrough: Math.max(channel.countedThrough, position.latestSequence),
+        unreadMarkedAt: order,
+        pendingUnreadMark: {
+          ...channel.pendingUnreadMark,
+          confirmedSuperseded: true,
+        },
+      }),
+      needsReload: false,
+    };
   }
   const order = state.lastOrder + 1;
   const next = withChannel({ ...state, lastOrder: order }, key, {
@@ -645,6 +719,7 @@ export const withMarkedUnread = (
     hiddenMentions: 0,
     markBlocked: false,
     unreadMarkedAt: order,
+    pendingUnreadMark: undefined,
   });
   const visit = next.visit;
   const holds =
@@ -936,6 +1011,7 @@ export const settleVisit = (
       hiddenUnread: Math.min(channel.hiddenUnread + channel.unreadCount, unreadCountCap),
       mentionCount: 0,
       hiddenMentions: Math.min(channel.hiddenMentions + channel.mentionCount, unreadCountCap),
+      pendingUnreadMark: undefined,
     }),
     mark: { key: visit.key, sequence: channel.countedThrough },
   };

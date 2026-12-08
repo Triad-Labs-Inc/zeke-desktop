@@ -10,6 +10,7 @@ import {
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel } from "../../ipc.ts";
+import { Messages } from "../messages/Messages.ts";
 import { Unread } from "./Unread.ts";
 
 /**
@@ -55,6 +56,7 @@ export interface UnreadIpcHandlers {
 
 export const makeUnreadIpcHandlers = Effect.gen(function* () {
   const unread = yield* Unread;
+  const messages = yield* Messages;
   const handlers: UnreadIpcHandlers = {
     // Whatever the window sent is ignored.
     [IpcChannel.getUnread]: () => unread.view.pipe(Effect.map(encodeUnreadView)),
@@ -83,16 +85,21 @@ export const makeUnreadIpcHandlers = Effect.gen(function* () {
     // Only for the channel on screen, which `Unread` checks.
     [IpcChannel.markUnread]: (input) => {
       const request = decodeMarkUnread(input);
-      return Option.isSome(request)
-        ? unread.markUnread(
-            {
-              accountId: request.value.accountId,
-              workspaceId: request.value.workspaceId,
-              channelId: request.value.channelId,
-            },
-            request.value.messageId,
-          )
-        : Effect.logWarning("The window sent a mark unread that is not valid; nothing was done.");
+      if (Option.isNone(request)) {
+        return Effect.logWarning(
+          "The window sent a mark unread that is not valid; nothing was done.",
+        );
+      }
+      const key = {
+        accountId: request.value.accountId,
+        workspaceId: request.value.workspaceId,
+        channelId: request.value.channelId,
+      };
+      return messages
+        .unreadPreviewFor(key, request.value.messageId)
+        .pipe(
+          Effect.flatMap((preview) => unread.markUnread(key, request.value.messageId, preview)),
+        );
     },
   };
   return handlers;
