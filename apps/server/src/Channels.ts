@@ -115,10 +115,14 @@ export class Channels extends Context.Service<
       WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
-    /** Creates a channel with the member in it. */
+    /** Creates a channel with the member in it, with its description if any. */
     readonly create: (
       member: WorkspaceMember,
-      input: { readonly name: string; readonly visibility: ChannelVisibility },
+      input: {
+        readonly name: string;
+        readonly visibility: ChannelVisibility;
+        readonly description?: string | null;
+      },
     ) => Effect.Effect<
       ChannelOfMember,
       WorkspaceNotFound | WorkspaceActionNotAllowed | ChannelNameTaken | WorkspacesUnavailable

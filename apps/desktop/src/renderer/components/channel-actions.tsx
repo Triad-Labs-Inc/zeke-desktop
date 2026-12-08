@@ -1,6 +1,7 @@
 import { canJoinChannel } from "@zeke/shared/workspacePermissions";
 import { EllipsisIcon, StarIcon } from "lucide-react";
 import { Fragment, type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
+import { isArchivedChannel } from "../lib/channelDirectory.ts";
 import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -59,7 +60,7 @@ export function ChannelActions({
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const rename = useRef<DialogOpener>(null);
-  const leave = useRef<DialogOpener>(null);
+  const leave = useRef<LeaveChannelOpener>(null);
   const [asking, setAsking] = useState<KeepMessagesRequest | null>(null);
   const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
   const label = "Channel actions";
@@ -82,7 +83,7 @@ export function ChannelActions({
             <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
           )}
           {leavable === undefined ? null : (
-            <DropdownMenuItem onSelect={() => leave.current?.open()}>
+            <DropdownMenuItem onSelect={() => leave.current?.openFor(leavable)}>
               Leave channel
             </DropdownMenuItem>
           )}
@@ -127,7 +128,6 @@ export function ChannelActions({
       <LeaveChannelDialog
         ref={leave}
         entry={entry}
-        channel={leavable}
         channels={channels}
         messages={messages}
         finalFocus={focusAfterDialog}
@@ -187,25 +187,27 @@ export function FavoriteButton({
   );
 }
 
+/** Opens Leave channel's confirmation for `channel`. */
+export interface LeaveChannelOpener {
+  openFor: (channel: ChannelEntry) => void;
+}
+
 /**
- * Leave channel's confirmation, opened from the "Channel actions" menu
- * through `ref`, for a channel the person may leave; the page passes no
- * `channel` otherwise, as for `RenameChannelDialog`. The question names
+ * Leave channel's confirmation, opened through `ref` (`openFor(channel)`)
+ * from the "Channel actions" menu or from Browse channels. The question names
  * the channel it was opened for. After leaving, the selection moves on,
  * usually to "general", which nobody leaves, so the menu's button may go;
  * closing puts focus on `finalFocus`.
  */
-function LeaveChannelDialog({
+export function LeaveChannelDialog({
   ref,
   entry,
-  channel,
   channels,
   messages,
   finalFocus,
 }: {
-  ref: Ref<DialogOpener>;
+  ref: Ref<LeaveChannelOpener>;
   entry: AccountWorkspace;
-  channel: ChannelEntry | undefined;
   channels: ChannelsController;
   messages: MessagesController;
   finalFocus: () => HTMLElement | null;
@@ -222,34 +224,34 @@ function LeaveChannelDialog({
     messages.view?.uncheckedAccounts.includes(entry.accountId) ?? false,
   );
 
-  const changeOpen = (next: boolean) => {
-    if (!next) {
-      setOpen(false);
-      return;
-    }
-    if (channel === undefined) {
-      return;
-    }
-    setTarget(channel);
-    setOpen(true);
-  };
+  useImperativeHandle(ref, () => ({
+    openFor: (chosen) => {
+      setTarget(chosen);
+      setOpen(true);
+    },
+  }));
 
-  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
+  const targetArchived = target !== undefined && isArchivedChannel(target);
+  const canRejoin =
+    target !== undefined &&
+    canJoinChannel({
+      kind: "channel",
+      role: entry.workspace.role,
+      visibility: target.visibility,
+      isArchived: targetArchived,
+    });
 
   return (
-    <AlertDialog open={open} onOpenChange={changeOpen}>
+    <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogContent finalFocus={finalFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>Leave #{target?.name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {target !== undefined &&
-            canJoinChannel({
-              kind: "channel",
-              role: entry.workspace.role,
-              visibility: target.visibility,
-            })
+            {canRejoin
               ? "You can join it again from Browse channels."
-              : "You will need someone in it to add you back."}
+              : targetArchived
+                ? "This channel is archived and cannot be rejoined."
+                : "You will need someone in it to add you back."}
             {warning === null ? null : ` ${warning}`}
           </AlertDialogDescription>
         </AlertDialogHeader>

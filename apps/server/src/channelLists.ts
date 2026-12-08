@@ -17,7 +17,12 @@ import { privateResponse } from "./jsonRoutes.ts";
 const encodeChannelList = HttpServerResponse.schemaJson(ChannelList);
 
 /** A channel from `@zeke/db` as the `Channel` Schema's value. */
-export const toChannel = (channel: ChannelOfMember): Channel => ({ _tag: "Channel", ...channel });
+export const toChannel = ({ archivedAt, createdAt, ...channel }: ChannelOfMember): Channel => ({
+  _tag: "Channel",
+  ...channel,
+  archivedAt: archivedAt === null ? null : DateTime.fromDateUnsafe(archivedAt),
+  createdAt: DateTime.fromDateUnsafe(createdAt),
+});
 
 /** A conversation from `@zeke/db` as the `Conversation` Schema's value. */
 export const toConversation = (conversation: ConversationOfMember): Conversation => ({

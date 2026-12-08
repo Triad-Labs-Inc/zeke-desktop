@@ -1083,8 +1083,11 @@ export function stubZeke(
     },
     viewChannel: (accountId, workspaceId, channelId) =>
       respondChannels("viewChannel", accountId, workspaceId, channelId),
-    createChannel: (accountId, workspaceId, name, visibility) =>
-      respondChannels("createChannel", accountId, workspaceId, name, visibility),
+    createChannel: (accountId, workspaceId, name, visibility, description) =>
+      // Recorded only when sent, as the window leaves it out with none.
+      description === undefined
+        ? respondChannels("createChannel", accountId, workspaceId, name, visibility)
+        : respondChannels("createChannel", accountId, workspaceId, name, visibility, description),
     createSharedChannel: (accountId, workspaceId, name, visibility, recipientEmail) =>
       respondChannels(
         "createSharedChannel",
@@ -1673,6 +1676,27 @@ export async function chooseFromRailPlus(user: UserEvent, item: string) {
 export async function chooseChannelAction(user: UserEvent, item: string) {
   await user.click(await screen.findByRole("button", { name: "Channel actions" }));
   await user.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+/**
+ * Opens the Create channel dialog from the sidebar's "Add channels" menu,
+ * the way a person does.
+ */
+export async function openCreateChannel(user: UserEvent) {
+  const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+  await user.click(await within(sidebar).findByRole("button", { name: "Add channels" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Create a channel" }));
+  return screen.findByRole("dialog", { name: "Create channel" });
+}
+
+/**
+ * Opens the Browse channels page from the sidebar's row under its
+ * channels, and gives back the page.
+ */
+export async function openBrowseChannels(user: UserEvent) {
+  const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+  await user.click(await within(sidebar).findByRole("button", { name: /^Browse channels/ }));
+  return screen.findByRole("main", { name: "Browse channels" });
 }
 
 /**

@@ -141,6 +141,23 @@ describe("sidebarSections", () => {
     expect([...kept].toSorted()).toEqual(["d-p1", "d-p11", "d-p12"]);
   });
 
+  it("leaves archived channels out, unless one is on screen", () => {
+    const old = channel("old", { archivedAt: "2026-11-30T12:00:00.000Z", isFavorite: true });
+    const older = channel("older", { archivedAt: "2026-11-29T12:00:00.000Z" });
+    expect(idsBy(sectionsOf([channel("general"), old, older]))).toEqual({
+      shared: [],
+      favorites: [],
+      channels: ["general"],
+      directMessages: [],
+    });
+    expect(idsBy(sectionsOf([channel("general"), old, older], { selectedId: "older" }))).toEqual({
+      shared: [],
+      favorites: [],
+      channels: ["general", "older"],
+      directMessages: [],
+    });
+  });
+
   it("with Unreads only, keeps only what is unread and the one on screen", () => {
     const general = channel("general");
     const art = channel("art");

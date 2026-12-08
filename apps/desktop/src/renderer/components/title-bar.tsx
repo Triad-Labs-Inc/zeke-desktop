@@ -1,5 +1,6 @@
 import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, SearchIcon } from "lucide-react";
 import type { UnreadViewEncoded } from "@zeke/shared";
+import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useRef, useState } from "react";
 import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
@@ -66,7 +67,9 @@ function recentName(
         ? "Inbox"
         : location.place === "members"
           ? "Members"
-          : undefined;
+          : location.place === "browse-channels"
+            ? "Browse channels"
+            : undefined;
   }
   const channel = knownChannelOf(shown, location.channelId);
   return channel === undefined ? undefined : placeName(channel, viewerId);
@@ -268,6 +271,14 @@ function WorkspaceTitleBar({
           dismissSearch();
           onSearchWorkspace(query);
         }}
+        onBrowseChannels={
+          canBrowseChannels(selected.workspace.role)
+            ? () => {
+                dismissSearch();
+                pages.go("browse-channels");
+              }
+            : undefined
+        }
       />
     </>
   );

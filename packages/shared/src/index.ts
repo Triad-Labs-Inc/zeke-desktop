@@ -10,6 +10,7 @@ export {
   ChannelMemberList,
   channelMemberPath,
   channelMembersPath,
+  ChannelDescription,
   ChannelName,
   ChannelNameTaken,
   ChannelNotFound,
@@ -34,11 +35,13 @@ export {
   workspaceChannelsPath,
 } from "./Channels.ts";
 export {
+  channelDescriptionMaxLength,
   channelNameMaxLength,
   channelNamePattern,
   channelNameRule,
   generalChannelName,
   isChannelName,
+  normalizeChannelDescription,
 } from "./channelNames.ts";
 export {
   conversationCompanyOf,

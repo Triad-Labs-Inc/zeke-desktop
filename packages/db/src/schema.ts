@@ -1,4 +1,4 @@
-import { generalChannelName } from "@zeke/shared/channelNames";
+import { channelDescriptionMaxLength, generalChannelName } from "@zeke/shared/channelNames";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import {
   channelNotifyValues,
@@ -651,6 +651,14 @@ export const channels = pgTable(
     // channels it looked at least recently first, so one long history never
     // holds up the others.
     retentionSweptAt: timestamp("retention_swept_at", { withTimezone: true }),
+    // What a channel is for, trimmed and never blank (`channels.ts` saves a
+    // blank one as null). Only a channel of the kind `channel` has one (the
+    // CHECK below).
+    description: text("description"),
+    // When the channel was archived, or null while it is active. Nobody
+    // joins an archived channel (`canJoinChannel`). Never "general" nor a
+    // conversation (the CHECK below).
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
   },
   (table) => [
     // Names are unique per workspace. `channels.ts` turns a violation of
@@ -689,6 +697,15 @@ export const channels = pgTable(
     check(
       "channels_message_retention_check",
       sql`${table.messageRetention} is null or (${table.messageRetention} in ${valueList(retentionChoices)} and ${table.kind} = 'channel')`,
+    ),
+    // `channelDescriptionMaxLength` in `@zeke/shared/channelNames`; change both together.
+    check(
+      "channels_description_check",
+      sql`${table.description} is null or (${table.kind} = 'channel' and ${table.description} = btrim(${table.description}) and char_length(${table.description}) between 1 and ${sql.raw(String(channelDescriptionMaxLength))})`,
+    ),
+    check(
+      "channels_archived_check",
+      sql`${table.archivedAt} is null or (${table.kind} = 'channel' and not ${table.isGeneral})`,
     ),
   ],
 );

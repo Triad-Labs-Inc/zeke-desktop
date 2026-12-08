@@ -6,13 +6,18 @@
  * one is ever offered in another.
  */
 
-/** Where in a workspace the window is: the rail's places. */
-export type Place = "home" | "dms" | "inbox" | "members";
+/**
+ * Where in a workspace the window is: the rail's places, and Browse
+ * channels, a page of its own that the sidebar, the menus and the quick
+ * switcher open.
+ */
+export type Place = "home" | "dms" | "inbox" | "members" | "browse-channels";
 
 /**
  * One stop in the history: a place, and the channel or conversation shown
- * there. `channelId` is `null` where a place shows none (Inbox, Members)
- * or nothing is picked yet (DMs before a conversation is picked).
+ * there. `channelId` is `null` where a place shows none (Inbox, Members,
+ * Browse channels) or nothing is picked yet (DMs before a conversation is
+ * picked).
  */
 export interface Location {
   readonly place: Place;
@@ -156,7 +161,7 @@ export interface Screen {
 
 /** The place and channel on screen, or `undefined` while it cannot be told yet. */
 export function locationOn(place: Place, screen: Screen): Location | undefined {
-  if (place === "inbox" || place === "members") {
+  if (place === "inbox" || place === "members" || place === "browse-channels") {
     return { place, channelId: null };
   }
   const channels = screen.channels;

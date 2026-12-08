@@ -1,10 +1,6 @@
 import type { FollowedThreadsViewEncoded, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import {
-  canBrowseChannels,
-  canCreateChannels,
-  canHideConversation,
-} from "@zeke/shared/workspacePermissions";
+import { canBrowseChannels, canHideConversation } from "@zeke/shared/workspacePermissions";
 import {
   ChevronRightIcon,
   EllipsisIcon,
@@ -31,18 +27,18 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
-import { canCreateSharedChannelIn, type SlackController, slackOf } from "../lib/useSlack.ts";
 import { rowUnreadsIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
-import { BrowseChannelsButton } from "./channel-browse.tsx";
+import { joinedChannelCount } from "../lib/channelDirectory.ts";
+import { BrowseChannelsRow, ChannelsAddMenu } from "./channel-menus.tsx";
 import { DmsDirectory } from "./dms-directory.tsx";
 import { InboxDirectory } from "./inbox-directory.tsx";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
-import { ChannelLabel, CreateChannelButton } from "./channels.tsx";
+import { ChannelLabel } from "./channels.tsx";
 import {
   ConversationLabel,
   HideConversationRowButton,
@@ -137,7 +133,6 @@ export function Sidebar({
   pages,
   live,
   unread,
-  slack,
   threads,
   inbox,
   notificationSettings,
@@ -150,7 +145,6 @@ export function Sidebar({
   live: LiveViewEncoded | undefined;
   /** What is unread; `undefined` until the main process answers. */
   unread: UnreadViewEncoded | undefined;
-  slack: SlackController;
   /** The followed threads: Home's Threads view, and the dot on its switch. */
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   /** The Inbox, listed in the Inbox place. */
@@ -159,13 +153,6 @@ export function Sidebar({
   notificationSettings: NotificationSettingsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
-  const slackWorkspace =
-    selected === undefined
-      ? undefined
-      : slackOf(slack.view, selected.accountId, selected.workspace.id)?.connection?.workspace;
-  const slackConnected = slackWorkspace?.status === "connected";
-  const canCreateSharedChannel =
-    selected !== undefined && canCreateSharedChannelIn(selected.workspace.role, slackWorkspace);
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
   if (selected !== undefined && pages.directory === "dms") {
     return (
@@ -241,8 +228,6 @@ export function Sidebar({
           pages={pages}
           live={live}
           unread={unread}
-          slackConnected={slackConnected}
-          canCreateSharedChannel={canCreateSharedChannel}
           threads={threads}
           inThreads={inThreads}
         />
@@ -329,8 +314,6 @@ function HomeSidebar({
   pages,
   live,
   unread,
-  slackConnected,
-  canCreateSharedChannel,
   threads,
   inThreads,
 }: {
@@ -339,8 +322,6 @@ function HomeSidebar({
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
   unread: UnreadViewEncoded | undefined;
-  slackConnected: boolean;
-  canCreateSharedChannel: boolean;
   /** The followed threads: the Threads view, and the dot on its switch. */
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   inThreads: boolean;
@@ -458,23 +439,7 @@ function HomeSidebar({
                   })
                 }
                 actions={
-                  section.key === "channels" ? (
-                    <>
-                      {canCreateChannels(role) ? (
-                        <CreateChannelButton
-                          key={`${entry.accountId} ${entry.workspace.id}`}
-                          entry={entry}
-                          channels={channels}
-                          pages={pages}
-                          slackConnected={slackConnected}
-                          canCreateSharedChannel={canCreateSharedChannel}
-                        />
-                      ) : null}
-                      {canBrowseChannels(role) ? (
-                        <BrowseChannelsButton entry={entry} channels={channels} pages={pages} />
-                      ) : null}
-                    </>
-                  ) : null
+                  section.key === "channels" ? <ChannelsAddMenu role={role} pages={pages} /> : null
                 }
               >
                 {(headingId) => (
@@ -498,6 +463,17 @@ function HomeSidebar({
                           Try again
                         </Button>
                       </div>
+                    ) : null}
+                    {section.key === "channels" && canBrowseChannels(role) ? (
+                      <ul className="mt-0.5 flex flex-col">
+                        <li>
+                          <BrowseChannelsRow
+                            pages={pages}
+                            joinedCount={joinedChannelCount(shown?.channels ?? [])}
+                            className={pageButtonClass}
+                          />
+                        </li>
+                      </ul>
                     ) : null}
                   </>
                 )}

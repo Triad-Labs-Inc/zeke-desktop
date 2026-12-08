@@ -1,22 +1,25 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import type {
-  ChannelsViewEncoded,
-  MembersViewEncoded,
-  SlackViewEncoded,
-  WorkspaceRole,
-  WorkspacesViewEncoded,
-} from "@zeke/shared";
+import type { MembersViewEncoded, WorkspaceRole } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
+  channel,
+  type ChannelEncoded,
+  channelsView,
+  design,
+  engineId,
+  general,
+  oneAccount,
+  type PersonEncoded,
+  plans,
+  workspacesAs,
+} from "./channelFixtures.tsx";
+import {
   adaAccount,
   chooseChannelAction,
-  emptyChannels,
   emptyMembers,
-  emptyView,
-  emptyWorkspaces,
   installDialogShims,
   stubZeke,
 } from "./fakeZeke.tsx";
@@ -27,68 +30,6 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-});
-
-const oneAccount = { ...emptyView, accounts: [adaAccount] };
-const engineId = "w-engine";
-
-/** The Analytical Engine selected, with the person in it as `role`. */
-const workspacesAs = (role: WorkspaceRole): WorkspacesViewEncoded => ({
-  ...emptyWorkspaces,
-  accounts: [
-    {
-      accountId: adaAccount.id,
-      status: "loaded",
-      workspaces: [{ id: engineId, name: "Analytical Engine", role }],
-    },
-  ],
-  selected: { accountId: adaAccount.id, workspaceId: engineId },
-});
-
-type WorkspaceChannels = NonNullable<ChannelsViewEncoded["workspace"]>;
-type ChannelEncoded = WorkspaceChannels["channels"][number];
-type PersonEncoded = NonNullable<WorkspaceChannels["people"]>["people"][number];
-
-const channel = (
-  id: string,
-  name: string,
-  extra: Partial<ChannelEncoded> = {},
-): ChannelEncoded => ({
-  id,
-  name,
-  visibility: "public",
-  isGeneral: name === "general",
-  isInChannel: true,
-  isCreator: false,
-  memberCount: 3,
-  conversation: null,
-  ...extra,
-});
-
-const general = channel("c-general", "general");
-const design = channel("c-design", "design", { isCreator: true });
-const plans = channel("c-plans", "plans", { visibility: "private", memberCount: 1 });
-
-/** The channels view for the Analytical Engine, with `selected` on screen. */
-const channelsView = (
-  selected: ChannelEncoded | null = general,
-  extra: Partial<WorkspaceChannels> = {},
-  notice: string | null = null,
-): ChannelsViewEncoded => ({
-  ...emptyChannels,
-  workspace: {
-    accountId: adaAccount.id,
-    workspaceId: engineId,
-    status: "loaded",
-    channels: [general, design, plans],
-    selectedChannelId: selected?.id ?? null,
-    viewedChannel: null,
-    people: null,
-    browse: null,
-    candidates: null,
-    ...extra,
-  },
-  notice,
 });
 
 const person = (
@@ -416,255 +357,6 @@ describe("The channel actions menu", () => {
   });
 });
 
-/** The Analytical Engine connected to Slack, or not. */
-const slackView = (connected: boolean): SlackViewEncoded => ({
-  _tag: "SlackView",
-  workspace: {
-    accountId: adaAccount.id,
-    workspaceId: engineId,
-    status: "loaded",
-    connection: {
-      available: true,
-      workspace: connected
-        ? {
-            teamName: "Example Team",
-            status: "connected",
-            connectedByName: "Grace",
-            connectedAt: "2026-11-20T10:00:00.000Z",
-            disconnectedBy: null,
-          }
-        : null,
-      account: null,
-    },
-    connecting: "idle",
-    canRetryFinish: false,
-    connectingPurpose: "own",
-    disconnecting: false,
-    disconnectingAccount: false,
-    refreshing: false,
-    refreshFailure: null,
-    disconnectAccountFailure: null,
-    disconnectAccountRemoveCopies: false,
-    autoSync: null,
-    switchingAutoSync: false,
-    autoSyncSwitchFailure: null,
-    switchingDmPolicy: false,
-    dmPolicyFailure: null,
-    switchingDmSync: false,
-    dmSyncFailure: null,
-    switchingSharedChannels: false,
-    sharedChannelsFailure: null,
-    people: null,
-    channels: null,
-  },
-  notice: null,
-});
-
-/** Opens the Create channel dialog from the sidebar. */
-const openCreate = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(
-    await within(await findSidebar()).findByRole("button", { name: "Create channel" }),
-  );
-  return screen.findByRole("dialog", { name: "Create channel" });
-};
-
-/** Opens Create channel as `role`, in a workspace connected to Slack or not. */
-const createDialogFor = async (role: WorkspaceRole, connected: boolean) => {
-  stubZeke({
-    view: oneAccount,
-    workspaces: workspacesAs(role),
-    channels: channelsView(),
-    slack: slackView(connected),
-  });
-  const user = userEvent.setup();
-  render(<App />);
-  return openCreate(user);
-};
-
-describe("Create channel", () => {
-  it("shapes the name as people type, and creates a private channel", async () => {
-    const created = channel("c-ideas", "big-ideas", { visibility: "private", isCreator: true });
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      channels: channelsView(),
-      answerChannels: {
-        createChannel: channelsView(created, { channels: [general, created, design, plans] }),
-      },
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
-    const dialog = await openCreate(user);
-    const field = within(dialog).getByRole("textbox", { name: "Channel name" });
-    await user.type(field, "Big Ideas");
-    expect(field instanceof HTMLInputElement && field.value).toBe("big-ideas");
-    expect(dialog.textContent).toContain("Lowercase letters, numbers, hyphens and underscores.");
-    expect(dialog.textContent).toContain("This cannot be changed later.");
-    const choices = within(dialog).getByRole("radiogroup", { name: "Who can find it" });
-    expect(
-      within(choices)
-        .getByRole("radio", { name: /Public/ })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-    await user.click(within(choices).getByRole("radio", { name: /Private/ }));
-    await user.click(within(dialog).getByRole("button", { name: "Create" }));
-    expect(zeke.channelCalls).toEqual([
-      { name: "loadConversationCandidates", arguments: [adaAccount.id, engineId] },
-      { name: "createChannel", arguments: [adaAccount.id, engineId, "big-ideas", "private"] },
-    ]);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // The new channel is shown, even from the members page.
-    expect(screen.getByRole("heading", { level: 1, name: "big-ideas, private" })).toBeTruthy();
-  });
-
-  it("says what is wrong with a name before sending it", async () => {
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      channels: channelsView(),
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    const dialog = await openCreate(user);
-    await user.type(within(dialog).getByRole("textbox", { name: "Channel name" }), "-ideas!");
-    await user.click(within(dialog).getByRole("button", { name: "Create" }));
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      "A channel name needs 1 to 80 lowercase letters, numbers, hyphens or underscores, and starts with a letter or number.",
-    );
-    expect(zeke.channelCalls).toEqual([]);
-  });
-
-  it("stays open with what was typed when the name is taken", async () => {
-    const taken = "Another channel in this workspace already has this name.";
-    stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      channels: channelsView(),
-      answerChannels: { createChannel: channelsView(general, {}, taken) },
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    const dialog = await openCreate(user);
-    const field = within(dialog).getByRole("textbox", { name: "Channel name" });
-    await user.type(field, "plans");
-    await user.click(within(dialog).getByRole("button", { name: "Create" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(taken);
-    expect(screen.getByRole("dialog", { name: "Create channel" })).toBeTruthy();
-    expect(field instanceof HTMLInputElement && field.value).toBe("plans");
-  });
-
-  describe("in a workspace connected to Slack", () => {
-    it("says the channel stays in Zeke, and where an admin links it", async () => {
-      const dialog = await createDialogFor("admin", true);
-      expect(dialog.textContent).toContain(
-        "This channel is only in Zeke. To sync it with a Slack channel, link it in Settings › Slack.",
-      );
-    });
-
-    it("tells a member that an owner or admin can sync it", async () => {
-      const dialog = await createDialogFor("member", true);
-      expect(dialog.textContent).toContain(
-        "This channel is only in Zeke. An owner or admin can sync it with a Slack channel.",
-      );
-      expect(dialog.textContent).not.toContain("Settings › Slack");
-    });
-
-    it("says nothing of Slack when the workspace is not connected", async () => {
-      const dialog = await createDialogFor("owner", false);
-      expect(dialog.textContent).not.toContain("Slack");
-    });
-  });
-});
-
-describe("Browse channels", () => {
-  const lounge = channel("c-lounge", "lounge", { isInChannel: false, memberCount: 1 });
-  const browsing = channelsView(general, {
-    browse: { status: "loaded", channels: [design, general, lounge] },
-  });
-
-  it("loads the public channels, and joins one, which is then shown", async () => {
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      channels: channelsView(),
-      answerChannels: {
-        browseChannels: browsing,
-        joinChannel: channelsView(
-          { ...lounge, isInChannel: true, memberCount: 2 },
-          { channels: [general, design, { ...lounge, isInChannel: true }, plans] },
-        ),
-      },
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(
-      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
-    expect(zeke.channelCalls).toEqual([
-      { name: "browseChannels", arguments: [adaAccount.id, engineId] },
-    ]);
-    const list = await within(dialog).findByRole("list", { name: "Public channels" });
-    expect(within(list).getByRole("button", { name: "Open #design" })).toBeTruthy();
-    expect(within(list).getByRole("button", { name: "Open #general" })).toBeTruthy();
-    expect(list.textContent).toContain("1 person");
-    await user.click(within(list).getByRole("button", { name: "Join #lounge" }));
-    expect(zeke.channelCalls.at(-1)).toEqual({
-      name: "joinChannel",
-      arguments: [adaAccount.id, engineId, lounge.id],
-    });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("heading", { level: 1, name: "lounge" })).toBeTruthy();
-  });
-
-  it("opens a channel the person is in", async () => {
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      channels: browsing,
-      answerChannels: {
-        selectChannel: {
-          ...browsing,
-          workspace: { ...browsing.workspace!, selectedChannelId: design.id },
-        },
-      },
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(
-      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
-    await user.click(await within(dialog).findByRole("button", { name: "Open #design" }));
-    expect(zeke.channelCalls.at(-1)).toEqual({
-      name: "selectChannel",
-      arguments: [adaAccount.id, engineId, design.id],
-    });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("heading", { level: 1, name: "design" })).toBeTruthy();
-  });
-
-  it("says it is loading, and when there is nothing to browse", async () => {
-    const zeke = stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      channels: channelsView(),
-    });
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(
-      await within(await findSidebar()).findByRole("button", { name: "Browse channels" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
-    expect(within(dialog).getByRole("status").textContent).toBe("Loading the channels…");
-    act(() =>
-      zeke.pushChannels(channelsView(general, { browse: { status: "loaded", channels: [] } })),
-    );
-    expect(within(dialog).getByText("There are no public channels yet.")).toBeTruthy();
-  });
-});
-
 describe("A channel's people", () => {
   const people = [
     person(adaAccount.id, "Ada Lovelace", "owner", true),
@@ -926,8 +618,28 @@ const headerActions = async (user: ReturnType<typeof userEvent.setup>, main: HTM
 };
 
 /**
+ * The items of the Channels heading's "Add channels" menu, which this opens
+ * and closes again: none when the heading has no such menu.
+ */
+const addChannelsItems = async (user: ReturnType<typeof userEvent.setup>) => {
+  const heading = within(sidebar()).getByRole("region", { name: "Channels" });
+  const add = within(heading).queryByRole("button", { name: "Add channels" });
+  if (add === null) {
+    return [];
+  }
+  await user.click(add);
+  const menu = await screen.findByRole("menu");
+  const items = within(menu)
+    .queryAllByRole("menuitem")
+    .map((item) => item.textContent);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  return items;
+};
+
+/**
  * The buttons the person sees for `selected`, as `role`: in the sidebar's
- * heading, the channel header, and the people dialog.
+ * Channels section, the channel header, and the people dialog.
  */
 const buttonsAs = async (role: WorkspaceRole, selected: ChannelEncoded) => {
   const people = [
@@ -949,15 +661,16 @@ const buttonsAs = async (role: WorkspaceRole, selected: ChannelEncoded) => {
   await screen.findByRole("heading", { level: 1, name: selected.name });
   await waitFor(channelList);
   const main = screen.getByRole("main");
-  const inHeading = names(within(sidebar()).getByRole("region", { name: "Channels" }));
+  const inHeading = await addChannelsItems(user);
+  const browseRow = within(sidebar()).queryByRole("button", { name: /^Browse channels/ });
   const inHeader = await headerActions(user, main);
   await user.click(within(main).getByRole("button", { name: "3 people" }));
   const dialog = await screen.findByRole("dialog", { name: `People in #${selected.name}` });
   const inPeople = names(dialog);
   rendered.unmount();
   return {
-    create: inHeading.includes("Create channel"),
-    browse: inHeading.includes("Browse channels"),
+    create: inHeading.includes("Create a channel"),
+    browse: inHeading.includes("Browse channels") && browseRow !== null,
     rename: inHeader.includes("Rename"),
     leave: inHeader.includes("Leave channel"),
     removeGrace: inPeople.includes("Remove Grace Hopper from #" + selected.name),

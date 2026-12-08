@@ -1,0 +1,142 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "51c59a1a-4d70-4f64-ac80-70f7afdc8704",
+  "prevIds": [
+    "0234d701-d99e-40a1-b2d0-8b5872f9d2c5"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channels",
+        "description"
+      ],
+      "writes": [
+        "s|col|public.channels.description",
+        "n|col|public.channels.description",
+        "e|col|public.channels.description"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channels",
+        "archived_at"
+      ],
+      "writes": [
+        "s|col|public.channels.archived_at",
+        "n|col|public.channels.archived_at",
+        "e|col|public.channels.archived_at"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|ck|public.channels.channels_description_check",
+        "n|ck|public.channels.channels_description_check",
+        "e|ck|public.channels.channels_description_check",
+        "n|con|public.channels.channels_description_check"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.description",
+        "n|col|public.channels.kind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|ck|public.channels.channels_archived_check",
+        "n|ck|public.channels.channels_archived_check",
+        "e|ck|public.channels.channels_archived_check",
+        "n|con|public.channels.channels_archived_check"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.archived_at",
+        "n|col|public.channels.kind",
+        "n|col|public.channels.is_general"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "archived_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_description_check",
+        "value": "\"description\" is null or (\"kind\" = 'channel' and \"description\" = btrim(\"description\") and char_length(\"description\") between 1 and 250)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_archived_check",
+        "value": "\"archived_at\" is null or (\"kind\" = 'channel' and not \"is_general\")",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

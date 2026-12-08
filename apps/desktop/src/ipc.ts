@@ -997,13 +997,15 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
   /**
    * Creates a channel and selects it. `name` must already have the shape
    * of a channel name (see `channelNames.ts`); the main process refuses
-   * any other.
+   * any other. `description` is optional (blank is saved as none), at most
+   * `channelDescriptionMaxLength` once trimmed.
    */
   createChannel(
     accountId: string,
     workspaceId: string,
     name: string,
     visibility: ChannelVisibility,
+    description?: string | null,
   ): Promise<ChannelsViewEncoded>;
   /**
    * Creates a Slack Connect shared channel, invites `recipientEmail`, links

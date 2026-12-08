@@ -244,15 +244,21 @@ export const canSeeChannel = (input: {
 }) => input.isInChannel || (input.visibility === "public" && input.role !== "guest");
 
 /**
- * Joining a channel by oneself: a public channel, anyone but a guest.
- * Nobody joins a private channel by themselves; someone in it adds them.
- * Nobody joins a conversation: its people are fixed when it is made.
+ * Joining a channel by oneself: a public channel that is not archived,
+ * anyone but a guest. Nobody joins a private channel by themselves;
+ * someone in it adds them. Nobody joins a conversation: its people are
+ * fixed when it is made.
  */
 export const canJoinChannel = (input: {
   readonly kind: ChannelKind;
   readonly role: WorkspaceRole;
   readonly visibility: ChannelVisibility;
-}) => input.kind === "channel" && input.visibility === "public" && input.role !== "guest";
+  readonly isArchived: boolean;
+}) =>
+  input.kind === "channel" &&
+  input.visibility === "public" &&
+  input.role !== "guest" &&
+  !input.isArchived;
 
 /**
  * `actor` adding a person whose workspace role is `targetRole` to a channel,

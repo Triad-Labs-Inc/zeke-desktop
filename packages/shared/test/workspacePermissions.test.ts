@@ -354,12 +354,31 @@ describe("canSeeChannel", () => {
 describe("canJoinChannel", () => {
   it("lets anyone but a guest join a public channel, and nobody a private one", () => {
     assert.deepStrictEqual(
-      answers((role) => canJoinChannel({ kind: "channel", role, visibility: "public" })),
+      answers((role) =>
+        canJoinChannel({ kind: "channel", role, visibility: "public", isArchived: false }),
+      ),
       { owner: true, admin: true, member: true, guest: false },
     );
     assert.deepStrictEqual(
-      answers((role) => canJoinChannel({ kind: "channel", role, visibility: "private" })),
+      answers((role) =>
+        canJoinChannel({ kind: "channel", role, visibility: "private", isArchived: false }),
+      ),
       { owner: false, admin: false, member: false, guest: false },
+    );
+  });
+
+  it("lets nobody join an archived channel", () => {
+    assert.deepStrictEqual(
+      answers((role) =>
+        canJoinChannel({ kind: "channel", role, visibility: "public", isArchived: true }),
+      ),
+      { owner: false, admin: false, member: false, guest: false },
+    );
+    assert.deepStrictEqual(
+      answers((role) =>
+        canJoinChannel({ kind: "channel", role, visibility: "public", isArchived: false }),
+      ),
+      { owner: true, admin: true, member: true, guest: false },
     );
   });
 });
@@ -648,7 +667,9 @@ describe("slackMessageRefusal", () => {
 describe("the channel actions on a conversation", () => {
   it("are refused to everyone, whatever their role or relation", () => {
     for (const role of roles) {
-      assert.isFalse(canJoinChannel({ kind: "conversation", role, visibility: "private" }));
+      assert.isFalse(
+        canJoinChannel({ kind: "conversation", role, visibility: "private", isArchived: false }),
+      );
       assert.isFalse(canLeaveChannel({ kind: "conversation", isGeneral: false }));
       for (const relation of relations) {
         const inIt = inChannel(role, relation.isInChannel, relation.isCreator);

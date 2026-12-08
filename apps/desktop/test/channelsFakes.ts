@@ -644,7 +644,12 @@ export const installChannelRoutes = (server: FakeServer) => {
       if (item === "join") {
         if (
           !isInChannel &&
-          !canJoinChannel({ kind: "channel", role, visibility: channel.visibility })
+          !canJoinChannel({
+            kind: "channel",
+            role,
+            visibility: channel.visibility,
+            isArchived: false,
+          })
         ) {
           return notAllowed();
         }

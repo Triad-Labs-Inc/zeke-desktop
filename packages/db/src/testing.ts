@@ -60,6 +60,7 @@ import { maxSlackHistoryHolds } from "./slack/slackHistory.ts";
 import { lockSlackOf } from "./slack/slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
+export { setChannelArchivedForTests } from "./channelTesting.ts";
 export { makeScopedAuthDatabaseForTests } from "./scopedAuthTestDatabase.ts";
 export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
 export {

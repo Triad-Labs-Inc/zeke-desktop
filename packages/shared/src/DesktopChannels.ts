@@ -153,6 +153,18 @@ export const ChannelView = Schema.Struct({
    * `WorkspaceView.messageRetention`, and by a server from before it.
    */
   messageRetention: Schema.optionalKey(ChannelRetentionView),
+  /**
+   * What it is for (`Channel.description`), `null` for none. Like the
+   * three below, left out for a conversation and by a server or cache
+   * from before it.
+   */
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** When it was archived, `null` while active (`Channel.archivedAt`). */
+  archivedAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  /** When it was created (`Channel.createdAt`). */
+  createdAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /** Who created it, by name, `null` once their account is gone (`Channel.createdByName`). */
+  createdByName: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type ChannelView = typeof ChannelView.Type;

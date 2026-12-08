@@ -1,4 +1,5 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { isThreadPicked } from "../lib/followedThreads.ts";
 import { type ReactNode, useEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
@@ -13,13 +14,15 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
+import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
 
 /**
- * The main column: the selected workspace's members page, its Inbox, or
- * its selected channel's page, as `pages.page` says: in DMs, a quiet line
+ * The main column: the selected workspace's members page, its Inbox,
+ * Browse channels (`ChannelBrowsePage`), or its selected channel's page,
+ * as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
  * picked there (`ThreadsPane`, through the channel page); in the Inbox,
  * the item picked there (`InboxPane`, through the channel page); over any
@@ -194,6 +197,20 @@ export function MainArea({
           },
         });
       }
+      case "browse-channels":
+        return canBrowseChannels(selected.workspace.role) ? (
+          <ChannelBrowsePage
+            // Afresh for each workspace: its search and tab start over.
+            key={`${accountId} ${workspaceId}`}
+            entry={selected}
+            channels={channels}
+            messages={messages}
+            pages={pages}
+            notices={notices}
+          />
+        ) : (
+          channelPage({ kind: "channel" })
+        );
       case "members":
         return (
           <main className="flex min-w-0 flex-1 flex-col bg-background">

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   matchRank,
   matchSegments,
+  offersBrowseChannels,
   type SwitcherItem,
   type SwitcherPerson,
   type SwitcherSource,
@@ -238,5 +239,22 @@ describe("withOperator", () => {
   it("replaces an in: or from: already there", () => {
     expect(withOperator("deploy in:#general", "in:#")).toBe("deploy in:#");
     expect(withOperator('from:@"Grace Hopper" deploy', "from:@")).toBe("deploy from:@");
+  });
+});
+
+describe("offersBrowseChannels", () => {
+  it("is offered with nothing typed, after a lone #, and for its own words", () => {
+    expect(offersBrowseChannels("")).toBe(true);
+    expect(offersBrowseChannels("   ")).toBe(true);
+    expect(offersBrowseChannels("#")).toBe(true);
+    expect(offersBrowseChannels("browse")).toBe(true);
+    expect(offersBrowseChannels("Chan")).toBe(true);
+  });
+
+  it("is not offered for a person, other words, or search operators", () => {
+    expect(offersBrowseChannels("@")).toBe(false);
+    expect(offersBrowseChannels("@browse")).toBe(false);
+    expect(offersBrowseChannels("deploy")).toBe(false);
+    expect(offersBrowseChannels("browse in:#general")).toBe(false);
   });
 });

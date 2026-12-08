@@ -16,7 +16,7 @@ import {
   canPostInConversation,
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
-import { type ReactNode, useMemo, useRef } from "react";
+import { type ReactNode, useContext, useMemo, useRef } from "react";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -30,7 +30,8 @@ import {
   messageBoxLabel,
   placeName,
 } from "../lib/conversations.ts";
-import { canCreateSharedChannelIn, slackOf, type SlackController } from "../lib/useSlack.ts";
+import { CreateChannelContext } from "../lib/createChannel.ts";
+import { slackOf, type SlackController } from "../lib/useSlack.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
 import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
@@ -67,13 +68,8 @@ import { ChannelActions, FavoriteButton } from "./channel-actions.tsx";
 import { ChannelNotifyButton, MutedPill } from "./channel-notify-popover.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
-import {
-  ChannelLabel,
-  CreateChannelDialog,
-  type DialogOpener,
-  SlackSyncedMark,
-} from "./channels.tsx";
-import { canShowSoloCard, GeneralSlackStrip, GeneralWelcome } from "./general-welcome.tsx";
+import { ChannelLabel, SlackSyncedMark } from "./channels.tsx";
+import { GeneralSlackStrip, GeneralWelcome } from "./general-welcome.tsx";
 import { SlackHistoryPill } from "./slack-history.tsx";
 import {
   AddConversationPeopleButton,
@@ -195,8 +191,7 @@ export function ChannelPage({
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
-  const createChannel = useRef<DialogOpener>(null);
-  const createChannelFrom = useRef<HTMLElement | null>(null);
+  const openCreateChannel = useContext(CreateChannelContext);
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
@@ -335,10 +330,7 @@ export function ChannelPage({
       members={members}
       canPost={canPost}
       onInviteTeammates={() => pages.show("members")}
-      onCreateChannel={(from) => {
-        createChannelFrom.current = from;
-        createChannel.current?.open();
-      }}
+      onCreateChannel={(from) => openCreateChannel?.(from)}
       onConnectSlack={canConnectSlack ? onOpenSlackSettings : undefined}
     />
   ) : undefined;
@@ -611,22 +603,6 @@ export function ChannelPage({
           pages={pages}
         />
       ) : null}
-      {canShowSoloCard(role) ? (
-        <CreateChannelDialog
-          key={`create channel ${entry.accountId} ${entry.workspace.id}`}
-          ref={createChannel}
-          entry={entry}
-          channels={channels}
-          pages={pages}
-          slackConnected={slackConnected}
-          canCreateSharedChannel={canCreateSharedChannelIn(role, slackConnection)}
-          finalFocus={() =>
-            createChannelFrom.current?.isConnected === true
-              ? createChannelFrom.current
-              : focusHeading()
-          }
-        />
-      ) : null}
       {channel === undefined ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
           {notices}
@@ -793,7 +769,7 @@ function NoChannel({
   return (
     <section className="flex flex-col items-center gap-3">
       <p className="text-muted-foreground">You are not in any channel yet.</p>
-      <BrowseChannelsButton entry={entry} channels={channels} pages={pages} look="button" />
+      <BrowseChannelsButton pages={pages} />
     </section>
   );
 }

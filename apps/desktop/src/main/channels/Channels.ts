@@ -19,6 +19,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { normalizeChannelDescription } from "@zeke/shared/channelNames";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { retentionNotSaved, retentionSaved } from "../messageRetention/retentionSaves.ts";
 import { Context, DateTime, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
@@ -855,12 +856,20 @@ const makeChannels = Effect.gen(function* () {
     workspaceId: string,
     name: string,
     visibility: ChannelVisibility,
-  ) =>
-    act(
+    description?: string,
+  ) => {
+    // Left out when blank, so a server from before descriptions still creates it.
+    const saved = normalizeChannelDescription(description);
+    return act(
       accountId,
       workspaceId,
       undefined,
-      (token) => server.createChannel(token, workspaceId, { name, visibility }),
+      (token) =>
+        server.createChannel(token, workspaceId, {
+          name,
+          visibility,
+          ...(saved === null ? {} : { description: saved }),
+        }),
       (session, channel: Channel) =>
         Effect.gen(function* () {
           if (yield* applyAnswer(session, workspaceId, fromChannel(channel), addChannel)) {
@@ -870,6 +879,7 @@ const makeChannels = Effect.gen(function* () {
         }),
       channelWords(notices.invalidName),
     );
+  };
 
   const createShared = (
     accountId: string,
@@ -1616,12 +1626,13 @@ export class Channels extends Context.Service<
      * guest the Browse list).
      */
     viewChannel(accountId: string, workspaceId: string, channelId: string): Effect.Effect<boolean>;
-    /** Creates a channel with the person in it, and selects it. */
+    /** Creates a channel with the person in it, and selects it; blank `description` is none. */
     create(
       accountId: string,
       workspaceId: string,
       name: string,
       visibility: ChannelVisibility,
+      description?: string,
     ): Effect.Effect<void>;
     /**
      * Creates a Slack Connect shared channel, invites `recipientEmail`, links

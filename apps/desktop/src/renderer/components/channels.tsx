@@ -5,14 +5,9 @@ import {
   isChannelName,
   spacedChannelName,
 } from "@zeke/shared/channelNames";
-import {
-  isInviteEmail,
-  maxInviteEmailLength,
-  normalizeInviteEmail,
-} from "@zeke/shared/inviteEmails";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
-import { BellOffIcon, LockIcon, PlusIcon } from "lucide-react";
+import { BellOffIcon, LockIcon } from "lucide-react";
 import {
   type FormEvent,
   type ReactNode,
@@ -24,14 +19,12 @@ import {
   useState,
 } from "react";
 import { type ChannelEntry, type ChannelsController, toChannelName } from "../lib/useChannels.ts";
-import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
-import { Checkbox } from "./ui/checkbox.tsx";
 import {
   Dialog,
   DialogClose,
@@ -44,13 +37,12 @@ import {
 } from "./ui/dialog.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
-import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
  * What the channel screens share: how a channel's name is drawn, the name
- * field, and the Create channel and Rename dialogs. Browse channels is in
- * `channel-browse.tsx`.
+ * field, and the Rename dialog. Create channel is in
+ * `create-channel-dialog.tsx`, Browse channels in `channel-browse.tsx`.
  */
 
 /** `#` for a public channel, a lock for a private one. Decoration; see {@link ChannelLabel}. */
@@ -222,10 +214,13 @@ export function ChannelNameField({
   value,
   onChange,
   showProblem,
+  mark,
 }: {
   value: string;
   onChange: (value: string) => void;
   showProblem: boolean;
+  /** Draws the channel's `#` or lock inside the field, before the name (Create channel). */
+  mark?: ChannelVisibility;
 }) {
   const id = useId();
   const hintId = useId();
@@ -234,16 +229,25 @@ export function ChannelNameField({
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>Channel name</Label>
-      <Input
-        id={id}
-        value={value}
-        onValueChange={(text) => onChange(toChannelName(text))}
-        maxLength={channelNameMaxLength}
-        autoComplete="off"
-        spellCheck={false}
-        aria-invalid={invalid ? true : undefined}
-        aria-describedby={invalid ? `${hintId} ${problemId}` : hintId}
-      />
+      <div className="relative">
+        {mark === undefined ? null : (
+          <ChannelMark
+            visibility={mark}
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+          />
+        )}
+        <Input
+          id={id}
+          value={value}
+          onValueChange={(text) => onChange(toChannelName(text))}
+          maxLength={channelNameMaxLength}
+          autoComplete="off"
+          spellCheck={false}
+          className={cn(mark !== undefined && "pl-7")}
+          aria-invalid={invalid ? true : undefined}
+          aria-describedby={invalid ? `${hintId} ${problemId}` : hintId}
+        />
+      </div>
       <p id={hintId} className="text-xs/[18px] text-muted-foreground">
         {nameHint}
       </p>
@@ -292,240 +296,6 @@ export function HeadingIconTrigger({ label, children }: { label: string; childre
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>
-  );
-}
-
-/**
- * The sidebar's "Create channel" button and its dialog: a name, and public
- * or private, which cannot change later. The sidebar shows it only to
- * those who may create channels. A taken name keeps the dialog open with
- * what was typed and shows the problem; on success the new channel is
- * selected and shown. In a workspace connected to Slack it says the
- * channel is made in Zeke alone (the server never creates one in Slack),
- * and who can link it there.
- */
-export function CreateChannelButton(props: CreateChannelProps) {
-  return (
-    <CreateChannelDialog
-      {...props}
-      trigger={
-        <HeadingIconTrigger label="Create channel">
-          <PlusIcon aria-hidden="true" />
-        </HeadingIconTrigger>
-      }
-    />
-  );
-}
-
-interface CreateChannelProps {
-  entry: AccountWorkspace;
-  channels: ChannelsController;
-  pages: WorkspacePageController;
-  slackConnected: boolean;
-  canCreateSharedChannel?: boolean;
-}
-
-/**
- * Create channel's dialog, with its own `trigger` (the sidebar's button)
- * or opened through `ref` from elsewhere, such as #general's first-run
- * card. Closing it puts focus on `finalFocus` when given.
- */
-export function CreateChannelDialog({
-  ref,
-  trigger,
-  finalFocus,
-  entry,
-  channels,
-  pages,
-  slackConnected,
-  canCreateSharedChannel = false,
-}: CreateChannelProps & {
-  ref?: Ref<DialogOpener>;
-  trigger?: ReactNode;
-  finalFocus?: () => HTMLElement | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [visibility, setVisibility] = useState<ChannelVisibility>("public");
-  const [shared, setShared] = useState(false);
-  const [recipientEmail, setRecipientEmail] = useState("");
-  const [triedName, setTriedName] = useState(false);
-  const [triedEmail, setTriedEmail] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-  const [pending, setPending] = useState(false);
-  const visibilityLabelId = useId();
-  const emailId = useId();
-  const emailHintId = useId();
-  const emailProblemId = useId();
-  const mounted = useMounted();
-  // Counts the openings, so an answer to a Create from an earlier opening
-  // neither closes nor blocks this one.
-  const openings = useRef(0);
-  const isShared = shared;
-  const emailInvalid = isShared && triedEmail && !isInviteEmail(recipientEmail);
-
-  const changeOpen = (next: boolean) => {
-    if (next) {
-      openings.current += 1;
-      setName("");
-      setVisibility("public");
-      setShared(false);
-      setRecipientEmail("");
-      setTriedName(false);
-      setTriedEmail(false);
-      setSubmitted(false);
-      setPending(false);
-    }
-    setOpen(next);
-  };
-
-  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (pending || name === "" || (isShared && recipientEmail.trim() === "")) {
-      return;
-    }
-    const nameValid = isChannelName(name);
-    const emailValid = !isShared || isInviteEmail(recipientEmail);
-    if (!nameValid) {
-      setTriedName(true);
-    }
-    if (!emailValid) {
-      setTriedEmail(true);
-    }
-    if (!nameValid || !emailValid) {
-      return;
-    }
-    const opening = openings.current;
-    setSubmitted(true);
-    setPending(true);
-    const created = await channels.act(() =>
-      isShared
-        ? window.zeke.createSharedChannel(
-            entry.accountId,
-            entry.workspace.id,
-            name,
-            visibility,
-            normalizeInviteEmail(recipientEmail),
-          )
-        : window.zeke.createChannel(entry.accountId, entry.workspace.id, name, visibility),
-    );
-    if (!mounted.current || opening !== openings.current) {
-      return;
-    }
-    setPending(false);
-    if (created) {
-      setOpen(false);
-      pages.show("channel");
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={changeOpen}>
-      {trigger}
-      <DialogContent className="sm:max-w-md" {...(finalFocus === undefined ? {} : { finalFocus })}>
-        <DialogHeader>
-          <DialogTitle>Create channel</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            A place in {entry.workspace.name} for one topic, team or project.
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4" noValidate>
-          <ChannelNameField value={name} onChange={setName} showProblem={triedName} />
-          {canCreateSharedChannel || shared ? (
-            <label className="flex items-start gap-2.5">
-              <Checkbox
-                checked={shared}
-                onCheckedChange={(checked) => {
-                  const next = checked === true;
-                  setShared(next);
-                  setVisibility(next ? "private" : "public");
-                  setTriedEmail(false);
-                }}
-                className="mt-0.5"
-              />
-              <span className="min-w-0">
-                <span className="block text-[13px]/4 font-medium">Shared with another company</span>
-                <span className="block text-xs/[18px] text-muted-foreground">
-                  Creates a Slack Connect channel and invites someone outside your workspace.
-                </span>
-              </span>
-            </label>
-          ) : null}
-          {isShared ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={emailId}>External person&apos;s email</Label>
-              <Input
-                id={emailId}
-                type="email"
-                value={recipientEmail}
-                onValueChange={setRecipientEmail}
-                placeholder="name@company.com"
-                maxLength={maxInviteEmailLength}
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={emailInvalid ? true : undefined}
-                aria-describedby={emailInvalid ? `${emailHintId} ${emailProblemId}` : emailHintId}
-              />
-              <p id={emailHintId} className="text-xs/[18px] text-muted-foreground">
-                Slack sends a Slack Connect invite to this address.
-              </p>
-              {emailInvalid ? (
-                <p id={emailProblemId} role="alert" className="text-xs/[18px] text-destructive">
-                  Enter a valid email address.
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="flex flex-col gap-1.5">
-            <span id={visibilityLabelId} className="text-[13px]/4 font-medium">
-              Who can find it
-            </span>
-            <RadioGroup
-              aria-labelledby={visibilityLabelId}
-              value={visibility}
-              onValueChange={(value) => setVisibility(value === "private" ? "private" : "public")}
-            >
-              <label className="flex items-start gap-2.5">
-                <RadioGroupItem value="public" className="mt-0.5" />
-                <span className="min-w-0">
-                  <span className="block">Public</span>
-                  <span className="block text-xs/[18px] text-muted-foreground">
-                    Anyone in the workspace can find and join it.
-                  </span>
-                </span>
-              </label>
-              <label className="flex items-start gap-2.5">
-                <RadioGroupItem value="private" className="mt-0.5" />
-                <span className="min-w-0">
-                  <span className="block">Private</span>
-                  <span className="block text-xs/[18px] text-muted-foreground">
-                    Only people added to it can see it.
-                  </span>
-                </span>
-              </label>
-            </RadioGroup>
-            <p className="text-xs/[18px] text-muted-foreground">This cannot be changed later.</p>
-          </div>
-          {slackConnected && !isShared ? (
-            <p className="text-xs/[18px] text-muted-foreground">
-              {zekeOnlyChannelLine(entry.workspace.role)}
-            </p>
-          ) : null}
-          {submitted ? <Notice text={channels.notice} /> : null}
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
-            <Button
-              type="submit"
-              disabled={name === "" || (isShared && recipientEmail.trim() === "") || pending}
-            >
-              {pending ? "Creating…" : "Create"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }
 

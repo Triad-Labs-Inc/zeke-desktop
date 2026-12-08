@@ -16,6 +16,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openCreateChannel,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -326,8 +327,7 @@ describe("New channel dialog Slack Connect shared channel flow", () => {
       },
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Create channel" }));
-    const dialog = await screen.findByRole("dialog", { name: "Create channel" });
+    const dialog = await openCreateChannel(user);
 
     // Visibility starts public and Zeke-only line is shown before selecting shared.
     const publicRadio = within(dialog).getByRole("radio", { name: /Public/ });
@@ -384,8 +384,7 @@ describe("New channel dialog Slack Connect shared channel flow", () => {
       },
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Create channel" }));
-    const dialog = await screen.findByRole("dialog", { name: "Create channel" });
+    const dialog = await openCreateChannel(user);
 
     await user.click(within(dialog).getByRole("checkbox", { name: /Shared with another company/ }));
     await user.type(within(dialog).getByLabelText("Channel name"), "partner-acme");
@@ -422,8 +421,7 @@ describe("New channel dialog Slack Connect shared channel flow", () => {
       },
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Create channel" }));
-    const dialog = await screen.findByRole("dialog", { name: "Create channel" });
+    const dialog = await openCreateChannel(user);
     const publicRadio = within(dialog).getByRole("radio", { name: /Public/ });
     const privateRadio = within(dialog).getByRole("radio", { name: /Private/ });
     const sharedCheckbox = within(dialog).getByRole("checkbox", {
@@ -489,8 +487,7 @@ describe("New channel dialog Slack Connect shared channel flow", () => {
         channels: channelsViewOf([generalChannel]),
       });
       render(<App />);
-      await user.click(await screen.findByRole("button", { name: "Create channel" }));
-      const dialog = await screen.findByRole("dialog", { name: "Create channel" });
+      const dialog = await openCreateChannel(user);
       expect(
         within(dialog).queryByRole("checkbox", { name: /Shared with another company/ }),
       ).toBeNull();

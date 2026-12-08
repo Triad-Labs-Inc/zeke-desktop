@@ -1,6 +1,6 @@
 import type { UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import { canCreateInvite } from "@zeke/shared/workspacePermissions";
+import { canBrowseChannels, canCreateInvite } from "@zeke/shared/workspacePermissions";
 import {
   HouseIcon,
   InboxIcon,
@@ -9,7 +9,8 @@ import {
   UserPlusIcon,
   UsersRoundIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { CreateChannelContext } from "../lib/createChannel.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -30,8 +31,9 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
  * The 60-pixel place rail on the far left, under the title bar: the
  * workspace on screen with its menu on top, then the places of that
  * workspace (Home, DMs, Inbox, and Invite, or Members for who may not
- * invite), and at the foot the "+" that creates or joins a workspace, the
- * account menu and App status. Inbox carries a clay count of its unread
+ * invite), and at the foot the "+" that creates a channel, browses the
+ * channels, or creates or joins a workspace, the account menu and App
+ * status. Inbox carries a clay count of its unread
  * items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
@@ -74,6 +76,8 @@ export function Rail({
   const selected = findSelectedEntry(workspaces.view);
   const createWorkspace = () => setCreating(true);
   const canInvite = selected !== undefined && canCreateInvite(selected.workspace.role, "member");
+  // The channel items are for the workspace on screen, and only for who may.
+  const openCreateChannel = useContext(CreateChannelContext);
   return (
     <aside
       aria-label="Zeke"
@@ -130,6 +134,16 @@ export function Rail({
           accounts={accounts}
           onCreateWorkspace={createWorkspace}
           onJoinWithCode={onJoinWithCode}
+          onCreateChannel={
+            selected === undefined || openCreateChannel === null
+              ? undefined
+              : () => openCreateChannel()
+          }
+          onBrowseChannels={
+            selected !== undefined && canBrowseChannels(selected.workspace.role)
+              ? () => pages.go("browse-channels")
+              : undefined
+          }
         />
         <AccountMenu
           accounts={accounts}

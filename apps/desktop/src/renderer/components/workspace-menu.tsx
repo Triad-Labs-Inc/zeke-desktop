@@ -3,6 +3,8 @@ import { canCreateInvite } from "@zeke/shared/workspacePermissions";
 import {
   CheckIcon,
   ChevronDownIcon,
+  CompassIcon,
+  HashIcon,
   LayoutGridIcon,
   LinkIcon,
   PlusIcon,
@@ -265,20 +267,27 @@ function CreateAndJoinItems({
 }
 
 /**
- * The rail's "+" at its foot: Create a workspace and Join with a code, in
- * a small menu. Shown while any account has a sign-in, even one the
+ * The rail's "+" at its foot: Create a channel and Browse channels for the
+ * workspace on screen (each for who may), then Create a workspace and Join
+ * with a code, in a small menu. Shown while any account has a sign-in, even one the
  * server is checking again, so it does not come and go with each check.
  */
 export function QuickCreateMenu({
   accounts,
   onCreateWorkspace,
   onJoinWithCode,
+  onCreateChannel,
+  onBrowseChannels,
 }: {
   accounts: AccountsController;
   /** Create a workspace, once the menu has closed. */
   onCreateWorkspace: () => void;
   /** Join with a code, once the menu has closed. */
   onJoinWithCode: () => void;
+  /** Create a channel in the workspace on screen; left out for who may not, or with none on screen. */
+  onCreateChannel?: (() => void) | undefined;
+  /** Browse the workspace's channels; left out for who may not, or with none on screen. */
+  onBrowseChannels?: (() => void) | undefined;
 }) {
   const afterMenu = useAfterMenuClose();
   if (!hasUsableAccount(accounts.view)) {
@@ -310,6 +319,23 @@ export function QuickCreateMenu({
         <TooltipContent side="right">Create or join</TooltipContent>
       </Tooltip>
       <DropdownMenuContent side="right" align="end" className="w-56">
+        {onCreateChannel === undefined && onBrowseChannels === undefined ? null : (
+          <>
+            {onCreateChannel === undefined ? null : (
+              <DropdownMenuItem onSelect={() => afterMenu.afterClose(onCreateChannel)}>
+                <HashIcon aria-hidden="true" className="text-muted-foreground" />
+                Create a channel
+              </DropdownMenuItem>
+            )}
+            {onBrowseChannels === undefined ? null : (
+              <DropdownMenuItem onSelect={() => afterMenu.afterClose(onBrowseChannels)}>
+                <CompassIcon aria-hidden="true" className="text-muted-foreground" />
+                Browse channels
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+          </>
+        )}
         <CreateAndJoinItems
           onCreateWorkspace={() => afterMenu.afterClose(onCreateWorkspace)}
           onJoinWithCode={() => afterMenu.afterClose(onJoinWithCode)}
