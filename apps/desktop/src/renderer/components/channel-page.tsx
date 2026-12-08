@@ -1,26 +1,18 @@
-import type { ChannelNotify, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
-import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySettings";
+import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
   canChangeMessageRetention,
+  canCreateInvite,
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
+  canManageSlack,
   canPostInChannel,
   canPostInConversation,
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
-import { EllipsisIcon } from "lucide-react";
-import {
-  Fragment,
-  type ReactNode,
-  type Ref,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useMemo, useRef } from "react";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -36,17 +28,21 @@ import {
   otherOfOneToOne,
   placeName,
 } from "../lib/conversations.ts";
-import { slackOf, type SlackController } from "../lib/useSlack.ts";
+import { canCreateSharedChannelIn, slackOf, type SlackController } from "../lib/useSlack.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
 import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
 import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
-import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
-import type { MembersController } from "../lib/useMembers.ts";
+import { sendQueueLine } from "../lib/sendQueueLine.ts";
+import {
+  type MembersController,
+  membersOf,
+  type MembersPageController,
+} from "../lib/useMembers.ts";
 import { useMessageEditing } from "../lib/useMessageEditing.ts";
-import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.ts";
+import { newLineIn } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -63,14 +59,17 @@ import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
 import { SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
+import { ChannelActions } from "./channel-actions.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
   ChannelLabel,
+  CreateChannelDialog,
   type DialogOpener,
-  RenameChannelDialog,
   SlackSyncedMark,
 } from "./channels.tsx";
+import { canShowSoloCard, GeneralSlackStrip, GeneralWelcome } from "./general-welcome.tsx";
+import { SlackHistoryPill } from "./slack-history.tsx";
 import {
   AddConversationPeopleButton,
   candidatesOf,
@@ -85,30 +84,7 @@ import { MessagePane } from "./message-list.tsx";
 import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { ThreadPanel } from "./thread-panel.tsx";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "./ui/dropdown-menu.tsx";
-import { KeepMessagesDialog, type KeepMessagesRequest } from "./keep-messages-dialog.tsx";
-import { KeepMessagesMenu } from "./keep-messages-menu.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
  * The selected channel's page: a header with its name, its people, and a
@@ -163,7 +139,8 @@ export function ChannelPage({
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
-  members: MembersController;
+  /** The workspace's people: #general's welcome names them, and its Slack strip invites. */
+  members: MembersPageController;
   messages: MessagesController;
   live: LiveViewEncoded | undefined;
   /** What is unread, for the "NEW" line; `undefined` until the main process answers. */
@@ -171,13 +148,15 @@ export function ChannelPage({
   pages: WorkspacePageController;
   /** The selected workspace's Slack connection, for a channel synced with Slack. */
   slack: SlackController;
-  /** Opens Settings › Slack, for a synced DM's composer hint. */
+  /** Opens Settings › Slack, for a synced DM's composer hint and #general's first-run card. */
   onOpenSlackSettings?: (() => void) | undefined;
   /** The notices to show above the page. */
   notices: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
+  const createChannel = useRef<DialogOpener>(null);
+  const createChannelFrom = useRef<HTMLElement | null>(null);
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
@@ -270,6 +249,36 @@ export function ChannelPage({
       <SlackBotHint slack={slack} view={slackView} />
     ) : null;
   const reactionNote = throughSlackBot ? slackBotReactionNote : null;
+  const slackConnection = slackView?.connection?.workspace;
+  const slackConnected = slackConnection?.status === "connected";
+  const role = entry.workspace.role;
+  const canConnectSlack =
+    slackView?.connection?.available === true && !slackConnected && canManageSlack(role);
+  const inGeneral = channel !== undefined && conversation === undefined && channel.isGeneral;
+  const linkedCount =
+    shown?.channels.filter((each) => !isConversation(each) && isSyncedWithSlack(each)).length ?? 0;
+  const slackStripWorkspace =
+    inGeneral &&
+    slackView !== undefined &&
+    slackConnected &&
+    linkedCount > 0 &&
+    canCreateInvite(role, "member")
+      ? slackView
+      : undefined;
+  const generalWelcome = inGeneral ? (
+    <GeneralWelcome
+      entry={entry}
+      channel={channel}
+      members={members}
+      canPost={canPost}
+      onInviteTeammates={() => pages.show("members")}
+      onCreateChannel={(from) => {
+        createChannelFrom.current = from;
+        createChannel.current?.open();
+      }}
+      onConnectSlack={canConnectSlack ? onOpenSlackSettings : undefined}
+    />
+  ) : undefined;
   const editBlocked = slackLocked
     ? slackLockedReason
     : editBlockedReason(shownMessages?.editAvailability, shownLive?.connection === "reconnecting");
@@ -331,6 +340,9 @@ export function ChannelPage({
           {syncedDm !== undefined ? (
             <SlackDmSyncedMark external={syncedDm.conversation.slack.external} />
           ) : null}
+          {conversation === undefined ? (
+            <SlackHistoryPill history={channel?.slack?.history} />
+          ) : null}
         </div>
         {conversation === undefined ? null : (
           <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />
@@ -377,6 +389,33 @@ export function ChannelPage({
       {channel !== undefined && conversation === undefined ? (
         <SlackSharedInviteBanner sharedInvite={channel.slack?.sharedInvite} />
       ) : null}
+      {slackStripWorkspace !== undefined ? (
+        <GeneralSlackStrip
+          key={`slack strip ${entry.accountId} ${entry.workspace.id}`}
+          entry={entry}
+          linkedCount={linkedCount}
+          members={members}
+          slackWorkspace={slackStripWorkspace}
+          slack={slack}
+          pages={pages}
+        />
+      ) : null}
+      {canShowSoloCard(role) ? (
+        <CreateChannelDialog
+          key={`create channel ${entry.accountId} ${entry.workspace.id}`}
+          ref={createChannel}
+          entry={entry}
+          channels={channels}
+          pages={pages}
+          slackConnected={slackConnected}
+          canCreateSharedChannel={canCreateSharedChannelIn(role, slackConnection)}
+          finalFocus={() =>
+            createChannelFrom.current?.isConnected === true
+              ? createChannelFrom.current
+              : focusHeading()
+          }
+        />
+      ) : null}
       {channel === undefined ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
           {notices}
@@ -422,6 +461,7 @@ export function ChannelPage({
                   editBlocked={editBlocked}
                   reactionNote={reactionNote}
                   mentions={composerMentions}
+                  emptyState={generalWelcome}
                 />
               </div>
               <SlackNotDeletedList
@@ -507,11 +547,7 @@ function whoIsTyping(
   if (typing === null || typing === undefined || typing.channelId !== channel.id) {
     return null;
   }
-  const membersView = sources.members.view?.workspace;
-  const workspaceMembers =
-    membersView?.accountId === entry.accountId && membersView.workspaceId === entry.workspace.id
-      ? membersView.members
-      : [];
+  const workspaceMembers = membersOf(sources.members, entry)?.members ?? [];
   const people = channelsOf(sources.channels, entry)?.people;
   const channelPeople = people?.channelId === channel.id ? people.people : [];
   const conversationPeople = channel.conversation?.people ?? [];
@@ -546,11 +582,7 @@ function useMentionSources(
   },
 ): { composerMentions: ComposerMentions; mentionPeople: MentionPeople } {
   const { channels, members, live } = sources;
-  const membersView = members.view?.workspace;
-  const workspaceMembers =
-    membersView?.accountId === entry.accountId && membersView.workspaceId === entry.workspace.id
-      ? membersView.members
-      : undefined;
+  const workspaceMembers = membersOf(members, entry)?.members;
   const peopleView = channelsOf(channels, entry)?.people;
   const conversationPeople = channel?.conversation?.people;
   const loadedPeople =
@@ -730,231 +762,6 @@ function CouldNotLoad({ channels }: { channels: ChannelsController }) {
         Try again
       </Button>
     </div>
-  );
-}
-
-/**
- * The header's "Channel actions" button and its menu: the person's own
- * notification setting ("Notify me about") for a channel they are in
- * (`notifiable`), then "Keep messages" for an owner or admin
- * (`retainable`, `KeepMessagesMenu`), then Rename and Leave channel, each only when the page
- * passes its channel (`renamable`, `leavable`), and no button at all when
- * none applies. For a conversation it is "Conversation actions", with the
- * setting alone and without "Mentions only". Choosing a setting keeps the
- * menu open; the main process shows it at once and puts it back, with the
- * channels notice, if the server refuses. Rename and Leave each open their
- * dialog, which is rendered here, outside the menu, so it stays open once
- * the menu closes. Closing a dialog gives focus back to the button, or to
- * `focusWhenGone` when the button has gone meanwhile.
- */
-function ChannelActions({
-  entry,
-  kind,
-  notifiable,
-  unread,
-  renamable,
-  retainable,
-  leavable,
-  channels,
-  messages,
-  focusWhenGone,
-}: {
-  entry: AccountWorkspace;
-  kind: "channel" | "conversation";
-  notifiable: ChannelEntry | undefined;
-  unread: UnreadViewEncoded | undefined;
-  renamable: ChannelEntry | undefined;
-  retainable: ChannelEntry | undefined;
-  leavable: ChannelEntry | undefined;
-  channels: ChannelsController;
-  messages: MessagesController;
-  focusWhenGone: () => HTMLElement | null;
-}) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  const rename = useRef<DialogOpener>(null);
-  const leave = useRef<DialogOpener>(null);
-  const [asking, setAsking] = useState<KeepMessagesRequest | null>(null);
-  const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
-  const label = kind === "conversation" ? "Conversation actions" : "Channel actions";
-  const workspace = { accountId: entry.accountId, workspaceId: entry.workspace.id };
-  // A conversation has no mentions to choose apart from its messages.
-  const choices = channelNotifyValues.filter(
-    (choice) => kind === "channel" || choice !== "mentions",
-  );
-
-  // The menu's sections, each only when something in it applies, with a
-  // separator between neighbours.
-  const sections: Array<{ key: string; items: ReactNode }> = [];
-  if (notifiable !== undefined) {
-    sections.push({
-      key: "notify",
-      items: (
-        <DropdownMenuRadioGroup<ChannelNotify>
-          value={notifySettingIn(unread, workspace, notifiable.id)}
-          onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
-        >
-          <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
-          {choices.map((choice) => (
-            <DropdownMenuRadioItem key={choice} value={choice}>
-              {channelNotifyLabels[choice]}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      ),
-    });
-  }
-  if (retainable !== undefined) {
-    sections.push({
-      key: "keep",
-      items: <KeepMessagesMenu entry={entry} channel={retainable} onAsk={setAsking} />,
-    });
-  }
-  if (renamable !== undefined || leavable !== undefined) {
-    sections.push({
-      key: "channel",
-      items: (
-        <>
-          {renamable === undefined ? null : (
-            <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
-          )}
-          {leavable === undefined ? null : (
-            <DropdownMenuItem onSelect={() => leave.current?.open()}>
-              Leave channel
-            </DropdownMenuItem>
-          )}
-        </>
-      ),
-    });
-  }
-
-  return (
-    <>
-      {sections.length === 0 ? null : (
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <DropdownMenuTrigger
-                  render={<Button ref={trigger} variant="ghost" size="icon" aria-label={label} />}
-                />
-              }
-            >
-              <EllipsisIcon aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{label}</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent>
-            {sections.map((section, index) => (
-              <Fragment key={section.key}>
-                {index === 0 ? null : <DropdownMenuSeparator />}
-                {section.items}
-              </Fragment>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-      <RenameChannelDialog
-        ref={rename}
-        entry={entry}
-        channel={renamable}
-        channels={channels}
-        finalFocus={focusAfterDialog}
-      />
-      <LeaveChannelDialog
-        ref={leave}
-        entry={entry}
-        channel={leavable}
-        channels={channels}
-        messages={messages}
-        finalFocus={focusAfterDialog}
-      />
-      <KeepMessagesDialog request={asking} onClose={() => setAsking(null)} />
-    </>
-  );
-}
-
-/**
- * Leave channel's confirmation, opened from the "Channel actions" menu
- * through `ref`, for a channel the person may leave; the page passes no
- * `channel` otherwise, as for `RenameChannelDialog`. The question names
- * the channel it was opened for. After leaving, the selection moves on,
- * usually to "general", which nobody leaves, so the menu's button may go;
- * closing puts focus on `finalFocus`.
- */
-function LeaveChannelDialog({
-  ref,
-  entry,
-  channel,
-  channels,
-  messages,
-  finalFocus,
-}: {
-  ref: Ref<DialogOpener>;
-  entry: AccountWorkspace;
-  channel: ChannelEntry | undefined;
-  channels: ChannelsController;
-  messages: MessagesController;
-  finalFocus: () => HTMLElement | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const [target, setTarget] = useState<ChannelEntry | undefined>(undefined);
-  // Leaving deletes what the person wrote there and the server never saved.
-  const unsent =
-    target === undefined
-      ? 0
-      : unsentCountOf(messages.view?.unsentCounts, entry.accountId, entry.workspace.id, target.id);
-  const warning = leaveUnsentWarning(
-    unsent,
-    messages.view?.uncheckedAccounts.includes(entry.accountId) ?? false,
-  );
-
-  const changeOpen = (next: boolean) => {
-    if (!next) {
-      setOpen(false);
-      return;
-    }
-    if (channel === undefined) {
-      return;
-    }
-    setTarget(channel);
-    setOpen(true);
-  };
-
-  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
-
-  return (
-    <AlertDialog open={open} onOpenChange={changeOpen}>
-      <AlertDialogContent finalFocus={finalFocus}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Leave #{target?.name}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {target !== undefined &&
-            canJoinChannel({
-              kind: "channel",
-              role: entry.workspace.role,
-              visibility: target.visibility,
-            })
-              ? "You can join it again from Browse channels."
-              : "You will need someone in it to add you back."}
-            {warning === null ? null : ` ${warning}`}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            action={() =>
-              target === undefined
-                ? undefined
-                : channels.act(() =>
-                    window.zeke.leaveChannel(entry.accountId, entry.workspace.id, target.id),
-                  )
-            }
-          >
-            {warning === null ? "Leave" : "Leave anyway"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }
 

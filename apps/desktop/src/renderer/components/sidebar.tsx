@@ -1,15 +1,11 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
-import {
-  canBrowseChannels,
-  canCreateChannels,
-  canManageSlack,
-} from "@zeke/shared/workspacePermissions";
+import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
-import { type SlackController, slackOf } from "../lib/useSlack.ts";
+import { canCreateSharedChannelIn, type SlackController, slackOf } from "../lib/useSlack.ts";
 import { isMutedIn, mentionCountIn, unreadCountIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -87,11 +83,7 @@ export function Sidebar({
       : slackOf(slack.view, selected.accountId, selected.workspace.id)?.connection?.workspace;
   const slackConnected = slackWorkspace?.status === "connected";
   const canCreateSharedChannel =
-    selected !== undefined &&
-    slackConnected &&
-    canManageSlack(selected.workspace.role) &&
-    slackWorkspace.sharedChannels?.enabled === true &&
-    slackWorkspace.sharedChannels.hasScopes;
+    selected !== undefined && canCreateSharedChannelIn(selected.workspace.role, slackWorkspace);
   const reconnecting =
     selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;

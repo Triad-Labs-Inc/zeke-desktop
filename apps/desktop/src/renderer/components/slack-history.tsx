@@ -1,6 +1,7 @@
 import type { SlackHistory } from "@zeke/shared";
 import { createContext, use } from "react";
 import { windowLocale } from "../lib/days.ts";
+import { WorkingSpinner } from "./onboarding-layout.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
@@ -90,6 +91,35 @@ const waitingHistoryLines: Readonly<Record<NonNullable<SlackHistory["waiting"]>,
 export const waitingHistoryLine = (waiting: NonNullable<SlackHistory["waiting"]>): string =>
   waitingHistoryLines[waiting];
 
+/** "History paused · 62%", the words of a copy waiting on Slack or on someone. */
+export const pausedHistoryLabel = (percent: number) => `History paused · ${percent}%`;
+
+/**
+ * In a linked channel's header while its Slack history is still copying:
+ * "Copying history · 62%" with the working ring, or "History paused · 62%"
+ * while it waits (why, in its tooltip). Nothing to press, and no live
+ * region: each step of the copy is not worth announcing.
+ */
+export function SlackHistoryPill({ history }: { history: SlackHistory | null | undefined }) {
+  if (history === null || history === undefined || history.state !== "copying") {
+    return null;
+  }
+  // Starting is the copy getting going, not a pause.
+  const waiting = history.waiting === "starting" ? undefined : history.waiting;
+  return (
+    <span
+      data-slack-history-pill=""
+      title={waiting === undefined ? undefined : waitingHistoryLine(waiting)}
+      className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-onboarding-border bg-sidebar px-2.5 text-xs/4 whitespace-nowrap text-muted-foreground tabular-nums"
+    >
+      {waiting === undefined ? <WorkingSpinner /> : null}
+      {waiting === undefined
+        ? copyingHistoryLabel(history.percent)
+        : pausedHistoryLabel(history.percent)}
+    </span>
+  );
+}
+
 /** The line above the oldest copied message: `sentAt` is when that message was sent. */
 export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
   const linked = use(SlackHistoryContext);
@@ -103,7 +133,8 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
           render={
             <Button
               variant="outline"
-              className="h-[26px] gap-[7px] rounded-full px-[11px] text-xs/4 font-medium text-muted-foreground"
+              // Uppercase in CSS only: the words, and the button's name, stay as written.
+              className="h-[26px] gap-[7px] rounded-full border-onboarding-border bg-sidebar px-[11px] font-mono text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase"
             />
           }
         >
