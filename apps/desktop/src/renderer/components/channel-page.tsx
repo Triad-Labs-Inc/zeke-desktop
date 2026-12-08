@@ -419,7 +419,9 @@ export function ChannelPage({
         {/* While files are dragged over the window, the drop area covers the list. */}
         <div className="relative flex min-h-0 flex-1 flex-col">
           {canPost ? (
-            <FileDropOverlay title={`Drop to add to ${placeName(channel, entry.accountId)}`} />
+            <FileDropOverlay
+              title={`Drop files to attach to ${placeName(channel, entry.accountId)}`}
+            />
           ) : null}
           <MessagePane
             key={`messages ${channelKey(entry, channel)}`}

@@ -1,5 +1,6 @@
 import type { AttachmentStatus } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
+import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 
 /**
  * How a file reads in the window, as pure functions: its type word, its
@@ -131,6 +132,47 @@ export function attachmentLabel(attachment: {
   readonly size: number;
 }): string {
   return `${attachment.name}, ${attachmentStateWords(attachment.status, attachment.uploadedBytes, attachment.size)}`;
+}
+
+/**
+ * The line under a tray file's name for where it stands, before any
+ * problem: "Ready · 2.4 MB", "Uploading · 64%", "Waiting · 2.4 MB" (the
+ * tray draws a clock before it).
+ */
+export function trayFileDetail(attachment: {
+  readonly status: AttachmentStatus;
+  readonly uploadedBytes: number;
+  readonly size: number;
+}): string {
+  if (attachment.status === "uploading") {
+    return `Uploading · ${percentOf(attachment.uploadedBytes, attachment.size)}%`;
+  }
+  const size = formatFileSize(attachment.size);
+  return attachment.status === "waiting" ? `Waiting · ${size}` : `Ready · ${size}`;
+}
+
+/**
+ * Over the tray: how many of a message's files the box holds, every one
+ * that counts toward `maxFilesPerMessage`, and how many uploads a send
+ * would wait for: "3 / 10 files · Waiting for 1 upload…".
+ */
+export function attachmentCountLine(count: number, unfinished: number): string {
+  const held = `${count} / ${maxFilesPerMessage} files`;
+  return unfinished === 0
+    ? held
+    : `${held} · Waiting for ${unfinished} ${unfinished === 1 ? "upload" : "uploads"}…`;
+}
+
+/** Why a file a box refused as a program or a disk image (`blocked`) is not attached. */
+export const blockedFilesReason =
+  "Executable files and disk images are blocked for workspace safety";
+
+/**
+ * The start of the notice for a box's blocked files: "setup.exe couldn't
+ * be attached" for one, "2 files couldn't be attached" for more.
+ */
+export function blockedFilesLine(names: ReadonlyArray<string>): string {
+  return `${names.length === 1 ? names[0] : `${names.length} files`} couldn't be attached`;
 }
 
 /** The extension a pasted image gets from its type. */

@@ -1,13 +1,15 @@
-import type { WorkspaceStorageViewEncoded } from "@zeke/shared";
 import { useEffect, useId } from "react";
 import { useMainProcessView } from "../lib/useMainProcessView.ts";
-import { storageAmountsOf, storageLineOf, storagePercentOf } from "../lib/workspaceStorage.ts";
+import {
+  getWorkspaceStorage,
+  onWorkspaceStorageChanged,
+  storageAmountsOf,
+  storageLineOf,
+  storagePercentOf,
+  workspaceStorageOf,
+} from "../lib/workspaceStorage.ts";
 import { SettingsGroup } from "./settings-rows.tsx";
 import { Progress } from "./ui/progress.tsx";
-
-const getWorkspaceStorage = () => window.zeke.getWorkspaceStorage();
-const onWorkspaceStorageChanged = (listener: (view: WorkspaceStorageViewEncoded) => void) =>
-  window.zeke.onWorkspaceStorageChanged(listener);
 
 const refreshQuietly = () => {
   window.zeke.refreshWorkspaceStorage().catch((error: unknown) => {
@@ -47,11 +49,7 @@ export function StorageSettings({
     };
   }, [act]);
 
-  const workspace = view?.workspace ?? null;
-  const ours =
-    workspace !== null && workspace.accountId === accountId && workspace.workspaceId === workspaceId
-      ? workspace
-      : null;
+  const ours = workspaceStorageOf(view, accountId, workspaceId);
   const storage = ours?.storage ?? null;
   const amounts = storage === null ? null : storageAmountsOf(storage);
   return (

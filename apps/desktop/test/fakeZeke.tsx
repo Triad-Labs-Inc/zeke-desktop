@@ -644,6 +644,8 @@ export function stubZeke(
   let currentWorkspaceStorage = options.workspaceStorage ?? emptyWorkspaceStorage;
   const workspaceStorageListeners = new Set<(view: WorkspaceStorageViewEncoded) => void>();
   const workspaceStorageCalls: Array<WorkspaceStorageCallRecord> = [];
+  // Reads of the view the main process keeps: never a call to the server.
+  let workspaceStorageGets = 0;
   const respondWorkspaceStorage = (call: WorkspaceStorageCallRecord) => {
     workspaceStorageCalls.push(call);
     return Promise.resolve(currentWorkspaceStorage);
@@ -907,7 +909,10 @@ export function stubZeke(
       retentionCalls.push({ name: "estimateMessageRetention", workspaceId, channelId, keep });
       return options.estimateRetention?.() ?? new Promise(() => undefined);
     },
-    getWorkspaceStorage: () => Promise.resolve(currentWorkspaceStorage),
+    getWorkspaceStorage: () => {
+      workspaceStorageGets += 1;
+      return Promise.resolve(currentWorkspaceStorage);
+    },
     refreshWorkspaceStorage: () => respondWorkspaceStorage({ name: "refreshWorkspaceStorage" }),
     showWorkspaceStorage: (shown) =>
       respondWorkspaceStorage({ name: "showWorkspaceStorage", shown }),
@@ -1512,6 +1517,8 @@ export function stubZeke(
       for (const listener of slackListeners) listener(view);
     },
     workspaceStorageCalls,
+    workspaceStorageGets: () => workspaceStorageGets,
+    workspaceStorageListenerCount: () => workspaceStorageListeners.size,
     retentionCalls,
     pushWorkspaceStorage(view: WorkspaceStorageViewEncoded) {
       currentWorkspaceStorage = view;

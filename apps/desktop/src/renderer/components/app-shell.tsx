@@ -14,6 +14,7 @@ import { useMessages } from "../lib/useMessages.ts";
 import { notificationNoticeOf, useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
+import { OpenSettingsContext } from "../lib/openSettings.ts";
 import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { usePruneQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
@@ -266,22 +267,24 @@ export function AppShell() {
               <MessageFilesProvider messagesView={messages.view}>
                 <ComposerChoicesContext value={composerChoices}>
                   <SlackInviteContext value={inviteFromSlack}>
-                    <MainArea
-                      accounts={accounts}
-                      workspaces={workspaces}
-                      members={members}
-                      channels={channels}
-                      messages={messages}
-                      live={live}
-                      unread={unread}
-                      inbox={inbox}
-                      pages={pages}
-                      slack={slack}
-                      coveredBySettings={settingsOpen}
-                      openSlackSettings={() => settings.open("slack")}
-                      openNotificationSettings={() => settings.open("notifications")}
-                      notices={outlivedNotices}
-                    />
+                    <OpenSettingsContext value={settings.open}>
+                      <MainArea
+                        accounts={accounts}
+                        workspaces={workspaces}
+                        members={members}
+                        channels={channels}
+                        messages={messages}
+                        live={live}
+                        unread={unread}
+                        inbox={inbox}
+                        pages={pages}
+                        slack={slack}
+                        coveredBySettings={settingsOpen}
+                        openSlackSettings={() => settings.open("slack")}
+                        openNotificationSettings={() => settings.open("notifications")}
+                        notices={outlivedNotices}
+                      />
+                    </OpenSettingsContext>
                   </SlackInviteContext>
                 </ComposerChoicesContext>
               </MessageFilesProvider>

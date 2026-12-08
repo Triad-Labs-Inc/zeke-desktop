@@ -89,3 +89,48 @@ export const formatStorageSize = (bytes: number): string => {
   const amount = value >= 99.95 ? String(Math.round(value)) : String(Math.round(value * 10) / 10);
   return `${amount} ${inTerabytes ? "TB" : "GB"}`;
 };
+
+/**
+ * How full the pool is before the message box warns owners and admins
+ * that it is almost full: 85%. Below it nobody is told; at or above the
+ * limit it is full ({@link storagePoolNoticeSentence}).
+ */
+export const storagePoolWarningFraction = 0.85;
+
+/** Whether the pool is at {@link storagePoolWarningFraction} or more, but not yet full. */
+export const isStoragePoolNearFull = (usedBytes: number, limitBytes: number): boolean =>
+  limitBytes > 0 && usedBytes < limitBytes && usedBytes / limitBytes >= storagePoolWarningFraction;
+
+/** Whether the pool can take no more bytes. */
+export const isStoragePoolFull = (usedBytes: number, limitBytes: number): boolean =>
+  limitBytes > 0 && usedBytes >= limitBytes;
+
+/**
+ * "48.2 / 50 GB": both totals ({@link formatStorageSize}), the unit said
+ * once when they share it, else each with its own ("980 GB / 1 TB").
+ */
+export const storageUsedOfLimit = (usedBytes: number, limitBytes: number): string => {
+  const used = formatStorageSize(usedBytes);
+  const limit = formatStorageSize(limitBytes);
+  const usedUnit = used.slice(used.lastIndexOf(" ") + 1);
+  const limitUnit = limit.slice(limit.lastIndexOf(" ") + 1);
+  return usedUnit === limitUnit
+    ? `${used.slice(0, used.lastIndexOf(" "))} / ${limit}`
+    : `${used} / ${limit}`;
+};
+
+/**
+ * What the message box tells owners and admins about the pool, beside a
+ * link to Settings › Messages: "Workspace storage almost full (48.2 / 50
+ * GB)" from {@link storagePoolWarningFraction}, "Workspace storage full
+ * (50 / 50 GB)" at the limit; `null` below the warning.
+ */
+export const storagePoolNoticeSentence = (usedBytes: number, limitBytes: number): string | null => {
+  if (isStoragePoolFull(usedBytes, limitBytes)) {
+    return `Workspace storage full (${storageUsedOfLimit(usedBytes, limitBytes)})`;
+  }
+  if (isStoragePoolNearFull(usedBytes, limitBytes)) {
+    return `Workspace storage almost full (${storageUsedOfLimit(usedBytes, limitBytes)})`;
+  }
+  return null;
+};

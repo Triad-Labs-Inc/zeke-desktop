@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachmentCountLine,
+  blockedFilesLine,
   fileCardDetail,
   fileDetail,
   fileTypeWord,
@@ -8,6 +10,7 @@ import {
   middleCut,
   pastedFileName,
   percentOf,
+  trayFileDetail,
 } from "../src/renderer/lib/fileWords.ts";
 
 /** How a file reads in the window (`lib/fileWords.ts`). */
@@ -109,5 +112,31 @@ describe("a drag of files", () => {
     expect(isFileDrag(["text/plain", "text/html"])).toBe(false);
     expect(isFileDrag(undefined)).toBe(false);
     expect(isFileDrag(null)).toBe(false);
+  });
+});
+
+describe("a tray file's line", () => {
+  it("says where it stands: ready or waiting with its size, uploading with its percent", () => {
+    const size = 1_200_000;
+    expect(trayFileDetail({ status: "ready", uploadedBytes: size, size })).toBe("Ready · 1.2 MB");
+    expect(trayFileDetail({ status: "waiting", uploadedBytes: 0, size })).toBe("Waiting · 1.2 MB");
+    expect(trayFileDetail({ status: "uploading", uploadedBytes: 768_000, size })).toBe(
+      "Uploading · 64%",
+    );
+  });
+});
+
+describe("the tray's count", () => {
+  it("counts the files toward the message's limit, and the uploads a send would wait for", () => {
+    expect(attachmentCountLine(3, 0)).toBe("3 / 10 files");
+    expect(attachmentCountLine(3, 1)).toBe("3 / 10 files · Waiting for 1 upload…");
+    expect(attachmentCountLine(10, 4)).toBe("10 / 10 files · Waiting for 4 uploads…");
+  });
+});
+
+describe("the blocked files' notice", () => {
+  it("names one file, and counts several", () => {
+    expect(blockedFilesLine(["setup.exe"])).toBe("setup.exe couldn't be attached");
+    expect(blockedFilesLine(["setup.exe", "disk.iso"])).toBe("2 files couldn't be attached");
   });
 });
