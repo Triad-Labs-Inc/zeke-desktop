@@ -1,5 +1,6 @@
 import { slackPictureMaxBytes, slackPictureMaxSide, type SlackPicturePlace } from "@zeke/shared";
 import { Context, Effect, Layer } from "effect";
+import { Channels } from "../channels/Channels.ts";
 import { Messages } from "../messages/Messages.ts";
 import {
   type FetchedPicture,
@@ -20,8 +21,10 @@ import { ServerApi } from "../ServerApi.ts";
  *   the picture from Slack's own hosts, and this asks the server with the
  *   account's `signed-in` token, by ids only.
  * - Only the picture of a Slack author of a message the window shows (the
- *   channel on screen or its open thread, `Messages.heldSlackAuthor`) is
- *   served, as only a file of a message on screen is.
+ *   channel on screen or its open thread, `Messages.heldSlackAuthor`) or a
+ *   Slack-only person held for the channel/DM on screen
+ *   (`Channels.heldSlackPerson`) is served, as only a file of a message on
+ *   screen is.
  * - At most `slackPictureMaxBytes`, and a header of at most
  *   `slackPictureMaxSide` pixels a side.
  * - At most {@link cacheMaxBytes} kept; a picture the server has not (or
@@ -29,8 +32,9 @@ import { ServerApi } from "../ServerApi.ts";
  *   rows drawn again do not ask again meanwhile, and a picture added in
  *   Slack or a refusal lifted since shows after it.
  * - The scheme answers every `<img>` with `no-store`, so a row drawn
- *   again asks again: a hit costs one lookup in the author index
- *   (`Messages.heldSlackAuthor`) and one in this memory, never a copy.
+ *   again asks again: a hit costs one lookup in the author/channel index
+ *   (`Messages.heldSlackAuthor` / `Channels.heldSlackPerson`) and one in this
+ *   memory, never a copy.
  *
  * Never log an id or bytes.
  */
@@ -54,6 +58,7 @@ export class SlackPictures extends Context.Service<
   static readonly layer = Layer.effect(
     SlackPictures,
     Effect.gen(function* () {
+      const channels = yield* Channels;
       const messages = yield* Messages;
       const server = yield* ServerApi;
       const memory = yield* makePictureMemory({
@@ -77,11 +82,17 @@ export class SlackPictures extends Context.Service<
 
       const serve = (place: SlackPicturePlace) =>
         Effect.gen(function* () {
-          const shown = yield* messages.heldSlackAuthor(
-            place.accountId,
-            place.workspaceId,
-            place.slackPersonId,
-          );
+          const shown =
+            (yield* messages.heldSlackAuthor(
+              place.accountId,
+              place.workspaceId,
+              place.slackPersonId,
+            )) ||
+            (yield* channels.heldSlackPerson(
+              place.accountId,
+              place.workspaceId,
+              place.slackPersonId,
+            ));
           return yield* memory.serve(place, shown ? place.slackPersonId : undefined, (token) =>
             fetchPicture(place, token),
           );

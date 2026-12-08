@@ -12,6 +12,7 @@ import {
   conversationPeopleLimit,
   distinctUserIds,
   InviteEmail,
+  slackPeopleQueryMaxLength,
   WorkspaceId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
@@ -42,6 +43,12 @@ const UserId = AccountId;
 
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(onWorkspace));
 const decodeChannel = Schema.decodeUnknownOption(Schema.Struct(onChannel));
+const decodeSearchSlackPeople = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onChannel,
+    query: Schema.String.check(Schema.isMaxLength(slackPeopleQueryMaxLength)),
+  }),
+);
 const decodeCreate = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onWorkspace,
@@ -200,6 +207,17 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
       "a people request",
       (request) =>
         channels.loadPeopleQuietly(request.accountId, request.workspaceId, request.channelId),
+    ),
+    [IpcChannel.searchChannelSlackPeople]: withRequest(
+      decodeSearchSlackPeople,
+      "a Slack people search request",
+      (request) =>
+        channels.searchSlackPeople(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.query,
+        ),
     ),
     [IpcChannel.addToChannel]: withRequest(decodePerson, "a person to add", (request) =>
       channels.addPerson(request.accountId, request.workspaceId, request.channelId, request.userId),

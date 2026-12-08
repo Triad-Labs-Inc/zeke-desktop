@@ -380,8 +380,16 @@ describe("mentionLook", () => {
     assert.isNull(mentionsKeyOf(null));
     // An unsent message counts them in a channel, as the server will, and
     // never as reaching the reader, its author.
-    const unsent = unsentMentionNames([grace], true, ada.userId);
+    const unsent = unsentMentionNames(
+      [grace, { userId: "sp-nadia", name: "Nadia Rivera", slack: true }],
+      true,
+      ada.userId,
+    );
     assert.strictEqual(mentionLook({ kind: "here" }, unsent).chip, "other");
+    assert.deepStrictEqual(mentionLook({ kind: "person", userId: "sp-nadia" }, unsent), {
+      text: "@Nadia Rivera",
+      chip: "slack",
+    });
     assert.isNull(mentionLook({ kind: "here" }, unsentMentionNames([], false, "x")).chip);
   });
 });
@@ -423,6 +431,75 @@ describe("mentionCandidates", () => {
     assert.deepStrictEqual(mentionCandidates({ ...input, isGuest: true, channelPeople: [ada] }), [
       { ...grace, inChannel: false },
     ]);
+  });
+
+  it("includes Slack-only people in channel and workspace groups, deduplicates, and enforces guest isolation", () => {
+    const nadia = {
+      id: "sp-nadia",
+      name: "Nadia Rivera",
+      external: true,
+      company: "Example Partner",
+      inChannel: true,
+      hasPicture: true,
+    };
+    const jonah = {
+      id: "sp-jonah",
+      name: "Jonah Park",
+      external: false,
+      company: null,
+      inChannel: false,
+    };
+    const dupGrace = {
+      id: grace.userId,
+      name: "Grace Duplicate",
+      external: false,
+      company: null,
+      inChannel: true,
+    };
+    assert.deepStrictEqual(
+      mentionCandidates({ ...input, slackPeople: [nadia, jonah, dupGrace, nadia] }),
+      [
+        { ...grace, inChannel: true },
+        {
+          userId: "sp-nadia",
+          name: "Nadia Rivera",
+          inChannel: true,
+          slack: true,
+          company: "Example Partner",
+          hasPicture: true,
+        },
+        { ...adaL, inChannel: false },
+        {
+          userId: "sp-jonah",
+          name: "Jonah Park",
+          inChannel: false,
+          slack: true,
+          company: null,
+          hasPicture: false,
+        },
+        { ...mary, inChannel: false },
+      ],
+    );
+    // Guests only see channel Slack-only participants, never workspace-wide Slack-only people.
+    assert.deepStrictEqual(
+      mentionCandidates({
+        ...input,
+        isGuest: true,
+        channelPeople: [ada],
+        slackPeople: [nadia, jonah],
+      }),
+      [
+        {
+          userId: "sp-nadia",
+          name: "Nadia Rivera",
+          inChannel: true,
+          slack: true,
+          company: "Example Partner",
+          hasPicture: true,
+        },
+        { ...grace, inChannel: false },
+      ],
+    );
   });
 });
 

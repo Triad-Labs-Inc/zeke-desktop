@@ -59,7 +59,8 @@ export interface SlackPeopleCursor {
 }
 
 /** `%text%` for `ilike`, with the pattern's own characters escaped. */
-const containsPattern = (text: string) => `%${text.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+export const containsPattern = (text: string) =>
+  `%${text.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 
 /** The Members tab's filter, as a condition on `peopleWithMembers`: the one definition of each. */
 const filterConditions: Record<SlackMembersFilter, SQL> = {

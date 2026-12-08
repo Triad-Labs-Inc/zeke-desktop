@@ -1,11 +1,13 @@
 import { AtSignIcon } from "lucide-react";
 import { type RefObject, useState } from "react";
 import { spacedChannelName } from "@zeke/shared/channelNames";
+import { slackPictureUrl } from "@zeke/shared/slackPictures";
 import { type EmojiChoices, emojiTrigger } from "../lib/emojiSuggestions.ts";
 import { type MentionCandidate, writtenName } from "../lib/mentions.ts";
 import type { Presence } from "../lib/useLive.ts";
 import { EmojiSuggestionItems } from "./composer-emoji-suggestions.tsx";
 import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -48,6 +50,8 @@ export interface ComposerMentions {
   readonly presenceOf: (userId: string) => Presence | undefined;
   /** Called when the picker opens, to load what it lists if it is missing. */
   readonly onPickerOpen?: () => void;
+  /** Present when more Slack-only people exist beyond the initial page cap: searches the server as the user types `@...`. */
+  readonly onSearchSlackPeople?: (query: string) => Promise<void>;
 }
 
 /** No one to mention: a box with no picker people (tests, and a page that has none). */
@@ -78,6 +82,7 @@ export function MentionPickerContent({
   emoji,
   anchor,
   label,
+  picturePlace,
   onPick,
 }: {
   mentions: ComposerMentions;
@@ -85,31 +90,53 @@ export function MentionPickerContent({
   anchor: HTMLElement | null;
   /** The list's name: "Mention", or "Emoji" while it offers emoji. */
   label: string;
+  /** Account and workspace ids, used to load Slack avatars for Slack-only candidates. */
+  picturePlace?: { readonly accountId: string; readonly workspaceId: string };
   /** `at`: where in the text the name is about to be written (its `@`). */
   onPick: (candidate: MentionCandidate, at: number) => void;
 }) {
-  const people = mentions.candidates.filter((candidate) => candidate.inChannel);
-  const others = mentions.candidates.filter((candidate) => !candidate.inChannel);
   const place = spacedChannelName(mentions.channelName);
   const mentionItems = (
     <>
-      {[...people, ...others].map((candidate) => (
-        <TriggerMenuItem
-          key={candidate.userId}
-          value={candidate.userId}
-          label={writtenName(candidate.name)}
-          onSelect={(_, details) => onPick(candidate, details.match.start)}
-        >
-          <InitialAvatar userId={candidate.userId} name={candidate.name} size="2xs" />
-          <span className="min-w-0 truncate font-medium">{candidate.name}</span>
-          <PresenceDot presence={mentions.presenceOf(candidate.userId)} />
-          {candidate.inChannel ? null : (
-            <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-              Not in this channel
-            </span>
-          )}
-        </TriggerMenuItem>
-      ))}
+      {mentions.candidates.map((candidate) => {
+        const picture =
+          candidate.slack === true && candidate.hasPicture && picturePlace !== undefined
+            ? slackPictureUrl({
+                accountId: picturePlace.accountId,
+                workspaceId: picturePlace.workspaceId,
+                slackPersonId: candidate.userId,
+              })
+            : null;
+        return (
+          <TriggerMenuItem
+            key={candidate.userId}
+            value={candidate.userId}
+            label={writtenName(candidate.name)}
+            onSelect={(_, details) => onPick(candidate, details.match.start)}
+          >
+            <InitialAvatar
+              userId={candidate.userId}
+              name={candidate.name}
+              size="2xs"
+              picture={picture}
+              lazy
+            />
+            <span className="min-w-0 truncate font-medium">{candidate.name}</span>
+            {candidate.slack === true ? (
+              <SlackCandidateLabel company={candidate.company} inChannel={candidate.inChannel} />
+            ) : (
+              <>
+                <PresenceDot presence={mentions.presenceOf(candidate.userId)} />
+                {candidate.inChannel ? null : (
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    Not in this channel
+                  </span>
+                )}
+              </>
+            )}
+          </TriggerMenuItem>
+        );
+      })}
       {mentions.inChannel ? (
         <>
           {mentions.candidates.length > 0 ? <TriggerMenuSeparator /> : null}
@@ -148,6 +175,37 @@ export function MentionPickerContent({
         }
       </TriggerMenuList>
     </TriggerMenuContent>
+  );
+}
+
+/**
+ * Calm trailing label for a Slack-only mention candidate: "Example Partner · Slack"
+ * for an external Slack Connect person, "Slack" for an internal teammate in the
+ * channel, or "Slack · Not in this channel" for an internal teammate outside it.
+ */
+function SlackCandidateLabel({
+  company,
+  inChannel,
+}: {
+  company: string | null;
+  inChannel: boolean;
+}) {
+  return (
+    <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1 text-xs text-muted-foreground">
+      <SlackMark className="size-[10px] shrink-0 text-slack-mark" />
+      {company !== null ? (
+        <>
+          <span className="max-w-[140px] truncate" title={company}>
+            {company}
+          </span>
+          <span className="shrink-0">· Slack</span>
+        </>
+      ) : inChannel ? (
+        <span>Slack</span>
+      ) : (
+        <span>Slack · Not in this channel</span>
+      )}
+    </span>
   );
 }
 

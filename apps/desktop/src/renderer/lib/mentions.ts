@@ -1,3 +1,4 @@
+import type { ChannelSlackPerson } from "@zeke/shared";
 import { mentionClaimsOf, plainMentionText } from "@zeke/shared/mentionClaims";
 import {
   channelToken,
@@ -19,6 +20,8 @@ import { countedMentions, formattingSpans, isWordCharacter } from "@zeke/shared/
 export interface NamedPerson {
   readonly userId: string;
   readonly name: string;
+  /** `true` when this person is only in Slack (`slack_people.id`), not a Zeke member. */
+  readonly slack?: true;
 }
 
 /**
@@ -189,7 +192,9 @@ export const unsentMentionNames = (
   inChannel: boolean,
   readerId: string,
 ): MentionNames => ({
-  people: new Map(people.map((person) => [person.userId, { name: person.name, slack: false }])),
+  people: new Map(
+    people.map((person) => [person.userId, { name: person.name, slack: person.slack === true }]),
+  ),
   channel: inChannel,
   here: inChannel,
   readerId,
@@ -821,10 +826,22 @@ export const picksAfterChange = (
 };
 
 /** Someone the picker offers, and whether they are in the channel on screen. */
-export interface MentionCandidate extends NamedPerson {
-  /** `false` lists them after the channel's people, "Not in this channel". */
-  readonly inChannel: boolean;
-}
+export type MentionCandidate =
+  | {
+      readonly userId: string;
+      readonly name: string;
+      /** `false` lists them after the channel's people, "Not in this channel". */
+      readonly inChannel: boolean;
+      readonly slack?: never;
+    }
+  | {
+      readonly userId: string;
+      readonly name: string;
+      readonly inChannel: boolean;
+      readonly slack: true;
+      readonly company: string | null;
+      readonly hasPicture: boolean;
+    };
 
 /**
  * Who the picker offers, from what the window has at hand, the person
@@ -832,8 +849,9 @@ export interface MentionCandidate extends NamedPerson {
  * name, then everyone else it may name, by name, marked as not in the
  * channel. `channelPeople` is `undefined` while not loaded: then nobody is
  * marked. A guest is offered only people they already see (the channel's
- * people and `messageable`, the people they may message), never the whole
- * workspace (`workspaceMembers`).
+ * people, channel-participating Slack-only people, and `messageable`, the
+ * people they may message), never the whole workspace (`workspaceMembers`
+ * or workspace-wide Slack-only people).
  */
 export const mentionCandidates = (input: {
   readonly readerId: string;
@@ -841,30 +859,47 @@ export const mentionCandidates = (input: {
   readonly workspaceMembers: ReadonlyArray<NamedPerson>;
   readonly messageable: ReadonlyArray<NamedPerson>;
   readonly channelPeople: ReadonlyArray<NamedPerson> | undefined;
+  readonly slackPeople?: ReadonlyArray<ChannelSlackPerson>;
 }): ReadonlyArray<MentionCandidate> => {
-  const inChannel = new Map((input.channelPeople ?? []).map((person) => [person.userId, person]));
-  const others = new Map<string, NamedPerson>();
-  for (const person of input.isGuest ? input.messageable : input.workspaceMembers) {
-    if (!inChannel.has(person.userId)) {
-      others.set(person.userId, person);
+  const inChannel = new Map<string, MentionCandidate>();
+  for (const person of input.channelPeople ?? []) {
+    if (person.userId !== input.readerId) {
+      inChannel.set(person.userId, { userId: person.userId, name: person.name, inChannel: true });
     }
   }
-  const byName = (first: NamedPerson, second: NamedPerson) => first.name.localeCompare(second.name);
-  const notMe = (person: NamedPerson) => person.userId !== input.readerId;
-  return [
-    ...[...inChannel.values()]
-      .filter(notMe)
-      .toSorted(byName)
-      .map((person) => ({ userId: person.userId, name: person.name, inChannel: true })),
-    ...[...others.values()]
-      .filter(notMe)
-      .toSorted(byName)
-      .map((person) => ({
+  const others = new Map<string, MentionCandidate>();
+  for (const person of input.isGuest ? input.messageable : input.workspaceMembers) {
+    if (person.userId !== input.readerId && !inChannel.has(person.userId)) {
+      others.set(person.userId, {
         userId: person.userId,
         name: person.name,
         inChannel: input.channelPeople === undefined,
-      })),
-  ];
+      });
+    }
+  }
+  for (const person of input.slackPeople ?? []) {
+    if (person.id === input.readerId || inChannel.has(person.id) || others.has(person.id)) {
+      continue;
+    }
+    if (!person.inChannel && input.isGuest) {
+      continue;
+    }
+    const candidate: MentionCandidate = {
+      userId: person.id,
+      name: person.name,
+      inChannel: person.inChannel,
+      slack: true,
+      company: person.external ? person.company : null,
+      hasPicture: person.hasPicture === true,
+    };
+    if (person.inChannel) {
+      inChannel.set(person.id, candidate);
+    } else {
+      others.set(person.id, candidate);
+    }
+  }
+  const byName = (first: NamedPerson, second: NamedPerson) => first.name.localeCompare(second.name);
+  return [...[...inChannel.values()].toSorted(byName), ...[...others.values()].toSorted(byName)];
 };
 
 /** How many people a channel holds before `@channel` and `@here` ask first. */

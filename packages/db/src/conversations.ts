@@ -40,6 +40,7 @@ import {
   conversationPeople,
   conversationSlackPeople,
   isMainListRow,
+  isMentionableSlackPerson,
   isShownRow,
   isSlackDmChannel,
   messages,
@@ -116,6 +117,9 @@ export interface ConversationSlackPersonDetails {
   readonly name: string;
   readonly external: boolean;
   readonly company: string | null;
+  readonly hasPicture: boolean;
+  /** `true` when deactivated, forgotten, non-person, or lacking a Slack user id (not pickable for new `@` mentions). */
+  readonly inactive: boolean;
 }
 
 /** Active Slack DM link metadata for a conversation, when synced with Slack. */
@@ -474,6 +478,8 @@ const selectConversations = (
               name: slackPeople.name,
               external: slackPeople.isExternal,
               company: slackPeople.companyName,
+              hasPicture: sql<boolean>`${slackPeople.imageUrl} is not null`,
+              inactive: sql<boolean>`not ${isMentionableSlackPerson}`,
             })
             .from(conversationSlackPeople)
             .innerJoin(slackPeople, eq(slackPeople.id, conversationSlackPeople.slackPersonId))
@@ -546,6 +552,8 @@ const selectConversations = (
         name: person.name,
         external: person.external,
         company: person.company,
+        hasPicture: person.hasPicture,
+        inactive: person.inactive,
       };
       const ofConversation = slackPeopleByConversation.get(person.channelId);
       if (ofConversation === undefined) {

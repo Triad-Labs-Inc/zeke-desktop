@@ -19,6 +19,7 @@ import {
   conversationPeople,
   conversationSlackPeople,
   isFollowableThreadRow,
+  isMentionableSlackPerson,
   messages,
   slackPeople,
   threadReads,
@@ -176,11 +177,13 @@ const peopleOf = sql`case when place.kind = 'conversation' then (
 /** A conversation's people only in Slack; `[]` for a channel. */
 const slackPeopleOf = sql`case when place.kind = 'conversation' then (
     select coalesce(json_agg(json_build_object(
-        'id', slack_person.id, 'name', slack_person.name,
-        'external', slack_person.is_external, 'company', slack_person.company_name)
-        order by slack_person.name, slack_person.id), '[]'::json)
+        'id', ${slackPeople.id}, 'name', ${slackPeople.name},
+        'external', ${slackPeople.isExternal}, 'company', ${slackPeople.companyName},
+        'hasPicture', ${slackPeople.imageUrl} is not null,
+        'inactive', not ${isMentionableSlackPerson})
+        order by ${slackPeople.name}, ${slackPeople.id}), '[]'::json)
     from ${conversationSlackPeople} as participant
-    join ${slackPeople} as slack_person on slack_person.id = participant.slack_person_id
+    join ${slackPeople} on ${slackPeople.id} = participant.slack_person_id
     where participant.channel_id = place.id
   ) else '[]'::json end`;
 
@@ -230,6 +233,8 @@ export const decodeSlackPeople = Schema.decodeUnknownSync(
       name: Schema.String,
       external: Schema.Boolean,
       company: Schema.NullOr(Schema.String),
+      hasPicture: Schema.Boolean,
+      inactive: Schema.Boolean,
     }),
   ),
 );

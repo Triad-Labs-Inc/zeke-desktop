@@ -126,7 +126,8 @@ export function MessageEditBox({
   // Decided once, when the box opens.
   const [texts] = useState(() => {
     const names = new Map(people.map((person) => [person.userId, person.name]));
-    // The message's own people only in Slack: their chip in the box is the neutral one.
+    // People only in Slack this message already named: their chip in the box is
+    // the neutral one (live Slack candidates come from `ComposerBox`).
     const slackPeople = new Set<string>();
     for (const [userId, person] of mentionNamesOf(mentionsKey, readerId, false).people) {
       names.set(userId, person.name);

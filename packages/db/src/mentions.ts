@@ -1,6 +1,7 @@
 import { type MentionClaims, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
+import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import {
   and,
   type AnyColumn,
@@ -18,11 +19,14 @@ import type { ChannelScope } from "./channels.ts";
 import {
   channelMembers,
   type ChannelKind,
+  isMentionableSlackPerson,
   messageMentions,
   slackPeople,
   type StoredMentions,
   workspaceMembers,
+  type WorkspaceRole,
 } from "./schema.ts";
+import { findMentionableChannelSlackPeople } from "./slack/slackChannelPeople.ts";
 import { activeMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -44,14 +48,17 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   sent to the channel) neither counts for anyone, though both still show.
  *
  * - `<@id>` of a Slack person's own id (`slack_people.id`, a UUID) names
- *   someone only in Slack. Only the Slack writer's text holds one it
- *   honours (the converter writes them, and its last check lets the text
- *   claim nothing else: `slackText.ts`), and only for a Slack person of
- *   the message's workspace ({@link SlackPeopleRule}); a Zeke edit of such
- *   a message keeps the ones it had and no other. It is stored apart
- *   (`slackPeople`) and counts for nobody: no `message_mentions` row, no
- *   notice, no thread follow. In a Zeke send the same token is a person
- *   who is no member: plain, `@unknown` in the window.
+ *   someone only in Slack. The Slack writer honours any non-forgotten
+ *   Slack person of the workspace; a Zeke send or edit honours active
+ *   (`kind = 'person'`, not deleted, not forgotten, non-null `slack_user_id`)
+ *   Slack people within the channel's scope (for a Slack-bridged DM, strictly
+ *   its `conversation_slack_people`; for a linked named channel, internal
+ *   roster teammates or this channel's participants for non-guests, and only
+ *   this channel's participants for guests); a Zeke edit in an unlinked
+ *   channel keeps the ones the message already named and adds no other
+ *   ({@link SlackPeopleRule}). It is stored apart (`slackPeople`) and counts
+ *   for nobody: no `message_mentions` row, no notice, no thread follow. In an
+ *   unlinked pure-Zeke channel send, the same token stays plain (`@unknown`).
  *
  * At most `maxMentionedPeople` people a message: more is refused before
  * anything is read ({@link TooManyMentions}).
@@ -91,32 +98,90 @@ export interface MentionRowsWritten {
 }
 
 /**
+ * Where a Zeke writer may newly mention active Slack-only people (`zeke-slack`):
+ *
+ * - `workspace`: non-guest in a Slack-linked named channel — active internal
+ *   roster teammates of `slackTeamId` OR active Slack people in this channel's
+ *   recent window (never external contacts from other private channels or DMs);
+ * - `channel`: guest in a Slack-linked named channel — only active Slack people
+ *   in this channel's recent window;
+ * - `listed`: Slack-bridged conversation (synced or unlinked) — only its own
+ *   `conversation_slack_people` ids.
+ */
+export type ZekeSlackScope =
+  | { readonly kind: "workspace"; readonly slackTeamId: string }
+  | { readonly kind: "channel" }
+  | { readonly kind: "listed"; readonly ids: ReadonlyArray<string> };
+
+/**
  * Which claimed ids that name no member may name someone only in Slack:
  *
- * - `none`, a Zeke send: no id does;
+ * - `none`, a Zeke send in an unlinked channel/DM: no id does;
  * - `slack-writer`, a message written from Slack's text (live, the history
  *   copy, the pickup): an id that is a Slack person of the message's
  *   workspace, read from `slack_people` by its primary key (none forgotten);
- * - `kept`, a Zeke edit: only the ones the message already named
- *   (`ids`, its `slackPeople` before the edit), so an edit can keep a
- *   Slack person's chip but never add one.
+ * - `kept`, a Zeke edit in an unlinked channel/DM: only the ones the
+ *   message already named (`ids`, its `slackPeople` before the edit), so an
+ *   edit can keep a Slack person's chip after unlinking but never add one;
+ * - `zeke-slack`, a Zeke send or edit in a Slack-linked named channel or
+ *   Slack-bridged conversation: keeps `keptIds` (for edits), and resolves
+ *   fresh UUID claims within `scope` (`kind = 'person'`, not deleted, not
+ *   forgotten, non-null `slack_user_id`).
  */
 export type SlackPeopleRule =
   | { readonly kind: "none" }
   | { readonly kind: "slack-writer" }
-  | { readonly kind: "kept"; readonly ids: ReadonlyArray<string> };
+  | { readonly kind: "kept"; readonly ids: ReadonlyArray<string> }
+  | {
+      readonly kind: "zeke-slack";
+      readonly keptIds: ReadonlyArray<string>;
+      readonly scope: ZekeSlackScope;
+    };
 
-/** A Zeke send's rule: no claimed id names someone only in Slack. */
+/** A Zeke send's rule in an unlinked channel: no claimed id names someone only in Slack. */
 export const noSlackPeople: SlackPeopleRule = { kind: "none" };
 
 /** The Slack writer's rule: a claimed id that is a Slack person of the workspace names them. */
 export const slackWriterPeople: SlackPeopleRule = { kind: "slack-writer" };
 
-/** A Zeke edit's rule: only the Slack people the message named before (`slackPeople`). */
-export const keptSlackPeople = (before: StoredMentions | null): SlackPeopleRule => ({
-  kind: "kept",
-  ids: before?.slackPeople ?? [],
-});
+/**
+ * The Slack-people rule for a Zeke send or edit:
+ * - In a conversation (`conversationSlackPersonIds` present), only the
+ *   conversation's own Slack-only participants may be newly mentioned (never
+ *   workspace-wide or external contacts from other channels/DMs).
+ * - In an actively synced named channel, non-guests may mention active internal
+ *   roster teammates or this channel's participants; guests only this channel's
+ *   participants.
+ * - Previously mentioned Slack people on edits (`kept`) are always preserved.
+ */
+export const slackPeopleRuleForZeke = (input: {
+  readonly sync: { readonly isDm: boolean; readonly slackTeamId: string } | undefined;
+  readonly role: WorkspaceRole;
+  readonly conversationSlackPersonIds?: ReadonlyArray<string> | undefined;
+  readonly kept?: StoredMentions | null | undefined;
+}): SlackPeopleRule => {
+  const keptIds = input.kept?.slackPeople ?? [];
+  if (input.conversationSlackPersonIds !== undefined) {
+    if (input.conversationSlackPersonIds.length > 0) {
+      return {
+        kind: "zeke-slack",
+        keptIds,
+        scope: { kind: "listed", ids: input.conversationSlackPersonIds },
+      };
+    }
+    return keptIds.length > 0 ? { kind: "kept", ids: keptIds } : noSlackPeople;
+  }
+  if (input.sync !== undefined && !input.sync.isDm) {
+    return {
+      kind: "zeke-slack",
+      keptIds,
+      scope: canSeeSlackPeople(input.role)
+        ? { kind: "workspace", slackTeamId: input.sync.slackTeamId }
+        : { kind: "channel" },
+    };
+  }
+  return keptIds.length > 0 ? { kind: "kept", ids: keptIds } : noSlackPeople;
+};
 
 /** Whether `mentions` shows nothing at all: no member, no broadcast and nobody only in Slack. */
 const storesNothing = (mentions: StoredMentions) =>
@@ -147,9 +212,9 @@ const activeMembersAmong = (
 
 /**
  * The ids among `candidates` (claimed, and no active member) that name
- * someone only in Slack by `rule`: for `slack-writer` one statement through
- * `slack_people`'s primary key, only for ids of a UUID's shape, and none
- * when no candidate has it.
+ * someone only in Slack by `rule`: for `slack-writer` and `zeke-slack`,
+ * one statement through `slack_people`'s primary key, only for ids of a
+ * UUID's shape, and none when no candidate has it.
  */
 const slackPeopleAmong = (
   tx: Transaction,
@@ -164,26 +229,52 @@ const slackPeopleAmong = (
     const kept = new Set(rule.ids);
     return Effect.succeed(new Set(candidates.filter((id) => kept.has(id))));
   }
-  const ids = [...new Set(candidates.filter((id) => uuidShape.test(id)))];
-  if (ids.length === 0) {
-    return Effect.succeed(new Set<string>());
+  const keptSet = rule.kind === "zeke-slack" ? new Set(rule.keptIds) : undefined;
+  const matched = new Set(keptSet === undefined ? [] : candidates.filter((id) => keptSet.has(id)));
+  const listedSet =
+    rule.kind === "zeke-slack" && rule.scope.kind === "listed"
+      ? new Set(rule.scope.ids)
+      : undefined;
+  const fresh = [
+    ...new Set(
+      candidates.filter(
+        (id) =>
+          (keptSet === undefined || !keptSet.has(id)) &&
+          uuidShape.test(id) &&
+          (listedSet === undefined || listedSet.has(id)),
+      ),
+    ),
+  ];
+  if (fresh.length === 0) {
+    return Effect.succeed(matched);
   }
-  // This workspace's Slack people by id, none forgotten, as the read
-  // (`slackMentionPeople` in `messageRows.ts`) and the way back to Slack
-  // (`findSlackMentionedSlackPeople` in `slackOutbound.ts`) take them.
+  const addFound = (ids: ReadonlyArray<string>): ReadonlySet<string> => {
+    for (const id of ids) {
+      matched.add(id);
+    }
+    return matched;
+  };
+  if (rule.kind === "zeke-slack" && rule.scope.kind !== "listed") {
+    return findMentionableChannelSlackPeople(tx, access, fresh, rule.scope).pipe(
+      Effect.map(addFound),
+    );
+  }
+  // `slack-writer` honours any non-forgotten Slack person of the workspace;
+  // `zeke-slack` with `listed` (a Slack-bridged DM) additionally requires an
+  // active person with a Slack user id.
   return tx
     .select({ id: slackPeople.id })
     .from(slackPeople)
     .where(
       and(
         eq(slackPeople.workspaceId, access.workspaceId),
-        inArray(slackPeople.id, ids),
-        isNull(slackPeople.forgottenAt),
+        inArray(slackPeople.id, fresh),
+        rule.kind === "zeke-slack" ? isMentionableSlackPerson : isNull(slackPeople.forgottenAt),
       ),
     )
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map((rows) => new Set(rows.map((row) => row.id))),
+      Effect.map((rows) => addFound(rows.map((row) => row.id))),
     );
 };
 

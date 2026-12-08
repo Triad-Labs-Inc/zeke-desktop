@@ -31,7 +31,11 @@ import {
 } from "@zeke/db/testing";
 import {
   ChannelList,
+  ChannelMemberList,
+  channelMembersPath,
   channelMessagesPath,
+  ChannelSlackPeopleList,
+  channelSlackPeoplePath,
   CustomEmojiAdded,
   CustomEmojiList,
   SlackEmojiImport,
@@ -906,7 +910,7 @@ describe("what members write in a channel synced with Slack", () => {
   );
 
   it.live(
-    "someone only in Slack named in a message from Slack: a Slack chip that counts for nobody, kept by its author's edit, Slack's mention again in Slack; typed by hand in Zeke it names nobody",
+    "someone only in Slack named in a message from Slack: a Slack chip that counts for nobody, kept by its author's edit, Slack's mention again in Slack; an unknown id names nobody",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -1005,15 +1009,28 @@ describe("what members write in a channel synced with Slack", () => {
           );
           assert.strictEqual(shownReply?.reply?.parentExcerpt, "Ask @Dana Okafor today");
 
-          // Typed by hand in a Zeke message, the same token names nobody, and
-          // no Slack person's id reaches Slack.
-          const typed = yield* sent(team, linked, team.linus, `Hi <@${danaId}>`);
-          assert.isNull(typed.mentions);
-          // Linus's posts go in order: his reply, then this one.
-          yield* team.takeOutbound(3);
+          // Mentioning Dana from Zeke in a linked channel resolves her and
+          // pings her real Slack user id; an unknown UUID still names nobody
+          // and never leaks a Zeke id to Slack.
+          const fromZeke = yield* sent(team, linked, team.linus, `Hi <@${danaId}>`);
+          assert.deepStrictEqual(fromZeke.mentions, {
+            people: [{ userId: danaId, name: "Dana Okafor" }],
+            channel: false,
+            here: false,
+          });
+          const unknownId = crypto.randomUUID();
+          const unknown = yield* sent(team, linked, team.linus, `Hi <@${unknownId}>`);
+          assert.isNull(unknown.mentions);
+          // Linus's posts go in order: his reply, Dana's mention, then the unknown id.
+          yield* team.takeOutbound(4);
           const posts = writesOf(team, "chat.postMessage").map((post) => post.form["text"]);
+          assert.include(posts, `Hi <@${dana}>`);
           assert.include(posts, "Hi @someone");
-          assert.isFalse(posts.some((text) => text?.includes(danaId) === true));
+          assert.isFalse(
+            posts.some(
+              (text) => text?.includes(danaId) === true || text?.includes(unknownId) === true,
+            ),
+          );
         }),
       ),
     timeout,
@@ -2002,6 +2019,158 @@ describe("writing to Slack: the review's fixes", () => {
           yield* team.takeOutbound();
           yield* onDatabase(team.database, insertSecondSlackPostForTests(job?.id ?? ""));
           assert.strictEqual((yield* jobs(team)).length, 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "mentions Slack-only workspace and external Slack Connect people from Zeke posts and edits as real Slack <@U...> pings, and exposes them via channel members with guest isolation",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const externalSlackId = "U0000EXT01";
+          const secondExternalSlackId = "U0000EXT02";
+          team.slack.addUser({
+            id: externalSlackId,
+            teamId: team.slack.teams.partner.id,
+            realName: "Nadia Rivera",
+          });
+          team.slack.addUser({
+            id: secondExternalSlackId,
+            teamId: team.slack.teams.partner.id,
+            realName: "Priya Shah",
+          });
+          // External partners post in the linked channel so Zeke ingests them as external Slack Connect people.
+          yield* deliverAndTake(
+            team,
+            message(team, {
+              ts: "1700000001.000100",
+              user: externalSlackId,
+              text: "Hello from Example Partner",
+            }),
+            message(team, {
+              ts: "1700000001.000200",
+              user: secondExternalSlackId,
+              text: "Joining the thread",
+            }),
+          );
+          // Add guest Mary to the linked channel to verify guest isolation on GET .../members.
+          const addedGuest = yield* team.fetchSlack(
+            channelMembersPath(team.workspaceId, linked.channelId),
+            jsonRequest("POST", team.ada.token, { userId: team.mary.user.id }),
+          );
+          assert.strictEqual(addedGuest.status, 200);
+
+          // Owner sees external channel participants (`inChannel: true`) AND internal unmatched Dana (`inChannel: false`).
+          const forOwner = yield* expectJson(
+            yield* team.fetchSlack(channelMembersPath(team.workspaceId, linked.channelId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            ChannelMemberList,
+          );
+          const nadia = forOwner.slackPeople?.find((person) => person.name === "Nadia Rivera");
+          const priya = forOwner.slackPeople?.find((person) => person.name === "Priya Shah");
+          const danaPerson = forOwner.slackPeople?.find((person) => person.name === "Dana Okafor");
+          assert.isDefined(nadia);
+          assert.isTrue(nadia?.inChannel);
+          assert.isTrue(nadia?.external);
+          assert.strictEqual(nadia?.company, team.slack.teams.partner.name);
+          assert.isDefined(priya);
+          assert.isTrue(priya?.inChannel);
+          assert.isTrue(priya?.external);
+          assert.isDefined(danaPerson);
+          assert.isFalse(danaPerson?.inChannel);
+          assert.isFalse(danaPerson?.external);
+          assert.isNull(danaPerson?.company);
+
+          // Guest sees ONLY channel participants (`inChannel: true`), never internal workspace-wide Dana.
+          const forGuest = yield* expectJson(
+            yield* team.fetchSlack(channelMembersPath(team.workspaceId, linked.channelId), {
+              headers: bearer(team.mary.token),
+            }),
+            200,
+            ChannelMemberList,
+          );
+          assert.deepStrictEqual(
+            forGuest.slackPeople?.map((person) => person.name),
+            ["Nadia Rivera", "Priya Shah"],
+          );
+
+          // Scoped `GET .../slack-people?query=...` finds matching Slack-only people
+          // for non-guests, enforces guest isolation, and rejects overlong or NUL queries with 400.
+          const ownerSearch = yield* expectJson(
+            yield* team.fetchSlack(
+              channelSlackPeoplePath(team.workspaceId, linked.channelId, "dana"),
+              { headers: bearer(team.ada.token) },
+            ),
+            200,
+            ChannelSlackPeopleList,
+          );
+          assert.deepStrictEqual(
+            ownerSearch.slackPeople.map((person) => person.name),
+            ["Dana Okafor"],
+          );
+          const guestSearch = yield* expectJson(
+            yield* team.fetchSlack(
+              channelSlackPeoplePath(team.workspaceId, linked.channelId, "dana"),
+              { headers: bearer(team.mary.token) },
+            ),
+            200,
+            ChannelSlackPeopleList,
+          );
+          assert.deepStrictEqual(guestSearch.slackPeople, []);
+          const tooLongSearch = yield* team.fetchSlack(
+            channelSlackPeoplePath(team.workspaceId, linked.channelId, ` ${"a".repeat(100)} `),
+            { headers: bearer(team.ada.token) },
+          );
+          assert.strictEqual(tooLongSearch.status, 400);
+          const nulSearch = yield* team.fetchSlack(
+            channelSlackPeoplePath(team.workspaceId, linked.channelId, "a\u0000b"),
+            { headers: bearer(team.ada.token) },
+          );
+          assert.strictEqual(nulSearch.status, 400);
+
+          // Zeke send mentioning both external Nadia and internal Slack-only Dana (with ?positions=1 as desktop sends).
+          const saved = (yield* expectJson(
+            yield* team.fetchSlack(
+              `${channelMessagesPath(team.workspaceId, linked.channelId)}?positions=1`,
+              jsonRequest("POST", team.linus.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: `Hi <@${nadia?.id ?? ""}> and <@${danaPerson?.id ?? ""}>`,
+              }),
+            ),
+            200,
+            MessageSent,
+          )).message;
+          assert.deepStrictEqual(saved.mentions?.people, [
+            { userId: nadia?.id ?? "", name: "Nadia Rivera", slack: true },
+            { userId: danaPerson?.id ?? "", name: "Dana Okafor", slack: true },
+          ]);
+
+          // Outbound Slack post translates both Slack-only UUIDs into real Slack `<@U...>` pings!
+          yield* team.takeOutbound();
+          const posts = writesOf(team, "chat.postMessage");
+          assert.lengthOf(posts, 1);
+          assert.strictEqual(posts[0]?.form["text"], `Hi <@${externalSlackId}> and <@${dana}>`);
+
+          // Zeke edit adding Priya translates to real Slack `<@U...>` on chat.update!
+          const editedRes = yield* team.fetchSlack(
+            messagePath(team.workspaceId, linked.channelId, saved.id),
+            jsonRequest("PATCH", team.linus.token, {
+              text: `Updated <@${nadia?.id ?? ""}> and <@${priya?.id ?? ""}>`,
+            }),
+          );
+          assert.strictEqual(editedRes.status, 200);
+          yield* team.takeOutbound();
+          const updates = writesOf(team, "chat.update");
+          assert.lengthOf(updates, 1);
+          assert.strictEqual(
+            updates[0]?.form["text"],
+            `Updated <@${externalSlackId}> and <@${secondExternalSlackId}>`,
+          );
         }),
       ),
     timeout,

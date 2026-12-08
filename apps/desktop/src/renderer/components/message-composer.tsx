@@ -79,7 +79,7 @@ import { Textarea } from "./ui/textarea.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
 import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 
-/** A box naming nobody only in Slack: every box but an edit box of a message from Slack. */
+/** Shared empty set so non-Slack composers do not allocate a Set per mount. */
 const noSlackChipIds: ReadonlySet<string> = new Set();
 
 /** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
@@ -333,11 +333,7 @@ function ComposerBox({
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
   // The `@` and `:` triggers, and the emoji `:` and two letters offer.
-  const composerTriggers = useComposerTriggers({
-    textarea,
-    picker,
-    onMentionPickerOpen: mentions.onPickerOpen,
-  });
+  const composerTriggers = useComposerTriggers({ textarea, picker, mentions });
   // The bordered box, which the picker opens above; state, as the picker
   // reads it while rendering.
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -521,6 +517,22 @@ function ComposerBox({
     isPickerOpen: () => picker.isOpen(),
   });
   const { selectedChip } = chipControls;
+  // Slack-only ids whose composer chips use the neutral Slack chip style:
+  // any Slack-only candidates in this channel/DM plus any already on an edited message.
+  const slackChipIds = useMemo((): ReadonlySet<string> => {
+    const hasEditSlack = edit?.slackPeople !== undefined && edit.slackPeople.size > 0;
+    const hasCandidateSlack = mentions.candidates.some((candidate) => candidate.slack === true);
+    if (!hasEditSlack && !hasCandidateSlack) {
+      return noSlackChipIds;
+    }
+    const ids = new Set<string>(edit?.slackPeople);
+    for (const candidate of mentions.candidates) {
+      if (candidate.slack === true) {
+        ids.add(candidate.userId);
+      }
+    }
+    return ids;
+  }, [edit?.slackPeople, mentions.candidates]);
   // With files, a message may have no text: one being sent, or one being
   // edited that has files (`edit.savesEmpty`).
   // In a channel synced with Slack the server takes at most Slack's 4,000,
@@ -762,6 +774,7 @@ function ComposerBox({
         controller={picker}
         triggers={composerTriggers.triggers}
         onOpenChange={composerTriggers.onOpenChange}
+        onQueryChange={composerTriggers.onQueryChange}
       >
         <div
           ref={setBox}
@@ -793,7 +806,7 @@ function ComposerBox({
                 chips={chips}
                 selected={selectedChip}
                 readerId={entry.accountId}
-                slackPeople={edit?.slackPeople ?? noSlackChipIds}
+                slackPeople={slackChipIds}
                 textarea={textarea}
               />
             )}
@@ -918,6 +931,7 @@ function ComposerBox({
           emoji={composerTriggers.emojiChoices}
           anchor={box}
           label={composerTriggers.label}
+          picturePlace={{ accountId: entry.accountId, workspaceId: entry.workspace.id }}
           onPick={pick}
         />
       </TriggerMenu>

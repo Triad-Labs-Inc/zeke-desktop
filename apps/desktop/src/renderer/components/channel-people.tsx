@@ -4,6 +4,7 @@ import {
   type ChannelEntry,
   type ChannelsController,
   channelsOf,
+  loadChannelPeopleQuietly,
   peopleCount,
 } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
@@ -54,9 +55,7 @@ export function ChannelPeopleButton({
     // Not through `channels.act`: a call that fails would show a notice,
     // and this is only for the avatars. The main process sends the new
     // view when the people arrive.
-    window.zeke
-      .loadChannelPeopleQuietly(accountId, workspaceId, channelId)
-      .catch((error: unknown) => console.error("Could not load the channel's people", error));
+    loadChannelPeopleQuietly(accountId, workspaceId, channelId);
   }, [accountId, workspaceId, channelId]);
 
   return (

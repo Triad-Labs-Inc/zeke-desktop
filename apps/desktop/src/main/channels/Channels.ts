@@ -66,10 +66,12 @@ import {
   fromChannel,
   fromChannelList,
   fromConversation,
+  heldSlackPersonIn,
   isConversation,
   isOnScreen,
   isTarget,
   loadAgainAfterBump,
+  mergeChannelSlackPeople,
   noChannels,
   placeNameOf,
   removeChannel,
@@ -525,9 +527,13 @@ const makeChannels = Effect.gen(function* () {
       yield* runAnyLoad(
         "channel people",
         started,
-        server
-          .listChannelMembers(started.token, started.workspaceId, channelId)
-          .pipe(Effect.map((answer) => ({ list: answer.members }))),
+        server.listChannelMembers(started.token, started.workspaceId, channelId).pipe(
+          Effect.map((answer) => ({
+            list: answer.members,
+            slackPeople: answer.slackPeople ?? [],
+            slackPeopleHasMore: answer.slackPeopleHasMore === true,
+          })),
+        ),
         finishPeopleLoad,
         channelId,
       );
@@ -1345,6 +1351,51 @@ const makeChannels = Effect.gen(function* () {
       yield* reloadPeople(channelId);
     });
 
+  const searchSlackPeople = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    rawQuery: string,
+  ) =>
+    Effect.gen(function* () {
+      const query = rawQuery.trim();
+      const initial = yield* Ref.get(state);
+      if (
+        query === "" ||
+        !isOnScreen(initial, accountId, workspaceId) ||
+        initial.people?.channelId !== channelId ||
+        !initial.people.slackPeopleHasMore
+      ) {
+        return;
+      }
+      const expectedVersion = initial.people.slackPeopleVersion;
+      const lookup = yield* findSession(accounts, accountId);
+      if (!lookup.found) {
+        return;
+      }
+      const answer = yield* server
+        .searchChannelSlackPeople(lookup.session.token, workspaceId, channelId, query)
+        .pipe(Effect.option);
+      if (Option.isNone(answer) || answer.value.slackPeople.length === 0) {
+        return;
+      }
+      const changed = yield* Ref.modify(state, (current) => {
+        if (!isTarget(current, workspaceId, lookup.session.token)) {
+          return [false, current] as const;
+        }
+        const next = mergeChannelSlackPeople(
+          current,
+          channelId,
+          answer.value.slackPeople,
+          expectedVersion,
+        );
+        return [next !== current, next] as const;
+      });
+      if (changed) {
+        yield* publish;
+      }
+    });
+
   const addPerson = (accountId: string, workspaceId: string, channelId: string, userId: string) =>
     channelAction(
       workspaceId,
@@ -1716,6 +1767,18 @@ const makeChannels = Effect.gen(function* () {
             isConversation(current, key.channelId),
         ),
       ),
+    isPeopleHeldFor: (key) =>
+      Ref.get(state).pipe(
+        Effect.map(
+          (current) =>
+            isOnScreen(current, key.accountId, key.workspaceId) &&
+            current.people?.channelId === key.channelId,
+        ),
+      ),
+    heldSlackPerson: (accountId, workspaceId, slackPersonId) =>
+      Ref.get(state).pipe(
+        Effect.map((current) => heldSlackPersonIn(current, accountId, workspaceId, slackPersonId)),
+      ),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
     runChannelAction: (accountId, workspaceId, channelId, call) =>
@@ -1742,6 +1805,7 @@ const makeChannels = Effect.gen(function* () {
     leave,
     loadPeople,
     loadPeopleQuietly,
+    searchSlackPeople,
     addPerson,
     removePerson,
     startConversation,
@@ -1827,6 +1891,21 @@ export class Channels extends Context.Service<
      * makes stale until the list loads again.
      */
     isConversationOnScreen(key: ChannelKey): Effect.Effect<boolean>;
+    /**
+     * For `Live`: whether `key` is the channel whose people are currently held
+     * in memory (so a live message from a Slack-only author refreshes them).
+     */
+    isPeopleHeldFor(key: ChannelKey): Effect.Effect<boolean>;
+    /**
+     * Whether `slackPersonId` is a Slack-only person with a picture on the
+     * channel currently on screen (in its loaded channel people or its
+     * conversation participants), for `SlackPictures` to serve their avatar.
+     */
+    heldSlackPerson(
+      accountId: string,
+      workspaceId: string,
+      slackPersonId: string,
+    ): Effect.Effect<boolean>;
     /**
      * The server answered `ChannelNotFound` to a call another service made
      * with `session` on a channel of the workspace on screen: the channel
@@ -1961,6 +2040,13 @@ export class Channels extends Context.Service<
       accountId: string,
       workspaceId: string,
       channelId: string,
+    ): Effect.Effect<void>;
+    /** Searches Slack-only people for a channel when `slackPeopleHasMore` is true and merges matches into the held view. */
+    searchSlackPeople(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      query: string,
     ): Effect.Effect<void>;
     addPerson(
       accountId: string,

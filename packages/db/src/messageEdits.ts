@@ -23,9 +23,9 @@ import {
   checkMentionClaims,
   mentionRowsOfChange,
   type MentionRowsWritten,
-  keptSlackPeople,
   resolveMentions,
-  slackWriterPeople,
+  slackPeopleRuleForZeke,
+  type SlackPeopleRule,
   rewriteMentionRows,
   type TooManyMentions,
 } from "./mentions.ts";
@@ -353,8 +353,10 @@ export const editMessage = (
         ) {
           return yield* new MessageNotEditable({ reason: "from-slack" });
         }
-        if (channel.peopleKey !== null && sync === undefined) {
-          yield* checkConversationPerson(tx, access, splitPeopleKey(channel.peopleKey));
+        const conversationKey =
+          channel.peopleKey === null ? null : splitPeopleKey(channel.peopleKey);
+        if (conversationKey !== null && sync === undefined) {
+          yield* checkConversationPerson(tx, access, conversationKey);
         }
         const edited = yield* rewriteMessage(tx, access, {
           row,
@@ -364,7 +366,12 @@ export const editMessage = (
           editId: input.editId ?? null,
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
-          slackPeople: "kept",
+          slackPeople: slackPeopleRuleForZeke({
+            sync,
+            role: actor.role,
+            conversationSlackPersonIds: conversationKey?.slackPersonIds,
+            kept: storedMentionsOf(row),
+          }),
           // A message from Slack keeps Slack's unfurls: Slack decides them.
           ...(row.slackAuthorId === null
             ? {
@@ -411,11 +418,11 @@ export const rewriteMessage = (
     readonly onlineUserIds: ReadonlyArray<string>;
     /**
      * Who the text's tokens of someone only in Slack may name
-     * (`SlackPeopleRule` in `mentions.ts`): `slack-writer` for the Slack
-     * writer, whose text came through Slack's converter; `kept` for a Zeke
-     * edit, which keeps only the Slack people the message named already.
+     * (`SlackPeopleRule` in `mentions.ts`): `slackWriterPeople` for the Slack
+     * writer, whose text came through Slack's converter, or a rule chosen by
+     * `editMessage`.
      */
-    readonly slackPeople: "slack-writer" | "kept";
+    readonly slackPeople: SlackPeopleRule;
     /**
      * The message's link previews after the edit (`linkPreviews.ts`):
      * `undefined` keeps them as they are.
@@ -426,13 +433,7 @@ export const rewriteMessage = (
   Effect.gen(function* () {
     const { row } = input;
     const before = storedMentionsOf(row);
-    const after = yield* resolveMentions(
-      tx,
-      scope,
-      input.claims,
-      input.kind,
-      input.slackPeople === "slack-writer" ? slackWriterPeople : keptSlackPeople(before),
-    );
+    const after = yield* resolveMentions(tx, scope, input.claims, input.kind, input.slackPeople);
     const updated = yield* tx
       .update(messages)
       .set({

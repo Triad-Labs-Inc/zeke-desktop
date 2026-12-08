@@ -24,6 +24,7 @@ import { analyzePlanDatabase, atPlanDatabase, planTestTimeout } from "./testData
 const sync = (fields: Partial<SlackSync>): SlackSync => ({
   linkId: "00000000-0000-4000-8000-000000000001",
   slackChannelId: "C0000GEN01",
+  slackTeamId: "T00000001",
   isDm: false,
   slackUserId: null,
   botOn: true,
