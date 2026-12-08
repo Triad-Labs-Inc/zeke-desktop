@@ -12,7 +12,7 @@ import {
   UsersRoundIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, type RefObject, useId, useState } from "react";
+import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import { isConversation } from "../lib/conversations.ts";
 import { useSidebarPreferences, type SidebarPreferences } from "../lib/sidebarPreferences.ts";
 import {
@@ -114,9 +114,9 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
  * see `sidebarSections.ts` for what goes where). In DMs, the list of
  * direct messages (`DmsDirectory`) in place of all of it. An unread row's name is semibold, and a count shows beside it
  * as `ChannelLabel` and `ConversationLabel` say; a muted one is grey.
- * At its foot, a quiet "Reconnecting…" while the workspace's live
- * connection has been down for more than a moment. When Rename's dialog
- * closes after its button has gone, the sidebar itself takes focus; see
+ * "Reconnecting…" shows under it, at the column's foot (`SidebarFoot`).
+ * When Rename's dialog closes after its button has gone, the sidebar
+ * itself takes focus; see
  * `RenameWorkspaceButton` for the rest. `ref` is the sidebar, which also
  * takes the focus when Settings closes and what had it is gone. While
  * Settings is open it stays mounted, `hidden`, so nothing in it is lost.
@@ -149,14 +149,7 @@ export function Sidebar({
   const slackConnected = slackWorkspace?.status === "connected";
   const canCreateSharedChannel =
     selected !== undefined && canCreateSharedChannelIn(selected.workspace.role, slackWorkspace);
-  const reconnecting =
-    selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
-  const reconnectingLine = reconnecting ? (
-    <p role="status" className="mt-auto px-2 text-[13px]/4 text-muted-foreground">
-      Reconnecting…
-    </p>
-  ) : null;
   if (selected !== undefined && pages.place === "dms") {
     return (
       <aside
@@ -173,7 +166,6 @@ export function Sidebar({
           live={live}
           unread={unread}
         />
-        {reconnectingLine === null ? null : <div className="px-2">{reconnectingLine}</div>}
       </aside>
     );
   }
@@ -213,7 +205,6 @@ export function Sidebar({
           canCreateSharedChannel={canCreateSharedChannel}
         />
       )}
-      {reconnectingLine}
     </aside>
   );
 }
@@ -340,6 +331,9 @@ function HomeSidebar({
   const loading =
     shown === undefined || (shown.status === "loading" && shown.channels.length === 0);
   const role = entry.workspace.role;
+  // Turning off "Unreads only" from its chip removes the chip: the focus
+  // goes to the menu that turns it back on, never to the page's body.
+  const viewMenuButton = useRef<HTMLButtonElement>(null);
 
   return (
     <>
@@ -356,7 +350,11 @@ function HomeSidebar({
             <SegmentedControlItem value="chats">Chats</SegmentedControlItem>
             <SegmentedControlItem value="threads">Threads</SegmentedControlItem>
           </SegmentedControl>
-          <SidebarViewMenu preferences={preferences} onChange={setPreferences} />
+          <SidebarViewMenu
+            ref={viewMenuButton}
+            preferences={preferences}
+            onChange={setPreferences}
+          />
           <NewMessageButton entry={entry} channels={channels} pages={pages} />
         </div>
         {view === "chats" && preferences.filter.unreadsOnly ? (
@@ -364,7 +362,10 @@ function HomeSidebar({
             <button
               type="button"
               aria-label="Turn off Unreads only"
-              onClick={() => setFilter({ ...preferences.filter, unreadsOnly: false })}
+              onClick={() => {
+                setFilter({ ...preferences.filter, unreadsOnly: false });
+                viewMenuButton.current?.focus();
+              }}
               className={cn(
                 "flex h-6 items-center gap-1 rounded-full border border-clay/40 bg-clay/10 px-2 text-[12px]/4 font-medium text-foreground",
                 "hover:bg-clay/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
@@ -581,9 +582,11 @@ function SidebarSectionView({
  * the menu open, but Expand all, which closes it.
  */
 function SidebarViewMenu({
+  ref,
   preferences,
   onChange,
 }: {
+  ref: RefObject<HTMLButtonElement | null>;
   preferences: SidebarPreferences;
   onChange: (next: SidebarPreferences) => void;
 }) {
@@ -597,6 +600,7 @@ function SidebarViewMenu({
             <DropdownMenuTrigger
               render={
                 <Button
+                  ref={ref}
                   variant="ghost"
                   size="icon"
                   aria-label={label}

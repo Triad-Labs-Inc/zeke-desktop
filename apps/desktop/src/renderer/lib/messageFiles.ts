@@ -374,15 +374,14 @@ export const filesGap = 6;
 /** A file card's height, and a sound's row's (`message-audio.tsx`). */
 export const fileCardHeight = 56;
 
-/** The widest a message's column is (`max-w-[720px]` in `message-rows.tsx`). */
-export const filesColumnMaxWidth = 720;
-
 /** What a row takes from its list's width before its column: its padding (24 on each side), the avatar's 32 and the gap's 12. */
 export const rowChromeWidth = 92;
 
-/** The column of a list `listWidth` wide, never past {@link filesColumnMaxWidth}. */
-export const filesColumnWidth = (listWidth: number) =>
-  Math.max(0, Math.min(filesColumnMaxWidth, listWidth - rowChromeWidth));
+/**
+ * The column of a list `listWidth` wide. A message's column has no cap of
+ * its own: the stream uses the full width, 24 in from each side.
+ */
+export const filesColumnWidth = (listWidth: number) => Math.max(0, listWidth - rowChromeWidth);
 
 /** How many tiles fit in a row of a column `width` wide: at least one. */
 export const tilesPerRow = (width: number) =>

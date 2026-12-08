@@ -897,10 +897,12 @@ export function HideConversationRowButton({
           <button
             type="button"
             aria-label={label}
-            onClick={() => {
+            onClick={(event) => {
+              const next = rowAfterHiding(event.currentTarget);
               void channels.act(() =>
                 window.zeke.hideConversation(entry.accountId, entry.workspace.id, conversation.id),
               );
+              next?.focus();
             }}
             className={cn(
               "absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground",
@@ -916,6 +918,22 @@ export function HideConversationRowButton({
       </TooltipTrigger>
       <TooltipContent side="right">Hide from sidebar until a new message</TooltipContent>
     </Tooltip>
+  );
+}
+
+/**
+ * Where the focus goes when the × hides its row, which goes with it: the
+ * next row, else the one before, else the first button of the list (the
+ * sidebar's Members), so the keyboard stays in the list rather than on the
+ * page's body.
+ */
+function rowAfterHiding(button: HTMLElement): HTMLElement | null {
+  const row = button.closest("li");
+  const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+  return (
+    neighbor?.querySelector<HTMLElement>("button") ??
+    row?.closest("nav")?.querySelector<HTMLElement>("button") ??
+    null
   );
 }
 

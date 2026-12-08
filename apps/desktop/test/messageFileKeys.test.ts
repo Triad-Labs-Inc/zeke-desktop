@@ -127,7 +127,8 @@ describe("how a saved message lays its files out", () => {
   it("follows the column's width: a single picture scales down whole, fewer tiles fit a row", () => {
     // The thread panel's column: 400 less the row's 92.
     expect(filesColumnWidth(400)).toBe(308);
-    expect(filesColumnWidth(2000)).toBe(720);
+    // The stream is full width: no cap past the row's padding, avatar and gap.
+    expect(filesColumnWidth(2000)).toBe(1908);
     expect(tilesPerRow(720)).toBe(4);
     expect(tilesPerRow(308)).toBe(2);
     expect(tilesPerRow(100)).toBe(1);

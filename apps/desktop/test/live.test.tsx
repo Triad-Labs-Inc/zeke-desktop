@@ -360,7 +360,7 @@ describe("Typing", () => {
 });
 
 describe("The connection", () => {
-  it("says Reconnecting… quietly while it is down for long, and nothing while it connects", async () => {
+  it("says Reconnecting… quietly, once, at the sidebar's foot while it is down for long, and nothing while it connects", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
@@ -369,12 +369,18 @@ describe("The connection", () => {
     });
     render(<App />);
     const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
-    expect(within(sidebar).queryByText("Reconnecting…")).toBeNull();
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
     act(() => zeke.pushLive(liveView({ connection: "reconnecting", presence: null })));
-    expect(within(sidebar).getByRole("status").textContent).toBe("Reconnecting…");
+    const lines = screen.getAllByText("Reconnecting…");
+    expect(lines).toHaveLength(1);
+    const line = lines[0]!;
+    expect(line.getAttribute("role")).toBe("status");
+    // Under the sidebar, in the column's foot, not inside it.
+    expect(sidebar.contains(line)).toBe(false);
+    expect(sidebar.parentElement?.contains(line)).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
     act(() => zeke.pushLive(liveView()));
-    expect(within(sidebar).queryByText("Reconnecting…")).toBeNull();
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
     // A view about another workspace says nothing about this one.
     act(() =>
       zeke.pushLive({
@@ -382,7 +388,7 @@ describe("The connection", () => {
         workspace: { ...liveView().workspace!, workspaceId: "w-other", connection: "reconnecting" },
       }),
     );
-    expect(within(sidebar).queryByText("Reconnecting…")).toBeNull();
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
   });
 
   it("shows a message as soon as the main process pushes it, without focus or a reload", async () => {

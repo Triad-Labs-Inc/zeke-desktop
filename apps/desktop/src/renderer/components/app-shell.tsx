@@ -36,17 +36,16 @@ import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
 import { dmsColumnClass, Sidebar, sidebarColumnClass } from "./sidebar.tsx";
 import { TitleBar } from "./title-bar.tsx";
+import { SidebarFoot } from "./sidebar-foot.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
-import { UpdateReady } from "./update-ready.tsx";
-import { UpdatedNotice } from "./updated-notice.tsx";
 
 /**
  * The window's frame: the title bar across the top, then the place rail,
  * sidebar and main area side by side, filling the rest of the window, and
  * the join dialog over them, which an invite link can open at
- * any time. An update ready to install shows at the sidebar column's
- * foot, once, whichever sidebar is above it, and so does "Updated to"
- * after a restart into a new version, while no update is ready. While
+ * any time. "Reconnecting…", an update ready to install and "Updated to"
+ * show at the sidebar column's foot (`SidebarFoot`), once, whichever
+ * sidebar is above it. While
  * Settings is open, its own sidebar and page show in place of the
  * workspace's, which stay mounted and `hidden`, so an open form, the
  * message list's scroll and an open thread are as they were after Back;
@@ -76,6 +75,7 @@ export function AppShell() {
   // The picker names the workspace's own emoji after the workspace.
   const customEmoji = useCustomEmoji(selectedEntry?.workspace.name);
   const workspaceSidebar = useRef<HTMLElement>(null);
+  const settingsSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Every move in the workspace closes Settings, which covers its pages.
   const pages = useWorkspacePage(selectedEntry, channels, settings.close);
@@ -209,20 +209,29 @@ export function AppShell() {
             />
             {settingsOpen ? (
               <SettingsSidebar
+                ref={settingsSidebar}
                 section={settingsSection}
                 settings={settings}
                 workspaces={workspaces}
                 updates={updates}
               />
             ) : null}
-            <div className={dmsColumn ? "flex flex-col gap-4 px-2 empty:hidden" : "contents"}>
-              <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
-              <UpdatedNotice
-                releaseNotes={releaseNotes}
-                updates={updates}
-                onSeeWhatsNew={() => settings.open("updates", "release-notes")}
-              />
-            </div>
+            <SidebarFoot
+              // The DMs column has no side padding of its own; Home's and
+              // Settings' do, which the foot's hairline runs through.
+              className={dmsColumn ? "px-2" : "-mx-2 px-2"}
+              entry={selectedEntry}
+              live={live}
+              updates={updates}
+              releaseNotes={releaseNotes}
+              hasDrafts={messages.hasDrafts}
+              onSeeWhatsNew={() => settings.open("updates", "release-notes")}
+              focusWhenGone={() =>
+                workspaceSidebar.current?.hidden === false
+                  ? workspaceSidebar.current
+                  : settingsSidebar.current
+              }
+            />
             {dmsColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
           </div>
           <div hidden={settingsOpen} className="flex min-w-0 flex-1">
