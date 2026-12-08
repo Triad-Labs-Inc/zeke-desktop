@@ -1,0 +1,2 @@
+CREATE INDEX "message_files_search_idx" ON "message_files" USING gin (to_tsvector('simple'::regconfig, regexp_replace("name", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text))) WHERE "status" = 'ready' and "message_id" is not null;--> statement-breakpoint
+CREATE INDEX "messages_search_idx" ON "messages" USING gin (to_tsvector('simple'::regconfig, regexp_replace("text", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text))) WHERE "deleted_at" is null and "kind" = 'text';

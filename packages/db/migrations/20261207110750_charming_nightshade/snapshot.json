@@ -1,0 +1,99 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0234d701-d99e-40a1-b2d0-8b5872f9d2c5",
+  "prevIds": [
+    "f1e3c4e3-8fdc-4c7c-be47-8d611981f40a"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_files",
+        "message_files_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_files_search_idx",
+        "n|idx|public.message_files_search_idx",
+        "e|idx|public.message_files_search_idx",
+        "n|rel|public.message_files_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_search_idx",
+        "n|idx|public.messages_search_idx",
+        "e|idx|public.messages_search_idx",
+        "n|rel|public.messages_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "to_tsvector('simple'::regconfig, regexp_replace(\"name\", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'ready' and \"message_id\" is not null",
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "to_tsvector('simple'::regconfig, regexp_replace(\"text\", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deleted_at\" is null and \"kind\" = 'text'",
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

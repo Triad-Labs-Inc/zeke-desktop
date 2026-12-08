@@ -244,34 +244,48 @@ export const placeOf = (row: PlaceRow): PlaceDetails => ({
 });
 
 /**
- * A message's own columns, over `message` (a `messages` row's alias) and
- * `author` (its member author, {@link messageAuthorJoin}).
+ * A message's sequence, author (Zeke member or Slack author) and time,
+ * over `message` (a `messages` row's alias) and `author`
+ * ({@link messageAuthorJoin}). Shared by `messageColumns` and workspace
+ * search (`search.ts`).
  */
-export const messageColumns = (message: SQL, workspaceId: string) => sql`
+export const messageAuthorColumns = (message: SQL) => sql`
   ${message}.sequence, ${message}.author_user_id,
   author.name as author_name, author.image as author_image,
   case when ${message}.author_user_id is null
     then ${slackAuthorJsonOf(sql`${message}.slack_author_id`)} end as slack_author,
+  ${exactTime(sql`${message}.created_at`)} as created_at`;
+
+/**
+ * A message's own columns, over `message` (a `messages` row's alias) and
+ * `author` (its member author, {@link messageAuthorJoin}).
+ */
+export const messageColumns = (message: SQL, workspaceId: string) => sql`
+  ${messageAuthorColumns(message)},
   left(${message}.text, ${excerptLength}) as excerpt,
   char_length(${message}.text) > ${excerptLength} as excerpt_cut,
   ${slackMentionPeopleOf(sql`${message}.mentions`, workspaceId)} as slack_mention_people,
-  ${exactTime(sql`${message}.created_at`)} as created_at, ${message}.file_count`;
+  ${message}.file_count`;
 
-/** `author`, the member who wrote `message`, for {@link messageColumns}. */
+/** `author`, the member who wrote `message`, for {@link messageAuthorColumns}. */
 export const messageAuthorJoin = (message: SQL) =>
   sql`left join ${users} as author on author.id = ${message}.author_user_id`;
 
-/** {@link messageColumns} as the driver answers them. */
-export interface MessageRow {
+/** {@link messageAuthorColumns} as the driver answers them. */
+export interface MessageAuthorRow {
   readonly sequence: string | number;
   readonly author_user_id: string | null;
   readonly author_name: string | null;
   readonly author_image: string | null;
   readonly slack_author: unknown;
+  readonly created_at: string;
+}
+
+/** {@link messageColumns} as the driver answers them. */
+export interface MessageRow extends MessageAuthorRow {
   readonly excerpt: string;
   readonly excerpt_cut: boolean;
   readonly slack_mention_people: unknown;
-  readonly created_at: string;
   readonly file_count: number;
 }
 
@@ -282,6 +296,14 @@ export const authorOf = (
   image: string | null,
 ): MessageAuthorDetails | null =>
   userId === null || name === null ? null : { userId, name, image };
+
+/** The author, sequence and time decoded from {@link MessageAuthorRow}. */
+export const messageAuthorOf = (row: MessageAuthorRow) => ({
+  sequence: Number(row.sequence),
+  author: authorOf(row.author_user_id, row.author_name, row.author_image),
+  slackAuthor: decodeSlackAuthor(row.slack_author),
+  createdAt: new Date(row.created_at),
+});
 
 /** What a list shows of a message. */
 export interface MessageShownDetails {
@@ -295,12 +317,9 @@ export interface MessageShownDetails {
 }
 
 export const messageShownOf = (row: MessageRow): MessageShownDetails => ({
-  sequence: Number(row.sequence),
-  author: authorOf(row.author_user_id, row.author_name, row.author_image),
-  slackAuthor: decodeSlackAuthor(row.slack_author),
+  ...messageAuthorOf(row),
   excerpt: writtenExcerptWith(row.excerpt, row.slack_mention_people),
   excerptCut: row.excerpt_cut,
-  createdAt: new Date(row.created_at),
   fileCount: row.file_count,
 });
 

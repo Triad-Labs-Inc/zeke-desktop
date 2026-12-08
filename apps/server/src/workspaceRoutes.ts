@@ -32,6 +32,7 @@ import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 import { routeWorkspaceInbox } from "./inboxRoutes.ts";
+import { routeWorkspaceSearch } from "./searchRoutes.ts";
 import { routeWorkspaceThreads } from "./threadRoutes.ts";
 import { routeWorkspaceIcon } from "./workspaceIconRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -74,6 +75,7 @@ import { Workspaces } from "./Workspaces.ts";
  *   threads the person follows across the workspace.
  * - The Inbox routes (`inboxRoutes.ts`): `GET <id>/inbox`,
  *   `POST <id>/inbox/read` and `POST <id>/inbox/mark-all-read`.
+ * - The search route (`searchRoutes.ts`): `GET <id>/search`.
  * - The conversation routes (`conversationRoutes.ts`): everything under
  *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
@@ -244,6 +246,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "threads" && item === undefined) {
     return routeWorkspaceThreads(method, workspaceId);
+  }
+  if (collection === "search" && item === undefined) {
+    return routeWorkspaceSearch(method, workspaceId);
   }
   if (collection === "storage" && item === undefined) {
     return method === "GET" ? answerFailures(readStorage(workspaceId)) : undefined;

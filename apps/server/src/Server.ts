@@ -25,6 +25,7 @@ import { Members } from "./Members.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { Messages } from "./Messages.ts";
 import { Inbox } from "./Inbox.ts";
+import { Search } from "./Search.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
 import { Rooms } from "./Rooms.ts";
@@ -146,6 +147,7 @@ const makeDatabaseServices = (
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),
       notificationSettings: NotificationSettings.fromDatabase(database),
       inbox: Inbox.fromDatabase(database),
+      search: Search.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
       slack: Slack.fromDatabase(database, {
         publicOrigin,
@@ -176,6 +178,7 @@ const servicesWithoutDatabase = {
   customEmoji: CustomEmoji.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   inbox: Inbox.unavailable,
+  search: Search.unavailable,
   routingNotes: RoutingNotes.unavailable,
   linkPreviews: LinkPreviews.none,
   slack: Slack.unavailable,
@@ -264,6 +267,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       customEmoji,
       notificationSettings,
       inbox,
+      search,
       routingNotes,
       linkPreviews,
       retentionSweep,
@@ -363,6 +367,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(CustomEmoji, customEmoji),
         Effect.provideService(NotificationSettings, notificationSettings),
         Effect.provideService(Inbox, inbox),
+        Effect.provideService(Search, search),
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),

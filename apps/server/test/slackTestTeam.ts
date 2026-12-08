@@ -23,6 +23,7 @@ import { Members } from "../src/Members.ts";
 import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
 import { Inbox } from "../src/Inbox.ts";
+import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -271,6 +272,7 @@ export const withSlackTeam = <A, E>(
             ),
             Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
             Effect.provideService(Inbox, Inbox.unavailable),
+            Effect.provideService(Search, Search.unavailable),
             Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
             Effect.provideService(Rooms, team.rooms),
             Effect.provideService(Downloads, Downloads.none),

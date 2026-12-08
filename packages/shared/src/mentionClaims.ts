@@ -203,8 +203,21 @@ export const writtenExcerptOf = (
   if (slackNames.size === 0) {
     return { excerpt, cut };
   }
+  return { excerpt: writtenSlackNamesOf(excerpt, slackNames), cut };
+};
+
+/**
+ * {@link writtenExcerptOf}'s writing of the Slack names, over a part of a
+ * message's text cut elsewhere (a search hit's window, `searchExcerptOf`):
+ * each token that counts of someone in `slackNames` written as `@` and
+ * their name, and an unfinished token at the very end dropped.
+ */
+export const writtenSlackNamesOf = (text: string, slackNames: SlackNames): string => {
+  if (slackNames.size === 0) {
+    return text;
+  }
   // Line breaks read as `\n`, as `countedMentions` counts them.
-  const source = excerpt.replace(/\r\n?/g, "\n");
+  const source = text.replace(/\r\n?/g, "\n");
   let written = "";
   let from = 0;
   for (const { token, start, end } of countedMentions(source)) {
@@ -215,7 +228,7 @@ export const writtenExcerptOf = (
       from = end;
     }
   }
-  return { excerpt: written + source.slice(from).replace(halfToken, ""), cut };
+  return written + source.slice(from).replace(halfToken, "");
 };
 
 /** What a reply's excerpt of its parent is built from ({@link writtenExcerptOf}). */

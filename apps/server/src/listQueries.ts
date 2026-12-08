@@ -23,6 +23,25 @@ export interface ListQuery {
   readonly cursor: { readonly time: string; readonly key: string } | undefined;
 }
 
+/** Whether `query` uses only `known` parameter names, each at most once. */
+export const onlyKnownNamesOnce = (query: URLSearchParams, known: ReadonlySet<string>) => {
+  const names = [...query.keys()];
+  return !names.some((name) => !known.has(name)) && new Set(names).size === names.length;
+};
+
+/**
+ * Parses a whole `limit` parameter from `query` (`pageSize` when absent),
+ * returning `undefined` when malformed or outside `1..maxLimit`.
+ */
+export const readLimit = (query: URLSearchParams, pageSize: number, maxLimit: number) => {
+  const rawLimit = query.get("limit");
+  const limit = rawLimit === null ? pageSize : Number(rawLimit);
+  if ((rawLimit !== null && !/^[1-9][0-9]{0,2}$/.test(rawLimit)) || limit < 1 || limit > maxLimit) {
+    return undefined;
+  }
+  return limit;
+};
+
 /**
  * `query` as a list of `form` takes it, or `undefined` when it is not
  * one: only known names, each at most once, `unreadsOnly` only as `1`, a
@@ -30,22 +49,16 @@ export interface ListQuery {
  * cursor halves or neither, its time an instant (`isUtcInstantText`).
  */
 export const readListQuery = (query: URLSearchParams, form: ListQueryForm) => {
-  const names = [...query.keys()];
   const known = new Set(["unreadsOnly", "limit", ...form.cursorNames, ...form.ownNames]);
-  if (names.some((name) => !known.has(name)) || new Set(names).size !== names.length) {
+  if (!onlyKnownNamesOnce(query, known)) {
     return undefined;
   }
   const unreadsOnly = query.get("unreadsOnly");
   if (unreadsOnly !== null && unreadsOnly !== "1") {
     return undefined;
   }
-  const rawLimit = query.get("limit");
-  const limit = rawLimit === null ? form.pageSize : Number(rawLimit);
-  if (
-    (rawLimit !== null && !/^[1-9][0-9]{0,2}$/.test(rawLimit)) ||
-    limit < 1 ||
-    limit > form.maxLimit
-  ) {
+  const limit = readLimit(query, form.pageSize, form.maxLimit);
+  if (limit === undefined) {
     return undefined;
   }
   const time = query.get(form.cursorNames[0]);

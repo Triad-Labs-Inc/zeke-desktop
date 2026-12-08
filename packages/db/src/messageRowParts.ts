@@ -1,4 +1,4 @@
-import { writtenExcerptOf } from "@zeke/shared/mentionClaims";
+import { noSlackNames, type SlackNames, writtenExcerptOf } from "@zeke/shared/mentionClaims";
 import { sql, type SQLWrapper } from "drizzle-orm";
 import { Schema } from "effect";
 import { slackPeople, users } from "./schema.ts";
@@ -136,6 +136,19 @@ export const MentionPeopleRow = Schema.Array(
 export const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
 
 /**
+ * The Slack mention names read by {@link slackMentionPeopleOf}, as a map
+ * from Slack person id to name (`noSlackNames` when the row named none).
+ */
+export const slackNamesOfRow = (slackMentionPeople: unknown): SlackNames =>
+  slackMentionPeople === null
+    ? noSlackNames
+    : new Map(
+        decodeMentionPeople(slackMentionPeople).map(
+          (person) => [person.userId, person.name] as const,
+        ),
+      );
+
+/**
  * An excerpt Postgres cut (`left()`), with each person only in Slack it
  * names written by name (`writtenExcerptOf`, the one rule of an excerpt):
  * `slackMentionPeople` as {@link slackMentionPeopleOf} read it, `null`
@@ -144,11 +157,4 @@ export const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
 export const writtenExcerptWith = (excerpt: string, slackMentionPeople: unknown) =>
   slackMentionPeople === null
     ? excerpt
-    : writtenExcerptOf(
-        excerpt,
-        new Map(
-          decodeMentionPeople(slackMentionPeople).map(
-            (person) => [person.userId, person.name] as const,
-          ),
-        ),
-      ).excerpt;
+    : writtenExcerptOf(excerpt, slackNamesOfRow(slackMentionPeople)).excerpt;
