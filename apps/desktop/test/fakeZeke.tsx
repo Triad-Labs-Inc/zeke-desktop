@@ -36,7 +36,7 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
@@ -542,6 +542,12 @@ export function stubZeke(
     /** The channels view each call answers with; defaults to the current one. */
     answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
     /**
+     * Whether `selectChannel` selects the channel asked for when it is
+     * listed, as the main process does (`Channels.ts`), and changes
+     * nothing otherwise; by default it answers as any other call.
+     */
+    selectsListedChannels?: boolean;
+    /**
      * What `loadChannelPeopleQuietly` answers with, or "fail" for a call
      * that never reaches the main process; defaults to the current view.
      */
@@ -1004,8 +1010,22 @@ export function stubZeke(
     },
     getChannels: () => Promise.resolve(currentChannels),
     refreshChannels: () => respondChannels("refreshChannels"),
-    selectChannel: (accountId, workspaceId, channelId) =>
-      respondChannels("selectChannel", accountId, workspaceId, channelId),
+    selectChannel: (accountId, workspaceId, channelId) => {
+      const shown = currentChannels.workspace;
+      if (
+        options.selectsListedChannels === true &&
+        shown !== null &&
+        shown.accountId === accountId &&
+        shown.workspaceId === workspaceId &&
+        shown.channels.some((channel) => channel.id === channelId)
+      ) {
+        currentChannels = {
+          ...currentChannels,
+          workspace: { ...shown, selectedChannelId: channelId },
+        };
+      }
+      return respondChannels("selectChannel", accountId, workspaceId, channelId);
+    },
     viewChannel: (accountId, workspaceId, channelId) =>
       respondChannels("viewChannel", accountId, workspaceId, channelId),
     createChannel: (accountId, workspaceId, name, visibility) =>
@@ -1526,12 +1546,44 @@ export function stubZeke(
 
 /**
  * Opens Settings at Accounts the way a person does: the rail's account
- * menu, then its Accounts row. Resolves to the Settings page.
+ * menu, then Switch account › Manage accounts (or its Accounts row, with
+ * no account yet). Resolves to the Settings page.
  */
 export async function openAccountsSettings(user: UserEvent) {
   await user.click(await screen.findByRole("button", { name: "Account menu" }));
-  await user.click(await screen.findByRole("button", { name: "Accounts" }));
+  const menu = await screen.findByRole("menu", { name: "Account menu" });
+  const switcher = within(menu).queryByRole("menuitem", { name: /^Switch account/ });
+  if (switcher === null) {
+    await user.click(within(menu).getByRole("menuitem", { name: "Accounts" }));
+  } else {
+    await user.click(switcher);
+    await user.click(await screen.findByRole("menuitem", { name: "Manage accounts" }));
+  }
   return screen.findByRole("main", { name: "Accounts" });
+}
+
+/**
+ * Opens the rail's workspace menu, then its Switch workspace submenu, the
+ * way a person does. Resolves to the submenu, which lists the active
+ * account's workspaces.
+ */
+export async function openWorkspaceSwitcher(user: UserEvent) {
+  const menu = await openWorkspaceMenu(user);
+  await user.click(within(menu).getByRole("menuitem", { name: "Switch workspace" }));
+  // A submenu is named by its trigger.
+  return screen.findByRole("menu", { name: "Switch workspace" });
+}
+
+/** Opens the rail's workspace menu the way a person does, and resolves to it. */
+export async function openWorkspaceMenu(user: UserEvent) {
+  await user.click(await screen.findByRole("button", { name: "Workspace menu" }));
+  return screen.findByRole("menu", { name: "Workspace menu" });
+}
+
+/** Chooses `item` ("Create a workspace", "Join with a code") from the rail's "+" menu. */
+export async function chooseFromRailPlus(user: UserEvent, item: string) {
+  await user.click(await screen.findByRole("button", { name: "Create or join" }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
 }
 
 /**

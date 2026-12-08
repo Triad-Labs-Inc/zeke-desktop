@@ -1,12 +1,8 @@
-import type { UnreadViewEncoded } from "@zeke/shared";
-import { PencilIcon, PlusIcon } from "lucide-react";
+import { PencilIcon } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
-import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
-import { hasUnreadIn } from "../lib/useUnread.ts";
-import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import type { AccountsController } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { cn } from "../lib/utils.ts";
-import { type AccountWorkspace, allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -20,7 +16,6 @@ import {
   DialogTrigger,
 } from "./ui/dialog.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
-import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 import {
   CreateWorkspaceForm,
   createWorkspaceDescription,
@@ -33,176 +28,31 @@ interface Controllers {
 }
 
 /**
- * The rail's workspaces: the active account's workspaces, one square
- * each with the name's first letter. Clicking one shows its channel. The
- * list scrolls inside the rail when it is long. Another workspace with
- * unread messages carries a clay dot at its top right; the one on screen
- * never does, since its sidebar shows what is unread.
+ * The Create a workspace dialog, opened from the rail's workspace menu or
+ * its "+" menu (`open`). The menus offer it while any account has a
+ * sign-in, even one the server is checking again; the form says when no
+ * account can create a workspace yet. An open dialog stays open, with
+ * what was typed, whatever the accounts do meanwhile. It has no trigger
+ * of its own: closing gives the focus back to what had it before, the
+ * menu's button.
  */
-export function WorkspaceRailList({
+export function CreateWorkspaceDialog({
   accounts,
   workspaces,
-  pages,
-  unread,
-  onPick,
-}: Controllers & {
-  pages: WorkspacePageController;
-  unread: UnreadViewEncoded | undefined;
-  /** Called when a workspace is clicked, before it is shown; closes Settings. */
-  onPick: () => void;
-}) {
-  const entries = allWorkspaces(workspaces.view);
-  const selected = findSelectedEntry(workspaces.view);
-  // With several accounts, the tooltip also says which account a workspace
-  // is reached through.
-  const showEmail = signedInAccounts(accounts.view).length > 1;
-  if (entries.length === 0) {
-    return null;
-  }
-  return (
-    <nav aria-label="Workspaces" className="min-h-0 shrink overflow-y-auto">
-      <ul className="flex flex-col items-center gap-2 p-1">
-        {entries.map((entry) => (
-          <li key={`${entry.accountId}/${entry.workspace.id}`}>
-            <WorkspaceSquare
-              entry={entry}
-              selected={
-                selected?.accountId === entry.accountId &&
-                selected.workspace.id === entry.workspace.id
-              }
-              hasUnread={hasUnreadIn(unread, {
-                accountId: entry.accountId,
-                workspaceId: entry.workspace.id,
-              })}
-              email={
-                showEmail
-                  ? accounts.view?.accounts.find((account) => account.id === entry.accountId)?.email
-                  : undefined
-              }
-              iconSrc={workspaceIconSrc(accounts.view, entry.accountId, entry.workspace)}
-              workspaces={workspaces}
-              pages={pages}
-              onPick={onPick}
-            />
-          </li>
-        ))}
-      </ul>
-    </nav>
-  );
-}
-
-function WorkspaceSquare({
-  entry,
-  selected,
-  hasUnread,
-  email,
-  iconSrc,
-  workspaces,
-  pages,
-  onPick,
-}: {
-  entry: AccountWorkspace;
-  selected: boolean;
-  /** Whether anything in it is unread; shown only when it is not the one on screen. */
-  hasUnread: boolean;
-  email: string | undefined;
-  /** Its picture's address (`workspaceIconSrc`), or `undefined` for its initial. */
-  iconSrc: string | undefined;
-  workspaces: WorkspacesController;
-  pages: WorkspacePageController;
-  onPick: () => void;
-}) {
-  const { accountId, workspace } = entry;
-  const showsDot = hasUnread && !selected;
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={showsDot ? `${workspace.name}, unread messages` : workspace.name}
-            aria-current={selected ? "true" : undefined}
-            className={cn(
-              "relative rounded-md font-display text-base/5 font-bold",
-              selected
-                ? "bg-sidebar-primary text-sidebar-primary-foreground ring-2 ring-sidebar-primary ring-offset-2 ring-offset-sidebar hover:bg-sidebar-primary hover:text-sidebar-primary-foreground"
-                : "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/70",
-            )}
-            onClick={() => {
-              onPick();
-              // Clicking the workspace on screen goes back to its channel.
-              pages.show("channel");
-              return workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id));
-            }}
-          />
-        }
-      >
-        {/* Inherits the square's colours, so its initial reads as before. */}
-        <WorkspaceAvatar
-          name={workspace.name}
-          src={iconSrc}
-          className="size-full rounded-[inherit] bg-transparent text-inherit"
-        />
-        {showsDot ? (
-          // 12 pixels at the square's corner, ringed in the rail's colour
-          // so it stands clear of the square.
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-1 -right-1 size-3 rounded-full bg-clay ring-2 ring-sidebar"
-          />
-        ) : null}
-      </TooltipTrigger>
-      <TooltipContent side="right">
-        <span className="block">{workspace.name}</span>
-        {email === undefined ? null : <span className="block opacity-70">{email}</span>}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/**
- * The rail's "+" button and its dialog. The button shows while any account
- * has a sign-in, even one the server is checking again, so it does not
- * come and go with each check; the form says when no account can create a
- * workspace yet. An open dialog stays open, with what was typed, whatever
- * the accounts do meanwhile.
- */
-export function CreateWorkspaceButton({
-  accounts,
-  workspaces,
+  open,
+  onOpenChange,
   onCreated,
-}: Controllers & { onCreated?: (() => void) | undefined }) {
-  const [open, setOpen] = useState(false);
-  if (!open && !hasUsableAccount(accounts.view)) {
-    return null;
-  }
+}: Controllers & {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated?: (() => void) | undefined;
+}) {
   // A closed dialog's content is removed from the page at once (it has no
   // exit animation), so each opening starts with a fresh form. The form
   // ignores an answer that arrives after it was removed, so a Create from
   // an earlier opening neither closes nor blocks this one.
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DialogTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="shrink-0 hover:bg-sidebar-accent"
-                  aria-label="Create a workspace"
-                />
-              }
-            />
-          }
-        >
-          <PlusIcon aria-hidden="true" />
-        </TooltipTrigger>
-        <TooltipContent side="right">Create a workspace</TooltipContent>
-      </Tooltip>
-
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Create a workspace</DialogTitle>
@@ -213,7 +63,7 @@ export function CreateWorkspaceButton({
           workspaces={workspaces}
           onCreated={() => {
             onCreated?.();
-            setOpen(false);
+            onOpenChange(false);
           }}
         />
       </DialogContent>

@@ -11,6 +11,7 @@ import {
   emptyWorkspaces,
   graceAccount,
   installDialogShims,
+  chooseFromRailPlus,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -369,8 +370,8 @@ describe("Join with a code", () => {
     const user = userEvent.setup();
     render(<App />);
     const rail = await screen.findByRole("complementary", { name: "Zeke" });
-    const open = await within(rail).findByRole("button", { name: "Join with a code" });
-    await user.click(open);
+    const open = await within(rail).findByRole("button", { name: "Create or join" });
+    await chooseFromRailPlus(user, "Join with a code");
     const dialog = await screen.findByRole("dialog", { name: "Join with a code" });
     // A notice from before this opening is not shown.
     expect(within(dialog).queryByRole("alert")).toBeNull();
@@ -393,5 +394,6 @@ describe("Join with a code", () => {
     render(<App />);
     await screen.findByRole("button", { name: "Continue with Google" });
     expect(screen.queryByRole("button", { name: "Join with a code" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create or join" })).toBeNull();
   });
 });

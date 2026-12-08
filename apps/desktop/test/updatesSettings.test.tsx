@@ -328,9 +328,9 @@ describe("An update seen from everywhere", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
-    const menu = await screen.findByRole("dialog", { name: "Account menu" });
+    const menu = await screen.findByRole("menu", { name: "Account menu" });
     // The row needs the window's first updates view, which can land after the menu opens.
-    const restart = await within(menu).findByRole("button", { name: "Restart" });
+    const restart = await within(menu).findByRole("menuitem", { name: /Restart$/ });
     expect(menu.textContent).toContain("Zeke 0.2.0 is ready");
     await user.click(restart);
     await waitFor(() => expect(zeke.updateCalls).toEqual([{ name: "installUpdate" }]));
@@ -353,8 +353,8 @@ describe("An update seen from everywhere", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Account menu" }));
-    const menu = await screen.findByRole("dialog", { name: "Account menu" });
-    await user.click(await within(menu).findByRole("button", { name: "Restart" }));
+    const menu = await screen.findByRole("menu", { name: "Account menu" });
+    await user.click(await within(menu).findByRole("menuitem", { name: /Restart$/ }));
     const question = await screen.findByRole("alertdialog", { name: "Restart to update?" });
     expect(question.textContent).toContain("Text you have typed but not sent will be lost.");
     await user.click(within(question).getByRole("button", { name: "Not now" }));
@@ -363,8 +363,8 @@ describe("An update seen from everywhere", () => {
 
     await user.click(screen.getByRole("button", { name: "Account menu" }));
     await user.click(
-      within(await screen.findByRole("dialog", { name: "Account menu" })).getByRole("button", {
-        name: "Restart",
+      within(await screen.findByRole("menu", { name: "Account menu" })).getByRole("menuitem", {
+        name: /Restart$/,
       }),
     );
     await user.click(
@@ -378,8 +378,8 @@ describe("An update seen from everywhere", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
-    const menu = await screen.findByRole("dialog", { name: "Account menu" });
-    const view = await within(menu).findByRole("button", { name: "View" });
+    const menu = await screen.findByRole("menu", { name: "Account menu" });
+    const view = await within(menu).findByRole("menuitem", { name: /View$/ });
     expect(menu.textContent).toContain("Zeke 0.2.0 is available");
     await user.click(view);
     expect(await screen.findByRole("main", { name: "Updates" })).toBeTruthy();
@@ -391,9 +391,9 @@ describe("An update seen from everywhere", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
-    const menu = await screen.findByRole("dialog", { name: "Account menu" });
-    expect(within(menu).getByRole("button", { name: "Settings" })).toBeTruthy();
-    expect(within(menu).queryByRole("button", { name: "Check for updates…" })).toBeNull();
+    const menu = await screen.findByRole("menu", { name: "Account menu" });
+    expect(within(menu).getByRole("menuitem", { name: "Settings" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: "Check for updates…" })).toBeNull();
   });
 
   it("opens Settings at Updates and checks from the account menu's Check for updates…", async () => {
@@ -405,8 +405,8 @@ describe("An update seen from everywhere", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
-    const menu = await screen.findByRole("dialog", { name: "Account menu" });
-    await user.click(await within(menu).findByRole("button", { name: "Check for updates…" }));
+    const menu = await screen.findByRole("menu", { name: "Account menu" });
+    await user.click(await within(menu).findByRole("menuitem", { name: "Check for updates…" }));
     const page = await screen.findByRole("main", { name: "Updates" });
     expect(zeke.updateCalls).toEqual([{ name: "checkForUpdates" }]);
     expect(await within(page).findByRole("region", { name: "Checking for updates…" })).toBeTruthy();

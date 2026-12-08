@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { adaAccount, adaInEngine, emptyView, stubZeke } from "./fakeZeke.tsx";
+import { stubZeke } from "./fakeZeke.tsx";
 
 afterEach(() => {
   cleanup();
@@ -10,9 +10,11 @@ afterEach(() => {
 });
 
 describe("ZekeMark", () => {
-  it("tops the rail: the tile, the person and the agent, hidden from assistive technology", async () => {
-    stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, workspaces: adaInEngine });
+  it("tops the rail with no workspace on screen: the tile, the person and the agent, hidden from assistive technology", async () => {
+    const zeke = stubZeke();
     render(<App />);
+    await screen.findByRole("button", { name: "Continue with Google" });
+    act(() => zeke.pushOpenSettings("general"));
 
     const rail = await screen.findByRole("complementary", { name: "Zeke" });
     const mark = rail.querySelector("svg");

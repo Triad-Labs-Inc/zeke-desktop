@@ -13,6 +13,7 @@ import {
   installedOnMac,
   stubZeke,
   systemAppearance,
+  openWorkspaceSwitcher,
 } from "./fakeZeke.tsx";
 
 installDialogShims();
@@ -213,8 +214,8 @@ describe("Opening and closing Settings", () => {
     act(() => zeke.pushOpenSettings("general"));
     await settingsPage("General");
 
-    const rail = screen.getByRole("navigation", { name: "Workspaces" });
-    await user.click(within(rail).getByRole("button", { name: mill.name }));
+    const switcher = await openWorkspaceSwitcher(user);
+    await user.click(within(switcher).getByRole("menuitem", { name: mill.name }));
     expect(await screen.findByRole("heading", { level: 2, name: mill.name })).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
     expect(zeke.workspaceCalls).toEqual([
@@ -608,7 +609,7 @@ describe("Settings with nobody signed in", () => {
     await screen.findByRole("button", { name: "Continue with Google" });
 
     await user.click(screen.getByRole("button", { name: "Account menu" }));
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
     const general = await settingsPage("General");
     expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
     await user.click(within(general).getByRole("radio", { name: "Light" }));

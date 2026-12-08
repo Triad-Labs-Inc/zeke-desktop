@@ -109,6 +109,15 @@ export const isWorkspaceSectionListed = (id: SettingsSection, role: WorkspaceRol
   (settingsSectionOf(id).listedFor ?? (() => true))(role);
 
 /**
+ * The first of the selected workspace's sections someone of `role` sees,
+ * where "Workspace settings" opens: Workspace for owners and admins.
+ */
+export const firstWorkspaceSectionFor = (role: WorkspaceRole): SettingsSection | undefined =>
+  settingsSectionIds.find(
+    (id) => settingsSectionOf(id).group === "workspace" && isWorkspaceSectionListed(id, role),
+  );
+
+/**
  * A page inside a section, shown in its place with a back row to the
  * section: Updates' release notes. The list keeps the section selected.
  */

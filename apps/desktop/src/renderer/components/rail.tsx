@@ -1,22 +1,35 @@
 import type { UnreadViewEncoded } from "@zeke/shared";
+import { canCreateInvite } from "@zeke/shared/workspacePermissions";
+import {
+  HouseIcon,
+  InboxIcon,
+  type LucideIcon,
+  MessagesSquareIcon,
+  UserPlusIcon,
+  UsersRoundIcon,
+} from "lucide-react";
+import { useState } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { cn } from "../lib/utils.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
-import { JoinWithCodeRailButton } from "./join.tsx";
-import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
-import { ZekeMark } from "./zeke-mark.tsx";
+import { QuickCreateMenu, WorkspaceMenu } from "./workspace-menu.tsx";
+import { CreateWorkspaceDialog } from "./workspaces.tsx";
 
 /**
- * The narrow column on the far left: the Zeke mark on top, then the
- * workspaces, the buttons that create one and join one with a code, and
- * the account menu and App status
- * at the bottom. A long list of workspaces scrolls; the bottom buttons stay
- * put.
+ * The 60-pixel place rail on the far left, under the title bar: the
+ * workspace on screen with its menu on top, then the places of that
+ * workspace (Home, DMs, Inbox, and Invite, or Members for who may not
+ * invite), and at the foot the "+" that creates or joins a workspace, the
+ * account menu and App status. A place closes Settings, as every move in
+ * the workspace does (`useWorkspacePage`).
  */
 export function Rail({
   accounts,
@@ -25,6 +38,7 @@ export function Rail({
   pages,
   settings,
   updates,
+  appearance,
   unread,
   onJoinWithCode,
   onWorkspaceChosen,
@@ -34,49 +48,125 @@ export function Rail({
   messages: MessagesController;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
-  /** Settings, which the account menu opens and picking a workspace closes. */
+  /** Settings, which the menus open and a place closes. */
   settings: SettingsController;
   /** Whether an update is ready or available, which the account menu shows and can restart into. */
   updates: UpdatesController;
-  /** Which workspaces have unread messages, for their dots. */
+  /** The theme choice, which the account menu's Appearance changes. */
+  appearance: AppearanceController;
+  /** Which workspaces have unread messages, for the workspace button's dot. */
   unread: UnreadViewEncoded | undefined;
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
 }) {
+  const [creating, setCreating] = useState(false);
+  const selected = findSelectedEntry(workspaces.view);
+  const createWorkspace = () => setCreating(true);
+  const canInvite = selected !== undefined && canCreateInvite(selected.workspace.role, "member");
   return (
     <aside
       aria-label="Zeke"
-      className="flex w-[60px] shrink-0 flex-col items-center gap-3.5 border-r border-sidebar-border bg-sidebar py-3"
+      className="flex w-[60px] shrink-0 flex-col items-center justify-between gap-3.5 border-r border-sidebar-border bg-sidebar pt-3 pb-3.5"
     >
-      <ZekeMark className="size-8 shrink-0" />
-      <WorkspaceRailList
-        accounts={accounts}
-        workspaces={workspaces}
-        pages={pages}
-        unread={unread}
-        onPick={() => {
-          onWorkspaceChosen?.();
-          settings.close();
-        }}
-      />
-      <div className="flex flex-col items-center gap-1">
-        <CreateWorkspaceButton
+      <div className="flex min-h-0 flex-col items-center gap-3.5">
+        <WorkspaceMenu
           accounts={accounts}
           workspaces={workspaces}
-          onCreated={onWorkspaceChosen}
+          pages={pages}
+          settings={settings}
+          unread={unread}
+          onCreateWorkspace={createWorkspace}
+          onJoinWithCode={onJoinWithCode}
+          onPick={() => onWorkspaceChosen?.()}
         />
-        <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
+        {selected === undefined ? null : (
+          <nav aria-label="Places" className="min-h-0 overflow-y-auto">
+            <ul className="flex flex-col items-center gap-1.5">
+              <RailPlace
+                icon={HouseIcon}
+                label="Home"
+                active={pages.place === "home"}
+                onClick={() => pages.go("home")}
+              />
+              <RailPlace
+                icon={MessagesSquareIcon}
+                label="DMs"
+                active={pages.place === "dms"}
+                onClick={() => pages.go("dms")}
+              />
+              <RailPlace
+                icon={InboxIcon}
+                label="Inbox"
+                active={pages.place === "inbox"}
+                onClick={() => pages.go("inbox")}
+              />
+              <RailPlace
+                icon={canInvite ? UserPlusIcon : UsersRoundIcon}
+                label={canInvite ? "Invite" : "Members"}
+                active={pages.place === "members"}
+                onClick={() => pages.go("members")}
+              />
+            </ul>
+          </nav>
+        )}
       </div>
-      <div className="flex-1" />
-      <AccountMenu
+      <div className="flex flex-col items-center gap-2.5">
+        <QuickCreateMenu
+          accounts={accounts}
+          onCreateWorkspace={createWorkspace}
+          onJoinWithCode={onJoinWithCode}
+        />
+        <AccountMenu
+          accounts={accounts}
+          workspaces={workspaces}
+          messages={messages}
+          settings={settings}
+          updates={updates}
+          appearance={appearance}
+        />
+        <AppStatus />
+      </div>
+      <CreateWorkspaceDialog
         accounts={accounts}
         workspaces={workspaces}
-        messages={messages}
-        settings={settings}
-        updates={updates}
+        open={creating}
+        onOpenChange={setCreating}
+        onCreated={onWorkspaceChosen}
       />
-      <AppStatus />
     </aside>
+  );
+}
+
+/** One place of the rail: its icon over its short name, 46 wide. */
+function RailPlace({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        aria-current={active ? "page" : undefined}
+        onClick={onClick}
+        className={cn(
+          "flex w-[46px] flex-col items-center justify-center gap-[3px] rounded-lg py-[7px] text-[10px]/3",
+          "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+          active
+            ? "bg-sidebar-accent font-semibold text-sidebar-foreground"
+            : "font-medium text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
+        )}
+      >
+        <Icon aria-hidden="true" className="size-[17px]" strokeWidth={1.75} />
+        {label}
+      </button>
+    </li>
   );
 }

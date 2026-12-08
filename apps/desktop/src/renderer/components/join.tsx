@@ -1,5 +1,4 @@
 import { maxPastedInviteCodeLength } from "@zeke/shared/desktopInvites";
-import { TicketIcon } from "lucide-react";
 import { createContext, type FormEvent, type ReactNode, use, useId, useState } from "react";
 import { roleInSentence } from "../lib/roles.ts";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
@@ -27,7 +26,6 @@ import {
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
  * Whether the joining screens draw in the dialog over a workspace or as
@@ -521,39 +519,5 @@ function ChooseAccount({
       {joining ? <p role="status">Joining…</p> : null}
       <Notice text={join.notice} />
     </Layout>
-  );
-}
-
-/**
- * The rail's "Join with a code" button, beside Create a workspace. Like
- * that one, it shows while any account has a sign-in.
- */
-export function JoinWithCodeRailButton({
-  accounts,
-  onOpen,
-}: {
-  accounts: AccountsController;
-  onOpen: () => void;
-}) {
-  if (!hasUsableAccount(accounts.view)) {
-    return null;
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="shrink-0 hover:bg-sidebar-accent"
-            aria-label="Join with a code"
-            onClick={onOpen}
-          />
-        }
-      >
-        <TicketIcon aria-hidden="true" />
-      </TooltipTrigger>
-      <TooltipContent side="right">Join with a code</TooltipContent>
-    </Tooltip>
   );
 }

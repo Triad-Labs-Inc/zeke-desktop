@@ -150,7 +150,7 @@ const membersAs = (
 
 const openSlackMembersTab = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(await screen.findByRole("button", { name: "Account menu" }));
-  await user.click(await screen.findByRole("button", { name: /^Settings/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Settings/ }));
   const sections = await screen.findByRole("navigation", { name: "Settings sections" });
   await user.click(within(sections).getByRole("button", { name: "Slack" }));
   await user.click(await screen.findByRole("tab", { name: /^Members/ }));
