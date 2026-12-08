@@ -17,7 +17,7 @@ import {
 } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
-import { activeAccountIdOf, findSelectedEntry } from "../lib/workspaces.ts";
+import { activeAccountIdOf, findSelectedEntry, findWorkspaceEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
 import { NotRememberedNote } from "./sign-in.tsx";
@@ -27,6 +27,7 @@ import { SlackColorMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
+import { workspaceIconSrc } from "./workspace-avatar.tsx";
 import { createWorkspaceDescription, noAccountReason } from "./workspace-form.tsx";
 import { ZekeMark } from "./zeke-mark.tsx";
 
@@ -77,6 +78,7 @@ export function WorkspaceSetupFlow({
           view={connected}
           slack={slack}
           zekeGeneralId={zekeGeneralOf(channels, setup)?.id}
+          importedIcon={importedIconOf(accounts, workspaces, setup)}
           onDone={finish}
         />
       );
@@ -99,6 +101,24 @@ export function WorkspaceSetupFlow({
       }}
     />
   );
+}
+
+/**
+ * The picture of the workspace being set up, for the picker's "Workspace
+ * icon imported": setup offers no upload, so a new workspace has one only
+ * when connecting Slack brought the Slack workspace's.
+ */
+function importedIconOf(
+  accounts: AccountsController,
+  workspaces: WorkspacesController,
+  setup: { readonly accountId: string; readonly workspaceId: string },
+) {
+  const entry = findWorkspaceEntry(workspaces.view, setup);
+  const src =
+    entry === undefined
+      ? undefined
+      : workspaceIconSrc(accounts.view, entry.accountId, entry.workspace);
+  return entry === undefined || src === undefined ? undefined : { name: entry.workspace.name, src };
 }
 
 /** Zeke's #general in the workspace being set up, once its channel list is in. */

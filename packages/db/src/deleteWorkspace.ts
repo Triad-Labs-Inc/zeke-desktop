@@ -36,6 +36,8 @@ export interface DeletedWorkspace {
   readonly memberUserIds: ReadonlyArray<string>;
   /** Ids in `slack_tokens_to_revoke` queued during deletion, for immediate best-effort revocation. */
   readonly revokedSlackTokens: ReadonlyArray<string>;
+  /** The store key of the workspace's picture, for the server to delete; `null` for none. */
+  readonly iconKey: string | null;
 }
 
 /**
@@ -172,7 +174,7 @@ export const deleteWorkspace = (
         // message_files row removing via a single-parameter CTE, then delete
         // the workspace.
         const [lockedWorkspace] = yield* tx
-          .select({ id: workspaces.id })
+          .select({ id: workspaces.id, iconKey: workspaces.iconKey })
           .from(workspaces)
           .where(eq(workspaces.id, member.workspaceId))
           .for("update")
@@ -222,6 +224,7 @@ export const deleteWorkspace = (
         return {
           memberUserIds: lockedMembers.map((row) => row.userId),
           revokedSlackTokens,
+          iconKey: lockedWorkspace.iconKey,
         };
       }),
     );

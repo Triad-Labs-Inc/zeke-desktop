@@ -40,6 +40,7 @@ import {
   workspaces,
 } from "./schema.ts";
 import {
+  iconVersionOf,
   lockActor,
   type NotAWorkspaceMember,
   uuidShape,
@@ -259,6 +260,7 @@ export const setWorkspaceMessageRetention = (
             readonly id: string;
             readonly name: string;
             readonly link_previews: boolean;
+            readonly icon_version: number | null;
             readonly changed: boolean;
           }>(
             sql`with before as (
@@ -267,6 +269,7 @@ export const setWorkspaceMessageRetention = (
               update ${workspaces} set message_retention = ${stored}
               where id = ${member.workspaceId}::uuid
               returning id, name, link_previews,
+                ${iconVersionOf} as icon_version,
                 (select message_retention from before) is distinct from ${stored}::text as changed`,
             "objects",
           )
@@ -282,6 +285,7 @@ export const setWorkspaceMessageRetention = (
             role: actor.role,
             linkPreviews: row.link_previews,
             messageRetention: keep,
+            iconVersion: row.icon_version,
           },
           changed: row.changed,
         };

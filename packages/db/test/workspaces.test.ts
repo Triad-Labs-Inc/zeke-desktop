@@ -177,6 +177,7 @@ describe("listWorkspacesOf", () => {
               role: "owner",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
             {
               id: second.id,
@@ -184,6 +185,7 @@ describe("listWorkspacesOf", () => {
               role: "owner",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
             {
               id: graces.id,
@@ -191,6 +193,7 @@ describe("listWorkspacesOf", () => {
               role: "guest",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
           ]);
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
@@ -200,6 +203,7 @@ describe("listWorkspacesOf", () => {
               role: "owner",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
           ]);
         }),
@@ -293,6 +297,7 @@ describe("a guest's end date", () => {
               role: "guest",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
           ]);
         }),
@@ -321,6 +326,7 @@ describe("renameWorkspace", () => {
             role: "owner",
             linkPreviews: true,
             messageRetention: "forever",
+            iconVersion: null,
           });
           assert.strictEqual(yield* storedName(created.id), "New");
           const after = yield* storedUpdatedAt(created.id);
@@ -935,6 +941,7 @@ describe("the workspace tables", () => {
               role: "admin",
               linkPreviews: true,
               messageRetention: "forever",
+              iconVersion: null,
             },
           ]);
         }),

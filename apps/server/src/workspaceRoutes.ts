@@ -31,6 +31,7 @@ import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
+import { routeWorkspaceIcon } from "./workspaceIconRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -53,6 +54,8 @@ import { Workspaces } from "./Workspaces.ts";
  * - `PUT /api/workspaces/<id>/message-retention` and
  *   `GET <id>/message-retention/estimate?keep=`: its "Keep messages"
  *   (`messageRetentionRoutes.ts`).
+ * - `GET`, `PUT` and `DELETE /api/workspaces/<id>/icon`: its picture
+ *   (`workspaceIconRoutes.ts`).
  * - `GET /api/workspaces/<id>/storage`: how much of its file storage its
  *   files hold, against its pool (`storagePool.ts` in `@zeke/shared`);
  *   owners and admins only (403 `WorkspaceActionNotAllowed` for anyone
@@ -232,6 +235,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "storage" && item === undefined) {
     return method === "GET" ? answerFailures(readStorage(workspaceId)) : undefined;
+  }
+  if (collection === "icon" && item === undefined) {
+    return routeWorkspaceIcon(method, workspaceId);
   }
   if (collection === "live") {
     return routeLive(method, workspaceId, item);

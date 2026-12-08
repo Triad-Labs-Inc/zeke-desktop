@@ -15,6 +15,8 @@ import type {
   GrantableRole,
   InvalidWorkspaceRequest,
   InviteNotFound,
+  WorkspaceIconNotFound,
+  WorkspaceIconRefused,
   MemberNotFound,
   MessageNotFound,
   NotSignedIn,
@@ -253,6 +255,12 @@ export type CustomEmojiCallFailure =
   | SlackEmojiTryLater
   | SlackNotSetUp
   | SlackNotConnected;
+
+/** Every way setting a workspace's picture can fail. */
+export type WorkspaceIconCallFailure = WorkspaceCallFailure | WorkspaceIconRefused;
+
+/** Every way reading a workspace's picture can fail. */
+export type WorkspaceIconReadFailure = WorkspaceCallFailure | WorkspaceIconNotFound;
 
 /** Every way reading a custom emoji's image can fail. */
 export type CustomEmojiImageReadFailure = WorkspaceCallFailure | CustomEmojiNotFound;

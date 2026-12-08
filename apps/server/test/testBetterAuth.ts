@@ -164,7 +164,7 @@ export const makeSignInServer = Effect.gen(function* () {
   const fileStore = makeMemoryFileStore();
   const fakeEmail = makeFakeEmail();
   const services = {
-    workspaces: Workspaces.fromDatabase(database),
+    workspaces: Workspaces.fromDatabase(database, fileStore.store),
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, localServerOrigin, fakeEmail.email),
     channels: Channels.fromDatabase(database),

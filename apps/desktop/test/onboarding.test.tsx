@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { UnreadViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import { workspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { nextFreshSignIn, onboardingScreen } from "../src/renderer/lib/onboarding.ts";
@@ -96,6 +97,24 @@ describe("Choose where to start", () => {
     ]);
     expect(await screen.findByRole("complementary", { name: "Zeke" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Choose where to start" })).toBeNull();
+  });
+
+  it("shows each workspace's picture, or its initial when it has none", async () => {
+    const zeke = stubZeke({ view: emptyView });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sign in to Zeke" });
+    const pictured = { ...engine, iconVersion: 2 };
+    signIn(zeke, adaIn(pictured, notes));
+
+    const card = await launcher();
+    const [engineRow, notesRow] = within(within(card).getByRole("list")).getAllByRole("button");
+    const picture = engineRow?.querySelector('[data-slot="workspace-avatar"] img');
+    expect(picture?.getAttribute("src")).toBe(
+      workspaceIconPictureUrl({ accountId: adaAccount.id, workspaceId: engine.id, version: 2 }),
+    );
+    expect(picture?.className).toContain("object-cover");
+    expect(engineRow?.textContent).toBe("Analytical EngineOwner");
+    expect(notesRow?.querySelector('[data-slot="workspace-avatar"]')?.textContent).toBe("N");
   });
 
   it("goes straight into the one workspace after a fresh sign-in", async () => {

@@ -26,6 +26,7 @@ import {
 import { Context, Effect, Layer, Predicate, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import { type HandedImage, readHandedImage } from "../attachments/handedImage.ts";
 import {
   type FetchedPicture,
   makePictureMemory,
@@ -50,7 +51,6 @@ import {
   withEmojiAdded,
   withEmojiRemoved,
 } from "./customEmojiLists.ts";
-import { type HandedEmojiImage, readHandedEmojiImage } from "./handedEmojiImage.ts";
 
 /**
  * The selected workspace's custom emoji, as the window may know them: the
@@ -298,7 +298,7 @@ const makeCustomEmoji = Effect.gen(function* () {
       }
     });
 
-  const add = (accountId: string, workspaceId: string, name: string, image: HandedEmojiImage) =>
+  const add = (accountId: string, workspaceId: string, name: string, image: HandedImage) =>
     Effect.gen(function* () {
       // Taken at once, before any read: a second press while this one reads
       // its file or waits for the server does nothing.
@@ -328,7 +328,7 @@ const makeCustomEmoji = Effect.gen(function* () {
         );
         return;
       }
-      const read = yield* readHandedEmojiImage(image);
+      const read = yield* readHandedImage(image, customEmojiMaxBytes);
       if (read === "unreadable") {
         yield* fail(customEmojiNotices.unreadable);
         return;
@@ -577,7 +577,7 @@ export class CustomEmoji extends Context.Service<
       accountId: string,
       workspaceId: string,
       name: string,
-      image: HandedEmojiImage,
+      image: HandedImage,
     ): Effect.Effect<void>;
     remove(accountId: string, workspaceId: string, emojiId: string): Effect.Effect<void>;
     /** Starts an import of Slack's emoji, or reads the one running. */

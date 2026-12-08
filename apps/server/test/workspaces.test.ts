@@ -18,6 +18,7 @@ import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Slack } from "../src/Slack.ts";
 import { workspaceNotFound, Workspaces } from "../src/Workspaces.ts";
+import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import {
   fakeSignedInAuth,
   makeSignInServer,
@@ -550,7 +551,10 @@ describe("workspace routes without a working database", () => {
 
           // Port 1 on this machine refuses connections.
           const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
-          const failing = Workspaces.fromDatabase(yield* makeTestDatabase(closedPortUrl));
+          const failing = Workspaces.fromDatabase(
+            yield* makeTestDatabase(closedPortUrl),
+            makeMemoryFileStore().store,
+          );
           const workspaces = Workspaces.of({
             list: (user) => failing.list(user).pipe(withLogs),
             create: (user, name) => failing.create(user, name).pipe(withLogs),
@@ -563,6 +567,9 @@ describe("workspace routes without a working database", () => {
             estimateMessageRetention: (member, keep) =>
               failing.estimateMessageRetention(member, keep).pipe(withLogs),
             storage: (member) => failing.storage(member).pipe(withLogs),
+            icon: (member) => failing.icon(member).pipe(withLogs),
+            setIcon: (member, bytes) => failing.setIcon(member, bytes).pipe(withLogs),
+            clearIcon: (member) => failing.clearIcon(member).pipe(withLogs),
           });
           const fetch = makeTestFetch(authFromBetterAuth(betterAuth), { workspaces });
 

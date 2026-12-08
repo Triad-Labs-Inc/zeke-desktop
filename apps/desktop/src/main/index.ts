@@ -101,6 +101,7 @@ import {
 import { MessageFiles } from "./messageFiles/MessageFiles.ts";
 import { SlackPictures } from "./slackPictures/SlackPictures.ts";
 import { LinkPreviewPictures } from "./linkPreviewPictures/LinkPreviewPictures.ts";
+import { WorkspaceIconPictures } from "./workspaceIcons/WorkspaceIconPictures.ts";
 import { CustomEmoji } from "./customEmoji/CustomEmoji.ts";
 import {
   type CustomEmojiIpcHandlers,
@@ -378,6 +379,7 @@ const servicesLayer = (
   );
   const slackPictures = SlackPictures.layer.pipe(Layer.provide(server));
   const linkPreviewPictures = LinkPreviewPictures.layer.pipe(Layer.provide(server));
+  const workspaceIconPictures = WorkspaceIconPictures.layer.pipe(Layer.provide(server));
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
   const notificationSettings = NotificationSettings.layer.pipe(
@@ -399,7 +401,13 @@ const servicesLayer = (
             slack,
             customEmoji,
             workspaceStorage,
-            Layer.mergeAll(attachments, messageFiles, slackPictures, linkPreviewPictures).pipe(
+            Layer.mergeAll(
+              attachments,
+              messageFiles,
+              slackPictures,
+              linkPreviewPictures,
+              workspaceIconPictures,
+            ).pipe(
               Layer.provideMerge(
                 messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
               ),
@@ -599,7 +607,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       attachmentsHandlers.resolve(yield* makeAttachmentsIpcHandlers);
       messageFilesHandlers.resolve(yield* makeMessageFilesIpcHandlers);
       const runPicture = Effect.runPromiseWith(
-        yield* Effect.context<MessageFiles | SlackPictures | LinkPreviewPictures | CustomEmoji>(),
+        yield* Effect.context<
+          MessageFiles | SlackPictures | LinkPreviewPictures | CustomEmoji | WorkspaceIconPictures
+        >(),
       );
       answerPicture.resolve((request) =>
         runPicture(

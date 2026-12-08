@@ -4,6 +4,11 @@ import {
   WorkspaceName,
   type WorkspaceRole,
 } from "@zeke/shared";
+import {
+  workspaceIconContentTypeOf,
+  type WorkspaceIconKind,
+  workspaceIconOf,
+} from "@zeke/shared/workspaceIcons";
 import { type Duration, Effect, Layer, Option, Schema } from "effect";
 import { Buffer } from "node:buffer";
 import {
@@ -209,6 +214,10 @@ export interface FakeWorkspace {
   messageRetention?: string;
   /** What an estimate answers, else nothing to delete. */
   retentionEstimate?: { messages: number; files: number; bytes: number; capped: boolean };
+  /** Its picture with the version that names it, while it has one. */
+  icon?: { readonly version: number; readonly kind: WorkspaceIconKind; readonly bytes: Uint8Array };
+  /** The last picture version given, which only ever grows. */
+  iconVersions?: number;
 }
 
 /** Whether `userId` can reach the workspace now: a member, and not a guest whose access ended. */
@@ -249,6 +258,13 @@ export const makeFakeServer = () => {
     },
     /** `unavailable`: answers 503. `down`: the request fails. */
     mode: "up" as "up" | "unavailable" | "down",
+
+    /**
+     * What the next change of a workspace's picture answers in place of
+     * the route's own answer, once: a refusal the app's own checks cannot
+     * see before it sends.
+     */
+    nextIconAnswer: undefined as { status: number; body: unknown } | undefined,
 
     /**
      * What the browser does after Google: the page reads `state` and
@@ -326,7 +342,68 @@ export const makeFakeServer = () => {
     ...(workspace.messageRetention === undefined
       ? {}
       : { messageRetention: workspace.messageRetention }),
+    ...(workspace.icon === undefined ? {} : { iconVersion: workspace.icon.version }),
   });
+
+  /** `…/icon`, as `workspaceIconRoutes.ts` answers it. */
+  const answerIcon = (
+    pathname: string,
+    init: RequestInit | undefined,
+    user: TestUser,
+    headers: Record<string, string>,
+  ) => {
+    const workspace = workspaces.find(
+      (candidate) =>
+        pathname === `/api/workspaces/${candidate.id}/icon` && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return json(404, { _tag: "WorkspaceNotFound", message: "No." });
+    const method = init?.method ?? "GET";
+    if (method === "GET") {
+      if (workspace.icon === undefined) {
+        return json(404, { _tag: "WorkspaceIconNotFound", message: "No picture." });
+      }
+      return new Response(workspace.icon.bytes.slice(), {
+        status: 200,
+        headers: {
+          "content-type": workspaceIconContentTypeOf(workspace.icon.kind),
+          "content-length": String(workspace.icon.bytes.length),
+        },
+      });
+    }
+    const runs =
+      workspace.roles.get(user.id) === "owner" || workspace.roles.get(user.id) === "admin";
+    const answer = server.nextIconAnswer;
+    if (answer !== undefined) {
+      server.nextIconAnswer = undefined;
+      return json(answer.status, answer.body);
+    }
+    if (method === "PUT") {
+      if (headers["content-type"] !== "application/octet-stream") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "No." });
+      }
+      if (!runs) return json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
+      const bytes = init?.body instanceof Uint8Array ? init.body : new Uint8Array();
+      const icon = workspaceIconOf(bytes);
+      if ("problem" in icon) {
+        return json(400, { _tag: "WorkspaceIconRefused", message: "No.", reason: icon.problem });
+      }
+      workspace.iconVersions = (workspace.iconVersions ?? 0) + 1;
+      workspace.icon = { version: workspace.iconVersions, kind: icon.kind, bytes: bytes.slice() };
+      return json(200, workspaceOf(workspace, user));
+    }
+    if (method === "DELETE") {
+      if (headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "No." });
+      }
+      if (!runs) return json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
+      if (workspace.icon !== undefined) {
+        workspace.iconVersions = (workspace.iconVersions ?? 0) + 1;
+        delete workspace.icon;
+      }
+      return json(200, workspaceOf(workspace, user));
+    }
+    return new Response("Not found", { status: 404 });
+  };
 
   const answerWorkspaces = (
     pathname: string,
@@ -399,6 +476,9 @@ export const makeFakeServer = () => {
       }
       retained.messageRetention = keep;
       return json(200, workspaceOf(retained, user));
+    }
+    if (/^\/api\/workspaces\/[^/]+\/icon$/.test(pathname)) {
+      return answerIcon(pathname, init, user, headers);
     }
     const workspace = workspaces.find(
       (candidate) =>

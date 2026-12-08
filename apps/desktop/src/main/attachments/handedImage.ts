@@ -1,13 +1,12 @@
-import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { Effect } from "effect";
-import { checkPasted, checkPath, readWhole } from "../attachments/attachmentSources.ts";
+import { checkPasted, checkPath, readWhole } from "./attachmentSources.ts";
 
 /**
- * The image to add as the preload hands it (`handedFilesOf`, the same as
- * an attachment's): the path of the `File` chosen or dropped, or a pasted
+ * An image as the preload hands it (`handedFilesOf`, the same as an
+ * attachment's): the path of the `File` chosen or dropped, or a pasted
  * image's bytes (`null` past what the preload reads).
  */
-export type HandedEmojiImage =
+export type HandedImage =
   | { readonly path: string }
   | { readonly name: string; readonly size: number; readonly bytes: Uint8Array | null };
 
@@ -15,13 +14,14 @@ export type HandedEmojiImage =
  * The image's bytes, or why there are none to send: read as an
  * attachment's file is (`checkPath`, `checkPasted`: an absolute path to a
  * regular file this user can read, links followed, never a folder), and
- * never past `customEmojiMaxBytes` (`readWhole`).
+ * never past `maxBytes` (`readWhole`).
  */
-export const readHandedEmojiImage = (
-  image: HandedEmojiImage,
+export const readHandedImage = (
+  image: HandedImage,
+  maxBytes: number,
 ): Effect.Effect<Uint8Array | "too-large" | "unreadable"> =>
   Effect.gen(function* () {
-    if (!("path" in image) && image.size > customEmojiMaxBytes) {
+    if (!("path" in image) && image.size > maxBytes) {
       return "too-large";
     }
     const checked =
@@ -31,8 +31,8 @@ export const readHandedEmojiImage = (
     if (checked.kind !== "file") {
       return "unreadable";
     }
-    if (checked.size > customEmojiMaxBytes || checked.source === null) {
+    if (checked.size > maxBytes || checked.source === null) {
       return "too-large";
     }
-    return (yield* readWhole(checked.source, customEmojiMaxBytes)) ?? "unreadable";
+    return (yield* readWhole(checked.source, maxBytes)) ?? "unreadable";
   });

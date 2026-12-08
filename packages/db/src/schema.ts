@@ -419,6 +419,17 @@ export const workspaces = pgTable(
     // but `forever`, or null for forever, the default. A Worker from
     // before it never reads it.
     messageRetention: text("message_retention", { enum: retentionChoices }),
+    // Its picture (`workspaceIconRoutes.ts` in the server): the message
+    // files' store key of its bytes, or null for none. The key ends with
+    // the picture's kind, which the server answers it as.
+    iconKey: text("icon_key"),
+    // Moves up with every change of the picture (a new one, or a removal),
+    // never down, so a new picture after a removal still names a new
+    // address the apps cannot have kept.
+    iconVersion: integer("icon_version").notNull().default(0),
+    // An owner or admin removed the picture: connecting Slack never brings
+    // one back by itself. A picture an owner or admin adds clears it.
+    iconDismissed: boolean("icon_dismissed").notNull().default(false),
   },
   (table) => [
     // The workspaces that delete old messages, for the retention sweep.

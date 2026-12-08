@@ -1,9 +1,11 @@
 import {
+  clearWorkspaceIcon,
   createWorkspace,
   Database,
   type DatabaseError,
   type DeletedWorkspace,
   deleteWorkspace,
+  findWorkspaceIcon,
   findWorkspaceMember,
   listWorkspacesOf,
   estimateWorkspaceRetention,
@@ -11,6 +13,7 @@ import {
   renameWorkspace,
   type RetentionEstimate,
   setWorkspaceMessageRetention,
+  setWorkspaceIcon,
   setWorkspaceLinkPreviews,
   type WorkspaceLinkPreviewsSet,
   type WorkspaceMessageRetentionSet,
@@ -21,12 +24,23 @@ import {
 import {
   InvalidWorkspaceRequest,
   WorkspaceActionNotAllowed,
+  WorkspaceIconNotFound,
+  type WorkspaceIconRefused,
   WorkspaceNotFound,
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
-import { Context, Duration, Effect } from "effect";
+import { type WorkspaceIconKind, workspaceIconOf } from "@zeke/shared/workspaceIcons";
+import { canChangeWorkspaceIcon } from "@zeke/shared/workspacePermissions";
+import { Context, Duration, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
+import { type FileStore, workspaceIconKindOfKey } from "./FileStore.ts";
+import {
+  iconStoreUnavailable,
+  putWorkspaceIcon,
+  removeWorkspaceIconBytes,
+  workspaceIconRefusalOf,
+} from "./workspaceIconBytes.ts";
 
 /**
  * A slow database is reported as unavailable after this timeout, the same
@@ -46,6 +60,8 @@ export const workspaceActionNotAllowed = new WorkspaceActionNotAllowed({
 export const workspacesUnavailable = new WorkspacesUnavailable({
   message: "Workspaces are not available on this server right now.",
 });
+
+const iconNotFound = new WorkspaceIconNotFound({ message: "This workspace has no picture." });
 
 /** Setting a guest's end date and creating a guest link both answer this. */
 export const invalidGuestAccessEnd = new InvalidWorkspaceRequest({
@@ -141,8 +157,8 @@ export class Workspaces extends Context.Service<
     >;
 
     /**
-     * Permanently deletes the workspace and everything in it; owners and
-     * admins only (`canDeleteWorkspace`).
+     * Permanently deletes the workspace and everything in it, then its
+     * picture's bytes; owners and admins only (`canDeleteWorkspace`).
      */
     readonly delete: (
       member: WorkspaceMember,
@@ -191,6 +207,44 @@ export class Workspaces extends Context.Service<
     readonly storage: (
       member: WorkspaceMember,
     ) => Effect.Effect<WorkspaceStorageUse, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
+    /**
+     * The workspace's picture, streamed from the store, with its kind (read
+     * from its bytes when it was stored) and version; any member.
+     */
+    readonly icon: (member: WorkspaceMember) => Effect.Effect<
+      {
+        readonly kind: WorkspaceIconKind;
+        readonly version: number;
+        readonly body: ReadableStream<Uint8Array>;
+      },
+      WorkspaceIconNotFound | WorkspaceNotFound | WorkspacesUnavailable
+    >;
+
+    /**
+     * Makes `bytes` the workspace's picture, checked by its bytes alone
+     * (`workspaceIconOf`); owners and admins only (`canChangeWorkspaceIcon`).
+     * New bytes go under a new key before the row names them, and the bytes
+     * it replaced go after (`workspaceIconBytes.ts`).
+     */
+    readonly setIcon: (
+      member: WorkspaceMember,
+      bytes: Uint8Array,
+    ) => Effect.Effect<
+      WorkspaceOfMember,
+      WorkspaceIconRefused | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * Removes the workspace's picture and its bytes; owners and admins only.
+     * `changed` is `false` when it had none (it is still marked removed).
+     */
+    readonly clearIcon: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      { readonly workspace: WorkspaceOfMember; readonly changed: boolean },
+      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
   }
 >()("@zeke/server/Workspaces") {
   /**
@@ -208,14 +262,21 @@ export class Workspaces extends Context.Service<
     setMessageRetention: () => Effect.fail(workspacesUnavailable),
     estimateMessageRetention: () => Effect.fail(workspacesUnavailable),
     storage: () => Effect.fail(workspacesUnavailable),
+    icon: () => Effect.fail(workspacesUnavailable),
+    setIcon: () => Effect.fail(workspacesUnavailable),
+    clearIcon: () => Effect.fail(workspacesUnavailable),
   });
 
   /**
-   * For a server with a database. A failed or slow query becomes
+   * For a server with a database, over the message files' store (which
+   * keeps workspace pictures). A failed or slow query becomes
    * `WorkspacesUnavailable` (see `databaseFailures`).
    */
-  static readonly fromDatabase = (database: Database["Service"]) => {
+  static readonly fromDatabase = (database: Database["Service"], store: FileStore["Service"]) => {
     const run = runOn(database);
+    const storeFailures = {
+      FileStoreUnavailable: () => Effect.fail(iconStoreUnavailable),
+    };
 
     return Workspaces.of({
       list: (user) => run(listWorkspacesOf(user.id)).pipe(Effect.catchTags(databaseFailures)),
@@ -234,7 +295,11 @@ export class Workspaces extends Context.Service<
       rename: (member, name) =>
         run(renameWorkspace(member, name)).pipe(Effect.catchTags(writeFailures)),
 
-      delete: (member) => run(deleteWorkspace(member)).pipe(Effect.catchTags(writeFailures)),
+      delete: (member) =>
+        run(deleteWorkspace(member)).pipe(
+          Effect.catchTags(writeFailures),
+          Effect.tap((deleted) => removeWorkspaceIconBytes(store, deleted.iconKey)),
+        ),
 
       setLinkPreviews: (member, on) =>
         run(setWorkspaceLinkPreviews(member, on)).pipe(Effect.catchTags(writeFailures)),
@@ -257,6 +322,66 @@ export class Workspaces extends Context.Service<
             WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
           }),
         ),
+
+      icon: (member) =>
+        Effect.gen(function* () {
+          const row = yield* run(findWorkspaceIcon(member)).pipe(
+            Effect.catchTags({
+              ...databaseFailures,
+              NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+            }),
+          );
+          const kind = row.key === null ? undefined : workspaceIconKindOfKey(row.key);
+          if (row.key === null || kind === undefined) {
+            return yield* iconNotFound;
+          }
+          const body = yield* store.read(row.key, undefined).pipe(Effect.catchTags(storeFailures));
+          if (Option.isNone(body)) {
+            yield* Effect.logWarning(
+              "A workspace's row named picture bytes the store did not have.",
+            );
+            return yield* iconNotFound;
+          }
+          return { kind, version: row.version, body: body.value };
+        }),
+
+      setIcon: (member, bytes) =>
+        Effect.gen(function* () {
+          const icon = workspaceIconOf(bytes);
+          if ("problem" in icon) {
+            return yield* workspaceIconRefusalOf(icon.problem);
+          }
+          // Asked again inside the write; this only keeps a member's bytes
+          // out of the store.
+          if (!canChangeWorkspaceIcon(member.role)) {
+            return yield* workspaceActionNotAllowed;
+          }
+          const key = yield* putWorkspaceIcon(store, {
+            workspaceId: member.workspaceId,
+            kind: icon.kind,
+            bytes,
+          }).pipe(Effect.catchTags(storeFailures));
+          const changed = yield* run(setWorkspaceIcon(member, key)).pipe(
+            Effect.catchTags(writeFailures),
+            // A database failure deletes nothing: the update may have committed.
+            // Only definite non-commit refusals clean up the uploaded bytes.
+            Effect.tapErrorTag("WorkspaceNotFound", () => removeWorkspaceIconBytes(store, key)),
+            Effect.tapErrorTag("WorkspaceActionNotAllowed", () =>
+              removeWorkspaceIconBytes(store, key),
+            ),
+          );
+          yield* removeWorkspaceIconBytes(store, changed.replacedKey);
+          return changed.workspace;
+        }),
+
+      clearIcon: (member) =>
+        Effect.gen(function* () {
+          const cleared = yield* run(clearWorkspaceIcon(member)).pipe(
+            Effect.catchTags(writeFailures),
+          );
+          yield* removeWorkspaceIconBytes(store, cleared.replacedKey);
+          return { workspace: cleared.workspace, changed: cleared.changed };
+        }),
     });
   };
 }

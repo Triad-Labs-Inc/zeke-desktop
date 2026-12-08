@@ -1,12 +1,14 @@
 import { readMessageFileUrl, readMessageMediaUrl, readSlackPictureUrl } from "@zeke/shared";
 import { readCustomEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
 import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
+import { readWorkspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
 import { fileContentTypes, type FileKind, mediaContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect } from "effect";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
 import type { PictureAnswer } from "../pictureMemory/pictureMemory.ts";
+import { WorkspaceIconPictures } from "../workspaceIcons/WorkspaceIconPictures.ts";
 import { type FileAnswer, type MediaAnswer, MessageFiles } from "./MessageFiles.ts";
 
 /**
@@ -101,8 +103,9 @@ const pictureResponse = (answer: PictureAnswer) =>
  * The response to one request of the scheme from the window: a message's
  * picture, a Slack author's (`slack-picture`, served by `SlackPictures`
  * under the same rules), or a link preview's (`link-preview`, served by
- * `LinkPreviewPictures`, likewise), or a custom emoji's (`custom-emoji`,
- * served by `CustomEmoji`, likewise).
+ * `LinkPreviewPictures`, likewise), a custom emoji's (`custom-emoji`,
+ * served by `CustomEmoji`, likewise), or a workspace's (`workspace-icon`,
+ * served by `WorkspaceIconPictures`, likewise).
  */
 export const answerFileRequest = (request: {
   readonly method: string;
@@ -133,6 +136,12 @@ export const answerFileRequest = (request: {
     if (previewPicture !== undefined) {
       return request.method === "GET"
         ? pictureResponse(yield* (yield* LinkPreviewPictures).serve(previewPicture))
+        : new Response(null, { status: 404 });
+    }
+    const workspaceIcon = readWorkspaceIconPictureUrl(request.url);
+    if (workspaceIcon !== undefined) {
+      return request.method === "GET"
+        ? pictureResponse(yield* (yield* WorkspaceIconPictures).serve(workspaceIcon))
         : new Response(null, { status: 404 });
     }
     const read = readMessageFileUrl(request.url);

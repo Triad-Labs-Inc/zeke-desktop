@@ -10,6 +10,8 @@ export const refusalStatuses = {
   InvalidWorkspaceRequest: 400,
   WorkspaceActionNotAllowed: 403,
   WorkspaceNotFound: 404,
+  WorkspaceIconRefused: 400,
+  WorkspaceIconNotFound: 404,
   MemberNotFound: 404,
   InviteNotFound: 404,
   EmailInvitesDisabled: 409,

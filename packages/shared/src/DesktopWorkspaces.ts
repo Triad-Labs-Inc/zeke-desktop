@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { RetentionChoice, WorkspaceRole } from "./Workspaces.ts";
+import { RetentionChoice, WorkspaceIconVersion, WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * What the desktop window may know about the workspaces of the accounts
@@ -33,6 +33,8 @@ export type WorkspaceListStatus = typeof WorkspaceListStatus.Type;
  * `Workspace.messageRetention`), which its conversations and the channels
  * without a choice of their own follow; missing means forever (a server
  * from before it, which deletes nothing).
+ * `iconVersion` is its picture's version (`Workspace.iconVersion`);
+ * missing means no picture, and the window shows the name's initial.
  */
 export const WorkspaceView = Schema.Struct({
   id: Schema.String,
@@ -40,6 +42,7 @@ export const WorkspaceView = Schema.Struct({
   role: WorkspaceRole,
   linkPreviews: Schema.optionalKey(Schema.Boolean),
   messageRetention: Schema.optionalKey(RetentionChoice),
+  iconVersion: Schema.optionalKey(WorkspaceIconVersion),
 });
 
 export type WorkspaceView = typeof WorkspaceView.Type;

@@ -54,6 +54,7 @@
     "./unreadCounts": "./src/unreadCounts.ts",
     "./unsentMessages": "./src/unsentMessages.ts",
     "./uuids": "./src/uuids.ts",
+    "./workspaceIcons": "./src/workspaceIcons.ts",
     "./workspaceNames": "./src/workspaceNames.ts",
     "./workspacePermissions": "./src/workspacePermissions.ts"
   },

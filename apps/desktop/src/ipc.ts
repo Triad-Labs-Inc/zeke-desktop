@@ -60,6 +60,8 @@ export const IpcChannel = {
   renameWorkspace: "workspaces:rename",
   deleteWorkspace: "workspaces:delete",
   setWorkspaceLinkPreviews: "workspaces:set-link-previews",
+  setWorkspaceIcon: "workspaces:set-icon",
+  removeWorkspaceIcon: "workspaces:remove-icon",
   selectWorkspace: "workspaces:select",
   selectAccount: "workspaces:select-account",
   /** Main to window: the workspaces, the selection or the notice changed. */
@@ -287,6 +289,8 @@ export const workspacesChannels = [
   IpcChannel.renameWorkspace,
   IpcChannel.deleteWorkspace,
   IpcChannel.setWorkspaceLinkPreviews,
+  IpcChannel.setWorkspaceIcon,
+  IpcChannel.removeWorkspaceIcon,
   IpcChannel.selectWorkspace,
   IpcChannel.selectAccount,
 ] as const;
@@ -657,6 +661,20 @@ export interface ZekeApi {
     workspaceId: string,
     on: boolean,
   ): Promise<WorkspacesViewEncoded>;
+  /**
+   * Replaces the workspace's picture with `file`, a PNG, JPEG or WebP of
+   * at most `workspaceIconMaxBytes` (owners and admins:
+   * `canChangeWorkspaceIcon`; the server decides). Only the file's path,
+   * or a pasted image's bytes, crosses: the main process reads and checks
+   * it. A refusal or a failure shows as the view's notice.
+   */
+  setWorkspaceIcon(
+    accountId: string,
+    workspaceId: string,
+    file: File,
+  ): Promise<WorkspacesViewEncoded>;
+  /** Removes the workspace's picture (owners and admins), as `setWorkspaceIcon`. */
+  removeWorkspaceIcon(accountId: string, workspaceId: string): Promise<WorkspacesViewEncoded>;
   /** Shows the workspace, reached through the account, and remembers it. */
   selectWorkspace(accountId: string, workspaceId: string): Promise<WorkspacesViewEncoded>;
   /** Switches the active account, restoring its last selected workspace if remembered. */

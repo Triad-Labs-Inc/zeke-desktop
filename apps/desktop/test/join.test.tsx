@@ -95,6 +95,10 @@ describe("The join dialog", () => {
     const user = userEvent.setup();
     render(<App />);
     const dialog = await screen.findByRole("dialog", { name: "Join Babbage as a guest" });
+    // An invite names no picture: the workspace's initial, as the rail draws one without.
+    const avatar = dialog.querySelector('[data-slot="workspace-avatar"]');
+    expect(avatar?.textContent).toBe("B");
+    expect(avatar?.querySelector("img")).toBeNull();
     const group = within(dialog).getByRole("radiogroup", { name: "Join with" });
     expect(
       within(group)

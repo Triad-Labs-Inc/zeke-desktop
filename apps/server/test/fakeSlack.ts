@@ -34,7 +34,8 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   share a channel with this one.
  * - `users.info`: one person by `user`, any team's
  *   (https://docs.slack.dev/reference/methods/users.info).
- * - `team.info`: a team's name by `team`
+ * - `team.info`: a team's name by `team`, and its `icon` once a test
+ *   set one ({@link FakeSlack.setTeamIcon})
  *   (https://docs.slack.dev/reference/methods/team.info).
  * - `conversations.list`: the token's team's public channels and the
  *   private ones its person is in ({@link FakeSlack.addChannel}), in pages,
@@ -553,6 +554,8 @@ export const makeFakeSlack = () => {
    */
   const messagesPerCall = { value: Number.POSITIVE_INFINITY };
   const pictures = new Map<string, () => Response>();
+  /** `team.info`'s `icon` by team id, as a test set it. */
+  const teamIcons = new Map<string, Readonly<Record<string, unknown>>>();
   const files = new Map<string, FakeSlackFile>();
   /** Every request outside the Web API: its address, and whether it carried a token. */
   const fileRequests: Array<{
@@ -836,7 +839,15 @@ export const makeFakeSlack = () => {
           const team = Object.values(teams).find((entry) => entry.id === teamId);
           return team === undefined
             ? json({ ok: false, error: "team_not_found" })
-            : json({ ok: true, team: { id: team.id, name: team.name, domain: "example" } });
+            : json({
+                ok: true,
+                team: {
+                  id: team.id,
+                  name: team.name,
+                  domain: "example",
+                  ...(teamIcons.has(team.id) ? { icon: teamIcons.get(team.id) } : {}),
+                },
+              });
         }
         if (!known.scopes.includes("users:read")) {
           return json({ ok: false, error: "missing_scope" });
@@ -1842,6 +1853,14 @@ export const makeFakeSlack = () => {
     /** Answers `address` (a picture host's) with what `respond` makes, each time it is asked. */
     addPicture: (address: string, respond: () => Response) => {
       pictures.set(address, respond);
+    },
+    /** `team.info`'s `icon` for `teamId` from now on (`undefined`: none, as before). */
+    setTeamIcon: (teamId: string, icon: Readonly<Record<string, unknown>> | undefined) => {
+      if (icon === undefined) {
+        teamIcons.delete(teamId);
+      } else {
+        teamIcons.set(teamId, icon);
+      }
     },
     /**
      * The Slack workspace's custom emoji from now on, as `emoji.list`

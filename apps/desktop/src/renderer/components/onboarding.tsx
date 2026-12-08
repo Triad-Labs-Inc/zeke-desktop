@@ -17,10 +17,10 @@ import {
   OnboardingDivider,
   OnboardingLayout,
   OnboardingTitle,
-  WorkspaceBadge,
 } from "./onboarding-layout.tsx";
 import { NotRememberedNote, PendingSignInCard, SignInPanel } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
+import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -262,7 +262,10 @@ function ChooseWhereToStart({
                 className="h-auto w-full justify-start gap-3 rounded-lg border-onboarding-border bg-onboarding-surface px-3 py-2.5 text-left font-normal"
                 onClick={() => pick(entry)}
               >
-                <WorkspaceBadge name={entry.workspace.name} />
+                <WorkspaceAvatar
+                  name={entry.workspace.name}
+                  src={workspaceIconSrc(accounts.view, entry.accountId, entry.workspace)}
+                />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px]/5 font-semibold">
                     {entry.workspace.name}
