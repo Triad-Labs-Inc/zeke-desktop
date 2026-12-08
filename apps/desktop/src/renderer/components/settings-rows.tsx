@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useId } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useId } from "react";
 import { cn } from "../lib/utils.ts";
 import { sectionHeadingClass } from "./sidebar.tsx";
 
@@ -105,5 +105,42 @@ export function SettingsRow({
         <div className="flex shrink-0 items-center gap-3">{children}</div>
       )}
     </Element>
+  );
+}
+
+const cardClass = "flex flex-col gap-3 rounded-[10px] border bg-card p-4";
+
+/**
+ * Shared 1px hairline card for Settings pages (`rounded-[10px] border bg-card p-4`),
+ * never a coloured stripe on one side. Accepts `as: "div" | "section" | "li"`.
+ * Use `className="gap-0 divide-y py-0"` when framing divided {@link SettingsRow}s.
+ */
+export function SettingsCard(
+  props:
+    | ({ as?: "div" } & ComponentProps<"div">)
+    | ({ as: "section" } & ComponentProps<"section">)
+    | ({ as: "li" } & ComponentProps<"li">),
+) {
+  if (props.as === "section") {
+    const { as: _as, className, children, ...rest } = props;
+    return (
+      <section className={cn(cardClass, className)} {...rest}>
+        {children}
+      </section>
+    );
+  }
+  if (props.as === "li") {
+    const { as: _as, className, children, ...rest } = props;
+    return (
+      <li className={cn(cardClass, className)} {...rest}>
+        {children}
+      </li>
+    );
+  }
+  const { as: _as, className, children, ...rest } = props;
+  return (
+    <div className={cn(cardClass, className)} {...rest}>
+      {children}
+    </div>
   );
 }

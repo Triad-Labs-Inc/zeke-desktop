@@ -52,3 +52,22 @@ export const storageLineOf = (storage: WorkspaceStorage) => {
       : `${formatStorageSize(storagePoolBytesPerMember)} for each of the ${storage.members} members, shared by the workspace.`;
   return `${how} Copies of Slack files count. Deleting messages frees space.`;
 };
+
+const percentFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+
+/**
+ * How full the pool is, in words beside the bar: "9.6% used", "<1% used"
+ * while files hold something but less than one percent, and ">99% used"
+ * while some space remains above 99%, so a non-empty pool never reads as
+ * empty and a non-full pool never reads as full.
+ */
+export const storageUsedWordsOf = (storage: WorkspaceStorage) => {
+  const percent = storagePercentOf(storage);
+  if (percent > 0 && percent < 1) {
+    return "<1% used";
+  }
+  if (percent > 99 && percent < 100) {
+    return ">99% used";
+  }
+  return `${percentFormat.format(percent)}% used`;
+};

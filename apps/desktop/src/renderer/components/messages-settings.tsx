@@ -12,7 +12,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { KeepMessagesDialog, type KeepMessagesRequest } from "./keep-messages-dialog.tsx";
 import { Notice } from "./notice.tsx";
-import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { StorageSettings } from "./storage-settings.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { Switch } from "./ui/switch.tsx";
@@ -25,9 +25,12 @@ import { Switch } from "./ui/switch.tsx";
  *   off for everyone (`canChangeLinkPreviews`; the server decides). It
  *   moves only with the main process's answer, and waits, off, while the
  *   call is out.
- * - History: "Keep messages" (`HistorySettings`).
+ * - History: "Keep messages" (`HistorySettings`), with a note that a
+ *   shorter time deletes for everyone.
  * - Files: how much of the workspace's file storage its files hold
  *   (`StorageSettings`, `canSeeStorage`).
+ *
+ * Each group's rows sit in a hairline card (`SettingsCard`).
  *
  * Someone who may not change them (a role changed while the section is
  * open) is told so, with no switch.
@@ -56,20 +59,22 @@ export function MessagesSettings({ workspaces }: { workspaces: WorkspacesControl
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup label="Links">
-        <SettingsRow
-          titleId={titleId}
-          descriptionId={descriptionId}
-          title="Show link previews"
-          description="Cards under messages show the page a link points to. Off: Zeke fetches nothing for this workspace and cards already shown go away; links stay links."
-        >
-          <Switch
-            aria-labelledby={titleId}
-            aria-describedby={descriptionId}
-            checked={selected.workspace.linkPreviews !== false}
-            disabled={pending}
-            onCheckedChange={setOn}
-          />
-        </SettingsRow>
+        <SettingsCard className="gap-0 divide-y py-0">
+          <SettingsRow
+            titleId={titleId}
+            descriptionId={descriptionId}
+            title="Show link previews"
+            description="Cards under messages show the page a link points to. Off: Zeke fetches nothing for this workspace and cards already shown go away; links stay links."
+          >
+            <Switch
+              aria-labelledby={titleId}
+              aria-describedby={descriptionId}
+              checked={selected.workspace.linkPreviews !== false}
+              disabled={pending}
+              onCheckedChange={setOn}
+            />
+          </SettingsRow>
+        </SettingsCard>
       </SettingsGroup>
       {canChangeMessageRetention(selected.workspace.role) ? (
         <HistorySettings
@@ -144,30 +149,39 @@ function HistorySettings({
   };
   return (
     <SettingsGroup label="History">
-      <SettingsRow
-        titleId={titleId}
-        descriptionId={descriptionId}
-        title="Keep messages"
-        description="Older messages and their files are deleted for everyone, in channels, direct messages and notes. A channel can choose its own. Slack keeps its copies."
-      >
-        <Select value={keep} onValueChange={choose} disabled={pending}>
-          <SelectTrigger
-            size="sm"
-            aria-labelledby={titleId}
-            aria-describedby={descriptionId}
-            className="min-w-[120px]"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {retentionChoices.map((choice) => (
-              <SelectItem key={choice} value={choice}>
-                {retentionChoiceWords(choice)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </SettingsRow>
+      <SettingsCard className="gap-0 pt-0">
+        <SettingsRow
+          titleId={titleId}
+          descriptionId={descriptionId}
+          title="Keep messages"
+          description="Older messages and their files are deleted for everyone, in channels, direct messages and notes. A channel can choose its own. Slack keeps its copies."
+        >
+          <Select value={keep} onValueChange={choose} disabled={pending}>
+            <SelectTrigger
+              size="sm"
+              aria-labelledby={titleId}
+              aria-describedby={descriptionId}
+              className="min-w-[120px]"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {retentionChoices.map((choice) => (
+                <SelectItem key={choice} value={choice}>
+                  {retentionChoiceWords(choice)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        <p
+          data-on-tint=""
+          className="rounded-md border bg-thread-tint px-3 py-2.5 text-[13px]/[18px] text-foreground"
+        >
+          A shorter time permanently deletes older messages and their files for everyone. Zeke asks
+          before saving it.
+        </p>
+      </SettingsCard>
       <KeepMessagesDialog request={asking} onClose={() => setAsking(null)} />
     </SettingsGroup>
   );

@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import type { WorkspaceStorageViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { storageLineOf } from "../src/renderer/lib/workspaceStorage.ts";
+import { storageLineOf, storageUsedWordsOf } from "../src/renderer/lib/workspaceStorage.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -83,9 +83,10 @@ describe("Storage in Settings › Messages", () => {
       const page = await openMessages(zeke);
       expect(within(page).getByText("Links")).toBeTruthy();
       expect(within(page).getByText("Files")).toBeTruthy();
-      const bar = within(page).getByRole("progressbar", { name: "Storage" });
+      const bar = within(page).getByRole("progressbar", { name: "Workspace file storage" });
       expect(bar.getAttribute("aria-valuetext")).toBe("38.2 GB of 100 GB");
       expect(page.textContent).toContain("38.2 GB of 100 GB");
+      expect(page.textContent).toContain("38.2% used");
       expect(page.textContent).toContain(
         "50 GB for each of the 2 members, shared by the workspace. Copies of Slack files count. Deleting messages frees space.",
       );
@@ -123,6 +124,49 @@ describe("Storage in Settings › Messages", () => {
   });
 });
 
+describe("Settings › Messages groups and roles", () => {
+  it("shows an owner Links, History and Files, with the warning about a shorter time", async () => {
+    const zeke = renderMessagesSettings(
+      "owner",
+      storageView({ usedBytes: 1, limitBytes: 400_000_000_000, members: 8 }),
+    );
+    const page = await openMessages(zeke);
+    for (const name of ["Links", "History", "Files"]) {
+      expect(within(page).getByRole("heading", { level: 2, name })).toBeTruthy();
+    }
+    expect(within(page).getByRole("switch", { name: "Show link previews" })).toBeTruthy();
+    expect(within(page).getByRole("combobox", { name: "Keep messages" })).toBeTruthy();
+    expect(page.textContent).toContain(
+      "A shorter time permanently deletes older messages and their files for everyone. Zeke asks before saving it.",
+    );
+    expect(page.textContent).toContain("<1% used");
+  });
+
+  for (const role of ["member", "guest"] as const) {
+    it(`tells a ${role} only owners and admins change these, with no controls or storage`, async () => {
+      const zeke = renderMessagesSettings(
+        role,
+        storageView({ usedBytes: 1, limitBytes: 50_000_000_000, members: 1 }),
+      );
+      await screen.findByRole("heading", { level: 2, name: "Analytical Engine" });
+      act(() => zeke.pushOpenSettings("messages"));
+      expect(
+        await screen.findByText("Only owners and admins can change these settings."),
+      ).toBeTruthy();
+      expect(screen.queryByRole("switch", { name: "Show link previews" })).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "Keep messages" })).toBeNull();
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(zeke.workspaceStorageCalls).not.toContainEqual({
+        name: "showWorkspaceStorage",
+        shown: true,
+      });
+    });
+  }
+});
+
+const used = (usedBytes: number, limitBytes = 400_000_000_000) =>
+  storageUsedWordsOf({ _tag: "WorkspaceStorage", usedBytes, limitBytes, members: 8 });
+
 describe("The storage line's words", () => {
   it("names the smallest pool for a workspace of one", () => {
     expect(
@@ -133,5 +177,15 @@ describe("The storage line's words", () => {
         members: 1,
       }),
     ).toBe("50 GB for the workspace. Copies of Slack files count. Deleting messages frees space.");
+  });
+
+  it("says how full the pool is, never empty while files hold something or full while space remains", () => {
+    expect(used(0)).toBe("0% used");
+    expect(used(1)).toBe("<1% used");
+    expect(used(38_200_000_000)).toBe("9.6% used");
+    expect(used(200_000_000_000)).toBe("50% used");
+    expect(used(399_900_000_000)).toBe(">99% used");
+    expect(used(500_000_000_000)).toBe("100% used");
+    expect(used(0, 0)).toBe("100% used");
   });
 });

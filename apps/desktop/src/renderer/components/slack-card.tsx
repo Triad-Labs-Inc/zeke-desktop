@@ -1,32 +1,20 @@
 import { type ComponentProps, type ReactNode, type Ref, useId } from "react";
 import { cn } from "../lib/utils.ts";
+import { SettingsCard } from "./settings-rows.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
 
-const cardClass = "flex flex-col gap-3 rounded-[10px] border bg-card p-4";
-
 /**
- * Shared Settings › Slack card primitives: a 1px hairline all round
- * (`rounded-[10px] border bg-card p-4`), never a coloured stripe on one
- * side, plus the responsive 2-column grid that lets a lone or trailing odd
- * card span both columns and hides completely when empty.
+ * Shared Settings › Slack card primitives: delegates its 1px hairline card
+ * to {@link SettingsCard}, plus the responsive 2-column grid that lets a
+ * lone or trailing odd card span both columns and hides completely when empty.
  */
 export function SlackCard(
   props: ({ as?: "section" } & ComponentProps<"section">) | ({ as: "div" } & ComponentProps<"div">),
 ) {
   if (props.as === "div") {
-    const { as: _as, className, children, ...rest } = props;
-    return (
-      <div className={cn(cardClass, className)} {...rest}>
-        {children}
-      </div>
-    );
+    return <SettingsCard {...props} as="div" />;
   }
-  const { as: _as, className, children, ...rest } = props;
-  return (
-    <section className={cn(cardClass, className)} {...rest}>
-      {children}
-    </section>
-  );
+  return <SettingsCard {...props} as="section" />;
 }
 
 /**
