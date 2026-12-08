@@ -27,7 +27,6 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
-import { AppStatus } from "./app-status.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { QuickCreateMenu, WorkspaceMenu } from "./workspace-menu.tsx";
@@ -38,8 +37,8 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
  * workspace on screen with its menu on top, then the places of that
  * workspace (Home, DMs, Inbox, and Invite, or Members for who may not
  * invite), and at the foot the "+" that creates a channel, browses the
- * channels, or creates or joins a workspace, Settings, the account menu
- * and App status. Inbox carries a clay count of its unread
+ * channels, or creates or joins a workspace, Settings, and the account menu.
+ * Inbox carries a clay count of its unread
  * items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
@@ -170,7 +169,6 @@ export function Rail({
           appearance={appearance}
           notificationSettings={notificationSettings}
         />
-        <AppStatus />
       </div>
       <CreateWorkspaceDialog
         accounts={accounts}

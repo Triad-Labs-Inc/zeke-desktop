@@ -82,7 +82,6 @@ import {
   sendToAppWindows,
   showAppWindows,
 } from "./appWindows.ts";
-import { makeHealthReport } from "./healthReport.ts";
 import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
@@ -505,7 +504,6 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
 
-    ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
     // Not through `answerWindowCalls`: the answer is about the window that
     // asks, which only the event names.
     ipcMain.handle(IpcChannel.getFullScreen, (event) => {

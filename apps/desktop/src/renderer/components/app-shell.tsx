@@ -28,7 +28,6 @@ import { findSelectedEntry } from "../lib/workspaces.ts";
 import { onboardingScreen, useFreshSignIn, useWorkspaceSetup } from "../lib/onboarding.ts";
 import { JoinDialog } from "./join.tsx";
 import { AccountMenu } from "./accounts.tsx";
-import { AppStatus } from "./app-status.tsx";
 import { AttachmentsProvider } from "./attachments-provider.tsx";
 import { CreateChannelProvider } from "./create-channel-provider.tsx";
 import { MessageFilesProvider } from "./message-files-provider.tsx";
@@ -97,9 +96,8 @@ export function AppShell() {
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   // In DMs the list of direct messages takes the sidebar's column, at its
-  // own width, as the followed threads do in Home's Threads view and the
-  // Inbox's items in the Inbox; Home and Settings keep the width the
-  // person dragged to.
+  // own width, as the Inbox's items do in the Inbox; Home (both Chats and
+  // Threads) and Settings keep the width the person dragged to.
   const directoryColumn = !settingsOpen && pages.directory !== null;
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
@@ -170,18 +168,15 @@ export function AppShell() {
         onLauncherDone={freshSignIn.dismiss}
         banner={outlivedNotices}
         corner={
-          <>
-            <AccountMenu
-              accounts={accounts}
-              workspaces={workspaces}
-              messages={messages}
-              settings={settings}
-              updates={updates}
-              appearance={appearance}
-              notificationSettings={notificationSettings}
-            />
-            <AppStatus />
-          </>
+          <AccountMenu
+            accounts={accounts}
+            workspaces={workspaces}
+            messages={messages}
+            settings={settings}
+            updates={updates}
+            appearance={appearance}
+            notificationSettings={notificationSettings}
+          />
         }
       />
     );

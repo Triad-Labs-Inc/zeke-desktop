@@ -1492,14 +1492,14 @@ function ThreadLine({
           <span className="text-xs/5 font-semibold text-clay">{words.newMark}</span>
         )}
         {words.lastReply === null ? null : (
-          <>
-            <span className="text-xs/5 text-message-meta group-hover/line:hidden group-focus-visible/line:hidden">
+          <span className="inline-grid items-center">
+            <span className="col-start-1 row-start-1 text-xs/5 text-message-meta group-hover/line:invisible group-focus-visible/line:invisible">
               {words.lastReply}
             </span>
-            <span className="hidden text-xs/5 text-muted-foreground group-hover/line:inline group-focus-visible/line:inline">
+            <span className="invisible col-start-1 row-start-1 text-xs/5 text-muted-foreground group-hover/line:visible group-focus-visible/line:visible">
               View thread
             </span>
-          </>
+          </span>
         )}
         {words.waiting === null ? null : (
           <span className="text-xs/5 text-muted-foreground">{words.waiting}</span>

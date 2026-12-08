@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { formatDay } from "../lib/days.ts";
 import { threadLatestReplyLine, threadParentLine, threadPlaceOf } from "../lib/followedThreads.ts";
 import {
   type InboxMentionEntry,
@@ -11,15 +10,13 @@ import {
   reactedMessageLine,
   reactorsLine,
 } from "../lib/inboxItems.ts";
-import { shortRelativeTime } from "../lib/relativeTime.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { InboxEntry } from "../lib/useInbox.ts";
 import { cn } from "../lib/utils.ts";
-import { DirectoryCard, PlaceLabel } from "./paged-directory.tsx";
+import { DirectoryCard, DirectoryCardTop } from "./paged-directory.tsx";
 import { ReactionFace } from "./custom-emoji.tsx";
 import { ReplierAvatar } from "./slack-profile.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
-import { Badge } from "./ui/badge.tsx";
 
 /**
  * One Inbox item, as a card in the list: where it is, what kind it is and
@@ -69,34 +66,14 @@ function CardTop({
   now: number;
   tag: string | null;
 }) {
-  const place = threadPlaceOf(item, viewerId);
-  const at = Date.parse(item.activityAt);
   return (
-    <span className="flex items-center gap-1.5 text-[11.5px]/4 text-muted-foreground">
-      {item.isUnread ? (
-        <>
-          <span
-            aria-hidden="true"
-            data-unread-dot=""
-            className="size-1.5 shrink-0 rounded-full bg-clay"
-          />
-          <span className="sr-only">Unread, </span>
-        </>
-      ) : null}
-      <PlaceLabel place={place} />
-      {tag === null ? null : (
-        <Badge variant="tag" className="h-4 px-1.5 text-[10.5px]/[14px]">
-          <span className="sr-only">, </span>
-          {tag}
-        </Badge>
-      )}
-      {Number.isNaN(at) ? null : (
-        <time dateTime={item.activityAt} title={formatDay(item.activityAt)} className="shrink-0">
-          <span className="sr-only">, </span>
-          {shortRelativeTime(at, now)}
-        </time>
-      )}
-    </span>
+    <DirectoryCardTop
+      place={threadPlaceOf(item, viewerId)}
+      unread={item.isUnread}
+      timestamp={item.activityAt}
+      now={now}
+      tag={tag}
+    />
   );
 }
 

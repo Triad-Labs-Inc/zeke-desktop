@@ -113,15 +113,17 @@ export function ChannelBrowseRow({
             size="md"
             aria-label={`Joined, leave ${label}`}
             onClick={() => actions.onLeave(channel)}
-            className="group/join min-w-[84px]"
+            className="group/join"
           >
-            {/* Joined, which turns to Leave under the pointer or the keyboard's focus. */}
-            <span className="flex items-center gap-1.5 group-hover/join:hidden group-focus-visible/join:hidden">
-              <CheckIcon aria-hidden="true" />
-              Joined
-            </span>
-            <span className="hidden group-hover/join:inline group-focus-visible/join:inline">
-              Leave
+            {/* Joined, which turns to Leave under the pointer or keyboard focus without resizing. */}
+            <span className="inline-grid place-items-center">
+              <span className="col-start-1 row-start-1 flex items-center gap-1.5 group-hover/join:invisible group-focus-visible/join:invisible">
+                <CheckIcon aria-hidden="true" />
+                Joined
+              </span>
+              <span className="invisible col-start-1 row-start-1 group-hover/join:visible group-focus-visible/join:visible">
+                Leave
+              </span>
             </span>
           </Button>
         ) : action === "joined-locked" ? (

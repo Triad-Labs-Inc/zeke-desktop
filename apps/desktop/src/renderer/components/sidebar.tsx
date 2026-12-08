@@ -85,8 +85,7 @@ export const sidebarColumnClass =
 
 /**
  * The column in the DMs place, where the list of direct messages
- * (`DmsDirectory`) takes the sidebar's place, in Home's Threads view,
- * where the followed threads (`ThreadsDirectory`) do, and in the Inbox
+ * (`DmsDirectory`) takes the sidebar's place, and in the Inbox
  * (`InboxDirectory`): 320 wide, with no resize and its own padding.
  */
 export const directoryColumnClass =
@@ -191,36 +190,33 @@ export function Sidebar({
       </aside>
     );
   }
-  // Home and its Threads view share one tree, so Chats | Threads stays
-  // mounted where it is and keeps the focus as arrow keys switch it.
-  const inThreads = selected !== undefined && pages.directory === "threads";
+  // Home and its Threads view share the same column, header, and Chats | Threads
+  // bar, so switching views keeps every control in place and preserves focus.
   return (
     <aside
       ref={sidebar}
       hidden={hidden}
       aria-label="Workspace"
       tabIndex={-1}
-      className={inThreads ? cn(sidebarBodyClass, "gap-0") : sidebarBodyClass}
+      className={sidebarBodyClass}
     >
-      {inThreads ? null : (
-        <div className="flex items-center gap-1 px-2">
-          {selected === undefined ? (
-            <p className="min-w-0 flex-1 text-sidebar-foreground">No workspace yet</p>
-          ) : (
-            <h2
-              title={selected.workspace.name}
-              className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
-            >
-              {selected.workspace.name}
-            </h2>
-          )}
-          <RenameWorkspaceButton
-            entry={ownedSelection}
-            workspaces={workspaces}
-            focusWhenGone={() => sidebar.current}
-          />
-        </div>
-      )}
+      <div className="flex items-center gap-1 px-2">
+        {selected === undefined ? (
+          <p className="min-w-0 flex-1 text-sidebar-foreground">No workspace yet</p>
+        ) : (
+          <h2
+            title={selected.workspace.name}
+            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
+          >
+            {selected.workspace.name}
+          </h2>
+        )}
+        <RenameWorkspaceButton
+          entry={ownedSelection}
+          workspaces={workspaces}
+          focusWhenGone={() => sidebar.current}
+        />
+      </div>
       {selected === undefined ? null : (
         <HomeSidebar
           entry={selected}
@@ -229,7 +225,6 @@ export function Sidebar({
           live={live}
           unread={unread}
           threads={threads}
-          inThreads={inThreads}
         />
       )}
     </aside>
@@ -254,21 +249,19 @@ interface RowContext {
 function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowContext }) {
   const { entry, pages, shown, unreadOf } = context;
   const unread = unreadOf(channel.id);
+  const current = pages.page === "channel" && shown?.selectedChannelId === channel.id;
   const hideable =
     isConversation(channel) && canHideConversation({ isNotes: channel.conversation.isNotes });
   return (
     <li className="group/row relative">
       <button
         type="button"
-        aria-current={
-          pages.page === "channel" && shown?.selectedChannelId === channel.id ? "page" : undefined
-        }
+        aria-current={current ? "page" : undefined}
         onClick={() => pages.openChannel(channel.id)}
         className={cn(
           pageButtonClass,
-          // Reserve space for the hover/focus hide button so unread counts stay visible beside it.
-          hideable &&
-            "group-hover/row:pr-7 group-hover/row:not-aria-[current=page]:bg-accent group-focus-within/row:pr-7",
+          // Keep hover highlight while pointer is on the overlaid hide button; padding stays constant so nothing shifts.
+          hideable && "group-hover/row:not-aria-[current=page]:bg-accent",
         )}
       >
         {isConversation(channel) ? (
@@ -279,6 +272,7 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
             unreadCount={unread.unreadCount}
             mentionCount={unread.mentionCount}
             muted={unread.muted}
+            hideTrailingOnHover={hideable}
           />
         ) : (
           <ChannelLabel
@@ -294,6 +288,11 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
           entry={entry}
           conversation={channel}
           channels={context.channels}
+          className={
+            current
+              ? "[--row-bg:var(--sidebar-accent)]"
+              : "[--row-bg:var(--sidebar)] group-hover/row:[--row-bg:var(--accent)]"
+          }
         />
       ) : null}
     </li>
@@ -301,12 +300,10 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
 }
 
 /**
- * Home's sidebar under the workspace's name: Chats | Threads, the view
- * menu and New message; under them, while "Unreads only" is on, a chip
- * that turns it off and how many rows show. Then Members and the four
- * sections. In the Threads view (`inThreads`), Chats | Threads alone at
- * the top, in the very same place in the tree, then the followed threads
- * (`ThreadsDirectory`).
+ * Home's sidebar under the workspace's name: Chats | Threads, View options
+ * (in Chats, with an equal spacer in Threads so Chats | Threads and New
+ * message never shift), and New message; then either the followed threads
+ * (`ThreadsDirectory`) or Chats (`HomeChatsNav`).
  */
 function HomeSidebar({
   entry,
@@ -315,7 +312,6 @@ function HomeSidebar({
   live,
   unread,
   threads,
-  inThreads,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -324,10 +320,72 @@ function HomeSidebar({
   unread: UnreadViewEncoded | undefined;
   /** The followed threads: the Threads view, and the dot on its switch. */
   threads: MainProcessView<FollowedThreadsViewEncoded>;
-  inThreads: boolean;
 }) {
+  const inThreads = pages.homeView === "threads";
   const threadsUnread = followedThreadsOf(threads.view, entry)?.hasUnread ?? false;
   const [preferences, setPreferences] = useSidebarPreferences(entry.accountId, entry.workspace.id);
+  // Turning off "Unreads only" from its chip removes the chip: the focus
+  // goes to the menu that turns it back on, never to the page's body.
+  const viewMenuButton = useRef<HTMLButtonElement>(null);
+
+  return (
+    <>
+      <div className="-mt-2 flex flex-col gap-2">
+        <div className="flex items-center gap-1">
+          <HomeViewSwitch pages={pages} hasUnread={threadsUnread} className="min-w-0 flex-1" />
+          {inThreads ? (
+            <span aria-hidden="true" className="size-6 shrink-0" />
+          ) : (
+            <SidebarViewMenu
+              ref={viewMenuButton}
+              preferences={preferences}
+              onChange={setPreferences}
+            />
+          )}
+          <NewMessageButton entry={entry} channels={channels} pages={pages} />
+        </div>
+      </div>
+      {inThreads ? (
+        <ThreadsDirectory entry={entry} pages={pages} threads={threads} />
+      ) : (
+        <HomeChatsNav
+          entry={entry}
+          channels={channels}
+          pages={pages}
+          live={live}
+          unread={unread}
+          preferences={preferences}
+          setPreferences={setPreferences}
+          viewMenuButton={viewMenuButton}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * Chats view under the Home switcher: the "Unreads only" chip while that
+ * filter is on, Members, and the four collapsible channel/DM sections.
+ */
+function HomeChatsNav({
+  entry,
+  channels,
+  pages,
+  live,
+  unread,
+  preferences,
+  setPreferences,
+  viewMenuButton,
+}: {
+  entry: AccountWorkspace;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
+  live: LiveViewEncoded | undefined;
+  unread: UnreadViewEncoded | undefined;
+  preferences: SidebarPreferences;
+  setPreferences: (next: SidebarPreferences) => void;
+  viewMenuButton: RefObject<HTMLButtonElement | null>;
+}) {
   const shown = channelsOf(channels, entry);
   const shownLive = liveOf(live, entry);
   const unreadOf = rowUnreadsIn(unread, {
@@ -354,139 +412,119 @@ function HomeSidebar({
   const loading =
     shown === undefined || (shown.status === "loading" && shown.channels.length === 0);
   const role = entry.workspace.role;
-  // Turning off "Unreads only" from its chip removes the chip: the focus
-  // goes to the menu that turns it back on, never to the page's body.
-  const viewMenuButton = useRef<HTMLButtonElement>(null);
 
   return (
     <>
-      <div className={inThreads ? "flex flex-col px-4 pt-3.5" : "-mt-2 flex flex-col gap-2"}>
-        <div className="flex items-center gap-1">
-          <HomeViewSwitch pages={pages} hasUnread={threadsUnread} className="min-w-0 flex-1" />
-          {inThreads ? null : (
-            <SidebarViewMenu
-              ref={viewMenuButton}
-              preferences={preferences}
-              onChange={setPreferences}
-            />
-          )}
-          {inThreads ? null : <NewMessageButton entry={entry} channels={channels} pages={pages} />}
+      {preferences.filter.unreadsOnly ? (
+        <div className="-mt-2 flex items-center gap-2 px-1">
+          <button
+            type="button"
+            aria-label="Turn off Unreads only"
+            onClick={() => {
+              setFilter({ ...preferences.filter, unreadsOnly: false });
+              viewMenuButton.current?.focus();
+            }}
+            className={cn(
+              "flex h-6 items-center gap-1 rounded-full border border-clay/40 bg-clay/10 px-2 text-[12px]/4 font-medium text-foreground",
+              "hover:bg-clay/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "[&_svg]:size-3 [&_svg]:shrink-0",
+            )}
+          >
+            <ListFilterIcon aria-hidden="true" />
+            Unreads only
+            <XIcon aria-hidden="true" />
+          </button>
+          <p className="ml-auto font-mono text-[11px]/4 text-muted-foreground">
+            {rowCount === 1 ? "1 chat" : `${rowCount} chats`}
+          </p>
         </div>
-        {!inThreads && preferences.filter.unreadsOnly ? (
-          <div className="flex items-center gap-2 px-1">
+      ) : null}
+      <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
+        <ul className="flex flex-col gap-0.5">
+          <li>
             <button
               type="button"
-              aria-label="Turn off Unreads only"
-              onClick={() => {
-                setFilter({ ...preferences.filter, unreadsOnly: false });
-                viewMenuButton.current?.focus();
-              }}
-              className={cn(
-                "flex h-6 items-center gap-1 rounded-full border border-clay/40 bg-clay/10 px-2 text-[12px]/4 font-medium text-foreground",
-                "hover:bg-clay/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                "[&_svg]:size-3 [&_svg]:shrink-0",
-              )}
+              aria-current={pages.page === "members" ? "page" : undefined}
+              onClick={() => pages.show("members")}
+              className={pageButtonClass}
             >
-              <ListFilterIcon aria-hidden="true" />
-              Unreads only
-              <XIcon aria-hidden="true" />
+              <UsersRoundIcon aria-hidden="true" />
+              Members
             </button>
-            <p className="ml-auto font-mono text-[11px]/4 text-muted-foreground">
-              {rowCount === 1 ? "1 chat" : `${rowCount} chats`}
-            </p>
-          </div>
+          </li>
+        </ul>
+        {sections.map((section) => {
+          const hasActions = section.key === "channels" || section.key === "directMessages";
+          // Shared channels and Favorites show only with something in
+          // them; while "Unreads only" is on, so does every section.
+          if (
+            section.items.length === 0 &&
+            !(section.key === "channels" && loading) &&
+            (!hasActions || preferences.filter.unreadsOnly)
+          ) {
+            return null;
+          }
+          return (
+            <SidebarSectionView
+              key={section.key}
+              section={section}
+              collapsed={preferences.collapsed.includes(section.key)}
+              onCollapsedChange={(collapsed) =>
+                setPreferences({
+                  ...preferences,
+                  collapsed: collapsed
+                    ? [...preferences.collapsed, section.key]
+                    : preferences.collapsed.filter((key) => key !== section.key),
+                })
+              }
+              actions={
+                section.key === "channels" ? <ChannelsAddMenu role={role} pages={pages} /> : null
+              }
+            >
+              {(headingId) => (
+                <>
+                  {section.key === "channels" && loading ? (
+                    <p role="status" className="px-2 py-1.5 text-[13px]/4 text-muted-foreground">
+                      Loading channels…
+                    </p>
+                  ) : (
+                    <SectionRows section={section} headingId={headingId} context={context} />
+                  )}
+                  {section.key === "channels" && shown?.status === "unreachable" ? (
+                    <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
+                      <p className="text-muted-foreground">Zeke could not load the channels.</p>
+                      <Button
+                        variant="link"
+                        className="h-auto p-0"
+                        pendingAnnouncement="Loading"
+                        onClick={() => channels.act(() => window.zeke.refreshChannels())}
+                      >
+                        Try again
+                      </Button>
+                    </div>
+                  ) : null}
+                  {section.key === "channels" && canBrowseChannels(role) ? (
+                    <ul className="mt-0.5 flex flex-col">
+                      <li>
+                        <BrowseChannelsRow
+                          pages={pages}
+                          joinedCount={joinedChannelCount(shown?.channels ?? [])}
+                          className={pageButtonClass}
+                        />
+                      </li>
+                    </ul>
+                  ) : null}
+                </>
+              )}
+            </SidebarSectionView>
+          );
+        })}
+        {preferences.filter.unreadsOnly && rowCount === 0 && !loading ? (
+          <p role="status" className="px-2 pt-3 text-[13px]/4 text-muted-foreground">
+            Nothing unread.
+          </p>
         ) : null}
-      </div>
-      {inThreads ? (
-        <ThreadsDirectory entry={entry} pages={pages} threads={threads} />
-      ) : (
-        <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
-          <ul className="flex flex-col gap-0.5">
-            <li>
-              <button
-                type="button"
-                aria-current={pages.page === "members" ? "page" : undefined}
-                onClick={() => pages.show("members")}
-                className={pageButtonClass}
-              >
-                <UsersRoundIcon aria-hidden="true" />
-                Members
-              </button>
-            </li>
-          </ul>
-          {sections.map((section) => {
-            const hasActions = section.key === "channels" || section.key === "directMessages";
-            // Shared channels and Favorites show only with something in
-            // them; while "Unreads only" is on, so does every section.
-            if (
-              section.items.length === 0 &&
-              !(section.key === "channels" && loading) &&
-              (!hasActions || preferences.filter.unreadsOnly)
-            ) {
-              return null;
-            }
-            return (
-              <SidebarSectionView
-                key={section.key}
-                section={section}
-                collapsed={preferences.collapsed.includes(section.key)}
-                onCollapsedChange={(collapsed) =>
-                  setPreferences({
-                    ...preferences,
-                    collapsed: collapsed
-                      ? [...preferences.collapsed, section.key]
-                      : preferences.collapsed.filter((key) => key !== section.key),
-                  })
-                }
-                actions={
-                  section.key === "channels" ? <ChannelsAddMenu role={role} pages={pages} /> : null
-                }
-              >
-                {(headingId) => (
-                  <>
-                    {section.key === "channels" && loading ? (
-                      <p role="status" className="px-2 py-1.5 text-[13px]/4 text-muted-foreground">
-                        Loading channels…
-                      </p>
-                    ) : (
-                      <SectionRows section={section} headingId={headingId} context={context} />
-                    )}
-                    {section.key === "channels" && shown?.status === "unreachable" ? (
-                      <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
-                        <p className="text-muted-foreground">Zeke could not load the channels.</p>
-                        <Button
-                          variant="link"
-                          className="h-auto p-0"
-                          pendingAnnouncement="Loading"
-                          onClick={() => channels.act(() => window.zeke.refreshChannels())}
-                        >
-                          Try again
-                        </Button>
-                      </div>
-                    ) : null}
-                    {section.key === "channels" && canBrowseChannels(role) ? (
-                      <ul className="mt-0.5 flex flex-col">
-                        <li>
-                          <BrowseChannelsRow
-                            pages={pages}
-                            joinedCount={joinedChannelCount(shown?.channels ?? [])}
-                            className={pageButtonClass}
-                          />
-                        </li>
-                      </ul>
-                    ) : null}
-                  </>
-                )}
-              </SidebarSectionView>
-            );
-          })}
-          {preferences.filter.unreadsOnly && rowCount === 0 && !loading ? (
-            <p role="status" className="px-2 pt-3 text-[13px]/4 text-muted-foreground">
-              Nothing unread.
-            </p>
-          ) : null}
-        </nav>
-      )}
+      </nav>
     </>
   );
 }

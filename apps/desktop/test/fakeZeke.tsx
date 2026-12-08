@@ -7,7 +7,6 @@ import type {
   AddConversationPeopleOutcome,
   AppearanceViewEncoded,
   ChannelsViewEncoded,
-  HealthReportEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
@@ -92,14 +91,6 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * its message from the main list when it is there, loading;
  * `closeThread` closes it.
  */
-
-export const report: HealthReportEncoded = {
-  _tag: "HealthReport",
-  service: "desktop",
-  status: "ok",
-  database: "none",
-  checkedAt: "2026-11-26T12:00:00.000Z",
-};
 
 export const emptyView: AccountsViewEncoded = {
   _tag: "AccountsView",
@@ -521,7 +512,6 @@ export function stubZeke(
     FakeInboxOptions &
     FakeSearchOptions & {
       view?: AccountsViewEncoded;
-      getHealthReport?: ZekeApi["getHealthReport"];
       /** Answers the first ask for the accounts; defaults to the current view. */
       getAccounts?: ZekeApi["getAccounts"];
       /** The view each call answers with; defaults to the current one. */
@@ -857,7 +847,6 @@ export function stubZeke(
     ...threads.api,
     ...inbox.api,
     ...search.api,
-    getHealthReport: options.getHealthReport ?? (() => Promise.resolve(report)),
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
     cancelSignIn: () => respond("cancelSignIn"),

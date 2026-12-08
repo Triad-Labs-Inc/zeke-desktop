@@ -10,7 +10,6 @@ import {
   problemTitleOf,
   updateTitleOf,
 } from "../lib/updates.ts";
-import { type HealthReportState, useHealthReport } from "../lib/useHealthReport.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
@@ -39,7 +38,7 @@ const checkStartsNothing: ReadonlyArray<UpdatesViewEncoded["status"]> = [
  * the one action that state offers (Download, or Restart to update), then
  * the rows, in a hairline card: Check for updates (the one place for
  * Check now, in every state), Download updates automatically, and the
- * version running, with the app's status and Release notes, which opens
+ * version running, with Release notes, which opens
  * the notes in this section's place. The card of an update ready or
  * available lists the first of its changes under "What's new" once its
  * notes are known. The main process decides everything; this only shows
@@ -67,7 +66,6 @@ export function UpdatesSettings({
 }) {
   const automaticTitleId = useId();
   const now = useNow(lastCheckedRefresh);
-  const health = useHealthReport();
   const { view, notice } = updates;
   if (view === undefined) {
     return null;
@@ -136,10 +134,7 @@ export function UpdatesSettings({
               }}
             />
           </SettingsRow>
-          <SettingsRow
-            title={buildNameOf(view)}
-            description={<AppHealthLine report={health.report} now={now} />}
-          >
+          <SettingsRow title={buildNameOf(view)}>
             <Button ref={releaseNotesButton} variant="outline" onClick={onOpenReleaseNotes}>
               {settingsSubpageLabels["release-notes"]}
               <ChevronRightIcon aria-hidden="true" className="-mr-1" />
@@ -148,33 +143,6 @@ export function UpdatesSettings({
         </SettingsCard>
       </SettingsGroup>
     </div>
-  );
-}
-
-/**
- * The version row's second line: whether the main process answered the
- * window's HealthReport ask, and when. That is all the report proves (on
- * the desktop it reports no database), so the words claim nothing more.
- */
-function AppHealthLine({ report, now }: { report: HealthReportState; now: number }) {
-  if (report === undefined) {
-    return <span>Checking app status…</span>;
-  }
-  if (report === "failed") {
-    return (
-      <span className="inline-flex items-center gap-1.5">
-        <StatusDot variant="attention" />
-        App status: not answering
-      </span>
-    );
-  }
-  const checkedAt = Date.parse(report.checkedAt);
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <StatusDot variant="connected" />
-      App status: OK
-      {Number.isNaN(checkedAt) ? null : ` · checked ${relativeTime(checkedAt, now)}`}
-    </span>
   );
 }
 

@@ -95,6 +95,7 @@ export function ConversationLabel({
   unreadCount = 0,
   mentionCount = 0,
   muted = false,
+  hideTrailingOnHover = false,
 }: {
   conversation: ConversationEntry;
   viewerId: string;
@@ -110,10 +111,16 @@ export function ConversationLabel({
    * for its unread messages (the Dock counts the same, `badgeCount`).
    */
   muted?: boolean;
+  /** Fade trailing badges on `group/row` hover/focus when an overlaid row action covers them. */
+  hideTrailingOnHover?: boolean;
 }) {
   const title = conversationTitleOf(conversation.conversation, viewerId);
   const company = conversationCompanyOf(conversation.conversation.slackPeople);
   const syncedWithSlack = isSyncedSlackDm(conversation);
+  const trailingClass = cn(
+    "ml-auto flex shrink-0 items-center gap-1.5 pl-1",
+    hideTrailingOnHover && "group-hover/row:opacity-0 group-focus-within/row:opacity-0",
+  );
   const {
     others,
     slackPeople,
@@ -198,7 +205,7 @@ export function ConversationLabel({
         ) : null}
         <span className="sr-only">, {peopleCount(conversation.memberCount)}</span>
         {count === null && slackBadge === null ? null : (
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+          <span className={trailingClass}>
             {slackBadge}
             {count}
           </span>
@@ -221,7 +228,7 @@ export function ConversationLabel({
       </span>
       {other === undefined ? null : <PresenceDot presence={presenceOf(other.userId)} />}
       {count === null && slackBadge === null ? null : (
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+        <span className={trailingClass}>
           {slackBadge}
           {count}
         </span>
@@ -881,10 +888,13 @@ export function HideConversationRowButton({
   entry,
   conversation,
   channels,
+  className,
 }: {
   entry: AccountWorkspace;
   conversation: ConversationEntry;
   channels: ChannelsController;
+  /** Row surface token (`--row-bg`) owned by the sidebar row so the overlay and fade match it. */
+  className?: string;
 }) {
   if (!canHideConversation({ isNotes: conversation.conversation.isNotes })) {
     return null;
@@ -907,9 +917,11 @@ export function HideConversationRowButton({
             className={cn(
               "absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground",
               "invisible group-focus-within/row:visible group-hover/row:visible",
-              "bg-accent group-has-aria-[current=page]/row:bg-sidebar-accent hover:text-foreground",
+              "bg-(--row-bg) hover:text-foreground",
+              "before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-3 before:bg-linear-to-l before:from-(--row-bg) before:to-transparent",
               "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
               "[&_svg]:size-3.5",
+              className,
             )}
           />
         }

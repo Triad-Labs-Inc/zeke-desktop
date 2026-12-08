@@ -5,7 +5,7 @@ import { cn } from "../lib/utils.ts";
  * The window while there is no workspace to show: signing in, loading,
  * a problem, creating the first workspace, "Choose where to start" and
  * an invite. No rail and no sidebar, only one card centred on the warm
- * canvas, and the account menu and App status in a corner, so Settings
+ * canvas, and the account menu in a corner, so Settings
  * and signing out stay in reach. The strip on top moves the window and
  * keeps the card clear of macOS's traffic lights; a short window scrolls
  * the card, never clips it.
@@ -18,7 +18,7 @@ export function OnboardingLayout({
 }: {
   /** Outlived notices and unsent-message recovery shown above the card when present. */
   banner?: ReactNode;
-  /** The account menu and App status, quiet in the bottom corner. */
+  /** The account menu, quiet in the bottom corner. */
   corner?: ReactNode;
   /** A little more room, for a card with a list to choose from. */
   wide?: boolean;

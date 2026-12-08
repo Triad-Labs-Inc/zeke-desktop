@@ -1,19 +1,17 @@
 import type { FollowedThreadsViewEncoded } from "@zeke/shared";
-import { formatDay } from "../lib/days.ts";
 import {
   isThreadPicked,
   threadLatestReplyLine,
   threadParentLine,
   threadPlaceOf,
 } from "../lib/followedThreads.ts";
-import { shortRelativeTime } from "../lib/relativeTime.ts";
 import { repliesCount } from "../lib/threads.ts";
 import { type FollowedThread, followedThreadsOf } from "../lib/useFollowedThreads.ts";
 import type { MainProcessView } from "../lib/useMainProcessView.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { DirectoryCard, PagedDirectory, PlaceLabel } from "./paged-directory.tsx";
+import { DirectoryCard, DirectoryCardTop, PagedDirectory } from "./paged-directory.tsx";
 import { ReplierAvatar } from "./slack-profile.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -64,13 +62,12 @@ export function HomeViewSwitch({
 }
 
 /**
- * Home's Threads view, in the sidebar's place at the DMs list's width,
- * under Chats | Threads: "Threads" with the Unreads switch, then each thread
- * the person follows, latest reply first, as a card (`PagedDirectory`).
- * Picking one opens it beside the list (`ThreadsPane`); "Show older
- * threads" asks for the next page. The main process keeps the list
- * (`FollowedThreads`), the Unreads switch included, which starts off in
- * each workspace.
+ * Home's Threads view, inside Home's sidebar under Chats | Threads:
+ * "Threads" with the Unreads switch, then each thread the person follows,
+ * latest reply first, as a card (`PagedDirectory`). Picking one opens it
+ * beside the list (`ThreadsPane`); "Show older threads" asks for the next
+ * page. The main process keeps the list (`FollowedThreads`), the Unreads
+ * switch included, which starts off in each workspace.
  */
 export function ThreadsDirectory({
   entry,
@@ -94,6 +91,7 @@ export function ThreadsDirectory({
   return (
     <PagedDirectory
       title="Threads"
+      embedded
       unreadsOnly={unreadsOnly}
       onUnreadsOnly={setUnreadsOnly}
       list={shown}
@@ -154,10 +152,10 @@ function EmptyThreads({
 }
 
 /**
- * One thread: where it is and when its latest reply came, a clay NEW
- * with replies the person has not seen, who wrote its message and the
- * start of it, the latest reply, then the recent repliers and how many
- * replies it has.
+ * One thread: an unread clay dot when it has replies the person has not
+ * seen, where it is and when its latest reply came, who wrote its message
+ * and the start of it, the latest reply, then the recent repliers and how
+ * many replies it has.
  */
 function ThreadCard({
   thread,
@@ -175,30 +173,14 @@ function ThreadCard({
   const place = threadPlaceOf(thread, viewerId);
   const parent = threadParentLine(thread, viewerId);
   const latest = threadLatestReplyLine(thread, viewerId);
-  const at = Date.parse(thread.lastReplyAt);
   return (
     <DirectoryCard current={current} onOpen={onOpen}>
-      <span className="flex items-center gap-1.5 text-[11.5px]/4 text-muted-foreground">
-        <PlaceLabel place={place} />
-        {thread.hasNew ? (
-          <span
-            data-new-pill=""
-            className="shrink-0 rounded-full bg-clay px-1.5 text-[10px]/4 font-semibold tracking-[0.06em] text-clay-foreground"
-          >
-            <span className="sr-only">, </span>NEW
-          </span>
-        ) : null}
-        {Number.isNaN(at) ? null : (
-          <time
-            dateTime={thread.lastReplyAt}
-            title={formatDay(thread.lastReplyAt)}
-            className="shrink-0"
-          >
-            <span className="sr-only">, </span>
-            {shortRelativeTime(at, now)}
-          </time>
-        )}
-      </span>
+      <DirectoryCardTop
+        place={place}
+        unread={thread.hasNew}
+        timestamp={thread.lastReplyAt}
+        now={now}
+      />
       <span className="line-clamp-2 text-[13px]/[18px] break-words">
         <span className={thread.hasNew ? "font-semibold" : "font-medium"}>{parent.writer}</span>
         <span className="sr-only">:</span>{" "}
