@@ -1,18 +1,10 @@
-import type { AccountsViewEncoded, ThemeChoice } from "@zeke/shared";
+import type { ThemeChoice } from "@zeke/shared";
 import { activePauseOf } from "@zeke/shared/notifySettings";
-import { messagesCount } from "@zeke/shared/unsentMessages";
 import { CheckIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
-import { useState } from "react";
 import { roleName } from "../lib/roles.ts";
-import {
-  uncheckedUnsentWarning,
-  unsentCountOf,
-  unsentWarning,
-  waitingCountOf,
-} from "../lib/sendQueueLine.ts";
 import type { SettingsSection } from "../lib/settingsSections.ts";
 import { updateBadgeOf, updateTitleOf } from "../lib/updates.ts";
-import { type AccountsController, accountStatusLabel, shownAccountOf } from "../lib/useAccounts.ts";
+import { type Account, type AccountsController, shownAccountOf } from "../lib/useAccounts.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -25,26 +17,12 @@ import {
 } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { cn } from "../lib/utils.ts";
-import { activeAccountIdOf, findSelectedEntry } from "../lib/workspaces.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountPauseItems, PausedBadge } from "./account-pause.tsx";
-import { MessagesNotSentButton } from "./messages-not-sent.tsx";
-import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { RestartQuestion, useRestartToUpdate } from "./restart-to-update.tsx";
-import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
-import { NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "./ui/alert-dialog.tsx";
+import { signOutActionOf, useSignOutConfirm } from "./sign-out-confirm.tsx";
+import { AlertDialog } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -63,8 +41,6 @@ import {
 } from "./ui/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { UpdateDot } from "./update-dot.tsx";
-
-type Account = AccountsViewEncoded["accounts"][number];
 
 /**
  * The rail's account menu: the button at its foot, with the active
@@ -109,9 +85,6 @@ export function AccountMenu({
   /** The accounts' notification settings, for Pause notifications and the moon. */
   notificationSettings: NotificationSettingsController;
 }) {
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  // Kept after the confirmation closes, so its text stays while it animates out.
-  const [confirming, setConfirming] = useState<Account>();
   const afterMenu = useAfterMenuClose();
   const restarter = useRestartToUpdate(updates, messages.hasDrafts);
   const updateBadge = updateBadgeOf(updates.view);
@@ -146,10 +119,6 @@ export function AccountMenu({
     accounts.view.server !== "none" &&
     accounts.view.signIn === "idle";
   const theme = appearance.view?.theme ?? "system";
-  const unsentCounts = messages.view?.unsentCounts;
-  const needsConfirm = (account: Account) =>
-    unsentCountOf(unsentCounts, account.id) > 0 ||
-    (messages.view?.uncheckedAccounts.includes(account.id) ?? false);
 
   /**
    * Signs `account` out from the menu. Nothing of the menu is on screen by
@@ -163,6 +132,7 @@ export function AccountMenu({
     }
     return view;
   };
+  const signOutConfirm = useSignOutConfirm(messages, signOutFromMenu, list);
 
   const openSettings = (section: SettingsSection) => () => settings.open(section);
   const switchAccount = (accountId: string) => () => {
@@ -178,12 +148,7 @@ export function AccountMenu({
     void updates.act(() => window.zeke.checkForUpdates());
   };
   const signOut = (account: Account) => () => {
-    if (needsConfirm(account)) {
-      setConfirming(account);
-      setConfirmOpen(true);
-    } else {
-      void signOutFromMenu(account);
-    }
+    void signOutConfirm.signOut(account);
   };
 
   return (
@@ -392,232 +357,7 @@ export function AccountMenu({
         <RestartQuestion restart={restarter.restart} />
       </AlertDialog>
 
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        {confirming === undefined ? null : (
-          <SignOutConfirmContent
-            account={confirming}
-            unsent={unsentCountOf(unsentCounts, confirming.id)}
-            unchecked={messages.view?.uncheckedAccounts.includes(confirming.id) ?? false}
-            onConfirm={() => signOutFromMenu(confirming)}
-          />
-        )}
-      </AlertDialog>
+      {signOutConfirm.dialog}
     </>
-  );
-}
-
-/**
- * Settings' Accounts section: every account on this computer with its
- * status, Sign out for each, then Check again and Add account.
- *
- * Signing out, or removing a signed-out account, deletes the messages it
- * has not sent yet (`unsentCounts`, from the messages view): then Sign out
- * and Remove ask first, saying how many; when the main process could not
- * read an account's unsent messages (`uncheckedAccounts`), they ask
- * anyway, saying it could not check. A row also says how many
- * messages wait for a new sign-in, and opens "Messages not sent" for
- * those whose channel is gone.
- */
-export function AccountsSettings({
-  accounts,
-  workspaces,
-  messages,
-}: {
-  accounts: AccountsController;
-  workspaces: WorkspacesController;
-  messages: MessagesController;
-}) {
-  const unsentCounts = messages.view?.unsentCounts;
-  const { view } = accounts;
-  const list = view?.accounts ?? [];
-  const activeAccountId = activeAccountIdOf(workspaces.view);
-  const canSwitch = list.filter((account) => account.status !== "signed-out").length > 1;
-  const signInWaiting = view !== undefined && view.signIn !== "idle";
-
-  return (
-    <div className="flex flex-col gap-4">
-      {list.length === 0 ? (
-        <p className="text-muted-foreground">No accounts yet.</p>
-      ) : (
-        <SettingsGroup listLabel="Accounts">
-          {list.map((account) => (
-            <AccountRow
-              key={account.id}
-              account={account}
-              accounts={accounts}
-              workspaces={workspaces}
-              messages={messages}
-              canSwitch={canSwitch}
-              isActive={account.id === activeAccountId}
-              unsent={unsentCountOf(unsentCounts, account.id)}
-              unchecked={messages.view?.uncheckedAccounts.includes(account.id) ?? false}
-              waiting={waitingCountOf(unsentCounts, account.id)}
-            />
-          ))}
-        </SettingsGroup>
-      )}
-
-      {signInWaiting ? (
-        <PendingSignIn accounts={accounts} titleAs="h3" />
-      ) : (
-        <Notice text={accounts.notice} />
-      )}
-      <NotRememberedNote accounts={accounts} />
-
-      <div className="flex gap-2">
-        <Button
-          variant="outline"
-          pendingAnnouncement="Checking"
-          disabled={list.length === 0 || view?.server === "none"}
-          onClick={() => accounts.act(() => window.zeke.checkAccounts())}
-        >
-          Check again
-        </Button>
-        <Button
-          disabled={view === undefined || view.server === "none" || signInWaiting}
-          onClick={() => accounts.act(() => window.zeke.startSignIn())}
-        >
-          Add account
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** A signed-out account has nothing to end on the server; it is only forgotten. */
-function signOutActionOf(account: Account) {
-  return account.status === "signed-out" ? "Remove" : "Sign out";
-}
-
-/** Asks before signing out deletes messages not sent, for the Accounts rows and the menu. */
-function SignOutConfirmContent({
-  account,
-  unsent,
-  unchecked,
-  onConfirm,
-}: {
-  account: Account;
-  unsent: number;
-  unchecked: boolean;
-  onConfirm: () => Promise<unknown>;
-}) {
-  const signedOut = account.status === "signed-out";
-  const action = signOutActionOf(account);
-  return (
-    <AlertDialogContent>
-      <AlertDialogHeader>
-        <AlertDialogTitle>
-          {signedOut ? "Remove" : "Sign out of"} {account.email}?
-        </AlertDialogTitle>
-        <AlertDialogDescription>
-          {unchecked
-            ? uncheckedUnsentWarning(signedOut ? "Removing this account" : "Signing out")
-            : unsentWarning(unsent, signedOut ? "Removing this account" : "Signing out")}
-        </AlertDialogDescription>
-      </AlertDialogHeader>
-      <AlertDialogFooter>
-        <AlertDialogCancel>Cancel</AlertDialogCancel>
-        <AlertDialogAction action={onConfirm}>{action} anyway</AlertDialogAction>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  );
-}
-
-function AccountRow({
-  account,
-  accounts,
-  workspaces,
-  messages,
-  canSwitch,
-  isActive,
-  unsent,
-  unchecked,
-  waiting,
-}: {
-  account: Account;
-  accounts: AccountsController;
-  workspaces: WorkspacesController;
-  messages: MessagesController;
-  /** Whether more than one non-signed-out account exists to switch between. */
-  canSwitch: boolean;
-  /** Whether this account is currently active in the window. */
-  isActive: boolean;
-  /** How many messages of this account have not been sent: signing out deletes them. */
-  unsent: number;
-  /** Whether its unsent messages could not be read, so `unsent` may miss some. */
-  unchecked: boolean;
-  /** Of those, how many wait to be sent, and go by themselves after a new sign-in. */
-  waiting: number;
-}) {
-  const signedOut = account.status === "signed-out";
-  const action = signOutActionOf(account);
-  const signOut = () => accounts.act(() => window.zeke.signOut(account.id));
-  const switchToAccount = () => workspaces.act(() => window.zeke.selectAccount(account.id));
-  return (
-    <SettingsRow
-      element="li"
-      title={account.name}
-      description={
-        <>
-          <p className="truncate">{account.email}</p>
-          {/* After the server ended the session, what was not sent stays on this computer for a new sign-in. */}
-          {signedOut && waiting > 0 ? (
-            <p>
-              {messagesCount(waiting)} not sent yet. {waiting === 1 ? "It sends" : "They send"}{" "}
-              after you sign in again.
-            </p>
-          ) : null}
-          <MessagesNotSentButton
-            messages={messages}
-            accountId={account.id}
-            label="See messages not sent"
-          />
-        </>
-      }
-    >
-      <span
-        className={cn(
-          "text-[13px]/[18px]",
-          account.status === "unreachable" || signedOut
-            ? "text-destructive"
-            : "text-muted-foreground",
-        )}
-      >
-        {accountStatusLabel[account.status]}
-      </span>
-      {canSwitch && !signedOut ? (
-        isActive ? (
-          <span className="text-[13px]/[18px] font-medium text-foreground">Active</span>
-        ) : (
-          <Button
-            variant="outline"
-            aria-label={`Switch to ${account.email}`}
-            onClick={switchToAccount}
-          >
-            Switch
-          </Button>
-        )
-      ) : null}
-      {/* A signed-out account has nothing to end on the server; it is only forgotten. */}
-      {unsent === 0 && !unchecked ? (
-        <Button variant="outline" aria-label={`${action} ${account.email}`} onClick={signOut}>
-          {action}
-        </Button>
-      ) : (
-        <AlertDialog>
-          <AlertDialogTrigger
-            render={<Button variant="outline" aria-label={`${action} ${account.email}`} />}
-          >
-            {action}
-          </AlertDialogTrigger>
-          <SignOutConfirmContent
-            account={account}
-            unsent={unsent}
-            unchecked={unchecked}
-            onConfirm={signOut}
-          />
-        </AlertDialog>
-      )}
-    </SettingsRow>
   );
 }

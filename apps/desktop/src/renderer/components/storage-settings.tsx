@@ -6,9 +6,10 @@ import {
   storageAmountsOf,
   storageLineOf,
   storagePercentOf,
+  storageUsedWordsOf,
   workspaceStorageOf,
 } from "../lib/workspaceStorage.ts";
-import { SettingsGroup } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup } from "./settings-rows.tsx";
 import { Progress } from "./ui/progress.tsx";
 
 const refreshQuietly = () => {
@@ -20,10 +21,11 @@ const refreshQuietly = () => {
 /**
  * Settings › Messages' "Files" group, for owners and admins
  * (`canSeeStorage`; the server decides): how much of the workspace's file
- * storage its files hold, as a bar and "38.2 GB of 400 GB", and how the
- * pool is made. While it is on screen the main process reads the storage
- * (`showWorkspaceStorage`), and again whenever the window gets focus, so
- * a person who deleted files elsewhere sees it move.
+ * storage its files hold, as a bar, "38.2 GB of 400 GB" and "9.6% used",
+ * and how the pool is made, in a hairline card. While it is on screen the
+ * main process reads the storage (`showWorkspaceStorage`), and again
+ * whenever the window gets focus, so a person who deleted files elsewhere
+ * sees it move.
  */
 export function StorageSettings({
   accountId,
@@ -54,10 +56,10 @@ export function StorageSettings({
   const amounts = storage === null ? null : storageAmountsOf(storage);
   return (
     <SettingsGroup label="Files">
-      <div className="flex flex-col gap-3 py-4">
+      <SettingsCard>
         <div className="flex items-baseline gap-4">
-          <p id={titleId} className="min-w-0 flex-1 truncate text-sm/5 font-medium">
-            Storage
+          <p id={titleId} className="min-w-0 flex-1 truncate text-sm/5 font-semibold">
+            Workspace file storage
           </p>
           <p className="shrink-0 text-[13px]/[18px] text-muted-foreground">
             {amounts === null ? (
@@ -68,7 +70,7 @@ export function StorageSettings({
               )
             ) : (
               <>
-                <span className="font-medium text-foreground">{amounts.used}</span> of{" "}
+                <span className="font-semibold text-foreground">{amounts.used}</span> of{" "}
                 {amounts.limit}
               </>
             )}
@@ -84,12 +86,15 @@ export function StorageSettings({
               aria-describedby={lineId}
               getValueLabel={() => `${amounts.used} of ${amounts.limit}`}
             />
-            <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
-              {storageLineOf(storage)}
-            </p>
+            <div className="flex items-baseline gap-4 text-[13px]/[18px] text-muted-foreground">
+              <p id={lineId} className="min-w-0 flex-1">
+                {storageLineOf(storage)}
+              </p>
+              <p className="shrink-0">{storageUsedWordsOf(storage)}</p>
+            </div>
           </>
         )}
-      </div>
+      </SettingsCard>
     </SettingsGroup>
   );
 }

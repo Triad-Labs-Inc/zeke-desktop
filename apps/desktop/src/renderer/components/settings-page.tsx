@@ -21,7 +21,7 @@ import { isSlackConnected, type SlackController } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
-import { AccountsSettings } from "./accounts.tsx";
+import { AccountsSettings } from "./accounts-settings.tsx";
 import { GeneralSettings } from "./general-settings.tsx";
 import { NotificationSettingsSection } from "./notification-settings.tsx";
 import { Notice } from "./notice.tsx";

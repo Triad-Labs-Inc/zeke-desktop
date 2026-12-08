@@ -69,3 +69,15 @@ export function findSelectedEntry(
     ? undefined
     : findWorkspaceEntry(view, selected);
 }
+
+/**
+ * The workspaces the main process sent for `accountId`. In strict
+ * account-scoped mode it may send only the active account's, so another
+ * account's list is often empty.
+ */
+export function workspacesOfAccount(
+  view: WorkspacesViewEncoded | undefined,
+  accountId: string,
+): ReadonlyArray<ListedWorkspace> {
+  return view?.accounts.find((list) => list.accountId === accountId)?.workspaces ?? [];
+}

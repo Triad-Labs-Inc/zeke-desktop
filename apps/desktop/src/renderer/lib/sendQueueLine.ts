@@ -122,6 +122,17 @@ export function waitingCountOf(
     .reduce((total, count) => total + count.waiting, 0);
 }
 
+/** Whether signing out or removing `accountId` must ask first (unsent or unchecked messages). */
+export function needsSignOutConfirm(
+  view: MessagesViewEncoded | undefined,
+  accountId: string,
+): boolean {
+  return (
+    unsentCountOf(view?.unsentCounts, accountId) > 0 ||
+    (view?.uncheckedAccounts.includes(accountId) ?? false)
+  );
+}
+
 /** The sentence a warning shows before an action that deletes `count` unsent messages. */
 export function unsentWarning(count: number, action: string): string {
   return `${messagesCount(count)} ${count === 1 ? "has" : "have"} not been sent. ${action} deletes ${count === 1 ? "it" : "them"}.`;
