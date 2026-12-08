@@ -1,6 +1,7 @@
 import type { ChannelNotify, ShownPage, UnreadViewEncoded } from "@zeke/shared";
 import { defaultChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { useEffect } from "react";
+import type { RowUnread } from "./sidebarSections.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 
 /**
@@ -95,11 +96,7 @@ export function isMutedIn(
 export function rowUnreadsIn(
   view: UnreadViewEncoded | undefined,
   workspace: WorkspaceOf,
-): (channelId: string) => {
-  readonly unreadCount: number;
-  readonly mentionCount: number;
-  readonly muted: boolean;
-} {
+): (channelId: string) => RowUnread {
   const shown = workspaceIn(view, workspace);
   const counts = new Map(shown?.channels.map((channel) => [channel.channelId, channel]));
   const muted = new Set(

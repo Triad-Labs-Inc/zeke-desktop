@@ -1,20 +1,25 @@
 import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, SearchIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { UnreadViewEncoded } from "@zeke/shared";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import { type Location, sameLocation } from "../lib/navigationHistory.ts";
+import { useRecordChannelVisits } from "../lib/quickSwitcherRecents.ts";
 import {
   type ChannelsController,
   channelsOf,
   knownChannelOf,
+  knownChannelsOf,
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
+import { badgeCountOf } from "../lib/sidebarSections.ts";
+import { rowUnreadsIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
+import { candidatesOf, loadCandidates } from "./conversations.tsx";
+import { QuickSwitcherModal } from "./quick-switcher-modal.tsx";
 import { Button } from "./ui/button.tsx";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "./ui/command.tsx";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,9 +35,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 const backKeys = "mod+[";
 const forwardKeys = "mod+]";
 const searchKeys = "mod+t";
+/** Search's second key, as other apps have it; a message box keeps it for a link. */
+const searchOtherKeys = "mod+k";
 
 /** A dialog's typed text stays where it is: no title bar key runs over one. */
 const noModalDialog = () => !modalDialogIsOpen();
+
+/**
+ * ⌘K belongs to the message box with the focus (where it adds a link via
+ * `FormattingShortcuts`) and stays out of popovers such as `LinkPopover`:
+ * ui-sdk runs the newest of two shortcuts that may both run, so Search
+ * steps aside there rather than racing it.
+ */
+const searchByOtherKeys = () =>
+  noModalDialog() &&
+  (document.activeElement?.closest('[data-link-keys], [data-slot="popover-content"]') ?? null) ===
+    null;
 
 /** What a recent place is called in the Recents list, or `undefined` once its channel is gone. */
 function recentName(
@@ -61,17 +79,24 @@ function recentName(
  * native frame, its controls start at its own edge. Then Back and
  * Forward through the workspace's history, Recents (the places visited
  * lately in the workspace), and in its middle Search, which opens the
- * quick switcher (⌘T): the way in to search. Each of them is a move of
- * `useWorkspacePage`, which closes Settings.
+ * quick switcher (⌘T or ⌘K, `QuickSwitcherModal`): the way in to search.
+ * Each of them is a move of `useWorkspacePage`, which closes Settings.
+ *
+ * `onSearchWorkspace` searches messages and files across the workspace,
+ * from the switcher; without it the switcher only jumps.
  */
 export function TitleBar({
   workspaces,
   channels,
+  unread,
   pages,
+  onSearchWorkspace,
 }: {
   workspaces: WorkspacesController;
   channels: ChannelsController;
+  unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  onSearchWorkspace?: ((query: string) => void) | undefined;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   return (
@@ -90,32 +115,257 @@ export function TitleBar({
         <WorkspaceTitleBar
           key={`${selected.accountId}/${selected.workspace.id}`}
           selected={selected}
-          shown={channelsOf(channels, selected)}
+          channels={channels}
+          unread={unread}
           pages={pages}
+          onSearchWorkspace={onSearchWorkspace}
         />
       )}
     </div>
   );
 }
 
+interface DmAttempt {
+  readonly cancelMark: number;
+  readonly startSelectedChannelId: string | null;
+  /** Non-null channel ids navigated to strictly after this attempt started, in order. */
+  readonly observedChannels: Array<string>;
+}
+
+/**
+ * Picks the channel to restore (if any) when a DM attempt settles:
+ * - Active attempt: `null` unless an external navigation (e.g. a notification click)
+ *   moved to another channel strictly after this attempt started, ignoring this DM's
+ *   own push and any earlier cancelled DM pushes.
+ * - Cancelled attempt: a newer completed DM, else the newest non-cancelled channel
+ *   observed after starting, else the channel selected before starting.
+ */
+function resolveDmRestoreTarget(
+  attempt: DmAttempt,
+  cancelled: boolean,
+  startedChannelId: string | null,
+  cancelledChannelIds: ReadonlySet<string>,
+  lastCompletedDm: string | null,
+): string | null {
+  const movedTo =
+    attempt.observedChannels.findLast(
+      (id) => id !== startedChannelId && !cancelledChannelIds.has(id),
+    ) ?? null;
+  if (!cancelled) {
+    return movedTo;
+  }
+  if (lastCompletedDm !== null && lastCompletedDm !== startedChannelId) {
+    return lastCompletedDm;
+  }
+  if (movedTo !== null) {
+    return movedTo;
+  }
+  return attempt.startSelectedChannelId !== startedChannelId
+    ? attempt.startSelectedChannelId
+    : null;
+}
+
+/**
+ * Starts a one-to-one conversation from the quick switcher while keeping the
+ * modal pending (matching `NewConversationDialog`). Tracks channel moves made
+ * strictly after each request starts so cancelled requests and late pushes never
+ * override newer navigation (channels, other DMs, or notification clicks).
+ */
+function useMessagePerson(
+  accountId: string,
+  workspaceId: string,
+  channels: ChannelsController,
+  pages: WorkspacePageController,
+  shown: WorkspaceChannels | undefined,
+  onDone: () => void,
+) {
+  const [pending, setPending] = useState(false);
+  const mounted = useRef(true);
+  const inFlight = useRef<Array<DmAttempt>>([]);
+  const cancelCount = useRef(0);
+  const lastCompletedDm = useRef<string | null>(null);
+  // Tracks cancelled DM channel ids until no DM attempts remain in flight.
+  const cancelledChannelIds = useRef(new Set<string>());
+  const latestNav = useRef({
+    location: pages.location,
+    show: pages.show,
+    shown,
+    onDone,
+  });
+  useEffect(() => {
+    // Re-armed on mount so React StrictMode's double-effect stays valid.
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const previousLocation = latestNav.current.location;
+    if (!sameLocation(pages.location, previousLocation)) {
+      const nextChannelId = pages.location.channelId;
+      if (nextChannelId !== null) {
+        for (const attempt of inFlight.current) {
+          attempt.observedChannels.push(nextChannelId);
+        }
+      }
+      // Any navigation away from the last completed DM supersedes it as restore target.
+      if (nextChannelId !== lastCompletedDm.current) {
+        lastCompletedDm.current = null;
+      }
+    }
+    latestNav.current = {
+      location: pages.location,
+      show: pages.show,
+      shown,
+      onDone,
+    };
+  });
+  const restoreChannel = (channelId: string, currentShown: WorkspaceChannels | undefined) => {
+    const unjoined = knownChannelOf(currentShown, channelId)?.isInChannel === false;
+    void channels.act(() =>
+      unjoined
+        ? window.zeke.viewChannel(accountId, workspaceId, channelId)
+        : window.zeke.selectChannel(accountId, workspaceId, channelId),
+    );
+  };
+  const cancel = () => {
+    cancelCount.current += 1;
+    setPending(false);
+  };
+  const start = (userId: string) => {
+    if (pending) {
+      return;
+    }
+    const attempt: DmAttempt = {
+      cancelMark: cancelCount.current,
+      startSelectedChannelId:
+        latestNav.current.location.channelId ?? latestNav.current.shown?.selectedChannelId ?? null,
+      observedChannels: [],
+    };
+    inFlight.current.push(attempt);
+    setPending(true);
+    void window.zeke.startConversation(accountId, workspaceId, [userId]).then(
+      (next) => {
+        inFlight.current = inFlight.current.filter((entry) => entry !== attempt);
+        const cancelled = cancelCount.current !== attempt.cancelMark;
+        if (!mounted.current) {
+          if (inFlight.current.length === 0) {
+            cancelledChannelIds.current.clear();
+          }
+          return;
+        }
+        const startedChannelId =
+          next.notice === null ? (next.workspace?.selectedChannelId ?? null) : null;
+        if (cancelled && startedChannelId !== null) {
+          cancelledChannelIds.current.add(startedChannelId);
+        }
+        const restoreId = resolveDmRestoreTarget(
+          attempt,
+          cancelled,
+          startedChannelId,
+          cancelledChannelIds.current,
+          lastCompletedDm.current,
+        );
+        const hasActiveAttempt = inFlight.current.some(
+          (entry) => cancelCount.current === entry.cancelMark,
+        );
+        // Clear only after `resolveDmRestoreTarget` has read `cancelledChannelIds`.
+        if (inFlight.current.length === 0) {
+          cancelledChannelIds.current.clear();
+        }
+        if (cancelled) {
+          if (startedChannelId !== null && !hasActiveAttempt && restoreId !== null) {
+            restoreChannel(restoreId, latestNav.current.shown);
+          }
+          return;
+        }
+        setPending(false);
+        if (restoreId !== null) {
+          latestNav.current.onDone();
+          // Main process only changed selection if the DM actually started.
+          if (startedChannelId !== null) {
+            restoreChannel(restoreId, latestNav.current.shown);
+          }
+          return;
+        }
+        if (startedChannelId !== null) {
+          lastCompletedDm.current = startedChannelId;
+        }
+        void channels
+          .act(() => Promise.resolve(next))
+          .then((opened) => {
+            if (!mounted.current || cancelCount.current !== attempt.cancelMark) {
+              return;
+            }
+            latestNav.current.onDone();
+            if (opened) {
+              latestNav.current.show("channel", startedChannelId ?? undefined);
+            }
+          });
+      },
+      (error: unknown) => {
+        inFlight.current = inFlight.current.filter((entry) => entry !== attempt);
+        const cancelled = cancelCount.current !== attempt.cancelMark;
+        if (inFlight.current.length === 0) {
+          cancelledChannelIds.current.clear();
+        }
+        if (!mounted.current || cancelled) {
+          return;
+        }
+        setPending(false);
+        latestNav.current.onDone();
+        void channels.act(() => Promise.reject(error));
+      },
+    );
+  };
+  return { pending, start, cancel };
+}
+
 /** The bar's controls for the workspace on screen, and its keys. */
 function WorkspaceTitleBar({
   selected,
-  shown,
+  channels,
+  unread,
   pages,
+  onSearchWorkspace,
 }: {
   selected: AccountWorkspace;
-  shown: WorkspaceChannels | undefined;
+  channels: ChannelsController;
+  unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  onSearchWorkspace: ((query: string) => void) | undefined;
 }) {
+  const { accountId } = selected;
+  const workspaceId = selected.workspace.id;
+  const shown = channelsOf(channels, selected);
+  const candidates = candidatesOf(channels, selected);
+  useRecordChannelVisits(accountId, workspaceId, pages.location.channelId);
   // `opening` counts the openings, so each one starts the switcher afresh.
   const [search, setSearch] = useState({ open: false, opening: 0 });
-  const openSearch = () =>
+  // Where the focus was before the switcher opened, for it to go back to.
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const closeSearch = () => setSearch((previous) => ({ ...previous, open: false }));
+  const dm = useMessagePerson(accountId, workspaceId, channels, pages, shown, closeSearch);
+  const dismissSearch = () => {
+    dm.cancel();
+    closeSearch();
+  };
+  const rowUnread = rowUnreadsIn(unread, { accountId, workspaceId });
+  const openSearch = () => {
+    if (!search.open) {
+      returnFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (shown !== undefined && (candidates === null || candidates.status === "unreachable")) {
+        void loadCandidates(channels, selected);
+      }
+    }
     setSearch((previous) =>
       previous.open ? previous : { open: true, opening: previous.opening + 1 },
     );
+  };
   const searchHint = useShortcutHint(searchKeys);
   useShortcut(searchKeys, openSearch, { when: noModalDialog });
+  useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
   useShortcut(backKeys, pages.goBack, { when: noModalDialog });
   useShortcut(forwardKeys, pages.goForward, { when: noModalDialog });
 
@@ -185,33 +435,38 @@ function WorkspaceTitleBar({
         </span>
       </button>
       <div />
-      <Dialog
+      <QuickSwitcherModal
         open={search.open}
+        opening={search.opening}
         onOpenChange={(open) => {
           if (open) openSearch();
-          else setSearch((previous) => ({ ...previous, open: false }));
+          else dismissSearch();
         }}
-      >
-        <DialogContent
-          // Typing starts at once.
-          initialFocus='[data-slot="command-input"]'
-          className="gap-3 p-3 sm:max-w-lg"
-        >
-          <DialogTitle className="sr-only">Search {selected.workspace.name}</DialogTitle>
-          <DialogDescription className="sr-only">
-            Jump to a channel or direct message.
-          </DialogDescription>
-          <QuickSwitcher
-            key={search.opening}
-            viewerId={selected.accountId}
-            shown={shown}
-            onChoose={(channelId) => {
-              setSearch((previous) => ({ ...previous, open: false }));
-              pages.openChannel(channelId);
-            }}
-          />
-        </DialogContent>
-      </Dialog>
+        returnFocus={returnFocus}
+        workspaceName={selected.workspace.name}
+        accountId={accountId}
+        workspaceId={workspaceId}
+        channels={knownChannelsOf(shown)}
+        people={candidates?.people ?? []}
+        currentChannelId={pages.location.channelId}
+        badgeOf={(channel) => badgeCountOf(channel, rowUnread(channel.id))}
+        pending={dm.pending}
+        onOpenChannel={(channelId) => {
+          dismissSearch();
+          pages.openChannel(channelId);
+        }}
+        onMessagePerson={(userId) => {
+          dm.start(userId);
+        }}
+        onSearchWorkspace={
+          onSearchWorkspace === undefined
+            ? undefined
+            : (query) => {
+                dismissSearch();
+                onSearchWorkspace(query);
+              }
+        }
+      />
     </>
   );
 }
@@ -281,55 +536,5 @@ function HistoryButton({
       </TooltipTrigger>
       <TooltipContent side="bottom">{hint}</TooltipContent>
     </Tooltip>
-  );
-}
-
-/** How many matches the quick switcher lists. */
-const switcherLimit = 8;
-
-/**
- * The quick switcher Search opens: the workspace's channels and direct
- * messages, narrowed as the person types. The arrow keys move the
- * highlight, Enter opens the highlighted match (the first one until an
- * arrow key moves), and Escape empties the field, then closes. Searching messages comes later,
- * through this same door. Mounted afresh at each opening, so it always
- * starts empty.
- */
-function QuickSwitcher({
-  viewerId,
-  shown,
-  onChoose,
-}: {
-  viewerId: string;
-  shown: WorkspaceChannels | undefined;
-  onChoose: (channelId: string) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
-  const matches = (shown?.channels ?? [])
-    .map((channel) => ({ channel, name: placeName(channel, viewerId) }))
-    .filter(({ name }) => needle === "" || name.toLowerCase().includes(needle))
-    .slice(0, switcherLimit);
-  return (
-    <Command
-      query={query}
-      onQueryChange={setQuery}
-      // Narrowed above, to keep the list's order and its limit.
-      filter={false}
-      onAction={onChoose}
-    >
-      <CommandInput
-        aria-label="Jump to a channel or person"
-        placeholder="Jump to a channel or person"
-      />
-      <CommandList aria-label="Matches">
-        {matches.map(({ channel, name }) => (
-          <CommandItem key={channel.id} value={channel.id} label={name}>
-            <span className="min-w-0 flex-1 truncate">{name}</span>
-          </CommandItem>
-        ))}
-      </CommandList>
-      <CommandEmpty>Nothing matches.</CommandEmpty>
-    </Command>
   );
 }

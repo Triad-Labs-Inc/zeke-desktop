@@ -26,6 +26,8 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  // The quick switcher's recents, kept per workspace.
+  localStorage.clear();
 });
 
 const oneAccount = { ...emptyView, accounts: [adaAccount] };
@@ -150,10 +152,18 @@ async function openSearch(
   return { dialog, field };
 }
 
+/** The rows' words, a channel's `#` included and a person's initial (their avatar) left out. */
 const matchNames = (dialog: HTMLElement) =>
   within(within(dialog).getByRole("listbox", { name: "Matches" }))
     .queryAllByRole("option")
-    .map((option) => option.textContent);
+    .map((option) => {
+      const words = option.cloneNode(true);
+      if (!(words instanceof HTMLElement)) {
+        return null;
+      }
+      for (const avatar of words.querySelectorAll('[data-slot="avatar"]')) avatar.remove();
+      return words.textContent;
+    });
 
 async function openRecents(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Recents" }));
@@ -455,7 +465,7 @@ describe("Search", () => {
     );
   });
 
-  it("opens with Ctrl+T, lists people too, and closes with Escape once the field is empty", async () => {
+  it("opens with Ctrl+T, lists people too, and closes with Escape, typed text and all", async () => {
     renderEngine();
     const user = userEvent.setup();
     await screen.findByRole("button", { name: "Search Analytical Engine" });
@@ -464,10 +474,6 @@ describe("Search", () => {
     const field = within(dialog).getByRole<HTMLInputElement>("combobox");
     await user.type(field, "grace");
     expect(within(dialog).getByRole("option", { name: "Grace Hopper" })).toBeTruthy();
-    // Escape empties the field first, then closes.
-    await user.keyboard("{Escape}");
-    expect(field.value).toBe("");
-    expect(screen.getByRole("dialog", { name: "Search Analytical Engine" })).toBeTruthy();
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Search Analytical Engine" })).toBeNull(),
@@ -479,8 +485,9 @@ describe("Search", () => {
     const user = userEvent.setup();
     await waitFor(() => expect(currentChannel()).toBe("general"));
     const { dialog } = await openSearch(user);
-    expect(matchNames(dialog)).toEqual(["#general", "#design", "#ideas", "Grace Hopper"]);
-    await user.keyboard("{ArrowDown}{ArrowDown}");
+    // Nothing visited yet but the channel on screen: the rest of the workspace.
+    expect(matchNames(dialog)).toEqual(["#design", "#ideas", "Grace Hopper"]);
+    await user.keyboard("{ArrowDown}");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(currentChannel()).toBe("ideas"));
     expect(selectedIds(zeke)).toEqual(["c-ideas"]);
@@ -493,16 +500,16 @@ describe("Search", () => {
     await user.type(field, "des");
     expect(matchNames(dialog)).toEqual(["#design"]);
     // Closed with the text still in it.
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Search Analytical Engine" })).toBeNull(),
     );
 
     ({ field, dialog } = await openSearch(user));
     expect(field).toHaveProperty("value", "");
-    expect(matchNames(dialog)).toHaveLength(4);
+    expect(matchNames(dialog)).toHaveLength(3);
     await user.type(field, "gra");
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Search Analytical Engine" })).toBeNull(),
     );
@@ -513,6 +520,7 @@ describe("Search", () => {
     });
     ({ field, dialog } = await openSearch(user, "Compilers"));
     expect(field).toHaveProperty("value", "");
+    await user.type(field, "lex");
     expect(matchNames(dialog)).toEqual(["#lexers"]);
   });
 

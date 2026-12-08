@@ -302,6 +302,8 @@ describe("The link box", () => {
     await write(box, "read the docs", 9, 13);
     shortcut(box, "k");
     const dialog = await screen.findByRole("dialog", { name: "Add a link" });
+    // The title bar's Ctrl+K (Search) steps aside in the message box.
+    expect(screen.queryByRole("dialog", { name: /^Search / })).toBeNull();
     const address = within(dialog).getByRole("textbox", { name: "Link address" });
     await userEvent.type(address, "javascript:alert(1){Enter}");
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
