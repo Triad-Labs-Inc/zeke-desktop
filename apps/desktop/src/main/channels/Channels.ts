@@ -9,6 +9,7 @@ import {
   channelNameRule,
   ChannelNotFound,
   type ChannelsView,
+  type ChannelView,
   type ChannelVisibility,
   InvalidWorkspaceRequest,
   MemberNotFound,
@@ -52,6 +53,7 @@ import {
   bumpConversation,
   type ChannelOnScreen,
   channelNameOf,
+  channelOf,
   channelOnScreen,
   channelsForView,
   type ChannelsLoadOutcome,
@@ -64,7 +66,6 @@ import {
   fromChannel,
   fromChannelList,
   fromConversation,
-  hideConversationHere,
   isConversation,
   isOnScreen,
   isTarget,
@@ -74,17 +75,30 @@ import {
   removeChannel,
   replaceChannel,
   setChannels,
-  setFavoriteHere,
   setPeople,
   type StartedChannelsLoad,
   savedEntryPreview,
   startBrowseLoad,
   startCandidatesLoad,
-  startHide,
   startLoad,
   startPeopleLoad,
   unlistedIdsOfState,
 } from "./channelLists.ts";
+import {
+  applyChannelFieldOptimistically,
+  channelFieldPatch,
+  finishHide,
+  joinChannelHere,
+  leaveChannelHere,
+  restoreFavoriteIfUnchanged,
+  restoreJoinedChannel,
+  restoreLeftChannel,
+  revertChannelFieldIfUnchanged,
+  rollbackHide,
+  setFavoriteHere,
+  setFavoriteOptimistically,
+  startHide,
+} from "./optimisticChannels.ts";
 import {
   adoptViewedChannel,
   isListed,
@@ -211,6 +225,10 @@ const noticeFor = (failure: ChannelsCallFailure, words: RefusalWords) => {
   return failure instanceof ServerUnreachable ? words.unreachable : notices.unreachable;
 };
 
+/** Whether `failure` means the channel or workspace itself is gone (so optimistic rollback is skipped). */
+const isGoneFailure = (failure: ChannelsCallFailure) =>
+  failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound;
+
 /**
  * Whether a refusal sent with `session` is about the workspace on
  * screen: the one loaded with that token, or with none while the
@@ -298,7 +316,10 @@ const makeChannels = Effect.gen(function* () {
   const channelGone = (
     session: SignedInSession,
     channelId: string,
-    options: { readonly quiet: boolean } = { quiet: false },
+    options: {
+      readonly quiet: boolean;
+      readonly place?: ReturnType<typeof placeNameOf>;
+    } = { quiet: false },
   ) =>
     Effect.gen(function* () {
       if (!(yield* isCurrentSession(accounts, session))) {
@@ -310,7 +331,10 @@ const makeChannels = Effect.gen(function* () {
           [current.target, load] as const,
           options.quiet
             ? removed
-            : { ...removed, notice: notices.channelGone(placeNameOf(current, channelId)) },
+            : {
+                ...removed,
+                notice: notices.channelGone(options.place ?? placeNameOf(current, channelId)),
+              },
         ];
       });
       if (target !== undefined) {
@@ -323,22 +347,24 @@ const makeChannels = Effect.gen(function* () {
     });
 
   /**
-   * Saves the person's channels in the cache, when the list on screen is
-   * what the server answered last: after a load, a join or a leave.
+   * Saves `snapshot`'s channels in the cache when it holds a server-confirmed
+   * loaded list: after a load that actually applied, a join, or a leave.
    */
-  const saveToCache = Effect.gen(function* () {
-    const current = yield* Ref.get(state);
-    const { target, status, channels, hiddenConversations } = current;
-    if (target !== undefined && status === "loaded") {
-      yield* cache.saveChannels(
-        target.accountId,
-        target.workspaceId,
-        channels,
-        unlistedIdsOfState(current),
-        hiddenConversations,
-      );
+  const saveStateToCache = (snapshot: ChannelsState) => {
+    const { target, status, channels, hiddenConversations } = snapshot;
+    if (target === undefined || status !== "loaded") {
+      return Effect.void;
     }
-  });
+    return cache.saveChannels(
+      target.accountId,
+      target.workspaceId,
+      channels,
+      unlistedIdsOfState(snapshot),
+      hiddenConversations,
+    );
+  };
+
+  const saveToCache = Effect.flatMap(Ref.get(state), saveStateToCache);
 
   /**
    * What every failed load does besides recording it: a workspace or
@@ -374,7 +400,8 @@ const makeChannels = Effect.gen(function* () {
 
   /**
    * Runs one load: sends `call`, then records its answer with `finish`
-   * while it is still the latest load of its list.
+   * while it is still the latest load of its list. Returns the applied state
+   * when `finish` recorded a loaded answer, or `undefined` if failed or stale.
    */
   const runAnyLoad = <Loaded>(
     what: string,
@@ -386,14 +413,14 @@ const makeChannels = Effect.gen(function* () {
       outcome: ChannelsLoadOutcome<Loaded>,
     ) => ChannelsState,
     channelId?: string,
-  ): Effect.Effect<void> =>
+  ): Effect.Effect<ChannelsState | undefined> =>
     Effect.gen(function* () {
       const answer = yield* call.pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* updateState((current) =>
-          finish(current, load.load, { kind: "loaded", ...answer.success }),
-        );
-        return;
+        return yield* modifyState((current) => {
+          const next = finish(current, load.load, { kind: "loaded", ...answer.success });
+          return [next === current ? undefined : next, next] as const;
+        });
       }
       yield* Effect.logWarning(`Loading ${what} failed: ${describeFailure(answer.failure)}`);
       const finished = yield* modifyState((current) => {
@@ -401,6 +428,7 @@ const makeChannels = Effect.gen(function* () {
         return [next === current ? undefined : next, next] as const;
       });
       yield* loadFailed(load, answer.failure, finished, channelId);
+      return undefined;
     });
 
   /**
@@ -418,27 +446,30 @@ const makeChannels = Effect.gen(function* () {
   }).pipe(Semaphore.withPermit(writeLock));
 
   const runLoad = (load: StartedChannelsLoad): Effect.Effect<void> =>
-    runAnyLoad(
-      "channels",
-      load,
-      server
-        .listChannels(load.token, load.workspaceId)
-        .pipe(Effect.map((answer) => fromChannelList(answer, load.accountId))),
-      finishLoad,
-    ).pipe(
-      Effect.andThen(saveToCache),
-      Effect.andThen(adoptViewed),
+    Effect.gen(function* () {
+      const applied = yield* runAnyLoad(
+        "channels",
+        load,
+        server
+          .listChannels(load.token, load.workspaceId)
+          .pipe(Effect.map((answer) => fromChannelList(answer, load.accountId))),
+        finishLoad,
+      );
+      // Only persist and follow up when this load actually landed; a stale load
+      // dropped by an optimistic action must never write unconfirmed optimistic
+      // state to the SQLite cache or re-fire a bump reload mid-flight.
+      if (applied === undefined) {
+        return;
+      }
+      yield* saveStateToCache(applied);
+      yield* adoptViewed;
       // A conversation moved while this load was out: one more load, so
       // the server's order wins over an answer older than the move.
-      Effect.andThen(
-        Effect.gen(function* () {
-          const again = yield* modifyState(loadAgainAfterBump);
-          if (again !== undefined) {
-            yield* runLoad(again);
-          }
-        }),
-      ),
-    );
+      const again = yield* modifyState(loadAgainAfterBump);
+      if (again !== undefined) {
+        yield* runLoad(again);
+      }
+    });
 
   /** Loads the person's channels again, and waits for the answer. */
   const reload = Effect.gen(function* () {
@@ -578,7 +609,10 @@ const makeChannels = Effect.gen(function* () {
     session: SignedInSession,
     workspaceId: string,
     channelId: string,
-    options?: { readonly quiet: boolean },
+    options?: {
+      readonly quiet: boolean;
+      readonly place?: ReturnType<typeof placeNameOf>;
+    },
   ) =>
     Effect.gen(function* () {
       if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
@@ -621,6 +655,7 @@ const makeChannels = Effect.gen(function* () {
     channelId: string | undefined,
     failure: ChannelsCallFailure,
     words: RefusalWords,
+    place?: ReturnType<typeof placeNameOf>,
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`A channels action failed: ${describeFailure(failure)}`);
@@ -633,7 +668,7 @@ const makeChannels = Effect.gen(function* () {
         return;
       }
       if (failure instanceof ChannelNotFound && channelId !== undefined) {
-        yield* channelRefused(session, workspaceId, channelId);
+        yield* channelRefused(session, workspaceId, channelId, { quiet: false, place });
         return;
       }
       if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
@@ -663,6 +698,12 @@ const makeChannels = Effect.gen(function* () {
         if (!isTarget(afterReload, workspaceId, session.token)) {
           return;
         }
+        if (afterReload.browse !== null || afterReload.viewedChannel !== null) {
+          yield* reloadPublic;
+          if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+            return;
+          }
+        }
         if (channelId !== undefined && afterReload.people?.channelId === channelId) {
           yield* reloadPeople(channelId);
           if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
@@ -675,11 +716,28 @@ const makeChannels = Effect.gen(function* () {
 
   /**
    * Sends one call of an action on the workspace on screen with the
-   * account's token, and answers the session and the server's answer; or
-   * shows the refusal in `words` and answers nothing. `channelId` is the
-   * channel it acts on, taken out of the list if the server says it is not
-   * there. The caller clears the notice first.
+   * account's token, reporting any refusal through `actionFailed` and
+   * returning the full `Result` so optimistic callers know whether the
+   * target is gone (`ChannelNotFound` / `WorkspaceNotFound`) before rolling
+   * back. The caller clears the notice first.
    */
+  const callForResult = <A>(
+    session: SignedInSession,
+    workspaceId: string,
+    channelId: string | undefined,
+    call: (token: string) => Effect.Effect<A, ChannelsCallFailure>,
+    words: RefusalWords,
+    place?: ReturnType<typeof placeNameOf>,
+  ): Effect.Effect<Result.Result<A, ChannelsCallFailure>> =>
+    Effect.gen(function* () {
+      const answer = yield* call(session.token).pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* actionFailed(session, workspaceId, channelId, answer.failure, words, place);
+      }
+      return answer;
+    });
+
+  /** {@link callForResult} as an `Option` for callers that do not inspect the failure. */
   const callFor = <A>(
     session: SignedInSession,
     workspaceId: string,
@@ -687,13 +745,88 @@ const makeChannels = Effect.gen(function* () {
     call: (token: string) => Effect.Effect<A, ChannelsCallFailure>,
     words: RefusalWords,
   ): Effect.Effect<Option.Option<A>> =>
+    Effect.map(callForResult(session, workspaceId, channelId, call, words), (answer) =>
+      Result.isSuccess(answer) ? Option.some(answer.success) : Option.none(),
+    );
+
+  /**
+   * Runs one optimistic action on `channelId` of the workspace on screen:
+   * clears the notice, resolves the session, atomically captures `prePlace`
+   * and applies `preview` (recording `listVersion` and whether an in-flight
+   * load was dropped), sends `call`, rolls back on non-gone failure (restarting
+   * a dropped load if the workspace would otherwise stay stranded in `loading`),
+   * or invokes `succeeded` on confirmation.
+   */
+  const actOptimistic = <A, R>(options: {
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly channelId: string;
+    readonly preview: (latest: ChannelsState) => readonly [R | undefined, ChannelsState];
+    readonly call: (token: string) => Effect.Effect<A, ChannelsCallFailure>;
+    readonly rollback: (
+      latest: ChannelsState,
+      saved: R,
+      versions: { readonly listVersion: number; readonly channelVersion: number },
+    ) => ChannelsState;
+    readonly succeeded: (session: SignedInSession, answer: A) => Effect.Effect<void>;
+    readonly words?: RefusalWords;
+  }) =>
     Effect.gen(function* () {
-      const answer = yield* call(session.token).pipe(Effect.result);
-      if (Result.isFailure(answer)) {
-        yield* actionFailed(session, workspaceId, channelId, answer.failure, words);
-        return Option.none();
+      const { accountId, workspaceId, channelId, preview, call, rollback, succeeded, words } =
+        options;
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
       }
-      return Option.some(answer.success);
+      const optimistic = yield* modifyState((latest) => {
+        if (!isTarget(latest, workspaceId, session.token)) {
+          return [undefined, latest] as const;
+        }
+        const prePlace = placeNameOf(latest, channelId);
+        const [saved, next] = preview(latest);
+        return [
+          {
+            saved,
+            prePlace,
+            versions: {
+              listVersion: next.listVersion,
+              channelVersion: next.channelVersions.get(channelId) ?? 0,
+            },
+          },
+          next,
+        ] as const;
+      });
+      const answer = yield* callForResult(
+        session,
+        workspaceId,
+        channelId,
+        call,
+        words ?? channelWords(),
+        optimistic?.prePlace,
+      );
+      if (Result.isFailure(answer)) {
+        if (optimistic !== undefined && !isGoneFailure(answer.failure)) {
+          const started = yield* modifyState((latest) => {
+            if (!isTarget(latest, workspaceId, session.token)) {
+              return [undefined, latest] as const;
+            }
+            const restored =
+              optimistic.saved === undefined
+                ? latest
+                : rollback(latest, optimistic.saved, optimistic.versions);
+            if (restored.load === undefined && restored.status === "loading") {
+              return startLoad(restored);
+            }
+            return [undefined, restored] as const;
+          });
+          if (started !== undefined) {
+            yield* runLoad(started);
+          }
+        }
+        return;
+      }
+      yield* succeeded(session, answer.success);
     });
 
   /**
@@ -933,7 +1066,9 @@ const makeChannels = Effect.gen(function* () {
 
   /**
    * A change to one channel the server answers with the channel (a rename,
-   * its description, archiving it), put into the lists in its place.
+   * its description, archiving it): applies a field-scoped optimistic patch at
+   * once, reconciles with the server's answer on success, and reverts only the
+   * patched field on refusal (preserving concurrent edits to other fields).
    * Never for a conversation.
    */
   const changeChannel = (
@@ -941,24 +1076,42 @@ const makeChannels = Effect.gen(function* () {
     workspaceId: string,
     channelId: string,
     call: (token: string) => Effect.Effect<Channel, ChannelsCallFailure>,
-    words?: RefusalWords,
+    options: {
+      readonly patchFor: (channel: ChannelView) => ReturnType<typeof channelFieldPatch> | undefined;
+      readonly words?: RefusalWords;
+    },
   ) =>
     channelAction(
       workspaceId,
       channelId,
-      act(
+      actOptimistic({
         accountId,
         workspaceId,
         channelId,
+        ...(options.words === undefined ? {} : { words: options.words }),
+        preview: (latest) => {
+          const before = channelOf(latest, channelId);
+          if (before === undefined || before.conversation !== null) {
+            return [undefined, latest] as const;
+          }
+          const patch = options.patchFor(before);
+          if (patch === undefined) {
+            return [undefined, latest] as const;
+          }
+          return [patch, applyChannelFieldOptimistically(latest, channelId, patch)] as const;
+        },
         call,
-        (session, channel: Channel) =>
+        rollback: (latest, patch, versions) =>
+          latest.listVersion === versions.listVersion
+            ? revertChannelFieldIfUnchanged(latest, channelId, patch)
+            : latest,
+        succeeded: (session, channel) =>
           Effect.gen(function* () {
             if (yield* applyAnswer(session, workspaceId, fromChannel(channel), replaceChannel)) {
               yield* reload;
             }
           }),
-        words,
-      ),
+      }),
     );
 
   const rename = (accountId: string, workspaceId: string, channelId: string, name: string) =>
@@ -967,7 +1120,13 @@ const makeChannels = Effect.gen(function* () {
       workspaceId,
       channelId,
       (token) => server.renameChannel(token, workspaceId, channelId, name),
-      channelWords(notices.invalidName),
+      {
+        patchFor: (channel) =>
+          channel.name === name
+            ? undefined
+            : channelFieldPatch(channel, { kind: "name", value: name }),
+        words: channelWords(notices.invalidName),
+      },
     );
 
   const setDescription = (
@@ -975,17 +1134,23 @@ const makeChannels = Effect.gen(function* () {
     workspaceId: string,
     channelId: string,
     description: string | null,
-  ) =>
-    changeChannel(accountId, workspaceId, channelId, (token) =>
-      // Trimmed, blank as none, as `create` sends it: the request's schema
-      // refuses spaces around it.
-      server.setChannelDescription(
-        token,
-        workspaceId,
-        channelId,
-        normalizeChannelDescription(description),
-      ),
+  ) => {
+    // Trimmed, blank as none, as `create` sends it: the request's schema
+    // refuses spaces around it.
+    const saved = normalizeChannelDescription(description);
+    return changeChannel(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.setChannelDescription(token, workspaceId, channelId, saved),
+      {
+        patchFor: (channel) =>
+          (channel.description ?? null) === saved
+            ? undefined
+            : channelFieldPatch(channel, { kind: "description", value: saved }),
+      },
     );
+  };
 
   const setArchived = (
     accountId: string,
@@ -993,9 +1158,26 @@ const makeChannels = Effect.gen(function* () {
     channelId: string,
     archived: boolean,
   ) =>
-    changeChannel(accountId, workspaceId, channelId, (token) =>
-      server.setChannelArchived(token, workspaceId, channelId, archived),
-    );
+    Effect.gen(function* () {
+      const now = archived ? yield* DateTime.now : null;
+      yield* changeChannel(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.setChannelArchived(token, workspaceId, channelId, archived),
+        {
+          patchFor: (channel) => {
+            if (channel.isGeneral && archived) {
+              return undefined;
+            }
+            const alreadyArchived = channel.archivedAt !== undefined && channel.archivedAt !== null;
+            return alreadyArchived === archived
+              ? undefined
+              : channelFieldPatch(channel, { kind: "archivedAt", value: now });
+          },
+        },
+      );
+    });
 
   /**
    * Sets a channel's own choice of how long it keeps messages, or `null`
@@ -1060,37 +1242,70 @@ const makeChannels = Effect.gen(function* () {
     channelAction(
       workspaceId,
       channelId,
-      act(
+      actOptimistic({
         accountId,
         workspaceId,
         channelId,
-        (token) => server.joinChannel(token, workspaceId, channelId),
-        (session, answer) =>
+        preview: (latest) => {
+          if (isListed(latest, channelId)) {
+            return [undefined, latest] as const;
+          }
+          const candidate =
+            latest.browse?.channels.find((channel) => channel.id === channelId) ??
+            (latest.viewedChannel?.id === channelId ? latest.viewedChannel : undefined);
+          if (
+            candidate === undefined ||
+            candidate.conversation !== null ||
+            (candidate.archivedAt !== undefined && candidate.archivedAt !== null)
+          ) {
+            return [undefined, latest] as const;
+          }
+          return joinChannelHere(latest, accountId, workspaceId, candidate);
+        },
+        call: (token) => server.joinChannel(token, workspaceId, channelId),
+        rollback: (latest, snapshot, versions) =>
+          latest.listVersion === versions.listVersion &&
+          (latest.channelVersions.get(channelId) ?? 0) === versions.channelVersion
+            ? restoreJoinedChannel(latest, snapshot)
+            : latest,
+        succeeded: (session, answer) =>
           Effect.gen(function* () {
             if (yield* applyList(session, workspaceId, answer)) {
               yield* saveToCache;
               yield* remember(accountId, workspaceId, channelId);
             }
           }),
-      ),
+      }),
     );
 
   const leave = (accountId: string, workspaceId: string, channelId: string) =>
     channelAction(
       workspaceId,
       channelId,
-      act(
+      actOptimistic({
         accountId,
         workspaceId,
         channelId,
-        (token) => server.leaveChannel(token, workspaceId, channelId),
+        preview: (latest) => {
+          const before = latest.channels.find((candidate) => candidate.id === channelId);
+          if (before === undefined || before.conversation !== null || before.isGeneral) {
+            return [undefined, latest] as const;
+          }
+          return [before, leaveChannelHere(latest, channelId)] as const;
+        },
+        call: (token) => server.leaveChannel(token, workspaceId, channelId),
+        rollback: (latest, before, versions) =>
+          latest.listVersion === versions.listVersion &&
+          (latest.channelVersions.get(channelId) ?? 0) === versions.channelVersion
+            ? restoreLeftChannel(latest, before)
+            : latest,
         // The answer no longer lists the channel, so the selection moves on
         // by itself, and saving it takes the channel's messages out of the
         // cache. Browse still lists a public one; it loads again when it
         // next opens. The person chose to leave, after the window warned
         // them, so what they wrote there and the server never saved goes
         // too (removed by someone else, it would stay).
-        (session, answer) =>
+        succeeded: (session, answer) =>
           Effect.gen(function* () {
             if (yield* isCurrentSession(accounts, session)) {
               yield* cache.deleteUnsentOf(accountId, workspaceId, channelId);
@@ -1101,7 +1316,7 @@ const makeChannels = Effect.gen(function* () {
               yield* cache.forgetChannel({ accountId, workspaceId, channelId });
             }
           }),
-      ),
+      }),
     );
 
   const loadPeople = (accountId: string, workspaceId: string, channelId: string) =>
@@ -1322,37 +1537,45 @@ const makeChannels = Effect.gen(function* () {
         );
         return;
       }
-      // Its unsent messages need no care here (see `withChannelList`).
-      // With an entry, the server lists it as unlisted from now on, so
-      // they keep waiting and are sent by themselves, which brings it
-      // back. Hidden while still empty, it is in neither list, so the next
-      // load marks them gone, and they wait in "Messages not sent".
-      // Nothing the window shows: no need to tell it.
-      yield* Ref.update(state, (latest) => startHide(latest, channelId));
-      yield* act(
-        accountId,
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      // Capture prePlace and droppedLoad atomically with the optimistic hide
+      // so ChannelNotFound notices name the conversation and failed hides
+      // restart any dropped loading-state fetch.
+      const meta = yield* modifyState((latest) => {
+        if (!isTarget(latest, workspaceId, session.token)) {
+          return [undefined, latest] as const;
+        }
+        const prePlace = placeNameOf(latest, channelId);
+        const next = startHide(latest, channelId);
+        const droppedLoad = latest.load !== undefined && next.load === undefined;
+        return [{ prePlace, droppedLoad }, next] as const;
+      });
+      const answer = yield* callForResult(
+        session,
         workspaceId,
         channelId,
         (token) => server.hideConversation(token, workspaceId, channelId),
-        // Out of the list here at once, so the selection moves on by
-        // itself, as after leaving a channel, unless a list or a newer
-        // entry arrived while the hide was out (a message may have brought
-        // the conversation back). Either way the server's list comes from
-        // an ordinary load, which drops a late answer, and whose save
-        // takes the conversation's messages out of the cache.
-        (session) =>
-          Effect.gen(function* () {
-            const started = yield* modifyState((latest) =>
-              isTarget(latest, workspaceId, session.token)
-                ? hideConversationHere(latest, channelId)
-                : ([undefined, latest] as const),
-            );
-            if (started !== undefined) {
-              yield* runLoad(started);
-            }
-          }),
         conversationWords,
+        meta?.prePlace,
       );
+      const started = yield* modifyState((latest) => {
+        if (!isTarget(latest, workspaceId, session.token)) {
+          return [undefined, latest] as const;
+        }
+        return Result.isSuccess(answer)
+          ? finishHide(latest, channelId)
+          : rollbackHide(
+              latest,
+              channelId,
+              (meta?.droppedLoad ?? false) || latest.status === "loading",
+            );
+      });
+      if (started !== undefined) {
+        yield* runLoad(started);
+      }
     });
 
   const setFavorite = (
@@ -1362,44 +1585,38 @@ const makeChannels = Effect.gen(function* () {
     favorite: boolean,
   ) =>
     Effect.gen(function* () {
-      yield* setNotice(null);
       const current = yield* Ref.get(state);
       const channel = current.channels.find((candidate) => candidate.id === channelId);
       if (!isOnScreen(current, accountId, workspaceId) || channel === undefined) {
+        yield* setNotice(null);
         yield* Effect.logWarning(
           "The window asked to star a channel that is not in the list on screen; nothing was done.",
         );
         return;
       }
-      const before = channel.isFavorite === true;
-      const session = yield* sessionFor(accountId, workspaceId);
-      if (session === undefined) {
-        return;
-      }
-      // Shown at once; put back below if the server refuses.
-      yield* updateState((latest) => setFavoriteHere(latest, channelId, favorite));
-      const answer = yield* callFor(
-        session,
+      yield* actOptimistic({
+        accountId,
         workspaceId,
         channelId,
-        (token) => server.setChannelFavorite(token, workspaceId, channelId, favorite),
-        channelWords(),
-      );
-      if (Option.isNone(answer)) {
-        yield* applyAnswer(session, workspaceId, before, (latest, stored) =>
-          setFavoriteHere(latest, channelId, stored),
-        );
-        return;
-      }
-      if (
-        yield* applyAnswer(session, workspaceId, answer.value, (latest, saved) =>
-          setFavoriteHere(latest, saved.channelId, saved.favorite),
-        )
-      ) {
-        // A load sent before the star could answer without it: this one
-        // replaces it, and saves the list in the cache.
-        yield* reload;
-      }
+        preview: (latest) => setFavoriteOptimistically(latest, channelId, favorite),
+        call: (token) => server.setChannelFavorite(token, workspaceId, channelId, favorite),
+        rollback: (latest, before, versions) =>
+          latest.listVersion === versions.listVersion
+            ? restoreFavoriteIfUnchanged(latest, channelId, favorite, before)
+            : latest,
+        succeeded: (session, saved) =>
+          Effect.gen(function* () {
+            if (
+              yield* applyAnswer(session, workspaceId, saved, (latest, stored) =>
+                setFavoriteHere(latest, stored.channelId, stored.favorite),
+              )
+            ) {
+              // A load sent before the star could answer without it: this one
+              // replaces it, and saves the list in the cache.
+              yield* reload;
+            }
+          }),
+      });
     });
 
   const loadConversationCandidates = (accountId: string, workspaceId: string) =>

@@ -176,12 +176,29 @@ export interface ChannelsState {
    */
   readonly bumpedDuringLoad: boolean;
   /**
-   * The conversations whose hide is out and whose place has not changed
-   * since it was sent: no list was put in place, and no newer entry moved
-   * them. Only these leave the list when the hide is answered
-   * ({@link hideConversationHere}).
+   * The conversations whose optimistic hide is in flight, mapped to their
+   * pre-hide snapshot so a refused hide can restore them cleanly. A whole
+   * list put in place, a newer message bump, a re-open, or a removal clears
+   * the entry so stale rollbacks never undo newer server state.
    */
-  readonly hidesOut: ReadonlySet<string>;
+  readonly hidesOut: ReadonlyMap<string, ChannelView>;
+  /**
+   * Whether a completed hide deferred its post-hide reload because another
+   * hide was still in flight; cleared once the last in-flight hide settles.
+   */
+  readonly needsReloadAfterHide: boolean;
+  /**
+   * Monotonic counter incremented each time an authoritative list replaces
+   * `channels` (`finishLoad` loaded, `setChannels`, `followSelection`).
+   */
+  readonly listVersion: number;
+  /**
+   * Per-channel optimistic membership version (`join`, `leave`, `removeChannel`),
+   * cleared whenever an authoritative whole list increments `listVersion`. Keeps
+   * overlapping optimistic joins/leaves on distinct channels from blocking each
+   * other's rollback while still rejecting stale rollbacks on the same channel.
+   */
+  readonly channelVersions: ReadonlyMap<string, number>;
   /** The number of the channel list's load still out, if any. */
   readonly load: number | undefined;
   /** The number of the last load of any list, to number the next one. */
@@ -208,7 +225,10 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   unlistedIds: [],
   conversationSequences: new Map(),
   bumpedDuringLoad: false,
-  hidesOut: new Set(),
+  hidesOut: new Map(),
+  needsReloadAfterHide: false,
+  listVersion: 0,
+  channelVersions: new Map(),
   load: undefined,
   lastLoad: 0,
   people: null,
@@ -323,7 +343,13 @@ export const followSelection = (
   cached: ReadonlyArray<ChannelView>,
   cachedHidden: ReadonlyArray<ChannelView> = [],
 ): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
-  const empty = { ...noChannels(state.remembered), lastLoad: state.lastLoad };
+  const empty = {
+    ...noChannels(state.remembered),
+    lastLoad: state.lastLoad,
+    // Monotonic across workspace switches so a stale failure from a prior visit
+    // can never match a fresh load's listVersion after switching back.
+    listVersion: state.listVersion + 1,
+  };
   if (selection === null) {
     return [undefined, empty];
   }
@@ -417,8 +443,21 @@ export const finishLoad = (
           outcome.list,
           outcome.hiddenConversations,
         ),
+        browse:
+          state.browse === null
+            ? null
+            : {
+                ...state.browse,
+                channels: state.browse.channels.map(
+                  (candidate) =>
+                    outcome.list.find((channel) => channel.id === candidate.id) ?? candidate,
+                ),
+              },
         conversationSequences: new Map(),
-        hidesOut: new Set(),
+        hidesOut: new Map(),
+        needsReloadAfterHide: false,
+        listVersion: state.listVersion + 1,
+        channelVersions: new Map(),
         load: undefined,
       }
     : { ...state, status: "unreachable", load: undefined, bumpedDuringLoad: false };
@@ -609,7 +648,10 @@ export const setChannels = (
   hiddenConversations,
   unlistedIds,
   conversationSequences: new Map(),
-  hidesOut: new Set(),
+  hidesOut: new Map(),
+  needsReloadAfterHide: false,
+  listVersion: state.listVersion + 1,
+  channelVersions: new Map(),
   load: undefined,
   viewedChannel: viewedAfterList(state.viewedChannel, channels, hiddenConversations),
   browse:
@@ -633,7 +675,7 @@ const newestEntryOf = (entry: ChannelView) =>
  * The hidden conversations with `conversation` among them, newest entry
  * first, as the server orders them (an empty one, which has none, last).
  */
-const withHiddenConversation = (
+export const withHiddenConversation = (
   hiddenConversations: ReadonlyArray<ChannelView>,
   conversation: ChannelView,
 ) =>
@@ -641,6 +683,34 @@ const withHiddenConversation = (
     ...hiddenConversations.filter((candidate) => candidate.id !== conversation.id),
     conversation,
   ].toSorted((left, right) => newestEntryOf(right) - newestEntryOf(left));
+
+/** `hidesOut` without `channelId`; returns the same map when absent. */
+export const withoutHideOut = (
+  hidesOut: ReadonlyMap<string, ChannelView>,
+  channelId: string,
+): ReadonlyMap<string, ChannelView> => {
+  if (!hidesOut.has(channelId)) {
+    return hidesOut;
+  }
+  const next = new Map(hidesOut);
+  next.delete(channelId);
+  return next;
+};
+
+/** Updates a single channel in `browse`, if `browse` is loaded. */
+export const updateBrowseChannel = (
+  browse: PublicChannels | null,
+  channelId: string,
+  update: (channel: ChannelView) => ChannelView,
+): PublicChannels | null =>
+  browse === null
+    ? null
+    : {
+        ...browse,
+        channels: browse.channels.map((candidate) =>
+          candidate.id === channelId ? update(candidate) : candidate,
+        ),
+      };
 
 /** The hidden conversations without `channelId`: it is in the list now. */
 const withoutHidden = (state: ChannelsState, channelId: string) =>
@@ -679,6 +749,7 @@ export const addConversation = (state: ChannelsState, conversation: ChannelView)
         ? [...channels, conversation, ...notes, ...rest]
         : [...channels, ...notes, conversation, ...rest],
     hiddenConversations: withoutHidden(state, conversation.id),
+    hidesOut: withoutHideOut(state.hidesOut, conversation.id),
   };
 };
 
@@ -689,78 +760,8 @@ export const replaceChannel = (state: ChannelsState, channel: ChannelView): Chan
     state.channels.map((candidate) => (candidate.id === channel.id ? channel : candidate)),
   ),
   viewedChannel: freshViewedChannel(state.viewedChannel, [channel]),
-  browse:
-    state.browse === null
-      ? null
-      : {
-          ...state.browse,
-          channels: state.browse.channels.map((candidate) =>
-            candidate.id === channel.id ? channel : candidate,
-          ),
-        },
+  browse: updateBrowseChannel(state.browse, channel.id, () => channel),
 });
-
-/**
- * Marks `channelId` of the person's list starred (`favorite`) or not, as
- * the person asked or the server answered; the same state when it already
- * is, or when the list lacks it. Nothing else moves: Favorites is the
- * window's grouping of the same list.
- */
-export const setFavoriteHere = (
-  state: ChannelsState,
-  channelId: string,
-  favorite: boolean,
-): ChannelsState => {
-  const channel = state.channels.find((candidate) => candidate.id === channelId);
-  if (channel === undefined || (channel.isFavorite === true) === favorite) {
-    return state;
-  }
-  return {
-    ...state,
-    channels: state.channels.map((candidate) =>
-      candidate.id === channelId ? { ...candidate, isFavorite: favorite } : candidate,
-    ),
-  };
-};
-
-/** The person asked to hide `channelId`: its hide is out (see {@link ChannelsState.hidesOut}). */
-export const startHide = (state: ChannelsState, channelId: string): ChannelsState => ({
-  ...state,
-  hidesOut: new Set([...state.hidesOut, channelId]),
-});
-
-/**
- * The server answered the hide of `channelId`. When nothing moved it
- * while the hide was out (it is still in `hidesOut`), it leaves the list
- * at once, so the selection moves on, and joins the hidden ones, so the
- * DMs list still shows it and what the cache saves meanwhile keeps its
- * unsent messages waiting. When
- * a list was put in place, or a newer entry moved it, meanwhile, the
- * answer may be older than what is on screen (a message brought it back),
- * so nothing is taken out. Either way the server's own list comes from a
- * load, started here and numbered like any other, which drops the answer
- * of any load sent before it.
- */
-export const hideConversationHere = (
-  state: ChannelsState,
-  channelId: string,
-): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
-  const hidesOut = new Set(state.hidesOut);
-  hidesOut.delete(channelId);
-  if (!state.hidesOut.has(channelId)) {
-    return startLoad({ ...state, hidesOut });
-  }
-  // With no load out, `removeChannel` starts none: the one below replaces it.
-  const hidden = state.channels.find((channel) => channel.id === channelId);
-  const [, removed] = removeChannel({ ...state, load: undefined, hidesOut }, channelId);
-  return startLoad({
-    ...removed,
-    hiddenConversations:
-      hidden?.conversation === null || hidden === undefined
-        ? removed.hiddenConversations
-        : withHiddenConversation(removed.hiddenConversations, hidden),
-  });
-};
 
 /**
  * A conversation of the list got an entry with sequence `sequence` at
@@ -770,7 +771,7 @@ export const hideConversationHere = (
  * list lacks, or a sequence already heard changes nothing (the same
  * state). A move while the list's load is out makes one more load follow
  * that load's answer ({@link loadAgainAfterBump}), and a move cancels a
- * hide still out ({@link hideConversationHere}).
+ * hide still out (`startHide` / `rollbackHide`).
  *
  * `preview` is the entry's preview when it is known here (the person's own
  * send saved, {@link savedEntryPreview}). A live notice carries no words:
@@ -788,7 +789,11 @@ export const bumpConversation = (
     readonly loadFollows?: boolean;
   } = {},
 ): ChannelsState => {
-  const conversation = state.channels.find((channel) => channel.id === channelId);
+  const conversation =
+    state.channels.find((channel) => channel.id === channelId) ??
+    (state.hidesOut.has(channelId)
+      ? state.hiddenConversations.find((channel) => channel.id === channelId)
+      : undefined);
   if (
     conversation?.conversation === null ||
     conversation?.conversation === undefined ||
@@ -798,8 +803,6 @@ export const bumpConversation = (
   }
   const conversationSequences = new Map(state.conversationSequences);
   conversationSequences.set(channelId, sequence);
-  const hidesOut = new Set(state.hidesOut);
-  hidesOut.delete(channelId);
   const bumped = addConversation(state, {
     ...conversation,
     conversation: {
@@ -811,7 +814,6 @@ export const bumpConversation = (
   return {
     ...bumped,
     conversationSequences,
-    hidesOut,
     bumpedDuringLoad:
       state.bumpedDuringLoad || (options.loadFollows !== true && state.load !== undefined),
   };
@@ -865,6 +867,12 @@ export const savedEntryPreview = (
  * loaded (a workspace just opened from the cache is `loading`), so a new
  * load takes its place, sent after the server refused the channel.
  */
+export const withBumpedChannelVersion = (
+  versions: ReadonlyMap<string, number>,
+  channelId: string,
+): ReadonlyMap<string, number> =>
+  new Map(versions).set(channelId, (versions.get(channelId) ?? 0) + 1);
+
 export const removeChannel = (
   state: ChannelsState,
   channelId: string,
@@ -874,6 +882,8 @@ export const removeChannel = (
     channels: state.channels.filter((channel) => channel.id !== channelId),
     hiddenConversations: state.hiddenConversations.filter((channel) => channel.id !== channelId),
     unlistedIds: state.unlistedIds.filter((id) => id !== channelId),
+    hidesOut: withoutHideOut(state.hidesOut, channelId),
+    channelVersions: withBumpedChannelVersion(state.channelVersions, channelId),
     load: undefined,
     people: state.people?.channelId === channelId ? null : state.people,
     viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,
@@ -917,7 +927,7 @@ export const isConversation = (state: ChannelsState, channelId: string) => {
 };
 
 /** The channel `channelId` as the lists know it, if they do. */
-const channelOf = (state: ChannelsState, channelId: string) =>
+export const channelOf = (state: ChannelsState, channelId: string) =>
   state.channels.find((channel) => channel.id === channelId) ??
   state.hiddenConversations.find((channel) => channel.id === channelId) ??
   state.browse?.channels.find((channel) => channel.id === channelId) ??

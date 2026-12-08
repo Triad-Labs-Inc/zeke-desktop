@@ -1,5 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ChannelsView, WorkspacesView } from "@zeke/shared";
+import {
+  channelPath,
+  type ChannelsView,
+  hideConversationPath,
+  joinChannelPath,
+  leaveChannelPath,
+  type WorkspacesView,
+} from "@zeke/shared";
 import { Effect, Fiber, Ref } from "effect";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices } from "../src/main/channels/Channels.ts";
@@ -12,6 +19,7 @@ import {
   makeWorld,
   requestUrl,
   sealForTest,
+  settle,
   type TestUser,
   type TestWorld,
   waitForView,
@@ -1069,5 +1077,200 @@ describe("Following the channel on screen", () => {
       );
       assert.strictEqual(view.notice, notices.noLongerIn("Analytical Engine"));
     }),
+  );
+});
+
+describe("Optimistic channel and conversation actions", () => {
+  it.effect(
+    "hideConversation removes the DM and advances selection before the server answers, and rolls back on failure",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine } = adaWorld();
+        yield* run(world, (channels) =>
+          Effect.gen(function* () {
+            yield* channels.startConversation(ada.id, engine, [grace.id]);
+            const before = yield* channels.view;
+            const dm = before.workspace?.channels.find(
+              (c) => c.conversation !== null && !c.conversation.isNotes,
+            );
+            assert.isDefined(dm);
+            assert.strictEqual(before.workspace?.selectedChannelId, dm.id);
+
+            // Hold POST /hide so we can observe the immediate optimistic removal.
+            const held = holdRequests(world, hideConversationPath(engine, dm.id), { count: 1 });
+            const hiding = yield* Effect.forkChild(
+              channels.hideConversation(ada.id, engine, dm.id),
+            );
+            while (held.held() < 1) {
+              yield* settle;
+            }
+
+            const midFlight = yield* channels.view;
+            assert.isUndefined(midFlight.workspace?.channels.find((c) => c.id === dm.id));
+            assert.isDefined(midFlight.workspace?.hiddenConversations?.find((c) => c.id === dm.id));
+            assert.notStrictEqual(midFlight.workspace?.selectedChannelId, dm.id);
+
+            held.release();
+            yield* Fiber.join(hiding);
+            const after = yield* channels.view;
+            assert.isUndefined(after.workspace?.channels.find((c) => c.id === dm.id));
+            assert.isNull(after.notice);
+
+            // Re-open, then fail server: optimistic removal rolls back with a notice.
+            yield* channels.startConversation(ada.id, engine, [grace.id]);
+            assert.isDefined(
+              (yield* channels.view).workspace?.channels.find((c) => c.id === dm.id),
+            );
+            world.server.mode = "down";
+            yield* channels.hideConversation(ada.id, engine, dm.id);
+            const rolledBack = yield* channels.view;
+            assert.isDefined(rolledBack.workspace?.channels.find((c) => c.id === dm.id));
+            assert.strictEqual(rolledBack.notice, notices.unreachable);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "leave and join update the sidebar and Browse immediately, and roll back cleanly when the server is down",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, routes, design } = adaWorld();
+        const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+        yield* run(world, (channels) =>
+          Effect.gen(function* () {
+            yield* channels.browse(ada.id, engine);
+            yield* channels.select(ada.id, engine, design.id);
+
+            // Optimistic leave while POST /leave is held.
+            const heldLeave = holdRequests(world, leaveChannelPath(engine, design.id), {
+              count: 1,
+            });
+            const leaving = yield* Effect.forkChild(channels.leave(ada.id, engine, design.id));
+            while (heldLeave.held() < 1) {
+              yield* settle;
+            }
+            const midLeave = yield* channels.view;
+            assert.notInclude(namesOf(midLeave) ?? [], "design");
+            assert.strictEqual(selectedNameOf(midLeave), "general");
+            assert.isFalse(
+              midLeave.workspace?.browse?.channels.find((c) => c.id === design.id)?.isInChannel,
+            );
+            heldLeave.release();
+            yield* Fiber.join(leaving);
+            assert.notInclude(namesOf(yield* channels.view) ?? [], "design");
+
+            // Optimistic join while POST /join is held.
+            const heldJoin = holdRequests(world, joinChannelPath(engine, lounge.id), { count: 1 });
+            const joining = yield* Effect.forkChild(channels.join(ada.id, engine, lounge.id));
+            while (heldJoin.held() < 1) {
+              yield* settle;
+            }
+            const midJoin = yield* channels.view;
+            assert.include(namesOf(midJoin) ?? [], "lounge");
+            assert.strictEqual(selectedNameOf(midJoin), "lounge");
+            assert.isTrue(
+              midJoin.workspace?.browse?.channels.find((c) => c.id === lounge.id)?.isInChannel,
+            );
+            heldJoin.release();
+            yield* Fiber.join(joining);
+            assert.include(namesOf(yield* channels.view) ?? [], "lounge");
+
+            // Server down on leave and join rolls both back with notices.
+            world.server.mode = "down";
+            yield* channels.leave(ada.id, engine, lounge.id);
+            const afterFailedLeave = yield* channels.view;
+            assert.include(namesOf(afterFailedLeave) ?? [], "lounge");
+            assert.strictEqual(afterFailedLeave.notice, notices.unreachable);
+
+            yield* channels.join(ada.id, engine, design.id);
+            const afterFailedJoin = yield* channels.view;
+            assert.notInclude(namesOf(afterFailedJoin) ?? [], "design");
+            assert.strictEqual(afterFailedJoin.notice, notices.unreachable);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "overlapping failed leaves on distinct channels both roll back without hiding either channel",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, routes, design } = adaWorld();
+        const craft = routes.addChannel(engine, "craft", "public", [ada, grace], ada);
+        yield* run(world, (channels) =>
+          Effect.gen(function* () {
+            const heldDesign = holdRequests(world, leaveChannelPath(engine, design.id), {
+              count: 1,
+            });
+            const heldCraft = holdRequests(world, leaveChannelPath(engine, craft.id), {
+              count: 1,
+            });
+            const leaveDesign = yield* Effect.forkChild(channels.leave(ada.id, engine, design.id));
+            const leaveCraft = yield* Effect.forkChild(channels.leave(ada.id, engine, craft.id));
+            while (heldDesign.held() < 1 || heldCraft.held() < 1) {
+              yield* settle;
+            }
+            // Both removed optimistically while requests are held.
+            const mid = namesOf(yield* channels.view) ?? [];
+            assert.notInclude(mid, "design");
+            assert.notInclude(mid, "craft");
+
+            // Both fail: per-channel versions allow BOTH channels to roll back.
+            heldDesign.release("fail");
+            heldCraft.release("fail");
+            yield* Fiber.join(leaveDesign);
+            yield* Fiber.join(leaveCraft);
+            const after = namesOf(yield* channels.view) ?? [];
+            assert.include(after, "design");
+            assert.include(after, "craft");
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "rename, setDescription, and setArchived update immediately while in flight and roll back on failure",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, design } = adaWorld();
+        yield* run(world, (channels) =>
+          Effect.gen(function* () {
+            // Rename optimistic while PATCH is held.
+            const heldRename = holdRequests(world, channelPath(engine, design.id), { count: 1 });
+            const renaming = yield* Effect.forkChild(
+              channels.rename(ada.id, engine, design.id, "brand"),
+            );
+            while (heldRename.held() < 1) {
+              yield* settle;
+            }
+            assert.include(namesOf(yield* channels.view) ?? [], "brand");
+            assert.notInclude(namesOf(yield* channels.view) ?? [], "design");
+            heldRename.release();
+            yield* Fiber.join(renaming);
+            assert.include(namesOf(yield* channels.view) ?? [], "brand");
+
+            // Server down rolls back rename, description, and archive.
+            world.server.mode = "down";
+            yield* channels.rename(ada.id, engine, design.id, "studio");
+            assert.include(namesOf(yield* channels.view) ?? [], "brand");
+            assert.strictEqual((yield* channels.view).notice, notices.unreachable);
+
+            yield* channels.setDescription(ada.id, engine, design.id, "Visual craft");
+            const afterDesc = yield* channels.view;
+            assert.isNull(
+              afterDesc.workspace?.channels.find((c) => c.id === design.id)?.description ?? null,
+            );
+            assert.strictEqual(afterDesc.notice, notices.unreachable);
+
+            yield* channels.setArchived(ada.id, engine, design.id, true);
+            const afterArchive = yield* channels.view;
+            assert.isNull(
+              afterArchive.workspace?.channels.find((c) => c.id === design.id)?.archivedAt ?? null,
+            );
+            assert.strictEqual(afterArchive.notice, notices.unreachable);
+          }),
+        );
+      }),
   );
 });

@@ -18,6 +18,11 @@ import { ServerApi } from "../ServerApi.ts";
 import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
+  type OptimisticUnreadPosition,
+  withMarkUnreadFailed,
+  withOptimisticMarkUnread,
+} from "./optimisticUnread.ts";
+import {
   changeTouchesCounts,
   emptyUnread,
   heldNotifyOf,
@@ -46,7 +51,6 @@ import {
   withShownPage,
   withReadPosition,
   withSequencesAnswer,
-  withUnreadHold,
   workspaceKey,
   type UnreadPosition,
 } from "./unreadLists.ts";
@@ -319,22 +323,22 @@ const makeUnread = Effect.gen(function* () {
       }
       const startsHold = arrival === "elsewhere" && from === "notice";
       yield* changeAndReload(key, (current) =>
-        withMarkedUnread(current, key, position, startsHold),
+        withMarkedUnread(current, key, position, startsHold, markId),
       );
     });
 
   /**
    * Posts "mark unread from `messageId`" for channel `key`, as mark
    * `markId`. The answer goes through {@link takeUnread}, as the room's echo
-   * of it does; a failure ends the hold, so the channel is marked read
-   * again as usual, and is logged in a fixed sentence. No notice: the
-   * person sees the channel stay read.
+   * of it does; a failure rolls back the optimistic unread state and ends the
+   * hold, so the channel returns to its previous read state, and is logged in
+   * a fixed sentence.
    */
   const postUnread = (key: ChannelKey, messageId: string, markId: string) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(key.accountId);
       if (token === undefined) {
-        yield* changeState((current) => withUnreadHold(current, key, false));
+        yield* changeAndReload(key, (current) => withMarkUnreadFailed(current, key, markId));
         return;
       }
       yield* Ref.update(ownMarks, (marks) => withOwnUnreadMark(marks, markId));
@@ -348,7 +352,7 @@ const makeUnread = Effect.gen(function* () {
         if (answer.failure instanceof NotSignedIn) {
           yield* checkAccountsLater;
         }
-        yield* changeState((current) => withUnreadHold(current, key, false));
+        yield* changeAndReload(key, (current) => withMarkUnreadFailed(current, key, markId));
         return;
       }
       yield* takeUnread(key, markId, answer.success, "answer");
@@ -357,27 +361,39 @@ const makeUnread = Effect.gen(function* () {
   /**
    * The window's "Mark unread" on message `messageId` of channel `key`:
    * only for the channel on screen, one the person is in (it has read
-   * state). The visit is held unread at once, so nothing marks it read
-   * while the mark is out; it replaces a read mark, or a mark unread,
-   * still waiting: one never posted, whose id never comes back.
+   * state). Applies `optimistic` (if known from loaded messages) and holds
+   * the visit unread at once, so the sidebar count and "NEW" line appear
+   * immediately while the mark is out; replaces any waiting mark.
    */
-  const markUnread = (key: ChannelKey, messageId: string) =>
+  const markUnread = (key: ChannelKey, messageId: string, optimistic?: OptimisticUnreadPosition) =>
     Effect.gen(function* () {
       const onScreen = yield* channels.onScreen;
-      if (
-        onScreen === undefined ||
-        !isSameChannel(onScreen, key) ||
-        readStateOf(yield* Ref.get(state), key) === undefined
-      ) {
+      if (onScreen === undefined || !isSameChannel(onScreen, key)) {
         yield* Effect.logWarning(
           "The window marked unread a channel that is not on screen or not joined; nothing was done.",
         );
         return;
       }
-      yield* changeState((current) => withUnreadHold(current, key, true));
       const markKey = channelKeyText(key);
       const markId = yield* Effect.sync(() => crypto.randomUUID());
-      pendingMarks.set(markKey, { kind: "unread", key, messageId, markId });
+      const queued = yield* Effect.gen(function* () {
+        const current = yield* Ref.get(state);
+        if (readStateOf(current, key) === undefined) {
+          return false;
+        }
+        yield* Ref.set(state, withOptimisticMarkUnread(current, key, markId, optimistic));
+        pendingMarks.set(markKey, { kind: "unread", key, messageId, markId });
+        yield* settle;
+        yield* publish;
+        yield* tellWatched;
+        return true;
+      }).pipe(Semaphore.withPermit(lock));
+      if (!queued) {
+        yield* Effect.logWarning(
+          "The window marked unread a channel that is not on screen or not joined; nothing was done.",
+        );
+        return;
+      }
       yield* coalesced(`mark ${markKey}`, postMark(markKey));
     });
 
@@ -558,12 +574,13 @@ const makeUnread = Effect.gen(function* () {
   );
 
   /**
-   * The channels the list on screen held before and no longer holds, in
-   * the same workspace: left, hidden or gone. Only a change of a list seen
-   * before counts, so a list still loading, or a cached one older than
-   * the server's answer, drops nothing it never held.
+   * The channels that left or entered the list on screen, in the same
+   * workspace: left, hidden or gone (`removed`), or joined / restored after a
+   * failed optimistic hide or leave (`added`). Only a change of a list seen
+   * before counts, so a list still loading, or a cached one older than the
+   * server's answer, drops nothing it never held. Runs under `lock`.
    */
-  const leftTheList = Effect.gen(function* () {
+  const listChanges = Effect.gen(function* () {
     const list = yield* channels.listOnScreen;
     const before = listSeen;
     listSeen = list;
@@ -576,19 +593,48 @@ const makeUnread = Effect.gen(function* () {
       return undefined;
     }
     const now = new Set(list.channelIds);
-    return { ...list, channelIds: before.channelIds.filter((id) => !now.has(id)) };
+    const prev = new Set(before.channelIds);
+    return {
+      accountId: list.accountId,
+      workspaceId: list.workspaceId,
+      removed: before.channelIds.filter((id) => !now.has(id)),
+      added: list.channelIds.filter((id) => !prev.has(id)),
+    };
   });
 
   /** Follows the channel on screen and its list, and settles it. */
   const channelsChanged = Effect.gen(function* () {
-    const onScreen = yield* channels.onScreen;
-    const left = yield* leftTheList;
-    yield* changeState((current) => {
+    const reloadTarget = yield* Effect.gen(function* () {
+      const onScreen = yield* channels.onScreen;
+      const diff = yield* listChanges;
+      const current = yield* Ref.get(state);
       const next = withChannelOnScreen(current, onScreen);
-      return left === undefined || left.channelIds.length === 0
-        ? next
-        : withoutChannels(next, left.accountId, left.workspaceId, left.channelIds);
-    });
+      const trimmed =
+        diff === undefined || diff.removed.length === 0
+          ? next
+          : withoutChannels(next, diff.accountId, diff.workspaceId, diff.removed);
+      yield* Ref.set(state, trimmed);
+      yield* settle;
+      yield* publish;
+      yield* tellWatched;
+      const missingAdded =
+        diff !== undefined &&
+        trimmed.workspaces.has(workspaceKey(diff.accountId, diff.workspaceId)) &&
+        diff.added.some(
+          (channelId) =>
+            readStateOf(trimmed, {
+              accountId: diff.accountId,
+              workspaceId: diff.workspaceId,
+              channelId,
+            }) === undefined,
+        );
+      return missingAdded && diff !== undefined
+        ? { accountId: diff.accountId, workspaceId: diff.workspaceId }
+        : undefined;
+    }).pipe(Semaphore.withPermit(lock));
+    if (reloadTarget !== undefined) {
+      yield* reload(reloadTarget.accountId, reloadTarget.workspaceId);
+    }
   });
 
   // Run inside the followed services' changes, so the work goes to its
@@ -729,7 +775,11 @@ export class Unread extends Context.Service<
      * the channel on screen. It stays unread there until the person leaves
      * it or sends a message in it (`holdUnread` in `unreadLists.ts`).
      */
-    markUnread(key: ChannelKey, messageId: string): Effect.Effect<void>;
+    markUnread(
+      key: ChannelKey,
+      messageId: string,
+      optimistic?: OptimisticUnreadPosition,
+    ): Effect.Effect<void>;
     /** For `Live`: the person's own setting for channel `key` is now `setting`, maybe set elsewhere. */
     channelNotifyChanged(key: ChannelKey, setting: ChannelNotify): Effect.Effect<void>;
     /**

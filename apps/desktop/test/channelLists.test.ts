@@ -22,7 +22,7 @@ import {
   finishPeopleLoad,
   followSelection,
   fromChannelList,
-  hideConversationHere,
+  fromConversation,
   isConversation,
   loadAgainAfterBump,
   noChannels,
@@ -33,11 +33,22 @@ import {
   setChannels,
   startBrowseLoad,
   startCandidatesLoad,
-  startHide,
   startLoad,
   startPeopleLoad,
   unlistedIdsOfState,
 } from "../src/main/channels/channelLists.ts";
+import {
+  applyChannelFieldOptimistically,
+  channelFieldPatch,
+  finishHide,
+  joinChannelHere,
+  leaveChannelHere,
+  restoreJoinedChannel,
+  restoreLeftChannel,
+  revertChannelFieldIfUnchanged,
+  rollbackHide,
+  startHide,
+} from "../src/main/channels/optimisticChannels.ts";
 import {
   adoptViewedChannel,
   isListed,
@@ -673,18 +684,16 @@ describe("conversations in the list", () => {
     expect(hiddenIds(failed)).toEqual(["id-other"]);
   });
 
-  it("hides a conversation here as unlisted, and loads the list again with a new number", () => {
+  it("hides a conversation optimistically, drops stale loads, and reloads when confirmed", () => {
     const state = loadedWith(fromChannelList(serverList(), "ada").list, [
       { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" },
     ]);
-    // A load is out when the hide is answered: its answer, sent before
-    // the hide, no longer counts.
-    const [out, loading] = startLoad(startHide(state, "id-grace"));
-    const [load, hidden] = hideConversationHere(loading, "id-grace");
+    // A load started before the hide no longer counts once startHide runs.
+    const [out, loading] = startLoad(state);
+    const hidden = startHide(loading, "id-grace");
     expect(hidden.channels.map((entry) => entry.id)).not.toContain("id-grace");
     expect(hidden.hiddenConversations.map((entry) => entry.id)).toEqual(["id-grace"]);
     expect(selectedChannelId(hidden)).toBe("id-general");
-    expect(load?.load).toBeGreaterThan(out?.load ?? 0);
     expect(
       finishLoad(hidden, out?.load ?? 0, {
         kind: "loaded",
@@ -692,8 +701,11 @@ describe("conversations in the list", () => {
         hiddenConversations: [],
       }),
     ).toBe(hidden);
-    // The new load's answer decides, whatever it says.
-    const back = finishLoad(hidden, load?.load ?? 0, {
+
+    // Server confirms: a fresh reload starts with a newer number and decides.
+    const [load, finished] = finishHide(hidden, "id-grace");
+    expect(load?.load).toBeGreaterThan(out?.load ?? 0);
+    const back = finishLoad(finished, load?.load ?? 0, {
       kind: "loaded",
       list: state.channels,
       hiddenConversations: [],
@@ -701,45 +713,125 @@ describe("conversations in the list", () => {
     expect(back.channels.map((entry) => entry.id)).toContain("id-grace");
   });
 
-  it("takes a hidden conversation out only when nothing moved it while the hide was out", () => {
+  it("rolls back a refused optimistic hide unless newer state superseded it, and defers reload across concurrent hides", () => {
     const state = loadedWith(fromChannelList(serverList(), "ada").list, [
       { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" },
     ]);
-    const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
     const hiding = startHide(state, "id-grace");
 
-    // A newer entry moved it, then the answer: it stays on screen, and a load follows.
-    const moved = bumpConversation(hiding, "id-grace", 9, now);
-    const [afterMove, keptAfterMove] = hideConversationHere(moved, "id-grace");
-    expect(idsOf(keptAfterMove)).toContain("id-grace");
-    expect(selectedChannelId(keptAfterMove)).toBe("id-grace");
-    expect(keptAfterMove.hiddenConversations.map((entry) => entry.id)).not.toContain("id-grace");
-    expect(afterMove).toBeDefined();
+    // Refused with nothing newer: restores conversation and remembered selection.
+    const [rollbackLoad, restored] = rollbackHide(hiding, "id-grace");
+    expect(rollbackLoad).toBeUndefined();
+    expect(idsOf(restored)).toContain("id-grace");
+    expect(selectedChannelId(restored)).toBe("id-grace");
+    expect(restored.hiddenConversations).toEqual([]);
 
-    // A list was put in place, then the answer: likewise.
+    // A fresh server list landed while hide was in flight: rollback does not clobber it.
     const listed = finishLoad(...startLoadOf(hiding), {
       kind: "loaded",
-      list: state.channels,
+      list: state.channels.filter((c) => c.id !== "id-grace"),
       hiddenConversations: [],
     });
-    const [afterList, keptAfterList] = hideConversationHere(listed, "id-grace");
-    expect(idsOf(keptAfterList)).toContain("id-grace");
-    expect(selectedChannelId(keptAfterList)).toBe("id-grace");
-    expect(afterList).toBeDefined();
-    const answered = setChannels(hiding, state.channels, []);
-    expect(idsOf(hideConversationHere(answered, "id-grace")[1])).toContain("id-grace");
+    const [, afterListed] = rollbackHide(listed, "id-grace");
+    expect(idsOf(afterListed)).not.toContain("id-grace");
 
-    // The answer first, then the news: it leaves at once, and the news brings it back.
-    const [load, hidden] = hideConversationHere(hiding, "id-grace");
-    expect(idsOf(hidden)).not.toContain("id-grace");
-    expect(selectedChannelId(hidden)).toBe("id-general");
-    const back = finishLoad(hidden, load?.load ?? 0, {
+    // ChannelNotFound removed it from everywhere: rollback does not restore it.
+    const [, gone] = removeChannel(hiding, "id-grace");
+    const [, afterGone] = rollbackHide(gone, "id-grace");
+    expect(idsOf(afterGone)).not.toContain("id-grace");
+
+    // Two concurrent hides: first finish defers reload until second settles.
+    const withTwo = loadedWith(
+      [
+        ...fromChannelList(serverList(), "ada").list,
+        fromConversation(hiddenOf("id-alan", ["Alan"], "2026-11-02T00:00:00.000Z"), "ada"),
+      ],
+      [{ accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" }],
+    );
+    const bothHiding = startHide(startHide(withTwo, "id-grace"), "id-alan");
+    const [firstLoad, afterFirst] = finishHide(bothHiding, "id-grace");
+    expect(firstLoad).toBeUndefined();
+    expect(afterFirst.needsReloadAfterHide).toBe(true);
+    const [secondLoad, afterSecond] = rollbackHide(afterFirst, "id-alan");
+    expect(secondLoad).toBeDefined();
+    expect(idsOf(afterSecond)).toContain("id-alan");
+    expect(idsOf(afterSecond)).not.toContain("id-grace");
+  });
+
+  it("supports optimistic leave, join, and single-channel edits with race-safe rollback", () => {
+    const initial = loadedWith(fromChannelList(serverList(), "ada").list, [
+      { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-design" },
+    ]);
+    const design = initial.channels.find((c) => c.id === "id-design")!;
+    const [browseLoad, browseState] = startBrowseLoad(initial);
+    const withBrowse = finishBrowseLoad(browseState, browseLoad?.load ?? 0, {
       kind: "loaded",
-      list: state.channels,
-      hiddenConversations: [],
+      list: [design, { ...channel("lounge"), isInChannel: false }],
     });
-    expect(idsOf(back)).toContain("id-grace");
-    expect(selectedChannelId(back)).toBe("id-grace");
+
+    // Optimistic leave + rollback.
+    const left = leaveChannelHere(withBrowse, "id-design");
+    expect(idsOf(left)).not.toContain("id-design");
+    expect(selectedChannelId(left)).toBe("id-general");
+    expect(left.browse?.channels.find((c) => c.id === "id-design")?.isInChannel).toBe(false);
+    const restoredLeft = restoreLeftChannel(left, design);
+    expect(idsOf(restoredLeft)).toContain("id-design");
+    expect(restoredLeft.browse?.channels.find((c) => c.id === "id-design")?.isInChannel).toBe(true);
+
+    // Optimistic join + rollback preserving later navigation.
+    const loungeChannel = withBrowse.browse!.channels.find((c) => c.id === "id-lounge")!;
+    const [joinSnap, joined] = joinChannelHere(
+      withBrowse,
+      "ada",
+      engine.workspaceId,
+      loungeChannel,
+    );
+    expect(idsOf(joined)).toContain("id-lounge");
+    expect(selectedChannelId(joined)).toBe("id-lounge");
+    expect(joined.browse?.channels.find((c) => c.id === "id-lounge")?.isInChannel).toBe(true);
+    const restoredJoin = restoreJoinedChannel(joined, joinSnap);
+    expect(idsOf(restoredJoin)).not.toContain("id-lounge");
+    expect(selectedChannelId(restoredJoin)).toBe("id-design");
+
+    // Per-field optimistic edits: failing description rollback does not revert a concurrent rename.
+    const renamePatch = channelFieldPatch(design, { kind: "name", value: "brand" });
+    const descPatch = channelFieldPatch(design, { kind: "description", value: "Visual systems" });
+    const renamed = applyChannelFieldOptimistically(initial, "id-design", renamePatch);
+    const withDescription = applyChannelFieldOptimistically(renamed, "id-design", descPatch);
+    const afterDescRollback = revertChannelFieldIfUnchanged(
+      withDescription,
+      "id-design",
+      descPatch,
+    );
+    expect(afterDescRollback.channels.find((c) => c.id === "id-design")?.name).toBe("brand");
+    expect(afterDescRollback.channels.find((c) => c.id === "id-design")?.description).toBe(
+      design.description ?? null,
+    );
+
+    // Superseded rename rollback is skipped; matching rename rolls back cleanly.
+    const studioPatch = channelFieldPatch(
+      { ...design, name: "brand" },
+      { kind: "name", value: "studio" },
+    );
+    const superseded = applyChannelFieldOptimistically(renamed, "id-design", studioPatch);
+    expect(
+      revertChannelFieldIfUnchanged(superseded, "id-design", renamePatch).channels.find(
+        (c) => c.id === "id-design",
+      )?.name,
+    ).toBe("studio");
+    expect(
+      revertChannelFieldIfUnchanged(renamed, "id-design", renamePatch).channels.find(
+        (c) => c.id === "id-design",
+      )?.name,
+    ).toBe("design");
+
+    // listVersion increases monotonically across workspace switches so stale rollbacks never match.
+    const [, switched] = followSelection(
+      renamed,
+      { ...engine, workspaceId: "00000000-0000-4000-8000-000000000002" },
+      [],
+    );
+    expect(switched.listVersion).toBeGreaterThan(renamed.listVersion);
   });
 
   it("forgets the sequences heard whenever a whole list is put in place, and for another workspace", () => {
@@ -996,7 +1088,7 @@ describe("hidden conversations for the DMs list", () => {
         hiddenOf("id-newer", ["Grace"], "2026-11-05T00:00:00.000Z"),
       ],
     });
-    const [, hidden] = hideConversationHere(startHide(listed, "id-newer"), "id-newer");
+    const hidden = startHide(listed, "id-newer");
     expect(hidden.channels.map((entry) => entry.id)).not.toContain("id-newer");
     expect(hidden.hiddenConversations.map((entry) => entry.id)).toEqual(["id-newer", "id-hidden"]);
     // Found gone, it leaves the hidden ones too.

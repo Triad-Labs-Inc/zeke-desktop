@@ -765,25 +765,22 @@ describe("Adding people to a conversation", () => {
  * whether the conversation stayed in the list and on screen at every
  * change from the hide's start on, and the view at the end.
  */
-const hideWhileNewsArrives = (meanwhile: Effect.Effect<void, never, Services>) =>
+const hideWhileNewsArrives = (
+  meanwhile: (graceKey: {
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly channelId: string;
+  }) => Effect.Effect<void, never, Services>,
+) =>
   Effect.gen(function* () {
     const { world, engine, withGrace, messageRoutes } = adaWorld();
     const hidePath = `/api/workspaces/${engine}/conversations/${withGrace.id}/hide`;
+    const graceKey = { accountId: ada.id, workspaceId: engine, channelId: withGrace.id };
     return yield* run(
       world,
       Effect.gen(function* () {
         const channels = yield* Channels;
         yield* open(engine, withGrace.id);
-        const stayed: Array<boolean> = [];
-        yield* channels.follow(
-          Effect.gen(function* () {
-            const current = yield* channels.view;
-            stayed.push(
-              conversationsOf(current).some((channel) => channel.id === withGrace.id) &&
-                current.workspace?.selectedChannelId === withGrace.id,
-            );
-          }),
-        );
         const answering = world.server.answer;
         const held = Promise.withResolvers<void>();
         const hideSaved = Promise.withResolvers<void>();
@@ -799,16 +796,23 @@ const hideWhileNewsArrives = (meanwhile: Effect.Effect<void, never, Services>) =
           channels.hideConversation(ada.id, engine, withGrace.id),
         );
         yield* Effect.promise(() => hideSaved.promise);
+        // Optimistic hide removed it from the list before the server answered.
+        const hiddenWhileInFlight = !conversationsOf(yield* channels.view).some(
+          (channel) => channel.id === withGrace.id,
+        );
         messageRoutes.post(withGrace, grace, "Still here?");
-        yield* meanwhile;
+        yield* meanwhile(graceKey);
+        const restoredByNews = conversationsOf(yield* channels.view).some(
+          (channel) => channel.id === withGrace.id,
+        );
         held.resolve();
         yield* Fiber.join(hiding);
         world.server.answer = answering;
         yield* waitForChannels((current) => current.workspace?.status === "loaded");
         return {
-          alwaysStayed: stayed.every((entry) => entry),
+          hiddenWhileInFlight,
+          restoredByNews,
           view: yield* channels.view,
-          selected: withGrace.id,
         };
       }),
     );
@@ -992,31 +996,31 @@ describe("Hiding a conversation", () => {
 
   it.effect("keeps it when a newer entry moved it while the hide was out", () =>
     Effect.gen(function* () {
-      const result = yield* hideWhileNewsArrives(
+      const result = yield* hideWhileNewsArrives((graceKey) =>
         Effect.gen(function* () {
           const channels = yield* Channels;
-          const onScreen = yield* channels.onScreen;
-          if (onScreen === undefined) return;
           // The live notice of Grace's message, the conversation's second entry.
-          yield* channels.bumpConversation(onScreen, 2);
+          yield* channels.bumpConversation(graceKey, 2);
         }),
       );
-      assert.isTrue(result.alwaysStayed);
+      assert.isTrue(result.hiddenWhileInFlight);
+      assert.isTrue(result.restoredByNews);
       assert.include(titlesOf(result.view), "Grace");
-      assert.strictEqual(result.view.workspace?.selectedChannelId, result.selected);
+      assert.isNull(result.view.notice);
     }),
   );
 
   it.effect("keeps it when a list loaded while the hide was out", () =>
     Effect.gen(function* () {
-      const result = yield* hideWhileNewsArrives(
+      const result = yield* hideWhileNewsArrives(() =>
         Effect.gen(function* () {
           yield* (yield* Channels).refresh;
         }),
       );
-      assert.isTrue(result.alwaysStayed);
+      assert.isTrue(result.hiddenWhileInFlight);
+      assert.isTrue(result.restoredByNews);
       assert.include(titlesOf(result.view), "Grace");
-      assert.strictEqual(result.view.workspace?.selectedChannelId, result.selected);
+      assert.isNull(result.view.notice);
     }),
   );
 

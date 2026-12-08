@@ -1,4 +1,5 @@
 import type { MessageViewEncoded } from "@zeke/shared";
+import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import type { MessagesState } from "./messagesState.ts";
 import {
@@ -108,7 +109,10 @@ const threadToMark = (
     return undefined;
   }
   const markKey = threadMarkKey(key, thread.parentMessageId);
-  if (state.blockedThreadMarks.get(markKey) === summary.lastReplySequence) {
+  if (
+    state.pendingThreadFollows.has(markKey) ||
+    state.blockedThreadMarks.get(markKey) === summary.lastReplySequence
+  ) {
     return undefined;
   }
   return { key, parentMessageId: thread.parentMessageId, sequence: summary.lastReplySequence };
@@ -165,6 +169,39 @@ export const withNewLineDecided = (state: MessagesState): MessagesState => {
  * The very same state when nothing changes. The cached run is written
  * apart (`Cache.saveThreadFollow`).
  */
+const withPendingFollow = (state: MessagesState, markKey: string): ReadonlyMap<string, number> =>
+  state.pendingThreadFollows.has(markKey)
+    ? state.pendingThreadFollows
+    : new Map(state.pendingThreadFollows).set(markKey, 0);
+
+const withoutPendingFollow = (
+  state: MessagesState,
+  markKey: string,
+): ReadonlyMap<string, number> => {
+  if (!state.pendingThreadFollows.has(markKey)) {
+    return state.pendingThreadFollows;
+  }
+  const next = new Map(state.pendingThreadFollows);
+  next.delete(markKey);
+  return next;
+};
+
+/**
+ * Clears the pending optimistic follow marker for `parentMessageId` without
+ * changing its summary or choice (used when a failed toggle skips rollback,
+ * e.g. on gone-thread failures or after a live notice already superseded it).
+ */
+export const clearPendingThreadFollowOnScreen = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+): MessagesState => {
+  const pendingThreadFollows = withoutPendingFollow(state, threadMarkKey(key, parentMessageId));
+  return pendingThreadFollows === state.pendingThreadFollows
+    ? state
+    : { ...state, pendingThreadFollows };
+};
+
 export const withThreadFollowOnScreen = (
   state: MessagesState,
   key: ChannelKey,
@@ -177,9 +214,13 @@ export const withThreadFollowOnScreen = (
   const threadFollowChoices = choiceChanged
     ? new Map(state.threadFollowChoices).set(markKey, following)
     : state.threadFollowChoices;
+  const pendingThreadFollows = withoutPendingFollow(state, markKey);
+  const pendingChanged = pendingThreadFollows !== state.pendingThreadFollows;
   const { channel, thread } = state;
   if (channel === undefined || !isSameChannel(channel.target, key)) {
-    return choiceChanged ? { ...state, threadFollowChoices } : state;
+    return choiceChanged || pendingChanged
+      ? { ...state, threadFollowChoices, pendingThreadFollows }
+      : state;
   }
   const { accountId } = key;
   const messages = withThreadFollowed(
@@ -201,7 +242,13 @@ export const withThreadFollowOnScreen = (
     }
   }
   const dropMark = !following && state.threadMarks.has(markKey);
-  if (messages === channel.messages && nextThread === thread && !dropMark && !choiceChanged) {
+  if (
+    messages === channel.messages &&
+    nextThread === thread &&
+    !dropMark &&
+    !choiceChanged &&
+    !pendingChanged
+  ) {
     return state;
   }
   let threadMarks = state.threadMarks;
@@ -216,6 +263,191 @@ export const withThreadFollowOnScreen = (
     thread: nextThread,
     threadMarks,
     threadFollowChoices,
+    pendingThreadFollows,
+  };
+};
+
+/** Snapshot of a thread's follow state before an optimistic toggle, for lossless rollback. */
+export interface ThreadFollowSnapshot {
+  readonly choice: boolean | undefined;
+  readonly mainSummary: {
+    readonly following: boolean;
+    readonly lastSeenSequence: number;
+  } | null;
+  readonly threadSummary: {
+    readonly following: boolean;
+    readonly lastSeenSequence: number;
+  } | null;
+  readonly followChosen: boolean | undefined;
+}
+
+/** Captures a thread's current follow state on screen before an optimistic toggle. */
+const snapshotThreadFollow = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+): ThreadFollowSnapshot => {
+  const markKey = threadMarkKey(key, parentMessageId);
+  const onScreen = state.channel !== undefined && isSameChannel(state.channel.target, key);
+  const mainParent = onScreen
+    ? state.channel.messages.find((message) => message.id === parentMessageId)
+    : undefined;
+  const openThread =
+    onScreen && state.thread?.parentMessageId === parentMessageId ? state.thread : undefined;
+  return {
+    choice: state.threadFollowChoices.get(markKey),
+    mainSummary:
+      mainParent?.thread === null || mainParent?.thread === undefined
+        ? null
+        : {
+            following: mainParent.thread.following,
+            lastSeenSequence: mainParent.thread.lastSeenSequence,
+          },
+    threadSummary:
+      openThread?.parent?.thread === null || openThread?.parent?.thread === undefined
+        ? null
+        : {
+            following: openThread.parent.thread.following,
+            lastSeenSequence: openThread.parent.thread.lastSeenSequence,
+          },
+    followChosen: openThread?.followChosen,
+  };
+};
+
+/**
+ * Atomically snapshots and applies an optimistic follow/unfollow on screen
+ * without touching the SQLite cache, and marks the thread pending so
+ * `settleThreadSeen` does not fire a premature `markThreadRead` before the
+ * server confirms the follow.
+ */
+export const startOptimisticThreadFollow = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+  following: boolean,
+): readonly [ThreadFollowSnapshot, MessagesState] => {
+  const snapshot = snapshotThreadFollow(state, key, parentMessageId);
+  const markKey = threadMarkKey(key, parentMessageId);
+  let lastSeenSequence = 0;
+  if (following && state.channel !== undefined && isSameChannel(state.channel.target, key)) {
+    const mainParent = state.channel.messages.find((message) => message.id === parentMessageId);
+    const openParent =
+      state.thread?.parentMessageId === parentMessageId ? state.thread.parent : undefined;
+    lastSeenSequence = Math.max(
+      mainParent?.thread?.lastReplySequence ?? 0,
+      openParent?.thread?.lastReplySequence ?? 0,
+    );
+  }
+  const previewed = withThreadFollowOnScreen(
+    state,
+    key,
+    parentMessageId,
+    following,
+    lastSeenSequence,
+  );
+  const pendingThreadFollows = withPendingFollow(previewed, markKey);
+  return [
+    snapshot,
+    pendingThreadFollows === previewed.pendingThreadFollows
+      ? previewed
+      : { ...previewed, pendingThreadFollows },
+  ];
+};
+
+/**
+ * Restores a thread's follow state from `snapshot` when an optimistic toggle
+ * fails, preserving any newer reply counts or repliers heard meanwhile.
+ * Preserves state identity when nothing changes.
+ */
+export const restoreThreadFollowOnScreen = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+  snapshot: ThreadFollowSnapshot,
+): MessagesState => {
+  const markKey = threadMarkKey(key, parentMessageId);
+  const confirmedSeen = state.pendingThreadFollows.get(markKey) ?? 0;
+  const choiceChanged = state.threadFollowChoices.get(markKey) !== snapshot.choice;
+  let threadFollowChoices = state.threadFollowChoices;
+  if (choiceChanged) {
+    const next = new Map(state.threadFollowChoices);
+    if (snapshot.choice === undefined) {
+      next.delete(markKey);
+    } else {
+      next.set(markKey, snapshot.choice);
+    }
+    threadFollowChoices = next;
+  }
+  const pendingThreadFollows = withoutPendingFollow(state, markKey);
+  const pendingChanged = pendingThreadFollows !== state.pendingThreadFollows;
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return choiceChanged || pendingChanged
+      ? { ...state, threadFollowChoices, pendingThreadFollows }
+      : state;
+  }
+  const restoreSummary = (
+    current: NonNullable<MessageViewEncoded["thread"]>,
+    saved: { readonly following: boolean; readonly lastSeenSequence: number },
+  ) => {
+    // Preserve any confirmed read progress heard while the toggle was pending.
+    const lastSeenSequence = Math.max(saved.lastSeenSequence, confirmedSeen);
+    const restored = {
+      ...current,
+      following: saved.following,
+      lastSeenSequence,
+    };
+    const hasNew = threadHasNewReplies(restored, key.accountId);
+    if (
+      current.following === saved.following &&
+      current.lastSeenSequence === lastSeenSequence &&
+      current.hasNew === hasNew
+    ) {
+      return current;
+    }
+    return { ...restored, hasNew };
+  };
+  let messages = channel.messages;
+  if (snapshot.mainSummary !== null) {
+    const index = channel.messages.findIndex((message) => message.id === parentMessageId);
+    const parent = channel.messages[index];
+    if (parent !== undefined && parent.thread !== null) {
+      const restored = restoreSummary(parent.thread, snapshot.mainSummary);
+      if (restored !== parent.thread) {
+        const next = [...channel.messages];
+        next[index] = { ...parent, thread: restored };
+        messages = next;
+      }
+    }
+  }
+  let nextThread = thread;
+  if (thread !== undefined && thread.parentMessageId === parentMessageId) {
+    const savedSummary = snapshot.threadSummary ?? snapshot.mainSummary;
+    if (savedSummary !== null && thread.parent !== undefined && thread.parent.thread !== null) {
+      const restored = restoreSummary(thread.parent.thread, savedSummary);
+      if (restored !== thread.parent.thread || thread.followChosen !== snapshot.followChosen) {
+        nextThread = {
+          ...thread,
+          parent:
+            restored === thread.parent.thread
+              ? thread.parent
+              : { ...thread.parent, thread: restored },
+          followChosen: snapshot.followChosen,
+        };
+      }
+    } else if (thread.followChosen !== snapshot.followChosen) {
+      nextThread = { ...thread, followChosen: snapshot.followChosen };
+    }
+  }
+  if (messages === channel.messages && nextThread === thread && !choiceChanged && !pendingChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    channel: messages === channel.messages ? channel : { ...channel, messages },
+    thread: nextThread,
+    threadFollowChoices,
+    pendingThreadFollows,
   };
 };
 
@@ -308,9 +540,16 @@ export const withThreadSeenOnScreen = (
   parentMessageId: string,
   sequence: number,
 ): MessagesState => {
+  const markKey = threadMarkKey(key, parentMessageId);
+  const pendingSeen = state.pendingThreadFollows.get(markKey);
+  const pendingThreadFollows =
+    pendingSeen !== undefined && sequence > pendingSeen
+      ? new Map(state.pendingThreadFollows).set(markKey, sequence)
+      : state.pendingThreadFollows;
+  const pendingChanged = pendingThreadFollows !== state.pendingThreadFollows;
   const { channel, thread } = state;
   if (channel === undefined || !isSameChannel(channel.target, key)) {
-    return state;
+    return pendingChanged ? { ...state, pendingThreadFollows } : state;
   }
   const messages = withThreadSeen(channel.messages, parentMessageId, sequence, key.accountId);
   const parent =
@@ -320,13 +559,14 @@ export const withThreadSeenOnScreen = (
       ? { ...thread.parent, thread: summarySeenTo(thread.parent.thread, sequence, key.accountId) }
       : thread?.parent;
   const parentChanged = thread !== undefined && parent?.thread !== thread.parent?.thread;
-  if (messages === channel.messages && !parentChanged) {
+  if (messages === channel.messages && !parentChanged && !pendingChanged) {
     return state;
   }
   return {
     ...state,
     channel: messages === channel.messages ? channel : { ...channel, messages },
     thread: parentChanged && thread !== undefined ? { ...thread, parent } : thread,
+    pendingThreadFollows,
   };
 };
 

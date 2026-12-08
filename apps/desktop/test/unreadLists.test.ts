@@ -2,6 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import type { LiveMentionNotice, LiveMessagesChanged } from "@zeke/shared";
 import type { ChannelKey } from "../src/main/channelKey.ts";
 import {
+  withMarkUnreadFailed,
+  withOptimisticMarkUnread,
+} from "../src/main/unread/optimisticUnread.ts";
+import {
   changeTouchesCounts,
   emptyUnread,
   markTrailingAfter,
@@ -850,5 +854,107 @@ describe("Whether a notice of changed messages asks for the counts again", () =>
     assert.isFalse(touches(change({ mentionsRemoved: false })));
     // A delete of a plain reply that named nobody.
     assert.isFalse(touches(change({ countsChanged: false })));
+  });
+});
+
+describe("Optimistic mark unread", () => {
+  it("updates unread count and NEW line immediately, ignores superseded answers, and rolls back on failure", () => {
+    const base = settleVisit(
+      watching(
+        known([{ channelId: "general", latestSequence: 5, lastReadSequence: 5, unreadCount: 0 }]),
+        general,
+      ),
+    ).state;
+    assert.strictEqual(readStateOf(base, general)?.unreadCount, 0);
+    assert.isNull(unreadForView(base).newLine);
+
+    const opt1 = withOptimisticMarkUnread(base, general, "m1", {
+      lastReadSequence: 3,
+      unreadCount: 2,
+      mentionCount: 1,
+    });
+    assert.strictEqual(readStateOf(opt1, general)?.unreadCount, 2);
+    assert.strictEqual(readStateOf(opt1, general)?.mentionCount, 1);
+    assert.deepStrictEqual(unreadForView(opt1).newLine, { ...general, afterSequence: 3 });
+
+    // A second optimistic mark unread supersedes m1 while preserving base's rollback snapshot.
+    const opt2 = withOptimisticMarkUnread(opt1, general, "m2", {
+      lastReadSequence: 1,
+      unreadCount: 4,
+      mentionCount: 1,
+    });
+    assert.strictEqual(readStateOf(opt2, general)?.unreadCount, 4);
+    assert.deepStrictEqual(unreadForView(opt2).newLine, { ...general, afterSequence: 1 });
+
+    // Stale answer for m1 does not overwrite m2's optimistic UI, but marks superseded so failing m2 reloads.
+    const staleAnswer = withMarkedUnread(
+      opt2,
+      general,
+      { lastReadSequence: 3, unreadCount: 2, mentionCount: 1, latestSequence: 5 },
+      false,
+      "m1",
+    );
+    assert.strictEqual(readStateOf(staleAnswer.state, general)?.unreadCount, 4);
+    assert.deepStrictEqual(unreadForView(staleAnswer.state).newLine, {
+      ...general,
+      afterSequence: 1,
+    });
+    assert.isTrue(readStateOf(staleAnswer.state, general)?.pendingUnreadMark?.confirmedSuperseded);
+    const staleFail = withMarkUnreadFailed(staleAnswer.state, general, "m1");
+    assert.strictEqual(staleFail.state, staleAnswer.state);
+
+    // Failure for m2 rolls back UI and requests a reload because m1 moved the server.
+    const rolledBack = withMarkUnreadFailed(staleAnswer.state, general, "m2");
+    assert.strictEqual(readStateOf(rolledBack.state, general)?.unreadCount, 0);
+    assert.strictEqual(readStateOf(rolledBack.state, general)?.mentionCount, 0);
+    assert.isNull(unreadForView(rolledBack.state).newLine);
+    assert.isFalse(rolledBack.state.visit?.holdUnread);
+    assert.isTrue(rolledBack.needsReload);
+  });
+
+  it("shields pending optimistic mark-unread from in-flight sequences, read confirmations, and read failures, while honoring external marks", () => {
+    const base = settleVisit(
+      watching(
+        known([{ channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 }]),
+        general,
+      ),
+    ).state;
+    // base now has an in-flight read mark (hiddenUnread = 2, unreadCount = 0).
+    const opt = withOptimisticMarkUnread(base, general, "m1", {
+      lastReadSequence: 2,
+      unreadCount: 3,
+      mentionCount: 1,
+    });
+    // A newer channel-sequences answer started after opt must not clobber optimistic counts while pending.
+    const [order, started] = startSequencesRead(opt);
+    const afterSeq = withSequencesAnswer(
+      started,
+      ada,
+      engine,
+      [{ channelId: "general", latestSequence: 5, lastReadSequence: 5, unreadCount: 0 }],
+      order,
+    );
+    assert.strictEqual(readStateOf(afterSeq, general)?.unreadCount, 3);
+    assert.strictEqual(readStateOf(afterSeq, general)?.mentionCount, 1);
+
+    // An in-flight read confirmation or failure must not clobber optimistic counts either.
+    const afterRead = withReadPosition(afterSeq, general, 5);
+    assert.strictEqual(readStateOf(afterRead.state, general)?.unreadCount, 3);
+    const afterReadFail = withMarkFailed(opt, general);
+    assert.strictEqual(readStateOf(afterReadFail, general)?.unreadCount, 3);
+    // And if m1 then fails, the failed earlier read mark's hiddenUnread is restored into unreadCount.
+    const afterBothFail = withMarkUnreadFailed(afterReadFail, general, "m1");
+    assert.strictEqual(readStateOf(afterBothFail.state, general)?.unreadCount, 2);
+
+    // An external mark-unread from another computer (startsHold = true) is never dropped.
+    const afterExternal = withMarkedUnread(
+      opt,
+      general,
+      { lastReadSequence: 1, unreadCount: 4, mentionCount: 0, latestSequence: 5 },
+      true,
+      "other-device-mark",
+    );
+    assert.strictEqual(readStateOf(afterExternal.state, general)?.unreadCount, 4);
+    assert.isUndefined(readStateOf(afterExternal.state, general)?.pendingUnreadMark);
   });
 });

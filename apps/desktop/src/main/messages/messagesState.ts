@@ -194,6 +194,12 @@ export interface MessagesState {
    * the first reply).
    */
   readonly threadFollowChoices: ReadonlyMap<string, boolean>;
+  /**
+   * Threads with an optimistic follow/unfollow request in flight, by
+   * `threadMarkKey`, mapped to the highest confirmed `lastSeenSequence` heard
+   * while pending (0 if none) so rollback never regresses confirmed reads.
+   */
+  readonly pendingThreadFollows: ReadonlyMap<string, number>;
   /** The open thread at the last settle (`settleThreadSeen`), to tell when another one opened. */
   readonly settledThread: string | undefined;
   readonly notice: string | null;
@@ -216,6 +222,7 @@ export const noMessages: MessagesState = {
   threadMarks: new Map(),
   blockedThreadMarks: new Map(),
   threadFollowChoices: new Map(),
+  pendingThreadFollows: new Map(),
   settledThread: undefined,
   notice: null,
 };

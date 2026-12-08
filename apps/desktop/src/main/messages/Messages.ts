@@ -24,6 +24,7 @@ import {
   newestPostsIn,
   revealHandled,
   revealMessage,
+  unreadPreviewIn,
 } from "./messageLists.ts";
 import { makeMessagesCatchUp, type MessagesCatchUp } from "./messagesCatchUp.ts";
 import { makeMessageChangeRunner, makeMessagesEditsDeletes } from "./messagesEditsDeletes.ts";
@@ -45,7 +46,15 @@ import {
 } from "./messagesState.ts";
 import type { OpenThreadPlace } from "./threadLists.ts";
 import { makeThreadLoads } from "./threadLoads.ts";
-import { withThreadFollowOnScreen, withThreadSeenOnScreen } from "./threadSeen.ts";
+import {
+  clearPendingThreadFollowOnScreen,
+  restoreThreadFollowOnScreen,
+  startOptimisticThreadFollow,
+  type ThreadFollowSnapshot,
+  withThreadFollowOnScreen,
+  withThreadSeenOnScreen,
+} from "./threadSeen.ts";
+import type { OptimisticUnreadPosition } from "../unread/optimisticUnread.ts";
 
 /**
  * The messages of the channel on screen, as the window may know them. It
@@ -429,6 +438,18 @@ const makeMessages = Effect.gen(function* () {
           withThreadFollowOnScreen(current, key, parentMessageId, following, lastSeenSequence),
         );
       }),
+    previewThreadFollow: (key, parentMessageId, following) =>
+      modifyState((current) =>
+        startOptimisticThreadFollow(current, key, parentMessageId, following),
+      ),
+    restoreThreadFollow: (key, parentMessageId, snapshot) =>
+      updateState((current) =>
+        restoreThreadFollowOnScreen(current, key, parentMessageId, snapshot),
+      ),
+    clearPendingThreadFollow: (key, parentMessageId) =>
+      updateState((current) => clearPendingThreadFollowOnScreen(current, key, parentMessageId)),
+    unreadPreviewFor: (key, messageId) =>
+      Ref.get(state).pipe(Effect.map((current) => unreadPreviewIn(current, key, messageId))),
     followOpenThread: threads.follow,
     loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -637,6 +658,33 @@ export class Messages extends Context.Service<
       following: boolean,
       lastSeenSequence: number,
     ): Effect.Effect<void>;
+    /**
+     * Optimistically updates a thread's follow state on screen (in memory
+     * only, without writing the cache) and returns the snapshot needed for
+     * {@link restoreThreadFollow} if the server refuses.
+     */
+    previewThreadFollow(
+      key: ChannelKey,
+      parentMessageId: string,
+      following: boolean,
+    ): Effect.Effect<ThreadFollowSnapshot>;
+    /** Rolls back an optimistic follow toggle from `snapshot` when the server refuses. */
+    restoreThreadFollow(
+      key: ChannelKey,
+      parentMessageId: string,
+      snapshot: ThreadFollowSnapshot,
+    ): Effect.Effect<void>;
+    /** Clears an optimistic follow pending marker when a failed toggle skips rollback. */
+    clearPendingThreadFollow(key: ChannelKey, parentMessageId: string): Effect.Effect<void>;
+    /**
+     * Computes an optimistic unread position for marking `messageId` unread in
+     * channel `key` from the messages already loaded on screen; `undefined`
+     * when the channel or message is not loaded.
+     */
+    unreadPreviewFor(
+      key: ChannelKey,
+      messageId: string,
+    ): Effect.Effect<OptimisticUnreadPosition | undefined>;
     /**
      * Runs `follower` with where the open thread is each time a thread
      * opens or closes (see `threadLoads.ts`).
