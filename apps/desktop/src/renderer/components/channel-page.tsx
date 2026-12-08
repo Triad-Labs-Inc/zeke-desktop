@@ -534,6 +534,8 @@ export function ChannelPage({
                   emptyState={generalWelcome}
                   // Read state is kept for listed channels the person is in only.
                   canMarkUnread={channel.isInChannel && isListed}
+                  // The panel's thread; the Threads view shows no main list.
+                  activeThreadParentId={thread?.parentMessageId ?? null}
                 />
               </div>
               <SlackNotDeletedList

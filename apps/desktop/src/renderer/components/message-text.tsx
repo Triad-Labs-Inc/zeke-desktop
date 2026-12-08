@@ -1,7 +1,7 @@
-import { Fragment, memo, type MouseEvent, type ReactNode, useEffect, useState } from "react";
+import { Fragment, memo, type MouseEvent, type ReactNode } from "react";
 import { type MessageBlock, type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
 import { type MentionNames, mentionLook, noMentionNames } from "../lib/mentions.ts";
-import { copyToClipboard } from "../lib/clipboard.ts";
+import { useCopyFeedback, copiedFeedbackFor } from "../lib/useCopyFeedback.ts";
 import { emojiTextPieces } from "../lib/customEmoji.ts";
 import { CustomEmojiInText } from "./custom-emoji.tsx";
 import { MentionSlackMark, mentionChipClass } from "./mention-chip.tsx";
@@ -163,7 +163,7 @@ const codeBlockClass =
   "overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/5 wrap-normal whitespace-pre text-foreground";
 
 /** How long a code block's button says "Copied" before it says "Copy" again. */
-export const codeCopiedFor = 2_000;
+export const codeCopiedFor = copiedFeedbackFor;
 
 /**
  * A code block with its Copy button. A leaf of its own, so a click renders
@@ -174,21 +174,8 @@ export const codeCopiedFor = 2_000;
  * says so in the log in a fixed sentence, never with the code.
  */
 function CodeBlock({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) {
-      return undefined;
-    }
-    const timer = setTimeout(() => setCopied(false), codeCopiedFor);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const copy = () => {
-    void copyToClipboard(code, "Could not copy a code block").then((done) => {
-      if (done) {
-        setCopied(true);
-      }
-    });
-  };
+  const { result, copy } = useCopyFeedback("Could not copy a code block");
+  const copied = result === "copied";
   return (
     <div className="relative">
       <pre className={cn(codeBlockClass, "pr-[72px]")}>
@@ -199,7 +186,7 @@ function CodeBlock({ code }: { code: string }) {
         data-code-copy=""
         aria-label={copied ? "Copied" : "Copy code"}
         className="absolute top-[7px] right-[7px] h-[22px] rounded-[5px] border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-        onClick={copy}
+        onClick={() => void copy(code)}
       >
         {copied ? "Copied" : "Copy"}
       </button>

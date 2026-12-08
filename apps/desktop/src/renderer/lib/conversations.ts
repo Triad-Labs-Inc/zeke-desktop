@@ -117,6 +117,18 @@ export function alsoSendLabel(channel: ChannelEntry): string {
   return channel.conversation.isNotes ? "Also send to your notes" : "Also send to direct message";
 }
 
+/**
+ * The quiet line on a reply in its thread that was also sent to the main
+ * list ("Also send to" checked): "Also sent to #design", "Also sent to DM",
+ * or "Also sent to your notes".
+ */
+export function alsoSentLabel(channel: ChannelEntry): string {
+  if (!isConversation(channel)) {
+    return `Also sent to #${channel.name}`;
+  }
+  return channel.conversation.isNotes ? "Also sent to your notes" : "Also sent to DM";
+}
+
 /** "Linus", "Linus and Grace", "Linus, Grace and Alan". */
 export function namesInWords(names: ReadonlyArray<string>): string {
   if (names.length <= 1) {

@@ -1049,9 +1049,12 @@ describe("A thread's parent deleted elsewhere while the person types a reply", (
       ),
     );
     await waitFor(() => expect(shown.textContent).toContain("This message was deleted."));
-    expect(shown.textContent).toContain("Your reply was not sent. Here it is, to copy:");
-    expect(shown.textContent).toContain("I was about to say");
+    const kept = within(shown).getByRole("region", { name: "Your unsent draft was kept" });
+    expect(within(kept).getByText("I was about to say")).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(shown));
+    expect(document.activeElement).not.toBe(
+      within(kept).getByRole("button", { name: "Copy draft" }),
+    );
     // A Space or Enter now presses nothing.
     await user.keyboard(" ");
     await user.keyboard("{Enter}");

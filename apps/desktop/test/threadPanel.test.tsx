@@ -316,6 +316,8 @@ const rowOf = (list: HTMLElement, text: string) =>
 const callsNamed = (zeke: ReturnType<typeof stubZeke>, name: string) =>
   zeke.messageCalls.filter((call) => call.name === name).map((call) => call.arguments);
 const at = [adaAccount.id, engineId, general.id];
+const followCalls = (zeke: ReturnType<typeof stubZeke>) =>
+  zeke.threadCalls.filter((call) => call.name === "setThreadFollow").map((call) => call.args);
 
 /** Points at `row`, which mounts the bar over its message, and gives the bar. */
 async function barAt(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
@@ -1384,5 +1386,299 @@ describe("Messages not sent", () => {
       expect.stringContaining("A reply in a threadAnother reply"),
       expect.not.stringContaining("thread"),
     ]);
+  });
+});
+
+describe("The side panel's header and keyboard", () => {
+  /** Ada's own reply in the thread of `shipIt`, which she may edit and delete. */
+  const myReply = { ...reply(5, "My take", shipIt, false, ada), canEdit: true };
+
+  it("is 400 pixels wide, says Thread and where, and follows the thread with its toggle", async () => {
+    const zeke = renderThreads({ messages: withThread() });
+    const shown = await findPanel();
+    expect(shown.className).toContain("w-[400px]");
+    expect(shown.className).toContain("border-l");
+    const header = shown.querySelector("header")!;
+    expect(within(header).getByRole("heading", { name: "Thread" })).toBeTruthy();
+    expect(within(header).getByText("#general")).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Close thread" })).toBeTruthy();
+    const follow = within(header).getByRole("button", { name: "Follow" });
+    expect(follow.getAttribute("aria-pressed")).toBe("false");
+    const user = userEvent.setup();
+    await user.click(follow);
+    await waitFor(() => expect(followCalls(zeke)).toEqual([[...at, shipIt.id, true]]));
+    act(() => zeke.pushMessages(withThread({ following: true })));
+    const following = within(header).getByRole("button", { name: "Following" });
+    expect(following.getAttribute("aria-pressed")).toBe("true");
+    await user.click(following);
+    await waitFor(() =>
+      expect(followCalls(zeke)).toEqual([
+        [...at, shipIt.id, true],
+        [...at, shipIt.id, false],
+      ]),
+    );
+  });
+
+  it("leaves Escape in an edit box to the edit, then closes on the next Escape", async () => {
+    const zeke = renderThreads({ messages: withThread({ replies: [myReply] }) });
+    const shown = await findPanel();
+    await waitFor(() => expect(document.activeElement).toBe(panelBox()));
+    const user = userEvent.setup();
+    // Up arrow in the empty reply box edits Ada's last reply.
+    await user.keyboard("{ArrowUp}");
+    const editBox = await within(rowOf(shown, "My take")).findByRole("textbox", {
+      name: "Edit message",
+    });
+    expect(editBox).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(within(shown).queryByRole("textbox", { name: "Edit message" })).toBeNull(),
+    );
+    expect(queryPanel()).toBe(shown);
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(callsNamed(zeke, "closeThread")).toEqual([at]);
+    await waitFor(() => expect(queryPanel()).toBeNull());
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("leaves Escape in the delete confirmation to the dialog", async () => {
+    const zeke = renderThreads({ messages: withThread({ replies: [myReply] }) });
+    const shown = await findPanel();
+    const user = userEvent.setup();
+    await user.hover(rowOf(shown, "My take"));
+    await user.click(within(barOf(rowOf(shown, "My take"))).getByRole("button", { name: "More" }));
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitem", { name: /Delete message/ }));
+    await screen.findByRole("alertdialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(queryPanel()).toBe(shown);
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+  });
+
+  it("shows the reply count over a hairline the border's colour", async () => {
+    renderThreads({ messages: withThread({ replies: [reply(5, "First", shipIt)] }) });
+    const shown = await findPanel();
+    const count = within(shown).getByText("3 replies");
+    expect(count.querySelector("[aria-hidden=true]")?.className).toContain("bg-border");
+  });
+});
+
+/** The rows of `list` on the open thread's band. */
+const viewingOf = (list: HTMLElement) =>
+  within(list)
+    .getAllByRole("listitem")
+    .filter((item) => item.dataset["threadOpen"] === "true");
+
+describe("The message whose thread is open in the side panel", () => {
+  it("sits on the band and says Viewing beside its thread line, in a channel and in a DM", async () => {
+    for (const [place, name] of [
+      [general, "#general"],
+      [withGrace, "Grace Hopper"],
+    ] as const) {
+      const zeke = renderThreads({
+        selected: place,
+        messages: messagesView({}, place),
+      });
+      const list = await mainList(name);
+      expect(viewingOf(list)).toEqual([]);
+      expect(within(list).queryByText("· Viewing")).toBeNull();
+      act(() => zeke.pushMessages(messagesView({ thread: openThread(shipIt) }, place)));
+      await findPanel();
+      const row = rowOf(list, "Shall we ship it?");
+      expect(viewingOf(list)).toEqual([row]);
+      expect(within(row).getByText("· Viewing")).toBeTruthy();
+      const line = within(row).getByRole("button", { name: /3 replies/ });
+      expect(line.getAttribute("aria-current")).toBe("true");
+      // The body the list anchors to is untouched.
+      expect(row.querySelectorAll("[data-message-body]")).toHaveLength(1);
+      // Closed: no row says it any more.
+      act(() => zeke.pushMessages(messagesView({}, place)));
+      await waitFor(() => expect(queryPanel()).toBeNull());
+      expect(viewingOf(list)).toEqual([]);
+      expect(within(list).queryByText("· Viewing")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("says Viewing thread under a message with no reply yet", async () => {
+    const zeke = renderThreads({ messages: messagesView() });
+    const list = await mainList();
+    act(() => zeke.pushMessages(messagesView({ thread: openThread(lunch) })));
+    await findPanel();
+    const row = rowOf(list, "Lunch?");
+    expect(viewingOf(list)).toEqual([row]);
+    expect(within(row).getByText("Viewing thread")).toBeTruthy();
+    expect(within(rowOf(list, "Shall we ship it?")).queryByText(/Viewing/)).toBeNull();
+  });
+});
+
+describe("Replies also sent to the main list", () => {
+  it("carry ↳ and their thread's start in the main list, which opens the thread", async () => {
+    const alsoSent = reply(5, "Yes, today", shipIt, true);
+    const zeke = renderThreads({ messages: messagesView({ messages: [shipIt, lunch, alsoSent] }) });
+    const row = rowOf(await mainList(), "Yes, today");
+    const mark = within(row).getByRole("button", {
+      name: "replied to a thread: Shall we ship it?",
+    });
+    expect(mark.textContent).toBe("↳replied to a thread: Shall we ship it?");
+    const user = userEvent.setup();
+    await user.click(mark);
+    expect(callsNamed(zeke, "openThread")).toEqual([[...at, shipIt.id]]);
+  });
+
+  it("say Also sent to #channel in the panel, and Also sent to DM in a conversation", async () => {
+    for (const [place, words] of [
+      [general, "Also sent to #general"],
+      [withGrace, "Also sent to DM"],
+    ] as const) {
+      renderThreads({
+        selected: place,
+        messages: messagesView(
+          {
+            thread: openThread(shipIt, {
+              replies: [reply(5, "Broadcast", shipIt, true), reply(6, "Quiet", shipIt)],
+            }),
+          },
+          place,
+        ),
+      });
+      const shown = await findPanel();
+      expect(within(rowOf(shown, "Broadcast")).getByText(words)).toBeTruthy();
+      expect(within(rowOf(shown, "Quiet")).queryByText(/Also sent to/)).toBeNull();
+      // The panel's rows carry no "replied to a thread" mark.
+      expect(within(shown).queryByRole("button", { name: /replied to a thread/ })).toBeNull();
+      cleanup();
+    }
+  });
+});
+
+/** The view with `shipIt`'s thread deleted, holding `unsent`. */
+const deletedThread = (unsent: ReadonlyArray<UnsentRow> = []) =>
+  messagesView({
+    messages: [lunch],
+    thread: openThread(null, {
+      parentMessageId: shipIt.id,
+      status: "deleted",
+      unsent: [...unsent],
+    }),
+  });
+
+describe("A thread whose parent was deleted", () => {
+  it("keeps the replies under a bodiless tombstone, and the reply box", async () => {
+    const tombstone = { ...shipIt, text: "", deleted: true };
+    renderThreads({
+      messages: messagesView({
+        messages: [tombstone, lunch],
+        thread: openThread(tombstone, { replies: [reply(5, "Still here", shipIt)] }),
+      }),
+    });
+    const shown = await findPanel();
+    const items = within(shown).getAllByRole("listitem");
+    expect(items[0]?.textContent).toBe("This message was deleted.");
+    expect(within(shown).getByText("Still here")).toBeTruthy();
+    expect(panelBox()).toBeTruthy();
+  });
+
+  it("keeps each reply not sent to copy or discard, and the draft to copy, with Close thread", async () => {
+    const refused = unsentRow("u-1", "Ship it Friday\nnot today", "not-sent", replyTo(shipIt));
+    const zeke = renderThreads({ messages: withThread() });
+    await findPanel();
+    const user = userEvent.setup();
+    await user.type(panelBox(), "Half a thought");
+    act(() => zeke.pushMessages(deletedThread([refused])));
+    const shown = panel();
+    await waitFor(() => expect(shown.textContent).toContain("This message was deleted."));
+    expect(within(shown).queryByRole("textbox")).toBeNull();
+
+    const replyCard = within(shown).getByRole("region", {
+      name: "Reply not sent · Parent deleted",
+    });
+    expect(replyCard.className).toContain("border-border");
+    expect(within(replyCard).getByText(/Ship it Friday/).className).toContain(
+      "whitespace-pre-wrap",
+    );
+    await user.click(within(replyCard).getByRole("button", { name: "Copy text" }));
+    expect(await navigator.clipboard.readText()).toBe("Ship it Friday\nnot today");
+    await waitFor(() =>
+      expect(within(replyCard).getByRole("button", { name: "Copied" })).toBeTruthy(),
+    );
+
+    const draftCard = within(shown).getByRole("region", { name: "Your unsent draft was kept" });
+    expect(within(draftCard).getByText("Half a thought")).toBeTruthy();
+    expect(within(draftCard).queryByRole("button", { name: "Discard" })).toBeNull();
+    await user.click(within(draftCard).getByRole("button", { name: "Copy draft" }));
+    expect(await navigator.clipboard.readText()).toBe("Half a thought");
+
+    await user.click(within(replyCard).getByRole("button", { name: "Discard" }));
+    expect(callsNamed(zeke, "deleteUnsentMessage")).toEqual([[...at, "u-1"]]);
+    // The view without it: the focus stays in the panel, never the page.
+    act(() => zeke.pushMessages(deletedThread()));
+    await waitFor(() =>
+      expect(
+        within(shown).queryByRole("region", { name: "Reply not sent · Parent deleted" }),
+      ).toBeNull(),
+    );
+    expect(shown.contains(document.activeElement)).toBe(true);
+
+    const closes = within(shown).getAllByRole("button", { name: "Close thread" });
+    expect(closes).toHaveLength(2);
+    expect(closes[1]!.closest("footer")?.className).toContain("border-t");
+    await user.click(closes[1]!);
+    expect(callsNamed(zeke, "closeThread")).toEqual([at]);
+  });
+
+  it("puts the focus on the panel when deleted elsewhere, never on Discard, Copy or Close", async () => {
+    const refused = unsentRow("u-1", "To nothing", "not-sent", replyTo(shipIt));
+    const zeke = renderThreads({ messages: withThread() });
+    await findPanel();
+    const user = userEvent.setup();
+    await user.type(panelBox(), "Typing along");
+    act(() => zeke.pushMessages(deletedThread([refused])));
+    const shown = panel();
+    await waitFor(() => expect(document.activeElement).toBe(shown));
+    // A Space or Enter now presses nothing.
+    await user.keyboard(" ");
+    await user.keyboard("{Enter}");
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    expect(callsNamed(zeke, "deleteUnsentMessage")).toEqual([]);
+  });
+
+  it("lists attached file names on a files-only unsent reply and reflects sending status", async () => {
+    const filesOnly: UnsentRow = {
+      ...unsentRow("u-files", "", "not-sent", replyTo(shipIt)),
+      files: [
+        {
+          id: "f-1",
+          name: "architecture.pdf",
+          size: 4096,
+          kind: null,
+          width: null,
+          height: null,
+          hasPreview: false,
+        },
+      ],
+    };
+    const inFlight: UnsentRow = {
+      ...unsentRow("u-sending", "Still sending", "sending", replyTo(shipIt)),
+      canDelete: false,
+    };
+    const zeke = renderThreads({ messages: deletedThread([filesOnly, inFlight]) });
+    const shown = await findPanel();
+
+    const filesCard = within(shown).getByRole("region", {
+      name: "Reply not sent · Parent deleted",
+    });
+    expect(within(filesCard).getByText("architecture.pdf")).toBeTruthy();
+    expect(within(filesCard).queryByRole("button", { name: "Copy text" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(within(filesCard).getByRole("button", { name: "Discard" }));
+    expect(callsNamed(zeke, "deleteUnsentMessage")).toEqual([[...at, "u-files"]]);
+
+    const sendingCard = within(shown).getByRole("region", { name: "Sending reply…" });
+    expect(within(sendingCard).getByText("Still sending")).toBeTruthy();
+    expect(within(sendingCard).queryByRole("button", { name: "Discard" })).toBeNull();
   });
 });
