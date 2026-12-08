@@ -1883,17 +1883,14 @@ describe("the consumer's parts", () => {
   });
 
   it("knows an app's buttons and menus", () => {
-    assert.isTrue(hasInteractiveParts({ ts: "1.1", blocks: [{ type: "actions", elements: [] }] }));
+    assert.isTrue(hasInteractiveParts({ blocks: [{ type: "actions", elements: [] }] }));
     assert.isTrue(
       hasInteractiveParts({
-        ts: "1.1",
         blocks: [{ type: "section", accessory: { type: "static_select" } }],
       }),
     );
-    assert.isTrue(
-      hasInteractiveParts({ ts: "1.1", attachments: [{ actions: [{ type: "button" }] }] }),
-    );
-    assert.isFalse(hasInteractiveParts({ ts: "1.1", blocks: [{ type: "section" }] }));
+    assert.isTrue(hasInteractiveParts({ attachments: [{ actions: [{ type: "button" }] }] }));
+    assert.isFalse(hasInteractiveParts({ blocks: [{ type: "section" }] }));
   });
 });
 
@@ -2980,6 +2977,197 @@ describe("Slack's unfurls as link previews", () => {
             ),
           );
           assert.deepStrictEqual(only(yield* mainList(team, linked)).linkPreviews, []);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("Block Kit blocks and non-unfurl attachments", () => {
+  it.live(
+    "extracts bot Block Kit blocks with mentions and interactive permalink, and applies block-only message_changed edits",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          team.slack.addUser({
+            id: partner,
+            teamId: team.slack.teams.partner.id,
+            realName: "Pat Partner",
+          });
+          team.slack.addBot({ id: "B0000ACM01", appId: "A0000ACM01", name: "Acme Feedback" });
+          // Seed Pat Partner into slack_people via an earlier message so their mention resolves.
+          yield* deliverAndTake(
+            team,
+            message(team, { user: partner, text: "Hello from Acme Partner", ts: live(1) }),
+          );
+          const partnerPersonId = yield* slackPersonId(team, "Pat Partner");
+
+          const fallback = "New feedback from <@U0000ADA01>";
+          const initialBlocks = [
+            { type: "header", text: { type: "plain_text", text: "New feedback" } },
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `From <@${team.slack.people.ada.id}> and <@${partner}> (cc <@U0000EXT99>):\nPlease add *saved views*.`,
+              },
+              fields: [{ type: "mrkdwn", text: "*Status*\nOpen" }],
+            },
+            {
+              type: "context",
+              elements: [{ type: "plain_text", text: "Acme Feedback" }],
+            },
+            {
+              type: "actions",
+              elements: [{ type: "button", text: { type: "plain_text", text: "Triage" } }],
+            },
+          ];
+          yield* deliverAndTake(
+            team,
+            message(team, {
+              subtype: "bot_message",
+              bot_id: "B0000ACM01",
+              text: fallback,
+              ts: live(2),
+              blocks: initialBlocks,
+            }),
+          );
+          const [, botMsg] = yield* mainList(team, linked);
+          assert.strictEqual(
+            botMsg?.text,
+            [
+              "*New feedback*",
+              `From <@${team.ada.user.id}> and <@${partnerPersonId}> (cc @someone):\nPlease add *saved views*.\n*Status*\nOpen`,
+              "Acme Feedback",
+            ].join("\n\n"),
+          );
+          assert.strictEqual(
+            botMsg?.openInSlackUrl,
+            `https://example-team.slack.com/archives/${general}/p${live(2).replace(".", "")}`,
+          );
+          assert.isNull(botMsg?.editedAt ?? null);
+
+          // Bot updates only blocks while keeping fallback text identical.
+          const updatedBlocks = [
+            { type: "header", text: { type: "plain_text", text: "New feedback" } },
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `From <@${team.slack.people.ada.id}>:\nSaved views shipped.`,
+              },
+              fields: [{ type: "mrkdwn", text: "*Status*\nClosed" }],
+            },
+          ];
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              {
+                subtype: "bot_message",
+                bot_id: "B0000ACM01",
+                text: fallback,
+                ts: live(2),
+                blocks: updatedBlocks,
+              },
+              live(3),
+              {
+                subtype: "bot_message",
+                bot_id: "B0000ACM01",
+                text: fallback,
+                ts: live(2),
+                blocks: initialBlocks,
+              },
+            ),
+          );
+          const [, editedBotMsg] = yield* mainList(team, linked);
+          assert.strictEqual(
+            editedBotMsg?.text,
+            [
+              "*New feedback*",
+              `From <@${team.ada.user.id}>:\nSaved views shipped.\n*Status*\nClosed`,
+            ].join("\n\n"),
+          );
+          assert.isNotNull(editedBotMsg?.editedAt);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "extracts non-unfurl attachments alongside URL unfurls without duplicating previews, and detects attachment-only edits",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          team.slack.addBot({ id: "B0000MON01", appId: "A0000MON01", name: "Acme Monitor" });
+          const text = "See <https://news.example.com/a>";
+          const initialAttachments = [
+            unfurl("First"),
+            {
+              title: "Check status",
+              text: "Latency is elevated",
+              fields: [{ title: "Region", value: "eu-west" }],
+            },
+          ];
+          yield* deliverAndTake(
+            team,
+            message(team, {
+              subtype: "bot_message",
+              bot_id: "B0000MON01",
+              text,
+              ts: live(1),
+              attachments: initialAttachments,
+            }),
+          );
+          const saved = only(yield* mainList(team, linked));
+          assert.strictEqual(
+            saved.text,
+            "See https://news.example.com/a\n\n*Check status*\nLatency is elevated\n*Region*: eu-west",
+          );
+          assert.strictEqual(saved.linkPreviews.length, 1);
+          assert.strictEqual(saved.linkPreviews[0]?.title, "First");
+
+          const updatedAttachments = [
+            unfurl("First"),
+            {
+              title: "Check status",
+              text: "Recovered",
+              fields: [{ title: "Region", value: "eu-west" }],
+            },
+          ];
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              {
+                subtype: "bot_message",
+                bot_id: "B0000MON01",
+                text,
+                ts: live(1),
+                attachments: updatedAttachments,
+              },
+              live(2),
+              {
+                subtype: "bot_message",
+                bot_id: "B0000MON01",
+                text,
+                ts: live(1),
+                attachments: initialAttachments,
+              },
+            ),
+          );
+          const edited = only(yield* mainList(team, linked));
+          assert.strictEqual(
+            edited.text,
+            "See https://news.example.com/a\n\n*Check status*\nRecovered\n*Region*: eu-west",
+          );
+          assert.isNotNull(edited.editedAt);
         }),
       ),
     timeout,

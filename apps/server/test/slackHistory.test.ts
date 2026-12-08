@@ -3433,3 +3433,57 @@ describe("Keep messages in a linked channel", () => {
     timeout,
   );
 });
+
+describe("Block Kit in history copy", () => {
+  it.live(
+    "the history copy extracts Block Kit blocks and resolves mentions inside them",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            team.slack.addBot({ id: "B0000HIS01", appId: "A0000HIS01", name: "Acme Reports" });
+            const ts = recent(1);
+            yield* setUp(team, [
+              {
+                type: "message",
+                subtype: "bot_message",
+                bot_id: "B0000HIS01",
+                text: "Daily report",
+                ts,
+                blocks: [
+                  { type: "header", text: { type: "plain_text", text: "Daily report" } },
+                  {
+                    type: "section",
+                    text: {
+                      type: "mrkdwn",
+                      text: `Owner: <@${team.slack.people.ada.id}> — all checks green.`,
+                    },
+                  },
+                  {
+                    type: "actions",
+                    elements: [{ type: "button", text: { type: "plain_text", text: "Details" } }],
+                  },
+                ],
+              },
+            ]);
+            const linked = yield* link(team);
+            const steps = yield* team.takeHistory();
+            assert.deepStrictEqual(steps.at(-1), { kind: "ended" });
+            const copied = (yield* pageOf(team, linked)).find(
+              (entry) => entry.slackAuthor?.name === "Acme Reports",
+            );
+            assert.strictEqual(
+              copied?.text,
+              `*Daily report*\n\nOwner: <@${team.ada.user.id}> — all checks green.`,
+            );
+            assert.strictEqual(
+              copied?.openInSlackUrl,
+              `https://example-team.slack.com/archives/${general}/p${ts.replace(".", "")}`,
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+});

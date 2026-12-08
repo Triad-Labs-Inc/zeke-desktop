@@ -19,10 +19,10 @@ import { uuidPattern } from "./uuids.ts";
  * linked Slack channel. It imports no Effect, so tests and both apps can
  * use it. It never logs: message text is never logged.
  *
- * The message's `text` is read, not its `rich_text` blocks: Slack fills
- * `text` for every message, apps' and old ones' included, and gives it in
- * the same few constructs Zeke has, while the blocks are absent from many
- * messages and would need a second reader for the same result
+ * Normal human messages pass `message.text` directly (skipping the mirroring
+ * `rich_text` block), while Block Kit messages and non-unfurl attachments are
+ * extracted to Slack `mrkdwn` first (`apps/server/src/slack/slackMessageBody.ts`)
+ * so every inbound surface goes through this single converter
  * (https://docs.slack.dev/messaging/formatting-message-text).
  *
  * What Slack sends, and what Zeke gets
@@ -88,7 +88,7 @@ export interface SlackTextContext {
 }
 
 /** A Slack id inside a token: letters and digits only. */
-const slackIdPattern = /^[A-Z0-9]{2,32}$/;
+export const slackIdPattern = /^[A-Z0-9]{2,32}$/;
 
 /** The Slack user ids `<@U…>` names in `text`, each once, in order. */
 export const slackUserIdsIn = (text: string): ReadonlyArray<string> => {
@@ -102,8 +102,11 @@ export const slackUserIdsIn = (text: string): ReadonlyArray<string> => {
   return [...ids];
 };
 
-const decodeEntities = (text: string) =>
+/** Decodes Slack's three mrkdwn entities (`&lt;`, `&gt;`, `&amp;`). */
+export const decodeSlackEntities = (text: string) =>
   text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+
+const decodeEntities = decodeSlackEntities;
 
 const skinTones: Readonly<Record<string, string>> = {
   "skin-tone-2": "\u{1F3FB}",
@@ -504,11 +507,11 @@ export interface ZekeTextContext {
 const slackUserIdShape = /^[UW][A-Z0-9]{2,31}$/;
 
 /** `text` with Slack's three entities, the only escaping mrkdwn has. */
-const escapeForSlack = (text: string) =>
+export const escapeForSlack = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 /** A URL as Slack's `<url|label>` holds it: escaped, and no `|` to end it early. */
-const slackLinkTarget = (url: string) => escapeForSlack(url).replaceAll("|", "%7C");
+export const slackLinkTarget = (url: string) => escapeForSlack(url).replaceAll("|", "%7C");
 
 /** Writes Zeke's tree as Slack mrkdwn, recording every `<…>` token it writes. */
 class ZekeConverter {
