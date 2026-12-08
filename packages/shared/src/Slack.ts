@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { appBuilds } from "./desktopSignIn.ts";
 import { slackFinishCodeMaxLength } from "./desktopSlackLinks.ts";
 import { slackMembersFilters, slackPeopleTabs } from "./slackPeopleLimits.ts";
 import { slackReadMarkStates } from "./slackReadMarks.ts";
@@ -265,8 +266,13 @@ export type SlackConnectPurpose = typeof SlackConnectPurpose.Type;
 /** The JSON body of `POST workspaceSlackConnectPath`. */
 export const StartSlackConnectRequest = Schema.Struct({
   purpose: SlackConnectPurpose,
-  /** Which app the server's page opens at the end: `development` for a development run. */
-  desktopBuild: Schema.Literals(["installed", "development"]),
+  /**
+   * Which app the server's page opens at the end, by its name in
+   * `appLinkScheme`: `development` for a desktop development run, `mobile`
+   * or `mobile-development` for the mobile app. The name predates the
+   * mobile app.
+   */
+  desktopBuild: Schema.Literals(appBuilds),
   /**
    * Also ask Slack for `emoji:read` (an optional scope), for an owner's or
    * admin's import of the workspace's custom emoji (`CustomEmoji.ts`):

@@ -255,6 +255,13 @@ A second OAuth client, in the same Google Cloud project as the local one.
    `ZEKE_PUBLIC_URL` there: production never reads it, its address is fixed
    in code.
 
+   Optionally, for the iOS app's Universal Links, add `APPLE_TEAM_ID`: the
+   10-character Team ID of the Apple Developer account that signs the app
+   (**Membership details** in Apple's developer portal). The server then
+   serves `/.well-known/apple-app-site-association` for that team's
+   `so.zeke.mobile`; without it that path is a 404. Any other shape of value
+   stops the start.
+
 2. A machine identity for GitHub Actions: **Organization** > **Access
    Control** > **Identities** > **Create identity**, name
    `zeke-desktop-github-deploy`. On the identity, remove **Universal Auth**

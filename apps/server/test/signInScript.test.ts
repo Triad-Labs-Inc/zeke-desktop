@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { electronProxyClient } from "@better-auth/electron/proxy";
-import { desktopCallbackPath, desktopLinkScheme, localServerOrigin } from "@zeke/shared";
+import {
+  desktopCallbackPath,
+  desktopLinkScheme,
+  localServerOrigin,
+  mobileLinkScheme,
+} from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import vm from "node:vm";
@@ -121,8 +126,11 @@ const sampleCode = Buffer.from(
   JSON.stringify({ identifier: "AbCdEfGhIjKlMnOpQrStUvWxYz012345", state: "desktop-state" }),
 ).toString("base64url");
 
-const desktopSearch = (build: string) =>
-  `?client_id=electron&state=desktop-state&code_challenge=challenge&desktop_build=${build}`;
+const appRequest = "client_id=electron&state=desktop-state&code_challenge=challenge";
+
+const desktopSearch = (build: string) => `?${appRequest}&desktop_build=${build}`;
+
+const appSearch = (build: string) => `?${appRequest}&app_build=${build}`;
 
 describe("the sign-in page script", () => {
   it.effect("uses only element ids the page has", () =>
@@ -171,6 +179,59 @@ describe("the sign-in page script", () => {
     }
   });
 
+  it("hands the code to the mobile app named by app_build or desktop_build", () => {
+    const cookie = `${desktopCodeCookieName}=${sampleCode}`;
+    const cases = [
+      [appSearch("mobile"), mobileLinkScheme.installed],
+      [appSearch("mobile-development"), mobileLinkScheme.development],
+      [desktopSearch("mobile"), mobileLinkScheme.installed],
+      [desktopSearch("mobile-development"), mobileLinkScheme.development],
+      [appSearch("development"), desktopLinkScheme.development],
+      [appSearch("installed"), desktopLinkScheme.installed],
+    ] as const;
+    for (const [search, scheme] of cases) {
+      const page = runPageScript({ search, cookie });
+      assert.deepStrictEqual(page.replacedWith, [`${scheme}://auth/callback#token=${sampleCode}`]);
+      assert.isFalse(page.element("fallback").hidden);
+      assert.strictEqual(page.element("code").value, sampleCode);
+      assert.notInclude(page.document.cookie, sampleCode);
+    }
+  });
+
+  it("never opens a scheme taken from app_build", () => {
+    const cookie = `${desktopCodeCookieName}=${sampleCode}`;
+    const searches = [
+      appSearch("javascript"),
+      appSearch("__proto__"),
+      appSearch("toString"),
+      appSearch("constructor"),
+      appSearch(encodeURIComponent("https://evil.example")),
+      appSearch(""),
+      // A present but unknown app_build wins over a known desktop_build.
+      `${appSearch("evil")}&desktop_build=mobile`,
+    ];
+    for (const search of searches) {
+      const page = runPageScript({ search, cookie });
+      assert.deepStrictEqual(page.replacedWith, [
+        `${desktopLinkScheme.installed}://auth/callback#token=${sampleCode}`,
+      ]);
+      assert.isFalse(page.element("fallback").hidden);
+      assert.strictEqual(page.element("code").value, sampleCode);
+    }
+  });
+
+  it("keeps a code from adding to the app link's fragment", () => {
+    const code = "abc&state=evil#x";
+    const page = runPageScript({
+      search: appSearch("mobile"),
+      cookie: `${desktopCodeCookieName}=${encodeURIComponent(code)}`,
+    });
+    assert.deepStrictEqual(page.replacedWith, [
+      `${mobileLinkScheme.installed}://auth/callback#token=${encodeURIComponent(code)}`,
+    ]);
+    assert.strictEqual(page.element("code").value, code);
+  });
+
   it.effect("shows who is signed in, as text", () =>
     Effect.gen(function* () {
       const name = '<img src=x onerror="alert(1)">';
@@ -199,6 +260,42 @@ describe("the sign-in page script", () => {
       yield* waitFor(() => !page.element("sign-in").hidden);
       assert.isTrue(page.element("signed-in").hidden);
     }),
+  );
+
+  it.live(
+    "comes back from Google to the same address, with app_build and without an old error",
+    () =>
+      Effect.gen(function* () {
+        const { betterAuth, handler } = yield* makeSignInServer;
+        const bodies: Array<unknown> = [];
+        const search = `${appSearch("mobile-development")}&error=access_denied&error_description=nope`;
+        const page = runPageScript({
+          search,
+          fetch: async (url, init) => {
+            bodies.push(init?.body);
+            const headers = new Headers(init?.headers);
+            headers.set("origin", localServerOrigin);
+            return handler(String(url), { ...init, headers });
+          },
+        });
+        page.element("continue").click();
+        yield* waitFor(() => page.assignedTo.length > 0);
+
+        const body = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(
+            Schema.Struct({ callbackURL: Schema.String, errorCallbackURL: Schema.String }),
+          ),
+        )(bodies[0]);
+        const expected = `/sign-in${appSearch("mobile-development")}`;
+        assert.strictEqual(body.callbackURL, expected);
+        assert.strictEqual(body.errorCallbackURL, expected);
+
+        const oauthState = new URL(page.assignedTo[0] ?? "").searchParams.get("state") ?? "";
+        yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.deleteVerificationByIdentifier(`auth-state:${oauthState}`),
+        );
+      }),
+    15_000,
   );
 
   it.live(

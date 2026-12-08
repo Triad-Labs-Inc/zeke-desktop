@@ -23,8 +23,9 @@ export type DesktopBuild = keyof typeof desktopLinkScheme;
 
 /**
  * The query parameter the desktop app adds to the sign-in page's address to
- * say which scheme to return to: `development` for a development run. Any
- * other value, or none, means the installed app.
+ * say which scheme to return to: `development` for a development run. A
+ * name it does not know, or none, means the installed app. Pages read
+ * {@link appBuildQueryParameter} first.
  */
 export const desktopBuildQueryParameter = "desktop_build";
 
@@ -36,6 +37,62 @@ export const desktopTrustedOrigins = [
   `${desktopLinkScheme.installed}:/`,
   `${desktopLinkScheme.development}:/`,
 ];
+
+/**
+ * The iOS app's bundle ID. Universal Links name it, after the Apple team ID,
+ * in the server's `apple-app-site-association` file.
+ */
+export const mobileBundleId = "so.zeke.mobile";
+
+/**
+ * The link schemes the mobile app claims, like {@link desktopLinkScheme}: a
+ * development build uses its own scheme so it never takes links away from an
+ * installed copy.
+ */
+export const mobileLinkScheme = {
+  installed: "zeke-mobile",
+  development: "zeke-mobile-dev",
+} as const;
+
+export type MobileBuild = keyof typeof mobileLinkScheme;
+
+/**
+ * Every scheme a server page may send the browser back to, by build name.
+ * Server pages pick a scheme by looking a name up here and never take a
+ * scheme from input, so nothing else can be opened.
+ */
+export const appLinkScheme = {
+  installed: desktopLinkScheme.installed,
+  development: desktopLinkScheme.development,
+  mobile: mobileLinkScheme.installed,
+  "mobile-development": mobileLinkScheme.development,
+} as const;
+
+export type AppBuild = keyof typeof appLinkScheme;
+
+export const appBuilds = [
+  "installed",
+  "development",
+  "mobile",
+  "mobile-development",
+] as const satisfies ReadonlyArray<AppBuild>;
+
+/**
+ * The query parameter an app adds to a server page's address to say which
+ * build to return to, by its name in {@link appLinkScheme}. When it is
+ * absent, pages read {@link desktopBuildQueryParameter}, which older desktop
+ * apps send.
+ */
+export const appBuildQueryParameter = "app_build";
+
+/** The `Origin` the mobile app's Better Auth client sends, as on desktop. */
+const mobileTrustedOrigins = [
+  `${mobileLinkScheme.installed}:/`,
+  `${mobileLinkScheme.development}:/`,
+];
+
+/** Every app origin the server's Better Auth trusts. */
+export const appTrustedOrigins = [...desktopTrustedOrigins, ...mobileTrustedOrigins];
 
 /**
  * The server path of the sign-in page. People open it in a browser, and the

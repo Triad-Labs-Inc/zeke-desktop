@@ -1,6 +1,6 @@
 import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { electron } from "@better-auth/electron";
-import { desktopTrustedOrigins } from "@zeke/shared";
+import { appTrustedOrigins } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { bearer } from "better-auth/plugins";
 import { Effect, type Layer, Redacted } from "effect";
@@ -127,8 +127,9 @@ export const makeBetterAuth = (
     // hands a browser sign-in to the desktop app (see `signInPage/`); it
     // keeps its one-time codes in the `verifications` table.
     plugins: [bearer(), electron()],
-    // The desktop app's Better Auth client sends `<scheme>:/` as its Origin.
-    trustedOrigins: desktopTrustedOrigins,
+    // The desktop and mobile apps' Better Auth clients send `<scheme>:/` as
+    // their Origin.
+    trustedOrigins: appTrustedOrigins,
     databaseHooks: {
       account: {
         create: { before: withoutGoogleTokens },
@@ -137,6 +138,10 @@ export const makeBetterAuth = (
     },
     logger: { log: logBetterAuth },
     advanced: {
+      // Better Auth skips its Origin check by default when NODE_ENV is
+      // `test`. Turning it on everywhere makes the tests check the origins
+      // production checks; production already has it on.
+      disableOriginCheck: false,
       // Cloudflare sets this header on every request and replaces any value
       // the client sent.
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },

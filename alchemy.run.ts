@@ -36,7 +36,9 @@ export default Alchemy.Stack(
     // `apps/server/src/Server.ts`, the optional PostHog transactional email
     // secret (`POSTHOG_PROJECT_SECRET_API_KEY`) and its optional non-secret
     // config (`POSTHOG_HOST`, `EMAIL_FROM`) in `apps/server/src/email/emailSetUp.ts`,
-    // the four optional Slack secrets and
+    // the optional non-secret `APPLE_TEAM_ID` of the mobile app's Universal
+    // Links in `apps/server/src/appleAppSiteAssociation.ts`, the four optional
+    // Slack secrets and
     // `SLACK_READ_MARKS`, the optional switch of read marks' scopes, and
     // `SLACK_BOT`, the switch of the Zeke Sync bot (`off` unless `on`),
     // neither a secret (all in `apps/server/src/slack/slackSetUp.ts`). The

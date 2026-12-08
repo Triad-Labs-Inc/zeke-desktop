@@ -1,3 +1,4 @@
+import type { AppBuild } from "@zeke/shared/desktopSignIn";
 import { grantsDmSync } from "@zeke/shared/slackDms";
 import { grantsSharedChannelBotScopes } from "@zeke/shared/slackSharedChannels";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
@@ -987,7 +988,7 @@ export const startSlackConnectAttempt = (
   member: WorkspaceMember,
   input: {
     readonly purpose: "workspace" | "own";
-    readonly desktopBuild: "installed" | "development";
+    readonly desktopBuild: AppBuild;
     readonly stateHash: string;
     /** Only with `purpose: "own"`: request DM scopes and activate DM sync on finish. */
     readonly requestDms?: boolean;
@@ -1135,7 +1136,7 @@ export interface SpentSlackAttempt {
   readonly workspaceName: string;
   readonly userId: string;
   readonly purpose: "workspace" | "own";
-  readonly desktopBuild: "installed" | "development";
+  readonly desktopBuild: AppBuild;
 }
 
 /**

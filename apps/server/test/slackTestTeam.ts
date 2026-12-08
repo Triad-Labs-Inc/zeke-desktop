@@ -10,6 +10,7 @@ import {
 import type { SlackReadMarkKey } from "@zeke/db";
 import { Duration, Effect, Logger } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -244,42 +245,47 @@ export const withSlackTeam = <A, E>(
         });
       const fetchWith = (service: Slack["Service"], withSetUp: SlackSetUp | undefined) => {
         const handler = HttpEffect.toWebHandler(
-          handleRequest.pipe(
-            Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-            Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
-            Effect.provideService(Workspaces, Workspaces.fromDatabase(team.database, files.store)),
-            Effect.provideService(Members, team.members),
-            Effect.provideService(
-              Invites,
-              Invites.fromDatabase(team.database, localServerOrigin, team.fakeEmail.email),
+          handleRequest
+            .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))
+            .pipe(
+              Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+              Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+              Effect.provideService(
+                Workspaces,
+                Workspaces.fromDatabase(team.database, files.store),
+              ),
+              Effect.provideService(Members, team.members),
+              Effect.provideService(
+                Invites,
+                Invites.fromDatabase(team.database, localServerOrigin, team.fakeEmail.email),
+              ),
+              Effect.provideService(
+                Channels,
+                Channels.fromDatabase(team.database, { slackBot: withSetUp?.botOn === true }),
+              ),
+              Effect.provideService(Conversations, Conversations.fromDatabase(team.database)),
+              Effect.provideService(
+                Messages,
+                Messages.fromDatabase(team.database, { slackBot: withSetUp?.botOn === true }),
+              ),
+              Effect.provideService(MessageFiles, MessageFiles.fromDatabase(team.database)),
+              Effect.provideService(FileStore, files.store),
+              Effect.provideService(
+                CustomEmoji,
+                CustomEmoji.fromDatabase(team.database, files.store, {
+                  sweepOnly: [team.workspaceId],
+                }),
+              ),
+              Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+              Effect.provideService(Inbox, Inbox.unavailable),
+              Effect.provideService(Search, Search.unavailable),
+              Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+              Effect.provideService(Rooms, team.rooms),
+              Effect.provideService(Downloads, Downloads.none),
+              Effect.provideService(Slack, service),
+              Effect.provideService(LinkPreviews, linkPreviews),
+              Effect.provide(Logger.layer([collectLogs])),
             ),
-            Effect.provideService(
-              Channels,
-              Channels.fromDatabase(team.database, { slackBot: withSetUp?.botOn === true }),
-            ),
-            Effect.provideService(Conversations, Conversations.fromDatabase(team.database)),
-            Effect.provideService(
-              Messages,
-              Messages.fromDatabase(team.database, { slackBot: withSetUp?.botOn === true }),
-            ),
-            Effect.provideService(MessageFiles, MessageFiles.fromDatabase(team.database)),
-            Effect.provideService(FileStore, files.store),
-            Effect.provideService(
-              CustomEmoji,
-              CustomEmoji.fromDatabase(team.database, files.store, {
-                sweepOnly: [team.workspaceId],
-              }),
-            ),
-            Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
-            Effect.provideService(Inbox, Inbox.unavailable),
-            Effect.provideService(Search, Search.unavailable),
-            Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
-            Effect.provideService(Rooms, team.rooms),
-            Effect.provideService(Downloads, Downloads.none),
-            Effect.provideService(Slack, service),
-            Effect.provideService(LinkPreviews, linkPreviews),
-            Effect.provide(Logger.layer([collectLogs])),
-          ),
         );
         return (path: string, init?: RequestInit) =>
           Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));

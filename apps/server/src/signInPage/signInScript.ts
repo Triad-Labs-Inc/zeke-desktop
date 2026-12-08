@@ -1,4 +1,6 @@
 import {
+  appBuildQueryParameter,
+  appLinkScheme,
   currentUserPath,
   desktopBuildQueryParameter,
   desktopCallbackPath,
@@ -18,11 +20,13 @@ export const desktopCodeCookieName = "better-auth.electron";
 
 /**
  * Everything the script needs from the server, written into it as one JSON
- * value. Only these two schemes can ever be redirected to: the script picks
- * one by name and never takes a scheme from the address.
+ * value. Only the schemes in `appSchemes` can ever be redirected to: the
+ * script picks one by name and never takes a scheme from the address.
  */
 const scriptConfig = {
-  desktopSchemes: desktopLinkScheme,
+  appSchemes: appLinkScheme,
+  fallbackScheme: desktopLinkScheme.installed,
+  appBuildQueryParameter,
   desktopBuildQueryParameter,
   desktopCodeCookieName,
   desktopCallbackPath,
@@ -45,7 +49,7 @@ const scriptConfig = {
  *
  * - Browser: "Continue with Google", then the page shows who is signed in
  *   and offers to sign out.
- * - Desktop: the desktop app opens the page with `client_id`, `state` and
+ * - App: the desktop or mobile app opens the page with `client_id`, `state` and
  *   `code_challenge` in the address. The page forwards them when it starts
  *   Google sign-in, so the server's Electron plugin binds the one-time code
  *   to them. Google returns the browser to this same address, now with the
@@ -89,12 +93,16 @@ export const signInScript = `"use strict";
     return { client_id: clientId, state, code_challenge: codeChallenge };
   };
 
-  // Only the two known schemes. Anything else in the address means the
-  // installed app.
-  const desktopScheme = () =>
-    query.get(config.desktopBuildQueryParameter) === "development"
-      ? config.desktopSchemes.development
-      : config.desktopSchemes.installed;
+  // Only a known build's scheme, named by app_build, or else by the older
+  // desktop_build. Anything else means the installed desktop app.
+  const appScheme = () => {
+    const build = query.has(config.appBuildQueryParameter)
+      ? query.get(config.appBuildQueryParameter)
+      : query.get(config.desktopBuildQueryParameter);
+    return build !== null && Object.hasOwn(config.appSchemes, build)
+      ? config.appSchemes[build]
+      : config.fallbackScheme;
+  };
 
   // Reads a cookie as Better Auth's own browser code does: split on ";",
   // trim, and URL-decode the value.
@@ -193,15 +201,19 @@ export const signInScript = `"use strict";
     await showCurrentUser();
   };
 
-  // Hands the one-time code to the desktop app, as the plugin's proxy
-  // client does: forget the cookie, then open the app's link.
+  // Hands the one-time code to the app, as the plugin's proxy client does:
+  // forget the cookie, then open the app's link. A code is base64url, which
+  // encodeURIComponent leaves as it is; anything else cannot add to the
+  // fragment.
   const handOffToApp = (code) => {
     document.cookie =
       config.desktopCodeCookieName + "=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/";
     codeField.value = code;
     fallbackSection.hidden = false;
     show("Signed in. Opening Zeke…");
-    window.location.replace(desktopScheme() + ":/" + config.desktopCallbackPath + "#token=" + code);
+    window.location.replace(
+      appScheme() + ":/" + config.desktopCallbackPath + "#token=" + encodeURIComponent(code),
+    );
   };
 
   const failed = () => {

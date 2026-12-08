@@ -1,4 +1,4 @@
-import { desktopLinkScheme, desktopSlackLink, slackOAuthCallbackPath } from "@zeke/shared";
+import { appLinkScheme, desktopSlackLink, slackOAuthCallbackPath } from "@zeke/shared";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 import type { SlackCallbackOutcome } from "./slackTypes.ts";
@@ -14,7 +14,7 @@ import type { SlackCallbackOutcome } from "./slackTypes.ts";
  * The page never finishes the connection: it shows the one-time finish
  * code, written into the page as escaped text, and its script opens the
  * app at `<scheme>://slack#code=<code>&attempt=<id>` (the attempt's build
- * chose the scheme, one of the two in `desktopLinkScheme`). The app
+ * chose the scheme, one of those in `appLinkScheme`). The app
  * finishes with its own session; pasting the code in Settings › Slack is
  * the fallback. The code finishes only for the person who started, so a
  * page reached through someone else's link connects nothing of theirs;
@@ -98,7 +98,7 @@ export const slackCallbackPage = (outcome: SlackCallbackOutcome) => {
         ${connectsWhat(outcome)}
         <button id="open-app" type="button" data-link="${escapeHtml(
           desktopSlackLink(
-            desktopLinkScheme[outcome.desktopBuild],
+            appLinkScheme[outcome.desktopBuild],
             outcome.finishCode,
             outcome.attemptId,
           ),

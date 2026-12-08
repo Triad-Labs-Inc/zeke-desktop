@@ -3,6 +3,7 @@ import { type DatabaseStatus, HealthReport, SignInUnavailable } from "@zeke/shar
 import { Effect, Schema } from "effect";
 import { createHash } from "node:crypto";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
@@ -51,6 +52,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),
+      Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none),
       Effect.provideService(Slack, Slack.unavailable),
       Effect.provideService(LinkPreviews, LinkPreviews.none),
     ),

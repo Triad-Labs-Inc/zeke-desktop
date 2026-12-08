@@ -59,6 +59,7 @@ import {
 import { storagePoolBytesPerMember } from "@zeke/shared/storagePool";
 import { Deferred, Effect, Logger, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -2320,28 +2321,30 @@ describe("the logs", () => {
             logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
           });
           const handler = HttpEffect.toWebHandler(
-            handleRequest.pipe(
-              Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-              Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
-              Effect.provideService(Workspaces, team.workspaces),
-              Effect.provideService(Members, Members.unavailable),
-              Effect.provideService(Invites, Invites.unavailable),
-              Effect.provideService(Channels, team.channels),
-              Effect.provideService(Conversations, team.conversations),
-              Effect.provideService(Messages, team.messages),
-              Effect.provideService(MessageFiles, team.messageFiles),
-              Effect.provideService(FileStore, team.memoryFiles.store),
-              Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
-              Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
-              Effect.provideService(Inbox, Inbox.unavailable),
-              Effect.provideService(Search, Search.unavailable),
-              Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
-              Effect.provideService(Rooms, team.rooms),
-              Effect.provideService(Downloads, Downloads.none),
-              Effect.provideService(Slack, Slack.unavailable),
-              Effect.provideService(LinkPreviews, LinkPreviews.none),
-              Effect.provide(Logger.layer([collectLogs])),
-            ),
+            handleRequest
+              .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))
+              .pipe(
+                Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+                Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+                Effect.provideService(Workspaces, team.workspaces),
+                Effect.provideService(Members, Members.unavailable),
+                Effect.provideService(Invites, Invites.unavailable),
+                Effect.provideService(Channels, team.channels),
+                Effect.provideService(Conversations, team.conversations),
+                Effect.provideService(Messages, team.messages),
+                Effect.provideService(MessageFiles, team.messageFiles),
+                Effect.provideService(FileStore, team.memoryFiles.store),
+                Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
+                Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+                Effect.provideService(Inbox, Inbox.unavailable),
+                Effect.provideService(Search, Search.unavailable),
+                Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+                Effect.provideService(Rooms, team.rooms),
+                Effect.provideService(Downloads, Downloads.none),
+                Effect.provideService(Slack, Slack.unavailable),
+                Effect.provideService(LinkPreviews, LinkPreviews.none),
+                Effect.provide(Logger.layer([collectLogs])),
+              ),
           );
           const fetch = (path: string, init?: RequestInit) =>
             Effect.promise(() =>

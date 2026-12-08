@@ -4,6 +4,7 @@ import {
   desktopInviteLink,
   desktopLinkScheme,
   invitePreviewPath,
+  mobileLinkScheme,
   Workspace,
   workspaceInvitesPath,
   workspacesPath,
@@ -163,6 +164,30 @@ describe("the invite page script", () => {
           desktopLinkScheme.installed,
         ],
         ["?desktop_build=zeke-desktop-dev:", desktopLinkScheme.installed],
+      ];
+      for (const [search, scheme] of cases) {
+        const page = runPageScript({ hash: "#abc", search, fetch: previewAnswer("Acme") });
+        yield* waitFor(() => !page.element("invite").hidden);
+        page.element("open-app").click();
+        assert.deepStrictEqual(page.assignedTo, [`${scheme}://invite#code=abc`], search);
+      }
+    }),
+  );
+
+  it.effect("opens the mobile app named by app_build or desktop_build, and nothing else", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["?app_build=mobile", mobileLinkScheme.installed],
+        ["?app_build=mobile-development", mobileLinkScheme.development],
+        ["?desktop_build=mobile", mobileLinkScheme.installed],
+        ["?desktop_build=mobile-development", mobileLinkScheme.development],
+        ["?app_build=development", desktopLinkScheme.development],
+        ["?app_build=javascript", desktopLinkScheme.installed],
+        ["?app_build=__proto__", desktopLinkScheme.installed],
+        ["?app_build=toString", desktopLinkScheme.installed],
+        [`?app_build=${encodeURIComponent("https://evil.example")}`, desktopLinkScheme.installed],
+        // A present but unknown app_build wins over a known desktop_build.
+        ["?app_build=evil&desktop_build=mobile", desktopLinkScheme.installed],
       ];
       for (const [search, scheme] of cases) {
         const page = runPageScript({ hash: "#abc", search, fetch: previewAnswer("Acme") });

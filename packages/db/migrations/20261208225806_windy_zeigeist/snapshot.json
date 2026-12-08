@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f44704a1-76e7-43c6-b380-de28b0a0b755",
+  "prevIds": [
+    "409d093d-a04b-45dc-a4b6-8ba7b72bd36c"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_oauth_attempts"
+      ],
+      "writes": [
+        "s|ck|public.slack_oauth_attempts.slack_oauth_attempts_desktop_build_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public",
+        "n|col|public.slack_oauth_attempts.desktop_build",
+        "e|col|public.slack_oauth_attempts.desktop_build"
+      ],
+      "sqlHash": "e42e46afee8702a7"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"slack_oauth_attempts\",\"slack_oauth_attempts_desktop_build_check\"]",
+      "set": {
+        "value": "\"desktop_build\" in ('installed', 'development', 'mobile', 'mobile-development')"
+      }
+    }
+  ]
+}

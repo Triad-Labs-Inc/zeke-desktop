@@ -9,7 +9,7 @@
  * finishes the connection itself (the browser proves nothing about who is
  * asking). It shows a one-time finish code and opens the app at
  * `<scheme>:/` + {@link desktopSlackLinkPath} + `#code=<code>&attempt=<id>`,
- * with one of the two schemes in `desktopSignIn.ts`; the app finishes with
+ * with one of the schemes in `appLinkScheme` (`desktopSignIn.ts`); the app finishes with
  * its own session. The attempt's id (no secret: the server answered it when
  * the connection started) tells the app which of its connections the code
  * belongs to. The code can also be pasted in Settings › Slack, alone.
@@ -39,9 +39,9 @@ export const slackFinishCodeMaxLength = 256;
 export const maxPastedSlackCodeLength = 2048;
 
 /**
- * The desktop app's link for a finish code of attempt `attemptId`, for the
- * app that claims `scheme`. The caller picks the scheme from the two in
- * `desktopLinkScheme`, never from input.
+ * The app's link for a finish code of attempt `attemptId`, for the
+ * app that claims `scheme`. The caller picks the scheme from
+ * `appLinkScheme`, never from input.
  */
 export const desktopSlackLink = (scheme: string, code: string, attemptId: string) =>
   `${scheme}:/${desktopSlackLinkPath}#${desktopSlackCodeParameter}=${encodeURIComponent(code)}&${desktopSlackAttemptParameter}=${encodeURIComponent(attemptId)}`;
