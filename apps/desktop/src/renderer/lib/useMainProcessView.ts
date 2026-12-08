@@ -122,6 +122,11 @@ export interface MainProcessActions<View> {
    * Returns the promise, so a Button stays pending until it settles.
    */
   readonly act: (call: () => Promise<View>) => Promise<boolean>;
+  /**
+   * Like {@link act}, resolving to the answered view (or `undefined` when
+   * the main process did not answer) for callers that inspect the answer.
+   */
+  readonly actView: (call: () => Promise<View>) => Promise<View | undefined>;
 }
 
 /**
@@ -143,5 +148,5 @@ export function useMainProcessActions<
     },
     [act],
   );
-  return { view, notice, act: actAndReport };
+  return { view, notice, act: actAndReport, actView: act };
 }
