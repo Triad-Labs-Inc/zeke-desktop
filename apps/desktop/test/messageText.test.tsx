@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MessageText } from "../src/renderer/components/message-text.tsx";
+import { codeCopiedFor, MessageText } from "../src/renderer/components/message-text.tsx";
 import { parseMessage } from "@zeke/shared/messageMarkdown";
 
 // The real parser, watched, so a test can count how often a message renders:
@@ -92,7 +93,18 @@ const hostileTexts: { text: string; shows: string[] }[] = [
 const ignoreLink = () => {};
 
 function expectNothingDangerous(container: HTMLElement) {
-  expect(forbiddenElements.filter((name) => container.querySelector(name) !== null)).toEqual([]);
+  // The one button allowed is a code block's own Copy, which holds only its word.
+  const ownButton = "[data-code-copy]";
+  expect(
+    forbiddenElements.filter(
+      (name) => container.querySelector(`${name}:not(${ownButton})`) !== null,
+    ),
+  ).toEqual([]);
+  for (const button of container.querySelectorAll(ownButton)) {
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.textContent).toBe("Copy");
+    expect(button.children).toHaveLength(0);
+  }
 
   const attributes = [...container.querySelectorAll("*")].flatMap((element) =>
     element.getAttributeNames().map((attribute) => `${element.tagName} ${attribute}`),
@@ -285,5 +297,104 @@ describe("MessageText", () => {
     rerender(<MessageText text="**changed**" onOpenLink={ignoreLink} />);
     expect(parse).toHaveBeenCalledTimes(2);
     expect(screen.getByText("changed").tagName).toBe("STRONG");
+  });
+});
+
+/** A clipboard whose `writeText` answers as `writes` says. */
+function stubClipboard(writes: () => Promise<void>) {
+  const writeText = vi.fn<(text: string) => Promise<void>>(writes);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  return writeText;
+}
+
+describe("A code block's Copy button", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  const code = 'const anchor = row.querySelector("[data-message-body]");\n  scroll();';
+
+  it("copies the code as written, says Copied, then Copy again", async () => {
+    vi.useFakeTimers();
+    const writeText = stubClipboard(() => Promise.resolve());
+    const { container } = render(
+      <MessageText text={"```ts\n" + code + "\n```"} onOpenLink={ignoreLink} />,
+    );
+    const button = screen.getByRole("button", { name: "Copy code" });
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.className).toContain("select-none");
+    // Outside the code: a selection of the block copies the code alone.
+    expect(container.querySelector("pre")?.textContent).toBe(code);
+    expect(container.querySelector("pre")?.contains(button)).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(code);
+    expect(button.textContent).toBe("Copied");
+    expect(button.getAttribute("aria-label")).toBe("Copied");
+
+    act(() => {
+      vi.advanceTimersByTime(codeCopiedFor - 1);
+    });
+    expect(button.textContent).toBe("Copied");
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(button.textContent).toBe("Copy");
+    expect(button.getAttribute("aria-label")).toBe("Copy code");
+  });
+
+  it("stays as it was when the copy fails, saying so without the code", async () => {
+    stubClipboard(() => Promise.reject(new Error("denied")));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<MessageText text={"```\nsecret\n```"} onOpenLink={ignoreLink} />);
+    const button = screen.getByRole("button", { name: "Copy code" });
+
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(button.textContent).toBe("Copy");
+    expect(logged).toHaveBeenCalledExactlyOnceWith("Could not copy a code block");
+  });
+
+  it("forgets its timer when it goes", async () => {
+    vi.useFakeTimers();
+    stubClipboard(() => Promise.resolve());
+    const { unmount } = render(<MessageText text={"```\nx\n```"} onOpenLink={ignoreLink} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is reached by the keyboard", () => {
+    render(<MessageText text={"```\nx\n```"} onOpenLink={ignoreLink} />);
+    const button = screen.getByRole("button", { name: "Copy code" });
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    expect(button.tabIndex).toBe(0);
+  });
+
+  it("renders only its block, never the message, as it changes", async () => {
+    stubClipboard(() => Promise.resolve());
+    const parse = vi.mocked(parseMessage);
+    render(<MessageText text={"before\n```\nx\n```"} onOpenLink={ignoreLink} />);
+    parse.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    });
+    expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it("is not there in inert text, which opens no link", () => {
+    const { container } = render(<MessageText text={"```\nx\n```"} />);
+    expect(container.querySelector("button")).toBeNull();
+    expect(container.querySelector("pre > code")?.textContent).toBe("x");
   });
 });

@@ -301,6 +301,24 @@ const typingLine = () =>
     );
 
 describe("Typing", () => {
+  it("pairs who is typing on the left with the keys on the right, in one row that keeps its place", async () => {
+    const zeke = renderChannel(liveView());
+    await screen.findByRole("textbox", { name: "Message #general" });
+    const hint = screen.getByText("Enter to send · Shift+Enter for new line");
+    const row = hint.parentElement;
+    expect(row?.className).toContain("h-[18px]");
+    act(() =>
+      zeke.pushLive(
+        liveView({ typing: { channelId: general.id, userIds: ["u-grace"], threads: [] } }),
+      ),
+    );
+    // The typing words come first (the second copy is the screen readers'),
+    // the keys last; the same row and hint stay.
+    expect(row?.firstElementChild?.textContent).toBe("Grace Hopper is typing…");
+    expect(row?.lastElementChild).toBe(hint);
+    expect(screen.getByText("Enter to send · Shift+Enter for new line")).toBe(hint);
+  });
+
   it("says who is typing under the text box, by name, and keeps its place when nobody is", async () => {
     const zeke = renderChannel(liveView());
     await screen.findByRole("textbox", { name: "Message #general" });

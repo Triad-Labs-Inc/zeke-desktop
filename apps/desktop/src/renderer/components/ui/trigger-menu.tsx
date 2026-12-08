@@ -81,15 +81,17 @@ type TriggerMenuItemProps = Omit<ComponentProps<typeof TriggerMenuItemPrimitive>
 
 /**
  * One suggestion, 32 pixels high with 6 pixels of radius; the highlighted
- * one sits on the hover colour. `label` is what typing is matched against
- * and what choosing it inserts after the trigger.
+ * one sits on the pressed colour (`--pressed`), a step stronger than the
+ * hover colour so the arrow keys' place reads at a glance in both themes.
+ * `label` is what typing is matched against and what choosing it inserts
+ * after the trigger.
  */
 function TriggerMenuItem({ className, ...props }: TriggerMenuItemProps) {
   return (
     <TriggerMenuItemPrimitive
       className={cn(
         "flex h-8 shrink-0 cursor-default items-center gap-2 rounded-[6px] px-2 text-[13px]/4 outline-hidden select-none",
-        "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+        "data-highlighted:bg-pressed data-highlighted:text-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         className,
       )}

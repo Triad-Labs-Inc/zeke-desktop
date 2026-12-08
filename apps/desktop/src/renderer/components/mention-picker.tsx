@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { AtSignIcon } from "lucide-react";
+import { type RefObject, useState } from "react";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { type EmojiChoices, emojiTrigger } from "../lib/emojiSuggestions.ts";
 import { type MentionCandidate, writtenName } from "../lib/mentions.ts";
@@ -15,8 +16,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
+import { Button } from "./ui/button.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import {
   TriggerMenuContent,
+  type TriggerMenuController,
   TriggerMenuItem,
   TriggerMenuList,
   TriggerMenuSeparator,
@@ -148,8 +152,46 @@ export function MentionPickerContent({
 }
 
 /**
+ * "@", last in the box's bottom row: opens the picker (`picker`) as typing
+ * "@" would. A press keeps the caret in the text, where "@" goes.
+ */
+export function MentionButton({
+  textarea,
+  picker,
+  disabled,
+}: {
+  textarea: RefObject<HTMLTextAreaElement | null>;
+  picker: TriggerMenuController;
+  disabled: boolean;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-row"
+            className="w-7 text-muted-foreground"
+            aria-label="Mention someone"
+            disabled={disabled}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              textarea.current?.focus();
+              void picker.open({ trigger: "@" });
+            }}
+          />
+        }
+      >
+        <AtSignIcon aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipContent side="top">Mention someone</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
  * The question before `@channel` or `@here` goes to a channel of six
- * people or more (`broadcastNeedingWarning`): "Notify all 8 people in
+ * people or more (`broadcastToAsk`): "Notify all 8 people in
  * # design?" for `@channel`, "Notify everyone online in # design?" for
  * `@here`. "Edit message" goes back to the text, which stays as it was;
  * "Send anyway" sends it. For an edit (`saving`), the words are of saving:

@@ -2,7 +2,7 @@ import { messageMaxLength, messageTextProblem } from "@zeke/shared/messageText";
 import { slackTextMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackLengthOf } from "@zeke/shared/slackText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
-import { AtSignIcon, LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
+import { LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -40,8 +40,9 @@ import {
   type LinkTarget,
   linkTargetOf,
 } from "./composer-formatting.tsx";
+import { hereTextFor } from "../lib/broadcastReplace.ts";
 import {
-  broadcastNeedingWarning,
+  broadcastToAsk,
   type MentionCandidate,
   mentionsTooMany,
   type NamedPerson,
@@ -61,7 +62,6 @@ import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { editHintOf, editNotSavedLine } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
-import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -69,12 +69,13 @@ import { cn } from "../lib/utils.ts";
 import {
   BroadcastWarning,
   type ComposerMentions,
+  MentionButton,
   MentionPickerContent,
   noComposerMentions,
 } from "./mention-picker.tsx";
+import { BroadcastNotice, writeHere } from "./composer-broadcast.tsx";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
 import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 
@@ -185,7 +186,8 @@ export interface ComposerEdit {
  * - Sending `@channel` or `@here` to a channel of six people or more asks
  *   first, in an alert dialog: "Edit message" goes back to the text, which
  *   stays, and "Send anyway" sends. Not for a plain thread reply, where
- *   neither notifies anyone.
+ *   neither notifies anyone. While the text counts `@channel` there, a line
+ *   in the box says so ahead, with "Use @here" (`composer-broadcast.tsx`).
  * - Under the box, where the person writes through Zeke Sync, the line
  *   that says so (`hint`, `SlackBotHint`), with Connect.
  * - Under the box, one quiet line, whose height is always kept so the page
@@ -226,9 +228,10 @@ export interface ComposerEdit {
  * closes. Empty or only spaces, Save asks to delete the message
  * (`edit.onSaveEmpty`: only their own is edited, which they may always
  * delete), and the hint says so; a message with files
- * (`edit.savesEmpty`) saves the empty text instead, keeping its files. `@channel` or `@here` the saved text did not count
- * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
- * the keys in place of the quiet line.
+ * (`edit.savesEmpty`) saves the empty text instead, keeping its files.
+ * `@channel` or `@here` the saved text did not count (`broadcastToAsk`)
+ * asks first, as a send does, in the words of saving. It reports no
+ * typing, and under it is a hint of the keys in place of the quiet line.
  */
 export function MessageComposer(props: MessageComposerProps) {
   return props.edit === undefined ? (
@@ -544,6 +547,14 @@ function ComposerBox({
   // asks to delete the message, unless the message may be empty.
   const savesEmpty = problem === "empty" && edit !== undefined;
   const canSave = (problem === undefined || savesEmpty) && !tooManyPeople;
+  // The broadcast the question before sending or saving asks about, and
+  // the line in the box says ahead (`broadcastToAsk`).
+  const broadcast = broadcastToAsk({
+    sentText,
+    peopleInChannel: mentions.peopleInChannel,
+    isPlainReply: edit?.isPlainReply ?? (reply !== undefined && !reply.alsoInChannel),
+    savedText: edit?.savedText,
+  });
 
   /**
    * Sends what the box holds, after the broadcast warning when it needs
@@ -554,14 +565,7 @@ function ComposerBox({
       return undefined;
     }
     const sent = text;
-    const broadcast = confirmed
-      ? undefined
-      : broadcastNeedingWarning({
-          sentText,
-          peopleInChannel: mentions.peopleInChannel,
-          isPlainReply: reply !== undefined && !reply.alsoInChannel,
-        });
-    if (broadcast !== undefined) {
+    if (!confirmed && broadcast !== undefined) {
       setWarning(broadcast);
       return undefined;
     }
@@ -636,18 +640,8 @@ function ComposerBox({
       cancelEdit();
       return;
     }
-    const broadcast = confirmed
-      ? undefined
-      : broadcastNeedingWarning({
-          sentText,
-          peopleInChannel: mentions.peopleInChannel,
-          isPlainReply: edit.isPlainReply,
-        });
-    // An edit notifies only for a broadcast the saved text did not count
-    // already; `@channel` saved covers `@here`, which reaches fewer people.
-    const savedClaims = mentionClaimsOf(edit.savedText);
-    const alreadySaid = savedClaims.channel || (broadcast === "here" && savedClaims.here);
-    if (broadcast !== undefined && !alreadySaid) {
+    // Only a broadcast the saved text did not count already (`broadcastToAsk`).
+    if (!confirmed && broadcast !== undefined) {
       setWarning(broadcast);
       return;
     }
@@ -850,6 +844,16 @@ function ComposerBox({
               }
             />
           </div>
+          <BroadcastNotice
+            broadcast={broadcast}
+            peopleInChannel={mentions.peopleInChannel}
+            channelName={mentions.channelName}
+            canWriteHere={broadcast === "channel" && hereTextFor(text, picked) !== undefined}
+            disabled={sending}
+            onUseHere={() =>
+              writeHere({ edits, textarea, picks: drafts.pickedOf(draftKey), setPicks })
+            }
+          />
           {files === null ? null : (
             <AttachmentTray
               draft={files.place}
@@ -877,28 +881,7 @@ function ComposerBox({
                 recent={choices.recentEmoji}
                 onPick={insertEmoji}
               />
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-row"
-                      className="w-7 text-muted-foreground"
-                      aria-label="Mention someone"
-                      disabled={sending}
-                      // Keeps the caret in the text, where "@" goes.
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        textarea.current?.focus();
-                        void picker.open({ trigger: "@" });
-                      }}
-                    />
-                  }
-                >
-                  <AtSignIcon aria-hidden="true" />
-                </TooltipTrigger>
-                <TooltipContent side="top">Mention someone</TooltipContent>
-              </Tooltip>
+              <MentionButton textarea={textarea} picker={picker} disabled={sending} />
             </div>
             {edit === undefined ? (
               <div className="flex items-center gap-1">

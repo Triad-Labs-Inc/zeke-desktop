@@ -9,6 +9,7 @@ import {
 import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
 import { memo, type ReactNode, useContext, useId, useMemo } from "react";
+import { copyToClipboard } from "../lib/clipboard.ts";
 import { historyLineText } from "../lib/conversations.ts";
 import {
   deletedMessageText,
@@ -1371,18 +1372,9 @@ function RowBar({
 export const linkCopiedWords = "Link copied.";
 export const linkNotCopiedWords = "Zeke could not copy the link.";
 
-/**
- * Puts `text` on the system clipboard, for "Copy text". The page's own
- * clipboard API, which Electron allows a focused page by default; a
- * failure says so in the log in a fixed sentence, never with the text.
- */
+/** Puts `text` on the system clipboard, for "Copy text". */
 const copyText = (text: string) => {
-  // Through a Promise, so a page without the API fails the same way.
-  Promise.resolve()
-    .then(() => navigator.clipboard.writeText(text))
-    .catch(() => {
-      console.error("Could not copy a message's text");
-    });
+  void copyToClipboard(text, "Could not copy a message's text");
 };
 
 /** No ids: the default of a list's Slack lines, one array for every render. */
