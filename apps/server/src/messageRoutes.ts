@@ -55,8 +55,8 @@ import {
   tellReactionChanged,
   tellSlackChangedAfter,
   tellSlackSyncChanged,
-  tellThreadRead,
 } from "./tellRooms.ts";
+import { tellThreadRead } from "./tellThreadRooms.ts";
 import { Slack } from "./Slack.ts";
 import { routeSlackFiles } from "./slackFileRoutes.ts";
 

@@ -38,6 +38,13 @@ Every message has two monotonic coordinates inside its channel:
   DMs).
 - **Threads** keep `reply_count`, `last_reply_at`, `last_reply_sequence`, and recent replier IDs on
   the parent row, with per-user seen positions in `thread_reads`.
+  - **Following:** a `thread_reads` row with `following = true`, or no row at all for the parent's
+    author (so Slack-copied parents and parents from before rows existed need no backfill). An
+    unfollow keeps the row with `following = false`; a later `@name` mention never re-follows (its
+    insert is `on conflict do nothing`), only the person's own reply or an explicit follow does. The
+    workspace Threads list (`followedThreads.ts`) reads both cases, each through its own partial index.
+  - **Lock order:** a reply takes the channel lock, then `thread_reads` rows; a mark or a
+    follow/unfollow takes only the person's own `thread_reads` row, so they never deadlock.
 - **Mentions** (`@person`, `@channel`, `@here`) are parsed through one shared Markdown rule
   (`packages/shared/src/messageMarkdown.ts` + `mentionClaims.ts`) so code blocks and inline code
   never trigger mentions. `@name` in a DM never adds or notifies people outside the conversation.

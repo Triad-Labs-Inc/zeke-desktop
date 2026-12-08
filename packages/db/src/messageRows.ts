@@ -1,5 +1,4 @@
 import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
-import { writtenExcerptOf } from "@zeke/shared/mentionClaims";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds, mediaKinds } from "@zeke/shared/messageFileRules";
 import { slackFileDownloadReasons } from "@zeke/shared/slackFiles";
@@ -30,6 +29,18 @@ import {
 } from "./linkPreviewRows.ts";
 import { fileMediaOf } from "./messageFileRows.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
+import {
+  decodeMentionPeople,
+  decodeSlackAuthor,
+  decodeThreadRepliers,
+  type MessageAuthorDetails,
+  recentRepliersOf,
+  type SlackAuthorDetails,
+  slackAuthorJsonOf,
+  slackMentionPeopleOf,
+  type ThreadReplierDetails,
+  writtenExcerptWith,
+} from "./messageRowParts.ts";
 import {
   isSlackDmChannel,
   type MessageKind,
@@ -63,27 +74,7 @@ import {
  * `ChannelAccess` it is given.
  */
 
-/** Who wrote a message, with the name and picture their account has now. */
-interface MessageAuthorDetails {
-  readonly userId: string;
-  readonly name: string;
-  readonly image: string | null;
-}
-
-/**
- * The author of a message from Slack who is matched to no member
- * (`messages.slack_author_id` with no `author_user_id`): their Slack name,
- * whether they are a person or an app, their company when they are of
- * another company, and whether Zeke has their picture's address (never
- * the address itself: the desktop app's main process asks for it).
- */
-export interface SlackAuthorDetails {
-  readonly slackPersonId: string;
-  readonly name: string;
-  readonly kind: "person" | "app";
-  readonly company: string | null;
-  readonly hasPicture: boolean;
-}
+export type { MessageAuthorDetails, SlackAuthorDetails, ThreadReplierDetails };
 
 /**
  * What a row that is not a written message says: a conversation's
@@ -106,14 +97,6 @@ export type ChannelMessageEvent =
       readonly automatic: boolean;
     };
 
-/** One of a thread's recent repliers, with their name now: `null` for an account deleted since. */
-export interface ThreadReplierDetails {
-  readonly userId: string;
-  readonly name: string | null;
-  /** Only for someone only in Slack (`slack:` and their Slack person's id): whether they have a picture. */
-  readonly hasPicture?: boolean;
-}
-
 /**
  * A thread's state, stored on its parent (see `messages` in `schema.ts`),
  * with what the person reading has seen of it (`threadReads.ts`).
@@ -125,9 +108,12 @@ export interface ThreadSummaryDetails {
   readonly lastReplySequence: number;
   /** The last different people who replied, newest first, at most `maxRecentRepliers`. */
   readonly recentRepliers: ReadonlyArray<ThreadReplierDetails>;
-  /** Whether the reader follows the thread: they wrote its parent, or have a `thread_reads` row. */
+  /**
+   * Whether the reader follows the thread: their `thread_reads` row says
+   * so, or with no row, they wrote its parent.
+   */
   readonly following: boolean;
-  /** The last reply sequence the reader has seen: 0 with no row. */
+  /** The last reply sequence the reader has seen: 0 with no row, or when not following. */
   readonly lastSeenSequence: number;
 }
 
@@ -323,38 +309,22 @@ const parents = alias(messages, "parents");
 const readerMentions = alias(messageMentions, "reader_mentions");
 
 /**
- * The repliers a summary names (`recent_replier_ids`, newest first), each
- * with the name its account has now, as JSON: `[{ userId, name }]`, with a
- * `null` name for an account deleted since. Someone only in Slack is
- * `slack:` and their Slack person's id (`replierKeyOf` in `threads.ts`, as
- * reactions name them), named by their Slack name and with whether they
- * have a Slack picture (`hasPicture`, only on such a replier): an app that
- * does not know the form shows a name with no member behind it. One lookup in
- * `users`, or in `slack_people`, by its primary key per id,
- * `maxRecentRepliers` at most.
+ * What {@link seenSequenceOf} answers for a row whose person stopped
+ * following the thread. Seen positions are 0 or more (the
+ * `thread_reads_last_seen_sequence_check`), so it is never one of them.
  */
-const recentRepliersOf = (replierIds: SQLWrapper) => sql<unknown>`(
-  select coalesce(
-    json_agg(case when slack_replier.id is null
-        then json_build_object('userId', named.user_id, 'name', replier.name)
-        else json_build_object('userId', named.user_id, 'name', slack_replier.name,
-          'hasPicture', slack_replier.image_url is not null) end
-      order by named.position),
-    '[]'::json)
-  from unnest(${replierIds}) with ordinality as named(user_id, position)
-  left join ${users} as replier on replier.id = named.user_id
-  left join ${slackPeople} as slack_replier
-    on slack_replier.id = case when named.user_id like 'slack:%'
-      then substr(named.user_id, 7)::uuid end
-)`;
+const unfollowedSeenSequence = -1;
 
 /**
- * The last reply sequence `userId` has seen of the thread under
- * `parentMessageId`, or `null` when they have no row: one lookup by
- * `thread_reads`' primary key.
+ * `userId`'s row of the thread under `parentMessageId`, as one number:
+ * the last reply sequence they have seen while their row follows the
+ * thread, {@link unfollowedSeenSequence} when it says they stopped, or
+ * `null` when they have no row. One lookup by `thread_reads`' primary key.
  */
 const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
-  select ${threadReads.lastSeenSequence} from ${threadReads}
+  select case when ${threadReads.following} then ${threadReads.lastSeenSequence}
+    else ${sql.raw(String(unfollowedSeenSequence))} end
+  from ${threadReads}
   where ${threadReads.parentMessageId} = ${parentMessageId}
     and ${threadReads.userId} = ${userId}
 )`;
@@ -503,7 +473,7 @@ export interface MessageRow {
   readonly lastReplySequence: number | null;
   /** The repliers with their names now, unchecked; `null` with no reply. */
   readonly recentRepliers: unknown;
-  /** The reader's seen position of the row's own thread; `null` with no row. */
+  /** The reader's row of the row's own thread ({@link seenSequenceOf}); `null` with no row. */
   readonly seenSequence: number | null;
   readonly parentMessageId: string | null;
   readonly alsoInChannel: boolean;
@@ -517,7 +487,7 @@ export interface MessageRow {
   readonly parentAuthorUserId: string | null;
   /** The parent's repliers with their names now, unchecked; `null` for no reply. */
   readonly parentRecentRepliers: unknown;
-  /** The reader's seen position of the parent's thread; `null` with no row. */
+  /** The reader's row of the parent's thread ({@link seenSequenceOf}); `null` with no row. */
   readonly parentSeenSequence: number | null;
   /** Unchecked here: {@link decodeMentions} reads it. */
   readonly mentions: unknown;
@@ -589,20 +559,6 @@ const StoredMentionsRow = Schema.Struct({
   slackPeople: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
-const MentionPeopleRow = Schema.Array(
-  Schema.Struct({ userId: Schema.String, name: Schema.String }),
-);
-
-const ThreadRepliersRow = Schema.Array(
-  Schema.Struct({
-    userId: Schema.String,
-    name: Schema.NullOr(Schema.String),
-    hasPicture: Schema.optionalKey(Schema.Boolean),
-  }),
-);
-
-const decodeThreadRepliers = Schema.decodeUnknownSync(ThreadRepliersRow);
-
 const ReactionsRow = Schema.Array(
   Schema.Struct({
     emoji: Schema.String,
@@ -630,15 +586,6 @@ const FilesRow = Schema.Array(
 
 const decodeFiles = Schema.decodeUnknownSync(FilesRow);
 
-const SlackAuthorRow = Schema.Struct({
-  name: Schema.String,
-  kind: Schema.Literals(["person", "app"]),
-  company: Schema.NullOr(Schema.String),
-  hasPicture: Schema.Boolean,
-});
-
-const decodeSlackAuthor = Schema.decodeUnknownSync(SlackAuthorRow);
-
 /** A row's Slack files, checked when read with the wire's own Schema. */
 /** A Slack file as the page's statement reads it: `reason` is `null` but for a file left in Slack. */
 const SlackFileRow = Schema.Struct({
@@ -654,7 +601,6 @@ const decodeSlackFiles = (value: unknown): ReadonlyArray<SlackFileDetails> =>
   );
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
-const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
 
 /** The mentions of `row`, with the names read with it; `null` with none. */
 const decodeMentions = (row: MessageRow): ChannelMessageMentions | null => {
@@ -720,6 +666,7 @@ interface SummaryColumns {
   readonly recentRepliers: unknown;
   /** Who wrote the parent, to tell whether the reader follows the thread. */
   readonly parentAuthorUserId: string | null;
+  /** The reader's row as {@link seenSequenceOf} answers it. */
   readonly seenSequence: number | null;
 }
 
@@ -727,8 +674,9 @@ interface SummaryColumns {
  * A thread summary from its columns, for the person `readerId`: `null`
  * with no reply. The `messages_thread_summary_check` constraint sets the
  * last reply exactly when there is a reply, so a count without it is a
- * defect. The reader follows the thread when they wrote its parent or
- * have a row (`threadReads.ts`).
+ * defect. The reader follows the thread when their row says so, or with
+ * no row when they wrote its parent (`threadReads.ts`); someone who does
+ * not follow it has seen nothing that counts (0).
  */
 const toSummary = (columns: SummaryColumns, readerId: string): ThreadSummaryDetails | null => {
   const { replyCount, lastReplyAt, lastReplySequence } = columns;
@@ -738,13 +686,18 @@ const toSummary = (columns: SummaryColumns, readerId: string): ThreadSummaryDeta
   if (lastReplyAt === null || lastReplySequence === null) {
     throw new Error("A thread summary is missing its last reply.");
   }
+  const { seenSequence } = columns;
+  const following =
+    seenSequence === null
+      ? columns.parentAuthorUserId === readerId
+      : seenSequence !== unfollowedSeenSequence;
   return {
     replyCount,
     lastReplyAt,
     lastReplySequence,
     recentRepliers: decodeThreadRepliers(columns.recentRepliers ?? []),
-    following: columns.parentAuthorUserId === readerId || columns.seenSequence !== null,
-    lastSeenSequence: columns.seenSequence ?? 0,
+    following,
+    lastSeenSequence: following ? (seenSequence ?? 0) : 0,
   };
 };
 
@@ -784,17 +737,7 @@ const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null 
     parentPosition: row.parentPosition,
     // Postgres cut it (`left()`); someone only in Slack the parent names
     // is written by name (`writtenExcerptOf`), the one rule of an excerpt.
-    parentExcerpt:
-      row.parentSlackMentionPeople === null
-        ? row.parentExcerpt
-        : writtenExcerptOf(
-            row.parentExcerpt,
-            new Map(
-              decodeMentionPeople(row.parentSlackMentionPeople).map(
-                (person) => [person.userId, person.name] as const,
-              ),
-            ),
-          ).excerpt,
+    parentExcerpt: writtenExcerptWith(row.parentExcerpt, row.parentSlackMentionPeople),
     parentExcerptCut: row.parentExcerptCut,
     alsoInChannel: row.alsoInChannel,
     thread,
@@ -910,12 +853,9 @@ export const toChannelMessages = (
               })),
         filesNotCopied: deleted ? 0 : row.filesNotCopied,
         slackAuthor:
-          deleted ||
-          row.authorUserId !== null ||
-          row.slackAuthorId === null ||
-          row.slackAuthor === null
+          deleted || row.authorUserId !== null || row.slackAuthorId === null
             ? null
-            : { slackPersonId: row.slackAuthorId, ...decodeSlackAuthor(row.slackAuthor) },
+            : decodeSlackAuthor(row.slackAuthor),
         openInSlackUrl: deleted ? null : row.openInSlackUrl,
         fromSlack: !deleted && row.slackAuthorId !== null,
         slackHistory: row.slackHistory,
@@ -992,29 +932,6 @@ const columnBy = (
   by: PageColumn | undefined,
 ): SQLWrapper =>
   by === "change" ? table.change : by === "position" ? table.position : table.sequence;
-
-/**
- * The people only in Slack a row mentions (`mentions.slackPeople`), with
- * their Slack names now, as JSON: only a row from Slack names any, so this
- * never runs for the rest (the `case`). Each by `slack_people`'s primary
- * key, in the order they were mentioned; one forgotten since drops out, as
- * a deleted account does. This workspace's Slack people by id, none
- * forgotten, as the Slack writer (`slackPeopleAmong` in `mentions.ts`) and
- * the way back to Slack (`findSlackMentionedSlackPeople` in
- * `slackOutbound.ts`) take them.
- */
-const slackMentionPeopleOf = (mentions: SQLWrapper, workspaceId: string) =>
-  sql<unknown>`case when ${mentions} -> 'slackPeople' is null then null else (
-    select coalesce(
-      json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
-        order by named.position),
-      '[]'::json)
-    from jsonb_array_elements_text(${mentions} -> 'slackPeople')
-      with ordinality as named(person_id, position)
-    join ${slackPeople} as mentioned on mentioned.id = named.person_id::uuid
-      and mentioned.workspace_id = ${workspaceId}::uuid
-      and mentioned.forgotten_at is null
-  ) end`;
 
 /**
  * When `channelId` has an active Slack DM link with DM sync allowed, its
@@ -1117,14 +1034,7 @@ export const selectMessages = (
       authorImage: users.image,
       // Only a row from Slack has either: each one lookup by a primary or
       // unique key, never run for the rest (the `case`).
-      slackAuthor: sql<unknown>`case when ${page.slackAuthorId} is null then null else (
-        select json_build_object(
-          'name', author.name, 'kind', author.kind,
-          'company', case when author.is_external then author.company_name end,
-          'hasPicture', author.image_url is not null)
-        from ${slackPeople} as author
-        where author.id = ${page.slackAuthorId}
-      ) end`,
+      slackAuthor: slackAuthorJsonOf(page.slackAuthorId),
       openInSlackUrl: sql<string | null>`case when ${page.slackAuthorId} is null then null else (
         select mapped.open_in_slack_url from ${slackMessages} as mapped
         where mapped.message_id = ${page.id}

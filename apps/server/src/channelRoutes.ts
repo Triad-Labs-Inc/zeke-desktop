@@ -32,6 +32,7 @@ import {
   routeMessages,
 } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
+import { routeChannelThreads } from "./threadRoutes.ts";
 import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
 
 /**
@@ -57,6 +58,8 @@ import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tel
  *   `GET channels/<channelId>/messages/<messageId>/replies`,
  *   `POST channels/<channelId>/read` and `GET channel-sequences`: the
  *   message routes, in `messageRoutes.ts`.
+ * - `PUT channels/<channelId>/threads/<messageId>/follow`: the thread
+ *   routes, in `threadRoutes.ts`.
  * - `PUT channels/<channelId>/favorite` with `{ "favorite": true | false }`:
  *   stars or unstars the channel or conversation for the person, answered
  *   with `ChannelFavoriteSaved`. Someone only viewing a public channel gets
@@ -246,6 +249,9 @@ export const routeChannels = (
   const [collection, rawChannelId, item, ...itemPath] = segments;
   if (collection === "channels" && rawChannelId !== undefined && item === "messages") {
     return routeMessages(method, workspaceId, decodeSegment(rawChannelId), itemPath);
+  }
+  if (collection === "channels" && rawChannelId !== undefined && item === "threads") {
+    return routeChannelThreads(method, workspaceId, decodeSegment(rawChannelId), itemPath);
   }
   if (collection === "channels" && rawChannelId !== undefined && item === "files") {
     return routeFiles(method, workspaceId, decodeSegment(rawChannelId), itemPath);

@@ -236,6 +236,8 @@ export interface RoomReaction {
  *   else's, with the counts from it.
  * - `ThreadRead`: the person `userId` moved their seen position in a
  *   thread: tell their own connections, and nobody else's.
+ * - `ThreadFollow`: the person `userId` followed or unfollowed a thread:
+ *   tell their own connections, and nobody else's.
  * - `ChannelNotifyChanged`: the person `userId` set their own notification
  *   setting for a channel: tell their own connections, and nobody else's.
  * - `NotificationSettingsChanged`: the person `userId` saved their
@@ -318,6 +320,14 @@ export type RoomCommand =
       readonly userId: string;
       readonly channelId: string;
       readonly parentMessageId: string;
+      readonly lastSeenSequence: number;
+    }
+  | {
+      readonly kind: "ThreadFollow";
+      readonly userId: string;
+      readonly channelId: string;
+      readonly parentMessageId: string;
+      readonly following: boolean;
       readonly lastSeenSequence: number;
     }
   | {

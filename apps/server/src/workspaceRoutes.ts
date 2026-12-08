@@ -31,6 +31,7 @@ import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
+import { routeWorkspaceThreads } from "./threadRoutes.ts";
 import { routeWorkspaceIcon } from "./workspaceIconRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -68,6 +69,8 @@ import { Workspaces } from "./Workspaces.ts";
  * - The channel routes (`channelRoutes.ts`): everything under
  *   `<id>/channels` and `<id>/public-channels`, and
  *   `GET <id>/channel-sequences` (`messageRoutes.ts`).
+ * - The thread routes (`threadRoutes.ts`): `GET <id>/threads`, the
+ *   threads the person follows across the workspace.
  * - The conversation routes (`conversationRoutes.ts`): everything under
  *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
@@ -232,6 +235,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "link-previews" && item === undefined) {
     return method === "PUT" ? answerFailures(setLinkPreviews(workspaceId)) : undefined;
+  }
+  if (collection === "threads" && item === undefined) {
+    return routeWorkspaceThreads(method, workspaceId);
   }
   if (collection === "storage" && item === undefined) {
     return method === "GET" ? answerFailures(readStorage(workspaceId)) : undefined;

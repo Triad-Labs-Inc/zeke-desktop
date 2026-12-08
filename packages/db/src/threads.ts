@@ -172,7 +172,8 @@ export const replierKeyOf = (reply: SQL) =>
  *   already in the list, which keeps at most `maxRecentRepliers`
  *   different people, newest first);
  * - the author's `thread_reads` row set to the reply's sequence, or moved
- *   forward to it, so their own reply is never new to them;
+ *   forward to it, so their own reply is never new to them, and following
+ *   the thread again if they had stopped (replying is joining in);
  * - a reply from Slack whose author is matched to no member
  *   (`author_user_id` null) is named among the recent repliers as
  *   `slack:` and its Slack person's id ({@link replierKeyOf}, the form
@@ -182,7 +183,9 @@ export const replierKeyOf = (reply: SQL) =>
  *   send resolved them, at most `maxMentionedPeople`), a row at 0 for
  *   each of them who is in the channel and has none yet, so they follow
  *   the thread and it shows "New" for them: nothing they have seen covers
- *   the reply that named them. `@channel` and `@here` make nobody follow.
+ *   the reply that named them. Someone with a row is left as they are, so
+ *   whoever chose to stop following is not made to follow again by a
+ *   mention. `@channel` and `@here` make nobody follow.
  *
  * Call it only in the reply's transaction, after it locked the channel:
  * every send to the channel takes that lock, so replies to one parent take
@@ -229,7 +232,8 @@ export const countReply = (
       select workspace_id, channel_id, id, author_user_id, sequence from counted
       where author_user_id is not null
       on conflict (parent_message_id, user_id) do update
-        set last_seen_sequence = greatest(${threadReads.lastSeenSequence}, excluded.last_seen_sequence)
+        set last_seen_sequence = greatest(${threadReads.lastSeenSequence}, excluded.last_seen_sequence),
+          following = true
       returning parent_message_id`,
       "objects",
     )
@@ -272,8 +276,9 @@ const namedFollowers = (namedUserIds: ReadonlyArray<string>) => sql`, named as (
  * people a new reply names: a `thread_reads` row at 0 for each of them who
  * is in the channel now, but the reply's author, and has none yet. A row
  * already there is left as it is (`on conflict do nothing`), so nobody's
- * seen position moves, and someone who follows the thread already sees
- * nothing new because of the edit. For someone who did not follow it, the
+ * seen position moves, someone who follows the thread already sees
+ * nothing new because of the edit, and someone who stopped following it
+ * stays so. For someone who did not follow it, the
  * thread shows "New" as it would had the reply named them when it was
  * sent: nothing they have seen covers it. `@channel` and `@here` make
  * nobody follow. Call it in the edit's transaction, after it locked the

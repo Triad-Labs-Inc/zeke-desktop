@@ -1,0 +1,3 @@
+ALTER TABLE "thread_reads" ADD COLUMN "following" boolean DEFAULT true NOT NULL;--> statement-breakpoint
+CREATE INDEX "messages_author_threads_idx" ON "messages" ("workspace_id","author_user_id","last_reply_at","id") WHERE "parent_message_id" is null and "kind" = 'text' and "reply_count" > 0 and "deleted_at" is null;--> statement-breakpoint
+CREATE INDEX "thread_reads_following_idx" ON "thread_reads" ("workspace_id","user_id") WHERE "following";

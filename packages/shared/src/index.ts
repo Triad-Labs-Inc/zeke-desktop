@@ -147,6 +147,18 @@ export {
   tooManyMentionsMessage,
 } from "./Messages.ts";
 export {
+  FollowedThreadItem,
+  FollowedThreadLatestReply,
+  FollowedThreadList,
+  FollowedThreadsCursor,
+  followedThreadsMaxLimit,
+  followedThreadsPageSize,
+  SetThreadFollowRequest,
+  threadFollowPath,
+  ThreadFollowState,
+  workspaceThreadsPath,
+} from "./Threads.ts";
+export {
   LiveActive,
   LiveAway,
   LiveChangedMessage,
@@ -170,6 +182,7 @@ export {
   LivePresence,
   LivePresenceChange,
   LivePresenceNotice,
+  LiveThreadFollow,
   LiveThreadRead,
   LiveThreadTyping,
   LiveThreadTypingNotice,

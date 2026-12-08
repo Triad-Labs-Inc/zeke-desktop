@@ -465,6 +465,22 @@ export const LiveThreadRead = Schema.TaggedStruct("ThreadRead", {
 export type LiveThreadRead = typeof LiveThreadRead.Type;
 
 /**
+ * The person followed or unfollowed a thread on one of their computers
+ * (see `threadFollowPath`): whether they follow the thread of
+ * `parentMessageId` now, and their seen position there (0 when not
+ * following). Sent only to the person's own connections, so their other
+ * computers follow at once. An app that does not know it ignores it.
+ */
+export const LiveThreadFollow = Schema.TaggedStruct("ThreadFollow", {
+  channelId: ChannelId,
+  parentMessageId: MessageId,
+  following: Schema.Boolean,
+  lastSeenSequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type LiveThreadFollow = typeof LiveThreadFollow.Type;
+
+/**
  * The person saved their account's notification settings on one of their
  * computers (`notificationSettingsPath`): read them again. Sent only to
  * the person's own connections, in every workspace of theirs, so an app
@@ -531,6 +547,7 @@ export const LiveNotice = Schema.Union([
   LiveChannelRead,
   LiveChannelUnread,
   LiveThreadRead,
+  LiveThreadFollow,
   LiveChannelNotifyChanged,
   LiveNotificationSettingsChanged,
   LiveChannelsChanged,

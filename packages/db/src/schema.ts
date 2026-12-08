@@ -1043,6 +1043,20 @@ const retentionCandidateCondition = (deletedAt: AnyPgColumn, kind: AnyPgColumn) 
   sql`${deletedAt} is null and ${kind} = 'text'`;
 
 /**
+ * A thread someone can follow and see in their list of threads: a written
+ * message, not a reply, not deleted, with at least one reply. Both
+ * `messages_author_threads_idx` and its queries use it
+ * ({@link isFollowableThreadRow}).
+ */
+const followableThreadCondition = (
+  parentMessageId: AnyPgColumn,
+  kind: AnyPgColumn,
+  replyCount: AnyPgColumn,
+  deletedAt: AnyPgColumn,
+) =>
+  sql`${parentMessageId} is null and ${kind} = 'text' and ${replyCount} > 0 and ${deletedAt} is null`;
+
+/**
  * The messages of a channel. Deleting the channel (through its workspace)
  * deletes its messages. Its author can edit a written message's text
  * (`editMessage` in `messageEdits.ts`); nothing else about a row changes
@@ -1314,6 +1328,23 @@ export const messages = pgTable(
     index("messages_retention_idx")
       .on(table.channelId, table.createdAt)
       .where(retentionCandidateCondition(table.deletedAt, table.kind)),
+    // A person's own threads in a workspace by their last reply, read
+    // backward for newest first: the threads they follow as their parent's
+    // author with no `thread_reads` row (`followedThreads.ts`, which
+    // repeats the condition through `isFollowableThreadRow`), so a parent
+    // written before follows were stored, or copied from Slack, needs no
+    // row. Ascending, so a plain `order by … desc` matches its null order.
+    // Built without `concurrently` by its migration, as the others here.
+    index("messages_author_threads_idx")
+      .on(table.workspaceId, table.authorUserId, table.lastReplyAt, table.id)
+      .where(
+        followableThreadCondition(
+          table.parentMessageId,
+          table.kind,
+          table.replyCount,
+          table.deletedAt,
+        ),
+      ),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
@@ -1369,6 +1400,17 @@ export const isUnreadCandidateRow = unreadCandidateCondition(
 export const isRetentionCandidateRow = retentionCandidateCondition(
   messages.deletedAt,
   messages.kind,
+);
+
+/**
+ * {@link followableThreadCondition} over `messages`: the followed threads
+ * repeat it so `messages_author_threads_idx` serves them.
+ */
+export const isFollowableThreadRow = followableThreadCondition(
+  messages.parentMessageId,
+  messages.kind,
+  messages.replyCount,
+  messages.deletedAt,
 );
 
 /** A row that is not deleted: the unread count's, an edit's and a delete's. */
@@ -1593,16 +1635,20 @@ export const messageReactions = pgTable(
 );
 
 /**
- * How far each person has seen each thread they opened or replied in: one
- * row per thread and person, with the last reply sequence they have seen
+ * How far each person has seen each thread they follow: one row per thread
+ * and person, with the last reply sequence they have seen
  * (`threadReads.ts` says when it moves). A person follows a thread when
- * they wrote its parent or have a row here; a followed thread with a reply
- * past their row, written by someone else, shows "New" for them.
+ * their row says so (`following`), or, with no row, when they wrote its
+ * parent; a followed thread with a reply past their row, written by
+ * someone else, shows "New" for them. A row with `following` false is a
+ * person who chose to stop following: a later mention by name leaves it,
+ * and only their own reply or a follow turns it back on.
  *
- * Written in two places: a reply's own transaction moves its author's row
- * to the reply (in the statement that counts it, `countReply`), and
- * opening the thread moves the person's row forward (`markThreadRead`).
- * Never moved back. `workspace_id` and `channel_id` are the parent's,
+ * Written in a reply's own transaction (its author's row moves to the
+ * reply and follows again, in the statement that counts it, `countReply`;
+ * the people it names get a row), when the person opens the thread (their
+ * row moves forward, `markThreadRead`), and when they follow or unfollow
+ * it (`setThreadFollow`). The seen position is never moved back. `workspace_id` and `channel_id` are the parent's,
  * copied from the same `ChannelAccess`.
  *
  * The parent's foreign key cascades, so a thread's rows go with its
@@ -1621,6 +1667,7 @@ export const threadReads = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     lastSeenSequence: bigint("last_seen_sequence", { mode: "number" }).notNull(),
+    following: boolean("following").notNull().default(true),
   },
   (table) => [
     // Every read joins a page's parents to the reader's row by this key,
@@ -1633,6 +1680,11 @@ export const threadReads = pgTable(
     }).onDelete("cascade"),
     // The foreign key to `users` when a user is deleted.
     index("thread_reads_user_id_idx").on(table.userId),
+    // A person's followed threads in one workspace (`followedThreads.ts`):
+    // only the rows that still follow.
+    index("thread_reads_following_idx")
+      .on(table.workspaceId, table.userId)
+      .where(sql`${table.following}`),
     check("thread_reads_last_seen_sequence_check", sql`${table.lastSeenSequence} >= 0`),
   ],
 );
