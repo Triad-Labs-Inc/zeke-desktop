@@ -10,6 +10,7 @@ import {
   toDatabaseError,
 } from "../Database.ts";
 import {
+  isMentionableSlackPerson,
   isNamedSlackChannel,
   isSlackRosterMember,
   messages,
@@ -20,6 +21,7 @@ import {
   workspaceMembers,
 } from "../schema.ts";
 import { matchedMemberOn } from "./slackPeopleRows.ts";
+import { containsPattern } from "./slackPeopleTabs.ts";
 
 /**
  * How many recent non-deleted messages of a Slack-linked channel are scanned
@@ -34,6 +36,9 @@ const channelSlackPeopleLimit = 200;
 
 /** Cap on unmatched internal Slack workspace teammates returned by {@link listChannelSlackPeople}. */
 const workspaceSlackPeopleLimit = 500;
+
+/** Cap per group when searching with a non-empty `query`. */
+const searchSlackPeopleLimit = 50;
 
 /**
  * An unmatched Slack person offered for `@` mentions in a Slack-linked named
@@ -50,6 +55,19 @@ export interface ChannelSlackPersonDetails {
   /** `true` if they posted or were mentioned in this channel's recent history. */
   readonly inChannel: boolean;
   readonly hasPicture: boolean;
+}
+
+/** Options for {@link listChannelSlackPeople}. */
+export interface ListChannelSlackPeopleOptions {
+  /** Optional substring filter matched case-insensitively against Slack `name`. */
+  readonly query?: string;
+}
+
+/** One page of mentionable Slack-only people for a channel (`listChannelSlackPeople`). */
+export interface ChannelSlackPeoplePage {
+  readonly people: ReadonlyArray<ChannelSlackPersonDetails>;
+  /** `true` when either the channel-participant or workspace-roster group exceeded its page cap. */
+  readonly hasMore: boolean;
 }
 
 /**
@@ -95,10 +113,20 @@ const recentChannelParticipantsCtes = (
  * The single-statement CTE query {@link listChannelSlackPeople} runs,
  * exported for query-plan tests.
  */
-export const listChannelSlackPeopleStatement = (access: ChannelAccess) => {
+export const listChannelSlackPeopleStatement = (
+  access: ChannelAccess,
+  options?: ListChannelSlackPeopleOptions,
+) => {
   const canSeeWorkspaceRoster = canSeeSlackPeople(access.role);
   const visibilityGate =
     access.visibility === "public" ? sql`and not ${slackChannels.isPrivate}` : sql``;
+  const trimmedQuery = options?.query?.trim() ?? "";
+  const isSearch = trimmedQuery !== "";
+  const channelLimit = isSearch ? searchSlackPeopleLimit : channelSlackPeopleLimit;
+  const workspaceLimit = isSearch ? searchSlackPeopleLimit : workspaceSlackPeopleLimit;
+  const queryFilter = isSearch
+    ? sql`and ${slackPeople.name} ilike ${containsPattern(trimmedQuery)}`
+    : sql``;
   const pictureExpr = canSeeWorkspaceRoster
     ? sql`${slackPeople.imageUrl} is not null`
     : // Guests may only load pictures for Slack authors/reactors (see
@@ -145,18 +173,23 @@ export const listChannelSlackPeopleStatement = (access: ChannelAccess) => {
           and ${slackPeople.workspaceId} = ${access.workspaceId}::uuid
       left join ${workspaceMembers}
         on ${matchedMemberOn}
-      where ${slackPeople.kind} = 'person'
-        and not ${slackPeople.deleted}
-        and ${slackPeople.forgottenAt} is null
-        and ${slackPeople.slackUserId} is not null
+      where ${isMentionableSlackPerson}
         and ${workspaceMembers.userId} is null
+        ${queryFilter}
       order by ${slackPeople.sortKey} asc, ${slackPeople.id} asc
-      limit ${channelSlackPeopleLimit}
+      limit ${channelLimit + 1}
     )`;
 
   if (!canSeeWorkspaceRoster) {
     return sql`${baseCtes}
-      select id, name, external, company, in_channel, has_picture
+      select
+        id,
+        name,
+        external,
+        company,
+        in_channel,
+        has_picture,
+        ((select count(*) from channel_people) > ${channelLimit}) as has_more
       from channel_people
       order by sort_key asc, id asc`;
   }
@@ -181,10 +214,19 @@ export const listChannelSlackPeopleStatement = (access: ChannelAccess) => {
         and ${slackPeople.slackUserId} is not null
         and (${slackPeople.slackTeamId} is null or ${slackPeople.slackTeamId} = (select slack_team_id from active_link))
         and ${workspaceMembers.userId} is null
+        ${queryFilter}
       order by ${slackPeople.sortKey} asc, ${slackPeople.id} asc
-      limit ${workspaceSlackPeopleLimit}
+      limit ${workspaceLimit + 1}
     )
-    select id, name, external, company, in_channel, has_picture
+    select
+      id,
+      name,
+      external,
+      company,
+      in_channel,
+      has_picture,
+      ((select count(*) from channel_people) > ${channelLimit}
+        or (select count(*) from workspace_people) > ${workspaceLimit}) as has_more
     from (
       select id, name, sort_key, external, company, in_channel, has_picture from channel_people
       union all
@@ -212,10 +254,11 @@ export const listChannelSlackPeopleStatement = (access: ChannelAccess) => {
  */
 export const listChannelSlackPeople = (
   access: ChannelAccess,
-): Effect.Effect<ReadonlyArray<ChannelSlackPersonDetails>, DatabaseError, Database> =>
+  options?: ListChannelSlackPeopleOptions,
+): Effect.Effect<ChannelSlackPeoplePage, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (access.kind !== "channel") {
-      return [];
+      return { people: [], hasMore: false };
     }
     const drizzle = drizzleOf(yield* Database);
     const rows = yield* drizzle
@@ -226,16 +269,34 @@ export const listChannelSlackPeople = (
         readonly company: string | null;
         readonly in_channel: boolean;
         readonly has_picture: boolean;
-      }>(listChannelSlackPeopleStatement(access), "objects")
+        readonly has_more: boolean;
+      }>(listChannelSlackPeopleStatement(access, options), "objects")
       .pipe(Effect.mapError(toDatabaseError));
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      external: row.external,
-      company: row.company,
-      inChannel: row.in_channel,
-      hasPicture: row.has_picture,
-    }));
+    const channelRows: Array<ChannelSlackPersonDetails> = [];
+    const workspaceRows: Array<ChannelSlackPersonDetails> = [];
+    for (const row of rows) {
+      const details: ChannelSlackPersonDetails = {
+        id: row.id,
+        name: row.name,
+        external: row.external,
+        company: row.company,
+        inChannel: row.in_channel,
+        hasPicture: row.has_picture,
+      };
+      if (row.in_channel) {
+        channelRows.push(details);
+      } else {
+        workspaceRows.push(details);
+      }
+    }
+    const isSearch = (options?.query?.trim() ?? "") !== "";
+    const channelLimit = isSearch ? searchSlackPeopleLimit : channelSlackPeopleLimit;
+    const workspaceLimit = isSearch ? searchSlackPeopleLimit : workspaceSlackPeopleLimit;
+    const hasMore = rows[0]?.has_more === true;
+    return {
+      people: [...channelRows.slice(0, channelLimit), ...workspaceRows.slice(0, workspaceLimit)],
+      hasMore,
+    };
   }).pipe(Effect.withSpan("listChannelSlackPeople"));
 
 /**
@@ -261,10 +322,7 @@ export const mentionableChannelSlackPeopleStatement = (
     from ${slackPeople}
     where ${slackPeople.workspaceId} = ${scope.workspaceId}::uuid
       and ${inArray(slackPeople.id, ids)}
-      and ${slackPeople.forgottenAt} is null
-      and ${slackPeople.kind} = 'person'
-      and not ${slackPeople.deleted}
-      and ${slackPeople.slackUserId} is not null
+      and ${isMentionableSlackPerson}
       and ${allowedByScope}`;
 };
 

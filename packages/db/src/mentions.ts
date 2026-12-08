@@ -7,7 +7,6 @@ import {
   type AnyColumn,
   eq,
   inArray,
-  isNotNull,
   isNull,
   ne,
   notInArray,
@@ -20,6 +19,7 @@ import type { ChannelScope } from "./channels.ts";
 import {
   channelMembers,
   type ChannelKind,
+  isMentionableSlackPerson,
   messageMentions,
   slackPeople,
   type StoredMentions,
@@ -269,14 +269,7 @@ const slackPeopleAmong = (
       and(
         eq(slackPeople.workspaceId, access.workspaceId),
         inArray(slackPeople.id, fresh),
-        isNull(slackPeople.forgottenAt),
-        ...(rule.kind === "zeke-slack"
-          ? [
-              eq(slackPeople.kind, "person"),
-              eq(slackPeople.deleted, false),
-              isNotNull(slackPeople.slackUserId),
-            ]
-          : []),
+        rule.kind === "zeke-slack" ? isMentionableSlackPerson : isNull(slackPeople.forgottenAt),
       ),
     )
     .pipe(

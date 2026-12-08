@@ -34,13 +34,14 @@ export const toChannel = ({ archivedAt, createdAt, ...channel }: ChannelOfMember
   createdAt: DateTime.fromDateUnsafe(createdAt),
 });
 
-/** Serializes `@zeke/db`'s Slack-only conversation people for the wire, omitting `hasPicture` when `false`. */
+/** Serializes `@zeke/db`'s Slack-only conversation people for the wire, omitting `hasPicture` and `inactive` when `false`. */
 export const wireConversationSlackPeople = (
   people: ReadonlyArray<ConversationSlackPersonDetails>,
 ): ReadonlyArray<ConversationSlackPerson> =>
-  people.map(({ hasPicture, ...person }) => ({
+  people.map(({ hasPicture, inactive, ...person }) => ({
     ...person,
     ...(hasPicture ? { hasPicture: true } : {}),
+    ...(inactive ? { inactive: true } : {}),
   }));
 
 /** A conversation from `@zeke/db` as the `Conversation` Schema's value. */

@@ -147,3 +147,22 @@ export function loadChannelPeopleQuietly(
     .loadChannelPeopleQuietly(accountId, workspaceId, channelId)
     .catch((error: unknown) => console.error("Could not load the channel's people", error));
 }
+
+/**
+ * Searches the server for unmatched Slack-only people mentionable in a
+ * Slack-linked channel beyond its initial page cap, merging hits into the
+ * channel's held `slackPeople` without showing an error notice if offline.
+ */
+export function searchChannelSlackPeople(
+  accountId: string,
+  workspaceId: string,
+  channelId: string,
+  query: string,
+): Promise<void> {
+  return window.zeke
+    .searchChannelSlackPeople(accountId, workspaceId, channelId, query)
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      console.error("Could not search Slack people", error);
+    });
+}

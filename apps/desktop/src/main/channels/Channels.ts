@@ -71,6 +71,7 @@ import {
   isOnScreen,
   isTarget,
   loadAgainAfterBump,
+  mergeChannelSlackPeople,
   noChannels,
   placeNameOf,
   removeChannel,
@@ -530,6 +531,7 @@ const makeChannels = Effect.gen(function* () {
           Effect.map((answer) => ({
             list: answer.members,
             slackPeople: answer.slackPeople ?? [],
+            slackPeopleHasMore: answer.slackPeopleHasMore === true,
           })),
         ),
         finishPeopleLoad,
@@ -1349,6 +1351,51 @@ const makeChannels = Effect.gen(function* () {
       yield* reloadPeople(channelId);
     });
 
+  const searchSlackPeople = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    rawQuery: string,
+  ) =>
+    Effect.gen(function* () {
+      const query = rawQuery.trim();
+      const initial = yield* Ref.get(state);
+      if (
+        query === "" ||
+        !isOnScreen(initial, accountId, workspaceId) ||
+        initial.people?.channelId !== channelId ||
+        !initial.people.slackPeopleHasMore
+      ) {
+        return;
+      }
+      const expectedVersion = initial.people.slackPeopleVersion;
+      const lookup = yield* findSession(accounts, accountId);
+      if (!lookup.found) {
+        return;
+      }
+      const answer = yield* server
+        .searchChannelSlackPeople(lookup.session.token, workspaceId, channelId, query)
+        .pipe(Effect.option);
+      if (Option.isNone(answer) || answer.value.slackPeople.length === 0) {
+        return;
+      }
+      const changed = yield* Ref.modify(state, (current) => {
+        if (!isTarget(current, workspaceId, lookup.session.token)) {
+          return [false, current] as const;
+        }
+        const next = mergeChannelSlackPeople(
+          current,
+          channelId,
+          answer.value.slackPeople,
+          expectedVersion,
+        );
+        return [next !== current, next] as const;
+      });
+      if (changed) {
+        yield* publish;
+      }
+    });
+
   const addPerson = (accountId: string, workspaceId: string, channelId: string, userId: string) =>
     channelAction(
       workspaceId,
@@ -1758,6 +1805,7 @@ const makeChannels = Effect.gen(function* () {
     leave,
     loadPeople,
     loadPeopleQuietly,
+    searchSlackPeople,
     addPerson,
     removePerson,
     startConversation,
@@ -1992,6 +2040,13 @@ export class Channels extends Context.Service<
       accountId: string,
       workspaceId: string,
       channelId: string,
+    ): Effect.Effect<void>;
+    /** Searches Slack-only people for a channel when `slackPeopleHasMore` is true and merges matches into the held view. */
+    searchSlackPeople(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      query: string,
     ): Effect.Effect<void>;
     addPerson(
       accountId: string,

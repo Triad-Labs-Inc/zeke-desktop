@@ -1,9 +1,14 @@
-import type { ChannelMemberDetails, ChannelSlackPersonDetails } from "@zeke/db";
+import type {
+  ChannelMemberDetails,
+  ChannelSlackPeoplePage,
+  ChannelSlackPersonDetails,
+} from "@zeke/db";
 import {
   AddChannelMemberRequest,
   Channel,
   ChannelFavoriteSaved,
   ChannelMemberList,
+  ChannelSlackPeopleList,
   channelDescriptionMaxLength,
   channelNameMaxLength,
   CreateChannelRequest,
@@ -13,8 +18,10 @@ import {
   SetChannelArchivedRequest,
   SetChannelDescriptionRequest,
   SetChannelFavoriteRequest,
+  slackPeopleQueryMaxLength,
 } from "@zeke/shared";
 import { DateTime, Effect } from "effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { channelListResponse, toChannel } from "./channelLists.ts";
 import { Channels } from "./Channels.ts";
@@ -101,6 +108,7 @@ import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tel
 const encodeChannel = HttpServerResponse.schemaJson(Channel);
 const encodePublicChannelList = HttpServerResponse.schemaJson(PublicChannelList);
 const encodeChannelMemberList = HttpServerResponse.schemaJson(ChannelMemberList);
+const encodeChannelSlackPeopleList = HttpServerResponse.schemaJson(ChannelSlackPeopleList);
 const encodeChannelFavoriteSaved = HttpServerResponse.schemaJson(ChannelFavoriteSaved);
 
 const nameRule = `a name of 1 to ${channelNameMaxLength} lowercase letters, digits, - and _, starting with a letter or digit`;
@@ -129,9 +137,19 @@ const invalidAddMemberRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "userId": "…" } with the id of a member of this workspace.',
 });
 
+const wireChannelSlackPeople = (people: ReadonlyArray<ChannelSlackPersonDetails>) =>
+  people.map((person) => ({
+    id: person.id,
+    name: person.name,
+    external: person.external,
+    company: person.company,
+    inChannel: person.inChannel,
+    ...(person.hasPicture ? { hasPicture: true } : {}),
+  }));
+
 const channelMemberListResponse = (
   members: ReadonlyArray<ChannelMemberDetails>,
-  slackPeople?: ReadonlyArray<ChannelSlackPersonDetails>,
+  slackPage?: ChannelSlackPeoplePage,
 ) =>
   encodeChannelMemberList(
     {
@@ -145,18 +163,10 @@ const channelMemberListResponse = (
         role: member.role,
         joinedAt: DateTime.fromDateUnsafe(member.joinedAt),
       })),
-      ...(slackPeople !== undefined && slackPeople.length > 0
-        ? {
-            slackPeople: slackPeople.map((person) => ({
-              id: person.id,
-              name: person.name,
-              external: person.external,
-              company: person.company,
-              inChannel: person.inChannel,
-              ...(person.hasPicture ? { hasPicture: true } : {}),
-            })),
-          }
+      ...(slackPage !== undefined && slackPage.people.length > 0
+        ? { slackPeople: wireChannelSlackPeople(slackPage.people) }
         : {}),
+      ...(slackPage?.hasMore === true ? { slackPeopleHasMore: true } : {}),
     },
     privateResponse,
   );
@@ -260,11 +270,40 @@ const listChannelMembers = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const channels = yield* Channels;
-    const [members, slackPeople] = yield* Effect.all(
+    const [members, slackPage] = yield* Effect.all(
       [channels.listMembers(access), channels.listSlackPeople(access)],
       { concurrency: "unbounded" },
     );
-    return yield* channelMemberListResponse(members, slackPeople);
+    return yield* channelMemberListResponse(members, slackPage);
+  });
+
+/** `GET /api/workspaces/<id>/channels/<channelId>/slack-people?query=...`. */
+const searchChannelSlackPeople = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawQuery = new URL(request.originalUrl).searchParams.get("query") ?? "";
+    if (rawQuery.length > slackPeopleQueryMaxLength || rawQuery.includes("\u0000")) {
+      return yield* new InvalidWorkspaceRequest({
+        message: `Search with at most ${slackPeopleQueryMaxLength} characters and no NUL character.`,
+      });
+    }
+    const query = rawQuery.trim();
+    if (query === "") {
+      return yield* encodeChannelSlackPeopleList(
+        { _tag: "ChannelSlackPeopleList", slackPeople: [] },
+        privateResponse,
+      );
+    }
+    const channels = yield* Channels;
+    const slackPage = yield* channels.listSlackPeople(access, { query });
+    return yield* encodeChannelSlackPeopleList(
+      {
+        _tag: "ChannelSlackPeopleList",
+        slackPeople: wireChannelSlackPeople(slackPage.people),
+      },
+      privateResponse,
+    );
   });
 
 /** `POST /api/workspaces/<id>/channels/<channelId>/members`. */
@@ -379,6 +418,11 @@ export const routeChannels = (
     }
     return method === "DELETE"
       ? answerFailures(removeChannelMember(workspaceId, channelId, decodeSegment(rawUserId)))
+      : undefined;
+  }
+  if (item === "slack-people" && rawUserId === undefined) {
+    return method === "GET"
+      ? answerFailures(searchChannelSlackPeople(workspaceId, channelId))
       : undefined;
   }
   return undefined;

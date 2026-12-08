@@ -18,6 +18,8 @@ export {
   ChannelNameTaken,
   ChannelNotFound,
   channelPath,
+  ChannelSlackPeopleList,
+  channelSlackPeoplePath,
   ChannelSlackPerson,
   ChannelVisibility,
   Conversation,

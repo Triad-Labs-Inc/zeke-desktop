@@ -1,5 +1,5 @@
 import type { ChannelSlackPerson } from "@zeke/shared";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import type { ComposerMentions } from "../components/mention-picker.tsx";
 import type { MentionPeople } from "./mentionPeople.ts";
 import { mentionCandidates, type NamedPerson } from "./mentions.ts";
@@ -11,6 +11,7 @@ import {
   channelsOf,
   loadCandidates,
   loadChannelPeopleQuietly,
+  searchChannelSlackPeople,
 } from "./useChannels.ts";
 import { presenceOf, type WorkspaceLive } from "./useLive.ts";
 import { type MembersController, membersOf } from "./useMembers.ts";
@@ -74,6 +75,17 @@ export function useMentionSources(
     return loadedSlackPeople;
   }, [conversationSlackPeople, syncedChannel, loadedSlackPeople]);
 
+  // Inactive Slack accounts in a DM stay in `mentionPeople` so existing chips
+  // and edits keep their names, but are excluded from new `@` picker candidates.
+  const pickableSlackPeople = useMemo((): ReadonlyArray<ChannelSlackPerson> => {
+    if (slackMentionPeople.length === 0) {
+      return noSlackMentionPeople;
+    }
+    return slackMentionPeople.some((person) => person.inactive === true)
+      ? slackMentionPeople.filter((person) => person.inactive !== true)
+      : slackMentionPeople;
+  }, [slackMentionPeople]);
+
   const candidates = useMemo(
     () =>
       mentionCandidates({
@@ -82,7 +94,7 @@ export function useMentionSources(
         workspaceMembers: (workspaceMembers ?? []).filter((member) => !member.accessEnded),
         messageable: messageable ?? [],
         channelPeople: conversationPeople?.filter((person) => person.isInWorkspace) ?? loadedPeople,
-        slackPeople: slackMentionPeople,
+        slackPeople: pickableSlackPeople,
       }),
     [
       readerId,
@@ -91,7 +103,7 @@ export function useMentionSources(
       messageable,
       conversationPeople,
       loadedPeople,
-      slackMentionPeople,
+      pickableSlackPeople,
     ],
   );
 
@@ -115,12 +127,23 @@ export function useMentionSources(
     inChannel,
   ]);
 
+  const slackPeopleHasMore = syncedChannel && channelPeopleView?.slackPeopleHasMore === true;
+  const channelId = channel?.id;
+  const searchSlackPeople = useCallback(
+    (query: string): Promise<void> =>
+      channelId === undefined
+        ? Promise.resolve()
+        : searchChannelSlackPeople(entry.accountId, entry.workspace.id, channelId, query),
+    [entry.accountId, entry.workspace.id, channelId],
+  );
+
   const composerMentions: ComposerMentions = {
     candidates,
     inChannel,
     channelName: channel?.name ?? "",
     peopleInChannel: channel?.memberCount ?? 0,
     presenceOf: (userId) => presenceOf(live, userId),
+    ...(slackPeopleHasMore ? { onSearchSlackPeople: searchSlackPeople } : {}),
     onPickerOpen: () => {
       // A guest's picker lists the people they may message, loaded once.
       if (isGuest && messageable === undefined) {

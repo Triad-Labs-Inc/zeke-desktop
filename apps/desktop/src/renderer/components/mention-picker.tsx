@@ -50,6 +50,8 @@ export interface ComposerMentions {
   readonly presenceOf: (userId: string) => Presence | undefined;
   /** Called when the picker opens, to load what it lists if it is missing. */
   readonly onPickerOpen?: () => void;
+  /** Present when more Slack-only people exist beyond the initial page cap: searches the server as the user types `@...`. */
+  readonly onSearchSlackPeople?: (query: string) => Promise<void>;
 }
 
 /** No one to mention: a box with no picker people (tests, and a page that has none). */

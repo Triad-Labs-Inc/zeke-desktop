@@ -62,6 +62,13 @@ export const channelFavoritePath = (workspaceId: string, channelId: string) =>
 export const channelMembersPath = (workspaceId: string, channelId: string) =>
   `${channelPath(workspaceId, channelId)}/members`;
 
+/**
+ * Unmatched Slack-only people mentionable in a Slack-linked channel matching
+ * `query`: `GET` returns {@link ChannelSlackPeopleList}.
+ */
+export const channelSlackPeoplePath = (workspaceId: string, channelId: string, query: string) =>
+  `${channelPath(workspaceId, channelId)}/slack-people?query=${encodeURIComponent(query)}`;
+
 /** One person in a channel: `DELETE` removes them from it. */
 export const channelMemberPath = (workspaceId: string, channelId: string, userId: string) =>
   `${channelMembersPath(workspaceId, channelId)}/${encodeURIComponent(userId)}`;
@@ -282,6 +289,12 @@ export const ConversationSlackPerson = Schema.Struct({
   company: Schema.NullOr(Schema.String),
   /** Whether Zeke has a Slack picture for them; omitted when false or from older servers. */
   hasPicture: Schema.optionalKey(Schema.Boolean),
+  /**
+   * `true` when this Slack account is deactivated, forgotten, non-person, or
+   * lacks a Slack user id: still kept on conversation details and existing
+   * mentions, but omitted from new `@` mention pickers.
+   */
+  inactive: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type ConversationSlackPerson = typeof ConversationSlackPerson.Type;
@@ -440,9 +453,22 @@ export const ChannelMemberList = Schema.TaggedStruct("ChannelMemberList", {
    * servers or unlinked channels decode without it.
    */
   slackPeople: Schema.optionalKey(Schema.Array(ChannelSlackPerson)),
+  /**
+   * `true` when additional Slack-only people exist beyond the initial page cap,
+   * signaling the desktop mention picker to query {@link channelSlackPeoplePath}
+   * as the user types.
+   */
+  slackPeopleHasMore: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type ChannelMemberList = typeof ChannelMemberList.Type;
+
+/** `GET /api/workspaces/<id>/channels/<channelId>/slack-people?query=...`. */
+export const ChannelSlackPeopleList = Schema.TaggedStruct("ChannelSlackPeopleList", {
+  slackPeople: Schema.Array(ChannelSlackPerson),
+});
+
+export type ChannelSlackPeopleList = typeof ChannelSlackPeopleList.Type;
 
 /** The JSON body of `POST /api/workspaces/<id>/channels`. */
 export const CreateChannelRequest = Schema.Struct({

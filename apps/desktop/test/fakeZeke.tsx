@@ -558,6 +558,13 @@ export function stubZeke(
        * that never reaches the main process; defaults to the current view.
        */
       quietPeopleLoad?: ChannelsViewEncoded | "fail";
+      /** Handles `searchChannelSlackPeople` calls in tests; defaults to returning the current view. */
+      searchChannelSlackPeople?: (
+        accountId: string,
+        workspaceId: string,
+        channelId: string,
+        query: string,
+      ) => Promise<ChannelsViewEncoded>;
       /**
        * What became of adding people to a conversation, or a function of the
        * history choice the window sent; `opened` by default.
@@ -687,6 +694,12 @@ export function stubZeke(
     return Promise.resolve(currentChannels);
   };
   const quietPeopleLoads: Array<{ accountId: string; workspaceId: string; channelId: string }> = [];
+  const slackPeopleSearches: Array<{
+    accountId: string;
+    workspaceId: string;
+    channelId: string;
+    query: string;
+  }> = [];
 
   let currentMessages = options.messages ?? emptyMessages;
   const messageListeners = new Set<(view: MessagesViewEncoded) => void>();
@@ -1113,6 +1126,19 @@ export function stubZeke(
       currentChannels = options.quietPeopleLoad ?? currentChannels;
       return Promise.resolve(currentChannels);
     },
+    searchChannelSlackPeople: (accountId, workspaceId, channelId, query) => {
+      slackPeopleSearches.push({ accountId, workspaceId, channelId, query });
+      if (options.searchChannelSlackPeople !== undefined) {
+        return options
+          .searchChannelSlackPeople(accountId, workspaceId, channelId, query)
+          .then((view) => {
+            currentChannels = view;
+            for (const listener of channelListeners) listener(view);
+            return view;
+          });
+      }
+      return Promise.resolve(currentChannels);
+    },
     addToChannel: (accountId, workspaceId, channelId, userId) =>
       respondChannels("addToChannel", accountId, workspaceId, channelId, userId),
     removeFromChannel: (accountId, workspaceId, channelId, userId) =>
@@ -1537,6 +1563,7 @@ export function stubZeke(
     },
     channelCalls,
     quietPeopleLoads,
+    slackPeopleSearches,
     pushChannels(view: ChannelsViewEncoded) {
       currentChannels = view;
       for (const listener of channelListeners) listener(view);

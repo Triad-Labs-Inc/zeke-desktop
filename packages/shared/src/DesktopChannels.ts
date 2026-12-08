@@ -191,6 +191,8 @@ export const ChannelPeopleView = Schema.Struct({
   people: Schema.Array(ChannelPersonView),
   /** Unmatched Slack-only people mentionable in a Slack-linked channel. */
   slackPeople: Schema.optionalKey(Schema.Array(ChannelSlackPerson)),
+  /** `true` when more Slack-only people exist beyond the initial load and typing `@` searches the server. */
+  slackPeopleHasMore: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type ChannelPeopleView = typeof ChannelPeopleView.Type;

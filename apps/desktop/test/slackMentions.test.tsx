@@ -602,4 +602,199 @@ describe("Mentioning Slack-only people", () => {
     expect(captured[0]?.composerMentions.candidates).toBe(captured[1]?.composerMentions.candidates);
     expect(captured[0]?.mentionPeople).toBe(captured[1]?.mentionPeople);
   });
+
+  it("omits inactive Slack DM participants from the picker while still rendering their names on existing/unsent mentions", async () => {
+    const inactiveDmId = "44444444-4444-4444-8444-444444444444";
+    const groupSlackDm = channel("c-group-slack-dm", "", {
+      visibility: "private",
+      memberCount: 3,
+      conversation: {
+        people: [{ ...ada, isYou: true, isInWorkspace: true }],
+        slackPeople: [
+          {
+            id: nadiaId,
+            name: "Nadia Rivera",
+            external: true,
+            company: "Example Partner",
+            hasPicture: false,
+          },
+          {
+            id: inactiveDmId,
+            name: "Former Partner",
+            external: true,
+            company: "Example Partner",
+            inactive: true,
+          },
+        ],
+        slack: {
+          kind: "mpim",
+          external: true,
+          broughtInByUserId: ada.userId,
+          broughtInByName: ada.name,
+          linkedAt: "2026-11-20T00:00:00.000Z",
+        },
+        isNotes: false,
+        lastEntryAt: null,
+      },
+    });
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesView,
+      slack: slackConnectedView,
+      channels: {
+        ...emptyChannels,
+        workspace: {
+          accountId: adaAccount.id,
+          workspaceId: engineId,
+          status: "loaded",
+          channels: [general, groupSlackDm],
+          selectedChannelId: groupSlackDm.id,
+          viewedChannel: null,
+          people: null,
+          browse: null,
+          candidates: null,
+        },
+      },
+      members: membersView,
+      live: liveView,
+      messages: messagesView(groupSlackDm, {
+        unsent: [
+          {
+            clientMessageId: "unsent-inactive-1",
+            text: `Earlier note about <@${inactiveDmId}>`,
+            authorName: ada.name,
+            status: "sending",
+            problem: null,
+            canDelete: true,
+            canTryAgain: false,
+            reply: null,
+          },
+        ],
+      }),
+    });
+    render(<App />);
+
+    // Existing/unsent mention of the inactive Slack participant still renders their name.
+    const dmRegion = await screen.findByRole("region", {
+      name: "Messages in Nadia Rivera, Former Partner",
+    });
+    expect(dmRegion.querySelector("[data-status='sending'] [data-mention]")?.textContent).toBe(
+      "@Former Partner (in Slack)",
+    );
+
+    // Picker offers active Nadia Rivera (and workspace members), never inactive Former Partner.
+    const box = await textBox("Nadia Rivera, Former Partner");
+    await like.type(box, "@");
+    const list = await picker();
+    expect(optionNames(list)).toEqual([
+      "NNadia RiveraExample Partner· Slack",
+      "GGrace Hopper, onlineNot in this channel",
+      "LLinus Torvalds, offlineNot in this channel",
+      "MMary Shelley, offlineNot in this channel",
+    ]);
+  });
+
+  it("searches the server for omitted Slack-only teammates when slackPeopleHasMore is true", async () => {
+    const zoeId = "55555555-5555-4555-8555-555555555555";
+    const initialChannels: ChannelsViewEncoded = {
+      ...emptyChannels,
+      workspace: {
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        status: "loaded",
+        channels: [general, sharedChannel],
+        selectedChannelId: sharedChannel.id,
+        viewedChannel: null,
+        people: {
+          channelId: sharedChannel.id,
+          status: "loaded",
+          people: [person(ada), person(grace)],
+          slackPeople: [
+            {
+              id: nadiaId,
+              name: "Nadia Rivera",
+              external: true,
+              company: "Example Partner",
+              inChannel: true,
+            },
+          ],
+          slackPeopleHasMore: true,
+        },
+        browse: null,
+        candidates: null,
+      },
+    };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesView,
+      slack: slackConnectedView,
+      channels: initialChannels,
+      searchChannelSlackPeople: async (_accountId, _workspaceId, _channelId, query) => {
+        if (query.includes("zoe")) {
+          return {
+            ...initialChannels,
+            workspace: {
+              ...initialChannels.workspace!,
+              people: {
+                ...initialChannels.workspace!.people!,
+                slackPeople: [
+                  ...(initialChannels.workspace!.people!.slackPeople ?? []),
+                  {
+                    id: zoeId,
+                    name: "Zoe Zhang",
+                    external: false,
+                    company: null,
+                    inChannel: false,
+                  },
+                ],
+              },
+            },
+          };
+        }
+        return initialChannels;
+      },
+      members: membersView,
+      live: liveView,
+      messages: messagesView(sharedChannel),
+    });
+    render(<App />);
+
+    const box = await textBox("#shared-partner");
+    await like.type(box, "cc @zoe");
+    await waitFor(() =>
+      expect(zeke.slackPeopleSearches.map((call) => call.query)).toContain("zoe"),
+    );
+    const list = await picker();
+    await waitFor(() =>
+      expect(optionNames(list)).toEqual(["ZZoe ZhangSlack · Not in this channel"]),
+    );
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("cc @Zoe Zhang "));
+    expect(boxChips()).toEqual([["@Zoe Zhang", "slack"]]);
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual([`cc <@${zoeId}> `]));
+
+    // A 0-match @query does not leave an empty popup stuck open and Enter still sends.
+    await like.type(box, "ping @zzz");
+    await waitFor(() =>
+      expect(zeke.slackPeopleSearches.map((call) => call.query)).toContain("zzz"),
+    );
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual([`cc <@${zoeId}> `, "ping @zzz"]));
+
+    // Starting a new @ session allows re-searching after a live reload resets slackPeople.
+    zeke.pushChannels(initialChannels);
+    const searchesBefore = zeke.slackPeopleSearches.length;
+    await like.type(box, "again @zoe");
+    await waitFor(() =>
+      expect(zeke.slackPeopleSearches.slice(searchesBefore).map((call) => call.query)).toContain(
+        "zoe",
+      ),
+    );
+    const reopened = await picker();
+    await waitFor(() =>
+      expect(optionNames(reopened)).toEqual(["ZZoe ZhangSlack · Not in this channel"]),
+    );
+  });
 });

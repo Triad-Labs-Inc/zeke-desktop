@@ -333,11 +333,7 @@ function ComposerBox({
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
   // The `@` and `:` triggers, and the emoji `:` and two letters offer.
-  const composerTriggers = useComposerTriggers({
-    textarea,
-    picker,
-    onMentionPickerOpen: mentions.onPickerOpen,
-  });
+  const composerTriggers = useComposerTriggers({ textarea, picker, mentions });
   // The bordered box, which the picker opens above; state, as the picker
   // reads it while rendering.
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -778,6 +774,7 @@ function ComposerBox({
         controller={picker}
         triggers={composerTriggers.triggers}
         onOpenChange={composerTriggers.onOpenChange}
+        onQueryChange={composerTriggers.onQueryChange}
       >
         <div
           ref={setBox}

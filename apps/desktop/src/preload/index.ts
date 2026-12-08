@@ -284,6 +284,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.loadChannelPeople, { accountId, workspaceId, channelId }),
   loadChannelPeopleQuietly: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.loadChannelPeopleQuietly, { accountId, workspaceId, channelId }),
+  searchChannelSlackPeople: (accountId, workspaceId, channelId, query) =>
+    ipcRenderer.invoke(IpcChannel.searchChannelSlackPeople, {
+      accountId,
+      workspaceId,
+      channelId,
+      query,
+    }),
   addToChannel: (accountId, workspaceId, channelId, userId) =>
     ipcRenderer.invoke(IpcChannel.addToChannel, { accountId, workspaceId, channelId, userId }),
   removeFromChannel: (accountId, workspaceId, channelId, userId) =>

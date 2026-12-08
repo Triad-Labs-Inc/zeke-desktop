@@ -2601,6 +2601,9 @@ export const isSlackRosterMember = rosterMemberCondition(slackPeople);
 /** {@link listedAppCondition} over `slack_people`, for `slack_people_apps_idx`. */
 export const isSlackListedApp = listedAppCondition(slackPeople);
 
+/** Whether a `slack_people` row is an active human Slack account mentionable from Zeke. */
+export const isMentionableSlackPerson = sql`(${slackPeople.kind} = 'person' and not ${slackPeople.deleted} and ${slackPeople.forgottenAt} is null and ${slackPeople.slackUserId} is not null)`;
+
 /**
  * Where reading a workspace's people from Slack stands, one row per
  * workspace (`slackPeople.ts` says the steps). A read pages `users.list`

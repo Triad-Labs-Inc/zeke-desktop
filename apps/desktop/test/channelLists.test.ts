@@ -26,6 +26,7 @@ import {
   heldSlackPersonIn,
   isConversation,
   loadAgainAfterBump,
+  mergeChannelSlackPeople,
   noChannels,
   placeNameOf,
   removeChannel,
@@ -356,6 +357,7 @@ describe("the lists", () => {
       kind: "loaded",
       list: [person("ada"), person("grace"), person("linus")],
       slackPeople: [],
+      slackPeopleHasMore: false,
     });
     expect(loaded.people?.status).toBe("loaded");
     expect(loaded.channels.find((candidate) => candidate.id === "id-design")?.memberCount).toBe(3);
@@ -371,6 +373,7 @@ describe("channelsForView", () => {
       kind: "loaded",
       list: [person("ada"), person("grace")],
       slackPeople: [],
+      slackPeopleHasMore: false,
     });
     const view = channelsForView(state);
     expect(JSON.stringify(view)).not.toContain("token-1");
@@ -1148,12 +1151,89 @@ describe("hidden conversations for the DMs list", () => {
       kind: "loaded",
       list: [member],
       slackPeople: [slackPerson],
+      slackPeopleHasMore: true,
     });
     expect(channelsForView(loaded)?.people?.slackPeople).toEqual([slackPerson]);
+    expect(channelsForView(loaded)?.people?.slackPeopleHasMore).toBe(true);
     expect(heldSlackPersonIn(loaded, "ada", engine.workspaceId, "sp-nadia")).toBe(true);
     expect(heldSlackPersonIn(loaded, "ada", engine.workspaceId, "sp-other")).toBe(false);
-    // Updating Zeke members without slackPeople (add/remove member) preserves slackPeople.
-    const updated = setPeople(loaded, "id-general", [member]);
-    expect(channelsForView(updated)?.people?.slackPeople).toEqual([slackPerson]);
+    // Merging scoped search results adds new teammates, deduplicates, and authorizes their avatars.
+    const searched = {
+      id: "sp-zoe",
+      name: "Zoe Zhang",
+      external: false,
+      company: null,
+      inChannel: false,
+      hasPicture: true,
+    };
+    const merged = mergeChannelSlackPeople(
+      loaded,
+      "id-general",
+      [slackPerson, searched],
+      loaded.people?.slackPeopleVersion,
+    );
+    expect(channelsForView(merged)?.people?.slackPeople).toEqual([slackPerson, searched]);
+    expect(heldSlackPersonIn(merged, "ada", engine.workspaceId, "sp-zoe")).toBe(true);
+    // Updating Zeke members without slackPeople (add/remove member) preserves slackPeople, hasMore, and version.
+    const updated = setPeople(merged, "id-general", [member]);
+    expect(channelsForView(updated)?.people?.slackPeople).toEqual([slackPerson, searched]);
+    expect(channelsForView(updated)?.people?.slackPeopleHasMore).toBe(true);
+    // A full people reload bumps slackPeopleVersion so a stale search response is ignored.
+    const staleVersion = merged.people?.slackPeopleVersion ?? 0;
+    const [reloadedStart, reloading] = startPeopleLoad(updated, "id-general");
+    const reloaded = finishPeopleLoad(reloading, reloadedStart?.load ?? 0, {
+      kind: "loaded",
+      list: [member],
+      slackPeople: [slackPerson],
+      slackPeopleHasMore: true,
+    });
+    const staleIgnored = mergeChannelSlackPeople(reloaded, "id-general", [searched], staleVersion);
+    expect(channelsForView(staleIgnored)?.people?.slackPeople).toEqual([slackPerson]);
+    // Switching channels A -> B -> A gives the fresh load a strictly higher slackPeopleVersion so stale searches from the first visit are rejected.
+    const [otherStart, loadingOther] = startPeopleLoad(reloaded, "id-other");
+    const loadedOther = finishPeopleLoad(loadingOther, otherStart?.load ?? 0, {
+      kind: "loaded",
+      list: [member],
+      slackPeople: [],
+      slackPeopleHasMore: false,
+    });
+    const [backStart, loadingBack] = startPeopleLoad(loadedOther, "id-general");
+    const back = finishPeopleLoad(loadingBack, backStart?.load ?? 0, {
+      kind: "loaded",
+      list: [member],
+      slackPeople: [slackPerson],
+      slackPeopleHasMore: true,
+    });
+    expect(back.people?.slackPeopleVersion).toBeGreaterThan(
+      reloaded.people?.slackPeopleVersion ?? 0,
+    );
+    expect(
+      mergeChannelSlackPeople(back, "id-general", [searched], reloaded.people?.slackPeopleVersion),
+    ).toBe(back);
+    // At the 2,000-person cap, merging new search hits evicts oldest non-channel rows rather than dropping hits.
+    const rosterFill = Array.from({ length: 1999 }, (_, index) => ({
+      id: `sp-fill-${index}`,
+      name: `Roster ${index}`,
+      external: false,
+      company: null,
+      inChannel: false,
+    }));
+    const full = mergeChannelSlackPeople(
+      reloaded,
+      "id-general",
+      rosterFill,
+      reloaded.people?.slackPeopleVersion,
+    );
+    expect(full.people?.slackPeople).toHaveLength(2000);
+    const afterEvict = mergeChannelSlackPeople(
+      full,
+      "id-general",
+      [searched],
+      full.people?.slackPeopleVersion,
+    );
+    expect(afterEvict.people?.slackPeople).toHaveLength(2000);
+    expect(afterEvict.people?.slackPeople.some((entry) => entry.id === "sp-nadia")).toBe(true);
+    expect(afterEvict.people?.slackPeople.some((entry) => entry.id === "sp-zoe")).toBe(true);
+    expect(afterEvict.people?.slackPeople.some((entry) => entry.id === "sp-fill-0")).toBe(false);
   });
 });

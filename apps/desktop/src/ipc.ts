@@ -159,6 +159,7 @@ export const IpcChannel = {
   leaveChannel: "channels:leave",
   loadChannelPeople: "channels:load-people",
   loadChannelPeopleQuietly: "channels:load-people-quietly",
+  searchChannelSlackPeople: "channels:search-slack-people",
   addToChannel: "channels:add-person",
   removeFromChannel: "channels:remove-person",
   startConversation: "channels:start-conversation",
@@ -400,6 +401,7 @@ export const channelsChannels = [
   IpcChannel.leaveChannel,
   IpcChannel.loadChannelPeople,
   IpcChannel.loadChannelPeopleQuietly,
+  IpcChannel.searchChannelSlackPeople,
   IpcChannel.addToChannel,
   IpcChannel.removeFromChannel,
   IpcChannel.startConversation,
@@ -1095,6 +1097,17 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
     accountId: string,
     workspaceId: string,
     channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Searches Slack-only people mentionable in a channel
+   * (`GET …/channels/<channelId>/slack-people?query=...`) when
+   * `slackPeopleHasMore` is true and merges matches into the channels view.
+   */
+  searchChannelSlackPeople(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    query: string,
   ): Promise<ChannelsViewEncoded>;
   addToChannel(
     accountId: string,

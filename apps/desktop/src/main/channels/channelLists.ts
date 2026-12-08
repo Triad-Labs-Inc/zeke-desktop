@@ -118,6 +118,10 @@ export interface ChannelPeople {
   readonly members: ReadonlyArray<ChannelMember>;
   /** Unmatched Slack-only people mentionable in a Slack-linked channel. */
   readonly slackPeople: ReadonlyArray<ChannelSlackPerson>;
+  /** Whether more Slack-only people exist on the server beyond the initial cap. */
+  readonly slackPeopleHasMore: boolean;
+  /** Incremented whenever a full load replaces `slackPeople`, so stale searches cannot merge over it. */
+  readonly slackPeopleVersion: number;
   /** The number of the load still out, if any. */
   readonly load: number | undefined;
 }
@@ -301,7 +305,15 @@ export const startPeopleLoad = (state: ChannelsState, channelId: string) =>
     people:
       current.people?.channelId === channelId
         ? { ...current.people, load }
-        : { channelId, status: "loading", members: [], slackPeople: [], load },
+        : {
+            channelId,
+            status: "loading",
+            members: [],
+            slackPeople: [],
+            slackPeopleHasMore: false,
+            slackPeopleVersion: 0,
+            load,
+          },
   }));
 
 /** Starts a load of the public channels; the ones loaded before stay meanwhile. */
@@ -479,6 +491,7 @@ export const loadAgainAfterBump = (state: ChannelsState) =>
 /** What a load of one channel's people answered: its Zeke members and any Slack-only people. */
 export interface LoadedChannelPeople extends LoadedList<ChannelMember> {
   readonly slackPeople: ReadonlyArray<ChannelSlackPerson>;
+  readonly slackPeopleHasMore: boolean;
 }
 
 /** Records the answer of a people load, if it is still the latest. */
@@ -492,7 +505,13 @@ export const finishPeopleLoad = (
     return state;
   }
   return outcome.kind === "loaded"
-    ? setPeople(state, people.channelId, outcome.list, outcome.slackPeople)
+    ? setPeople(
+        state,
+        people.channelId,
+        outcome.list,
+        outcome.slackPeople,
+        outcome.slackPeopleHasMore,
+      )
     : { ...state, people: { ...people, status: "unreachable", load: undefined } };
 };
 
@@ -917,6 +936,7 @@ export const setPeople = (
   channelId: string,
   members: ReadonlyArray<ChannelMember>,
   slackPeople?: ReadonlyArray<ChannelSlackPerson>,
+  slackPeopleHasMore?: boolean,
 ): ChannelsState => ({
   ...state,
   people:
@@ -926,6 +946,11 @@ export const setPeople = (
           status: "loaded",
           members,
           slackPeople: slackPeople ?? state.people.slackPeople,
+          slackPeopleHasMore: slackPeopleHasMore ?? state.people.slackPeopleHasMore,
+          slackPeopleVersion:
+            slackPeople !== undefined
+              ? Math.max(state.lastLoad, state.people.slackPeopleVersion + 1)
+              : state.people.slackPeopleVersion,
           load: undefined,
         }
       : state.people,
@@ -933,6 +958,83 @@ export const setPeople = (
     channel.id === channelId ? { ...channel, memberCount: members.length } : channel,
   ),
 });
+
+/** Cap on Slack-only people held in memory for one channel across searches. */
+const maxHeldChannelSlackPeople = 2000;
+
+/**
+ * Merges scoped search results (`found`) into `channelId`'s held `slackPeople`
+ * (deduplicated by id, preserving `inChannel: true`), so searched teammates
+ * remain available to the picker, `MentionPeopleContext`, and `SlackPictures`.
+ * Ignores stale responses whose `expectedVersion` predates a newer people load,
+ * and evicts oldest non-channel roster rows before dropping active search hits.
+ */
+export const mergeChannelSlackPeople = (
+  state: ChannelsState,
+  channelId: string,
+  found: ReadonlyArray<ChannelSlackPerson>,
+  expectedVersion?: number,
+): ChannelsState => {
+  const { people } = state;
+  if (
+    people === null ||
+    people.channelId !== channelId ||
+    found.length === 0 ||
+    (expectedVersion !== undefined &&
+      (people.slackPeopleVersion !== expectedVersion || !people.slackPeopleHasMore))
+  ) {
+    return state;
+  }
+  const foundById = new Map<string, ChannelSlackPerson>();
+  for (const person of found) {
+    foundById.set(person.id, person);
+  }
+  const merged: Array<ChannelSlackPerson> = [];
+  const seen = new Set<string>();
+  let changed = false;
+  for (const existing of people.slackPeople) {
+    const incoming = foundById.get(existing.id);
+    if (incoming !== undefined && incoming.inChannel && !existing.inChannel) {
+      merged.push(incoming);
+      changed = true;
+    } else {
+      merged.push(existing);
+    }
+    seen.add(existing.id);
+  }
+  const additions: Array<ChannelSlackPerson> = [];
+  for (const person of found) {
+    if (!seen.has(person.id)) {
+      additions.push(person);
+      seen.add(person.id);
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return state;
+  }
+  let nextSlackPeople = [...merged, ...additions];
+  if (nextSlackPeople.length > maxHeldChannelSlackPeople) {
+    let overflow = nextSlackPeople.length - maxHeldChannelSlackPeople;
+    nextSlackPeople = nextSlackPeople.filter((person) => {
+      if (overflow > 0 && !person.inChannel && !foundById.has(person.id)) {
+        overflow -= 1;
+        return false;
+      }
+      return true;
+    });
+    if (nextSlackPeople.length > maxHeldChannelSlackPeople) {
+      nextSlackPeople = nextSlackPeople.slice(nextSlackPeople.length - maxHeldChannelSlackPeople);
+    }
+  }
+  return {
+    ...state,
+    people: {
+      ...people,
+      slackPeople: nextSlackPeople,
+    },
+  };
+};
 
 /**
  * Whether the on-screen channel of `accountId` in `workspaceId` currently
@@ -1082,6 +1184,7 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
               isYou: member.userId === target.accountId,
             })),
             ...(people.slackPeople.length === 0 ? {} : { slackPeople: people.slackPeople }),
+            ...(people.slackPeopleHasMore ? { slackPeopleHasMore: true } : {}),
           },
     browse: browse === null ? null : { status: browse.status, channels: browse.channels },
     candidates:

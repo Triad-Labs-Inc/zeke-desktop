@@ -16,6 +16,7 @@ import {
   holdSlackConnectResult,
   linkSlackChannel,
   listChannelSlackPeople,
+  listConversationsOf,
   listMessagesBefore,
   sendMessage,
   spendSlackConnectState,
@@ -25,6 +26,7 @@ import {
 import {
   channelMembers,
   channels,
+  conversationPeople,
   conversationSlackPeople,
   messageMentions,
   messages,
@@ -510,7 +512,8 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
           // mentionedOnly (`hasPicture: false` because guest picture lookup requires
           // authored/reacted/DM), and NEVER sees workspaceOnly.
           const guestList = yield* listChannelSlackPeople(guestAccess);
-          assert.deepStrictEqual(guestList, [
+          assert.isFalse(guestList.hasMore);
+          assert.deepStrictEqual(guestList.people, [
             {
               id: mentionedOnly,
               name: "Mentioned External",
@@ -609,12 +612,22 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
             ])
             .pipe(Effect.mapError(toDatabaseError));
           yield* drizzle
+            .insert(conversationPeople)
+            .values([
+              { workspaceId: team.workspaceId, channelId: dmId, userId: team.owner },
+              { workspaceId: team.workspaceId, channelId: dmId, userId: team.ada },
+            ])
+            .pipe(Effect.mapError(toDatabaseError));
+          yield* drizzle
             .insert(conversationSlackPeople)
             .values({ workspaceId: team.workspaceId, channelId: dmId, slackPersonId: dmPartner })
             .pipe(Effect.mapError(toDatabaseError));
 
           const dmAccess = yield* team.accessOf(team.owner, dmId);
-          assert.deepStrictEqual(yield* listChannelSlackPeople(dmAccess), []);
+          assert.deepStrictEqual(yield* listChannelSlackPeople(dmAccess), {
+            people: [],
+            hasMore: false,
+          });
 
           const sent = yield* sendMessage(dmAccess, {
             clientMessageId: crypto.randomUUID(),
@@ -624,6 +637,34 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
           assert.deepStrictEqual(sent.message.mentions?.people, [
             { userId: dmPartner, name: "Nadia Rivera", slack: true },
           ]);
+
+          // Deactivated DM participant is flagged `inactive: true` on conversation details
+          // so the picker skips them while keeping them on the DM title/history.
+          const deactivatedPartner = yield* insertSlackPerson(
+            team.workspaceId,
+            "Inactive Contact",
+            {
+              isExternal: true,
+              deleted: true,
+            },
+          );
+          yield* drizzle
+            .insert(conversationSlackPeople)
+            .values({
+              workspaceId: team.workspaceId,
+              channelId: dmId,
+              slackPersonId: deactivatedPartner,
+            })
+            .pipe(Effect.mapError(toDatabaseError));
+          const conversations = yield* listConversationsOf(yield* team.memberOf(team.owner));
+          const dmDetails = conversations.find((conv) => conv.id === dmId);
+          assert.deepStrictEqual(
+            dmDetails?.slackPeople.map((person) => [person.name, person.inactive]),
+            [
+              ["Inactive Contact", true],
+              ["Nadia Rivera", false],
+            ],
+          );
 
           const page = yield* listMessagesBefore(dmAccess, { before: undefined, limit: 10 });
           const read = page.messages.find((message) => message.id === sent.message.id);
@@ -655,7 +696,7 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
           // Unlinked channel returns empty.
           assert.deepStrictEqual(
             yield* listChannelSlackPeople(yield* team.accessOf(team.owner, unlinked.id)),
-            [],
+            { people: [], hasMore: false },
           );
 
           const expiredGuest = yield* team.add("Expired Guest", "guest");
@@ -728,8 +769,9 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
             slackPeopleMentions: [externalMentioned],
           });
 
-          const list = yield* listChannelSlackPeople(yield* team.accessOf(team.owner, linked.id));
-          assert.deepStrictEqual(list, [
+          const page = yield* listChannelSlackPeople(yield* team.accessOf(team.owner, linked.id));
+          assert.isFalse(page.hasMore);
+          assert.deepStrictEqual(page.people, [
             {
               id: externalPoster,
               name: "Nadia Rivera",
@@ -764,13 +806,30 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
             },
           ]);
 
-          const listedIds = new Set(list.map((person) => person.id));
+          const listedIds = new Set(page.people.map((person) => person.id));
           assert.isFalse(listedIds.has(activeMatched));
           assert.isFalse(listedIds.has(internalUnjoined));
           assert.isFalse(listedIds.has(unreadPlaceholder));
           assert.isFalse(listedIds.has(deactivated));
           assert.isFalse(listedIds.has(botApp));
           assert.isFalse(listedIds.has(otherExternal));
+
+          // Scoped query search finds matching channel participants and internal teammates
+          // while still excluding external contacts outside the channel.
+          const searched = yield* listChannelSlackPeople(
+            yield* team.accessOf(team.owner, linked.id),
+            { query: "jonah" },
+          );
+          assert.isFalse(searched.hasMore);
+          assert.deepStrictEqual(
+            searched.people.map((person) => person.id),
+            [internalTeammate],
+          );
+          const blockedSearch = yield* listChannelSlackPeople(
+            yield* team.accessOf(team.owner, linked.id),
+            { query: "elsewhere" },
+          );
+          assert.deepStrictEqual(blockedSearch.people, []);
         }),
       ),
     timeout,
@@ -831,6 +890,18 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
 
           yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.owner, linked.id);
+          // With 800 roster teammates (> 500 cap), `hasMore` is true (1 channel + 500 workspace = 501)
+          // and scoped query reaches late-alphabet names.
+          const capped = yield* listChannelSlackPeople(access);
+          assert.isTrue(capped.hasMore);
+          assert.lengthOf(capped.people, 501);
+          const lateMatch = yield* listChannelSlackPeople(access, { query: "0799" });
+          assert.isFalse(lateMatch.hasMore);
+          assert.deepStrictEqual(
+            lateMatch.people.map((person) => person.name),
+            ["Person 0799"],
+          );
+
           const listPlan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);

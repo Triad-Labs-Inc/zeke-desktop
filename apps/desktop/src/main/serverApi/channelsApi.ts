@@ -14,6 +14,8 @@ import {
   channelNotifyPath,
   ChannelNotifySaved,
   channelPath,
+  ChannelSlackPeopleList,
+  channelSlackPeoplePath,
   ConversationCandidateList,
   conversationCandidatesPath,
   ConversationHidden,
@@ -52,6 +54,7 @@ const decodeChannel = Schema.decodeUnknownEffect(Channel);
 const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
 const decodePublicChannelList = Schema.decodeUnknownEffect(PublicChannelList);
 const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
+const decodeChannelSlackPeopleList = Schema.decodeUnknownEffect(ChannelSlackPeopleList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
 const encodeSetChannelDescription = Schema.encodeEffect(SetChannelDescriptionRequest);
@@ -135,6 +138,14 @@ export interface ChannelsApi {
     workspaceId: string,
     channelId: string,
   ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
+
+  /** Unmatched Slack-only people matching `query`, from `GET …/channels/<channelId>/slack-people`. */
+  searchChannelSlackPeople(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+    query: string,
+  ): Effect.Effect<ChannelSlackPeopleList, ChannelsCallFailure>;
 
   /** Adds a member of the workspace to a channel, at `POST …/members`; answers its people. */
   addChannelMember(
@@ -316,6 +327,14 @@ export const makeChannelsApi = ({ sendReadingRefusals }: ServerApiTransport): Ch
       { method: "GET", headers: bearer(token) },
       [noSuchWorkspace, noSuchChannel],
       decodeChannelMemberList,
+    ),
+
+  searchChannelSlackPeople: (token, workspaceId, channelId, query) =>
+    sendReadingRefusals(
+      channelSlackPeoplePath(workspaceId, channelId, query),
+      { method: "GET", headers: bearer(token) },
+      [noSuchWorkspace, noSuchChannel],
+      decodeChannelSlackPeopleList,
     ),
 
   addChannelMember: (token, workspaceId, channelId, userId) =>

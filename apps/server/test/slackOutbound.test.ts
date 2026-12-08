@@ -34,6 +34,8 @@ import {
   ChannelMemberList,
   channelMembersPath,
   channelMessagesPath,
+  ChannelSlackPeopleList,
+  channelSlackPeoplePath,
   CustomEmojiAdded,
   CustomEmojiList,
   SlackEmojiImport,
@@ -2096,6 +2098,40 @@ describe("writing to Slack: the review's fixes", () => {
             forGuest.slackPeople?.map((person) => person.name),
             ["Nadia Rivera", "Priya Shah"],
           );
+
+          // Scoped `GET .../slack-people?query=...` finds matching Slack-only people
+          // for non-guests, enforces guest isolation, and rejects overlong or NUL queries with 400.
+          const ownerSearch = yield* expectJson(
+            yield* team.fetchSlack(
+              channelSlackPeoplePath(team.workspaceId, linked.channelId, "dana"),
+              { headers: bearer(team.ada.token) },
+            ),
+            200,
+            ChannelSlackPeopleList,
+          );
+          assert.deepStrictEqual(
+            ownerSearch.slackPeople.map((person) => person.name),
+            ["Dana Okafor"],
+          );
+          const guestSearch = yield* expectJson(
+            yield* team.fetchSlack(
+              channelSlackPeoplePath(team.workspaceId, linked.channelId, "dana"),
+              { headers: bearer(team.mary.token) },
+            ),
+            200,
+            ChannelSlackPeopleList,
+          );
+          assert.deepStrictEqual(guestSearch.slackPeople, []);
+          const tooLongSearch = yield* team.fetchSlack(
+            channelSlackPeoplePath(team.workspaceId, linked.channelId, ` ${"a".repeat(100)} `),
+            { headers: bearer(team.ada.token) },
+          );
+          assert.strictEqual(tooLongSearch.status, 400);
+          const nulSearch = yield* team.fetchSlack(
+            channelSlackPeoplePath(team.workspaceId, linked.channelId, "a\u0000b"),
+            { headers: bearer(team.ada.token) },
+          );
+          assert.strictEqual(nulSearch.status, 400);
 
           // Zeke send mentioning both external Nadia and internal Slack-only Dana (with ?positions=1 as desktop sends).
           const saved = (yield* expectJson(
