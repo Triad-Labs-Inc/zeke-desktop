@@ -1,5 +1,5 @@
 import type { ChannelMessagesViewEncoded } from "@zeke/shared";
-import { XIcon } from "lucide-react";
+import { ArrowUpRightIcon, XIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -49,8 +49,23 @@ import {
 } from "./message-rows.tsx";
 import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
+import { ThreadFollowButton } from "./thread-follow-button.tsx";
 
 type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
+
+/**
+ * The panel as Home's Threads view shows it, filling the main column:
+ * "Thread in #channel", and "View in #channel ↗", which goes back to
+ * Chats on the thread's message. It has no Close there: picking another
+ * thread in the list is how it changes.
+ */
+export interface ThreadPaneHeader {
+  /** "#general" or the conversation's title (`threadPlaceWords`). */
+  readonly placeWords: string;
+  /** "View in #general" or "View in DM". */
+  readonly viewInLabel: string;
+  readonly onViewIn: () => void;
+}
 
 /**
  * The thread open beside the main list (`channel.thread` in the messages
@@ -84,6 +99,12 @@ type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
  * delete the person confirmed themselves; deleted elsewhere while they
  * typed, it goes to the panel itself, never onto a button their next
  * Space or Enter would press.
+ *
+ * Its header has Follow or "✓ Following" (`ThreadFollowButton`) once the
+ * thread's message is loaded. Replies past what the person had seen when
+ * the thread opened sit under a clay "NEW" line (`newAfterSequence`,
+ * which the main process decides once, before marking the thread read).
+ * With `pane`, it is Home's Threads view's pane (`ThreadPaneHeader`).
  */
 export function ThreadPanel({
   entry,
@@ -99,6 +120,7 @@ export function ThreadPanel({
   canPost,
   composerHint = null,
   reactionNote = null,
+  pane,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -124,6 +146,8 @@ export function ThreadPanel({
   composerHint?: ReactNode;
   /** What the reactions say while they work, or `null` (`ListReacting.note`). */
   reactionNote?: string | null;
+  /** Shown as Home's Threads view's pane, filling the main column. */
+  pane?: ThreadPaneHeader | undefined;
 }) {
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
@@ -218,6 +242,7 @@ export function ThreadPanel({
     // (`isInsidePopup`): it closes the popup alone, never the panel and
     // an edit open in it.
     if (
+      pane !== undefined ||
       event.key !== "Escape" ||
       event.nativeEvent.isComposing ||
       isInsidePopup(event.target) ||
@@ -245,23 +270,58 @@ export function ThreadPanel({
       // (`createWindow`). It shrinks only when the window is narrower
       // still (macOS split view can ignore the minimum): the main list
       // keeps its own minimum of 360 (`channel-page.tsx`).
-      className="flex w-[400px] min-w-0 shrink flex-col border-l bg-background outline-none"
+      // In the Threads view, the main column's width.
+      className={cn(
+        "flex min-w-0 flex-col bg-background outline-none",
+        pane === undefined ? "w-[400px] shrink border-l" : "flex-1",
+      )}
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+      <header
+        className={cn(
+          "flex h-12 shrink-0 items-center gap-2 border-b pr-2",
+          pane === undefined ? "pl-4" : "pl-6",
+        )}
+      >
         <h2
           id={titleId}
           ref={heading}
           tabIndex={-1}
-          className="font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className={cn(
+            "font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+            pane !== undefined && "min-w-0 truncate",
+          )}
         >
-          Thread
+          {pane === undefined ? "Thread" : `Thread in ${pane.placeWords}`}
         </h2>
-        <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
-          {placeName(channel, entry.accountId)}
-        </span>
-        <Button variant="ghost" size="icon" aria-label="Close thread" onClick={close}>
-          <XIcon aria-hidden="true" />
-        </Button>
+        {pane === undefined ? (
+          <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
+            {placeName(channel, entry.accountId)}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1">
+            <Button
+              variant="link"
+              className="h-auto p-0 text-[13px]/5 text-muted-foreground"
+              onClick={pane.onViewIn}
+            >
+              {pane.viewInLabel}
+              <ArrowUpRightIcon aria-hidden="true" />
+            </Button>
+          </span>
+        )}
+        {parent === null || thread.status === "deleted" || thread.status === "not-found" ? null : (
+          <ThreadFollowButton
+            entry={entry}
+            channel={channel}
+            parentMessageId={thread.parentMessageId}
+            following={thread.following}
+          />
+        )}
+        {pane === undefined ? (
+          <Button variant="ghost" size="icon" aria-label="Close thread" onClick={close}>
+            <XIcon aria-hidden="true" />
+          </Button>
+        ) : null}
       </header>
       {/* While files are dragged over the window, the drop area covers the thread. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -657,6 +717,7 @@ function ThreadReplies({
                     <MessageRows
                       messages={thread.replies}
                       days="in-times"
+                      newAfterSequence={thread.newAfterSequence}
                       viewerId={entry.accountId}
                       threadOf={offersNoThread}
                       editing={listEditing}

@@ -1380,6 +1380,24 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
+     * The person followed or unfollowed the thread of `parentMessageId` in
+     * the channel: written on its parent in the channel's cached run, if
+     * the run holds it (see `setThreadFollow` in `cacheMessages.ts`).
+     */
+    saveThreadFollow: (
+      workspaceId: string,
+      channelId: string,
+      parentMessageId: string,
+      following: boolean,
+      lastSeenSequence: number,
+    ) => {
+      const run = runOf(workspaceId, channelId);
+      if (run !== undefined) {
+        rows.setThreadFollow(run.runId, parentMessageId, following, lastSeenSequence);
+      }
+    },
+
+    /**
      * Takes a channel's row away and drops its run: it is gone for the
      * person. Returns whether there was a row.
      */

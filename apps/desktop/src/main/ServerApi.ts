@@ -3,6 +3,7 @@ import { makeChannelsApi, type ChannelsApi } from "./serverApi/channelsApi.ts";
 import { makeFilesApi, type FilesApi } from "./serverApi/filesApi.ts";
 import { makeMessagesApi, type MessagesApi } from "./serverApi/messagesApi.ts";
 import { makeSlackApi, type SlackApi } from "./serverApi/slackApi.ts";
+import { makeThreadsApi, type ThreadsApi } from "./serverApi/threadsApi.ts";
 import { makeServerApiTransport } from "./serverApi/transport.ts";
 import type { ServerApiOptions } from "./serverApi/types.ts";
 import { makeWorkspacesApi, type WorkspacesApi } from "./serverApi/workspacesApi.ts";
@@ -24,7 +25,7 @@ export * from "./serverApi/types.ts";
  */
 export class ServerApi extends Context.Service<
   ServerApi,
-  WorkspacesApi & SlackApi & ChannelsApi & MessagesApi & FilesApi
+  WorkspacesApi & SlackApi & ChannelsApi & MessagesApi & ThreadsApi & FilesApi
 >()("@zeke/desktop/ServerApi") {
   /**
    * Calls the server at `serverAddress`. `scheme` is the app's link scheme:
@@ -42,6 +43,7 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeSlackApi(transport),
     ...makeChannelsApi(transport),
     ...makeMessagesApi(transport),
+    ...makeThreadsApi(transport),
     ...makeFilesApi(transport),
   });
 };

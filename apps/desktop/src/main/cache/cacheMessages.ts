@@ -63,9 +63,13 @@ import {
  *
  * A thread's summary on its parent's row only moves forward (a larger
  * `last_reply_sequence`), so a late answer never puts an older count
- * back; what the account's person has seen of it (`thread_following`,
- * `thread_seen`) moves forward on its own, from whichever answer says
- * more, as in `messageViews.ts`. `thread_known_from` on a parent follows
+ * back; what the account's person has seen of it (`thread_seen`) moves
+ * forward on its own, from whichever answer says more, as in
+ * `messageViews.ts`. Whether they follow it (`thread_following`) is the
+ * server's latest word, since an unfollow turns it off: a server answer
+ * writes it as it came (`seenFromServer`), and so does a follow or
+ * unfollow ({@link setThreadFollow}); only a run replaced, or a late
+ * summary, keeps the larger of two cached copies (`seenForward`). `thread_known_from` on a parent follows
  * `knowledgeAfterThreadPage`, the same rule as the open thread in
  * `openThread.ts`.
  *
@@ -443,7 +447,21 @@ export const messageRowStatements = {
       last_reply_sequence, recent_repliers, thread_following, thread_seen FROM messages
     WHERE run_id = ? AND sequence > ? AND parent_message_id IS NOT NULL
     ORDER BY sequence DESC LIMIT ?`,
-  // Only forward, each on its own, and only on a parent.
+  // A server answer's summary, on a parent: following as it came (an
+  // unfollow turns it off), the seen position only forward.
+  seenFromServer: `UPDATE messages
+    SET thread_following = ?, thread_seen = max(thread_seen, ?)
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
+      AND (thread_following <> ? OR thread_seen < ?)`,
+  // A follow or unfollow, found by its parent's id: following as said; the
+  // seen position moves forward only for a follow. Through
+  // `messages_thread_parent_idx`, as `seenById`: a parent with no reply
+  // shows no summary, and its first reply's answer brings following.
+  followById: `UPDATE messages
+    SET thread_following = ?1, thread_seen = iif(?1 = 1, max(thread_seen, ?2), thread_seen)
+    WHERE run_id = ?3 AND message_id = ?4 AND ${threadParentRow}
+      AND (thread_following <> ?1 OR (?1 = 1 AND thread_seen < ?2))`,
+  // Only forward, each on its own, and only on a parent: two cached copies.
   seenForward: `UPDATE messages
     SET thread_following = max(thread_following, ?), thread_seen = max(thread_seen, ?)
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
@@ -451,9 +469,11 @@ export const messageRowStatements = {
   // A thread seen (the mark's answer, another computer's notice), found by
   // its parent's id: through `messages_thread_parent_idx`, whose `WHERE` it
   // repeats word for word, so only parents with replies are looked at.
-  seenById: `UPDATE messages SET thread_following = 1, thread_seen = max(thread_seen, ?)
+  // Only a followed thread: a mark never follows again, so a late answer
+  // or notice after an unfollow leaves it unfollowed.
+  seenById: `UPDATE messages SET thread_seen = max(thread_seen, ?)
     WHERE run_id = ? AND message_id = ? AND ${threadParentRow}
-      AND (thread_following = 0 OR thread_seen < ?)`,
+      AND thread_following = 1 AND thread_seen < ?`,
   setKnownFrom: "UPDATE messages SET thread_known_from = ? WHERE run_id = ? AND sequence = ?",
   // A parent's summary in a run about to be replaced, to keep the newer one.
   summaryIn: `SELECT reply_count, last_reply_at, last_reply_sequence, recent_repliers,
@@ -639,6 +659,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     insert: database.prepare(messageRowStatements.insert),
     summaryForward: database.prepare(messageRowStatements.summaryForward),
     laterReplies: database.prepare(messageRowStatements.laterReplies),
+    seenFromServer: database.prepare(messageRowStatements.seenFromServer),
+    followById: database.prepare(messageRowStatements.followById),
     seenForward: database.prepare(messageRowStatements.seenForward),
     seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
@@ -956,8 +978,9 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   };
 
   /**
-   * Moves the parent's summary forward to `summary`, and what the person
-   * has seen of it, each on its own, if the parent is in the run.
+   * Moves the parent's summary forward to `summary` (a server answer's),
+   * if the parent is in the run: the seen position forward on its own,
+   * and following as the answer says.
    */
   const moveSummaryForward = (
     runId: string,
@@ -974,7 +997,15 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       summary.lastReplySequence,
     );
     const [following, seen] = seenColumns(summary);
-    statements.seenForward.run(following, seen, runId, parent.sequence, parent.id, following, seen);
+    statements.seenFromServer.run(
+      following,
+      seen,
+      runId,
+      parent.sequence,
+      parent.id,
+      following,
+      seen,
+    );
   };
 
   /** Every summary `messages` tell of, moved forward on the parents the run holds. */
@@ -1114,10 +1145,26 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     /**
      * The person has seen the thread of `parentMessageId` up to
      * `sequence`: moved forward on its parent's row, if the run `runId`
-     * holds it with replies, and followed. Never back.
+     * holds it with replies and the person follows it. Never back, and
+     * never followed again after an unfollow.
      */
     moveSeenForward: (runId: string, parentMessageId: string, sequence: number) => {
       statements.seenById.run(sequence, runId, parentMessageId, sequence);
+    },
+
+    /**
+     * The person followed or unfollowed the thread of `parentMessageId`
+     * (their own answer, or another computer's notice): written on its
+     * parent's row, if the run `runId` holds it, as said; a follow moves
+     * the seen position forward to `lastSeenSequence`, never back.
+     */
+    setThreadFollow: (
+      runId: string,
+      parentMessageId: string,
+      following: boolean,
+      lastSeenSequence: number,
+    ) => {
+      statements.followById.run(following ? 1 : 0, lastSeenSequence, runId, parentMessageId);
     },
 
     /**

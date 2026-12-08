@@ -240,6 +240,8 @@ describe("where the copied Slack history starts", () => {
                   hasOlder: false,
                   olderStatus: "idle",
                   unsent: [],
+                  newAfterSequence: null,
+                  following: false,
                 },
               },
             },

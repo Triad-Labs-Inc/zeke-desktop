@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { hasUsableAccount, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
+import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { ComposerChoicesContext, useComposerChoices } from "../lib/useComposerChoices.ts";
@@ -66,6 +67,7 @@ export function AppShell() {
   const join = useJoin();
   const live = useLive();
   const unread = useUnread();
+  const threads = useFollowedThreads();
   const updates = useUpdates();
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
@@ -90,8 +92,12 @@ export function AppShell() {
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   // In DMs the list of direct messages takes the sidebar's column, at its
-  // own width; Home and Settings keep the width the person dragged to.
-  const dmsColumn = !settingsOpen && selectedEntry !== undefined && pages.place === "dms";
+  // own width, as the followed threads do in Home's Threads view; Home
+  // and Settings keep the width the person dragged to.
+  const dmsColumn =
+    !settingsOpen &&
+    selectedEntry !== undefined &&
+    (pages.place === "dms" || pages.page === "threads");
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
   // Once an invite is active (pasted or from a link), clear the paste-form
@@ -206,6 +212,7 @@ export function AppShell() {
               live={live}
               unread={unread}
               slack={slack}
+              threads={threads}
             />
             {settingsOpen ? (
               <SettingsSidebar

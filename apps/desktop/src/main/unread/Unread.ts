@@ -5,6 +5,7 @@ import {
   type LiveChannelUnread,
   type LiveMessagesChanged,
   NotSignedIn,
+  type ShownPage,
   type UnreadView,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
@@ -30,6 +31,7 @@ import {
   unreadForView,
   type WithReload,
   watchedChannel,
+  watchedThreadChannel,
   withChannelMessage,
   withChannelNotify,
   withChannelOnScreen,
@@ -41,7 +43,7 @@ import {
   withNotifyPending,
   withNotifySaved,
   withoutChannels,
-  withPageShown,
+  withShownPage,
   withReadPosition,
   withSequencesAnswer,
   withUnreadHold,
@@ -72,8 +74,8 @@ import {
  * thread seen by the same facts that mark a channel read. The
  * window's real focus comes from Electron's window events, through
  * `index.ts` (`windowFocusChanged`), never from the page; the page says
- * only whether it shows the channel's page or another one, such as
- * Members (`channelPageShown`), which only it knows.
+ * only what it shows: the channel's page, its open thread alone, or
+ * another page such as Members (`shownPageChanged`), which only it knows.
  *
  * Calls to the server carry a `signed-in` account's token only. Marking
  * read posts one mark at a time per channel, so a burst of messages read
@@ -183,8 +185,10 @@ const makeUnread = Effect.gen(function* () {
 
   /** Tells the watched followers, when the channel being looked at changed. */
   const tellWatched = Effect.gen(function* () {
-    const watched = watchedChannel(yield* Ref.get(state));
-    const text = watched === undefined ? "" : channelKeyText(watched);
+    const current = yield* Ref.get(state);
+    const text = [watchedChannel(current), watchedThreadChannel(current)]
+      .map((watched) => (watched === undefined ? "" : channelKeyText(watched)))
+      .join(" | ");
     if (text === lastWatched) {
       return;
     }
@@ -597,6 +601,7 @@ const makeUnread = Effect.gen(function* () {
   return Unread.of({
     view,
     watched: Ref.get(state).pipe(Effect.map(watchedChannel)),
+    watchedThread: Ref.get(state).pipe(Effect.map(watchedThreadChannel)),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     followWatched: (follower) => Ref.update(watchedFollowers, (current) => [...current, follower]),
     startSequencesRead: startSequences,
@@ -650,7 +655,7 @@ const makeUnread = Effect.gen(function* () {
     setChannelNotify,
     reloadCounts: reload,
     windowFocusChanged: (focused) => changeState((current) => withFocus(current, focused)),
-    channelPageShown: (shown) => changeState((current) => withPageShown(current, shown)),
+    shownPageChanged: (page) => changeState((current) => withShownPage(current, page)),
   });
 });
 
@@ -664,6 +669,13 @@ export class Unread extends Context.Service<
      * nothing for a message there, by the same facts that mark it read.
      */
     readonly watched: Effect.Effect<ChannelKey | undefined>;
+    /**
+     * The channel whose open thread the person is looking at
+     * (`watchedThreadChannel`): as {@link watched}, or with the thread
+     * shown alone (Home's Threads view). For `Messages`, which marks the
+     * open thread seen by it.
+     */
+    readonly watchedThread: Effect.Effect<ChannelKey | undefined>;
     /**
      * Runs `follower` after every change of the view, right after the
      * window is told: for `Notifications`, which keeps the Dock's badge.
@@ -745,11 +757,12 @@ export class Unread extends Context.Service<
      */
     windowFocusChanged(focused: boolean): Effect.Effect<void>;
     /**
-     * For the window: whether it shows the channel's page, rather than
-     * another page (Members) of the workspace. Only the window knows which
-     * page it shows; it cannot claim focus with it.
+     * For the window: what it shows (`ShownPage`): the channel's page,
+     * its open thread alone, or another page (Members) of the workspace.
+     * Only the window knows which page it shows; it cannot claim focus
+     * with it.
      */
-    channelPageShown(shown: boolean): Effect.Effect<void>;
+    shownPageChanged(page: ShownPage): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Unread") {
   static readonly layer = Layer.effect(Unread, makeUnread);

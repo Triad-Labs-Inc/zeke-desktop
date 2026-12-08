@@ -1209,6 +1209,8 @@ describe("In the thread panel", () => {
       hasOlder: false,
       olderStatus: "idle",
       unsent: [],
+      newAfterSequence: null,
+      following: false,
     },
   });
 

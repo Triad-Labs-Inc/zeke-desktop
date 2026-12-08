@@ -1,4 +1,5 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import { isThreadPicked } from "../lib/followedThreads.ts";
 import type { ReactNode } from "react";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
@@ -8,7 +9,7 @@ import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
-import { useReportChannelPageShown } from "../lib/useUnread.ts";
+import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
@@ -16,7 +17,8 @@ import { MembersPage } from "./members.tsx";
 /**
  * The main column: the selected workspace's members page, its Inbox, or
  * its selected channel's page, as `pages.page` says: in DMs, a quiet line
- * until a conversation is picked. Without a usable account or a selected
+ * until a conversation is picked; in Home's Threads view, the thread
+ * picked there (`ThreadsPane`, through the channel page). Without a usable account or a selected
  * workspace the window shows the onboarding canvas (`onboardingScreen`), so this column
  * is then only an empty header under Settings.
  */
@@ -59,7 +61,30 @@ export function MainArea({
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = hasUsableAccount(accounts.view);
   const showsWorkspace = signedIn && selected !== undefined;
-  useReportChannelPageShown(showsWorkspace && pages.page === "channel" && !coveredBySettings);
+  // In the Threads view only the picked thread is on screen, once open.
+  const shownChannel = messages.view?.channel;
+  const openThread = shownChannel?.thread;
+  const threadShown =
+    showsWorkspace &&
+    pages.page === "threads" &&
+    !coveredBySettings &&
+    shownChannel !== null &&
+    shownChannel !== undefined &&
+    shownChannel.accountId === selected.accountId &&
+    shownChannel.workspaceId === selected.workspace.id &&
+    openThread !== null &&
+    openThread !== undefined &&
+    isThreadPicked(
+      { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
+      pages.thread,
+    );
+  useReportShownPage(
+    showsWorkspace && pages.page === "channel" && !coveredBySettings
+      ? "channel"
+      : threadShown
+        ? "thread"
+        : "other",
+  );
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
   if (signedIn && selected !== undefined) {
@@ -93,6 +118,35 @@ export function MainArea({
             slack={slack}
             onOpenSlackSettings={openSlackSettings}
             notices={notices}
+          />
+        );
+      case "threads":
+        return (
+          <ChannelPage
+            entry={selected}
+            channels={channels}
+            members={members}
+            messages={messages}
+            live={live}
+            unread={unread}
+            pages={pages}
+            slack={slack}
+            onOpenSlackSettings={openSlackSettings}
+            notices={notices}
+            threadsView={{
+              picked: pages.thread,
+              onViewIn: (thread) => {
+                pages.showThreadInChannel();
+                window.zeke
+                  .revealThreadParent(
+                    selected.accountId,
+                    selected.workspace.id,
+                    thread.channelId,
+                    thread.parentMessageId,
+                  )
+                  .catch((error: unknown) => console.error("Could not show the message", error));
+              },
+            }}
           />
         );
       case "members":

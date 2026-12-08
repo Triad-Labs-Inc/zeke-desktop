@@ -45,7 +45,7 @@ import {
 } from "./messagesState.ts";
 import type { OpenThreadPlace } from "./threadLists.ts";
 import { makeThreadLoads } from "./threadLoads.ts";
-import { withThreadSeenOnScreen } from "./threadSeen.ts";
+import { withThreadFollowOnScreen, withThreadSeenOnScreen } from "./threadSeen.ts";
 
 /**
  * The messages of the channel on screen, as the window may know them. It
@@ -397,6 +397,14 @@ const makeMessages = Effect.gen(function* () {
           withThreadSeenOnScreen(current, key, parentMessageId, lastSeenSequence),
         );
       }),
+    threadFollowed: (key, parentMessageId, following, lastSeenSequence) =>
+      Effect.gen(function* () {
+        // The cached run too, on screen or not: an unfollow stays off.
+        yield* cache.saveThreadFollow(key, parentMessageId, following, lastSeenSequence);
+        yield* updateState((current) =>
+          withThreadFollowOnScreen(current, key, parentMessageId, following, lastSeenSequence),
+        );
+      }),
     followOpenThread: threads.follow,
     loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -577,6 +585,18 @@ export class Messages extends Context.Service<
     threadRead(
       key: ChannelKey,
       parentMessageId: string,
+      lastSeenSequence: number,
+    ): Effect.Effect<void>;
+    /**
+     * The person followed or unfollowed the thread of `parentMessageId` in
+     * channel `key`, here (`FollowedThreads`' answer) or on another
+     * computer (`Live`), with the seen position the server stored: said
+     * outright on what is on screen and in the cached run, never merged.
+     */
+    threadFollowed(
+      key: ChannelKey,
+      parentMessageId: string,
+      following: boolean,
       lastSeenSequence: number,
     ): Effect.Effect<void>;
     /**

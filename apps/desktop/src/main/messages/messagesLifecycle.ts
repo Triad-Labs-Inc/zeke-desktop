@@ -301,7 +301,7 @@ export const makeMessagesLifecycle = (deps: {
      * again, so a stale read only delays a mark by that one change.
      */
     const settleAndPublish: Effect.Effect<void> = Effect.gen(function* () {
-      const watched = yield* unread.watched;
+      const watched = yield* unread.watchedThread;
       const mark = yield* Ref.modify(state, (current) => {
         // A target whose message did not come with the newest messages is not waited for.
         const settled = settleThreadSeen(withoutUnreachableReveal(current), watched);

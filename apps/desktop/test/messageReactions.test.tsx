@@ -606,6 +606,8 @@ describe("The pills under a message", () => {
           hasOlder: false,
           olderStatus: "idle",
           unsent: [],
+          newAfterSequence: null,
+          following: false,
         },
       }),
     });

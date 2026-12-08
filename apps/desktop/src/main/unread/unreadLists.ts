@@ -2,6 +2,7 @@ import type {
   ChannelSequence,
   ChannelUnreadPosition,
   LiveMessagesChanged,
+  ShownPage,
   UnreadView,
 } from "@zeke/shared";
 import { type ChannelNotify, defaultChannelNotify } from "@zeke/shared/notifySettings";
@@ -184,8 +185,12 @@ export interface UnreadState {
   readonly visit: Visit | undefined;
   /** Whether one of the app's windows has focus, as Electron says. */
   readonly focused: boolean;
-  /** Whether the window shows the channel's page (not Members, say), as the window says. */
-  readonly pageShown: boolean;
+  /**
+   * What the window shows, as the window says (`ShownPage`): the channel's
+   * page, its open thread on its own (Home's Threads view: the thread is
+   * looked at, the channel's page is not), or another page (Members, say).
+   */
+  readonly shownPage: ShownPage;
   /**
    * The last number given to a `channel-sequences` request as it started,
    * to a confirmed change of a channel's setting, or to a channel marked
@@ -203,7 +208,7 @@ export const emptyUnread: UnreadState = {
   workspaces: new Map(),
   visit: undefined,
   focused: false,
-  pageShown: false,
+  shownPage: "other",
   lastOrder: 0,
   notifyConfirmedAt: new Map(),
 };
@@ -844,15 +849,16 @@ export const withFocus = (state: UnreadState, focused: boolean): UnreadState => 
 };
 
 /**
- * Follows whether the window shows the channel's page. Coming back to it
- * (from Members, say) is an arrival too.
+ * Follows what the window shows (`ShownPage`). Coming back to the
+ * channel's page (from Members, say, or its thread alone) is an arrival
+ * too.
  */
-export const withPageShown = (state: UnreadState, pageShown: boolean): UnreadState => {
-  if (pageShown === state.pageShown) {
+export const withShownPage = (state: UnreadState, shownPage: ShownPage): UnreadState => {
+  if (shownPage === state.shownPage) {
     return state;
   }
-  const next = { ...state, pageShown };
-  return pageShown && next.visit !== undefined ? arrived(next, next.visit) : next;
+  const next = { ...state, shownPage };
+  return shownPage === "channel" && next.visit !== undefined ? arrived(next, next.visit) : next;
 };
 
 /**
@@ -862,7 +868,20 @@ export const withPageShown = (state: UnreadState, pageShown: boolean): UnreadSta
  * in it (`notificationRules.ts`): the person sees it arrive.
  */
 export const watchedChannel = (state: UnreadState): ChannelKey | undefined =>
-  state.visit !== undefined && state.focused && state.pageShown ? state.visit.key : undefined;
+  state.visit !== undefined && state.focused && state.shownPage === "channel"
+    ? state.visit.key
+    : undefined;
+
+/**
+ * The channel whose open thread the person is looking at: the one on
+ * screen, while its page or its thread alone is what the window shows and
+ * the window has focus. `Messages` marks the open thread seen by it, never
+ * the channel read.
+ */
+export const watchedThreadChannel = (state: UnreadState): ChannelKey | undefined =>
+  state.visit !== undefined && state.focused && state.shownPage !== "other"
+    ? state.visit.key
+    : undefined;
 
 /** A read position to post: channel `key` read up to `sequence`. */
 export interface MarkRead {

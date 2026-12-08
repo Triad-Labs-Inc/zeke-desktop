@@ -636,6 +636,8 @@ describe("the large view", () => {
       hasOlder: false,
       olderStatus: "idle",
       unsent: [],
+      newAfterSequence: null,
+      following: false,
     };
     const zeke = renderFiles([parent], { thread });
     const panel = await screen.findByRole("complementary", { name: "Thread" });
@@ -841,6 +843,8 @@ describe("where files show", () => {
         hasOlder: false,
         olderStatus: "idle",
         unsent: [],
+        newAfterSequence: null,
+        following: false,
       },
     });
     const panel = await screen.findByRole("complementary", { name: "Thread" });

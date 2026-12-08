@@ -1,4 +1,4 @@
-import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import type { FollowedThreadsViewEncoded, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import {
   canBrowseChannels,
@@ -12,7 +12,9 @@ import {
   UsersRoundIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useId, useRef } from "react";
+import { followedThreadsOf } from "../lib/useFollowedThreads.ts";
+import type { MainProcessView } from "../lib/useMainProcessView.ts";
 import { isConversation } from "../lib/conversations.ts";
 import { useSidebarPreferences, type SidebarPreferences } from "../lib/sidebarPreferences.ts";
 import {
@@ -57,8 +59,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
-import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+import { HomeViewSwitch, ThreadsDirectory } from "./threads-directory.tsx";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
@@ -84,8 +86,9 @@ export const sidebarColumnClass =
 
 /**
  * The column in the DMs place, where the list of direct messages
- * (`DmsDirectory`) takes the sidebar's place: 320 wide, with no resize and
- * its own padding.
+ * (`DmsDirectory`) takes the sidebar's place, and in Home's Threads view,
+ * where the followed threads (`ThreadsDirectory`) do: 320 wide, with no
+ * resize and its own padding.
  */
 export const dmsColumnClass =
   "relative flex w-80 shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar pb-3.5";
@@ -112,7 +115,8 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
  * menu ("View options") and New message, then Members and four sections
  * that collapse (Shared channels, Favorites, Channels, Direct messages;
  * see `sidebarSections.ts` for what goes where). In DMs, the list of
- * direct messages (`DmsDirectory`) in place of all of it. An unread row's name is semibold, and a count shows beside it
+ * direct messages (`DmsDirectory`) in place of all of it, and in Home's
+ * Threads view, the followed threads (`ThreadsDirectory`). An unread row's name is semibold, and a count shows beside it
  * as `ChannelLabel` and `ConversationLabel` say; a muted one is grey.
  * "Reconnecting…" shows under it, at the column's foot (`SidebarFoot`).
  * When Rename's dialog closes after its button has gone, the sidebar
@@ -130,6 +134,7 @@ export function Sidebar({
   live,
   unread,
   slack,
+  threads,
 }: {
   ref: RefObject<HTMLElement | null>;
   hidden: boolean;
@@ -140,6 +145,8 @@ export function Sidebar({
   /** What is unread; `undefined` until the main process answers. */
   unread: UnreadViewEncoded | undefined;
   slack: SlackController;
+  /** The followed threads: Home's Threads view, and the dot on its switch. */
+  threads: MainProcessView<FollowedThreadsViewEncoded>;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const slackWorkspace =
@@ -169,31 +176,36 @@ export function Sidebar({
       </aside>
     );
   }
+  // Home and its Threads view share one tree, so Chats | Threads stays
+  // mounted where it is and keeps the focus as arrow keys switch it.
+  const inThreads = selected !== undefined && pages.page === "threads";
   return (
     <aside
       ref={sidebar}
       hidden={hidden}
       aria-label="Workspace"
       tabIndex={-1}
-      className={sidebarBodyClass}
+      className={inThreads ? cn(sidebarBodyClass, "gap-0") : sidebarBodyClass}
     >
-      <div className="flex items-center gap-1 px-2">
-        {selected === undefined ? (
-          <p className="min-w-0 flex-1 text-sidebar-foreground">No workspace yet</p>
-        ) : (
-          <h2
-            title={selected.workspace.name}
-            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
-          >
-            {selected.workspace.name}
-          </h2>
-        )}
-        <RenameWorkspaceButton
-          entry={ownedSelection}
-          workspaces={workspaces}
-          focusWhenGone={() => sidebar.current}
-        />
-      </div>
+      {inThreads ? null : (
+        <div className="flex items-center gap-1 px-2">
+          {selected === undefined ? (
+            <p className="min-w-0 flex-1 text-sidebar-foreground">No workspace yet</p>
+          ) : (
+            <h2
+              title={selected.workspace.name}
+              className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
+            >
+              {selected.workspace.name}
+            </h2>
+          )}
+          <RenameWorkspaceButton
+            entry={ownedSelection}
+            workspaces={workspaces}
+            focusWhenGone={() => sidebar.current}
+          />
+        </div>
+      )}
       {selected === undefined ? null : (
         <HomeSidebar
           entry={selected}
@@ -203,13 +215,13 @@ export function Sidebar({
           unread={unread}
           slackConnected={slackConnected}
           canCreateSharedChannel={canCreateSharedChannel}
+          threads={threads}
+          inThreads={inThreads}
         />
       )}
     </aside>
   );
 }
-
-type SidebarView = "chats" | "threads";
 
 /** What each row of the lists needs besides itself. */
 interface RowContext {
@@ -279,7 +291,9 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
  * Home's sidebar under the workspace's name: Chats | Threads, the view
  * menu and New message; under them, while "Unreads only" is on, a chip
  * that turns it off and how many rows show. Then Members and the four
- * sections, or a calm line for Threads, which has no page of its own yet.
+ * sections. In the Threads view (`inThreads`), Chats | Threads alone at
+ * the top, in the very same place in the tree, then the followed threads
+ * (`ThreadsDirectory`).
  */
 function HomeSidebar({
   entry,
@@ -289,6 +303,8 @@ function HomeSidebar({
   unread,
   slackConnected,
   canCreateSharedChannel,
+  threads,
+  inThreads,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -297,13 +313,11 @@ function HomeSidebar({
   unread: UnreadViewEncoded | undefined;
   slackConnected: boolean;
   canCreateSharedChannel: boolean;
+  /** The followed threads: the Threads view, and the dot on its switch. */
+  threads: MainProcessView<FollowedThreadsViewEncoded>;
+  inThreads: boolean;
 }) {
-  // Chats again in each workspace picked; the sidebar itself stays mounted
-  // so the focus on Members survives the switch.
-  const workspaceKey = `${entry.accountId} ${entry.workspace.id}`;
-  const [viewState, setViewState] = useState({ workspaceKey, view: "chats" as SidebarView });
-  const view = viewState.workspaceKey === workspaceKey ? viewState.view : "chats";
-  const setView = (next: SidebarView) => setViewState({ workspaceKey, view: next });
+  const threadsUnread = followedThreadsOf(threads.view, entry)?.hasUnread ?? false;
   const [preferences, setPreferences] = useSidebarPreferences(entry.accountId, entry.workspace.id);
   const shown = channelsOf(channels, entry);
   const shownLive = liveOf(live, entry);
@@ -337,27 +351,19 @@ function HomeSidebar({
 
   return (
     <>
-      <div className="-mt-2 flex flex-col gap-2">
+      <div className={inThreads ? "flex flex-col px-4 pt-3.5" : "-mt-2 flex flex-col gap-2"}>
         <div className="flex items-center gap-1">
-          <SegmentedControl<"chats" | "threads">
-            aria-label="Sidebar view"
-            value={view}
-            onValueChange={(next) => {
-              if (next !== null) setView(next);
-            }}
-            className="min-w-0 flex-1"
-          >
-            <SegmentedControlItem value="chats">Chats</SegmentedControlItem>
-            <SegmentedControlItem value="threads">Threads</SegmentedControlItem>
-          </SegmentedControl>
-          <SidebarViewMenu
-            ref={viewMenuButton}
-            preferences={preferences}
-            onChange={setPreferences}
-          />
-          <NewMessageButton entry={entry} channels={channels} pages={pages} />
+          <HomeViewSwitch pages={pages} hasUnread={threadsUnread} className="min-w-0 flex-1" />
+          {inThreads ? null : (
+            <SidebarViewMenu
+              ref={viewMenuButton}
+              preferences={preferences}
+              onChange={setPreferences}
+            />
+          )}
+          {inThreads ? null : <NewMessageButton entry={entry} channels={channels} pages={pages} />}
         </div>
-        {view === "chats" && preferences.filter.unreadsOnly ? (
+        {!inThreads && preferences.filter.unreadsOnly ? (
           <div className="flex items-center gap-2 px-1">
             <button
               type="button"
@@ -382,108 +388,101 @@ function HomeSidebar({
           </div>
         ) : null}
       </div>
-      <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
-        <ul className="flex flex-col gap-0.5">
-          <li>
-            <button
-              type="button"
-              aria-current={pages.page === "members" ? "page" : undefined}
-              onClick={() => pages.show("members")}
-              className={pageButtonClass}
-            >
-              <UsersRoundIcon aria-hidden="true" />
-              Members
-            </button>
-          </li>
-        </ul>
-        {view === "threads" ? (
-          <p className="px-2 pt-3 text-[13px]/4 text-muted-foreground">
-            Threads you take part in will gather here.
-          </p>
-        ) : (
-          <>
-            {sections.map((section) => {
-              const hasActions = section.key === "channels" || section.key === "directMessages";
-              // Shared channels and Favorites show only with something in
-              // them; while "Unreads only" is on, so does every section.
-              if (
-                section.items.length === 0 &&
-                !(section.key === "channels" && loading) &&
-                (!hasActions || preferences.filter.unreadsOnly)
-              ) {
-                return null;
-              }
-              return (
-                <SidebarSectionView
-                  key={section.key}
-                  section={section}
-                  collapsed={preferences.collapsed.includes(section.key)}
-                  onCollapsedChange={(collapsed) =>
-                    setPreferences({
-                      ...preferences,
-                      collapsed: collapsed
-                        ? [...preferences.collapsed, section.key]
-                        : preferences.collapsed.filter((key) => key !== section.key),
-                    })
-                  }
-                  actions={
-                    section.key === "channels" ? (
-                      <>
-                        {canCreateChannels(role) ? (
-                          <CreateChannelButton
-                            key={`${entry.accountId} ${entry.workspace.id}`}
-                            entry={entry}
-                            channels={channels}
-                            pages={pages}
-                            slackConnected={slackConnected}
-                            canCreateSharedChannel={canCreateSharedChannel}
-                          />
-                        ) : null}
-                        {canBrowseChannels(role) ? (
-                          <BrowseChannelsButton entry={entry} channels={channels} pages={pages} />
-                        ) : null}
-                      </>
-                    ) : null
-                  }
-                >
-                  {(headingId) => (
+      {inThreads ? (
+        <ThreadsDirectory entry={entry} pages={pages} threads={threads} />
+      ) : (
+        <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
+          <ul className="flex flex-col gap-0.5">
+            <li>
+              <button
+                type="button"
+                aria-current={pages.page === "members" ? "page" : undefined}
+                onClick={() => pages.show("members")}
+                className={pageButtonClass}
+              >
+                <UsersRoundIcon aria-hidden="true" />
+                Members
+              </button>
+            </li>
+          </ul>
+          {sections.map((section) => {
+            const hasActions = section.key === "channels" || section.key === "directMessages";
+            // Shared channels and Favorites show only with something in
+            // them; while "Unreads only" is on, so does every section.
+            if (
+              section.items.length === 0 &&
+              !(section.key === "channels" && loading) &&
+              (!hasActions || preferences.filter.unreadsOnly)
+            ) {
+              return null;
+            }
+            return (
+              <SidebarSectionView
+                key={section.key}
+                section={section}
+                collapsed={preferences.collapsed.includes(section.key)}
+                onCollapsedChange={(collapsed) =>
+                  setPreferences({
+                    ...preferences,
+                    collapsed: collapsed
+                      ? [...preferences.collapsed, section.key]
+                      : preferences.collapsed.filter((key) => key !== section.key),
+                  })
+                }
+                actions={
+                  section.key === "channels" ? (
                     <>
-                      {section.key === "channels" && loading ? (
-                        <p
-                          role="status"
-                          className="px-2 py-1.5 text-[13px]/4 text-muted-foreground"
-                        >
-                          Loading channels…
-                        </p>
-                      ) : (
-                        <SectionRows section={section} headingId={headingId} context={context} />
-                      )}
-                      {section.key === "channels" && shown?.status === "unreachable" ? (
-                        <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
-                          <p className="text-muted-foreground">Zeke could not load the channels.</p>
-                          <Button
-                            variant="link"
-                            className="h-auto p-0"
-                            pendingAnnouncement="Loading"
-                            onClick={() => channels.act(() => window.zeke.refreshChannels())}
-                          >
-                            Try again
-                          </Button>
-                        </div>
+                      {canCreateChannels(role) ? (
+                        <CreateChannelButton
+                          key={`${entry.accountId} ${entry.workspace.id}`}
+                          entry={entry}
+                          channels={channels}
+                          pages={pages}
+                          slackConnected={slackConnected}
+                          canCreateSharedChannel={canCreateSharedChannel}
+                        />
+                      ) : null}
+                      {canBrowseChannels(role) ? (
+                        <BrowseChannelsButton entry={entry} channels={channels} pages={pages} />
                       ) : null}
                     </>
-                  )}
-                </SidebarSectionView>
-              );
-            })}
-            {preferences.filter.unreadsOnly && rowCount === 0 && !loading ? (
-              <p role="status" className="px-2 pt-3 text-[13px]/4 text-muted-foreground">
-                Nothing unread.
-              </p>
-            ) : null}
-          </>
-        )}
-      </nav>
+                  ) : null
+                }
+              >
+                {(headingId) => (
+                  <>
+                    {section.key === "channels" && loading ? (
+                      <p role="status" className="px-2 py-1.5 text-[13px]/4 text-muted-foreground">
+                        Loading channels…
+                      </p>
+                    ) : (
+                      <SectionRows section={section} headingId={headingId} context={context} />
+                    )}
+                    {section.key === "channels" && shown?.status === "unreachable" ? (
+                      <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
+                        <p className="text-muted-foreground">Zeke could not load the channels.</p>
+                        <Button
+                          variant="link"
+                          className="h-auto p-0"
+                          pendingAnnouncement="Loading"
+                          onClick={() => channels.act(() => window.zeke.refreshChannels())}
+                        >
+                          Try again
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </SidebarSectionView>
+            );
+          })}
+          {preferences.filter.unreadsOnly && rowCount === 0 && !loading ? (
+            <p role="status" className="px-2 pt-3 text-[13px]/4 text-muted-foreground">
+              Nothing unread.
+            </p>
+          ) : null}
+        </nav>
+      )}
     </>
   );
 }

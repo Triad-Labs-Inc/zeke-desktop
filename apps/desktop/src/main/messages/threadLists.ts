@@ -23,6 +23,7 @@ import {
   withoutMessages,
 } from "./messageViews.ts";
 import { newThread, threadAfterPage, threadHasOlder, withParentDeleted } from "./openThread.ts";
+import { threadMarkKey } from "./threadSeen.ts";
 
 /**
  * The open thread's part of the messages' state, as pure functions over
@@ -96,7 +97,15 @@ export const openThread = (
       : state.refusedTokens.has(target.token)
         ? "unreachable"
         : "loading";
-  return { ...state, thread: newThread(parentMessageId, channel.messages, status) };
+  return {
+    ...state,
+    thread: newThread(
+      parentMessageId,
+      channel.messages,
+      status,
+      state.threadFollowChoices.get(threadMarkKey(key, parentMessageId)),
+    ),
+  };
 };
 
 /** Closes the open thread of `key`; the very same state when none is open there. */

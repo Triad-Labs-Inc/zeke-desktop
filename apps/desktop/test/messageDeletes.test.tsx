@@ -525,6 +525,8 @@ describe("A deleted message that keeps its replies", () => {
           hasOlder: false,
           olderStatus: "idle",
           unsent: [],
+          newAfterSequence: null,
+          following: false,
         },
       }),
     });
@@ -548,6 +550,8 @@ describe("A thread whose parent is deleted with no reply left", () => {
           hasOlder: false,
           olderStatus: "idle",
           unsent: [],
+          newAfterSequence: null,
+          following: false,
         },
       }),
     });
@@ -573,6 +577,8 @@ const threadOfGrace = (status: "loaded" | "deleted") => ({
   hasOlder: false,
   olderStatus: "idle" as const,
   unsent: [],
+  newAfterSequence: null,
+  following: false,
 });
 
 describe("The focus after a delete with no text box", () => {
@@ -745,6 +751,8 @@ describe("Saving an edit empty", () => {
           hasOlder: false,
           olderStatus: "idle",
           unsent: [],
+          newAfterSequence: null,
+          following: false,
         },
       }),
     });

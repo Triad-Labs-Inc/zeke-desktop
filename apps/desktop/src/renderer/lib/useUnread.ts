@@ -1,4 +1,4 @@
-import type { ChannelNotify, UnreadViewEncoded } from "@zeke/shared";
+import type { ChannelNotify, ShownPage, UnreadViewEncoded } from "@zeke/shared";
 import { defaultChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { useEffect } from "react";
 import { useMainProcessView } from "./useMainProcessView.ts";
@@ -168,20 +168,22 @@ export function newLineIn(
 }
 
 /**
- * Tells the main process whether the window shows the selected channel's
- * page (`shown`), rather than another page such as Members: a channel is
- * marked read only while its page is what the window shows. Told again on
- * every change, and `false` when the component goes.
+ * Tells the main process what the window shows (`ShownPage`): the
+ * selected channel's page, only its open thread (the Threads view, whose
+ * replies are marked seen, never the channel's own messages), or another
+ * page such as Members. A channel is marked read only while its page is
+ * what the window shows. Told again on every change, and `other` when the
+ * component goes.
  */
-export function useReportChannelPageShown(shown: boolean) {
+export function useReportShownPage(page: ShownPage) {
   useEffect(() => {
-    const report = (value: boolean) =>
+    const report = (shown: ShownPage) =>
       window.zeke
-        .reportChannelPageShown(value)
+        .reportShownPage(shown)
         .catch((error: unknown) => console.error("Could not report the page shown", error));
-    void report(shown);
+    void report(page);
     return () => {
-      void report(false);
+      void report("other");
     };
-  }, [shown]);
+  }, [page]);
 }

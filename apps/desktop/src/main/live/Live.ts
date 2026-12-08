@@ -5,6 +5,7 @@ import {
   type LiveChannelNotifyChanged,
   type LiveChannelRead,
   type LiveChannelUnread,
+  type LiveThreadFollow,
   type LiveThreadRead,
   type LiveNotice,
   type LiveThreadTypingNotice,
@@ -58,6 +59,7 @@ import {
   withPresence,
 } from "./liveLists.ts";
 import { LiveSocket } from "./LiveSocket.ts";
+import { type HeardNotice, makeNoticeFollowers } from "./noticeFollowers.ts";
 import { makeOwnSignals } from "./ownSignals.ts";
 
 /**
@@ -114,6 +116,13 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * - `ThreadRead` (the person opened a thread, maybe on another computer)
  *   → `Messages.threadRead`, which moves their seen position in it, so
  *   its "New" clears here too.
+ * - `ThreadFollow` (the person followed or unfollowed a thread, maybe on
+ *   another computer) → `Messages.threadFollowed`, so the open thread,
+ *   the channel's summary and the cache follow at once.
+ * - Every notice, and every catch-up after the connection opened or
+ *   passed a check, also goes to those that follow them
+ *   (`followNotices`: the followed threads, which keep the Threads view
+ *   live), in the connection's fiber, so they must not wait.
  * - `ChannelNotifyChanged` (the person set a channel's notifications,
  *   maybe on another computer) → `Unread.channelNotifyChanged`.
  * - `NotificationSettingsChanged` (the person saved their account's
@@ -220,6 +229,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       refusedTokens: new Set(),
     });
     const ownSignals = yield* makeOwnSignals(channels);
+    const noticeFollowers = makeNoticeFollowers();
     const coalesced = yield* makeCoalesced(scope);
 
     const connectionFibers = yield* FiberMap.make<string>();
@@ -370,6 +380,11 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           if (answer === undefined) {
             return;
           }
+          yield* noticeFollowers.tell({
+            accountId: running.accountId,
+            workspaceId: running.workspaceId,
+            notice: "caught-up",
+          });
           yield* Effect.all(
             [
               unread.sequencesRead(running.accountId, running.workspaceId, answer, startedAt),
@@ -614,6 +629,18 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         scope,
       ).pipe(Effect.asVoid);
 
+    /** The person followed or unfollowed a thread, maybe on another computer: in the background, as above. */
+    const threadFollow = (running: RunningConnection, notice: LiveThreadFollow) =>
+      Effect.forkIn(
+        messages.threadFollowed(
+          channelOf(running, notice.channelId),
+          notice.parentMessageId,
+          notice.following,
+          notice.lastSeenSequence,
+        ),
+        scope,
+      ).pipe(Effect.asVoid);
+
     /** The person set a channel's notifications, maybe on another computer: in the background, as above. */
     const channelNotifyChanged = (running: RunningConnection, notice: LiveChannelNotifyChanged) =>
       Effect.forkIn(
@@ -623,6 +650,11 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
 
     const handleNotice = (running: RunningConnection, notice: LiveNotice) =>
       Effect.gen(function* () {
+        yield* noticeFollowers.tell({
+          accountId: running.accountId,
+          workspaceId: running.workspaceId,
+          notice,
+        });
         if (Predicate.isTagged(notice, "Hello")) {
           // Replaces what was known: the room sends one again after every
           // passed check, so a `Presence` change lost meanwhile heals.
@@ -669,6 +701,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "ThreadRead")) {
           yield* threadRead(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ThreadFollow")) {
+          yield* threadFollow(running, notice);
           return;
         }
         if (Predicate.isTagged(notice, "ChannelNotifyChanged")) {
@@ -899,6 +935,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       reportUse: ownSignals.reportUse,
       reportTyping: (accountId, workspaceId, channelId, parentMessageId, typing) =>
         ownSignals.reportTyping({ accountId, workspaceId, channelId }, parentMessageId, typing),
+      followNotices: noticeFollowers.follow,
     });
   });
 
@@ -931,6 +968,12 @@ export class Live extends Context.Service<
       parentMessageId: string | null,
       typing: boolean,
     ): Effect.Effect<void>;
+    /**
+     * Runs `follower` with every notice heard and every catch-up done
+     * (`HeardNotice`), in the connection's fiber: it must not wait, and
+     * forks its work.
+     */
+    followNotices(follower: (heard: HeardNotice) => Effect.Effect<void>): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Live") {
   static readonly layer = (settings: LiveSettings) => Layer.effect(Live, makeLive(settings));

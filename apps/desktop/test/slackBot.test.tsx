@@ -323,6 +323,8 @@ describe("writing through Zeke Sync", () => {
           hasOlder: false,
           olderStatus: "idle",
           unsent: [],
+          newAfterSequence: null,
+          following: false,
         },
       }),
     });

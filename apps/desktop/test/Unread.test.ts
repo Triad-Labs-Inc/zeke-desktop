@@ -322,7 +322,7 @@ describe("Unread marks", () => {
         Effect.gen(function* () {
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
           // General is on screen, its page shown: focus marks it read, up to what was counted.
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           let view = yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           // The "NEW" line follows the read position from before.
@@ -369,12 +369,12 @@ describe("Unread marks", () => {
           assert.isNull((yield* unread.view).newLine);
 
           // With Members shown in place of the channel, nothing is marked.
-          yield* unread.channelPageShown(false);
+          yield* unread.shownPageChanged("other");
           graceWrites(setup, engine, general, "While on Members");
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
           yield* settleALot;
           assert.lengthOf(marksPosted(world), 3);
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           yield* waitUntil("general is posted again", () => marksPosted(world).length === 4);
         }),
@@ -453,7 +453,7 @@ describe("Unread marks", () => {
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           // Shown read at once, while the mark is out.
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
@@ -485,7 +485,7 @@ describe("Unread marks", () => {
           yield* (yield* Channels).select(ada.id, engine, plans.id);
           yield* waitForMessages((current) => current.channel?.channelId === plans.id);
           yield* settleALot;
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           // Ada writes in plans, from another computer: nothing is unread.
           for (let index = 0; index < markTrailingAfter; index += 1) {
@@ -593,7 +593,7 @@ describe("Mark unread", () => {
         yield* run(world, liveWorld, (unread) =>
           Effect.gen(function* () {
             yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
-            yield* unread.channelPageShown(true);
+            yield* unread.shownPageChanged("channel");
             yield* unread.windowFocusChanged(true);
             yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
             const three = graceWrites(setup, engine, general, "Three");
@@ -693,7 +693,7 @@ describe("Mark unread", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           // Not a message of general: the server's one 404.
@@ -757,7 +757,7 @@ describe("Mark unread", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           const three = graceWrites(setup, engine, general, "Three");
@@ -816,7 +816,7 @@ describe("Mark unread", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           const three = graceWrites(setup, engine, general, "Three");
@@ -876,7 +876,7 @@ describe("Mark unread", () => {
       const { world, liveWorld, engine, general, room } = setup;
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           const three = graceWrites(setup, engine, general, "Three");
@@ -918,7 +918,7 @@ describe("Mark unread", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           const three = graceWrites(setup, engine, general, "Three");
@@ -967,7 +967,7 @@ describe("Mark unread", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           const three = graceWrites(setup, engine, general, "Three");
@@ -1029,7 +1029,7 @@ describe("Mark unread", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       yield* run(world, liveWorld, (unread) =>
         Effect.gen(function* () {
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
           const three = graceWrites(setup, engine, general, "Three");

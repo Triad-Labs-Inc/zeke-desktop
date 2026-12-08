@@ -295,6 +295,8 @@ describe("the large view's picture and its message", () => {
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    newAfterSequence: null,
+    following: false,
   });
 
   it("stays open while its message is on screen, or only missing for a moment", () => {

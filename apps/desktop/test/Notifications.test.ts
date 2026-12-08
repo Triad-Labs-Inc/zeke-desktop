@@ -504,7 +504,7 @@ describe("Desktop notifications", () => {
         liveWorld,
         Effect.gen(function* () {
           const unread = yield* Unread;
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           graceWrites(setup, engine, general, `Hi ${personToken(ada.id)}`, namesAda);
           yield* settleALot;
@@ -805,7 +805,7 @@ describe("The Dock's badge", () => {
           const unread = yield* Unread;
           const channels = yield* Channels;
           yield* channels.select(ada.id, engine, direct.id);
-          yield* unread.channelPageShown(true);
+          yield* unread.shownPageChanged("channel");
           yield* unread.windowFocusChanged(true);
           yield* waitUntil("two left", () => notifier.badges.at(-1) === "2");
           yield* channels.select(ada.id, engine, plans.id);
@@ -1784,7 +1784,7 @@ describe("Reactions to Ada's messages", () => {
             reacts(setup, engine, inPlans, grace, "🎉");
             // General is on screen, in front.
             const unread = yield* Unread;
-            yield* unread.channelPageShown(true);
+            yield* unread.shownPageChanged("channel");
             yield* unread.windowFocusChanged(true);
             reacts(setup, engine, inGeneral, grace, "🎉");
             // Ada reacted on her other computer: the room would never say so, but

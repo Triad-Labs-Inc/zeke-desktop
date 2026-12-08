@@ -73,6 +73,18 @@ export interface OpenThread {
    * newest page's load failed.
    */
   readonly stale: boolean;
+  /**
+   * Where the window's "NEW" line goes (`OpenThreadView.newAfterSequence`):
+   * decided once, when the thread first loads (`threadSeen.ts`), before
+   * marking it seen moves the seen position on; `undefined` until then.
+   */
+  readonly newAfterSequence: number | null | undefined;
+  /**
+   * The person's follow or unfollow of a thread whose parent has no
+   * summary yet (no reply): nothing else holds it. `undefined` when they
+   * did neither since it opened.
+   */
+  readonly followChosen: boolean | undefined;
 }
 
 /**
@@ -84,6 +96,7 @@ export const newThread = (
   parentMessageId: string,
   mainList: ReadonlyArray<MessageViewEncoded>,
   status: ThreadStatus,
+  followChosen?: boolean,
 ): OpenThread => {
   const parent = mainList.find((message) => message.id === parentMessageId);
   const mark = mainList.find((message) => message.reply?.parentMessageId === parentMessageId);
@@ -99,8 +112,18 @@ export const newThread = (
     load: undefined,
     olderLoad: undefined,
     stale: false,
+    newAfterSequence: undefined,
+    followChosen,
   };
 };
+
+/**
+ * Whether the person follows the open thread: its summary's word, else
+ * their choice since it opened, else whether they wrote its parent (the
+ * server's own rule for a thread with no row).
+ */
+export const openThreadFollowing = (thread: OpenThread): boolean =>
+  thread.parent?.thread?.following ?? thread.followChosen ?? thread.parent?.isOwn ?? false;
 
 /** Whether older replies exist before the first one known: only the parent can say there are none. */
 export const threadHasOlder = (thread: OpenThread) =>
@@ -330,4 +353,6 @@ export const threadForView = (
   hasOlder: threadHasOlder(thread),
   olderStatus: thread.olderStatus,
   unsent,
+  newAfterSequence: thread.newAfterSequence ?? null,
+  following: openThreadFollowing(thread),
 });

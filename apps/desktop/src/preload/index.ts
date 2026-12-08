@@ -5,6 +5,7 @@ import type {
   ChannelsViewEncoded,
   ComposerChoicesViewEncoded,
   CustomEmojiViewEncoded,
+  FollowedThreadsViewEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
@@ -482,8 +483,43 @@ const api: ZekeApi = {
     };
   },
   getUnread: () => ipcRenderer.invoke(IpcChannel.getUnread),
-  reportChannelPageShown: (shown) =>
-    ipcRenderer.invoke(IpcChannel.reportChannelPageShown, { shown }),
+  reportShownPage: (page) => ipcRenderer.invoke(IpcChannel.reportShownPage, { page }),
+  getFollowedThreads: () => ipcRenderer.invoke(IpcChannel.getFollowedThreads),
+  refreshFollowedThreads: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.refreshFollowedThreads, { accountId, workspaceId }),
+  setThreadsUnreadsOnly: (accountId, workspaceId, unreadsOnly) =>
+    ipcRenderer.invoke(IpcChannel.setThreadsUnreadsOnly, { accountId, workspaceId, unreadsOnly }),
+  loadMoreFollowedThreads: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.loadMoreFollowedThreads, { accountId, workspaceId }),
+  setThreadFollow: (accountId, workspaceId, channelId, parentMessageId, following) =>
+    ipcRenderer.invoke(IpcChannel.setThreadFollow, {
+      accountId,
+      workspaceId,
+      channelId,
+      parentMessageId,
+      following,
+    }),
+  openFollowedThread: (accountId, workspaceId, channelId, parentMessageId) =>
+    ipcRenderer.invoke(IpcChannel.openFollowedThread, {
+      accountId,
+      workspaceId,
+      channelId,
+      parentMessageId,
+    }),
+  revealThreadParent: (accountId, workspaceId, channelId, parentMessageId) =>
+    ipcRenderer.invoke(IpcChannel.revealThreadParent, {
+      accountId,
+      workspaceId,
+      channelId,
+      parentMessageId,
+    }),
+  onFollowedThreadsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: FollowedThreadsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.followedThreadsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.followedThreadsChanged, handler);
+    };
+  },
   setChannelNotify: (accountId, workspaceId, channelId, setting) =>
     ipcRenderer.invoke(IpcChannel.setChannelNotify, {
       accountId,
