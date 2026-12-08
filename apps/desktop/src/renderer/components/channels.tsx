@@ -95,9 +95,10 @@ export function ChannelLabel({
   muted?: boolean;
   /**
    * The channel's heading: it says nothing of Slack, so the heading's name
-   * stays the channel's; the header puts {@link SlackSyncedMark} after the
-   * heading. Elsewhere Slack's mark sits at the end of the row, as
-   * decoration, and the name says ", synced with Slack".
+   * stays the channel's; the header puts {@link SlackSyncedMark} (and, for
+   * a shared channel, `SharedChannelMark`'s EXT pill) after the heading.
+   * Elsewhere Slack's mark sits at the end of the row, as decoration, and
+   * the name says ", synced with Slack".
    */
   inHeading?: boolean;
 }) {
@@ -126,7 +127,8 @@ export function ChannelLabel({
         <>
           <span
             aria-hidden="true"
-            className="shrink-0 rounded-[4px] border border-border px-1 font-mono text-[10px]/[14px] font-medium tracking-[0.04em] text-muted-foreground"
+            data-ext-chip=""
+            className="shrink-0 rounded-[4px] border border-border bg-muted px-1 font-mono text-[9px]/[12px] font-semibold tracking-[0.04em] text-message-meta"
           >
             EXT
           </span>

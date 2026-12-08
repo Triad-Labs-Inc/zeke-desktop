@@ -32,6 +32,7 @@ import {
   type MessagePlace,
   pdfUnopenableDetail,
   slackFileDetail,
+  slackStreamedFileDetail,
   slackFilePlaceOf,
   type SlackFileValues,
   slackFilesOfKey,
@@ -253,8 +254,15 @@ function SlackFileCard({
         ? {
             pressLabel: `Open ${file.name} in Slack`,
             onPress: () => onOpenSlackFile(messageId, file.position),
+            // The card's press opens it: the mark says where, darker while
+            // the card is pointed at or focused.
             trailing: (
-              <ExternalLinkIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground group-hover/card:bg-sidebar-accent group-hover/card:text-foreground group-has-focus-visible/card:bg-sidebar-accent group-has-focus-visible/card:text-foreground"
+              >
+                <ExternalLinkIcon className="size-4" />
+              </span>
             ),
           }
         : {})}
@@ -267,7 +275,9 @@ function SlackFileCard({
  * (`downloadable`), as a {@link FileCard} whose press is Download, as a
  * message file's card ({@link MessageFileCard}): the press names the
  * message and the file's position (`downloadSlackFile`), and the main
- * process saves it to the Downloads folder and shows it in Finder. While
+ * process saves it to the Downloads folder and shows it in Finder. Its
+ * line says it streams on demand (`slackStreamedFileDetail`): Zeke keeps
+ * no copy. While
  * it downloads, the card says how far with a thin bar; once done, it
  * offers Show in Finder and a press saves another copy; once failed, or
  * when Slack asked to wait (with how long the server said), or when the
@@ -303,7 +313,7 @@ function DownloadableSlackFileCard({
       variant="ghost"
       size="icon-sm"
       // Above the card's own button, which lies under the card's content.
-      className="relative shrink-0 text-muted-foreground"
+      className="relative shrink-0 text-muted-foreground hover:text-foreground focus-visible:text-foreground"
       aria-label={`Open ${file.name} in Slack`}
       title="Open in Slack"
       onClick={() => onOpenSlackFile(messageId, file.position)}
@@ -363,7 +373,7 @@ function DownloadableSlackFileCard({
   return (
     <DownloadableFileCard
       name={file.name}
-      detail={slackFileDetail(file)}
+      detail={slackStreamedFileDetail(file)}
       savedName={status === "done" ? (download?.savedName ?? file.name) : undefined}
       onPress={save}
       onShowInFinder={() =>

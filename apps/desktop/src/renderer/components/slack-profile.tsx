@@ -23,8 +23,8 @@ import { createPopoverController, Popover, PopoverContent } from "./ui/popover.t
 /**
  * How someone only in Slack, and a Slack app, look in a message (the
  * board's "People from Slack"): their Slack name with a small "Slack" tag
- * (an app: "Slack app", with no mark, and a square picture), their
- * company after the name when they are of another company, no online dot
+ * (an app: "Slack app", with no mark, and a square picture; someone of
+ * another company: "Acme Design · Slack"), no online dot
  * (Zeke does not know whether they are there), and, from the name or the
  * picture, their profile card. A member matched to a Slack person shows as
  * that member, with none of this.
@@ -82,15 +82,43 @@ const isProfilePayload = (value: unknown): value is ProfilePayload =>
 const SlackProfileContext = createContext<((payload: ProfilePayload) => void) | null>(null);
 
 /**
- * The small tag after the name: "Slack" with Slack's mark, or "Slack app".
- * The badge's tag, squarer and 18 pixels high, centred on a message's
- * header line.
+ * The small tag after the name: "Slack" with Slack's mark, "Slack app",
+ * or, for someone of another company (a Slack Connect partner), one tag
+ * "Acme Design · Slack" with the mark. The partner badge shrinks ahead of
+ * the author's name in narrow panes (like the thread panel) and truncates
+ * only the company name so "· Slack" always stays readable. The badge's
+ * tag, squarer and 18 pixels high, centred on a message's header line.
  */
-export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
+export function SlackTag({
+  kind,
+  company = null,
+}: {
+  kind: SlackAuthorView["kind"];
+  company?: string | null;
+}) {
+  const isPerson = kind === "person";
+  const partner = isPerson && company !== null ? company : null;
   return (
-    <Badge variant="tag" className="h-[18px] shrink-0 gap-1 self-center rounded-sm px-1.5">
-      {kind === "person" ? <SlackMark className="size-[9px] text-slack-mark" /> : null}
-      {kind === "person" ? "Slack" : "Slack app"}
+    <Badge
+      variant="tag"
+      className={cn(
+        "h-[18px] gap-1 self-center rounded-sm px-1.5",
+        partner !== null ? "min-w-0 max-w-[200px] shrink-[2]" : "shrink-0",
+      )}
+    >
+      {isPerson ? <SlackMark className="size-[9px] shrink-0 text-slack-mark" /> : null}
+      {partner !== null ? (
+        <>
+          <span className="min-w-0 truncate" title={partner}>
+            {partner}
+          </span>
+          <span className="shrink-0">· Slack</span>
+        </>
+      ) : isPerson ? (
+        "Slack"
+      ) : (
+        "Slack app"
+      )}
     </Badge>
   );
 }
@@ -197,7 +225,10 @@ export function SlackAuthorAvatar({ author }: { author: SlackAuthorView }) {
   );
 }
 
-/** The name at the start of a message's group, its company and its tag. */
+/**
+ * The name at the start of a message's group and its tag, which names
+ * their company for someone of another company.
+ */
 export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
   const open = use(SlackProfileContext);
   return (
@@ -210,18 +241,14 @@ export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
         // from (`SlackProfiles`), so the row renders nothing for it.
         aria-expanded="false"
         data-slack-author-name=""
-        className="truncate font-semibold hover:underline"
+        className="min-w-0 shrink truncate font-semibold hover:underline"
         onClick={(event) =>
           open?.({ author, anchor: event.currentTarget, nameButton: event.currentTarget })
         }
       >
         {author.name}
       </PlainButton>
-      {author.company === null ? null : (
-        // A long company name gives way before the tag.
-        <span className="min-w-0 truncate text-sm text-muted-foreground">· {author.company}</span>
-      )}
-      <SlackTag kind={author.kind} />
+      <SlackTag kind={author.kind} company={author.company} />
     </>
   );
 }

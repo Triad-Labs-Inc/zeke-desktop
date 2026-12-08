@@ -1,8 +1,11 @@
 import type { SlackSharedInvite } from "@zeke/shared";
 import { ChevronRightIcon } from "lucide-react";
+import { useMemo } from "react";
+import { sharedChannelPartnerLabel, sharedChannelPartners } from "../lib/sharedChannelPartners.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
 import { SlackSwitchRow } from "./slack-dms.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
@@ -16,6 +19,8 @@ import { StatusDot } from "./ui/status-dot.tsx";
  *   starts incremental workspace OAuth (`sharedChannels: true`) so nobody else
  *   has to reconnect; when scopes are already granted, toggles the workspace
  *   setting directly.
+ * - {@link SharedChannelMark}: the EXT pill and partner line after a shared
+ *   channel's heading.
  * - {@link SlackSharedInviteBanner}: unobtrusive top banner on a channel page
  *   while an external Slack Connect invite is pending or declined; clears
  *   automatically once accepted.
@@ -132,8 +137,45 @@ export function SharedChannelsSwitchRow({
 }
 
 /**
+ * After a Slack Connect channel's heading: the amber EXT pill, and who it
+ * is shared with ("Shared with Acme Design · Zeke Sync", or "Shared
+ * externally · Zeke Sync" while no partner's company is known), read from
+ * the loaded messages' partners and the latest external invite
+ * (`sharedChannelPartners`).
+ */
+export function SharedChannelMark({
+  messages,
+  sharedInvite,
+}: {
+  messages: Parameters<typeof sharedChannelPartners>[0];
+  sharedInvite: SlackSharedInvite | null | undefined;
+}) {
+  const label = useMemo(
+    () => sharedChannelPartnerLabel(sharedChannelPartners(messages, sharedInvite)),
+    [messages, sharedInvite],
+  );
+  return (
+    <>
+      <Badge variant="external" className="shrink-0">
+        <span aria-hidden="true">EXT</span>
+        <span className="sr-only">Shared with another company</span>
+      </Badge>
+      <span
+        data-shared-partners=""
+        title={label}
+        className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground"
+      >
+        {label}
+      </span>
+    </>
+  );
+}
+
+/**
  * Top banner inside a channel synced via Slack Connect while its external
- * invite is still waiting for acceptance or was declined. Renders nothing
+ * invite is still waiting for acceptance or was declined: a calm band of
+ * the thread tint while pending, the danger pill's tint once declined,
+ * each with a 1px bottom border (never a coloured stripe). Renders nothing
  * once accepted or when no invite metadata is present.
  */
 export function SlackSharedInviteBanner({
@@ -149,13 +191,15 @@ export function SlackSharedInviteBanner({
       <div
         role="status"
         data-shared-invite="pending"
-        className="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-6 py-2 text-[13px]/[18px] text-muted-foreground"
+        // Muted text reads at AA on the light tint (styles.css).
+        data-on-tint=""
+        className="flex shrink-0 items-center gap-2 border-b bg-thread-tint px-6 py-2.5 text-[13px]/[18px] text-muted-foreground"
       >
         <StatusDot variant="working" />
         <p className="min-w-0 wrap-anywhere">
           Waiting for{" "}
           <span className="font-medium text-foreground">{sharedInvite.recipientEmail}</span> to
-          accept the Slack Connect invite.
+          accept the Slack Connect invite. Messages flow once they accept.
         </p>
       </div>
     );
@@ -164,11 +208,11 @@ export function SlackSharedInviteBanner({
     <div
       role="status"
       data-shared-invite="declined"
-      className="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-6 py-2 text-[13px]/[18px] text-muted-foreground"
+      className="flex shrink-0 items-center gap-2 border-b bg-pill-danger px-6 py-2.5 text-[13px]/[18px] text-foreground"
     >
       <StatusDot variant="attention" />
       <p className="min-w-0 wrap-anywhere">
-        <span className="font-medium text-destructive">Invite declined</span>
+        <span className="font-semibold text-pill-danger-foreground">Invite declined</span>
         <span aria-hidden="true"> · </span>
         {sharedInvite.recipientEmail} declined the Slack Connect invite.
       </p>

@@ -194,11 +194,28 @@ describe("messages from Slack", () => {
     // The second message groups under the first: no name, read to a screen reader.
     expect(within(grouped).queryByRole("button", { name: "Dana Okafor" })).toBeNull();
     expect(within(grouped).getByText("Dana Okafor").className).toContain("sr-only");
-    // Someone of another company: their company after the name.
-    expect(partner.textContent).toContain("· Example Partner");
-    // A long company gives way: it truncates, and the tag never shrinks.
-    expect(within(partner).getByText("· Example Partner").className).toContain("truncate");
-    expect(within(partner).getByText("Slack").className).toContain("shrink-0");
+    // Someone of another company: one tag names their company and Slack.
+    const companySpan = within(partner).getByText("Example Partner");
+    const badge = companySpan.closest<HTMLElement>("[data-slot=badge]");
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toBe("Example Partner· Slack");
+    expect(partner.textContent).not.toContain("Slack app");
+    // The partner tag shrinks ahead of the author's name in narrow panes,
+    // truncating only the company so "· Slack" stays readable.
+    expect(companySpan.className).toContain("truncate");
+    expect(companySpan.getAttribute("title")).toBe("Example Partner");
+    expect(within(badge!).getByText("· Slack").className).toContain("shrink-0");
+    expect(badge?.className).toContain("min-w-0");
+    expect(badge?.className).toContain("shrink-[2]");
+    expect(badge?.className).not.toContain("shrink-0");
+    expect(badge?.className).toContain("max-w-[200px]");
+    expect(badge?.querySelector("svg[aria-hidden=true]")).not.toBeNull();
+    // Their name stays its own button, which opens their card.
+    expect(within(partner).getByRole("button", { name: "Pat Partner" })).toBeTruthy();
+    // Someone in the same company keeps the plain Slack tag.
+    expect(within(first).getByText("Slack").closest("[data-slot=badge]")?.className).toContain(
+      "shrink-0",
+    );
   });
 
   it("shows an app with the Slack app tag, a square picture and Open in Slack, through the main process", async () => {
@@ -484,5 +501,69 @@ describe("grouping", () => {
       { now },
     );
     expect(layout.map((entry) => entry.startsGroup)).toEqual([true, false, true, true, true]);
+  });
+});
+
+const showShared = async (
+  shared: boolean,
+  shownMessages: ReadonlyArray<MessageEncoded> = messages,
+) => {
+  const sharedGeneral = {
+    ...general,
+    slack: { channelName: "general", ...(shared ? { shared: true } : {}) },
+  };
+  stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: workspacesAs("member"),
+    channels: {
+      ...channelsView,
+      workspace: { ...channelsView.workspace!, channels: [sharedGeneral] },
+    },
+    messages: {
+      ...messagesView,
+      channel: { ...messagesView.channel!, messages: [...shownMessages] },
+    },
+  });
+  render(<App />);
+  await screen.findByRole("region", { name: "Messages in #general" });
+  const heading = screen.getByRole("heading", { level: 1 });
+  return { heading, header: heading.closest("header")! };
+};
+
+describe("a channel shared with another company", () => {
+  it("puts the EXT pill and its partners after the heading, which stays the channel's name", async () => {
+    const { heading, header } = await showShared(true);
+    expect(heading.textContent).toBe("#general");
+    const pill = header.querySelector("[data-variant=external]")!;
+    expect(pill.textContent).toBe("EXTShared with another company");
+    expect(heading.contains(pill)).toBe(false);
+    // The partner's company comes from the messages of someone of another company.
+    expect(within(header).getByText("Shared with Example Partner · Zeke Sync")).toBeTruthy();
+    // Its Slack channel's mark stays, with its name.
+    expect(
+      within(header).getByRole("button", { name: "Synced with Slack # general" }),
+    ).toBeTruthy();
+    // The sidebar's row: a quiet mono chip, its meaning said once, in the row's name.
+    const chip = document.querySelector("[data-ext-chip]")!;
+    expect(chip.getAttribute("aria-hidden")).toBe("true");
+    expect(chip.className).toContain("font-mono");
+    expect(chip.className).toContain("bg-muted");
+    expect(chip.parentElement?.textContent).toContain("EXT, shared with another company");
+    expect(header.querySelector("[data-ext-chip]")).toBeNull();
+  });
+
+  it("says shared externally while no partner's company is known", async () => {
+    const { header } = await showShared(true, [messages[0]!]);
+    expect(within(header).getByText("Shared externally · Zeke Sync")).toBeTruthy();
+  });
+
+  it("shows no EXT pill, chip or partner line for a channel only synced with Slack", async () => {
+    const { header } = await showShared(false);
+    expect(header.querySelector("[data-variant=external]")).toBeNull();
+    expect(header.textContent).not.toContain("Zeke Sync");
+    expect(document.querySelector("[data-ext-chip]")).toBeNull();
+    expect(
+      within(header).getByRole("button", { name: "Synced with Slack # general" }),
+    ).toBeTruthy();
   });
 });

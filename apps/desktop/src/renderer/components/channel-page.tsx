@@ -57,7 +57,7 @@ import {
   slackLockedReason,
 } from "./slack-connect-bar.tsx";
 import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
-import { SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
+import { SharedChannelMark, SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
 import { ArchiveChannelDialog, type ArchiveChannelOpener } from "./archive-channel-dialog.tsx";
@@ -548,6 +548,12 @@ export function ChannelPage({
           {/* After the heading, not in it: its name stays the channel's. */}
           {conversation === undefined && channel?.slack?.channelName !== undefined ? (
             <SlackSyncedMark slackName={channel.slack.channelName} />
+          ) : null}
+          {conversation === undefined && channel?.slack?.shared === true ? (
+            <SharedChannelMark
+              messages={shownMessages?.messages ?? noMessages}
+              sharedInvite={channel.slack.sharedInvite}
+            />
           ) : null}
           {syncedDm !== undefined ? (
             <SlackDmSyncedMark external={syncedDm.conversation.slack.external} />
