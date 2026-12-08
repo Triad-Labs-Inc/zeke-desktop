@@ -349,8 +349,11 @@ const makeFollowedThreads = Effect.gen(function* () {
               if (baseline.droppedFirstLoad) {
                 yield* list.reloadSoon(key.accountId, key.workspaceId);
               }
-            } else if (entry.liveConfirmed || baseline?.droppedFirstLoad) {
-              yield* list.reloadSoon(key.accountId, key.workspaceId);
+            } else {
+              yield* messages.clearPendingThreadFollow(key, parentMessageId);
+              if (entry.liveConfirmed || baseline?.droppedFirstLoad) {
+                yield* list.reloadSoon(key.accountId, key.workspaceId);
+              }
             }
             yield* messages.showNotice(followedThreadsNotices.followNotChanged);
           }

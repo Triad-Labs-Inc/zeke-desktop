@@ -763,7 +763,11 @@ const makeChannels = Effect.gen(function* () {
     readonly channelId: string;
     readonly preview: (latest: ChannelsState) => readonly [R | undefined, ChannelsState];
     readonly call: (token: string) => Effect.Effect<A, ChannelsCallFailure>;
-    readonly rollback: (latest: ChannelsState, saved: R, listVersion: number) => ChannelsState;
+    readonly rollback: (
+      latest: ChannelsState,
+      saved: R,
+      versions: { readonly listVersion: number; readonly channelVersion: number },
+    ) => ChannelsState;
     readonly succeeded: (session: SignedInSession, answer: A) => Effect.Effect<void>;
     readonly words?: RefusalWords;
   }) =>
@@ -781,7 +785,17 @@ const makeChannels = Effect.gen(function* () {
         }
         const prePlace = placeNameOf(latest, channelId);
         const [saved, next] = preview(latest);
-        return [{ saved, prePlace, listVersion: next.listVersion }, next] as const;
+        return [
+          {
+            saved,
+            prePlace,
+            versions: {
+              listVersion: next.listVersion,
+              channelVersion: next.channelVersions.get(channelId) ?? 0,
+            },
+          },
+          next,
+        ] as const;
       });
       const answer = yield* callForResult(
         session,
@@ -800,7 +814,7 @@ const makeChannels = Effect.gen(function* () {
             const restored =
               optimistic.saved === undefined
                 ? latest
-                : rollback(latest, optimistic.saved, optimistic.listVersion);
+                : rollback(latest, optimistic.saved, optimistic.versions);
             if (restored.load === undefined && restored.status === "loading") {
               return startLoad(restored);
             }
@@ -1087,8 +1101,8 @@ const makeChannels = Effect.gen(function* () {
           return [patch, applyChannelFieldOptimistically(latest, channelId, patch)] as const;
         },
         call,
-        rollback: (latest, patch, listVersion) =>
-          latest.listVersion === listVersion
+        rollback: (latest, patch, versions) =>
+          latest.listVersion === versions.listVersion
             ? revertChannelFieldIfUnchanged(latest, channelId, patch)
             : latest,
         succeeded: (session, channel) =>
@@ -1249,8 +1263,11 @@ const makeChannels = Effect.gen(function* () {
           return joinChannelHere(latest, accountId, workspaceId, candidate);
         },
         call: (token) => server.joinChannel(token, workspaceId, channelId),
-        rollback: (latest, snapshot, listVersion) =>
-          latest.listVersion === listVersion ? restoreJoinedChannel(latest, snapshot) : latest,
+        rollback: (latest, snapshot, versions) =>
+          latest.listVersion === versions.listVersion &&
+          (latest.channelVersions.get(channelId) ?? 0) === versions.channelVersion
+            ? restoreJoinedChannel(latest, snapshot)
+            : latest,
         succeeded: (session, answer) =>
           Effect.gen(function* () {
             if (yield* applyList(session, workspaceId, answer)) {
@@ -1277,8 +1294,11 @@ const makeChannels = Effect.gen(function* () {
           return [before, leaveChannelHere(latest, channelId)] as const;
         },
         call: (token) => server.leaveChannel(token, workspaceId, channelId),
-        rollback: (latest, before, listVersion) =>
-          latest.listVersion === listVersion ? restoreLeftChannel(latest, before) : latest,
+        rollback: (latest, before, versions) =>
+          latest.listVersion === versions.listVersion &&
+          (latest.channelVersions.get(channelId) ?? 0) === versions.channelVersion
+            ? restoreLeftChannel(latest, before)
+            : latest,
         // The answer no longer lists the channel, so the selection moves on
         // by itself, and saving it takes the channel's messages out of the
         // cache. Browse still lists a public one; it loads again when it
@@ -1580,8 +1600,8 @@ const makeChannels = Effect.gen(function* () {
         channelId,
         preview: (latest) => setFavoriteOptimistically(latest, channelId, favorite),
         call: (token) => server.setChannelFavorite(token, workspaceId, channelId, favorite),
-        rollback: (latest, before, listVersion) =>
-          latest.listVersion === listVersion
+        rollback: (latest, before, versions) =>
+          latest.listVersion === versions.listVersion
             ? restoreFavoriteIfUnchanged(latest, channelId, favorite, before)
             : latest,
         succeeded: (session, saved) =>

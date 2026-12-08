@@ -510,6 +510,49 @@ describe("Following a thread", () => {
         );
       }),
   );
+
+  it.effect(
+    "preserves confirmed threadRead progress heard while an unfollow fails and rolls back",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, plan, key } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const threads = yield* FollowedThreads;
+            const messages = yield* Messages;
+            const parentBefore = (yield* messages.view).channel?.messages.find(
+              (m) => m.id === plan.id,
+            );
+            assert.isTrue(parentBefore?.thread?.following);
+            assert.isTrue(parentBefore?.thread?.hasNew);
+
+            const path = threadFollowPath(setup.engine, key.channelId, plan.id);
+            const held = holdRequests(world, path, { count: 1 });
+            const unfollowing = yield* Effect.forkChild(
+              threads.setThreadFollow(key, plan.id, false),
+            );
+            yield* waitUntil("unfollow held", () => held.held() === 1);
+
+            // Another computer reads the thread up through its latest reply while unfollow is in flight.
+            const latestReplySeq = parentBefore.thread.lastReplySequence;
+            yield* messages.threadRead(key, plan.id, latestReplySeq);
+
+            // Unfollow fails: rollback restores following=true WITHOUT regressing lastSeenSequence.
+            held.release("fail");
+            assert.isFalse(yield* Fiber.join(unfollowing));
+            const parentAfter = (yield* messages.view).channel?.messages.find(
+              (m) => m.id === plan.id,
+            );
+            assert.isTrue(parentAfter?.thread?.following);
+            assert.strictEqual(parentAfter?.thread?.lastSeenSequence, latestReplySeq);
+            assert.isFalse(parentAfter?.thread?.hasNew);
+          }),
+        );
+      }),
+  );
 });
 
 describe("Opening a followed thread", () => {

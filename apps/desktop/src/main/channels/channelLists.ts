@@ -189,10 +189,16 @@ export interface ChannelsState {
   readonly needsReloadAfterHide: boolean;
   /**
    * Monotonic counter incremented each time an authoritative list replaces
-   * `channels` (`finishLoad` loaded, `setChannels`). Optimistic mutations
-   * snapshot it so a failed call never rolls back over a newer server list.
+   * `channels` (`finishLoad` loaded, `setChannels`, `followSelection`).
    */
   readonly listVersion: number;
+  /**
+   * Per-channel optimistic membership version (`join`, `leave`, `removeChannel`),
+   * cleared whenever an authoritative whole list increments `listVersion`. Keeps
+   * overlapping optimistic joins/leaves on distinct channels from blocking each
+   * other's rollback while still rejecting stale rollbacks on the same channel.
+   */
+  readonly channelVersions: ReadonlyMap<string, number>;
   /** The number of the channel list's load still out, if any. */
   readonly load: number | undefined;
   /** The number of the last load of any list, to number the next one. */
@@ -222,6 +228,7 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   hidesOut: new Map(),
   needsReloadAfterHide: false,
   listVersion: 0,
+  channelVersions: new Map(),
   load: undefined,
   lastLoad: 0,
   people: null,
@@ -450,6 +457,7 @@ export const finishLoad = (
         hidesOut: new Map(),
         needsReloadAfterHide: false,
         listVersion: state.listVersion + 1,
+        channelVersions: new Map(),
         load: undefined,
       }
     : { ...state, status: "unreachable", load: undefined, bumpedDuringLoad: false };
@@ -643,6 +651,7 @@ export const setChannels = (
   hidesOut: new Map(),
   needsReloadAfterHide: false,
   listVersion: state.listVersion + 1,
+  channelVersions: new Map(),
   load: undefined,
   viewedChannel: viewedAfterList(state.viewedChannel, channels, hiddenConversations),
   browse:
@@ -858,6 +867,12 @@ export const savedEntryPreview = (
  * loaded (a workspace just opened from the cache is `loading`), so a new
  * load takes its place, sent after the server refused the channel.
  */
+export const withBumpedChannelVersion = (
+  versions: ReadonlyMap<string, number>,
+  channelId: string,
+): ReadonlyMap<string, number> =>
+  new Map(versions).set(channelId, (versions.get(channelId) ?? 0) + 1);
+
 export const removeChannel = (
   state: ChannelsState,
   channelId: string,
@@ -868,6 +883,7 @@ export const removeChannel = (
     hiddenConversations: state.hiddenConversations.filter((channel) => channel.id !== channelId),
     unlistedIds: state.unlistedIds.filter((id) => id !== channelId),
     hidesOut: withoutHideOut(state.hidesOut, channelId),
+    channelVersions: withBumpedChannelVersion(state.channelVersions, channelId),
     load: undefined,
     people: state.people?.channelId === channelId ? null : state.people,
     viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,

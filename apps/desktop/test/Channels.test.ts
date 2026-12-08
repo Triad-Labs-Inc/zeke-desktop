@@ -1193,6 +1193,43 @@ describe("Optimistic channel and conversation actions", () => {
   );
 
   it.effect(
+    "overlapping failed leaves on distinct channels both roll back without hiding either channel",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, routes, design } = adaWorld();
+        const craft = routes.addChannel(engine, "craft", "public", [ada, grace], ada);
+        yield* run(world, (channels) =>
+          Effect.gen(function* () {
+            const heldDesign = holdRequests(world, leaveChannelPath(engine, design.id), {
+              count: 1,
+            });
+            const heldCraft = holdRequests(world, leaveChannelPath(engine, craft.id), {
+              count: 1,
+            });
+            const leaveDesign = yield* Effect.forkChild(channels.leave(ada.id, engine, design.id));
+            const leaveCraft = yield* Effect.forkChild(channels.leave(ada.id, engine, craft.id));
+            while (heldDesign.held() < 1 || heldCraft.held() < 1) {
+              yield* settle;
+            }
+            // Both removed optimistically while requests are held.
+            const mid = namesOf(yield* channels.view) ?? [];
+            assert.notInclude(mid, "design");
+            assert.notInclude(mid, "craft");
+
+            // Both fail: per-channel versions allow BOTH channels to roll back.
+            heldDesign.release("fail");
+            heldCraft.release("fail");
+            yield* Fiber.join(leaveDesign);
+            yield* Fiber.join(leaveCraft);
+            const after = namesOf(yield* channels.view) ?? [];
+            assert.include(after, "design");
+            assert.include(after, "craft");
+          }),
+        );
+      }),
+  );
+
+  it.effect(
     "rename, setDescription, and setArchived update immediately while in flight and roll back on failure",
     () =>
       Effect.gen(function* () {

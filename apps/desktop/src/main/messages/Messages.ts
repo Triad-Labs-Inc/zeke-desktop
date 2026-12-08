@@ -47,6 +47,7 @@ import {
 import type { OpenThreadPlace } from "./threadLists.ts";
 import { makeThreadLoads } from "./threadLoads.ts";
 import {
+  clearPendingThreadFollowOnScreen,
   restoreThreadFollowOnScreen,
   startOptimisticThreadFollow,
   type ThreadFollowSnapshot,
@@ -445,6 +446,8 @@ const makeMessages = Effect.gen(function* () {
       updateState((current) =>
         restoreThreadFollowOnScreen(current, key, parentMessageId, snapshot),
       ),
+    clearPendingThreadFollow: (key, parentMessageId) =>
+      updateState((current) => clearPendingThreadFollowOnScreen(current, key, parentMessageId)),
     unreadPreviewFor: (key, messageId) =>
       Ref.get(state).pipe(Effect.map((current) => unreadPreviewIn(current, key, messageId))),
     followOpenThread: threads.follow,
@@ -671,6 +674,8 @@ export class Messages extends Context.Service<
       parentMessageId: string,
       snapshot: ThreadFollowSnapshot,
     ): Effect.Effect<void>;
+    /** Clears an optimistic follow pending marker when a failed toggle skips rollback. */
+    clearPendingThreadFollow(key: ChannelKey, parentMessageId: string): Effect.Effect<void>;
     /**
      * Computes an optimistic unread position for marking `messageId` unread in
      * channel `key` from the messages already loaded on screen; `undefined`

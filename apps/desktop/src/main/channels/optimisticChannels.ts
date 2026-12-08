@@ -10,6 +10,7 @@ import {
   type StartedChannelsLoad,
   startLoad,
   updateBrowseChannel,
+  withBumpedChannelVersion,
   withHiddenConversation,
   withoutHideOut,
 } from "./channelLists.ts";
@@ -161,7 +162,7 @@ export const leaveChannelHere = (state: ChannelsState, channelId: string): Chann
   return {
     ...state,
     channels: state.channels.filter((candidate) => candidate.id !== channelId),
-    listVersion: state.listVersion + 1,
+    channelVersions: withBumpedChannelVersion(state.channelVersions, channelId),
     load: undefined,
     people: state.people?.channelId === channelId ? null : state.people,
     browse: updateBrowseChannel(state.browse, channelId, (candidate) => ({
@@ -213,7 +214,14 @@ export const joinChannelHere = (
     memberCount: channel.memberCount + 1,
   };
   const added = rememberChoice(
-    addChannel({ ...state, load: undefined, listVersion: state.listVersion + 1 }, joined),
+    addChannel(
+      {
+        ...state,
+        load: undefined,
+        channelVersions: withBumpedChannelVersion(state.channelVersions, channel.id),
+      },
+      joined,
+    ),
     { accountId, workspaceId, channelId: channel.id },
   );
   return [
