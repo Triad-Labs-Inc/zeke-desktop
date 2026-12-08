@@ -1,26 +1,21 @@
 import type { PdfUnopenableReason } from "@zeke/shared";
 import { messageFileUrl } from "@zeke/shared/messageFileUrls";
-import { LoaderCircleIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
+import { LoaderCircleIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type Ref,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import {
-  fileGoneSentence,
-  fileOriginLine,
-  filePlaceOf,
-  pdfNotLoadedSentence,
-  pdfPageWords,
-} from "../lib/messageFiles.ts";
-import { deletedAccountName } from "../lib/messageGroups.ts";
+import { fileGoneSentence, filePlaceOf, pdfNotLoadedSentence } from "../lib/messageFiles.ts";
 import {
   clampedPageSize,
   type PdfDocument,
@@ -32,15 +27,12 @@ import {
 import {
   anchorAt,
   fitWidthZoom,
-  maxPdfZoom,
-  minPdfZoom,
   nearPages,
   type PdfAnchor,
   pageSizeIn,
   pageTopIn,
   pdfColumn,
   pdfFitMargin,
-  pdfZoomWords,
   pinchedPdfZoom,
   placedTop,
   scrollSpaceOf,
@@ -56,26 +48,28 @@ import {
   useFileState,
   useMessageFileActions,
 } from "../lib/useMessageFiles.ts";
-import { ViewerDownload } from "./image-viewer.tsx";
 import { listScroller, listTextBox } from "./message-delete.tsx";
+import { PdfToolbar } from "./pdf-toolbar.tsx";
 import { Button } from "./ui/button.tsx";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog.tsx";
+import { Dialog, DialogContent } from "./ui/dialog.tsx";
 
 /**
  * A message's PDF opened in the window's one reader, over the whole
  * window, which `MessageFilesProvider` mounts while one is open. Built as
  * the large view of a picture is (`image-viewer.tsx`): a dialog the size
- * of the window, on the dark theme's surface in both themes, the strip
- * under macOS's lights kept clear, the focus back on the tile pressed
- * (`opener`), closed by Escape, ✕, or a press outside the pages, and by
- * itself once its message is no longer on screen (`gone`).
+ * of the window, the strip under macOS's lights kept clear, the focus
+ * back on the tile pressed (`opener`), closed by Escape, ✕, or a press
+ * outside the pages, and by itself once its message is no longer on
+ * screen (`gone`). Unlike the large view it follows the app's theme: its
+ * white pages sit on a warm paper stage (`bg-pdf-stage`).
  *
- * A 52-pixel top bar names the file, with "<author> in <place> · <when>"
- * under it; then "Page 1 of 3", −, the zoom, +, "Fit width"; then
- * Download and ✕. ⌘− and ⌘+ zoom (taken before the app's menu, which
- * would zoom the whole window), ⌘0 fits the width again, and a pinch
- * (a wheel with the Control key) zooms too; the page at the top of the
- * view stays there through a zoom.
+ * Its top bar is `PdfToolbar` (`pdf-toolbar.tsx`). ‹ and ›, Page Up and
+ * Page Down, and the Left and Right arrow keys (outside a button, with no
+ * text selected and no page wider than the stage) show the page before
+ * or after at the top of the stage. ⌘− and ⌘+ zoom (taken before the
+ * app's menu, which would zoom the whole window), ⌘0 fits the width
+ * again, and a pinch (a wheel with the Control key) zooms too; the page
+ * at the top of the view stays there through a zoom.
  *
  * The PDF loads when the reader opens, never before: the main process
  * reads its bytes for it (`readPdf`, held in memory only) and pdf.js opens
@@ -91,7 +85,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
  * loading task, and the bytes go with them: nothing is kept on the disk.
  *
  * A PDF locked with a password, or one pdf.js cannot read, says so here
- * with Download, and the main process makes its tile a card for the run
+ * with Save, and the main process makes its tile a card for the run
  * (`pdfOpenFailed`). A read that failed for the connection says so with
  * Try again, and the tile stays as it is.
  */
@@ -123,13 +117,21 @@ export function PdfReader({
   // `null` while the zoom fits the width, else the person's own.
   const [chosenZoom, setChosenZoom] = useState<number | null>(null);
   const [shownPage, setShownPage] = useState(1);
+  const pages = useRef<PdfPagesHandle>(null);
   const fitZoom = loaded.status === "open" ? fitWidthZoom(stageWidth, loaded.firstSize.width) : 1;
   const zoom = chosenZoom ?? fitZoom;
   const close = () => setClosing(true);
   const open = !closing && !gone;
   const zoomBy = (direction: 1 | -1) => setChosenZoom(steppedPdfZoom(zoom, direction));
+  const showPage = (page: number) => pages.current?.showPage(page);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const step = pageStepOf(event);
+    if (step !== 0 && loaded.status === "open") {
+      event.preventDefault();
+      showPage(shownPage + step);
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) {
       return;
     }
@@ -189,78 +191,28 @@ export function PdfReader({
           );
         }}
         // Under macOS's lights, the strip at the top stays clear (`inset-title-bar`).
-        className="dark inset-title-bar:pt-(--title-bar-height) outline-none"
+        className="inset-title-bar:pt-(--title-bar-height) outline-none"
         onKeyDown={onKeyDown}
         onClick={onClick}
       >
-        <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b pr-4 pl-5">
-          <div className="flex min-w-0 flex-1 basis-0 flex-col">
-            <DialogTitle
-              title={file.name}
-              className="truncate font-sans text-[13px]/[18px] font-semibold"
-            >
-              {file.name}
-            </DialogTitle>
-            <DialogDescription className="truncate text-xs/4">
-              {fileOriginLine({
-                authorName: request.authorName ?? deletedAccountName,
-                placeName: place.placeName,
-                sentAt: request.sentAt,
-                now: new Date(now),
-              })}
-            </DialogDescription>
-          </div>
-          {loaded.status === "open" ? (
-            <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Zoom">
-              <span
-                role="status"
-                className="px-2.5 text-[13px]/[18px] font-medium whitespace-nowrap tabular-nums"
-              >
-                {pdfPageWords(shownPage, loaded.document.pageCount)}
-              </span>
-              <span aria-hidden="true" className="h-[18px] w-px bg-border" />
-              <Button
-                variant="ghost"
-                size="icon-md"
-                aria-label="Zoom out"
-                aria-keyshortcuts="Meta+-"
-                disabled={zoom <= minPdfZoom}
-                onClick={() => zoomBy(-1)}
-              >
-                <MinusIcon aria-hidden="true" />
-              </Button>
-              <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
-                {pdfZoomWords(zoom)}
-              </span>
-              <Button
-                variant="ghost"
-                size="icon-md"
-                aria-label="Zoom in"
-                aria-keyshortcuts="Meta+="
-                disabled={zoom >= maxPdfZoom}
-                onClick={() => zoomBy(1)}
-              >
-                <PlusIcon aria-hidden="true" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="md"
-                className="text-muted-foreground"
-                aria-keyshortcuts="Meta+0"
-                aria-pressed={chosenZoom === null}
-                onClick={() => setChosenZoom(null)}
-              >
-                Fit width
-              </Button>
-            </div>
-          ) : null}
-          <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-1">
-            <ViewerDownload request={request} file={file} />
-            <Button variant="ghost" size="icon-md" aria-label="Close" onClick={close}>
-              <XIcon aria-hidden="true" />
-            </Button>
-          </div>
-        </header>
+        <PdfToolbar
+          request={request}
+          now={now}
+          open={
+            loaded.status === "open"
+              ? {
+                  page: shownPage,
+                  count: loaded.document.pageCount,
+                  zoom,
+                  fitting: chosenZoom === null,
+                }
+              : null
+          }
+          onPage={showPage}
+          onZoomBy={zoomBy}
+          onFitWidth={() => setChosenZoom(null)}
+          onClose={close}
+        />
         {state.unavailable ? (
           <ReaderLine>{fileGoneSentence}</ReaderLine>
         ) : loaded.status === "loading" ? (
@@ -285,6 +237,7 @@ export function PdfReader({
           </ReaderLine>
         ) : (
           <PdfPages
+            ref={pages}
             document={loaded.document}
             firstSize={loaded.firstSize}
             zoom={zoom}
@@ -308,6 +261,34 @@ const unopenableSentence = (reason: PdfUnopenableReason) =>
   reason === "locked"
     ? "This PDF is locked with a password. Download it instead."
     : "This PDF can't be opened here. Download it instead.";
+
+/**
+ * The page a key moves to from the page shown: +1 for Page Down (and the
+ * Right arrow), −1 for Page Up (and the Left arrow), 0 for any other key.
+ * The arrows only outside a button, with no text selected, and while no
+ * page is wider than the stage, where they scroll it sideways.
+ */
+const pageStepOf = (event: KeyboardEvent<HTMLElement>): 1 | -1 | 0 => {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+    return 0;
+  }
+  if (event.key === "PageDown" || event.key === "PageUp") {
+    return event.key === "PageDown" ? 1 : -1;
+  }
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+    return 0;
+  }
+  const selection = window.getSelection();
+  const stage = event.currentTarget.querySelector("[data-pdf-stage]");
+  if (
+    (event.target instanceof Element && event.target.closest("button") !== null) ||
+    (selection !== null && !selection.isCollapsed) ||
+    (stage !== null && stage.scrollWidth > stage.clientWidth)
+  ) {
+    return 0;
+  }
+  return event.key === "ArrowRight" ? 1 : -1;
+};
 
 function ReaderLine({ children, action }: { children: string; action?: ReactNode }) {
   return (
@@ -429,6 +410,12 @@ function usePdf(
   return { loaded, tryAgain, broke };
 }
 
+/** What the reader asks of its column of pages. */
+interface PdfPagesHandle {
+  /** Puts the page (from 1, held to the PDF's) at the top of the stage. */
+  readonly showPage: (page: number) => void;
+}
+
 /**
  * The column of pages, in a stage that scrolls both ways. It holds a box
  * as tall as the whole column ({@link pageTopIn} past the last page; held
@@ -440,12 +427,14 @@ function usePdf(
  * position (the page at the top and how far down it) through a zoom or a
  * page's size arriving, measures its width for fit width, takes a pinch
  * (a wheel with the Control key, which needs a listener that may prevent
- * it), and says which page is in the middle of the view. A selection of
+ * it), and says which page is in the middle of the view, or the page
+ * `showPage` put at its top while the view stays there. A selection of
  * text on a page scrolled out of reach goes with the page's text layer.
  * pdf.js's worker breaking under it (`PdfNotOpened` from a page's size or
  * drawing) is `onBroken`, which turns the reader to Try again.
  */
 function PdfPages({
+  ref,
   document,
   firstSize,
   zoom,
@@ -455,6 +444,7 @@ function PdfPages({
   onShownPage,
   onBroken,
 }: {
+  ref: Ref<PdfPagesHandle>;
   document: PdfDocument;
   firstSize: PdfPageSize;
   zoom: number;
@@ -473,6 +463,9 @@ function PdfPages({
   );
   const [view, setView] = useState({ top: 0, height: 0 });
   const anchor = useRef<PdfAnchor>({ page: 0, fraction: 0 });
+  // The page `showPage` put at the top (from 1) and the scroll it left:
+  // named while the view stays there, though the middle shows the next.
+  const shown = useRef<{ page: number; scrollTop: number } | null>(null);
   // The pages whose size was asked for, so each is asked once.
   const asked = useRef(new Set<number>([0]));
   const zoomNow = useRef(zoom);
@@ -547,11 +540,37 @@ function PdfPages({
     }
   }, [document, near.from, near.to, onBroken]);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      showPage: (page) => {
+        const element = stage.current;
+        if (element === null || column.count === 0) {
+          return;
+        }
+        const index = Math.min(Math.max(Math.round(page) - 1, 0), column.count - 1);
+        anchor.current = { page: index, fraction: 0 };
+        element.scrollTop = scrollTopFor(scrollTopOf(anchor.current, column, zoom), space);
+        shown.current = { page: index + 1, scrollTop: element.scrollTop };
+        onShownPage(index + 1);
+        setView({ top: element.scrollTop, height: element.clientHeight });
+      },
+    }),
+    [column, zoom, space, onShownPage],
+  );
+
   const onScroll = () => {
     const element = stage.current;
     if (element === null) {
       return;
     }
+    const jumped = shown.current;
+    if (jumped !== null && Math.abs(element.scrollTop - jumped.scrollTop) < 1) {
+      onShownPage(jumped.page);
+      setView({ top: element.scrollTop, height: element.clientHeight });
+      return;
+    }
+    shown.current = null;
     const top = virtualTopOf(element.scrollTop, space);
     anchor.current = anchorAt(column, zoom, top);
     onShownPage(shownPageNumber(column, zoom, top, element.clientHeight));
@@ -582,7 +601,7 @@ function PdfPages({
       data-pdf-stage=""
       onScroll={onScroll}
       // `overflow-anchor: none`: the reader keeps its own reading position.
-      className="min-h-0 flex-1 overflow-auto overscroll-contain bg-reader-stage [overflow-anchor:none]"
+      className="min-h-0 flex-1 overflow-auto overscroll-contain bg-pdf-stage [overflow-anchor:none]"
     >
       <div
         className="relative"
@@ -697,7 +716,7 @@ const PdfPage = memo(function PdfPage({
       role="group"
       aria-label={`Page ${pageNumber}`}
       style={{ top, width, height }}
-      className="absolute left-1/2 -translate-x-1/2 overflow-hidden bg-white shadow-md"
+      className="absolute left-1/2 -translate-x-1/2 overflow-hidden bg-white shadow-md ring-1 ring-black/8"
     >
       {previewUrl !== null && !drawn ? (
         <img

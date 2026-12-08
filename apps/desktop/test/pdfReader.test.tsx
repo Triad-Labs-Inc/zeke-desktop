@@ -149,6 +149,32 @@ describe("the stage's scroll over a column taller than a browser lays out", () =
   });
 });
 
+describe("the page switcher's place for a page", () => {
+  const letter = { width: 816, height: 1056 };
+
+  it("puts the page's top at the view's top, and the first page at the very top", () => {
+    const column = pdfColumn(14, letter, new Map([[3, { width: 816, height: 500 }]]));
+    expect(scrollTopOf({ page: 0, fraction: 0 }, column, 1.5)).toBe(0);
+    for (const page of [1, 4, 13]) {
+      const top = scrollTopOf({ page, fraction: 0 }, column, 1.5);
+      expect(top).toBe(pageTopIn(column, page, 1.5));
+      expect(anchorAt(column, 1.5, top)).toEqual({ page, fraction: 0 });
+    }
+  });
+
+  it("lands on the page in a column held to the tallest box a browser lays out", () => {
+    const huge = pdfColumn(100_000, letter, new Map());
+    const space = scrollSpaceOf(pageTopIn(huge, huge.count, 1), 900);
+    expect(space.factor).toBeGreaterThan(1);
+    for (const page of [1, 54_321, 99_998]) {
+      const scrollTop = scrollTopFor(scrollTopOf({ page, fraction: 0 }, huge, 1), space);
+      expect(scrollTop).toBeLessThanOrEqual(maxColumnHeight);
+      // The page is at the view's top, within the box's rounding.
+      expect(anchorAt(huge, 1, virtualTopOf(scrollTop, space) + 0.5).page).toBe(page);
+    }
+  });
+});
+
 describe("a page's canvas", () => {
   it("is as sharp as the display while it fits the bound, and less sharp past it", () => {
     expect(canvasSizeOf(816, 1056, 2)).toEqual({ width: 1632, height: 2112, ratio: 2 });

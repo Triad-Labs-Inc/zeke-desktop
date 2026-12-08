@@ -267,6 +267,8 @@ export const IpcChannel = {
   messageFilesChanged: "message-files:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
   getFullScreen: "window:get-full-screen",
+  /** Copies the image under a point of the sender's page; answered only for the app's page. */
+  copyImageAt: "window:copy-image-at",
   /** Main to window: the window entered or left full screen. */
   fullScreenChanged: "window:full-screen-changed",
   /** The sidebar's new width, dragged by the person; remembered on this computer. */
@@ -1851,6 +1853,13 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
   setSidebarWidth(width: number): Promise<void>;
   /** Whether the window is full screen, where macOS hides the traffic lights. */
   isFullScreen(): Promise<boolean>;
+  /**
+   * Copies the image under the point `x`, `y` of the page (CSS pixels from
+   * its top left) to the clipboard, as Electron's Copy Image does: the
+   * large view's Copy image, whose picture a canvas could not read. Says
+   * whether the point was valid; nothing says an image was under it.
+   */
+  copyImageAt(x: number, y: number): Promise<boolean>;
   /** Calls `listener` whenever the window enters or leaves full screen; returns a function that stops it. */
   onFullScreenChanged(listener: (fullScreen: boolean) => void): () => void;
   /**

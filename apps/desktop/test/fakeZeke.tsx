@@ -505,6 +505,7 @@ export type MessageFileCallRecord =
       readonly fileId: string;
     }
   | { readonly name: "readMessagePdf"; readonly place: MessageFilePlaceView }
+  | { readonly name: "copyImageAt"; readonly x: number; readonly y: number }
   | {
       readonly name: "pdfOpenFailed";
       readonly accountId: string;
@@ -618,6 +619,8 @@ export function stubZeke(
       messageFiles?: MessageFilesViewEncoded;
       /** What `readMessagePdf` answers; `unavailable` by default. */
       readMessagePdf?: ZekeApi["readMessagePdf"];
+      /** What `copyImageAt` answers; that it copied by default. */
+      copyImageAt?: ZekeApi["copyImageAt"];
       titleBar?: TitleBar;
       /** The sidebar's width when the window opened; 300 by default. */
       sidebarWidth?: number;
@@ -1453,6 +1456,10 @@ export function stubZeke(
     readMessagePdf: (place) => {
       messageFileCalls.push({ name: "readMessagePdf", place });
       return options.readMessagePdf?.(place) ?? Promise.resolve({ status: "unavailable" });
+    },
+    copyImageAt: (x, y) => {
+      messageFileCalls.push({ name: "copyImageAt", x, y });
+      return options.copyImageAt?.(x, y) ?? Promise.resolve(true);
     },
     pdfOpenFailed: (accountId, fileId, reason) => {
       messageFileCalls.push({ name: "pdfOpenFailed", accountId, fileId, reason });

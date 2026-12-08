@@ -172,11 +172,16 @@
   --video-scrim-hover: rgb(25 24 22 / 0.86);
   --video-bar: rgb(25 24 22 / 0.82);
   /*
-   * The stage behind the PDF reader's pages (pdf-reader.tsx), a step
-   * darker than the dark theme's background so a white page stands out.
-   * The reader is dark in both themes, so .dark keeps it.
+   * The charcoal theater behind a picture opened large (image-viewer.tsx),
+   * a step darker than the dark theme's background. The large view is
+   * dark in both themes, so .dark keeps it.
    */
   --reader-stage: #141311;
+  /*
+   * The warm paper stage behind the PDF reader's white pages
+   * (pdf-reader.tsx), which follows the app's theme.
+   */
+  --pdf-stage: #eceae5;
   /*
    * The part of a sound played (message-audio.tsx), its seek bar's fill
    * and thumb: the logo's clay in light; in dark the lighter clay of
@@ -255,6 +260,7 @@
   --message-hover: #2b2724;
   --pressed: #34312f;
   --media-played: var(--mention);
+  --pdf-stage: #191816;
   --onboarding-canvas: #191816;
   --onboarding-surface: #22211f;
   --onboarding-border: #2e2c2a;
@@ -285,6 +291,7 @@
   --color-video-scrim-hover: var(--video-scrim-hover);
   --color-video-bar: var(--video-bar);
   --color-reader-stage: var(--reader-stage);
+  --color-pdf-stage: var(--pdf-stage);
   --color-media-played: var(--media-played);
   --color-onboarding-canvas: var(--onboarding-canvas);
   --color-onboarding-surface: var(--onboarding-surface);

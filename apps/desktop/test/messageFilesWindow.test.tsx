@@ -358,18 +358,20 @@ describe("the large view", () => {
     await user.click(within(list).getByRole("button", { name: "Open site-front.jpg" }));
     const viewer = await screen.findByRole("dialog", { name: "site-front.jpg" });
     expect(
-      within(viewer).getByText(`Grace Hopper in #general · today at ${time} · 2 of 3`),
+      within(viewer).getByText(`Grace Hopper in #general · today at ${time} · 1200 × 800 · 120 KB`),
     ).toBeTruthy();
+    expect(within(viewer).getByText("2 of 3 images in message")).toBeTruthy();
     const large = within(viewer).getByRole<HTMLImageElement>("img", { name: "site-front.jpg" });
     expect(large.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-2"), "image"));
     expect(large.getAttribute("draggable")).toBe("false");
-    // Its preview shows scaled up while it loads.
+    // Its preview shows scaled up on the stage while it loads.
+    const stage = viewer.querySelector("[data-lightbox-stage]")!;
     expect(
-      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
+      stage.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
     ).not.toBeNull();
     fireEvent.load(large);
     expect(
-      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
+      stage.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
     ).toBeNull();
   });
 
@@ -391,7 +393,9 @@ describe("the large view", () => {
     ]);
     await user.click(within(await mainList()).getByRole("button", { name: "Open board.jpg" }));
     const viewer = await screen.findByRole("dialog", { name: "board.jpg" });
-    expect(within(viewer).getByText(`Dana Okafor in #general · today at ${time}`)).toBeTruthy();
+    expect(
+      within(viewer).getByText(`Dana Okafor in #general · today at ${time} · 1200 × 800 · 120 KB`),
+    ).toBeTruthy();
   });
 
   it("streams a picture with no preview once: a spinner stands in, never the tile's address", async () => {
@@ -416,7 +420,7 @@ describe("the large view", () => {
     await screen.findByRole("dialog", { name: "site-front.jpg" });
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("dialog", { name: "three.jpg" })).toBeTruthy();
-    expect(screen.getByText(`Grace Hopper in #general · today at ${time} · 3 of 3`)).toBeTruthy();
+    expect(screen.getByText("3 of 3 images in message")).toBeTruthy();
     // From the last back to the first.
     await user.click(screen.getByRole("button", { name: "Next picture" }));
     expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
@@ -426,13 +430,16 @@ describe("the large view", () => {
     expect(screen.getByRole("dialog", { name: "site-front.jpg" })).toBeTruthy();
   });
 
-  it("says no 'N of M' and offers no arrows for a message of one picture", async () => {
+  it("says no 'N of M' and offers no arrows or filmstrip for a message of one picture", async () => {
     const user = userEvent.setup();
     renderFiles([message("m-1", "One", { files: [photo("f-1", "only.jpg")] })]);
     await user.click(within(await mainList()).getByRole("button", { name: "Open only.jpg" }));
     const viewer = await screen.findByRole("dialog", { name: "only.jpg" });
-    expect(within(viewer).getByText(`Grace Hopper in #general · today at ${time}`)).toBeTruthy();
+    expect(
+      within(viewer).getByText(`Grace Hopper in #general · today at ${time} · 1200 × 800 · 120 KB`),
+    ).toBeTruthy();
     expect(within(viewer).queryByRole("button", { name: "Next picture" })).toBeNull();
+    expect(within(viewer).queryByRole("list", { name: "Images in message" })).toBeNull();
   });
 
   it("closes on Escape and gives the focus back to the picture pressed", async () => {
@@ -472,7 +479,7 @@ describe("the large view", () => {
     const zeke = renderFiles([three]);
     await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
     const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
-    await user.click(within(viewer).getByRole("button", { name: "Download" }));
+    await user.click(within(viewer).getByRole("button", { name: "Save" }));
     expect(zeke.messageFileCalls).toContainEqual({
       name: "downloadMessageFile",
       place: placeOf("m-1", "f-1"),
@@ -512,13 +519,16 @@ describe("the large view", () => {
     ]);
     await user.click(within(await mainList()).getByRole("button", { name: "Open huge.jpg" }));
     const viewer = await screen.findByRole("dialog", { name: "huge.jpg" });
+    // The stage's pictures, not the filmstrip's.
     const shown = () =>
-      Array.from(viewer.querySelectorAll("img"), (img) => img.getAttribute("src"));
+      Array.from(viewer.querySelectorAll("[data-lightbox-stage] img"), (img) =>
+        img.getAttribute("src"),
+      );
     expect(
       within(viewer).getByText("This picture is too large to show. Download it instead."),
     ).toBeTruthy();
     expect(shown()).toEqual([messageFileUrl(placeOf("m-1", "f-1"), "preview")]);
-    await user.click(within(viewer).getByRole("button", { name: "Download" }));
+    await user.click(within(viewer).getByRole("button", { name: "Save" }));
     expect(zeke.messageFileCalls).toContainEqual({
       name: "downloadMessageFile",
       place: placeOf("m-1", "f-1"),
@@ -546,7 +556,7 @@ describe("the large view", () => {
       within(viewer).getByText("This picture is too large to show. Download it instead."),
     ).toBeTruthy();
     expect(within(viewer).queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(within(viewer).getByRole("button", { name: "Download" })).toBeTruthy();
+    expect(within(viewer).getByRole("button", { name: "Save" })).toBeTruthy();
   });
 
   it("moves on from a picture no longer available, and closes when none is left", async () => {
@@ -564,7 +574,7 @@ describe("the large view", () => {
       );
     gone("f-1");
     const viewer = screen.getByRole("dialog", { name: "site-front.jpg" });
-    expect(within(viewer).getByText(/· 2 of 3$/)).toBeTruthy();
+    expect(within(viewer).getByText("2 of 3 images in message")).toBeTruthy();
     // The arrows skip a picture that is gone.
     gone("f-1", "f-3");
     await user.click(within(viewer).getByRole("button", { name: "Next picture" }));
@@ -1874,7 +1884,7 @@ describe("PDFs in a saved message", () => {
     await user.click(within(list).getByRole("button", { name: "Download notes.pdf" }));
     await user.click(within(list).getByRole("button", { name: "Open notes.pdf" }));
     const reader = await screen.findByRole("dialog", { name: "notes.pdf" });
-    await user.click(within(reader).getByRole("button", { name: "Download" }));
+    await user.click(within(reader).getByRole("button", { name: "Save" }));
     expect(zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile")).toEqual([
       { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },
       { name: "downloadMessageFile", place: placeOf("m-1", "f-1") },

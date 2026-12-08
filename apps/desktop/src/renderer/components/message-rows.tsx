@@ -981,6 +981,7 @@ const MessageRow = memo(function MessageRow({
               filesKey={filesKey}
               slackFilesKey={slackFilesKey}
               messageId={messageId}
+              authorId={authorId}
               // Someone only in Slack has no member: their Slack name.
               authorName={authorName ?? slackAuthor?.name ?? null}
               sentAt={sentAt}
