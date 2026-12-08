@@ -74,7 +74,7 @@ Iterate with targeted `pnpm --filter <pkg> exec vitest run <file>` and `pnpm typ
 ## Pull requests and workflow
 
 - Work on a feature branch named `feat/<short-name>` and open a PR targeting `main` (or stack branches with `gh stack`). Never push directly to `main`, and never merge, deploy, or tag a release without explicit user authorization.
-- Before pushing code changes, run `pnpm check` and the required correctness/security and code-quality reviews; resolve confirmed findings and re-check. Markdown-only changes, dependency/lockfile bumps, and desktop release-bump PRs (`apps/desktop/package.json` version bump + `release-notes/<version>.md`, opened with `--label release`) skip code and Greptile reviews (configured in `greptile.json`).
+- Before pushing code changes, run `pnpm check` and the required correctness/security and code-quality reviews; resolve confirmed findings and re-check. Markdown-only changes and dependency/lockfile bumps skip code review (add `--label skip-review` or `[skip-review]` to skip Greptile too). Desktop release-bump PRs (`apps/desktop/package.json` version bump + `release-notes/<version>.md`, titled `release(desktop): ...` with `--label release`) skip both code and Greptile reviews (configured in `greptile.json`).
 - Keep PRs small, typed, and compiling. Explain user-visible results clearly; never commit screenshots, binaries, plans, handoffs, or scratch files.
 
 ## Documentation
