@@ -2,6 +2,7 @@ import type { ReleaseNotesViewEncoded } from "@zeke/shared";
 import { useEffect, useId } from "react";
 import { formatCalendarDay } from "../lib/days.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
+import { cn } from "../lib/utils.ts";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -22,9 +23,9 @@ export function releaseOf(view: ReleaseNotesViewEncoded | undefined, version: st
 }
 
 /** A list of bullets, each one line of text. */
-function Bullets({ items }: { items: ReadonlyArray<string> }) {
+function Bullets({ items, className }: { items: ReadonlyArray<string>; className?: string }) {
   return (
-    <ul className="flex list-disc flex-col gap-1 pl-5 text-sm/[22px]">
+    <ul className={cn("flex list-disc flex-col gap-1 pl-5 text-sm/[22px]", className)}>
       {items.map((item, index) => (
         // The same text can come twice, and the list never reorders: the place is the key.
         <li key={index}>{item}</li>
@@ -34,17 +35,21 @@ function Bullets({ items }: { items: ReadonlyArray<string> }) {
 }
 
 /**
- * The first three changes of `release`, under "What's new", for the
- * Updates card of an update ready or available.
+ * The first three changes of `release`, under "What's new in 0.2.0", for
+ * the Updates card of an update ready or available: below a hairline,
+ * across the card's width.
  */
 export function WhatsNew({ release }: { release: Release }) {
   const labelId = useId();
   return (
-    <section aria-labelledby={labelId} className="flex flex-col gap-1">
-      <h3 id={labelId} className="text-[13px]/[18px] font-medium">
-        What's new
+    <section aria-labelledby={labelId} className="flex flex-col gap-1.5 border-t pt-3">
+      <h3
+        id={labelId}
+        className="text-[11px]/[14px] font-semibold tracking-[0.04em] text-muted-foreground uppercase"
+      >
+        What's new in {release.version}
       </h3>
-      <Bullets items={release.changes.slice(0, 3)} />
+      <Bullets items={release.changes.slice(0, 3)} className="gap-0.5 text-[13px]/5" />
     </section>
   );
 }
@@ -67,7 +72,7 @@ function ReleaseEntry({
       <Badge variant="muted">Installed</Badge>
     ) : null;
   return (
-    <li>
+    <li className="py-6 first:pt-0 last:pb-0">
       <article aria-labelledby={titleId} className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
           <h2 id={titleId} className="font-display text-[18px]/6 font-bold">
@@ -152,7 +157,7 @@ export function ReleaseNotesList({
           </div>
         ) : null}
       </div>
-      <ol aria-label="Releases" className="flex flex-col gap-8">
+      <ol aria-label="Releases" className="flex flex-col divide-y">
         {view.releases.map((release) => (
           <ReleaseEntry
             key={release.version}

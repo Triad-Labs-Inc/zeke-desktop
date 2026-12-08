@@ -1,6 +1,5 @@
-import type { HealthReportEncoded } from "@zeke/shared";
 import { ActivityIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type HealthReportState, useHealthReport } from "../lib/useHealthReport.ts";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -13,28 +12,13 @@ import {
 } from "./ui/dialog.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
-/** Asks the main process for its HealthReport; logs and returns "failed" if that fails. */
-async function fetchHealthReport(): Promise<HealthReportEncoded | "failed"> {
-  try {
-    return await window.zeke.getHealthReport();
-  } catch (error) {
-    console.error("Could not get the health report", error);
-    return "failed";
-  }
-}
-
 /**
  * The rail's App status button and its dialog. It shows the main process's
  * health report, proof that the window reaches the main process. The button
  * stays plain unless the report failed.
  */
 export function AppStatus() {
-  const [report, setReport] = useState<HealthReportEncoded | "failed">();
-
-  useEffect(() => {
-    void fetchHealthReport().then(setReport);
-  }, []);
-
+  const { report, recheck } = useHealthReport();
   const failed = report === "failed";
 
   return (
@@ -78,11 +62,7 @@ export function AppStatus() {
 
         <DialogFooter>
           {/* Returning the promise keeps the button pending (data-pending) until it settles. */}
-          <Button
-            variant="outline"
-            pendingAnnouncement="Checking"
-            onClick={async () => setReport(await fetchHealthReport())}
-          >
+          <Button variant="outline" pendingAnnouncement="Checking" onClick={recheck}>
             Check again
           </Button>
         </DialogFooter>
@@ -91,7 +71,7 @@ export function AppStatus() {
   );
 }
 
-function HealthReportDetails({ report }: { report: HealthReportEncoded | "failed" | undefined }) {
+function HealthReportDetails({ report }: { report: HealthReportState }) {
   if (report === undefined) {
     return <p>Checking…</p>;
   }

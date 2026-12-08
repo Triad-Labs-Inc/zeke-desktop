@@ -14,6 +14,8 @@ const statusDotVariants = cva("inline-block size-[7px] shrink-0 rounded-full", {
       working: "bg-clay",
       // Something that needs the person: a connection to make again.
       attention: "bg-destructive",
+      // Nothing known yet, such as updates not checked.
+      quiet: "bg-border-strong",
     },
   },
   defaultVariants: {

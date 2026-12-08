@@ -87,7 +87,7 @@ describe("What's new on the Updates card", () => {
     // Found, not read at once: the updates view and the notes reach the page
     // a moment after it opens on a busy machine.
     const card = await within(page).findByRole("region", { name: "Zeke 0.2.0 is ready" });
-    const whatsNew = await within(card).findByRole("region", { name: "What's new" });
+    const whatsNew = await within(card).findByRole("region", { name: "What's new in 0.2.0" });
     expect(
       within(whatsNew)
         .getAllByRole("listitem")
@@ -104,7 +104,7 @@ describe("What's new on the Updates card", () => {
     });
     const page = await openUpdates(zeke);
     const card = within(page).getByRole("region", { name: "Zeke 0.2.0 is available" });
-    expect(within(card).getByRole("region", { name: "What's new" })).toBeTruthy();
+    expect(within(card).getByRole("region", { name: "What's new in 0.2.0" })).toBeTruthy();
   });
 
   it("shows nothing in its place while the notes are not known", async () => {
@@ -116,11 +116,11 @@ describe("What's new on the Updates card", () => {
     });
     const page = await openUpdates(zeke);
     const card = within(page).getByRole("region", { name: "Zeke 0.2.0 is ready" });
-    expect(within(card).queryByRole("region", { name: "What's new" })).toBeNull();
+    expect(within(card).queryByRole("region", { name: "What's new in 0.2.0" })).toBeNull();
     expect(within(card).queryByText(/Loading/)).toBeNull();
 
     act(() => zeke.pushReleaseNotes(readyNotes));
-    expect(await within(card).findByRole("region", { name: "What's new" })).toBeTruthy();
+    expect(await within(card).findByRole("region", { name: "What's new in 0.2.0" })).toBeTruthy();
   });
 });
 
