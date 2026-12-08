@@ -15,7 +15,12 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import {
+  type ChannelAccess,
+  ChannelArchived,
+  lockChannel,
+  type NoChannelAccess,
+} from "./channels.ts";
 import { lockChannelRow } from "./channelRowLock.ts";
 import {
   type ChannelMessage,
@@ -218,6 +223,7 @@ export const setLinkPreviewRemoved = (
   LinkPreviewsSet,
   | NotAWorkspaceMember
   | NoChannelAccess
+  | ChannelArchived
   | LinkPreviewMessageNotFound
   | LinkPreviewNotRemovable
   | WorkspaceRoleNotAllowed
@@ -228,7 +234,7 @@ export const setLinkPreviewRemoved = (
     const drizzle = drizzleOf(yield* Database);
     const change = yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor } = yield* lockChannel(tx, access, []);
+        const { actor, channel } = yield* lockChannel(tx, access, []);
         if (!uuidShape.test(input.messageId)) {
           return yield* new LinkPreviewMessageNotFound();
         }
@@ -257,15 +263,22 @@ export const setLinkPreviewRemoved = (
         }
         const isAuthor = row.authorUserId === actor.userId;
         const fromSlack = row.slackAuthorId !== null;
-        if (!canRemoveLinkPreview({ isAuthor, isInChannel: actor.isInChannel, fromSlack })) {
-          // Why, in the order the rule reads it: Slack's, someone else's, or
-          // an author who may no longer post there.
+        if (
+          !canRemoveLinkPreview({
+            isAuthor,
+            isInChannel: actor.isInChannel,
+            isArchived: channel.isArchived,
+            fromSlack,
+          })
+        ) {
+          // Why, in the order the rule reads it: Slack's, someone else's, an
+          // archived channel, or an author who may no longer post there.
           if (fromSlack || !isAuthor) {
             return yield* new LinkPreviewNotRemovable({
               reason: fromSlack ? "from-slack" : "not-author",
             });
           }
-          return yield* new WorkspaceRoleNotAllowed();
+          return yield* channel.isArchived ? new ChannelArchived() : new WorkspaceRoleNotAllowed();
         }
         const before = storedLinkPreviewsOfRow(row.linkPreviews) ?? [];
         const after = before.map((preview): StoredLinkPreview => {

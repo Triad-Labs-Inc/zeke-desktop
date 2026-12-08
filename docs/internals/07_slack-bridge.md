@@ -29,6 +29,10 @@ workspace, both ways. Never call the Slack app "Zeke" (to avoid confusion with t
   (respecting workspace/channel `Keep messages` retention and Slack's non-Marketplace slow tier),
   while `slackLiveQueue` handles live events after it. Merge-by-time `position` interleaves copied
   history cleanly with existing Zeke messages.
+- **Archived Zeke channels are never linked:** An archived channel is read-only, so archiving one
+  with an active link is refused (stop the sync first) and an archived one is never linked. Both
+  checks run under the channel row lock, which linking takes first too. `findLinkedChannel` and
+  `lockLinkedWithAuthors` also skip an archived channel, so nothing from Slack lands in one.
 - **Channel ID changes:** Slack Connect can change a channel's ID (`channel_id_changed`); foreign
   keys on `slack_channels(workspace_id, slack_channel_id)` use `ON UPDATE CASCADE`.
 - **Auto-sync (`slackAutoSync.ts`):** On by default for new public channels and channels the

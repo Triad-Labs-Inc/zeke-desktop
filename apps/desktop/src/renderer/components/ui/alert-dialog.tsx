@@ -7,7 +7,7 @@ import {
   AlertDialogTitle as AlertDialogTitlePrimitive,
   AlertDialogTrigger as AlertDialogTriggerPrimitive,
 } from "@ui-sdk/react/alert-dialog";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 import { cn } from "../../lib/utils.ts";
 import { buttonVariants } from "./button.tsx";
 
@@ -17,8 +17,33 @@ import { buttonVariants } from "./button.tsx";
 // Unlike Dialog, it has the alertdialog role, a press outside does not close
 // it, and it opens with focus on its first button, Cancel.
 
-function AlertDialog(props: ComponentProps<typeof AlertDialogPrimitive>) {
-  return <AlertDialogPrimitive {...props} />;
+function AlertDialog({ onOpenChange, ...props }: ComponentProps<typeof AlertDialogPrimitive>) {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  if (onOpenChange === undefined) {
+    return <AlertDialogPrimitive {...props} />;
+  }
+  // A pending AlertDialogAction can settle after its parent unmounts (for
+  // instance, an archive or leave whose live update removes the view first).
+  // Cancelling the close request keeps ui-sdk's controlled-open check from
+  // warning on the unmounted dialog.
+  return (
+    <AlertDialogPrimitive
+      {...props}
+      onOpenChange={(open, details) => {
+        if (!mounted.current) {
+          details.cancel();
+          return;
+        }
+        onOpenChange(open, details);
+      }}
+    />
+  );
 }
 
 function AlertDialogTrigger(props: ComponentProps<typeof AlertDialogTriggerPrimitive>) {

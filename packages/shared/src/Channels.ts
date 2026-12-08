@@ -25,6 +25,22 @@ export const publicChannelsPath = (workspaceId: string) =>
 export const channelPath = (workspaceId: string, channelId: string) =>
   `${workspaceChannelsPath(workspaceId)}/${encodeURIComponent(channelId)}`;
 
+/**
+ * A channel's description: `PUT` with {@link SetChannelDescriptionRequest},
+ * answered with the changed `Channel`. Whoever runs the channel may
+ * (`canEditChannelDescription`), never in an archived one.
+ */
+export const channelDescriptionPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/description`;
+
+/**
+ * Whether a channel is archived: `PUT` with {@link SetChannelArchivedRequest},
+ * answered with the changed `Channel` (`canArchiveChannel`,
+ * `canUnarchiveChannel`). "general" is never archived.
+ */
+export const channelArchivePath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/archive`;
+
 /** Where the signed-in person joins a public channel: `POST`. */
 export const joinChannelPath = (workspaceId: string, channelId: string) =>
   `${channelPath(workspaceId, channelId)}/join`;
@@ -73,6 +89,8 @@ export const ChannelName = Schema.String.check(
  */
 export const ChannelDescription = Schema.Trim.check(
   Schema.isMaxLength(channelDescriptionMaxLength),
+  // Postgres cannot store a NUL.
+  Schema.makeFilter((value: string) => (value.includes("\u0000") ? "No NUL." : undefined)),
 );
 
 /**
@@ -420,6 +438,21 @@ export const RenameChannelRequest = Schema.Struct({ name: ChannelName });
 
 export type RenameChannelRequest = typeof RenameChannelRequest.Type;
 
+/**
+ * The JSON body of `PUT …/channels/<channelId>/description`: the new
+ * description, trimmed, blank or `null` for none.
+ */
+export const SetChannelDescriptionRequest = Schema.Struct({
+  description: Schema.NullOr(ChannelDescription),
+});
+
+export type SetChannelDescriptionRequest = typeof SetChannelDescriptionRequest.Type;
+
+/** The JSON body of `PUT …/channels/<channelId>/archive`. */
+export const SetChannelArchivedRequest = Schema.Struct({ archived: Schema.Boolean });
+
+export type SetChannelArchivedRequest = typeof SetChannelArchivedRequest.Type;
+
 /** The JSON body of `PUT …/channels/<channelId>/favorite`. Other fields are ignored. */
 export const SetChannelFavoriteRequest = Schema.Struct({ favorite: Schema.Boolean });
 
@@ -473,3 +506,13 @@ export class ConversationPersonGone extends Schema.TaggedError<
   ConversationPersonGone,
   { readonly brand: unique symbol }
 >()("ConversationPersonGone", { message: Schema.String }) {}
+
+/**
+ * A message write in an archived channel (post, edit, or reaction). The
+ * server answers 403, a tag of its own so the desktop app tells it from
+ * "join this channel" (`WorkspaceActionNotAllowed`) by the answer alone.
+ */
+export class ChannelArchived extends Schema.TaggedError<
+  ChannelArchived,
+  { readonly brand: unique symbol }
+>()("ChannelArchived", { message: Schema.String }) {}

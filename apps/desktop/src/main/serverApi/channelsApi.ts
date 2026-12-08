@@ -2,6 +2,8 @@ import {
   AddChannelMemberRequest,
   AddConversationPeopleRequest,
   Channel,
+  channelArchivePath,
+  channelDescriptionPath,
   ChannelFavoriteSaved,
   channelFavoritePath,
   ChannelList,
@@ -28,6 +30,8 @@ import {
   PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
+  SetChannelArchivedRequest,
+  SetChannelDescriptionRequest,
   SetChannelFavoriteRequest,
   SetChannelNotifyRequest,
   StartConversationRequest,
@@ -50,6 +54,8 @@ const decodePublicChannelList = Schema.decodeUnknownEffect(PublicChannelList);
 const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
+const encodeSetChannelDescription = Schema.encodeEffect(SetChannelDescriptionRequest);
+const encodeSetChannelArchived = Schema.encodeEffect(SetChannelArchivedRequest);
 const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeChannelNotifySaved = Schema.decodeUnknownEffect(ChannelNotifySaved);
 const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
@@ -85,6 +91,22 @@ export interface ChannelsApi {
     workspaceId: string,
     channelId: string,
     name: string,
+  ): Effect.Effect<Channel, ChannelsCallFailure>;
+
+  /** Sets a channel's description (`null` for none), at `PUT …/channels/<channelId>/description`. */
+  setChannelDescription(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+    description: string | null,
+  ): Effect.Effect<Channel, ChannelsCallFailure>;
+
+  /** Archives a channel or brings it back, at `PUT …/channels/<channelId>/archive`. */
+  setChannelArchived(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+    archived: boolean,
   ): Effect.Effect<Channel, ChannelsCallFailure>;
 
   /**
@@ -246,6 +268,28 @@ export const makeChannelsApi = ({ sendReadingRefusals }: ServerApiTransport): Ch
         channelPath(workspaceId, channelId),
         jsonRequest("PATCH", body, bearer(token)),
         [noSuchWorkspace, noSuchChannel, nameTaken],
+        decodeChannel,
+      );
+    }),
+
+  setChannelDescription: (token, workspaceId, channelId, description) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetChannelDescription({ description }));
+      return yield* sendReadingRefusals(
+        channelDescriptionPath(workspaceId, channelId),
+        jsonRequest("PUT", body, bearer(token)),
+        [noSuchWorkspace, noSuchChannel],
+        decodeChannel,
+      );
+    }),
+
+  setChannelArchived: (token, workspaceId, channelId, archived) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetChannelArchived({ archived }));
+      return yield* sendReadingRefusals(
+        channelArchivePath(workspaceId, channelId),
+        jsonRequest("PUT", body, bearer(token)),
+        [noSuchWorkspace, noSuchChannel],
         decodeChannel,
       );
     }),

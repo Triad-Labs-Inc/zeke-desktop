@@ -1,4 +1,5 @@
 import type {
+  ChannelArchived,
   ChannelNameTaken,
   ChannelNotFound,
   ConversationPersonGone,
@@ -191,6 +192,7 @@ export type ChannelsCallFailure =
  */
 export type SendMessageFailure =
   | ChannelsCallFailure
+  | ChannelArchived
   | ConversationPersonGone
   | MessageNotFound
   | ReplyNotAllowed
@@ -305,6 +307,7 @@ export interface FileBody {
  */
 export type EditMessageFailure =
   | ChannelsCallFailure
+  | ChannelArchived
   | ConversationPersonGone
   | MessageNotFound
   | SlackAccountNeeded
@@ -326,6 +329,7 @@ export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound | Slack
  */
 export type SetReactionFailure =
   | ChannelsCallFailure
+  | ChannelArchived
   | ConversationPersonGone
   | MessageNotFound
   | TooManyReactions
@@ -338,7 +342,7 @@ export type SetReactionFailure =
  * `linkPreviewRefusals` for a message not theirs, from Slack, or not
  * text), and a message that is not a message of the channel (any more).
  */
-export type LinkPreviewChangeFailure = ChannelsCallFailure | MessageNotFound;
+export type LinkPreviewChangeFailure = ChannelsCallFailure | ChannelArchived | MessageNotFound;
 
 /**
  * Every way reading a preview's picture can fail: a file read's failures,

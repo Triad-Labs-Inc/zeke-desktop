@@ -11,7 +11,12 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import {
+  type ChannelAccess,
+  ChannelArchived,
+  lockChannel,
+  type NoChannelAccess,
+} from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { type ChannelMessage, selectMessages, toChannelMessage } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
@@ -366,6 +371,7 @@ export const setReaction = (
   ReactionSet,
   | NotAWorkspaceMember
   | NoChannelAccess
+  | ChannelArchived
   | ReactedMessageNotFound
   | MessageNotReactable
   | WorkspaceRoleNotAllowed
@@ -395,7 +401,10 @@ export const setReaction = (
         if (facts.kind !== "text") {
           return yield* new MessageNotReactable({ reason: "not-text" });
         }
-        if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
+        if (channel.isArchived) {
+          return yield* new ChannelArchived();
+        }
+        if (!canPostInChannel({ isInChannel: actor.isInChannel, isArchived: channel.isArchived })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });

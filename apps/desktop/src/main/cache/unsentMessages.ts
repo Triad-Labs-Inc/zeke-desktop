@@ -31,6 +31,7 @@ export type UnsentStatus = "waiting" | "not-sent";
  * sentence for people.
  *
  * - `not-in-channel`: 403, the person is not in the channel.
+ * - `archived`: 403, the channel is archived and read-only.
  * - `invalid`: 400, the server refused the text.
  * - `gone`: the channel or the workspace is gone for the person (a 404 to
  *   its send, or the server said so another way: see {@link withGone}).
@@ -62,6 +63,7 @@ export type UnsentStatus = "waiting" | "not-sent";
  */
 export type UnsentProblem =
   | "not-in-channel"
+  | "archived"
   | "invalid"
   | "gone"
   | "was-gone"
@@ -75,6 +77,7 @@ export type UnsentProblem =
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
+  "archived",
   "invalid",
   "gone",
   "was-gone",
@@ -332,10 +335,10 @@ export const withWorkspaceList = (
  * not lost, so a waiting one is sent by itself, which brings the
  * conversation back. The same list when nothing changes.
  *
- * One exception: a message refused with `not-in-channel` stays as it is.
- * That 403 said the person can still see its channel (a public one they
- * are not in, which no list of theirs names), so it shows there, with
- * Join; a 404 for that channel later makes it gone ({@link withGone}).
+ * Two exceptions: a message refused with `not-in-channel` or `archived`
+ * stays as it is. Those 403s said the person can still see its channel (a
+ * public one they are not in, or an archived channel hidden from the active
+ * list); a 404 for that channel later makes it gone ({@link withGone}).
  */
 export const withChannelList = (
   queue: ReadonlyArray<UnsentMessage>,
@@ -348,7 +351,9 @@ export const withChannelList = (
       return entry;
     }
     if (!channelIds.has(entry.channelId)) {
-      return entry.problem === "not-in-channel" ? entry : markedGone(entry);
+      return entry.problem === "not-in-channel" || entry.problem === "archived"
+        ? entry
+        : markedGone(entry);
     }
     return isGone(entry) ? { ...entry, problem: "was-gone" } : entry;
   };

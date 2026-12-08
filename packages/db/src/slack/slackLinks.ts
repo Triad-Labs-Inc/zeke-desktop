@@ -15,6 +15,7 @@ import {
 } from "../Database.ts";
 import {
   type ChannelAccess,
+  ChannelArchived,
   ChannelNameInUse,
   findChannelAccess,
   lockChannel,
@@ -641,6 +642,7 @@ export const linkSlackChannel = (
   | SlackLinkTaken
   | SlackLinkNotPrivate
   | SlackLinkNotPublic
+  | ChannelArchived
   | ChannelNameInUse
   | DatabaseError,
   Database
@@ -660,7 +662,8 @@ export const linkSlackChannel = (
 /**
  * Inside a link to an existing channel's transaction: the channel row
  * locked with the member's (`lockChannel`), an owner's or admin's role
- * checked locked, then the Slack lock and the Slack channel as it is now
+ * checked locked, the channel not archived ({@link ChannelArchived}),
+ * then the Slack lock and the Slack channel as it is now
  * (`lockedSlackChannel`), and the one rule of a link to an existing
  * channel ({@link existingLinkRefusal}; `sameVisibility` for auto-sync's
  * "Link to it"), each refusal its error here. Answers what the link needs.
@@ -676,6 +679,10 @@ export const lockForExistingLink = (
     const { actor, channel } = yield* lockChannel(tx, access, []);
     if (!canManageSlack(actor.role)) {
       return yield* new WorkspaceRoleNotAllowed();
+    }
+    // Read-only while archived: Slack's messages would land in it.
+    if (channel.isArchived) {
+      return yield* new ChannelArchived();
     }
     yield* lockSlackOf(tx, member.workspaceId);
     const slackChannel = yield* lockedSlackChannel(
@@ -1550,6 +1557,8 @@ export const findLinkedChannel = (input: {
         and(
           eq(channels.id, slackLinks.channelId),
           eq(channels.workspaceId, slackLinks.workspaceId),
+          // An archived channel is read-only: it receives nothing.
+          isNull(channels.archivedAt),
         ),
       )
       .where(
@@ -1626,6 +1635,8 @@ export const findLinkedChannelOfLink = (
         and(
           eq(channels.id, slackLinks.channelId),
           eq(channels.workspaceId, slackLinks.workspaceId),
+          // An archived channel is read-only: its copy stops as unlinked.
+          isNull(channels.archivedAt),
         ),
       )
       .leftJoin(

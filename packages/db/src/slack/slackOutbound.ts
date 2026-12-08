@@ -12,7 +12,12 @@ import {
   toDatabaseError,
 } from "../Database.ts";
 import { lockChannelRow, stampMessage } from "../channelRowLock.ts";
-import { type ChannelAccess, type ChannelScope, lockChannel } from "../channels.ts";
+import {
+  type ChannelAccess,
+  ChannelArchived,
+  type ChannelScope,
+  lockChannel,
+} from "../channels.ts";
 import {
   type ChannelVisibility,
   channels,
@@ -2125,8 +2130,9 @@ export interface SlackJobsRetried {
  * Try again, for the person's own jobs of message `messageId` that failed:
  * each is queued again from its first attempt, and the message takes the
  * channel's next change, so their app reads the line gone. In one
- * transaction after `lockChannel`, only in a channel still synced with
- * Slack, and only for someone who can write there now: their own account
+ * transaction after `lockChannel`, never in an archived channel
+ * ({@link ChannelArchived}), only in a channel still synced with Slack,
+ * and only for someone who can write there now: their own account
  * connected, or, with `botOn`, Zeke Sync able to post for them
  * ({@link SlackAccountNeeded} otherwise). Nothing failed: nothing
  * changes.
@@ -2161,7 +2167,10 @@ export const retrySlackJobs = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor } = yield* lockChannel(tx, access, []);
+        const { actor, channel } = yield* lockChannel(tx, access, []);
+        if (channel.isArchived) {
+          return yield* new ChannelArchived();
+        }
         const sync = yield* slackSyncOf(tx, access, { botOn: input.botOn === true });
         if (sync === undefined) {
           return none;
@@ -2171,7 +2180,10 @@ export const retrySlackJobs = (
         }
         // Someone who may no longer post here takes back only their deletes,
         // as a delete needs no right to post.
-        const mayPost = canPostInChannel({ isInChannel: actor.isInChannel });
+        const mayPost = canPostInChannel({
+          isInChannel: actor.isInChannel,
+          isArchived: channel.isArchived,
+        });
         const mine = and(
           eq(slackOutbound.messageId, input.messageId),
           eq(slackOutbound.channelId, access.channelId),

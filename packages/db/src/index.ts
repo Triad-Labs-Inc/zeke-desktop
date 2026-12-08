@@ -91,9 +91,11 @@ export { makeAuthDatabase } from "./authDatabase.ts";
 export {
   addChannelMember,
   type ChannelAccess,
+  ChannelArchived,
   type ChannelMemberDetails,
   ChannelMemberNotFound,
   ChannelNameInUse,
+  ChannelSyncedWithSlack,
   type ChannelListOptions,
   type ChannelOfMember,
   createChannel,
@@ -107,6 +109,11 @@ export {
   removeChannelMember,
   renameChannel,
 } from "./channels.ts";
+export {
+  type ChannelDetailsChange,
+  setChannelArchived,
+  setChannelDescription,
+} from "./channelMutations.ts";
 export {
   addConversationPeople,
   type ConversationCandidateDetails,

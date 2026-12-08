@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   editBlockedReason,
   editLastOf,
+  editOffIn,
   editProblemLine,
   editsById,
   lastEditable,
@@ -16,6 +17,21 @@ describe("editBlockedReason", () => {
     assert.strictEqual(editBlockedReason("available", true), "You are offline");
     assert.strictEqual(editBlockedReason("offline", false), "You are offline");
     assert.strictEqual(editBlockedReason("unconfirmed", true), "Checking your sign-in");
+  });
+});
+
+describe("editOffIn", () => {
+  it("keeps the list's reason, else turns Edit off in an archived channel", () => {
+    assert.strictEqual(editOffIn({ archivedAt: null }, null), null);
+    assert.strictEqual(editOffIn({}, null), null);
+    assert.strictEqual(
+      editOffIn({ archivedAt: "2026-12-01T10:00:00.000Z" }, null),
+      "This channel is archived",
+    );
+    assert.strictEqual(
+      editOffIn({ archivedAt: "2026-12-01T10:00:00.000Z" }, "You are offline"),
+      "You are offline",
+    );
   });
 });
 

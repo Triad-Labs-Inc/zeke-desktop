@@ -3,6 +3,8 @@ import { Effect, Exit, Schema } from "effect";
 import {
   AddChannelMemberRequest,
   Channel,
+  channelArchivePath,
+  channelDescriptionPath,
   ChannelList,
   channelDescriptionMaxLength,
   ChannelMemberList,
@@ -22,6 +24,8 @@ import {
   PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
+  SetChannelArchivedRequest,
+  SetChannelDescriptionRequest,
   workspaceChannelsPath,
 } from "../src/index.ts";
 
@@ -142,6 +146,36 @@ describe("a channel's description", () => {
     }),
   );
 
+  it.effect("is set alone, trimmed, null for none, and never holds a NUL", () =>
+    Effect.gen(function* () {
+      const set = Schema.decodeUnknownEffect(SetChannelDescriptionRequest);
+      assert.deepStrictEqual(yield* set({ description: "  Specs  " }), { description: "Specs" });
+      assert.deepStrictEqual(yield* set({ description: null }), { description: null });
+      assert.deepStrictEqual(yield* set({ description: "   " }), { description: "" });
+      yield* fails(set({ description: "x".repeat(channelDescriptionMaxLength + 1) }));
+      yield* fails(set({ description: "a\u0000b" }));
+      yield* fails(set({}));
+      yield* fails(set({ description: 42 }));
+      yield* fails(
+        Schema.decodeUnknownEffect(CreateChannelRequest)({
+          name: "design",
+          visibility: "public",
+          description: "a\u0000b",
+        }),
+      );
+    }),
+  );
+
+  it.effect("archiving takes one boolean", () =>
+    Effect.gen(function* () {
+      const set = Schema.decodeUnknownEffect(SetChannelArchivedRequest);
+      assert.deepStrictEqual(yield* set({ archived: true }), { archived: true });
+      assert.deepStrictEqual(yield* set({ archived: false }), { archived: false });
+      yield* fails(set({ archived: "yes" }));
+      yield* fails(set({}));
+    }),
+  );
+
   it("is saved trimmed, and blank as none", () => {
     assert.strictEqual(normalizeChannelDescription(undefined), null);
     assert.strictEqual(normalizeChannelDescription(null), null);
@@ -207,6 +241,14 @@ describe("the channel paths", () => {
     assert.strictEqual(
       channelMemberPath(workspaceId, channelId, "user1"),
       `${base}/channels/${channelId}/members/user1`,
+    );
+    assert.strictEqual(
+      channelDescriptionPath(workspaceId, channelId),
+      `${base}/channels/${channelId}/description`,
+    );
+    assert.strictEqual(
+      channelArchivePath(workspaceId, channelId),
+      `${base}/channels/${channelId}/archive`,
     );
   });
 

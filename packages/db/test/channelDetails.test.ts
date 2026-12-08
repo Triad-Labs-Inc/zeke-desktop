@@ -23,8 +23,8 @@ import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 /**
  * A channel's details beside its name: its description, when it was
  * created and by whom, and whether it is archived, against the real local
- * Postgres. Nothing archives a channel yet, so the tests set `archived_at`
- * straight in the table.
+ * Postgres. These tests set `archived_at` straight in the table, to pin
+ * the date; `channelMutations.test.ts` archives through the operation.
  */
 
 const makeTeam = Effect.gen(function* () {

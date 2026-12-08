@@ -1,4 +1,5 @@
 import { canJoinChannel } from "@zeke/shared/workspacePermissions";
+import type { ReactNode } from "react";
 import { isArchivedChannel } from "../lib/channelDirectory.ts";
 import { type ConversationEntry, otherOfOneToOne } from "../lib/conversations.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
@@ -14,7 +15,8 @@ import { Button } from "./ui/button.tsx";
  * In place of the text box, for a public channel the person reads without
  * having joined it: "You are previewing #channel", with "Join #channel"
  * when they may join, pending until the main process answers. Once they
- * join, the channel is theirs and the text box replaces this.
+ * join, the channel is theirs and the text box replaces this. An archived
+ * channel shows {@link ArchivedBar} instead.
  */
 export function ReadingBar({
   entry,
@@ -25,13 +27,81 @@ export function ReadingBar({
   channel: ChannelEntry;
   channels: ChannelsController;
 }) {
-  const archived = isArchivedChannel(channel);
   const mayJoin = canJoinChannel({
     kind: "channel",
     role: entry.workspace.role,
     visibility: channel.visibility,
-    isArchived: archived,
+    isArchived: isArchivedChannel(channel),
   });
+  return (
+    <BarFrame
+      title={`You are previewing #${channel.name}`}
+      line={
+        mayJoin ? "Join this public channel to post messages, react, and get unread updates." : null
+      }
+    >
+      {mayJoin ? (
+        <Button
+          className="h-[34px] max-w-full px-4"
+          pendingAnnouncement="Joining"
+          onClick={() =>
+            channels.act(() =>
+              window.zeke.joinChannel(entry.accountId, entry.workspace.id, channel.id),
+            )
+          }
+        >
+          <span className="truncate">Join #{channel.name}</span>
+        </Button>
+      ) : null}
+    </BarFrame>
+  );
+}
+
+/**
+ * In place of the text box in an archived channel, for everyone, its
+ * people included: it is read-only. Whoever may bring it back gets
+ * Unarchive, which opens the page's confirmation (`onUnarchive`) so the
+ * dialog stays mounted while unarchiving replaces this bar with the
+ * composer.
+ */
+export function ArchivedBar({
+  channel,
+  onUnarchive,
+}: {
+  channel: ChannelEntry;
+  onUnarchive?: ((trigger: HTMLElement) => void) | undefined;
+}) {
+  return (
+    <BarFrame
+      archived
+      title={`You are viewing archived #${channel.name}`}
+      line="This channel is archived and read-only."
+    >
+      {onUnarchive === undefined ? null : (
+        <Button
+          variant="outline"
+          className="h-[34px] max-w-full px-4"
+          onClick={(event) => onUnarchive(event.currentTarget)}
+        >
+          Unarchive
+        </Button>
+      )}
+    </BarFrame>
+  );
+}
+
+/** The frame of a bar in place of the text box. */
+function BarFrame({
+  title,
+  line,
+  archived = false,
+  children,
+}: {
+  title: string;
+  line: string | null;
+  archived?: boolean;
+  children: ReactNode;
+}) {
   return (
     <div className="shrink-0 px-6 pb-7">
       {/* As tall as the empty text box (80), with the space the box keeps
@@ -39,37 +109,14 @@ export function ReadingBar({
           the other (`message-composer.tsx`). */}
       <div
         data-preview-bar=""
+        data-archived-bar={archived ? "" : undefined}
         className="flex min-h-[80px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-sidebar py-3 pr-3.5 pl-[18px]"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-[13.5px]/[18px] font-semibold wrap-anywhere">
-            {archived
-              ? `You are viewing archived #${channel.name}`
-              : `You are previewing #${channel.name}`}
-          </p>
-          {mayJoin ? (
-            <p className="text-xs/5 text-muted-foreground">
-              Join this public channel to post messages, react, and get unread updates.
-            </p>
-          ) : archived ? (
-            <p className="text-xs/5 text-muted-foreground">
-              This channel is archived and read-only.
-            </p>
-          ) : null}
+          <p className="text-[13.5px]/[18px] font-semibold wrap-anywhere">{title}</p>
+          {line === null ? null : <p className="text-xs/5 text-muted-foreground">{line}</p>}
         </div>
-        {mayJoin ? (
-          <Button
-            className="h-[34px] max-w-full px-4"
-            pendingAnnouncement="Joining"
-            onClick={() =>
-              channels.act(() =>
-                window.zeke.joinChannel(entry.accountId, entry.workspace.id, channel.id),
-              )
-            }
-          >
-            <span className="truncate">Join #{channel.name}</span>
-          </Button>
-        ) : null}
+        {children}
       </div>
     </div>
   );

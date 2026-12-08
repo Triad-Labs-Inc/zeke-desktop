@@ -4,11 +4,14 @@ import {
   Channel,
   ChannelFavoriteSaved,
   ChannelMemberList,
+  channelDescriptionMaxLength,
   channelNameMaxLength,
   CreateChannelRequest,
   InvalidWorkspaceRequest,
   PublicChannelList,
   RenameChannelRequest,
+  SetChannelArchivedRequest,
+  SetChannelDescriptionRequest,
   SetChannelFavoriteRequest,
 } from "@zeke/shared";
 import { DateTime, Effect } from "effect";
@@ -48,6 +51,10 @@ import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tel
  *   (`PublicChannelList`, which holds no conversation). Not for guests.
  * - `PATCH channels/<channelId>` with `{ "name": … }`: answers the renamed
  *   `Channel`.
+ * - `PUT channels/<channelId>/description` with `{ "description": … }` and
+ *   `PUT channels/<channelId>/archive` with `{ "archived": true | false }`:
+ *   answer the changed `Channel`; its people reload their lists, as after
+ *   a rename.
  * - `POST channels/<channelId>/join` and `POST channels/<channelId>/leave`:
  *   answer the person's `ChannelList` after the change.
  * - `GET channels/<channelId>/members`: the people in the channel.
@@ -104,6 +111,14 @@ const invalidCreateRequest = new InvalidWorkspaceRequest({
 
 const invalidRenameRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "name": "…" } with ${nameRule}.`,
+});
+
+const invalidDescriptionRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "description": "…" } with at most ${channelDescriptionMaxLength} characters and no NUL character, or null for none.`,
+});
+
+const invalidArchiveRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "archived": true } or { "archived": false }.',
 });
 
 const invalidFavoriteRequest = new InvalidWorkspaceRequest({
@@ -167,6 +182,30 @@ const renameChannel = (rawWorkspaceId: string, rawChannelId: string) =>
     const channel = yield* (yield* Channels).rename(access, body.name);
     yield* tellChannelRenamed(access);
     return yield* encodeChannel(toChannel(channel), privateResponse);
+  });
+
+/** `PUT /api/workspaces/<id>/channels/<channelId>/description`. */
+const setChannelDescription = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(SetChannelDescriptionRequest, invalidDescriptionRequest);
+    const set = yield* (yield* Channels).setDescription(access, body.description);
+    if (set.changed) {
+      yield* tellChannelRenamed(access);
+    }
+    return yield* encodeChannel(toChannel(set.channel), privateResponse);
+  });
+
+/** `PUT /api/workspaces/<id>/channels/<channelId>/archive`. */
+const setChannelArchived = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(SetChannelArchivedRequest, invalidArchiveRequest);
+    const set = yield* (yield* Channels).setArchived(access, body.archived);
+    if (set.changed) {
+      yield* tellChannelRenamed(access);
+    }
+    return yield* encodeChannel(toChannel(set.channel), privateResponse);
   });
 
 /** `PUT /api/workspaces/<id>/channels/<channelId>/favorite`. */
@@ -292,6 +331,16 @@ export const routeChannels = (
   if (item === "favorite" && rawUserId === undefined) {
     return method === "PUT"
       ? answerFailures(setChannelFavorite(workspaceId, channelId))
+      : undefined;
+  }
+  if (item === "description" && rawUserId === undefined) {
+    return method === "PUT"
+      ? answerFailures(setChannelDescription(workspaceId, channelId))
+      : undefined;
+  }
+  if (item === "archive" && rawUserId === undefined) {
+    return method === "PUT"
+      ? answerFailures(setChannelArchived(workspaceId, channelId))
       : undefined;
   }
   if (item === "notification-setting" && rawUserId === undefined) {

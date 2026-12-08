@@ -1,4 +1,5 @@
 import {
+  type ChannelArchived,
   CreateSlackSharedChannelRequest,
   MatchSlackPersonRequest,
   messageSlackRetryPath,
@@ -52,6 +53,7 @@ import {
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { Effect, Schema } from "effect";
 import {
+  channelArchived,
   downloadingTooFast,
   nameTaken,
   noSuchChannel,
@@ -154,7 +156,7 @@ export interface SlackApi {
     workspaceId: string,
     channelId: string,
     messageId: string,
-  ): Effect.Effect<SlackSyncRetried, ChannelsCallFailure | SlackAccountNeeded>;
+  ): Effect.Effect<SlackSyncRetried, ChannelsCallFailure | ChannelArchived | SlackAccountNeeded>;
 
   /**
    * Starts reading the Slack file left in Slack at `position` of message
@@ -764,7 +766,7 @@ export const makeSlackApi = ({
     sendReadingRefusals(
       messageSlackRetryPath(workspaceId, channelId, messageId),
       bodylessJsonRequest("POST", bearer(token)),
-      [noSuchWorkspace, noSuchChannel, slackAccountNeeded],
+      [noSuchWorkspace, noSuchChannel, channelArchived, slackAccountNeeded],
       decodeSlackSyncRetried,
     ),
 });

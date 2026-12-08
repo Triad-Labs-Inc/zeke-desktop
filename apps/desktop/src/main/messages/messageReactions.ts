@@ -394,5 +394,6 @@ export const classifyReactionFailure = (failure: SetReactionFailure): ReactionFa
   if (failure instanceof ReactingTooFast) {
     return { kind: "failed", problem: "too-fast" };
   }
-  return classifyMessageChangeFailure(failure);
+  const outcome = classifyMessageChangeFailure(failure);
+  return outcome.kind === "failed" ? { kind: "failed", problem: outcome.problem } : outcome;
 };

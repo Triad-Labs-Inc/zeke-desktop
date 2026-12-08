@@ -1,4 +1,5 @@
-import { NotSignedIn, WorkspaceActionNotAllowed } from "@zeke/shared";
+import { ChannelArchived, NotSignedIn, WorkspaceActionNotAllowed } from "@zeke/shared";
+import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { Effect, Ref, Result } from "effect";
@@ -228,9 +229,11 @@ export const makeMessagesSlackActions = (deps: {
         yield* checkAccountsLater;
       }
       yield* setNotice(
-        answer.failure instanceof WorkspaceActionNotAllowed
-          ? (refusalSentence(answer.failure) ?? notices.slackRetryNotSent)
-          : notices.slackRetryNotSent,
+        answer.failure instanceof ChannelArchived
+          ? archivedChannelRefusal
+          : answer.failure instanceof WorkspaceActionNotAllowed
+            ? (refusalSentence(answer.failure) ?? notices.slackRetryNotSent)
+            : notices.slackRetryNotSent,
       );
     });
 

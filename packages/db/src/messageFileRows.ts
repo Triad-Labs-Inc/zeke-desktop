@@ -170,7 +170,7 @@ export const ownFile = (access: ChannelAccess, fileId: string) =>
 
 /** Refuses someone who may not post in the channel, with the send's refusal. */
 export const checkCanPost = (access: ChannelAccess) =>
-  canPostInChannel({ isInChannel: access.isInChannel })
+  canPostInChannel({ isInChannel: access.isInChannel, isArchived: access.isArchived })
     ? Effect.void
     : Effect.fail(new WorkspaceRoleNotAllowed());
 

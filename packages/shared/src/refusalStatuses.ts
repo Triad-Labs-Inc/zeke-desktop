@@ -19,6 +19,7 @@ export const refusalStatuses = {
   EmailInviteSendFailed: 409,
   ChannelNotFound: 404,
   ChannelNameTaken: 409,
+  ChannelArchived: 403,
   ConversationPersonGone: 403,
   MessageNotFound: 404,
   ReplyNotAllowed: 403,

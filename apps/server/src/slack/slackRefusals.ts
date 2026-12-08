@@ -6,6 +6,7 @@ import {
   SlackLinkTaken,
   SlackNotConnected,
   SlackNotSetUp,
+  WorkspaceActionNotAllowed,
 } from "@zeke/shared";
 
 /**
@@ -36,3 +37,8 @@ export const linkNotPublic = new SlackLinkNotPublic({
 });
 
 export const zekeChannelNotFound = new ChannelNotFound({ message: "That channel was not found." });
+
+/** The answer to linking an archived channel (`ChannelArchived`): it is read-only. */
+export const archivedChannelNotLinked = new WorkspaceActionNotAllowed({
+  message: "This channel is archived. Unarchive it before you sync it with Slack.",
+});

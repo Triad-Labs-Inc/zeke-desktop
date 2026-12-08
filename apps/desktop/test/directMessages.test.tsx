@@ -454,7 +454,7 @@ describe("Message beside a person", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "3 people" }));
-    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    const dialog = await screen.findByRole("complementary", { name: "Channel details" });
     expect(within(dialog).getByRole("button", { name: "Message Grace Hopper" })).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Message Alan Turing" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Message Ada Lovelace" })).toBeNull();

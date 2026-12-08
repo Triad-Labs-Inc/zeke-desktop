@@ -37,6 +37,7 @@ import {
   type WorkspaceMember,
 } from "@zeke/db";
 import {
+  ChannelArchived,
   type ChannelNotFound,
   ConversationPersonGone,
   deleteRefusals,
@@ -45,6 +46,7 @@ import {
   type FileNotFound,
   FileNotReady,
   InvalidWorkspaceRequest,
+  archivedChannelRefusal,
   linkPreviewRefusals,
   MessageNotFound,
   reactionRefusals,
@@ -77,6 +79,14 @@ import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts"
 const joinChannelFirst = new WorkspaceActionNotAllowed({
   message: "Join this channel before you post in it.",
 });
+
+/**
+ * The answer to a send, edit, reaction, link preview change, or Slack retry
+ * in an archived channel, which is read-only (`ChannelArchived`, read under
+ * the channel's lock). Uses its own tag so desktop classifiers distinguish it
+ * from `WorkspaceActionNotAllowed` ("Join this channel").
+ */
+const channelArchived = new ChannelArchived({ message: archivedChannelRefusal });
 
 /**
  * The answer to a message in a one-to-one whose other person is no longer
@@ -271,6 +281,7 @@ export class Messages extends Context.Service<
     ) => Effect.Effect<
       SentMessage,
       | ChannelWriteFailure
+      | ChannelArchived
       | ConversationPersonGone
       | MessageNotFound
       | ReplyNotAllowed
@@ -307,6 +318,7 @@ export class Messages extends Context.Service<
     ) => Effect.Effect<
       EditedMessage,
       | ChannelWriteFailure
+      | ChannelArchived
       | ConversationPersonGone
       | MessageNotFound
       | InvalidWorkspaceRequest
@@ -349,7 +361,7 @@ export class Messages extends Context.Service<
     readonly setLinkPreviewRemoved: (
       access: ChannelAccess,
       input: { readonly messageId: string; readonly url: string | null },
-    ) => Effect.Effect<LinkPreviewsSet, ChannelWriteFailure | MessageNotFound>;
+    ) => Effect.Effect<LinkPreviewsSet, ChannelWriteFailure | ChannelArchived | MessageNotFound>;
 
     /**
      * Adds (`on`) or takes back the person's reaction `emoji` (already
@@ -366,6 +378,7 @@ export class Messages extends Context.Service<
     ) => Effect.Effect<
       ReactionSet,
       | ChannelWriteFailure
+      | ChannelArchived
       | ConversationPersonGone
       | MessageNotFound
       | TooManyReactions
@@ -383,7 +396,10 @@ export class Messages extends Context.Service<
     readonly retrySlack: (
       access: ChannelAccess,
       input: { readonly messageId: string },
-    ) => Effect.Effect<SlackJobsRetried, ChannelWriteFailure | SlackAccountNeeded>;
+    ) => Effect.Effect<
+      SlackJobsRetried,
+      ChannelWriteFailure | ChannelArchived | SlackAccountNeeded
+    >;
 
     /** The messages changed after change `changedAfter`, at most `limit`. */
     readonly listChangedAfter: (
@@ -548,6 +564,7 @@ export class Messages extends Context.Service<
         run(sendMessage(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...channelFailures,
+            ChannelArchived: () => Effect.fail(channelArchived),
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
             ConversationPersonGone: () => Effect.fail(personGone),
             ParentMessageNotFound: () => Effect.fail(messageNotFound),
@@ -563,6 +580,7 @@ export class Messages extends Context.Service<
         run(editMessage(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...channelFailures,
+            ChannelArchived: () => Effect.fail(channelArchived),
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
             ConversationPersonGone: () => Effect.fail(personGone),
             EditedMessageNotFound: () => Effect.fail(messageNotFound),
@@ -598,6 +616,7 @@ export class Messages extends Context.Service<
         run(setReaction(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...channelFailures,
+            ChannelArchived: () => Effect.fail(channelArchived),
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
             ConversationPersonGone: () => Effect.fail(personGone),
             ReactedMessageNotFound: () => Effect.fail(messageNotFound),
@@ -613,6 +632,7 @@ export class Messages extends Context.Service<
         run(setLinkPreviewRemoved(access, input)).pipe(
           Effect.catchTags({
             ...channelFailures,
+            ChannelArchived: () => Effect.fail(channelArchived),
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
             LinkPreviewMessageNotFound: () => Effect.fail(messageNotFound),
             LinkPreviewNotRemovable: (refusal) =>
@@ -628,6 +648,7 @@ export class Messages extends Context.Service<
             ...databaseFailures,
             NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
             NoChannelAccess: channelFailures.NoChannelAccess,
+            ChannelArchived: () => Effect.fail(channelArchived),
             SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
           }),
         ),

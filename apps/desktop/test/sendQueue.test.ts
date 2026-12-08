@@ -1,6 +1,7 @@
 import {
   SlackAccountNeeded,
   SlackTextTooLong,
+  ChannelArchived,
   ChannelNameTaken,
   ChannelNotFound,
   ConversationPersonGone,
@@ -87,6 +88,11 @@ describe("classifySendFailure", () => {
       "a 403",
       new WorkspaceActionNotAllowed({ message: "" }),
       { kind: "refused", problem: "not-in-channel", gone: undefined },
+    ],
+    [
+      "a 403 for an archived channel",
+      new ChannelArchived({ message: "" }),
+      { kind: "refused", problem: "archived", gone: undefined },
     ],
     [
       "a 404 for a reply whose parent the server does not find, which says nothing of the channel",

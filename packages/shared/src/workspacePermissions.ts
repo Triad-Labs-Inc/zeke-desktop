@@ -45,7 +45,13 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * - Anyone in a channel but a guest can add people to it. Anyone can leave a
  *   channel but "general".
  * - Whoever created a channel, and owners and admins who are in it, rename
- *   it and remove people from it.
+ *   it, edit its description, archive it and remove people from it.
+ *   "general" is never archived; its description is the one thing about it
+ *   owners and admins change.
+ * - An archived channel is read-only: nobody posts, reacts or edits in it,
+ *   renames it, edits its description, joins it or adds people to it. Its
+ *   people keep reading it, and whoever could archive it unarchives it, as
+ *   does an owner or admin who sees it (a public one) without being in it.
  *
  * Messages:
  *
@@ -270,9 +276,10 @@ export const canAddToChannel = (input: {
   readonly kind: ChannelKind;
   readonly actor: Pick<PersonInChannel, "role" | "isInChannel">;
   readonly targetRole: WorkspaceRole;
+  readonly isArchived: boolean;
 }) => {
   const { kind, actor, targetRole } = input;
-  if (kind !== "channel") return false;
+  if (kind !== "channel" || input.isArchived) return false;
   if (!actor.isInChannel || actor.role === "guest") return false;
   return targetRole === "guest" ? runsWorkspace(actor.role) : true;
 };
@@ -292,13 +299,81 @@ const runsChannel = (actor: PersonInChannel) =>
 
 /**
  * Renaming a channel: whoever runs it ({@link runsChannel}), and never
- * "general" or a conversation, which has no name.
+ * "general", an archived channel, or a conversation, which has no name.
  */
 export const canRenameChannel = (input: {
   readonly kind: ChannelKind;
   readonly actor: PersonInChannel;
   readonly isGeneral: boolean;
-}) => input.kind === "channel" && !input.isGeneral && runsChannel(input.actor);
+  readonly isArchived: boolean;
+}) => input.kind === "channel" && !input.isGeneral && !input.isArchived && runsChannel(input.actor);
+
+/**
+ * Editing a channel's description: whoever runs it ({@link runsChannel}),
+ * "general" included, never an archived channel or a conversation.
+ */
+export const canEditChannelDescription = (input: {
+  readonly kind: ChannelKind;
+  readonly actor: PersonInChannel;
+  readonly isArchived: boolean;
+}) => input.kind === "channel" && !input.isArchived && runsChannel(input.actor);
+
+/**
+ * Archiving a channel: whoever runs it ({@link runsChannel}), never
+ * "general", a channel already archived, a conversation (hidden instead),
+ * or a channel synced with Slack, whose messages would keep arriving (its
+ * sync stops first). Its people stay in it and keep reading it.
+ */
+export const canArchiveChannel = (input: {
+  readonly kind: ChannelKind;
+  readonly actor: PersonInChannel;
+  readonly isGeneral: boolean;
+  readonly isArchived: boolean;
+  readonly isSyncedWithSlack: boolean;
+}) =>
+  input.kind === "channel" &&
+  !input.isGeneral &&
+  !input.isArchived &&
+  !input.isSyncedWithSlack &&
+  runsChannel(input.actor);
+
+/** The refusal of archiving a channel synced with Slack ({@link canArchiveChannel}). */
+export const syncedChannelArchiveRefusal =
+  "Stop syncing this channel with Slack before you archive it.";
+
+/**
+ * Unarchiving a channel: whoever could archive it ({@link runsChannel}), and
+ * an owner or admin who sees a public one without being in it, since
+ * nobody joins an archived channel to run it first.
+ */
+export const canUnarchiveChannel = (input: {
+  readonly kind: ChannelKind;
+  readonly actor: PersonInChannel;
+  readonly visibility: ChannelVisibility;
+  readonly isGeneral: boolean;
+  readonly isArchived: boolean;
+}) =>
+  input.kind === "channel" &&
+  !input.isGeneral &&
+  input.isArchived &&
+  (runsChannel(input.actor) || (input.visibility === "public" && runsWorkspace(input.actor.role)));
+
+/**
+ * What `actor` may do to a channel's archived state from the state it is
+ * in now: archive it ({@link canArchiveChannel}), unarchive it
+ * ({@link canUnarchiveChannel}), or nothing.
+ */
+export const archiveActionOf = (input: {
+  readonly kind: ChannelKind;
+  readonly actor: PersonInChannel;
+  readonly visibility: ChannelVisibility;
+  readonly isGeneral: boolean;
+  readonly isArchived: boolean;
+  readonly isSyncedWithSlack: boolean;
+}): "archive" | "unarchive" | null => {
+  if (input.isArchived) return canUnarchiveChannel(input) ? "unarchive" : null;
+  return canArchiveChannel(input) ? "archive" : null;
+};
 
 /**
  * `actor` removing `target` from a channel. Whoever runs the channel
@@ -328,10 +403,22 @@ export const canRemoveFromChannel = (input: {
 export const canReadChannel = canSeeChannel;
 
 /**
- * Posting a message in a channel: whoever is in it, whatever their role.
- * Someone who only sees a public channel joins it first.
+ * Posting a message in a channel: whoever is in it, whatever their role,
+ * while it is not archived (an archived channel is read-only). Someone
+ * who only sees a public channel joins it first. Reacting and retrying a
+ * send to Slack ask the same.
  */
-export const canPostInChannel = (input: { readonly isInChannel: boolean }) => input.isInChannel;
+export const canPostInChannel = (input: {
+  readonly isInChannel: boolean;
+  readonly isArchived: boolean;
+}) => input.isInChannel && !input.isArchived;
+
+/**
+ * The refusal of a post, an edit or a reaction in an archived channel
+ * ({@link canPostInChannel}): the server answers it, and the window shows
+ * the same words where the message box would be.
+ */
+export const archivedChannelRefusal = "This channel is archived. Nobody can post in it.";
 
 /**
  * Editing a message's text: only its author, at any time, and only while
@@ -344,7 +431,8 @@ export const canPostInChannel = (input: { readonly isInChannel: boolean }) => in
 export const canEditMessage = (input: {
   readonly isAuthor: boolean;
   readonly isInChannel: boolean;
-}) => input.isAuthor && canPostInChannel({ isInChannel: input.isInChannel });
+  readonly isArchived: boolean;
+}) => input.isAuthor && canPostInChannel(input);
 
 /**
  * Deleting a message, for someone who can read where it is (the channel
@@ -373,6 +461,7 @@ export const canDeleteMessage = (input: {
 export const canRemoveLinkPreview = (input: {
   readonly isAuthor: boolean;
   readonly isInChannel: boolean;
+  readonly isArchived: boolean;
   readonly fromSlack: boolean;
 }) => !input.fromSlack && canEditMessage(input);
 

@@ -41,6 +41,7 @@ import {
 } from "../cache/messageRuns.ts";
 import {
   cannotReply,
+  channelArchived,
   fileNotReady,
   noSuchChannel,
   noSuchFile,
@@ -335,6 +336,7 @@ export const makeMessagesApi = ({
         [
           noSuchWorkspace,
           noSuchChannel,
+          channelArchived,
           personGone,
           noSuchMessage,
           cannotReply,
@@ -356,6 +358,7 @@ export const makeMessagesApi = ({
         [
           noSuchWorkspace,
           noSuchChannel,
+          channelArchived,
           personGone,
           noSuchMessage,
           slackAccountNeeded,
@@ -388,6 +391,7 @@ export const makeMessagesApi = ({
           [
             noSuchWorkspace,
             noSuchChannel,
+            channelArchived,
             personGone,
             noSuchMessage,
             tooManyReactions,
@@ -405,7 +409,7 @@ export const makeMessagesApi = ({
         ? showLinkPreviewsPath(workspaceId, channelId, messageId, { positions: true })
         : removeLinkPreviewPath(workspaceId, channelId, messageId, { positions: true }),
       jsonRequest("POST", JSON.stringify(url === null ? {} : { url }), bearer(token)),
-      [noSuchWorkspace, noSuchChannel, noSuchMessage],
+      [noSuchWorkspace, noSuchChannel, channelArchived, noSuchMessage],
       decodeMessageLinkPreviewsChanged,
     ),
 

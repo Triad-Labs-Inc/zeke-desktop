@@ -10,6 +10,8 @@ import {
   slackChannelsReadStateForTests,
 } from "@zeke/db/testing";
 import {
+  Channel,
+  channelArchivePath,
   ChannelList,
   InvalidWorkspaceRequest,
   type SlackChannel,
@@ -19,6 +21,7 @@ import {
   SlackChannelUnlinked,
   SlackLinkChoices,
   slackChannelsReloadMaxSize,
+  syncedChannelArchiveRefusal,
   SlackConnectFinished,
   SlackConnection,
   slackEventsPath,
@@ -39,6 +42,7 @@ import { Effect, Option } from "effect";
 import { boundaryReadersAtMost, boundaryReadersOf } from "../src/Slack.ts";
 import { channelEventOf } from "../src/slack/slackRoutes.ts";
 import { toChannelInput } from "../src/slack/slackChannelsRead.ts";
+import { archivedChannelNotLinked } from "../src/slack/slackRefusals.ts";
 import { signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
   connectUntilCode,
@@ -1031,6 +1035,48 @@ const assertNotLinkablePublicly = (team: SlackTeam, channelId: string) =>
       SlackLinkNotPrivate,
     );
   });
+
+describe("an archived channel and Slack", () => {
+  it.live(
+    "refuses archiving a synced channel, and linking an archived one, each saying why",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const made = yield* linkDesign(team);
+          const archivePath = channelArchivePath(team.workspaceId, made.channelId);
+          const synced = yield* expectJson(
+            yield* team.fetchSlack(
+              archivePath,
+              jsonRequest("PUT", team.ada.token, { archived: true }),
+            ),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          assert.strictEqual(synced.message, syncedChannelArchiveRefusal);
+
+          yield* expectJson(yield* unlink(team, team.ada, made.linkId), 200, SlackChannelUnlinked);
+          yield* expectJson(
+            yield* team.fetchSlack(
+              archivePath,
+              jsonRequest("PUT", team.ada.token, { archived: true }),
+            ),
+            200,
+            Channel,
+          );
+          const relinked = yield* expectJson(
+            yield* link(team, team.ada, named(yield* tab(team, team.ada), "design").id, {
+              kind: "existing",
+              channelId: made.channelId,
+            }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          assert.strictEqual(relinked.message, archivedChannelNotLinked.message);
+        }),
+      ),
+    timeout,
+  );
+});
 
 describe("a linked Slack channel made private", () => {
   it.live("is unlinked by Slack's message that says so, and the apps reload their channels", () =>

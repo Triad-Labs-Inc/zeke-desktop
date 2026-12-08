@@ -11,7 +11,12 @@ import {
   type Transaction,
   toDatabaseError,
 } from "../Database.ts";
-import { ChannelNameInUse, findChannelAccess, NoChannelAccess } from "../channels.ts";
+import {
+  type ChannelArchived,
+  ChannelNameInUse,
+  findChannelAccess,
+  NoChannelAccess,
+} from "../channels.ts";
 import { slackAutoSyncs, slackChannels } from "../schema.ts";
 import {
   SlackAutoSyncMissing,
@@ -218,6 +223,7 @@ export const resolveHeldSlackChannel = (
   | SlackLinkNotPublic
   | SlackLinkWidensAccess
   | SlackChannelNameNotValid
+  | ChannelArchived
   | ChannelNameInUse
   | DatabaseError,
   Database

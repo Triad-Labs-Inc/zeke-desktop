@@ -1,5 +1,6 @@
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import {
+  ChannelArchived,
   ChannelNotFound,
   ConversationPersonGone,
   FileNotFound,
@@ -266,6 +267,9 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "refused", problem: "not-in-channel", gone: undefined };
   }
+  if (failure instanceof ChannelArchived) {
+    return { kind: "refused", problem: "archived", gone: undefined };
+  }
   // A channel synced with Slack: the person is in it, so nothing reloads.
   if (failure instanceof SlackAccountNeeded) {
     return { kind: "refused", problem: "slack-account", gone: undefined };
@@ -365,6 +369,7 @@ export const notGoneCountIn = (
 /** Why a message was not sent, for people, on its row. */
 export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "not-in-channel": "Join this channel to post in it.",
+  archived: "This channel is archived. Unarchive it to post in it.",
   invalid: `A message needs 1 to ${formatCharacterCount(messageMaxLength)} characters, not only spaces, and mentions at most ${maxMentionedPeople} people.`,
   gone: "You were not in this channel when Zeke tried to send it.",
   "was-gone": "You were not in this channel when Zeke tried to send it.",

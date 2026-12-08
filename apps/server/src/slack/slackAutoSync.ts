@@ -47,6 +47,7 @@ import type { TimeoutError } from "effect/Cause";
 import type { SlackChange } from "./slackTypes.ts";
 import { databaseFailures, workspaceActionNotAllowed, writeFailures } from "../Workspaces.ts";
 import {
+  archivedChannelNotLinked,
   linkNotPrivate,
   linkNotPublic,
   linkTaken,
@@ -514,6 +515,7 @@ export const makeSlackAutoSync = (deps: {
             SlackLinkTaken: () => Effect.fail(linkTaken),
             SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
             SlackLinkNotPublic: () => Effect.fail(linkNotPublic),
+            ChannelArchived: () => Effect.fail(archivedChannelNotLinked),
             SlackLinkWidensAccess: (refusal) => Effect.fail(widensAccess(refusal.count)),
             // The request's Schema checks the name already.
             SlackChannelNameNotValid: () => Effect.fail(invalidChannelName),

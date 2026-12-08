@@ -259,6 +259,20 @@ const api: ZekeApi = {
     }),
   renameChannel: (accountId, workspaceId, channelId, name) =>
     ipcRenderer.invoke(IpcChannel.renameChannel, { accountId, workspaceId, channelId, name }),
+  updateChannelDescription: (accountId, workspaceId, channelId, description) =>
+    ipcRenderer.invoke(IpcChannel.setChannelDescription, {
+      accountId,
+      workspaceId,
+      channelId,
+      description,
+    }),
+  setChannelArchived: (accountId, workspaceId, channelId, archived) =>
+    ipcRenderer.invoke(IpcChannel.setChannelArchived, {
+      accountId,
+      workspaceId,
+      channelId,
+      archived,
+    }),
   browseChannels: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.browseChannels, { accountId, workspaceId }),
   joinChannel: (accountId, workspaceId, channelId) =>

@@ -313,6 +313,8 @@ type ChannelsCall =
   | "createChannel"
   | "createSharedChannel"
   | "renameChannel"
+  | "updateChannelDescription"
+  | "setChannelArchived"
   | "browseChannels"
   | "joinChannel"
   | "leaveChannel"
@@ -1099,6 +1101,10 @@ export function stubZeke(
       ),
     renameChannel: (accountId, workspaceId, channelId, name) =>
       respondChannels("renameChannel", accountId, workspaceId, channelId, name),
+    updateChannelDescription: (accountId, workspaceId, channelId, description) =>
+      respondChannels("updateChannelDescription", accountId, workspaceId, channelId, description),
+    setChannelArchived: (accountId, workspaceId, channelId, archived) =>
+      respondChannels("setChannelArchived", accountId, workspaceId, channelId, archived),
     browseChannels: (accountId, workspaceId) =>
       respondChannels("browseChannels", accountId, workspaceId),
     joinChannel: (accountId, workspaceId, channelId) =>
