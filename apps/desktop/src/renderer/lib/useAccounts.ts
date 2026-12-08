@@ -1,5 +1,6 @@
-import type { AccountsViewEncoded } from "@zeke/shared";
+import type { AccountsViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
+import { activeAccountIdOf } from "./workspaces.ts";
 
 export type AccountsController = MainProcessView<AccountsViewEncoded>;
 export type Account = AccountsViewEncoded["accounts"][number];
@@ -29,4 +30,19 @@ export function hasUsableAccount(view: AccountsViewEncoded | undefined) {
 /** The accounts that can create a workspace now: the server confirmed them. */
 export function signedInAccounts(view: AccountsViewEncoded | undefined): Array<Account> {
   return (view?.accounts ?? []).filter((account) => account.status === "signed-in");
+}
+
+/**
+ * The account the rail's menu and account-scoped notices are about: the
+ * active account, else the first usable account, else the first listed.
+ */
+export function shownAccountOf(
+  accountsView: AccountsViewEncoded | undefined,
+  workspacesView: WorkspacesViewEncoded | undefined,
+): Account | undefined {
+  const list = accountsView?.accounts ?? [];
+  const activeId = activeAccountIdOf(workspacesView);
+  return (
+    list.find((account) => account.id === activeId) ?? usableAccounts(accountsView)[0] ?? list[0]
+  );
 }

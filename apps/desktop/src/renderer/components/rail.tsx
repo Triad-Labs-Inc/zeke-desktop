@@ -13,6 +13,7 @@ import { useState } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -42,6 +43,7 @@ export function Rail({
   settings,
   updates,
   appearance,
+  notificationSettings,
   unread,
   inboxUnread,
   onJoinWithCode,
@@ -58,6 +60,8 @@ export function Rail({
   updates: UpdatesController;
   /** The theme choice, which the account menu's Appearance changes. */
   appearance: AppearanceController;
+  /** The accounts' notification settings, for the account menu's Pause and the avatar's moon. */
+  notificationSettings: NotificationSettingsController;
   /** Which workspaces have unread messages, for the workspace button's dot. */
   unread: UnreadViewEncoded | undefined;
   /** How many items of the workspace's Inbox are unread, for Inbox's badge. */
@@ -134,6 +138,7 @@ export function Rail({
           settings={settings}
           updates={updates}
           appearance={appearance}
+          notificationSettings={notificationSettings}
         />
         <AppStatus />
       </div>

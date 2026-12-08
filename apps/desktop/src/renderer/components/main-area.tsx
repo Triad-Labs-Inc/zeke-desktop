@@ -41,6 +41,7 @@ export function MainArea({
   slack,
   coveredBySettings,
   openSlackSettings,
+  openNotificationSettings,
   notices,
 }: {
   accounts: AccountsController;
@@ -64,6 +65,8 @@ export function MainArea({
   coveredBySettings: boolean;
   /** Opens Settings › Slack, for a synced DM's composer hint. */
   openSlackSettings?: () => void;
+  /** Opens Settings › Notifications, from a channel header's Notifications menu. */
+  openNotificationSettings?: () => void;
   /** Outlived workspace notices and unsent-message recovery built once in `AppShell`. */
   notices: ReactNode;
 }) {
@@ -121,6 +124,7 @@ export function MainArea({
         pages={pages}
         slack={slack}
         onOpenSlackSettings={openSlackSettings}
+        onOpenNotificationSettings={openNotificationSettings}
         notices={notices}
         view={view}
       />

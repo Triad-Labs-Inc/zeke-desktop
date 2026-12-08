@@ -269,7 +269,7 @@ describe("The channel page", () => {
     );
   });
 
-  it("leaves after the confirmation, and gives focus back to the menu's button, which stays", async () => {
+  it("leaves after the confirmation, and gives focus to the heading once the menu's button goes", async () => {
     const left = channelsView(general, { channels: [general, plans] });
     const zeke = stubZeke({
       view: oneAccount,
@@ -289,15 +289,10 @@ describe("The channel page", () => {
       { name: "leaveChannel", arguments: [adaAccount.id, engineId, design.id] },
     ]);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    await screen.findByRole("heading", { level: 1, name: "general" });
-    // In "general", which nobody renames or leaves, the menu keeps only
-    // the person's notification setting, so its button is still there.
-    const actions = within(main).getByRole("button", { name: "Channel actions" });
-    expect(document.activeElement).toBe(actions);
-    await user.click(actions);
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
-    expect(within(menu).getAllByRole("menuitemradio").length).toBe(4);
+    const heading = await screen.findByRole("heading", { level: 1, name: "general" });
+    // Nobody renames or leaves "general": the menu's button goes, so the heading takes the focus.
+    expect(within(main).queryByRole("button", { name: "Channel actions" })).toBeNull();
+    expect(document.activeElement).toBe(heading);
   });
 
   it("warns that leaving a private channel needs someone to add you back", async () => {
@@ -350,21 +345,21 @@ describe("The channel actions menu", () => {
     const actions = screen.getByRole("button", { name: "Channel actions" });
     people.focus();
     await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Notifications" }));
+    await user.tab();
     expect(document.activeElement).toBe(actions);
 
     // Escape closes the menu and puts focus back on its button.
     await user.keyboard("{Enter}");
     await screen.findByRole("menu");
-    expect(document.activeElement?.textContent).toBe("My usual setting");
+    expect(document.activeElement?.textContent).toBe("Rename");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(document.activeElement).toBe(actions);
 
-    // The arrows move between the items, past the notification choices
-    // and the line under them, and Enter chooses one.
+    // The arrows move between the items, and Enter chooses one.
     await user.keyboard("{ArrowDown}");
     await screen.findByRole("menu");
-    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(document.activeElement?.textContent).toBe("Rename");
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement?.textContent).toBe("Leave channel");
@@ -393,7 +388,7 @@ describe("The channel actions menu", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Channel actions" }));
   });
 
-  it("offers only what the person may do, and only notifications when they may do neither", async () => {
+  it("offers only what the person may do, and no menu when they may do neither", async () => {
     const user = userEvent.setup();
     // A member may leave a channel someone else created, but not rename it.
     const theirs = channel("c-theirs", "theirs");
@@ -412,13 +407,12 @@ describe("The channel actions menu", () => {
     ).toEqual(["Leave channel"]);
     rendered.unmount();
 
-    // Nobody renames or leaves "general": only the notification setting is left.
+    // Nobody renames or leaves "general": no menu, only Notifications.
     stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), channels: channelsView() });
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "general" });
-    await user.click(await screen.findByRole("button", { name: "Channel actions" }));
-    const generalMenu = await screen.findByRole("menu");
-    expect(within(generalMenu).queryAllByRole("menuitem")).toEqual([]);
+    expect(await screen.findByRole("button", { name: "Notifications" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Channel actions" })).toBeNull();
   });
 });
 

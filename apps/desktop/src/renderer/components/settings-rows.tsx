@@ -1,4 +1,5 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, type Ref, useId } from "react";
+import { cn } from "../lib/utils.ts";
 import { sectionHeadingClass } from "./sidebar.tsx";
 
 /** The rows of a Settings group: a 1px line between each two. */
@@ -14,19 +15,23 @@ const rowsClass = "flex flex-col divide-y";
  * page that has its own `h2` (an account's notifications). With
  * `labelId`, the caller names its one control after the label itself
  * (`aria-labelledby`, such as a radio group): the group is then no
- * labelled region, so the name is announced once, not twice.
+ * labelled region, so the name is announced once, not twice. With
+ * `headingRef`, the heading can take focus from code (`tabIndex={-1}`),
+ * for when the row that had it goes.
  */
 export function SettingsGroup({
   label,
   listLabel,
   headingLevel = 2,
   labelId: givenLabelId,
+  headingRef,
   children,
 }: {
   label?: string;
   listLabel?: string;
   headingLevel?: 2 | 3;
   labelId?: string;
+  headingRef?: Ref<HTMLHeadingElement>;
   children: ReactNode;
 }) {
   const ownLabelId = useId();
@@ -39,7 +44,15 @@ export function SettingsGroup({
       className="flex flex-col"
     >
       {label === undefined ? null : (
-        <Heading id={labelId} className={sectionHeadingClass}>
+        <Heading
+          ref={headingRef}
+          id={labelId}
+          tabIndex={headingRef === undefined ? undefined : -1}
+          className={cn(
+            sectionHeadingClass,
+            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+          )}
+        >
           {label}
         </Heading>
       )}

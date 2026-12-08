@@ -460,9 +460,9 @@ describe("Keep messages in a channel's menu", () => {
 
   it("is not offered to a member", async () => {
     renderApp({ role: "member", channel: { own: null, keep: "forever" } });
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Channel actions" }));
-    await screen.findByRole("menu");
+    // A member in #general may do nothing else there: no menu at all.
+    await screen.findByRole("button", { name: "Notifications" });
+    expect(screen.queryByRole("button", { name: "Channel actions" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Keep messages/ })).toBeNull();
   });
 });

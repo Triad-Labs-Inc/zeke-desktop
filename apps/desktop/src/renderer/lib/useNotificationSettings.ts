@@ -3,6 +3,7 @@ import type {
   NotificationSettingsViewEncoded,
   SaveNotificationSettingsRequest,
 } from "@zeke/shared";
+import type { Account } from "./useAccounts.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 
 /**
@@ -32,6 +33,19 @@ export function settingsOf(
   return controller.view?.accounts.find((account) => account.accountId === accountId);
 }
 
+/** The failure notice to show outside Settings › Notifications for `account`, if any. */
+export function notificationNoticeOf(
+  controller: NotificationSettingsController,
+  account: Account | undefined,
+): string | null {
+  return (
+    controller.notice ??
+    (account === undefined || account.status === "signed-out"
+      ? null
+      : (settingsOf(controller, account.id)?.notice ?? null))
+  );
+}
+
 /** The settings as a save takes them whole, to change one field of. */
 export function settingsInputOf(
   settings: NotificationSettingsAccountView,
@@ -52,6 +66,18 @@ export function saveSettings(
   settings: SaveNotificationSettingsRequest,
 ) {
   return controller.act(() => window.zeke.saveNotificationSettings(accountId, settings));
+}
+
+/**
+ * Saves `settings` whole with `change` applied. Resolves once the save is
+ * done, so a Button that returns it stays pending until then.
+ */
+export function saveSettingsChange(
+  controller: NotificationSettingsController,
+  settings: NotificationSettingsAccountView,
+  change: Partial<SaveNotificationSettingsRequest>,
+) {
+  return saveSettings(controller, settings.accountId, { ...settingsInputOf(settings), ...change });
 }
 
 /** Try again: loads `accountId`'s settings again, after a load that failed. */

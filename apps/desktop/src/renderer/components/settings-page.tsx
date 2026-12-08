@@ -1,4 +1,4 @@
-import type { ThemeChoice } from "@zeke/shared";
+import type { ThemeChoice, UnreadViewEncoded } from "@zeke/shared";
 import { ChevronLeftIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import {
@@ -6,11 +6,14 @@ import {
   settingsSectionOf,
   settingsSubpageLabels,
 } from "../lib/settingsSections.ts";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, shownAccountOf } from "../lib/useAccounts.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useMacOptions } from "../lib/useMacOptions.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
-import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
+import {
+  type NotificationSettingsController,
+  notificationNoticeOf,
+} from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
@@ -54,6 +57,7 @@ export function SettingsPage({
   updates,
   releaseNotes,
   notificationSettings,
+  unread,
   slack,
   workspaces,
   members,
@@ -68,6 +72,8 @@ export function SettingsPage({
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
   notificationSettings: NotificationSettingsController;
+  /** Which channels have a notification setting of their own, for Notifications. */
+  unread: UnreadViewEncoded | undefined;
   slack: SlackController;
   workspaces: WorkspacesController;
   members: MembersPageController;
@@ -81,6 +87,12 @@ export function SettingsPage({
   const description =
     section === "slack" && !isSlackConnected(slack.view) ? undefined : sectionDescription;
   const subpage = settings.subpage;
+  // A quick pause from the rail can fail while another Settings section is
+  // open; Notifications already shows every account's own notice below.
+  const notificationNotice =
+    section === "notifications"
+      ? null
+      : notificationNoticeOf(notificationSettings, shownAccountOf(accounts.view, workspaces.view));
   const releaseNotesButton = useRef<HTMLButtonElement>(null);
   const previousSubpage = useRef(subpage);
 
@@ -127,9 +139,16 @@ export function SettingsPage({
               <p className="text-muted-foreground">{description}</p>
             )}
           </div>
+          <Notice text={notificationNotice} />
           {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
           {section === "notifications" ? (
-            <NotificationSettingsSection accounts={accounts} settings={notificationSettings} />
+            <NotificationSettingsSection
+              accounts={accounts}
+              settings={notificationSettings}
+              workspaces={workspaces}
+              channels={channels}
+              unread={unread}
+            />
           ) : null}
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} workspaces={workspaces} messages={messages} />

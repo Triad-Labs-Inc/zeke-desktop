@@ -9,6 +9,7 @@ import type {
 } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { formatUntil } from "../src/renderer/lib/days.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -21,9 +22,10 @@ import {
 
 /**
  * The notification settings in the window: Settings' Notifications
- * section, which the account menu opens, and the "Notify me about" group
- * of a channel's or a conversation's "…" menu. Checked through what a
- * screen reader gets.
+ * section, which the account menu opens, with its Pause notifications and
+ * Channel overrides, and the "Notify me about" group of a channel's or a
+ * conversation's Notifications menu. Checked through what a screen reader
+ * gets.
  */
 
 installDialogShims();
@@ -98,7 +100,7 @@ describe("Settings' Notifications section", () => {
       within(sections).getByRole("button", { name: "Notifications" }).getAttribute("aria-current"),
     ).toBe("page");
     expect(screen.getByRole("main", { name: "Notifications" }).textContent).toContain(
-      'These apply to every workspace on this account, on all your computers. A channel can have its own setting, from its "…" menu.',
+      "These apply to every workspace on this account, on all your computers. A channel or direct message can have its own setting, from the Notifications button in its header.",
     );
     const group = within(dialog).getByRole("radiogroup", { name: "Notify me about" });
     expect(
@@ -454,8 +456,8 @@ describe("The channel's Notify me about", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "general" });
-    await user.click(await screen.findByRole("button", { name: "Channel actions" }));
-    const menu = await screen.findByRole("menu");
+    await user.click(await screen.findByRole("button", { name: "Notifications: Mentions only" }));
+    const menu = await screen.findByRole("menu", { name: "Notifications: Mentions only" });
     const group = within(menu).getByRole("group", { name: "Notify me about" });
     const choices = within(group).getAllByRole("menuitemradio");
     expect(choices.map((choice) => choice.textContent)).toEqual([
@@ -489,14 +491,14 @@ describe("The channel's Notify me about", () => {
     });
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "lounge" });
-    expect(screen.queryByRole("button", { name: "Channel actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
   });
 
   it("is offered in a direct message without Mentions only, and not in the notes", async () => {
     const zeke = stubZeke({ view: oneAccount, workspaces, channels: channelsView(withGrace) });
     const user = userEvent.setup();
     const rendered = render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Conversation actions" }));
+    await user.click(await screen.findByRole("button", { name: "Notifications" }));
     const menu = await screen.findByRole("menu");
     expect(
       within(menu)
@@ -518,6 +520,320 @@ describe("The channel's Notify me about", () => {
     render(<App />);
     await screen.findByRole("heading", { level: 1 });
     await waitFor(() => expect(screen.getByRole("main").textContent).toContain("Ada Lovelace"));
-    expect(screen.queryByRole("button", { name: "Conversation actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
+  });
+});
+
+describe("Pause notifications in Settings", () => {
+  it("pauses for a preset, saving the settings whole with the pause's end", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces, notificationSettings: adaSettings() });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    expect(
+      within(part).getByRole("heading", { level: 3, name: "Pause notifications" }),
+    ).toBeTruthy();
+    const presets = within(part).getByRole("group", { name: "Pause notifications" });
+    expect(
+      document.getElementById(presets.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("No notification shows or sounds until then. Unread badges stay.");
+    expect(
+      within(presets)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["30 min", "1 hour", "Until tomorrow"]);
+    expect(within(part).queryByRole("button", { name: "Resume" })).toBeNull();
+    const before = Date.now();
+    await user.click(within(presets).getByRole("button", { name: "30 min" }));
+    const after = Date.now();
+    const saved = zeke.notificationSettingsCalls[0]!;
+    expect({ ...saved.settings, pausedUntil: null }).toEqual({
+      notifyAbout: "direct-and-mentions",
+      showMessage: true,
+      playSound: true,
+      notifyReactions: true,
+      pausedUntil: null,
+    });
+    const end = Date.parse(saved.settings.pausedUntil ?? "");
+    expect(end).toBeGreaterThanOrEqual(before + 30 * 60_000);
+    expect(end).toBeLessThanOrEqual(after + 30 * 60_000);
+    // The fake main process answers with the saved settings: now paused.
+    expect(await within(part).findByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it("while paused, says until when, and Resume ends the pause", async () => {
+    const pausedUntil = new Date(Date.now() + 90 * 60_000).toISOString();
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings({ pausedUntil }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    expect(within(part).getByRole("status").textContent).toBe(
+      `Paused until ${formatUntil(pausedUntil, Date.now())}`,
+    );
+    // Another preset still pauses again from now.
+    expect(within(part).getByRole("button", { name: "1 hour" })).toBeTruthy();
+    await user.click(within(part).getByRole("button", { name: "Resume" }));
+    expect(zeke.notificationSettingsCalls.map((call) => call.settings.pausedUntil)).toEqual([null]);
+    await waitFor(() => expect(within(part).queryByRole("button", { name: "Resume" })).toBeNull());
+  });
+
+  it("moves the focus to the first preset once Resume's pause has ended", async () => {
+    const pausedUntil = new Date(Date.now() + 90 * 60_000).toISOString();
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings({ pausedUntil }),
+      // The main process answers later, with a push.
+      answerSaveNotificationSettings: adaSettings({ pausedUntil }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    await user.click(within(part).getByRole("button", { name: "Resume" }));
+    expect(zeke.notificationSettingsCalls.map((call) => call.settings.pausedUntil)).toEqual([null]);
+    act(() => zeke.pushNotificationSettings(adaSettings({ pausedUntil: null })));
+    const presets = within(part).getByRole("group", { name: "Pause notifications" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(presets).getByRole("button", { name: "30 min" })),
+    );
+    expect(within(part).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("shows a pause that has ended as not paused", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings({
+        pausedUntil: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    expect(within(part).queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(part.textContent).not.toContain("Paused until");
+    expect(within(part).getByRole("button", { name: "30 min" })).toBeTruthy();
+  });
+});
+
+describe("Channel overrides in Settings", () => {
+  const compilersId = "w-compilers";
+  const twoWorkspaces: WorkspacesViewEncoded = {
+    ...workspaces,
+    accounts: [
+      {
+        accountId: adaAccount.id,
+        status: "loaded",
+        workspaces: [
+          { id: engineId, name: "Analytical Engine", role: "member" },
+          { id: compilersId, name: "Compilers", role: "member" },
+        ],
+      },
+    ],
+  };
+
+  it("lists each channel and direct message with its own setting, and Reset puts it back", async () => {
+    const plans = channel("c-plans", "plans", { visibility: "private" });
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: twoWorkspaces,
+      notificationSettings: adaSettings(),
+      channels: channelsView(general, { channels: [general, plans, notes, withGrace] }),
+      unread: {
+        _tag: "UnreadView",
+        workspaces: [
+          {
+            accountId: adaAccount.id,
+            workspaceId: engineId,
+            channels: [],
+            notifySettings: [
+              { channelId: withGrace.id, setting: "nothing" },
+              { channelId: plans.id, setting: "mentions" },
+              { channelId: general.id, setting: "all" },
+            ],
+          },
+          {
+            accountId: adaAccount.id,
+            workspaceId: compilersId,
+            channels: [],
+            notifySettings: [
+              { channelId: "c-elsewhere-1", setting: "nothing" },
+              { channelId: "c-elsewhere-2", setting: "all" },
+            ],
+          },
+        ],
+        newLine: null,
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    const group = within(part).getByRole("region", { name: "Channel overrides" });
+    const rows = within(group).getAllByRole("listitem");
+    // Named from the workspace on screen, with its name, as the account has two.
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "#general· Analytical EngineAll new messagesReset",
+      "Grace Hopper· Analytical EngineNothing (mute)Reset",
+      "plans, private· Analytical EngineMentions onlyReset",
+    ]);
+    // Another workspace's channels are not on screen: counted, never an id.
+    expect(group.textContent).toContain("2 more in Compilers. Open that workspace to see them.");
+    expect(group.textContent).not.toContain("c-elsewhere");
+
+    await user.click(within(group).getByRole("button", { name: "Reset Grace Hopper" }));
+    await user.click(within(group).getByRole("button", { name: "Reset #plans" }));
+    expect(zeke.channelNotifyCalls).toEqual([
+      {
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        channelId: withGrace.id,
+        setting: "usual",
+      },
+      { accountId: adaAccount.id, workspaceId: engineId, channelId: plans.id, setting: "usual" },
+    ]);
+  });
+
+  it("moves the focus to the next Reset once a row has gone, and to the heading after the last", async () => {
+    const plans = channel("c-plans", "plans");
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings(),
+      channels: channelsView(general, { channels: [general, plans, notes, withGrace] }),
+      unread: unreadWith([
+        { channelId: general.id, setting: "all" },
+        { channelId: plans.id, setting: "mentions" },
+      ]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    const group = within(part).getByRole("region", { name: "Channel overrides" });
+
+    // The first row goes: the row now in its place has the focus.
+    await user.click(within(group).getByRole("button", { name: "Reset #general" }));
+    act(() => zeke.pushUnread(unreadWith([{ channelId: plans.id, setting: "mentions" }])));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(group).getByRole("button", { name: "Reset #plans" }),
+      ),
+    );
+
+    // The last row goes: the group's heading has it.
+    await user.click(within(group).getByRole("button", { name: "Reset #plans" }));
+    act(() => zeke.pushUnread(unreadWith([])));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(group).getByRole("heading", { level: 3, name: "Channel overrides" }),
+      ),
+    );
+    expect(group.textContent).toContain("All channels are using your usual notification setting.");
+  });
+
+  it("moves the focus to the Reset before when the last of several rows goes", async () => {
+    const plans = channel("c-plans", "plans");
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings(),
+      channels: channelsView(general, { channels: [general, plans, notes, withGrace] }),
+      unread: unreadWith([
+        { channelId: general.id, setting: "all" },
+        { channelId: plans.id, setting: "mentions" },
+      ]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    const group = within(part).getByRole("region", { name: "Channel overrides" });
+    await user.click(within(group).getByRole("button", { name: "Reset #plans" }));
+    act(() => zeke.pushUnread(unreadWith([{ channelId: general.id, setting: "all" }])));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(group).getByRole("button", { name: "Reset #general" }),
+      ),
+    );
+  });
+
+  it("asks to switch accounts for an account that is not the active one", async () => {
+    const grace = { ...graceAccount, status: "signed-in" } as const;
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount, grace] },
+      // The workspaces view lists the active account's workspaces only.
+      workspaces: { ...workspaces, activeAccountId: adaAccount.id },
+      notificationSettings: {
+        _tag: "NotificationSettingsView",
+        accounts: [
+          ...adaSettings().accounts,
+          { ...adaSettings().accounts[0]!, accountId: grace.id },
+        ],
+      },
+      channels: channelsView(general),
+      unread: unreadWith([{ channelId: general.id, setting: "all" }]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const adaPart = await openNotifications(user);
+    const page = screen.getByRole("main", { name: "Notifications" });
+    const gracePart = within(page).getByRole("region", {
+      name: `For ${grace.name} (${grace.email})`,
+    });
+    const adaGroup = within(adaPart).getByRole("region", { name: "Channel overrides" });
+    expect(within(adaGroup).getByRole("button", { name: "Reset #general" })).toBeTruthy();
+    const graceGroup = within(gracePart).getByRole("region", { name: "Channel overrides" });
+    expect(graceGroup.textContent).toContain(
+      "Switch to this account to see its channel overrides.",
+    );
+    expect(graceGroup.textContent).not.toContain("usual notification setting");
+    expect(within(graceGroup).queryByRole("button", { name: /^Reset/ })).toBeNull();
+  });
+
+  it("says so calmly when every channel follows the usual setting", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings(),
+      channels: channelsView(general),
+      unread: unreadWith([]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    const group = within(part).getByRole("region", { name: "Channel overrides" });
+    expect(group.textContent).toContain("All channels are using your usual notification setting.");
+    expect(within(group).queryByRole("button", { name: /^Reset/ })).toBeNull();
+  });
+
+  it("shows the channel failure notice when Reset does not stick, not an unrelated earlier one", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings(),
+      channels: { ...channelsView(general), notice: "An unrelated workspace notice." },
+      unread: unreadWith([{ channelId: general.id, setting: "nothing" }]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const part = await openNotifications(user);
+    // An earlier notice from the workspace column does not show before Reset is tried.
+    expect(within(part).queryByRole("alert")).toBeNull();
+    const group = within(part).getByRole("region", { name: "Channel overrides" });
+    await user.click(within(group).getByRole("button", { name: "Reset #general" }));
+    act(() => {
+      zeke.pushUnread(unreadWith([{ channelId: general.id, setting: "nothing" }]));
+      zeke.pushChannels({
+        ...channelsView(general),
+        notice: "Zeke could not reach the server. Try again.",
+      });
+    });
+    await waitFor(() =>
+      expect(within(part).getByRole("alert").textContent).toBe(
+        "Zeke could not reach the server. Try again.",
+      ),
+    );
   });
 });
