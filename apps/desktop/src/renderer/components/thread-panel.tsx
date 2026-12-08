@@ -1,4 +1,4 @@
-import type { ChannelMessagesViewEncoded } from "@zeke/shared";
+import type { ChannelMessagesViewEncoded, RevealMessageView } from "@zeke/shared";
 import { ArrowUpRightIcon, XIcon } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -54,10 +54,10 @@ import { ThreadFollowButton } from "./thread-follow-button.tsx";
 type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
 
 /**
- * The panel as Home's Threads view shows it, filling the main column:
- * "Thread in #channel", and "View in #channel ↗", which goes back to
- * Chats on the thread's message. It has no Close there: picking another
- * thread in the list is how it changes.
+ * The panel as Home's Threads view and the Inbox show it, filling the
+ * main column: "Thread in #channel", and "View in #channel ↗", which goes
+ * back to Chats on the thread's message. It has no Close there: picking
+ * another thread in the list is how it changes.
  */
 export interface ThreadPaneHeader {
   /** "#general" or the conversation's title (`threadPlaceWords`). */
@@ -65,6 +65,10 @@ export interface ThreadPaneHeader {
   /** "View in #general" or "View in DM". */
   readonly viewInLabel: string;
   readonly onViewIn: () => void;
+  /** More buttons for the header, before Follow (the Inbox's Mark read). */
+  readonly actions?: ReactNode;
+  /** A reply to bring into view once it is drawn (the Inbox's item), once per `id`. */
+  readonly reveal?: RevealMessageView | undefined;
 }
 
 /**
@@ -104,7 +108,8 @@ export interface ThreadPaneHeader {
  * thread's message is loaded. Replies past what the person had seen when
  * the thread opened sit under a clay "NEW" line (`newAfterSequence`,
  * which the main process decides once, before marking the thread read).
- * With `pane`, it is Home's Threads view's pane (`ThreadPaneHeader`).
+ * With `pane`, it is Home's Threads view's or the Inbox's pane
+ * (`ThreadPaneHeader`).
  */
 export function ThreadPanel({
   entry,
@@ -146,7 +151,7 @@ export function ThreadPanel({
   composerHint?: ReactNode;
   /** What the reactions say while they work, or `null` (`ListReacting.note`). */
   reactionNote?: string | null;
-  /** Shown as Home's Threads view's pane, filling the main column. */
+  /** Shown as Home's Threads view's or the Inbox's pane, filling the main column. */
   pane?: ThreadPaneHeader | undefined;
 }) {
   // The page keys the panel by its thread: its edit box starts afresh too.
@@ -309,6 +314,7 @@ export function ThreadPanel({
             </Button>
           </span>
         )}
+        {pane?.actions}
         {parent === null || thread.status === "deleted" || thread.status === "not-found" ? null : (
           <ThreadFollowButton
             entry={entry}
@@ -339,6 +345,7 @@ export function ThreadPanel({
           reactionNote={reactionNote}
           canPost={canPost}
           mentions={mentions}
+          reveal={pane?.reveal}
         />
       </div>
       {!canReply
@@ -392,6 +399,7 @@ function ThreadBody({
   reactionNote,
   canPost,
   mentions,
+  reveal,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -405,6 +413,7 @@ function ThreadBody({
   reactionNote: string | null;
   canPost: boolean;
   mentions: ComposerMentions;
+  reveal: RevealMessageView | undefined;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const unsent = { entry, channel, messages, rows: thread.unsent };
@@ -471,6 +480,7 @@ function ThreadBody({
       reactionNote={reactionNote}
       canPost={canPost}
       mentions={mentions}
+      reveal={reveal}
     />
   );
 }
@@ -532,6 +542,7 @@ function ThreadReplies({
   reactionNote,
   canPost,
   mentions,
+  reveal,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -545,6 +556,8 @@ function ThreadReplies({
   reactionNote: string | null;
   canPost: boolean;
   mentions: ComposerMentions;
+  /** A reply to bring into view once (`useListScroll`'s `reveal`). */
+  reveal: RevealMessageView | undefined;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const loadOlder = () =>
@@ -563,6 +576,7 @@ function ThreadReplies({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
+    reveal,
   });
   const edits = messages.view?.channel?.edits ?? noEdits;
   const deletes = messages.view?.channel?.deletes ?? noDeletes;

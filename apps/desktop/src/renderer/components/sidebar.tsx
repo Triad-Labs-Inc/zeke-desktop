@@ -39,6 +39,9 @@ import { cn } from "../lib/utils.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { DmsDirectory } from "./dms-directory.tsx";
+import { InboxDirectory } from "./inbox-directory.tsx";
+import type { InboxController } from "../lib/useInbox.ts";
+import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import { ChannelLabel, CreateChannelButton } from "./channels.tsx";
 import {
   ConversationLabel,
@@ -86,11 +89,11 @@ export const sidebarColumnClass =
 
 /**
  * The column in the DMs place, where the list of direct messages
- * (`DmsDirectory`) takes the sidebar's place, and in Home's Threads view,
- * where the followed threads (`ThreadsDirectory`) do: 320 wide, with no
- * resize and its own padding.
+ * (`DmsDirectory`) takes the sidebar's place, in Home's Threads view,
+ * where the followed threads (`ThreadsDirectory`) do, and in the Inbox
+ * (`InboxDirectory`): 320 wide, with no resize and its own padding.
  */
-export const dmsColumnClass =
+export const directoryColumnClass =
   "relative flex w-80 shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar pb-3.5";
 
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
@@ -115,8 +118,9 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
  * menu ("View options") and New message, then Members and four sections
  * that collapse (Shared channels, Favorites, Channels, Direct messages;
  * see `sidebarSections.ts` for what goes where). In DMs, the list of
- * direct messages (`DmsDirectory`) in place of all of it, and in Home's
- * Threads view, the followed threads (`ThreadsDirectory`). An unread row's name is semibold, and a count shows beside it
+ * direct messages (`DmsDirectory`) in place of all of it, in the Inbox
+ * its items (`InboxDirectory`), and in Home's Threads view, the followed
+ * threads (`ThreadsDirectory`). An unread row's name is semibold, and a count shows beside it
  * as `ChannelLabel` and `ConversationLabel` say; a muted one is grey.
  * "Reconnecting…" shows under it, at the column's foot (`SidebarFoot`).
  * When Rename's dialog closes after its button has gone, the sidebar
@@ -135,6 +139,8 @@ export function Sidebar({
   unread,
   slack,
   threads,
+  inbox,
+  notificationSettings,
 }: {
   ref: RefObject<HTMLElement | null>;
   hidden: boolean;
@@ -147,6 +153,10 @@ export function Sidebar({
   slack: SlackController;
   /** The followed threads: Home's Threads view, and the dot on its switch. */
   threads: MainProcessView<FollowedThreadsViewEncoded>;
+  /** The Inbox, listed in the Inbox place. */
+  inbox: InboxController;
+  /** The account's notification settings: the Inbox says while they are paused. */
+  notificationSettings: NotificationSettingsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const slackWorkspace =
@@ -157,7 +167,7 @@ export function Sidebar({
   const canCreateSharedChannel =
     selected !== undefined && canCreateSharedChannelIn(selected.workspace.role, slackWorkspace);
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
-  if (selected !== undefined && pages.place === "dms") {
+  if (selected !== undefined && pages.directory === "dms") {
     return (
       <aside
         ref={sidebar}
@@ -176,9 +186,27 @@ export function Sidebar({
       </aside>
     );
   }
+  if (selected !== undefined && pages.directory === "inbox") {
+    return (
+      <aside
+        ref={sidebar}
+        hidden={hidden}
+        aria-label="Workspace"
+        tabIndex={-1}
+        className={cn(sidebarBodyClass, "gap-0")}
+      >
+        <InboxDirectory
+          entry={selected}
+          pages={pages}
+          inbox={inbox}
+          notificationSettings={notificationSettings}
+        />
+      </aside>
+    );
+  }
   // Home and its Threads view share one tree, so Chats | Threads stays
   // mounted where it is and keeps the focus as arrow keys switch it.
-  const inThreads = selected !== undefined && pages.page === "threads";
+  const inThreads = selected !== undefined && pages.directory === "threads";
   return (
     <aside
       ref={sidebar}

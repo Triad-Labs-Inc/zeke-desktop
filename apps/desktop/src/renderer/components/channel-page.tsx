@@ -1,11 +1,10 @@
-import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import type { LiveViewEncoded, RevealMessageView, UnreadViewEncoded } from "@zeke/shared";
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
   canChangeMessageRetention,
   canCreateInvite,
   canHideConversation,
-  canJoinChannel,
   canLeaveChannel,
   canManageSlack,
   canPostInChannel,
@@ -21,11 +20,9 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import {
-  type ConversationEntry,
   isConversation,
   isSyncedSlackDm,
   messageBoxLabel,
-  otherOfOneToOne,
   placeName,
 } from "../lib/conversations.ts";
 import { canCreateSharedChannelIn, slackOf, type SlackController } from "../lib/useSlack.ts";
@@ -83,10 +80,21 @@ import type { ComposerMentions } from "./mention-picker.tsx";
 import { MessagePane } from "./message-list.tsx";
 import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
-import { ThreadPanel } from "./thread-panel.tsx";
-import { threadPaneHeader, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
-import { isThreadPicked } from "../lib/followedThreads.ts";
-import { Button } from "./ui/button.tsx";
+import { ThreadPanel, type ThreadPaneHeader } from "./thread-panel.tsx";
+import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
+import { CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
+import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
+
+/**
+ * What the channel page shows: the channel's own page, or, beside a list,
+ * only what was picked there (Home's Threads view, the Inbox).
+ */
+export type ChannelPageView =
+  | { readonly kind: "channel" }
+  | { readonly kind: "threads"; readonly pane: ThreadsViewPane }
+  | { readonly kind: "inbox"; readonly pane: InboxViewPane };
+
+const channelView: ChannelPageView = { kind: "channel" };
 
 /**
  * The selected channel's page: a header with its name, its people, and a
@@ -127,10 +135,11 @@ import { Button } from "./ui/button.tsx";
  * one-to-one whose other person left the workspace, a line saying so
  * replaces the text box.
  *
- * In Home's Threads view (`threadsView`), the page shows only the thread
- * picked there, once it is the channel's open thread, filling the main
- * column (`ThreadsPane`), with the same rules for posting as beside the
- * list.
+ * Beside a list (`view`), the page hands its thread panel, and its list
+ * and text box, to that list's pane, which shows only what was picked:
+ * Home's Threads view its thread (`ThreadsPane`), the Inbox its item's
+ * thread or its channel's list without the channel's header
+ * (`InboxPane`), with the same rules for posting as here.
  */
 export function ChannelPage({
   entry,
@@ -143,7 +152,7 @@ export function ChannelPage({
   slack,
   onOpenSlackSettings,
   notices,
-  threadsView,
+  view = channelView,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -160,8 +169,8 @@ export function ChannelPage({
   onOpenSlackSettings?: (() => void) | undefined;
   /** The notices to show above the page. */
   notices: ReactNode;
-  /** Home's Threads view: only the thread picked there shows. */
-  threadsView?: ThreadsViewPane | undefined;
+  /** The channel's own page, or a list's pane showing only what was picked there. */
+  view?: ChannelPageView;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
@@ -328,7 +337,7 @@ export function ChannelPage({
   const threadPanel = (
     target: ChannelEntry,
     open: NonNullable<typeof thread>,
-    pane: ThreadsViewPane | undefined,
+    pane: ThreadPaneHeader | undefined,
   ) => (
     <ThreadPanel
       key={`thread ${channelKey(entry, target)} ${open.parentMessageId}`}
@@ -347,31 +356,100 @@ export function ChannelPage({
       mentions={composerMentions}
       editBlocked={editBlocked}
       canPost={canPost}
-      pane={
-        pane === undefined
-          ? undefined
-          : threadPaneHeader(target, entry.accountId, open.parentMessageId, pane)
-      }
+      pane={pane}
     />
   );
+  // A list of messages and its text box (`listTextBox`), at least 360
+  // wide, so an open thread's panel shrinks before the list does when the
+  // window is narrower than its minimum (`createWindow`; macOS split view
+  // can ignore it). Files dropped anywhere on it go to its text box
+  // (`useFileDrop`).
+  const listColumn = (reveal: RevealMessageView | undefined) =>
+    channel === undefined ? null : (
+      <div data-message-column="" className="flex min-w-[360px] flex-1 flex-col" {...fileDrop}>
+        {/* A list that could not load still shows its channels, and says so
+            in the sidebar; the messages say for themselves if they may be
+            out of date, so nothing here stands in front of them. */}
+        <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
+        {/* While files are dragged over the window, the drop area covers the list. */}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {canPost ? (
+            <FileDropOverlay title={`Drop to add to ${placeName(channel, entry.accountId)}`} />
+          ) : null}
+          <MessagePane
+            key={`messages ${channelKey(entry, channel)}`}
+            entry={entry}
+            channel={channel}
+            messages={messages}
+            canPost={canPost}
+            offlineLineShown={queueLine?.kind === "offline"}
+            newAfterSequence={newLineIn(
+              unread,
+              { accountId: entry.accountId, workspaceId: entry.workspace.id },
+              channel.id,
+            )}
+            editing={mainEditing}
+            editBlocked={editBlocked}
+            reactionNote={reactionNote}
+            mentions={composerMentions}
+            emptyState={generalWelcome}
+            // Read state is kept for listed channels the person is in only.
+            canMarkUnread={channel.isInChannel && isListed}
+            // The panel's thread; the Threads view shows no main list.
+            activeThreadParentId={thread?.parentMessageId ?? null}
+            reveal={reveal}
+          />
+        </div>
+        <SlackNotDeletedList
+          rows={shownMessages?.slackNotDeleted ?? []}
+          retrying={shownMessages?.slackRetrying ?? []}
+          onRetry={retryActions.retrySlackSync}
+        />
+        <SendingPausedNotice
+          // Per channel, so a Retry all still out shows nowhere else.
+          key={`sending paused ${channelKey(entry, channel)}`}
+          paused={shownMessages?.sendingPaused === true}
+          onRetryAll={retryActions.retryAllUnsent}
+        />
+        {postingBar ?? (
+          <MessageComposer
+            key={`text box ${channelKey(entry, channel)}`}
+            entry={entry}
+            channel={channel}
+            messages={messages}
+            label={messageBoxLabel(channel, entry.accountId)}
+            typing={whoIsTyping(
+              entry,
+              channel,
+              { channels, members, messages, live },
+              (typing) => typing.userIds,
+            )}
+            queueLine={queueLine}
+            hint={composerHint}
+            mentions={composerMentions}
+            onEditLast={editLast}
+          />
+        )}
+      </div>
+    );
 
-  if (threadsView !== undefined) {
+  if (view.kind !== "channel") {
+    const parts: PickedPaneParts = {
+      notices,
+      viewerId: entry.accountId,
+      channel,
+      openThreadParentId: thread?.parentMessageId ?? null,
+      threadPanel: (target, header) =>
+        thread === null ? null : threadPanel(target, thread, header),
+    };
     return (
-      <ThreadsPane
-        notices={notices}
-        thread={
-          channel !== undefined &&
-          thread !== null &&
-          isThreadPicked(
-            { channelId: channel.id, parentMessageId: thread.parentMessageId },
-            threadsView.picked,
-          ) ? (
-            <MentionPeopleContext value={mentionPeople}>
-              {threadPanel(channel, thread, threadsView)}
-            </MentionPeopleContext>
-          ) : null
-        }
-      />
+      <MentionPeopleContext value={mentionPeople}>
+        {view.kind === "threads" ? (
+          <ThreadsPane parts={parts} pane={view.pane} />
+        ) : (
+          <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />
+        )}
+      </MentionPeopleContext>
     );
   }
 
@@ -494,81 +572,7 @@ export function ChannelPage({
       ) : (
         <MentionPeopleContext value={mentionPeople}>
           <div className="flex min-h-0 flex-1">
-            {/* At least 360 wide, so an open thread's panel shrinks before the
-              list does when the window is narrower than its minimum
-              (`createWindow`; macOS split view can ignore it). */}
-            {/* A list of messages and its text box (`listTextBox`). */}
-            {/* Files dropped anywhere on it go to its text box (`useFileDrop`). */}
-            <div
-              data-message-column=""
-              className="flex min-w-[360px] flex-1 flex-col"
-              {...fileDrop}
-            >
-              {/* A list that could not load still shows its channels, and says so
-                in the sidebar; the messages say for themselves if they may be
-                out of date, so nothing here stands in front of them. */}
-              <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
-              {/* While files are dragged over the window, the drop area covers the list. */}
-              <div className="relative flex min-h-0 flex-1 flex-col">
-                {canPost ? (
-                  <FileDropOverlay
-                    title={`Drop to add to ${placeName(channel, entry.accountId)}`}
-                  />
-                ) : null}
-                <MessagePane
-                  key={`messages ${channelKey(entry, channel)}`}
-                  entry={entry}
-                  channel={channel}
-                  messages={messages}
-                  canPost={canPost}
-                  offlineLineShown={queueLine?.kind === "offline"}
-                  newAfterSequence={newLineIn(
-                    unread,
-                    { accountId: entry.accountId, workspaceId: entry.workspace.id },
-                    channel.id,
-                  )}
-                  editing={mainEditing}
-                  editBlocked={editBlocked}
-                  reactionNote={reactionNote}
-                  mentions={composerMentions}
-                  emptyState={generalWelcome}
-                  // Read state is kept for listed channels the person is in only.
-                  canMarkUnread={channel.isInChannel && isListed}
-                  // The panel's thread; the Threads view shows no main list.
-                  activeThreadParentId={thread?.parentMessageId ?? null}
-                />
-              </div>
-              <SlackNotDeletedList
-                rows={shownMessages?.slackNotDeleted ?? []}
-                retrying={shownMessages?.slackRetrying ?? []}
-                onRetry={retryActions.retrySlackSync}
-              />
-              <SendingPausedNotice
-                // Per channel, so a Retry all still out shows nowhere else.
-                key={`sending paused ${channelKey(entry, channel)}`}
-                paused={shownMessages?.sendingPaused === true}
-                onRetryAll={retryActions.retryAllUnsent}
-              />
-              {postingBar ?? (
-                <MessageComposer
-                  key={`text box ${channelKey(entry, channel)}`}
-                  entry={entry}
-                  channel={channel}
-                  messages={messages}
-                  label={messageBoxLabel(channel, entry.accountId)}
-                  typing={whoIsTyping(
-                    entry,
-                    channel,
-                    { channels, members, messages, live },
-                    (typing) => typing.userIds,
-                  )}
-                  queueLine={queueLine}
-                  hint={composerHint}
-                  mentions={composerMentions}
-                  onEditLast={editLast}
-                />
-              )}
-            </div>
+            {listColumn(undefined)}
             {thread === null ? null : threadPanel(channel, thread, undefined)}
           </div>
         </MentionPeopleContext>
@@ -728,106 +732,6 @@ function NoChannel({
       <p className="text-muted-foreground">You are not in any channel yet.</p>
       <BrowseChannelsButton entry={entry} channels={channels} pages={pages} look="button" />
     </section>
-  );
-}
-
-/**
- * In place of the text box, for a public channel the person reads without
- * having joined it: "You are previewing #channel", with "Join #channel"
- * when they may join, pending until the main process answers. Once they
- * join, the channel is theirs and the text box replaces this.
- */
-function ReadingBar({
-  entry,
-  channel,
-  channels,
-}: {
-  entry: AccountWorkspace;
-  channel: ChannelEntry;
-  channels: ChannelsController;
-}) {
-  const mayJoin = canJoinChannel({
-    kind: "channel",
-    role: entry.workspace.role,
-    visibility: channel.visibility,
-  });
-  return (
-    <div className="shrink-0 px-6 pb-7">
-      {/* As tall as the empty text box (80), with the space the box keeps
-          under it for its quiet line (28), so nothing moves when one replaces
-          the other (`message-composer.tsx`). */}
-      <div
-        data-preview-bar=""
-        className="flex min-h-[80px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-sidebar py-3 pr-3.5 pl-[18px]"
-      >
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-[13.5px]/[18px] font-semibold wrap-anywhere">
-            You are previewing #{channel.name}
-          </p>
-          {mayJoin ? (
-            <p className="text-xs/5 text-muted-foreground">
-              Join this public channel to post messages, react, and get unread updates.
-            </p>
-          ) : null}
-        </div>
-        {mayJoin ? (
-          <Button
-            className="h-[34px] max-w-full px-4"
-            pendingAnnouncement="Joining"
-            onClick={() =>
-              channels.act(() =>
-                window.zeke.joinChannel(entry.accountId, entry.workspace.id, channel.id),
-              )
-            }
-          >
-            <span className="truncate">Join #{channel.name}</span>
-          </Button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-/**
- * In place of the text box, in a one-to-one whose other person is no
- * longer in the workspace: nobody would read a new message there. Messages
- * already waiting to send still show in the list with their state.
- */
-function LeftWorkspaceBar({
-  entry,
-  conversation,
-}: {
-  entry: AccountWorkspace;
-  conversation: ConversationEntry;
-}) {
-  const other = otherOfOneToOne(conversation, entry.accountId);
-  return (
-    <div className="shrink-0 px-6 pb-7">
-      {/* As tall as the empty text box (80), with the space the box keeps
-          under it for its quiet line (28), so nothing moves when one replaces
-          the other (`message-composer.tsx`). */}
-      <div className="flex min-h-[80px] items-center rounded-xl border bg-sidebar py-3 pr-3.5 pl-[18px]">
-        <p className="min-w-0 flex-1 text-muted-foreground">
-          <span className="wrap-anywhere">{other?.name ?? "This person"}</span> is no longer in this
-          workspace.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function CouldNotLoad({ channels }: { channels: ChannelsController }) {
-  return (
-    <div className="flex flex-wrap items-center justify-center gap-3">
-      <p role="alert">Zeke could not load the channels in this workspace.</p>
-      <Button
-        variant="outline"
-        pendingAnnouncement="Loading"
-        onClick={() => channels.act(() => window.zeke.refreshChannels())}
-      >
-        Try again
-      </Button>
-    </div>
   );
 }
 

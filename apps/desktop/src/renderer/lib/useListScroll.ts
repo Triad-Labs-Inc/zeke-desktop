@@ -456,7 +456,7 @@ export function useListScroll({
   /** A message to bring into view once, numbered by `id`. */
   reveal?: RevealMessageView | undefined;
   /** Called once the message of the target numbered `id` was brought into view. */
-  onRevealed?: (id: number) => void;
+  onRevealed?: ((id: number) => void) | undefined;
 }) {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);

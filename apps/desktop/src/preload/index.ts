@@ -6,6 +6,7 @@ import type {
   ComposerChoicesViewEncoded,
   CustomEmojiViewEncoded,
   FollowedThreadsViewEncoded,
+  InboxViewEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
@@ -518,6 +519,28 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.followedThreadsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.followedThreadsChanged, handler);
+    };
+  },
+  inbox: () => ipcRenderer.invoke(IpcChannel.getInbox),
+  refreshInbox: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.refreshInbox, { accountId, workspaceId }),
+  setInboxFilter: (accountId, workspaceId, filter) =>
+    ipcRenderer.invoke(IpcChannel.setInboxFilter, { accountId, workspaceId, filter }),
+  setInboxUnreadsOnly: (accountId, workspaceId, unreadsOnly) =>
+    ipcRenderer.invoke(IpcChannel.setInboxUnreadsOnly, { accountId, workspaceId, unreadsOnly }),
+  loadMoreInbox: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.loadMoreInbox, { accountId, workspaceId }),
+  markInboxItemRead: (accountId, workspaceId, request) =>
+    ipcRenderer.invoke(IpcChannel.markInboxItemRead, { accountId, workspaceId, request }),
+  markAllInboxRead: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.markAllInboxRead, { accountId, workspaceId }),
+  openInboxItem: (accountId, workspaceId, target) =>
+    ipcRenderer.invoke(IpcChannel.openInboxItem, { accountId, workspaceId, target }),
+  onInboxChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: InboxViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.inboxChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.inboxChanged, handler);
     };
   },
   setChannelNotify: (accountId, workspaceId, channelId, setting) =>

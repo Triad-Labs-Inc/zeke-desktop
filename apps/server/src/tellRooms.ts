@@ -162,6 +162,7 @@ export const tellChannelMessage = (place: MessagePlace, sent: SentMessage) =>
         ? {
             authorUserId: sent.message.author?.userId ?? null,
             inMainList: isInMainList(sent.message),
+            ...(sent.message.reply === null ? {} : { isReply: true }),
             mentions: sent.mentionRows,
           }
         : null;

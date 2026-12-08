@@ -17,7 +17,13 @@ export type ThreadPlace =
     }
   | { readonly kind: "conversation"; readonly title: string };
 
-export function threadPlaceOf(thread: FollowedThread, viewerId: string): ThreadPlace {
+/** What says where a thread or an Inbox item is (`placeFields` on the server). */
+export type PlaceFields = Pick<
+  FollowedThread,
+  "channelKind" | "channelName" | "channelVisibility" | "people" | "slackPeople"
+>;
+
+export function threadPlaceOf(thread: PlaceFields, viewerId: string): ThreadPlace {
   return thread.channelKind === "channel" && thread.channelName !== null
     ? { kind: "channel", name: thread.channelName, visibility: thread.channelVisibility }
     : { kind: "conversation", title: conversationTitleOf(thread, viewerId) };
@@ -27,7 +33,7 @@ export function threadPlaceOf(thread: FollowedThread, viewerId: string): ThreadP
 const filesWords = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 
 /** A message's name for its writer: "You", their name, or "Deleted account". */
-function writerOf(
+export function writerOf(
   author: { readonly userId: string; readonly name: string } | null,
   slackAuthor: { readonly name: string } | null,
   viewerId: string,
@@ -42,7 +48,7 @@ function writerOf(
  * What a message says on a card: the start of its text, or, sent with
  * files only, how many ("2 files"), read grey.
  */
-function messageLine(
+export function messageLine(
   excerpt: { readonly parentExcerpt: string; readonly parentExcerptCut: boolean },
   fileCount: number,
 ): { readonly text: string; readonly quiet: boolean } {
@@ -56,7 +62,13 @@ function messageLine(
 }
 
 /** The thread's message on its card: who wrote it, and what it says. */
-export function threadParentLine(thread: FollowedThread, viewerId: string) {
+export function threadParentLine(
+  thread: Pick<
+    FollowedThread,
+    "parentAuthor" | "parentSlackAuthor" | "parentExcerpt" | "parentExcerptCut" | "parentFileCount"
+  >,
+  viewerId: string,
+) {
   return {
     writer: writerOf(thread.parentAuthor, thread.parentSlackAuthor, viewerId),
     ...messageLine(thread, thread.parentFileCount),
@@ -64,7 +76,10 @@ export function threadParentLine(thread: FollowedThread, viewerId: string) {
 }
 
 /** The thread's latest reply on its card, or `null` when none shows. */
-export function threadLatestReplyLine(thread: FollowedThread, viewerId: string) {
+export function threadLatestReplyLine(
+  thread: Pick<FollowedThread, "latestReply">,
+  viewerId: string,
+) {
   const reply = thread.latestReply;
   if (reply === null) {
     return null;

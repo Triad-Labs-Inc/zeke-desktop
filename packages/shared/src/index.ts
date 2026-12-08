@@ -362,6 +362,14 @@ export {
   FollowedThreadsWorkspaceView,
 } from "./DesktopThreads.ts";
 export {
+  InboxItemTarget,
+  type InboxItemTargetEncoded,
+  InboxStatus,
+  InboxView,
+  type InboxViewEncoded,
+  InboxWorkspaceView,
+} from "./DesktopInbox.ts";
+export {
   AttachmentStatus,
   AttachmentsSendAnswer,
   type AttachmentsSendAnswerEncoded,

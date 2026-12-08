@@ -3,6 +3,7 @@ import { hasUsableAccount, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
+import { inboxOf, useInbox } from "../lib/useInbox.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { ComposerChoicesContext, useComposerChoices } from "../lib/useComposerChoices.ts";
@@ -35,7 +36,7 @@ import { Onboarding } from "./onboarding.tsx";
 import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
-import { dmsColumnClass, Sidebar, sidebarColumnClass } from "./sidebar.tsx";
+import { directoryColumnClass, Sidebar, sidebarColumnClass } from "./sidebar.tsx";
 import { TitleBar } from "./title-bar.tsx";
 import { SidebarFoot } from "./sidebar-foot.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
@@ -68,6 +69,7 @@ export function AppShell() {
   const live = useLive();
   const unread = useUnread();
   const threads = useFollowedThreads();
+  const inbox = useInbox();
   const updates = useUpdates();
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
@@ -92,12 +94,10 @@ export function AppShell() {
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   // In DMs the list of direct messages takes the sidebar's column, at its
-  // own width, as the followed threads do in Home's Threads view; Home
-  // and Settings keep the width the person dragged to.
-  const dmsColumn =
-    !settingsOpen &&
-    selectedEntry !== undefined &&
-    (pages.place === "dms" || pages.page === "threads");
+  // own width, as the followed threads do in Home's Threads view and the
+  // Inbox's items in the Inbox; Home and Settings keep the width the
+  // person dragged to.
+  const directoryColumn = !settingsOpen && pages.directory !== null;
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
   // Once an invite is active (pasted or from a link), clear the paste-form
@@ -191,6 +191,7 @@ export function AppShell() {
             updates={updates}
             appearance={appearance}
             unread={unread}
+            inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
             onJoinWithCode={() => {
               if (canvasScreen !== null) {
                 settings.close();
@@ -200,8 +201,8 @@ export function AppShell() {
             onWorkspaceChosen={freshSignIn.dismiss}
           />
           <div
-            className={dmsColumn ? dmsColumnClass : sidebarColumnClass}
-            style={dmsColumn ? undefined : { width: sidebarWidth.width }}
+            className={directoryColumn ? directoryColumnClass : sidebarColumnClass}
+            style={directoryColumn ? undefined : { width: sidebarWidth.width }}
           >
             <Sidebar
               ref={workspaceSidebar}
@@ -213,6 +214,8 @@ export function AppShell() {
               unread={unread}
               slack={slack}
               threads={threads}
+              inbox={inbox}
+              notificationSettings={notificationSettings}
             />
             {settingsOpen ? (
               <SettingsSidebar
@@ -226,7 +229,7 @@ export function AppShell() {
             <SidebarFoot
               // The DMs column has no side padding of its own; Home's and
               // Settings' do, which the foot's hairline runs through.
-              className={dmsColumn ? "px-2" : "-mx-2 px-2"}
+              className={directoryColumn ? "px-2" : "-mx-2 px-2"}
               entry={selectedEntry}
               live={live}
               updates={updates}
@@ -239,7 +242,7 @@ export function AppShell() {
                   : settingsSidebar.current
               }
             />
-            {dmsColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
+            {directoryColumn ? null : <SidebarResizer sidebar={sidebarWidth} />}
           </div>
           <div hidden={settingsOpen} className="flex min-w-0 flex-1">
             {/* Its own state, so an upload's progress renders only the message boxes. */}
@@ -256,6 +259,7 @@ export function AppShell() {
                       messages={messages}
                       live={live}
                       unread={unread}
+                      inbox={inbox}
                       pages={pages}
                       slack={slack}
                       coveredBySettings={settingsOpen}

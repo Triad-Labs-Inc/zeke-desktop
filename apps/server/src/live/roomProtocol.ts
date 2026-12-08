@@ -162,6 +162,8 @@ export interface RoomNotesRead {
 export interface RoomSentMessage {
   readonly authorUserId: string | null;
   readonly inMainList: boolean;
+  /** True for any thread reply, including one also sent to the channel. */
+  readonly isReply?: boolean;
   /**
    * Who the message counts as a mention for (`message_mentions` rows):
    * the people mentioned by name who got one, and whether `<!channel>` or

@@ -1,4 +1,8 @@
-import type { AccountsViewEncoded, NotificationSettingsAccountView } from "@zeke/shared";
+import type {
+  AccountsViewEncoded,
+  NotificationSettingsAccountView,
+  SaveNotificationSettingsRequest,
+} from "@zeke/shared";
 import { notifyAboutLabels, notifyAboutValues } from "@zeke/shared/notifySettings";
 import { useId } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
@@ -6,6 +10,7 @@ import {
   type NotificationSettingsController,
   reloadSettings,
   saveSettings,
+  settingsInputOf,
   settingsOf,
 } from "../lib/useNotificationSettings.ts";
 import { Notice } from "./notice.tsx";
@@ -120,15 +125,8 @@ function SettingsForm({
   const soundTitleId = useId();
   const reactionsTitleId = useId();
   const reactionsHintId = useId();
-  const current = {
-    notifyAbout: settings.notifyAbout,
-    showMessage: settings.showMessage,
-    playSound: settings.playSound,
-    notifyReactions: settings.notifyReactions,
-    pausedUntil: settings.pausedUntil,
-  };
-  const save = (change: Partial<typeof current>) => {
-    void saveSettings(controller, accountId, { ...current, ...change });
+  const save = (change: Partial<SaveNotificationSettingsRequest>) => {
+    void saveSettings(controller, accountId, { ...settingsInputOf(settings), ...change });
   };
 
   return (
