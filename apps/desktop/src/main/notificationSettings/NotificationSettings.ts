@@ -18,6 +18,7 @@ import {
   finishSave,
   type SaveToSend,
   followSessions,
+  type LaterField,
   saveRequestOf,
   type SettingsState,
   settingsForView,
@@ -25,14 +26,16 @@ import {
   settingsOf,
   startLoad,
   startSave,
+  unansweredFieldsOf,
   withLoadWanted,
   withSaveRefused,
 } from "./settingsLists.ts";
 
 /**
  * Each confirmed account's notification settings: what to notify about,
- * whether a notification shows the message, whether it plays a sound, and
+ * whether a notification shows the message, whether it plays a sound,
  * whether someone else's reaction to the person's message notifies them,
+ * and until when notifications are paused,
  * one for all the account's workspaces on all its computers. The rules,
  * and why, are at the top of `settingsLists.ts`; this file holds the state,
  * in memory only, and makes the calls.
@@ -61,14 +64,15 @@ export class NotificationSettingsListener extends Context.Service<
 
 /**
  * The server's answer as the settings; one from before reactions to my
- * messages says none: shown on, its default, and never saved unless the
- * person changes it (`saveRequestOf`).
+ * messages or pauses says none: shown as its default (on, not paused),
+ * and never saved unless the person changes it (`saveRequestOf`).
  */
 const valuesOf = (answer: ServerNotificationSettings): NotificationSettingsValues => ({
   notifyAbout: answer.notifyAbout,
   showMessage: answer.showMessage,
   playSound: answer.playSound,
   notifyReactions: answer.notifyReactions ?? defaultNotificationSettings.notifyReactions,
+  pausedUntil: answer.pausedUntil ?? defaultNotificationSettings.pausedUntil,
 });
 
 const makeNotificationSettings = Effect.gen(function* () {
@@ -80,16 +84,11 @@ const makeNotificationSettings = Effect.gen(function* () {
   const coalesced = yield* makeCoalesced(scope);
 
   const state = yield* Ref.make<SettingsState>(emptySettings);
-  // The accounts whose server's last answer said nothing of reactions to
-  // my messages (see `saveRequestOf`).
-  const reactionsUnknown = new Set<string>();
-  /** Notes whether `answer`, `accountId`'s server's, says reactions to my messages. */
-  const noteReactionsOf = (accountId: string, answer: ServerNotificationSettings) => {
-    if (answer.notifyReactions === undefined) {
-      reactionsUnknown.add(accountId);
-    } else {
-      reactionsUnknown.delete(accountId);
-    }
+  // Each account's later fields its server's last answer said nothing of
+  // (see `saveRequestOf`); none before the first answer.
+  const unanswered = new Map<string, ReadonlySet<LaterField>>();
+  const noteFieldsOf = (accountId: string, answer: ServerNotificationSettings) => {
+    unanswered.set(accountId, unansweredFieldsOf(answer));
   };
   // Changes are told one at a time, so the window never gets an older view last.
   const publishLock = yield* Semaphore.make(1);
@@ -143,7 +142,7 @@ const makeNotificationSettings = Effect.gen(function* () {
           yield* update((current) => finishLoad(current, accountId, number, undefined));
           return;
         }
-        noteReactionsOf(accountId, answer.success);
+        noteFieldsOf(accountId, answer.success);
         yield* update((current) =>
           finishLoad(current, accountId, number, valuesOf(answer.success)),
         );
@@ -188,10 +187,13 @@ const makeNotificationSettings = Effect.gen(function* () {
       while (next !== undefined) {
         const { number, values } = next;
         const answer = yield* server
-          .saveNotificationSettings(token, saveRequestOf(values, !reactionsUnknown.has(accountId)))
+          .saveNotificationSettings(
+            token,
+            saveRequestOf(values, unanswered.get(accountId) ?? new Set()),
+          )
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
-          noteReactionsOf(accountId, answer.success);
+          noteFieldsOf(accountId, answer.success);
         }
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(

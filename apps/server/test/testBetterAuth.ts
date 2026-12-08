@@ -24,6 +24,7 @@ import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
+import { Inbox } from "../src/Inbox.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
@@ -83,6 +84,7 @@ export interface TestServices {
   readonly fileStore?: FileStore["Service"];
   readonly customEmoji?: CustomEmoji["Service"];
   readonly notificationSettings?: NotificationSettings["Service"];
+  readonly inbox?: Inbox["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
   readonly slack?: Slack["Service"];
@@ -122,6 +124,7 @@ export const makeTestHandler = (
         NotificationSettings,
         services.notificationSettings ?? NotificationSettings.unavailable,
       ),
+      Effect.provideService(Inbox, services.inbox ?? Inbox.unavailable),
       Effect.provideService(RoutingNotes, services.routingNotes ?? RoutingNotes.unavailable),
       Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),
@@ -174,6 +177,7 @@ export const makeSignInServer = Effect.gen(function* () {
     fileStore: fileStore.store,
     customEmoji: CustomEmoji.fromDatabase(database, fileStore.store),
     notificationSettings: NotificationSettings.fromDatabase(database),
+    inbox: Inbox.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,
   };

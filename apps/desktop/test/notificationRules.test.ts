@@ -137,7 +137,7 @@ describe("Whether a message notifies", () => {
     assert.strictEqual(decide({ ...edit, place: direct }), "no");
     assert.strictEqual(
       notifyDecision(
-        { notifyAbout: "all", channel: "usual", reactions: true },
+        { notifyAbout: "all", channel: "usual", reactions: true, paused: false },
         facts({ ...edit, place: design }),
       ),
       "no",
@@ -212,6 +212,7 @@ const rule = (
   channel,
   notifyAbout,
   reactions,
+  paused: false,
 });
 
 describe("The person's settings decide which messages notify", () => {
@@ -1031,5 +1032,43 @@ describe("What a reaction's notification says", () => {
     const long = content({ group: group({ message: { ...reacted, text: "a".repeat(500) } }) }).body;
     assert.strictEqual(Array.from(long).length, bodyMaxLength);
     assert.isTrue(long.endsWith("…"));
+  });
+});
+
+/** `settings`, paused. */
+const paused = (settings: NotifyRule): NotifyRule => ({ ...settings, paused: true });
+
+describe("Paused notifications", () => {
+  it("silence a message, an edit and a reaction at every stage, under every setting", () => {
+    const stages: ReadonlyArray<Partial<NotifyFacts>> = [
+      {},
+      { place: direct },
+      { place: direct, message: readMessage(false) },
+      { place: design, mentions: namesAda, message: readMessage(true) },
+      { editChange: 7, place: design, mentions: namesAda, message: readMessage(true, 7) },
+    ];
+    for (const channel of ["usual", "all", "mentions", "not-in-channel"] as const) {
+      for (const account of ["all", "direct-and-mentions"] as const) {
+        const settings = rule(channel, account);
+        for (const stage of stages) {
+          assert.strictEqual(notifyDecision(paused(settings), facts(stage)), "no");
+        }
+        assert.strictEqual(reactionOutcome(paused(settings)), "no", `${channel} ${account}`);
+        // The same rule, not paused, still notifies for a reaction.
+        assert.strictEqual(reactionOutcome(settings), "notify");
+      }
+    }
+    // A direct message and a mention, which notify under the defaults.
+    assert.strictEqual(
+      notifyDecision(defaultNotifyRule, facts({ place: direct, message: readMessage(false) })),
+      "notify",
+    );
+    assert.strictEqual(
+      notifyDecision(
+        paused(defaultNotifyRule),
+        facts({ place: direct, message: readMessage(false) }),
+      ),
+      "no",
+    );
   });
 });

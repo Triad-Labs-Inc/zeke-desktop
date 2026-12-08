@@ -127,6 +127,13 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * edit added also reaches people who kept a row from before, whom the
  * send or an earlier edit already told.
  *
+ * "Pause notifications" (the account's `pausedUntil`) silences every
+ * notification of the account, a message's, an edit's and a reaction's,
+ * banner and sound alike, before any other stage, while its end is ahead
+ * (`paused`, which `Notifications.ts` reads against the clock each time it
+ * decides, so a pause ends by itself, with no save). It changes no badge
+ * and no unread count, and what arrived meanwhile never notifies later.
+ *
  * Both settings must be known before anything notifies: the account's
  * once its first load answered (`NotificationSettings`), a channel's once
  * a `channel-sequences` answer for its workspace arrived (`Unread`). Until
@@ -157,6 +164,8 @@ export interface NotifyRule {
   readonly channel: ChannelNotify | "not-in-channel";
   /** The account's "Reactions to my messages". */
   readonly reactions: boolean;
+  /** Whether the account's notifications are paused now (`isNotificationsPaused`). */
+  readonly paused: boolean;
 }
 
 /** The rule of someone who never changed a setting. */
@@ -164,6 +173,7 @@ export const defaultNotifyRule: NotifyRule = {
   notifyAbout: defaultNotificationSettings.notifyAbout,
   channel: defaultChannelNotify,
   reactions: defaultNotificationSettings.notifyReactions,
+  paused: false,
 };
 
 /** What a rule comes down to: the channel's setting, or the account's for `usual`. */
@@ -290,6 +300,9 @@ const takesWithoutMention = (rule: EffectiveRule, place: NotifyPlace, inMainList
 
 /** The decision: what to do next with a notice, by `rule`, in the stages at the top of this file. */
 export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnswer => {
+  if (rule.paused) {
+    return "no";
+  }
   const decides = effectiveRule(rule);
   if (decides === "nothing") {
     return "no";

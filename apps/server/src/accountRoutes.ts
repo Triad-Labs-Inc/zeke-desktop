@@ -28,7 +28,9 @@ import { tellNotificationSettingsChanged } from "./tellRooms.ts";
  *   saves them for every workspace of the account, answers what is
  *   stored, and the person's own live connections in each of their
  *   workspaces then hear `NotificationSettingsChanged`. `notifyReactions`
- *   may be left out, by an app from before it: the value stored stays.
+ *   and `pausedUntil` may be left out, by an app from before them: the
+ *   value stored stays. `pausedUntil` is an ISO 8601 time in UTC, or
+ *   `null` to end a pause; any other text is 400.
  * - `POST /api/me/unsent-uploads/remove` with `RemoveUnsentUploadsRequest`
  *   (`content-type: application/json`): removes the person's own uploads
  *   not sent that the calling app's installation (`installationId`)
@@ -53,7 +55,7 @@ const encodeSettings = HttpServerResponse.schemaJson(NotificationSettingsAnswer)
 // list that reads them, for no difference in what the app does.
 const invalidSettingsRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "notifyAbout": "all" | "direct-and-mentions" | "nothing", "showMessage": true, "playSound": true, "notifyReactions": true }.',
+    'Send JSON like { "notifyAbout": "all" | "direct-and-mentions" | "nothing", "showMessage": true, "playSound": true, "notifyReactions": true, "pausedUntil": null | "2026-01-01T09:00:00.000Z" }.',
 });
 
 const answerSettings = (values: NotificationSettingsValues) =>

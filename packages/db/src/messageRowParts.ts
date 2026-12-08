@@ -6,7 +6,7 @@ import { slackPeople, users } from "./schema.ts";
 /**
  * Shared SQL projections and Schema decoders for message-row fragments
  * read by both `messageRows.ts` (channel and thread pages) and
- * `followedThreads.ts` (workspace followed-threads pages).
+ * `threadRowParts.ts` (the Threads view's and the Inbox's rows).
  *
  * Keeping each projection next to its decoder ensures Slack-author rules
  * (such as external-only company names), recent-replier resolution, and

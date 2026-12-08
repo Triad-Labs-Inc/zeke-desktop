@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { LiveMentionNotice } from "@zeke/shared";
 import { channelToken, hereToken, personToken } from "@zeke/shared/mentionTokens";
-import { Effect, Logger, Random } from "effect";
+import { Clock, Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
@@ -15,7 +15,7 @@ import { makeNotificationSettingsIpcHandlers } from "../src/main/notificationSet
 import { makeUnreadIpcHandlers } from "../src/main/unread/unreadIpc.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import { type ChannelNotify, notificationSettingsPath } from "@zeke/shared";
-import { defaultNotificationSettings } from "@zeke/shared/notifySettings";
+import { defaultNotificationSettings, pausedUntilOf } from "@zeke/shared/notifySettings";
 import { Unread } from "../src/main/unread/Unread.ts";
 import {
   placesLoadGapMillis,
@@ -1030,6 +1030,7 @@ describe("The person's notification settings", () => {
         showMessage: false,
         playSound: false,
         notifyReactions: true,
+        pausedUntil: null,
       });
       yield* run(
         world,
@@ -1110,6 +1111,122 @@ describe("The person's notification settings", () => {
             notice: settingsNotices.notSaved,
           });
           assert.isUndefined(liveWorld.savedSettings.get(ada.id));
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "a pause silences every notification, keeps the Dock counting, and ends by itself",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
+        const mine = messageRoutes.post(plans, ada, "Ship it");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* waitForAdaSettings((account) => account.status === "loaded");
+            yield* settleALot;
+            const unread = yield* Unread;
+
+            // Ada pauses for a minute from this computer: saved on the server.
+            const settings = yield* NotificationSettings;
+            const until = new Date((yield* Clock.currentTimeMillis) + 60_000).toISOString();
+            yield* settings.save(ada.id, { ...defaultNotificationSettings, pausedUntil: until });
+            yield* waitForAdaSettings(
+              (account) => !account.saving && account.pausedUntil === until,
+            );
+            assert.strictEqual(liveWorld.savedSettings.get(ada.id)?.pausedUntil, until);
+
+            // A direct message, a mention and a reaction: none shows, and
+            // the Dock still counts what is unread.
+            const badgesBefore = notifier.badges.length;
+            graceWrites(setup, engine, direct, "Quiet please");
+            graceWrites(setup, engine, plans, `${personToken(ada.id)} look`, namesAda);
+            reacts(setup, engine, mine, grace, "🎉");
+            yield* waitUntil("the Dock counts", () => notifier.badges.length > badgesBefore);
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.shown, []);
+            const counted = (yield* unread.view).workspaces.find(
+              (workspace) => workspace.workspaceId === engine,
+            );
+            assert.isTrue(
+              counted?.channels.some((channel) => channel.channelId === direct.id) ?? false,
+            );
+
+            // The end passes with nothing saved: what came meanwhile stays
+            // quiet, and the next message notifies.
+            yield* TestClock.adjust(60_000);
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.shown, []);
+            graceWrites(setup, engine, direct, "Back now");
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            assert.strictEqual(notifier.shown[0]?.body, "Back now");
+
+            // Paused until tomorrow on another computer: the room says so.
+            const tomorrow = pausedUntilOf("tomorrow", yield* Clock.currentTimeMillis);
+            liveWorld.savedSettings.set(ada.id, {
+              ...defaultNotificationSettings,
+              pausedUntil: tomorrow,
+            });
+            for (const socket of setup.room.openSockets(engine)) {
+              socket.notify({ _tag: "NotificationSettingsChanged" });
+            }
+            yield* waitForAdaSettings((account) => account.pausedUntil === tomorrow);
+            graceWrites(setup, engine, direct, "Not tonight");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+
+            // Resumed by hand (null clears the pause): notifies at once.
+            yield* settings.save(ada.id, { ...defaultNotificationSettings, pausedUntil: null });
+            yield* waitForAdaSettings((account) => !account.saving && account.pausedUntil === null);
+            assert.isNull(liveWorld.savedSettings.get(ada.id)?.pausedUntil);
+            graceWrites(setup, engine, direct, "Good morning");
+            yield* waitUntil("shown", () => notifier.shown.length === 2);
+            assert.strictEqual(notifier.shown[1]?.body, "Good morning");
+          }),
+        );
+      }),
+  );
+
+  it.effect("a pause turned on while a message is being fetched silences it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          yield* settleALot;
+
+          const answering = world.server.answer;
+          const release = Promise.withResolvers<void>();
+          let held = false;
+          world.server.answer = async (input, init) => {
+            const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
+            if (held || path !== `/api/workspaces/${engine}/channels/${direct.id}/messages`) {
+              return answering(input, init);
+            }
+            held = true;
+            const response = await answering(input, init);
+            await release.promise;
+            return response;
+          };
+
+          graceWrites(setup, engine, direct, "Arrived before pause");
+          yield* waitUntil("fetch held", () => held);
+
+          const settings = yield* NotificationSettings;
+          const until = new Date((yield* Clock.currentTimeMillis) + 60_000).toISOString();
+          yield* settings.save(ada.id, { ...defaultNotificationSettings, pausedUntil: until });
+          yield* waitForAdaSettings((account) => account.pausedUntil === until);
+
+          release.resolve();
+          yield* settleALot;
+          assert.deepStrictEqual(notifier.shown, []);
         }),
       );
     }),
@@ -1443,6 +1560,7 @@ describe("The person's notification settings", () => {
                 showMessage: true,
                 playSound: false,
                 notifyReactions: true,
+                pausedUntil: null,
               }),
             ),
           );
@@ -1860,6 +1978,55 @@ describe("Reactions to Ada's messages", () => {
           }),
         );
       }),
+  );
+
+  it.effect("never send a pause to a server that says nothing of one, unless Ada pauses", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld } = setup;
+      // A server from before pausing answers without `pausedUntil`.
+      const answering = world.server.answer;
+      world.server.answer = async (input, init) => {
+        const response = await answering(input, init);
+        if (requestUrl(input).pathname !== notificationSettingsPath || response.status !== 200) {
+          return response;
+        }
+        const older = (await response.text()).replace(/,?"pausedUntil":(null|"[^"]*")/, "");
+        return new Response(older, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      const putBodies = () =>
+        world.server.requests
+          .filter(
+            (request) => request.method === "PUT" && request.path === notificationSettingsPath,
+          )
+          .map((request) => request.body ?? "");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          // Shown not paused, the default.
+          const loaded = yield* waitForAdaSettings((account) => account.status === "loaded");
+          assert.isNull(loaded.pausedUntil);
+          const settings = yield* NotificationSettings;
+          yield* settings.save(ada.id, { ...defaultNotificationSettings, showMessage: false });
+          yield* waitForAdaSettings((account) => !account.saving && !account.showMessage);
+          assert.notInclude(putBodies()[0], "pausedUntil");
+          // Ada pauses herself: that is sent.
+          const until = pausedUntilOf("1-hour", yield* Clock.currentTimeMillis);
+          yield* settings.save(ada.id, {
+            ...defaultNotificationSettings,
+            showMessage: false,
+            pausedUntil: until,
+          });
+          yield* waitUntil("the second save", () => putBodies().length === 2);
+          yield* waitForAdaSettings((account) => !account.saving);
+          assert.include(putBodies()[1], `"pausedUntil":"${until}"`);
+        }),
+      );
+    }),
   );
 
   it.effect(

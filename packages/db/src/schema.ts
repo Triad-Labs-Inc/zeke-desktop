@@ -789,8 +789,9 @@ export const channelFavorites = pgTable(
 /**
  * One person's notification settings, for every workspace of their
  * account: the account's "Notify me about", whether a notification shows
- * the message, whether it plays a sound, and whether someone else's
- * reaction to their message notifies them. No row means the defaults
+ * the message, whether it plays a sound, whether someone else's
+ * reaction to their message notifies them, and until when notifications
+ * are paused. No row means the defaults
  * (`defaultNotificationSettings`), so a row is written only when the person
  * saves (`notificationSettings.ts`). It belongs to the account, not to a
  * workspace, so it carries no workspace; deleting the user deletes it.
@@ -811,6 +812,10 @@ export const notificationSettings = pgTable(
     notifyReactions: boolean("notify_reactions")
       .default(defaultNotificationSettings.notifyReactions)
       .notNull(),
+    // "Pause notifications", added later: null when not paused, and a time
+    // that has passed pauses nothing, so a pause ends with no write. A save
+    // that leaves it out (an older app or Worker) keeps it as it is.
+    pausedUntil: timestamp("paused_until", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -1041,6 +1046,16 @@ const unreadCandidateCondition = (
  */
 const retentionCandidateCondition = (deletedAt: AnyPgColumn, kind: AnyPgColumn) =>
   sql`${deletedAt} is null and ${kind} = 'text'`;
+
+/**
+ * A written message, not deleted, that took a change number: an edit or
+ * a reaction stamps one (`messageReactions.ts`, `setSlackReaction`), so
+ * every message with a live reaction is one. Both
+ * `messages_author_changed_idx` and the Inbox's reactions use it
+ * ({@link isChangedOwnRow}).
+ */
+const changedOwnCondition = (deletedAt: AnyPgColumn, kind: AnyPgColumn, change: AnyPgColumn) =>
+  sql`${deletedAt} is null and ${kind} = 'text' and ${change} is not null`;
 
 /**
  * A thread someone can follow and see in their list of threads: a written
@@ -1345,6 +1360,13 @@ export const messages = pgTable(
           table.deletedAt,
         ),
       ),
+    // A person's own messages in a workspace that took a change (an edit or
+    // a reaction): the Inbox's reactions start from them
+    // (`inbox.ts`, which repeats the condition through `isChangedOwnRow`),
+    // so a reaction item never walks every message the person wrote.
+    index("messages_author_changed_idx")
+      .on(table.workspaceId, table.authorUserId)
+      .where(changedOwnCondition(table.deletedAt, table.kind, table.change)),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
@@ -1411,6 +1433,16 @@ export const isFollowableThreadRow = followableThreadCondition(
   messages.kind,
   messages.replyCount,
   messages.deletedAt,
+);
+
+/**
+ * {@link changedOwnCondition} over `messages`: the Inbox's reactions
+ * repeat it so `messages_author_changed_idx` serves them.
+ */
+export const isChangedOwnRow = changedOwnCondition(
+  messages.deletedAt,
+  messages.kind,
+  messages.change,
 );
 
 /** A row that is not deleted: the unread count's, an edit's and a delete's. */
@@ -1686,6 +1718,80 @@ export const threadReads = pgTable(
       .on(table.workspaceId, table.userId)
       .where(sql`${table.following}`),
     check("thread_reads_last_seen_sequence_check", sql`${table.lastSeenSequence} >= 0`),
+  ],
+);
+
+/**
+ * What a person marked read in their Inbox of one workspace, as a whole
+ * (`inbox.ts` says the rules): "Mark all as read" stores Postgres' time,
+ * and every item whose activity is no later reads as read. One row per
+ * member, written only by that; no row means nothing was marked.
+ *
+ * The foreign key to the person's `workspace_members` row deletes it when
+ * they leave or are removed, as `channel_members` rows go.
+ */
+export const inboxReads = pgTable(
+  "inbox_reads",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    markedAllReadAt: timestamp("marked_all_read_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.userId] }),
+    foreignKey({
+      name: "inbox_reads_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** The kinds of Inbox item a person marks read one by one: see {@link inboxItemReads}. */
+export const inboxItemReadKinds = ["mention", "reaction"] as const;
+
+/**
+ * The Inbox items a person marked read one by one (`inbox.ts`): a mention
+ * (the message, read whatever comes later) or the reactions to one of
+ * their messages (read up to `read_at`, Postgres' time then, so a later
+ * reaction is unread again). Nothing here moves a channel's read
+ * position or a thread's seen position, so a reaction never counts as
+ * unread anywhere: a thread item is marked read through `thread_reads`.
+ *
+ * The message's foreign key cascades, as `message_mentions`' does, so the
+ * rows go with a channel or a workspace; the person's `workspace_members`
+ * key cascades too, so they go when the person leaves the workspace.
+ * `workspace_id` and `channel_id` are the message's, from the same
+ * `ChannelAccess`.
+ */
+export const inboxItemReads = pgTable(
+  "inbox_item_reads",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    userId: text("user_id").notNull(),
+    kind: text("kind", { enum: inboxItemReadKinds }).notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    // The Inbox joins each item to the reader's row by this key, and it
+    // serves the message's foreign key when a message row is deleted.
+    primaryKey({ columns: [table.messageId, table.userId, table.kind] }),
+    foreignKey({
+      name: "inbox_item_reads_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "inbox_item_reads_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The foreign key to `workspace_members` when a member row is deleted.
+    index("inbox_item_reads_workspace_member_idx").on(table.workspaceId, table.userId),
+    // The same list as `inboxItemReadKinds` above.
+    check("inbox_item_reads_kind_check", sql`${table.kind} in ${valueList(inboxItemReadKinds)}`),
   ],
 );
 

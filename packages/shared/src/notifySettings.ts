@@ -44,6 +44,14 @@ export interface NotificationSettingsValues {
    * needs "Notify me about" not to be "Nothing", and the channel not muted.
    */
   readonly notifyReactions: boolean;
+  /**
+   * "Pause notifications": until when no notification shows or sounds, on
+   * any computer of the account, as an ISO 8601 time in UTC
+   * (`isUtcInstantText` in `utcInstants.ts`), or `null` when not paused. A time that has
+   * passed pauses nothing ({@link isNotificationsPaused}), so a pause ends
+   * by itself with no save. Badges and unread counts are unchanged by it.
+   */
+  readonly pausedUntil: string | null;
 }
 
 /** What an account without saved settings gets. */
@@ -52,6 +60,52 @@ export const defaultNotificationSettings: NotificationSettingsValues = {
   showMessage: true,
   playSound: true,
   notifyReactions: true,
+  pausedUntil: null,
+};
+
+/**
+ * Whether notifications are paused at `nowMs`: a pause is set and its end
+ * is still ahead. Its end is not paused, so a pause ends by itself.
+ */
+export const isNotificationsPaused = (pausedUntil: string | null, nowMs: number) => {
+  if (pausedUntil === null) {
+    return false;
+  }
+  const end = Date.parse(pausedUntil);
+  return !Number.isNaN(end) && nowMs < end;
+};
+
+/** The pauses the app offers: for 30 minutes, for an hour, or until tomorrow morning. */
+export const pausePresetValues = ["30-minutes", "1-hour", "tomorrow"] as const;
+
+export type PausePreset = (typeof pausePresetValues)[number];
+
+/** The hour, local time, that "Until tomorrow" ends at. */
+export const pauseTomorrowHour = 9;
+
+/** The words of the pauses, as a menu shows them. */
+export const pausePresetLabels: Readonly<Record<PausePreset, string>> = {
+  "30-minutes": "For 30 minutes",
+  "1-hour": "For 1 hour",
+  tomorrow: "Until tomorrow",
+};
+
+/**
+ * When a pause chosen at `nowMs` ends, as {@link NotificationSettingsValues}
+ * holds it: 30 minutes or an hour later, or the next day at
+ * {@link pauseTomorrowHour}:00 in the computer's own time zone.
+ */
+export const pausedUntilOf = (preset: PausePreset, nowMs: number): string => {
+  if (preset === "30-minutes") {
+    return new Date(nowMs + 30 * 60_000).toISOString();
+  }
+  if (preset === "1-hour") {
+    return new Date(nowMs + 60 * 60_000).toISOString();
+  }
+  const end = new Date(nowMs);
+  end.setDate(end.getDate() + 1);
+  end.setHours(pauseTomorrowHour, 0, 0, 0);
+  return end.toISOString();
 };
 
 /** What a channel row starts with: the account's setting. */

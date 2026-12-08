@@ -14,7 +14,10 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
-import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
+import {
+  isNotificationsPaused,
+  type NotificationSettingsValues,
+} from "@zeke/shared/notifySettings";
 import { slackAuthorNameOf } from "../messages/messageViews.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { makeMessageOpener, type OpenOutcome } from "./openMessage.ts";
@@ -452,6 +455,8 @@ const makeNotifications = Effect.gen(function* () {
         notifyAbout: accountSettings.notifyAbout,
         channel: held.kind === "held" ? held.setting : "not-in-channel",
         reactions: accountSettings.notifyReactions,
+        // Against the clock now, every time: a pause ends by itself.
+        paused: isNotificationsPaused(accountSettings.pausedUntil, yield* Clock.currentTimeMillis),
       };
       return { rule, values: accountSettings };
     });
@@ -715,10 +720,6 @@ const makeNotifications = Effect.gen(function* () {
         return;
       }
       const { sequence } = notice;
-      const known = yield* ruleOf(key);
-      if (known === undefined) {
-        return;
-      }
       let facts: NotifyFacts = {
         // An account id is the person's user id.
         ownUserId: key.accountId,
@@ -732,6 +733,10 @@ const makeNotifications = Effect.gen(function* () {
       let read: Message | undefined;
       // Each answer names what to do next, until `no` or `notify`.
       for (;;) {
+        const known = yield* ruleOf(key);
+        if (known === undefined) {
+          return;
+        }
         const answer = notifyDecision(known.rule, facts);
         switch (answer) {
           case "no":

@@ -2216,6 +2216,7 @@ describe("ServerApi live calls", () => {
         showMessage: false,
         playSound: true,
         notifyReactions: false,
+        pausedUntil: "2026-12-07T10:00:00.000Z",
       } as const;
       const [before, saved, after, signedOut] = yield* withFetch(server.fetch, (api) =>
         Effect.all([
@@ -2231,6 +2232,7 @@ describe("ServerApi live calls", () => {
         showMessage: true,
         playSound: true,
         notifyReactions: true,
+        pausedUntil: null,
       });
       assert.deepStrictEqual(saved, { _tag: "NotificationSettings", ...settings });
       assert.deepStrictEqual(after, saved);

@@ -508,6 +508,18 @@ export const LiveChannelNotifyChanged = Schema.TaggedStruct("ChannelNotifyChange
 export type LiveChannelNotifyChanged = typeof LiveChannelNotifyChanged.Type;
 
 /**
+ * The person marked Inbox items read on one of their computers
+ * (`workspaceInboxReadPath`, `workspaceInboxMarkAllReadPath`): read the
+ * Inbox again (`workspaceInboxPath`). Sent only to the person's own
+ * connections in that workspace. It carries nothing: what is read is
+ * read through the ordinary route. An app that does not know it ignores
+ * it.
+ */
+export const LiveInboxChanged = Schema.TaggedStruct("InboxChanged", {});
+
+export type LiveInboxChanged = typeof LiveInboxChanged.Type;
+
+/**
  * The workspace's Slack connection changed (connected, disconnected, a
  * token ended by Slack, a channel linked or read): read it again
  * (`workspaceSlackPath`). Sent to every connection in the workspace. The
@@ -550,6 +562,7 @@ export const LiveNotice = Schema.Union([
   LiveThreadFollow,
   LiveChannelNotifyChanged,
   LiveNotificationSettingsChanged,
+  LiveInboxChanged,
   LiveChannelsChanged,
   LiveMembersChanged,
   LiveSlackChanged,

@@ -61,6 +61,7 @@ const adaSettings = (extra: Partial<Account> = {}): NotificationSettingsViewEnco
       showMessage: true,
       playSound: true,
       notifyReactions: true,
+      pausedUntil: null,
       saving: false,
       notice: null,
       ...extra,
@@ -110,7 +111,13 @@ describe("Settings' Notifications section", () => {
     expect(zeke.notificationSettingsCalls).toEqual([
       {
         accountId: adaAccount.id,
-        settings: { notifyAbout: "all", showMessage: true, playSound: true, notifyReactions: true },
+        settings: {
+          notifyAbout: "all",
+          showMessage: true,
+          playSound: true,
+          notifyReactions: true,
+          pausedUntil: null,
+        },
       },
     ]);
 
@@ -129,6 +136,7 @@ describe("Settings' Notifications section", () => {
           showMessage: false,
           playSound: true,
           notifyReactions: true,
+          pausedUntil: null,
         },
       },
       {
@@ -138,6 +146,7 @@ describe("Settings' Notifications section", () => {
           showMessage: false,
           playSound: false,
           notifyReactions: true,
+          pausedUntil: null,
         },
       },
     ]);
@@ -168,6 +177,7 @@ describe("Settings' Notifications section", () => {
           showMessage: true,
           playSound: true,
           notifyReactions: false,
+          pausedUntil: null,
         },
       },
     ]);
@@ -327,6 +337,7 @@ describe("Settings' Notifications section", () => {
           showMessage: true,
           playSound: false,
           notifyReactions: true,
+          pausedUntil: null,
         },
       },
       {
@@ -336,6 +347,7 @@ describe("Settings' Notifications section", () => {
           showMessage: true,
           playSound: false,
           notifyReactions: true,
+          pausedUntil: null,
         },
       },
     ]);

@@ -64,6 +64,7 @@ describe("the account's notification settings", () => {
             showMessage: false,
             playSound: true,
             notifyReactions: true,
+            pausedUntil: null,
           } as const;
           assert.deepStrictEqual(yield* saveNotificationSettings(ada, first), first);
           assert.deepStrictEqual(yield* findNotificationSettings(ada), first);
@@ -73,6 +74,7 @@ describe("the account's notification settings", () => {
             showMessage: true,
             playSound: false,
             notifyReactions: false,
+            pausedUntil: "2026-12-08T09:00:00.000Z",
           } as const;
           assert.deepStrictEqual(yield* saveNotificationSettings(ada, second), second);
           assert.deepStrictEqual(yield* findNotificationSettings(ada), second);
@@ -102,6 +104,7 @@ describe("reactions to my messages", () => {
           assert.deepStrictEqual(yield* saveNotificationSettings(ada, older), {
             ...older,
             notifyReactions: true,
+            pausedUntil: null,
           });
           // Turned off, then an older app saves the three others: still off.
           yield* saveNotificationSettings(ada, { ...older, notifyReactions: false });
@@ -109,6 +112,7 @@ describe("reactions to my messages", () => {
           assert.deepStrictEqual(yield* saveNotificationSettings(ada, later), {
             ...later,
             notifyReactions: false,
+            pausedUntil: null,
           });
           // The Worker from before the column, after a rollback: its upsert
           // names the three others alone, as it was written.
@@ -125,7 +129,51 @@ describe("reactions to my messages", () => {
             showMessage: true,
             playSound: true,
             notifyReactions: false,
+            pausedUntil: null,
           });
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("pausing notifications", () => {
+  it.live(
+    "stores a pause's end, keeps it through a save without it, and clears it with null",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const base = {
+            notifyAbout: "all",
+            showMessage: true,
+            playSound: true,
+            notifyReactions: true,
+          } as const;
+          // Answered in ISO 8601 UTC, whatever form of it was sent.
+          const paused = yield* saveNotificationSettings(ada, {
+            ...base,
+            pausedUntil: "2026-12-08T09:00:00Z",
+          });
+          assert.strictEqual(paused.pausedUntil, "2026-12-08T09:00:00.000Z");
+          assert.strictEqual(
+            (yield* findNotificationSettings(ada)).pausedUntil,
+            "2026-12-08T09:00:00.000Z",
+          );
+          // An older app's save, without the field, keeps the pause.
+          const kept = yield* saveNotificationSettings(ada, { ...base, playSound: false });
+          assert.strictEqual(kept.pausedUntil, "2026-12-08T09:00:00.000Z");
+          assert.isFalse(kept.playSound);
+          // Another person's pause is their own.
+          assert.isNull((yield* findNotificationSettings(grace)).pausedUntil);
+          // An explicit null ends it.
+          const ended = yield* saveNotificationSettings(ada, { ...base, pausedUntil: null });
+          assert.isNull(ended.pausedUntil);
+          assert.isNull((yield* findNotificationSettings(ada)).pausedUntil);
+          // A first save with no row and no pause: none.
+          const fresh = yield* saveNotificationSettings(grace, base);
+          assert.isNull(fresh.pausedUntil);
         }),
       ),
     timeout,

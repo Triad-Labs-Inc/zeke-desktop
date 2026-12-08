@@ -7,7 +7,7 @@ import {
   deleteMessage,
   type EditedMessage,
   type FollowedThreadPage,
-  type FollowedThreadsCursor,
+  type FollowedThreadsQuery,
   type PageBy,
   editMessage,
   listFollowedThreads,
@@ -499,11 +499,7 @@ export class Messages extends Context.Service<
      */
     readonly listFollowedThreads: (
       member: WorkspaceMember,
-      input: {
-        readonly unreadsOnly: boolean;
-        readonly before: FollowedThreadsCursor | undefined;
-        readonly limit: number;
-      },
+      input: FollowedThreadsQuery,
     ) => Effect.Effect<FollowedThreadPage, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
