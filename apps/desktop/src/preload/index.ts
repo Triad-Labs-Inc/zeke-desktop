@@ -31,7 +31,6 @@ import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
-  getHealthReport: () => ipcRenderer.invoke(IpcChannel.getHealthReport),
   getAccounts: () => ipcRenderer.invoke(IpcChannel.getAccounts),
   startSignIn: () => ipcRenderer.invoke(IpcChannel.startSignIn),
   cancelSignIn: () => ipcRenderer.invoke(IpcChannel.cancelSignIn),

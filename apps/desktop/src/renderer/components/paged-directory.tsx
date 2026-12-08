@@ -1,7 +1,10 @@
 import { type ReactNode, useId } from "react";
+import { formatDay } from "../lib/days.ts";
 import type { ThreadPlace } from "../lib/followedThreads.ts";
+import { shortRelativeTime } from "../lib/relativeTime.ts";
 import { cn } from "../lib/utils.ts";
 import { ChannelMark } from "./channels.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Switch } from "./ui/switch.tsx";
 
@@ -15,8 +18,8 @@ export interface DirectoryList {
 }
 
 /**
- * A list that takes the sidebar's place at the DMs list's width, read a
- * page at a time (Home's Threads view, the Inbox): its title with the
+ * A paged list of cards (the Inbox in its directory column, or Home's
+ * Threads view embedded inside the workspace sidebar): its title with the
  * Unreads switch and an `action`, any `controls` under them, then its
  * cards (`children`), newest first. While nothing is shown it says it is
  * loading, or why it could not load with Try again, or `empty`; under the
@@ -30,6 +33,7 @@ export function PagedDirectory({
   onUnreadsOnly,
   action,
   controls,
+  embedded = false,
   list,
   itemCount,
   loadingWords,
@@ -45,6 +49,8 @@ export function PagedDirectory({
   action?: ReactNode;
   /** What sits under the title (the Inbox's filter and paused line). */
   controls?: ReactNode;
+  /** True inside the Home sidebar column, which already provides outer padding. */
+  embedded?: boolean;
   /** The list, or `undefined` until the main process has it for this workspace. */
   list: DirectoryList | undefined;
   itemCount: number;
@@ -65,12 +71,7 @@ export function PagedDirectory({
   const loading = list === undefined || (list.status !== "loaded" && itemCount === 0);
   return (
     <section aria-labelledby={headingId} className="flex min-h-0 flex-1 flex-col">
-      <div
-        className={cn(
-          "flex flex-col gap-2.5 px-4",
-          controls === undefined ? "py-2.5" : "pt-2.5 pb-2",
-        )}
-      >
+      <div className={cn("flex flex-col gap-2.5 pb-2", embedded ? "px-2" : "px-4 pt-2.5")}>
         <div className="flex items-center gap-2">
           <h2
             id={headingId}
@@ -86,7 +87,10 @@ export function PagedDirectory({
         </div>
         {controls}
       </div>
-      <nav aria-label={title} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
+      <nav
+        aria-label={title}
+        className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto", !embedded && "px-2 pb-3")}
+      >
         {list?.status === "error" && itemCount === 0 ? (
           <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-[13px]/4">
             <p className="text-muted-foreground">{list.error}</p>
@@ -165,6 +169,50 @@ export function DirectoryCard({
         {children}
       </button>
     </li>
+  );
+}
+
+/** The first line of a directory card: unread clay orb, place, optional tag, and timestamp. */
+export function DirectoryCardTop({
+  place,
+  unread,
+  timestamp,
+  now,
+  tag = null,
+}: {
+  place: ThreadPlace;
+  unread: boolean;
+  timestamp: string;
+  now: number;
+  tag?: string | null;
+}) {
+  const at = Date.parse(timestamp);
+  return (
+    <span className="flex items-center gap-1.5 text-[11.5px]/4 text-muted-foreground">
+      {unread ? (
+        <>
+          <span
+            aria-hidden="true"
+            data-unread-dot=""
+            className="size-1.5 shrink-0 rounded-full bg-clay"
+          />
+          <span className="sr-only">Unread, </span>
+        </>
+      ) : null}
+      <PlaceLabel place={place} />
+      {tag === null ? null : (
+        <Badge variant="tag" className="h-4 px-1.5 text-[10.5px]/[14px]">
+          <span className="sr-only">, </span>
+          {tag}
+        </Badge>
+      )}
+      {Number.isNaN(at) ? null : (
+        <time dateTime={timestamp} title={formatDay(timestamp)} className="shrink-0">
+          <span className="sr-only">, </span>
+          {shortRelativeTime(at, now)}
+        </time>
+      )}
+    </span>
   );
 }
 

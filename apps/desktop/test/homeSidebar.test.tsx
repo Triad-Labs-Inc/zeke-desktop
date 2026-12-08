@@ -209,6 +209,15 @@ describe("Hiding a conversation from the sidebar", () => {
       ]),
     );
   });
+
+  it("keeps row padding constant on hover/focus so the hide button overlays without shifting text", async () => {
+    stubZeke({ view: oneAccount, workspaces, channels: channelsView() });
+    render(<App />);
+    const list = await findList("Direct messages");
+    const rowButton = within(list).getByRole("button", { name: "Grace Hopper" });
+    expect(rowButton.className).not.toContain("group-hover/row:pr-");
+    expect(rowButton.className).not.toContain("group-focus-within/row:pr-");
+  });
 });
 
 describe("Favorites", () => {

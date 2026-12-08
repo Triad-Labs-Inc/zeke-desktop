@@ -21,7 +21,7 @@ import {
 
 /*
  * Home's Threads view in the window: the Chats | Threads switch and its
- * dot, the followed threads' list in the 320-wide column with its Unreads
+ * dot, the followed threads' list inside Home's sidebar with its Unreads
  * switch and empty states, a thread picked into the pane with Follow and
  * the NEW line, and "View in", which goes back to Chats. The fake main
  * process (`fakeZeke.tsx`, `fakeThreads.ts`) records the calls; a test
@@ -296,13 +296,25 @@ describe("Home's Chats | Threads switch", () => {
     expect(within(await homeSwitch()).getByRole("radio", { name: "Threads" })).toBe(threads);
   });
 
-  it("puts the threads in the 320-wide column, and Chats brings Home's sidebar back", async () => {
+  it("keeps the same sidebar column, workspace header, and Home controls across Chats and Threads", async () => {
     const user = userEvent.setup();
     renderApp();
     expect(screen.queryByRole("navigation", { name: "Threads" })).toBeNull();
+    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+    const column = sidebar.parentElement;
+    const widthBefore = column?.style.width;
+    const classBefore = column?.className;
+    expect(within(sidebar).getByRole("heading", { name: "Analytical Engine" })).toBeTruthy();
+    expect(within(sidebar).getByRole("button", { name: "View options" })).toBeTruthy();
+    expect(within(sidebar).getByRole("button", { name: "New message" })).toBeTruthy();
+
     const list = await openThreads(user);
-    const column = screen.getByRole("complementary", { name: "Workspace" }).parentElement;
-    expect(column?.classList.contains("w-80")).toBe(true);
+    expect(column?.className).toBe(classBefore);
+    expect(column?.style.width).toBe(widthBefore);
+    expect(column?.classList.contains("w-80")).toBe(false);
+    expect(within(sidebar).getByRole("heading", { name: "Analytical Engine" })).toBeTruthy();
+    expect(within(sidebar).queryByRole("button", { name: "View options" })).toBeNull();
+    expect(within(sidebar).getByRole("button", { name: "New message" })).toBeTruthy();
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     expect(screen.getByRole("main", { name: "Thread" })?.textContent).toContain(
       "Select a thread to read replies",
@@ -328,13 +340,16 @@ describe("Home's Chats | Threads switch", () => {
 });
 
 describe("The Threads list", () => {
-  it("shows each thread's place, NEW, its message, its latest reply and how many replies", async () => {
+  it("shows each thread's unread orb, place, message, latest reply and reply count", async () => {
     const user = userEvent.setup();
     renderApp();
     const list = await openThreads(user);
     const [first, second] = within(list).getAllByRole("listitem");
     expect(first?.textContent).toContain("general");
-    expect(first?.querySelector("[data-new-pill]")?.textContent).toContain("NEW");
+    expect(first?.querySelector("[data-unread-dot]")).not.toBeNull();
+    expect(first?.querySelector("[data-new-pill]")).toBeNull();
+    expect(first?.textContent).toContain("Unread, ");
+    expect(first?.textContent).not.toContain("NEW");
     expect(first?.textContent).toContain("Grace Hopper: Shall we ship it?");
     expect(first?.querySelector("[data-latest-reply]")?.textContent).toContain(
       "Grace Hopper: Not this one",
@@ -344,6 +359,7 @@ describe("The Threads list", () => {
     // A private channel's lock, a message sent with files only, no news.
     expect(within(second!).getByRole("button", { name: /plans, private/ })).toBeTruthy();
     expect(second?.textContent).toContain("2 files");
+    expect(second?.querySelector("[data-unread-dot]")).toBeNull();
     expect(second?.querySelector("[data-new-pill]")).toBeNull();
     expect(second?.textContent).toContain("1 reply");
   });
@@ -456,7 +472,7 @@ describe("A thread picked in the Threads view", () => {
     // The main process says what it selected, as after any change.
     act(() => zeke.pushChannels(channelsView(general)));
     expect((await chatsRadio()).getAttribute("aria-checked")).toBe("true");
-    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
     await waitFor(() =>
       expect(
         within(sidebar)

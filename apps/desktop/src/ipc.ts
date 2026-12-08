@@ -19,7 +19,6 @@ import type {
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
-  HealthReportEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
@@ -53,7 +52,6 @@ import type { TitleBar } from "./titleBar.ts";
 
 /** IPC channel names shared by the main process and the preload script. */
 export const IpcChannel = {
-  getHealthReport: "health-report:get",
   getAccounts: "accounts:get",
   startSignIn: "accounts:start-sign-in",
   cancelSignIn: "accounts:cancel-sign-in",
@@ -656,7 +654,6 @@ export interface SlackInviteInput {
  * another.
  */
 export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
-  getHealthReport(): Promise<HealthReportEncoded>;
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;
