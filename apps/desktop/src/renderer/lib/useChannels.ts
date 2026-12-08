@@ -1,4 +1,4 @@
-import type { ChannelsViewEncoded } from "@zeke/shared";
+import type { ChannelsViewEncoded, ConversationCandidatesView } from "@zeke/shared";
 import { useEffect } from "react";
 import { type MainProcessActions, useMainProcessActions } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
@@ -117,4 +117,33 @@ export function toChannelName(text: string) {
 /** "1 person", "3 people". */
 export function peopleCount(count: number) {
   return count === 1 ? "1 person" : `${count} people`;
+}
+
+/** The people the person may message, when the channels view is about `entry`. */
+export function candidatesOf(
+  channels: ChannelsController,
+  entry: AccountWorkspace,
+): ConversationCandidatesView | null {
+  return channelsOf(channels, entry)?.candidates ?? null;
+}
+
+/** Asks the main process for the people the person may message. */
+export function loadCandidates(channels: ChannelsController, entry: AccountWorkspace) {
+  return channels.act(() =>
+    window.zeke.loadConversationCandidates(entry.accountId, entry.workspace.id),
+  );
+}
+
+/**
+ * Loads a channel's members (and Slack-only people for synced channels) in the
+ * background without showing an error notice if offline.
+ */
+export function loadChannelPeopleQuietly(
+  accountId: string,
+  workspaceId: string,
+  channelId: string,
+) {
+  window.zeke
+    .loadChannelPeopleQuietly(accountId, workspaceId, channelId)
+    .catch((error: unknown) => console.error("Could not load the channel's people", error));
 }

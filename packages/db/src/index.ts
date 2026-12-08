@@ -805,4 +805,8 @@ export {
   SlackSharedNotConnected,
   SlackSharedNotEnabled,
 } from "./slack/slackSharedChannels.ts";
+export {
+  type ChannelSlackPersonDetails,
+  listChannelSlackPeople,
+} from "./slack/slackChannelPeople.ts";
 export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";

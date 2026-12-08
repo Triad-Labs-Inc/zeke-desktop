@@ -30,6 +30,7 @@ import {
   type ChannelVisibility,
   channelMembers,
   channels,
+  conversationSlackPeople,
   isNotDeleted,
   messageFiles,
   messageReactions,
@@ -1178,7 +1179,7 @@ export const editSlackMessage = (
           editId: null,
           authorUserId: found.row.authorUserId,
           onlineUserIds: input.onlineUserIds,
-          slackPeople: "slack-writer",
+          slackPeople: slackWriterPeople,
           ...(linkPreviews === undefined ? {} : { linkPreviews }),
         });
         const outcome: SlackEditOutcome = {
@@ -1774,6 +1775,11 @@ export const slackPictureStatement = (member: WorkspaceMember, personId: string)
           limit ${guestPictureWalk}
         ) as reacted
         where ${inGuestsChannel(sql`reacted.channel_id`)}
+      ) or exists (
+        select 1 from ${conversationSlackPeople} as dm_person
+        where dm_person.workspace_id = ${member.workspaceId}::uuid
+          and dm_person.slack_person_id = person.id
+          and ${inGuestsChannel(sql`dm_person.channel_id`)}
       ))`;
   return sql`select person.image_url from ${slackPeople} as person
     where person.id = ${personId}::uuid

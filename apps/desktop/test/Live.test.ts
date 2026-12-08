@@ -1298,6 +1298,56 @@ describe("What the room says", () => {
       }),
   );
 
+  it.effect(
+    "reloads held channel people on SlackChanged and on a live Slack-only ChannelMessage",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine, general } = adaWorld();
+        const membersPath = `/api/workspaces/${engine}/channels/${general.id}/members`;
+        const count = () =>
+          world.server.requests.filter(
+            (request) => request.method === "GET" && request.path === membersPath,
+          ).length;
+        const counts = yield* run(world, liveWorld, () =>
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            yield* channels.loadPeopleQuietly(ada.id, engine, general.id);
+            yield* waitUntil("people loaded", () => count() >= 1);
+            yield* settleALot;
+
+            const beforeSlack = count();
+            room.openSockets(engine)[0]?.notify({ _tag: "SlackChanged", linksChanged: false });
+            yield* waitUntil("reloaded after SlackChanged", () => count() > beforeSlack);
+            const afterSlack = count() - beforeSlack;
+
+            yield* settleALot;
+            const beforeZekeMsg = count();
+            room.openSockets(engine)[0]?.notify({
+              _tag: "ChannelMessage",
+              channelId: general.id,
+              sequence: 1,
+              authorUserId: grace.id,
+            });
+            yield* settleALot;
+            const afterZekeMsg = count() - beforeZekeMsg;
+
+            const beforeSlackMsg = count();
+            room.openSockets(engine)[0]?.notify({
+              _tag: "ChannelMessage",
+              channelId: general.id,
+              sequence: 2,
+              authorUserId: null,
+            });
+            yield* waitUntil("reloaded after Slack message", () => count() > beforeSlackMsg);
+            const afterSlackMsg = count() - beforeSlackMsg;
+
+            return { afterSlack, afterZekeMsg, afterSlackMsg };
+          }),
+        );
+        assert.deepStrictEqual(counts, { afterSlack: 1, afterZekeMsg: 0, afterSlackMsg: 1 });
+      }),
+  );
+
   it.effect("loads the channels again when the members changed, for a person who left", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine, workspace, routes } = adaWorld();

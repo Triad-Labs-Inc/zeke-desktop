@@ -66,6 +66,7 @@ import {
   fromChannel,
   fromChannelList,
   fromConversation,
+  heldSlackPersonIn,
   isConversation,
   isOnScreen,
   isTarget,
@@ -525,9 +526,12 @@ const makeChannels = Effect.gen(function* () {
       yield* runAnyLoad(
         "channel people",
         started,
-        server
-          .listChannelMembers(started.token, started.workspaceId, channelId)
-          .pipe(Effect.map((answer) => ({ list: answer.members }))),
+        server.listChannelMembers(started.token, started.workspaceId, channelId).pipe(
+          Effect.map((answer) => ({
+            list: answer.members,
+            slackPeople: answer.slackPeople ?? [],
+          })),
+        ),
         finishPeopleLoad,
         channelId,
       );
@@ -1716,6 +1720,18 @@ const makeChannels = Effect.gen(function* () {
             isConversation(current, key.channelId),
         ),
       ),
+    isPeopleHeldFor: (key) =>
+      Ref.get(state).pipe(
+        Effect.map(
+          (current) =>
+            isOnScreen(current, key.accountId, key.workspaceId) &&
+            current.people?.channelId === key.channelId,
+        ),
+      ),
+    heldSlackPerson: (accountId, workspaceId, slackPersonId) =>
+      Ref.get(state).pipe(
+        Effect.map((current) => heldSlackPersonIn(current, accountId, workspaceId, slackPersonId)),
+      ),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
     runChannelAction: (accountId, workspaceId, channelId, call) =>
@@ -1827,6 +1843,21 @@ export class Channels extends Context.Service<
      * makes stale until the list loads again.
      */
     isConversationOnScreen(key: ChannelKey): Effect.Effect<boolean>;
+    /**
+     * For `Live`: whether `key` is the channel whose people are currently held
+     * in memory (so a live message from a Slack-only author refreshes them).
+     */
+    isPeopleHeldFor(key: ChannelKey): Effect.Effect<boolean>;
+    /**
+     * Whether `slackPersonId` is a Slack-only person with a picture on the
+     * channel currently on screen (in its loaded channel people or its
+     * conversation participants), for `SlackPictures` to serve their avatar.
+     */
+    heldSlackPerson(
+      accountId: string,
+      workspaceId: string,
+      slackPersonId: string,
+    ): Effect.Effect<boolean>;
     /**
      * The server answered `ChannelNotFound` to a call another service made
      * with `session` on a channel of the workspace on screen: the channel

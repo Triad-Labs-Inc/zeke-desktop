@@ -177,7 +177,8 @@ const peopleOf = sql`case when place.kind = 'conversation' then (
 const slackPeopleOf = sql`case when place.kind = 'conversation' then (
     select coalesce(json_agg(json_build_object(
         'id', slack_person.id, 'name', slack_person.name,
-        'external', slack_person.is_external, 'company', slack_person.company_name)
+        'external', slack_person.is_external, 'company', slack_person.company_name,
+        'hasPicture', slack_person.image_url is not null)
         order by slack_person.name, slack_person.id), '[]'::json)
     from ${conversationSlackPeople} as participant
     join ${slackPeople} as slack_person on slack_person.id = participant.slack_person_id
@@ -230,6 +231,7 @@ export const decodeSlackPeople = Schema.decodeUnknownSync(
       name: Schema.String,
       external: Schema.Boolean,
       company: Schema.NullOr(Schema.String),
+      hasPicture: Schema.Boolean,
     }),
   ),
 );

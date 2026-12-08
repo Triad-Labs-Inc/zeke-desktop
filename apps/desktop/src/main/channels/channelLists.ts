@@ -3,6 +3,7 @@ import {
   type Channel,
   type ChannelList,
   type ChannelMember,
+  type ChannelSlackPerson,
   type ChannelsStatus,
   type ChannelView,
   type Conversation,
@@ -115,6 +116,8 @@ export interface ChannelPeople {
   readonly channelId: string;
   readonly status: ChannelsStatus;
   readonly members: ReadonlyArray<ChannelMember>;
+  /** Unmatched Slack-only people mentionable in a Slack-linked channel. */
+  readonly slackPeople: ReadonlyArray<ChannelSlackPerson>;
   /** The number of the load still out, if any. */
   readonly load: number | undefined;
 }
@@ -298,7 +301,7 @@ export const startPeopleLoad = (state: ChannelsState, channelId: string) =>
     people:
       current.people?.channelId === channelId
         ? { ...current.people, load }
-        : { channelId, status: "loading", members: [], load },
+        : { channelId, status: "loading", members: [], slackPeople: [], load },
   }));
 
 /** Starts a load of the public channels; the ones loaded before stay meanwhile. */
@@ -473,18 +476,23 @@ export const loadAgainAfterBump = (state: ChannelsState) =>
     ? startLoad({ ...state, bumpedDuringLoad: false })
     : ([undefined, state] as const);
 
+/** What a load of one channel's people answered: its Zeke members and any Slack-only people. */
+export interface LoadedChannelPeople extends LoadedList<ChannelMember> {
+  readonly slackPeople: ReadonlyArray<ChannelSlackPerson>;
+}
+
 /** Records the answer of a people load, if it is still the latest. */
 export const finishPeopleLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<LoadedList<ChannelMember>>,
+  outcome: ChannelsLoadOutcome<LoadedChannelPeople>,
 ): ChannelsState => {
   const { people } = state;
   if (people === null || people.load !== load) {
     return state;
   }
   return outcome.kind === "loaded"
-    ? setPeople(state, people.channelId, outcome.list)
+    ? setPeople(state, people.channelId, outcome.list, outcome.slackPeople)
     : { ...state, people: { ...people, status: "unreachable", load: undefined } };
 };
 
@@ -900,22 +908,65 @@ export const removeChannel = (
 
 /**
  * Puts `channelId`'s people in place, if they are the ones on screen, and
- * makes the channel's member count agree with them.
+ * makes the channel's member count agree with them. Preserves existing
+ * `slackPeople` when `slackPeople` is omitted (e.g. after adding or removing
+ * a Zeke member).
  */
 export const setPeople = (
   state: ChannelsState,
   channelId: string,
   members: ReadonlyArray<ChannelMember>,
+  slackPeople?: ReadonlyArray<ChannelSlackPerson>,
 ): ChannelsState => ({
   ...state,
   people:
     state.people?.channelId === channelId
-      ? { channelId, status: "loaded", members, load: undefined }
+      ? {
+          channelId,
+          status: "loaded",
+          members,
+          slackPeople: slackPeople ?? state.people.slackPeople,
+          load: undefined,
+        }
       : state.people,
   channels: state.channels.map((channel) =>
     channel.id === channelId ? { ...channel, memberCount: members.length } : channel,
   ),
 });
+
+/**
+ * Whether the on-screen channel of `accountId` in `workspaceId` currently
+ * lists `slackPersonId` with a Slack picture (either in the loaded channel's
+ * `slackPeople` or in the selected conversation's `slackPeople`).
+ */
+export const heldSlackPersonIn = (
+  state: ChannelsState,
+  accountId: string,
+  workspaceId: string,
+  slackPersonId: string,
+): boolean => {
+  if (!isOnScreen(state, accountId, workspaceId)) {
+    return false;
+  }
+  const channelId = selectedChannelId(state);
+  if (channelId === null) {
+    return false;
+  }
+  if (
+    state.people?.channelId === channelId &&
+    state.people.slackPeople.some(
+      (person) => person.id === slackPersonId && person.hasPicture === true,
+    )
+  ) {
+    return true;
+  }
+  const selected = channelOf(state, channelId);
+  return (
+    selected?.conversation?.slackPeople?.some(
+      (person) => person.id === slackPersonId && person.hasPicture === true,
+    ) === true
+  );
+};
 
 /**
  * Whether `channelId` is one of the person's conversations, as far as the
@@ -1030,6 +1081,7 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
               role: member.role,
               isYou: member.userId === target.accountId,
             })),
+            ...(people.slackPeople.length === 0 ? {} : { slackPeople: people.slackPeople }),
           },
     browse: browse === null ? null : { status: browse.status, channels: browse.channels },
     candidates:

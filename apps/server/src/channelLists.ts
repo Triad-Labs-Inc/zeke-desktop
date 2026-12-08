@@ -1,5 +1,15 @@
-import type { ChannelOfMember, ConversationOfMember, WorkspaceMember } from "@zeke/db";
-import { type Channel, ChannelList, type Conversation } from "@zeke/shared";
+import type {
+  ChannelOfMember,
+  ConversationOfMember,
+  ConversationSlackPersonDetails,
+  WorkspaceMember,
+} from "@zeke/db";
+import {
+  type Channel,
+  ChannelList,
+  type Conversation,
+  type ConversationSlackPerson,
+} from "@zeke/shared";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Channels } from "./Channels.ts";
@@ -24,12 +34,23 @@ export const toChannel = ({ archivedAt, createdAt, ...channel }: ChannelOfMember
   createdAt: DateTime.fromDateUnsafe(createdAt),
 });
 
+/** Serializes `@zeke/db`'s Slack-only conversation people for the wire, omitting `hasPicture` when `false`. */
+export const wireConversationSlackPeople = (
+  people: ReadonlyArray<ConversationSlackPersonDetails>,
+): ReadonlyArray<ConversationSlackPerson> =>
+  people.map(({ hasPicture, ...person }) => ({
+    ...person,
+    ...(hasPicture ? { hasPicture: true } : {}),
+  }));
+
 /** A conversation from `@zeke/db` as the `Conversation` Schema's value. */
 export const toConversation = (conversation: ConversationOfMember): Conversation => ({
   _tag: "Conversation",
   id: conversation.id,
   people: conversation.people,
-  ...(conversation.slackPeople.length === 0 ? {} : { slackPeople: conversation.slackPeople }),
+  ...(conversation.slackPeople.length === 0
+    ? {}
+    : { slackPeople: wireConversationSlackPeople(conversation.slackPeople) }),
   ...(conversation.slack === null
     ? {}
     : {

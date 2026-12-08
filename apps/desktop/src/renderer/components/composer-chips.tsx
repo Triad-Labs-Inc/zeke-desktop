@@ -44,9 +44,10 @@ export function ComposerChips({
   /** The person writing: a chip of their own name is the solid one. */
   readerId: string;
   /**
-   * The people only in Slack the box may name (an edit box of a message
-   * from Slack): their chip is the neutral one, its `@` drawn as the Slack
-   * mark (`BoxSlackMark`), which takes no width of its own.
+   * The people only in Slack the box may name (picked in a Slack-linked
+   * channel/DM or already on an edited message): their chip is the neutral
+   * one, its `@` drawn as the Slack mark (`BoxSlackMark`), which takes no
+   * width of its own.
    */
   slackPeople: ReadonlySet<string>;
   textarea: RefObject<HTMLTextAreaElement | null>;

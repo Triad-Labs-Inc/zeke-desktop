@@ -28,9 +28,9 @@ import {
 } from "../lib/conversations.ts";
 import { CreateChannelContext } from "../lib/createChannel.ts";
 import { slackOf, type SlackController } from "../lib/useSlack.ts";
-import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
+import { MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
-import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
+import { useMentionSources } from "../lib/useMentionSources.ts";
 import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
@@ -71,14 +71,11 @@ import { GeneralSlackStrip, GeneralWelcome } from "./general-welcome.tsx";
 import { SlackHistoryPill } from "./slack-history.tsx";
 import {
   AddConversationPeopleButton,
-  candidatesOf,
   ConversationHeading,
   ConversationPeopleCount,
   HideConversationButton,
-  loadCandidates,
 } from "./conversations.tsx";
 import { MessageComposer } from "./message-composer.tsx";
-import type { ComposerMentions } from "./mention-picker.tsx";
 import { MessagePane } from "./message-list.tsx";
 import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
@@ -197,6 +194,7 @@ export function ChannelPage({
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
   const kind = conversation === undefined ? "channel" : "conversation";
   const shownLive = liveOf(live, entry);
+  const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
   const { composerMentions, mentionPeople } = useMentionSources(entry, channel, {
     channels,
     members,
@@ -214,7 +212,6 @@ export function ChannelPage({
   const isArchived = rules?.isArchived ?? false;
   const { renamable, leavable, retainable, notifiable, addable, hideable } = rules ?? {};
   const canPost = rules?.canPost ?? false;
-  const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
   const retryActions = useRetryActions(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
   // The drawer is for a channel's own page, never a conversation's.
@@ -709,78 +706,6 @@ function whoIsTyping(
 }
 
 type LiveTyping = NonNullable<WorkspaceLive["typing"]>;
-
-/**
- * What mentions need on this page, from what the window already has: the
- * picker's people (`mentionCandidates`: the channel's people, from its
- * loaded people or a conversation's, then the workspace's members, or for
- * a guest only the people they may message), the words and the count for
- * the warning, presence, and the people at hand for what the server has
- * not named yet (`MentionPeople`). Built once per change of its sources,
- * so the rows that read the people at hand do not render again for
- * nothing.
- */
-function useMentionSources(
-  entry: AccountWorkspace,
-  channel: ChannelEntry | undefined,
-  sources: {
-    channels: ChannelsController;
-    members: MembersController;
-    live: WorkspaceLive | undefined;
-  },
-): { composerMentions: ComposerMentions; mentionPeople: MentionPeople } {
-  const { channels, members, live } = sources;
-  const workspaceMembers = membersOf(members, entry)?.members;
-  const peopleView = channelsOf(channels, entry)?.people;
-  const conversationPeople = channel?.conversation?.people;
-  const loadedPeople =
-    channel !== undefined &&
-    peopleView?.channelId === channel.id &&
-    (peopleView.status === "loaded" || peopleView.people.length > 0)
-      ? peopleView.people
-      : undefined;
-  const messageable = candidatesOf(channels, entry)?.people;
-  const isGuest = entry.workspace.role === "guest";
-  const inChannel = channel !== undefined && channel.conversation === null;
-  const readerId = entry.accountId;
-
-  const candidates = useMemo(
-    () =>
-      mentionCandidates({
-        readerId,
-        isGuest,
-        workspaceMembers: (workspaceMembers ?? []).filter((member) => !member.accessEnded),
-        messageable: messageable ?? [],
-        channelPeople: conversationPeople?.filter((person) => person.isInWorkspace) ?? loadedPeople,
-      }),
-    [readerId, isGuest, workspaceMembers, messageable, conversationPeople, loadedPeople],
-  );
-
-  const mentionPeople = useMemo((): MentionPeople => {
-    const people = new Map<string, NamedPerson>();
-    for (const list of [workspaceMembers, messageable, loadedPeople, conversationPeople]) {
-      for (const person of list ?? []) {
-        people.set(person.userId, person);
-      }
-    }
-    return { people: [...people.values()], inChannel };
-  }, [workspaceMembers, messageable, loadedPeople, conversationPeople, inChannel]);
-
-  const composerMentions: ComposerMentions = {
-    candidates,
-    inChannel,
-    channelName: channel?.name ?? "",
-    peopleInChannel: channel?.memberCount ?? 0,
-    presenceOf: (userId) => presenceOf(live, userId),
-    onPickerOpen: () => {
-      // A guest's picker lists the people they may message, loaded once.
-      if (isGuest && messageable === undefined) {
-        void loadCandidates(channels, entry);
-      }
-    },
-  };
-  return { composerMentions, mentionPeople };
-}
 
 /**
  * The key for the parts of the page that hold state about one channel.

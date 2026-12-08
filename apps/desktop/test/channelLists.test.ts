@@ -23,6 +23,7 @@ import {
   followSelection,
   fromChannelList,
   fromConversation,
+  heldSlackPersonIn,
   isConversation,
   loadAgainAfterBump,
   noChannels,
@@ -31,6 +32,7 @@ import {
   replaceChannel,
   savedEntryPreview,
   setChannels,
+  setPeople,
   startBrowseLoad,
   startCandidatesLoad,
   startLoad,
@@ -353,6 +355,7 @@ describe("the lists", () => {
     const loaded = finishPeopleLoad(loading, started?.load ?? 0, {
       kind: "loaded",
       list: [person("ada"), person("grace"), person("linus")],
+      slackPeople: [],
     });
     expect(loaded.people?.status).toBe("loaded");
     expect(loaded.channels.find((candidate) => candidate.id === "id-design")?.memberCount).toBe(3);
@@ -367,6 +370,7 @@ describe("channelsForView", () => {
     const state = finishPeopleLoad(loading, started?.load ?? 0, {
       kind: "loaded",
       list: [person("ada"), person("grace")],
+      slackPeople: [],
     });
     const view = channelsForView(state);
     expect(JSON.stringify(view)).not.toContain("token-1");
@@ -1118,5 +1122,38 @@ describe("hidden conversations for the DMs list", () => {
       channelsForView(adopted)?.channels.filter((entry) => entry.id === "id-hidden"),
     ).toHaveLength(1);
     expect(channelsForView(adopted)?.hiddenConversations).toEqual([]);
+  });
+
+  it("stores and preserves channel slackPeople across member updates and tracks pictured Slack people on screen", () => {
+    const base = loadedWith([channel("general")]);
+    const [started, loading] = startPeopleLoad(base, "id-general");
+    const slackPerson = {
+      id: "sp-nadia",
+      name: "Nadia Rivera",
+      external: true,
+      company: "Example Partner",
+      inChannel: true,
+      hasPicture: true,
+    };
+    const member: ChannelMember = {
+      _tag: "ChannelMember",
+      userId: "ada",
+      name: "Ada",
+      email: "ada@test.invalid",
+      image: null,
+      role: "owner",
+      joinedAt: DateTime.makeUnsafe("2026-11-01T00:00:00.000Z"),
+    };
+    const loaded = finishPeopleLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      list: [member],
+      slackPeople: [slackPerson],
+    });
+    expect(channelsForView(loaded)?.people?.slackPeople).toEqual([slackPerson]);
+    expect(heldSlackPersonIn(loaded, "ada", engine.workspaceId, "sp-nadia")).toBe(true);
+    expect(heldSlackPersonIn(loaded, "ada", engine.workspaceId, "sp-other")).toBe(false);
+    // Updating Zeke members without slackPeople (add/remove member) preserves slackPeople.
+    const updated = setPeople(loaded, "id-general", [member]);
+    expect(channelsForView(updated)?.people?.slackPeople).toEqual([slackPerson]);
   });
 });

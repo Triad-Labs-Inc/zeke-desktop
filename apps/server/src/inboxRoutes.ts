@@ -10,6 +10,7 @@ import { inboxMaxLimit, inboxPageSize, isInboxFilter } from "@zeke/shared/inboxF
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { wireConversationSlackPeople } from "./channelLists.ts";
 import { Channels } from "./Channels.ts";
 import { Inbox } from "./Inbox.ts";
 import {
@@ -95,6 +96,7 @@ const toWireItem = (item: InboxItemDetails) => {
     const { kind: _kind, ...rest } = item;
     return {
       ...rest,
+      slackPeople: wireConversationSlackPeople(item.slackPeople),
       _tag: "InboxMention" as const,
       activityAt,
       author: wirePersonOf(item.author),
@@ -108,6 +110,7 @@ const toWireItem = (item: InboxItemDetails) => {
   const { kind: _kind, ...rest } = item;
   return {
     ...rest,
+    slackPeople: wireConversationSlackPeople(item.slackPeople),
     _tag: "InboxReaction" as const,
     activityAt,
     lastReactedAt: DateTime.fromDateUnsafe(item.lastReactedAt),

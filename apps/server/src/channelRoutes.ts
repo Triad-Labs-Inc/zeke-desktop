@@ -1,4 +1,4 @@
-import type { ChannelMemberDetails } from "@zeke/db";
+import type { ChannelMemberDetails, ChannelSlackPersonDetails } from "@zeke/db";
 import {
   AddChannelMemberRequest,
   Channel,
@@ -129,7 +129,10 @@ const invalidAddMemberRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "userId": "…" } with the id of a member of this workspace.',
 });
 
-const channelMemberListResponse = (members: ReadonlyArray<ChannelMemberDetails>) =>
+const channelMemberListResponse = (
+  members: ReadonlyArray<ChannelMemberDetails>,
+  slackPeople?: ReadonlyArray<ChannelSlackPersonDetails>,
+) =>
   encodeChannelMemberList(
     {
       _tag: "ChannelMemberList",
@@ -142,6 +145,18 @@ const channelMemberListResponse = (members: ReadonlyArray<ChannelMemberDetails>)
         role: member.role,
         joinedAt: DateTime.fromDateUnsafe(member.joinedAt),
       })),
+      ...(slackPeople !== undefined && slackPeople.length > 0
+        ? {
+            slackPeople: slackPeople.map((person) => ({
+              id: person.id,
+              name: person.name,
+              external: person.external,
+              company: person.company,
+              inChannel: person.inChannel,
+              ...(person.hasPicture ? { hasPicture: true } : {}),
+            })),
+          }
+        : {}),
     },
     privateResponse,
   );
@@ -244,7 +259,12 @@ const joinOrLeaveChannel = (
 const listChannelMembers = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
-    return yield* channelMemberListResponse(yield* (yield* Channels).listMembers(access));
+    const channels = yield* Channels;
+    const [members, slackPeople] = yield* Effect.all(
+      [channels.listMembers(access), channels.listSlackPeople(access)],
+      { concurrency: "unbounded" },
+    );
+    return yield* channelMemberListResponse(members, slackPeople);
   });
 
 /** `POST /api/workspaces/<id>/channels/<channelId>/members`. */

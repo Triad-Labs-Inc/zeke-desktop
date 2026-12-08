@@ -29,8 +29,8 @@ import {
   checkMentionClaims,
   mentionCountOf,
   type MentionRowsWritten,
-  noSlackPeople,
   resolveMentions,
+  slackPeopleRuleForZeke,
   type TooManyMentions,
   writeMentionRows,
 } from "./mentions.ts";
@@ -380,7 +380,17 @@ export const sendMessage = (
           input.reply === null
             ? null
             : yield* findReplyParent(tx, access, input.reply.parentMessageId);
-        const mentions = yield* resolveMentions(tx, access, claims, channel.kind, noSlackPeople);
+        const mentions = yield* resolveMentions(
+          tx,
+          access,
+          claims,
+          channel.kind,
+          slackPeopleRuleForZeke({
+            sync,
+            role: actor.role,
+            conversationSlackPersonIds: conversationKey?.slackPersonIds,
+          }),
+        );
         const sequence = latestSequence + 1;
         const inserted = yield* insertMessage(tx, access, {
           sequence,

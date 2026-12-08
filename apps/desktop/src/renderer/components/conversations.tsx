@@ -10,7 +10,12 @@ import {
   isSyncedSlackDm,
   namesInWords,
 } from "../lib/conversations.ts";
-import { type ChannelsController, channelsOf, peopleCount } from "../lib/useChannels.ts";
+import {
+  candidatesOf,
+  type ChannelsController,
+  loadCandidates,
+  peopleCount,
+} from "../lib/useChannels.ts";
 import type { Presence } from "../lib/useLive.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
@@ -61,17 +66,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 type Candidates = ConversationCandidatesView | null;
 type Candidate = ConversationCandidatesView["people"][number];
 
-/** The people the person may message, when the channels view is about `entry`. */
-export function candidatesOf(channels: ChannelsController, entry: AccountWorkspace): Candidates {
-  return channelsOf(channels, entry)?.candidates ?? null;
-}
-
-/** Asks the main process for the people the person may message. */
-export function loadCandidates(channels: ChannelsController, entry: AccountWorkspace) {
-  return channels.act(() =>
-    window.zeke.loadConversationCandidates(entry.accountId, entry.workspace.id),
-  );
-}
+export { candidatesOf, loadCandidates };
 
 /**
  * The ids of the people the person may message, as far as the window

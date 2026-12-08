@@ -139,8 +139,8 @@ export interface MessageReplyDetails {
  */
 export interface ChannelMessageMentions {
   /**
-   * The members it mentions, then (`slack`) the people only in Slack a
-   * message from Slack mentions, by their Slack person's id and Slack name.
+   * The members it mentions, then (`slack`) the people only in Slack it
+   * mentions, by their Slack person's id and Slack name.
    */
   readonly people: ReadonlyArray<{
     readonly userId: string;

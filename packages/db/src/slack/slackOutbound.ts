@@ -213,6 +213,8 @@ export interface SlackSyncBot {
 export interface SlackSync {
   readonly linkId: string;
   readonly slackChannelId: string;
+  /** The connected Slack workspace's team id (`slack_workspaces.slack_team_id`). */
+  readonly slackTeamId: string;
   /** Whether the linked Slack channel is a DM (`im` or `mpim`) rather than a named channel. */
   readonly isDm: boolean;
   /** The writer's own connected Slack user there, or `null` for none. */
@@ -247,6 +249,7 @@ export const slackSyncOf = (
     .execute<{
       readonly link_id: string;
       readonly slack_channel_id: string;
+      readonly slack_team_id: string;
       readonly is_dm: boolean;
       readonly slack_user_id: string | null;
       readonly account_scopes: string | null;
@@ -256,6 +259,7 @@ export const slackSyncOf = (
       readonly bot_can_post: boolean;
     }>(
       sql`select link.id as link_id, link.slack_channel_id,
+          connected.slack_team_id,
           slack_channel.kind <> 'channel' as is_dm,
           account.slack_user_id,
           account.scopes as account_scopes,
@@ -315,6 +319,7 @@ export const slackSyncOf = (
         const sync: SlackSync = {
           linkId: row.link_id,
           slackChannelId: row.slack_channel_id,
+          slackTeamId: row.slack_team_id,
           isDm: row.is_dm,
           slackUserId,
           botOn,
@@ -1328,11 +1333,11 @@ export interface SlackMentionedSlackPerson {
 
 /**
  * The people only in Slack that `ids` (Slack persons' ids in Zeke, as a
- * message from Slack stores them) name in the workspace, with their Slack
- * user id and name, for writing them back as Slack's mention when their
- * Slack author edits such a message from Zeke. One statement through
- * `slack_people`'s primary key; none forgotten (a Slack workspace
- * connected before), whose Slack id is gone.
+ * message stores them in `mentions.slackPeople`) name in the workspace, with
+ * their Slack user id and name, for writing them as Slack `<@U...>` mentions
+ * on outbound posts and edits. One statement through `slack_people`'s primary
+ * key; none forgotten (a Slack workspace connected before), whose Slack id is
+ * gone.
  */
 export const findSlackMentionedSlackPeople = (
   workspaceId: string,

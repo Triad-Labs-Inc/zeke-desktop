@@ -557,6 +557,13 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
                       .pipe(Effect.flatMap((moved) => (moved ? reloadChannels : Effect.void))),
               ),
             ),
+            // A live message from someone only in Slack (`authorUserId === null`)
+            // may introduce a new Slack-only participant into this channel's picker.
+            notice.authorUserId === null
+              ? channels
+                  .isPeopleHeldFor(key)
+                  .pipe(Effect.flatMap((held) => (held ? reloadChannelPeople : Effect.void)))
+              : Effect.void,
           ],
           { concurrency: "unbounded", discard: true },
         ),
@@ -739,6 +746,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
             if (notice.linksChanged !== false) {
               yield* reloadChannels;
             }
+            // Linking/unlinking or matching a Slack person changes the channel's Slack-only people.
+            yield* reloadChannelPeople;
           }
           return;
         }

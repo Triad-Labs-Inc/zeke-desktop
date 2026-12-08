@@ -116,6 +116,7 @@ export interface ConversationSlackPersonDetails {
   readonly name: string;
   readonly external: boolean;
   readonly company: string | null;
+  readonly hasPicture: boolean;
 }
 
 /** Active Slack DM link metadata for a conversation, when synced with Slack. */
@@ -474,6 +475,7 @@ const selectConversations = (
               name: slackPeople.name,
               external: slackPeople.isExternal,
               company: slackPeople.companyName,
+              hasPicture: sql<boolean>`${slackPeople.imageUrl} is not null`,
             })
             .from(conversationSlackPeople)
             .innerJoin(slackPeople, eq(slackPeople.id, conversationSlackPeople.slackPersonId))
@@ -546,6 +548,7 @@ const selectConversations = (
         name: person.name,
         external: person.external,
         company: person.company,
+        hasPicture: person.hasPicture,
       };
       const ofConversation = slackPeopleByConversation.get(person.channelId);
       if (ofConversation === undefined) {

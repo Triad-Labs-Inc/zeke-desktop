@@ -969,9 +969,9 @@ export interface PeopleAddedEvent {
  * and `<!here>` counted (only in a channel). Names are read from `users`
  * when the message is read, so a renamed person shows their current name.
  *
- * `slackPeople`, only on a message from Slack (and a Zeke edit of one,
- * which keeps those it had), is the people only in Slack its tokens name,
- * by their `slack_people` id: shown by their Slack name, counted for
+ * `slackPeople`, on a message from Slack or a Zeke send/edit in a Slack-linked
+ * channel or Slack-bridged conversation, is the people only in Slack its tokens
+ * name, by their `slack_people` id: shown by their Slack name, counted for
  * nobody (never a `message_mentions` row). Missing for none, so a Worker
  * from before it reads the row as it always did (it ignores the key).
  */

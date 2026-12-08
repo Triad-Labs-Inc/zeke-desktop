@@ -108,13 +108,12 @@ export const decodeThreadRepliers = Schema.decodeUnknownSync(ThreadRepliersRow);
 
 /**
  * The people only in Slack a row mentions (`mentions.slackPeople`), with
- * their Slack names now, as JSON: only a row from Slack names any, so this
- * never runs for the rest (the `case`). Each by `slack_people`'s primary
- * key, in the order they were mentioned; one forgotten since drops out, as
- * a deleted account does. This workspace's Slack people by id, none
- * forgotten, as the Slack writer (`slackPeopleAmong` in `mentions.ts`) and
- * the way back to Slack (`findSlackMentionedSlackPeople` in
- * `slackOutbound.ts`) take them.
+ * their Slack names now, as JSON: skipped when `slackPeople` is absent (the
+ * `case`). Each by `slack_people`'s primary key, in the order they were
+ * mentioned; one forgotten since drops out, as a deleted account does. This
+ * workspace's Slack people by id, none forgotten, as `slackPeopleAmong` in
+ * `mentions.ts` and `findSlackMentionedSlackPeople` in `slackOutbound.ts`
+ * take them.
  */
 export const slackMentionPeopleOf = (mentions: SQLWrapper, workspaceId: string) =>
   sql<unknown>`case when ${mentions} -> 'slackPeople' is null then null else (

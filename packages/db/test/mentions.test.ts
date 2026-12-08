@@ -487,7 +487,7 @@ const insertSlackPerson = (workspaceId: string, name: string, forgotten = false)
 
 describe("mentions of someone only in Slack", () => {
   it.live(
-    "names them only for the Slack writer, by their Slack name now, and counts them for nobody; a Zeke send naming one names nobody",
+    "names them for the Slack writer, by their Slack name now, and counts them for nobody; an unlinked-channel Zeke send naming one names nobody",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {

@@ -214,6 +214,7 @@ describe("@zeke/db exports", () => {
       "listActiveDmSyncersBySlackIds",
       "listChannelMembers",
       "listChannelSequences",
+      "listChannelSlackPeople",
       "listChannelsOf",
       "listConversationCandidates",
       "listConversationDirectory",

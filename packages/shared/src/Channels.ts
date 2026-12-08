@@ -280,6 +280,8 @@ export const ConversationSlackPerson = Schema.Struct({
   name: Schema.String,
   external: Schema.Boolean,
   company: Schema.NullOr(Schema.String),
+  /** Whether Zeke has a Slack picture for them; omitted when false or from older servers. */
+  hasPicture: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ConversationSlackPerson = typeof ConversationSlackPerson.Type;
@@ -416,9 +418,28 @@ export const ChannelMember = Schema.TaggedStruct("ChannelMember", {
 
 export type ChannelMember = typeof ChannelMember.Type;
 
+/**
+ * An unmatched person who is only in Slack and may be mentioned in a
+ * Slack-linked channel (`ChannelMemberList.slackPeople`): people who posted
+ * or were mentioned in this channel (`inChannel: true`) and, for non-guests,
+ * unmatched teammates from the connected Slack workspace (`inChannel: false`).
+ */
+export const ChannelSlackPerson = Schema.Struct({
+  ...ConversationSlackPerson.fields,
+  inChannel: Schema.Boolean,
+});
+
+export type ChannelSlackPerson = typeof ChannelSlackPerson.Type;
+
 /** `GET /api/workspaces/<id>/channels/<channelId>/members`, by when they joined. */
 export const ChannelMemberList = Schema.TaggedStruct("ChannelMemberList", {
   members: Schema.Array(ChannelMember),
+  /**
+   * Unmatched Slack-only people mentionable in a Slack-linked channel.
+   * Optional so older desktop clients ignore it and responses from older
+   * servers or unlinked channels decode without it.
+   */
+  slackPeople: Schema.optionalKey(Schema.Array(ChannelSlackPerson)),
 });
 
 export type ChannelMemberList = typeof ChannelMemberList.Type;

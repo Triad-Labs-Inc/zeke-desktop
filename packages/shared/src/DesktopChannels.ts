@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import {
+  ChannelSlackPerson,
   ChannelVisibility,
   ConversationLastEntryPreview,
   ConversationSlack,
@@ -188,6 +189,8 @@ export const ChannelPeopleView = Schema.Struct({
   status: ChannelsStatus,
   /** By when they joined the channel. */
   people: Schema.Array(ChannelPersonView),
+  /** Unmatched Slack-only people mentionable in a Slack-linked channel. */
+  slackPeople: Schema.optionalKey(Schema.Array(ChannelSlackPerson)),
 });
 
 export type ChannelPeopleView = typeof ChannelPeopleView.Type;

@@ -13,6 +13,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { wireConversationSlackPeople } from "./channelLists.ts";
 import { answerFailures, privateResponse } from "./jsonRoutes.ts";
 import { onlyKnownNamesOnce, readLimit } from "./listQueries.ts";
 import { Search } from "./Search.ts";
@@ -136,6 +137,7 @@ const toWireHit = (hit: SearchHitDetails) => {
     const { kind: _kind, ...rest } = hit;
     return {
       ...rest,
+      slackPeople: wireConversationSlackPeople(hit.slackPeople),
       _tag: "SearchMessageHit" as const,
       author: wirePersonOf(hit.author),
       createdAt: DateTime.fromDateUnsafe(hit.createdAt),
@@ -145,6 +147,7 @@ const toWireHit = (hit: SearchHitDetails) => {
     const { kind: _kind, fileKind, ...rest } = hit;
     return {
       ...rest,
+      slackPeople: wireConversationSlackPeople(hit.slackPeople),
       _tag: "SearchFileHit" as const,
       kind: fileKind,
       author: wirePersonOf(hit.author),

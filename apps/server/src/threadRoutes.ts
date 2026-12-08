@@ -1,4 +1,8 @@
-import type { FollowedThreadsQuery, ThreadPreviewDetails } from "@zeke/db";
+import type {
+  ConversationSlackPersonDetails,
+  FollowedThreadsQuery,
+  ThreadPreviewDetails,
+} from "@zeke/db";
 import {
   FollowedThreadList,
   followedThreadsMaxLimit,
@@ -11,6 +15,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { wireConversationSlackPeople } from "./channelLists.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { readListQuery } from "./listQueries.ts";
 import { Messages } from "./Messages.ts";
@@ -114,8 +119,15 @@ export const wirePersonOf = (
  * A thread as the wire carries it (`threadPreviewFields`), with whatever
  * else `thread` holds: the Threads view's items and the Inbox's threads.
  */
-export const wireThreadOf = <Thread extends ThreadPreviewDetails>(thread: Thread) => ({
+export const wireThreadOf = <
+  Thread extends ThreadPreviewDetails & {
+    readonly slackPeople: ReadonlyArray<ConversationSlackPersonDetails>;
+  },
+>(
+  thread: Thread,
+) => ({
   ...thread,
+  slackPeople: wireConversationSlackPeople(thread.slackPeople),
   parentAuthor: wirePersonOf(thread.parentAuthor),
   parentCreatedAt: DateTime.fromDateUnsafe(thread.parentCreatedAt),
   lastReplyAt: DateTime.fromDateUnsafe(thread.lastReplyAt),

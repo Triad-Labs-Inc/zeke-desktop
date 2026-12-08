@@ -40,6 +40,7 @@ export function InitialAvatar({
   size,
   shape,
   picture,
+  lazy,
 }: {
   userId: string | null;
   name: string | null;
@@ -47,10 +48,14 @@ export function InitialAvatar({
   /** `square` for an app, such as a Slack app in Settings › Slack › Apps. */
   shape?: AvatarShape;
   picture?: string | null;
+  /** Defer fetching offscreen pictures (e.g. long mention picker lists). */
+  lazy?: boolean;
 }) {
   return (
     <Avatar aria-hidden="true" size={size} shape={shape}>
-      {picture === undefined || picture === null ? null : <AvatarImage src={picture} alt="" />}
+      {picture === undefined || picture === null ? null : (
+        <AvatarImage src={picture} alt="" loading={lazy === true ? "lazy" : undefined} />
+      )}
       <AvatarFallback className={avatarTint(userId)}>
         {name === null ? "?" : initialOf(name)}
       </AvatarFallback>
