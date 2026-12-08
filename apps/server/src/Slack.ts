@@ -24,6 +24,7 @@ import { defaultChannelsReadSettings, makeChannelsReader } from "./slack/slackCh
 import { makeSlackChannelsService } from "./slack/slackChannelsService.ts";
 import { makeSlackConnectService } from "./slack/slackConnectService.ts";
 import { makeSlackDmDiscovery } from "./slack/slackDmDiscovery.ts";
+import { makeSlackDmPromotion } from "./slack/slackDmPromotion.ts";
 import { makeSlackDmRemoval } from "./slack/slackDmRemoval.ts";
 import { makeSlackDmSync } from "./slack/slackDmSync.ts";
 import { makeSlackEmojiImport } from "./slack/slackEmojiImport.ts";
@@ -388,6 +389,18 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
     });
     const routingNotes = RoutingNotes.fromDatabase(database);
 
+    const readDmBoundary = ({ workspaceId, linkId }: { workspaceId: string; linkId: string }) =>
+      run(findSlackLinkToRead({ workspaceId, linkId })).pipe(
+        Effect.flatMap((link) =>
+          link === undefined ? Effect.void : linkBoundary.readBoundary(link),
+        ),
+        Effect.catch(() =>
+          Effect.logWarning(
+            "Reading a newly linked Slack DM's boundary failed; the sweep will retry.",
+          ),
+        ),
+        Effect.asVoid,
+      );
     const dmDiscovery = makeSlackDmDiscovery({
       api: slackApi,
       run,
@@ -395,22 +408,19 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
         setUp === undefined
           ? Effect.fail(new SlackUnavailable())
           : tokens.withStoredToken(setUp.tokenKeyBytes, owner, token, call),
-      readBoundary: ({ workspaceId, linkId }) =>
-        run(findSlackLinkToRead({ workspaceId, linkId })).pipe(
-          Effect.flatMap((link) =>
-            link === undefined ? Effect.void : linkBoundary.readBoundary(link),
-          ),
-          Effect.catch(() =>
-            Effect.logWarning(
-              "Reading a newly linked Slack DM's boundary failed; the sweep will retry.",
-            ),
-          ),
-          Effect.asVoid,
-        ),
+      readBoundary: readDmBoundary,
       enqueueHistory: options.work.enqueueHistory,
-      enqueuePromotion: options.work.enqueueDmPromotion,
       rooms,
       routingNotes,
+    });
+    const dmPromotion = makeSlackDmPromotion({
+      run,
+      rooms,
+      routingNotes,
+      readBoundary: readDmBoundary,
+      enqueueHistory: options.work.enqueueHistory,
+      removeFilesNow,
+      enqueuePromotion: options.work.enqueueDmPromotion,
     });
 
     /**
@@ -422,7 +432,7 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
 
     const afterMatchChanged = (workspaceId: string) =>
       authorsSoon(workspaceId).pipe(
-        Effect.andThen(inBackground(dmDiscovery.promoteAfterMatch(workspaceId))),
+        Effect.andThen(inBackground(dmPromotion.promoteAfterMatch(workspaceId))),
       );
 
     const dmRemoval = makeSlackDmRemoval({
@@ -497,7 +507,8 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       historyPickUp: history.pickUp,
       sweepEmojiImports: emojiImports.sweep,
       sweepDmDiscovery: dmDiscovery.sweep,
-      sweepDmPromotions: dmDiscovery.sweepPromotions,
+      sweepDmPromotions: dmPromotion.sweepPromotions,
+      sweepDmMerges: dmPromotion.sweepMerges,
       sweepDmRemoval: dmRemoval.sweep,
     });
 
@@ -527,6 +538,8 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       zekeWroteIn: channelsService.zekeWroteIn,
       channelChanged: channelsService.channelChanged,
       personChanged: peopleService.personChanged,
+      matchJoinedMember: (workspaceId, userId) =>
+        inBackground(peopleService.matchJoinedMember(workspaceId, userId)),
       withAccountToken: tokens.withAccountToken,
       withBotToken: tokens.withBotToken,
       deleteForModerator,
@@ -543,7 +556,14 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
           ? Effect.succeed({ checked: 0, moved: [] })
           : readMarks.readFromSlack(member, admit).pipe(Effect.catchTags(databaseFailures)),
       takeReadMarks: readMarks.take,
-      takeHistoryStep: history.step,
+      takeHistoryStep: (copyId) =>
+        history
+          .step(copyId)
+          .pipe(
+            Effect.tap((result) =>
+              result.kind === "ended" ? dmPromotion.copyEnded(copyId) : Effect.void,
+            ),
+          ),
       takeFileStep: files.step,
       takeUploadStep: outbound.takeUploads,
       fileRemovedInSlack: files.removedInSlack,
@@ -581,7 +601,7 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
           ),
       takeDmRemovalStep: dmRemoval.step,
       discoverUnseenDm: dmDiscovery.discoverUnseenDm,
-      takeDmPromotionStep: dmDiscovery.takePromotionStep,
+      takeDmPromotionStep: dmPromotion.takePromotionStep,
       setSharedChannels: sharedChannels.setEnabled,
       createSharedChannel: sharedChannels.create,
       sharedInviteResolved: sharedChannels.inviteResolved,

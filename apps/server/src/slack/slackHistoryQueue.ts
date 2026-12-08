@@ -1,7 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
 import { Effect, Option, Schema, Stream } from "effect";
-import type { DmPromotionStepResult } from "./slackDmDiscovery.ts";
+import type { DmPromotionStepResult } from "./slackDmPromotion.ts";
 import type { DmRemovalStepResult } from "./slackDmRemoval.ts";
 import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "./slackDmRules.ts";
 import type { EmojiImportStepResult } from "./slackEmojiImport.ts";

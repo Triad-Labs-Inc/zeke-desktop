@@ -1,6 +1,7 @@
 import {
   findSlackPersonPicture,
   listSlackPeople,
+  matchJoinedSlackMember,
   matchSlackPerson,
   requestSlackChannelsRefresh,
   requestSlackPeopleRefresh,
@@ -192,7 +193,19 @@ export const makeSlackPeopleService = (deps: SlackPeopleServiceDeps) => {
       return saved?.shownChanged === true ? [saved.workspaceId] : [];
     }).pipe(Effect.catchTags(databaseFailures));
 
+  /** See `Slack.matchJoinedMember`; the caller runs it in the background. */
+  const matchJoinedMember = (workspaceId: string, userId: string) =>
+    run(matchJoinedSlackMember({ workspaceId, userId })).pipe(
+      Effect.flatMap((matched) => (matched ? afterMatchChanged(workspaceId) : Effect.void)),
+      Effect.catch(() =>
+        Effect.logWarning(
+          "Matching a new member to Slack failed; the next read of the people will.",
+        ),
+      ),
+    );
+
   return {
+    matchJoinedMember,
     readPeopleSoon,
     people,
     picture,

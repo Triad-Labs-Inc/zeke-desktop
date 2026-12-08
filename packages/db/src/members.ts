@@ -20,7 +20,7 @@ import {
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import { takeSlackTokensOf } from "./slack/slackConnections.ts";
-import { endSlackMatchesOf } from "./slack/slackPeople.ts";
+import { endSlackMatchesOf } from "./slack/slackPeopleMatches.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,

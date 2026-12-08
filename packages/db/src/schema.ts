@@ -4182,6 +4182,42 @@ export const slackDmSyncLinks = pgTable(
 );
 
 /**
+ * Slack DMs moved from their Slack-created conversation to the Zeke DM of
+ * the same people (`slackDmMerge.ts`): one row per Slack-created
+ * conversation, written in the transaction that moved the link, and gone
+ * with the conversation (its foreign key) or when the merge is dropped.
+ *
+ * - `copy_id` is the Zeke DM's history copy, which brings the
+ *   conversation's messages back from Slack. Once it is `done` the
+ *   conversation is retired (`retired_at`: out of every list) and deleted
+ *   in steps; once it ends any other way, or is gone (null), the merge is
+ *   dropped and the conversation stays.
+ * - `updated_at` orders the sweep: a step that does not finish moves the
+ *   row to the back.
+ */
+export const slackDmMerges = pgTable(
+  "slack_dm_merges",
+  {
+    channelId: uuid("channel_id").primaryKey(),
+    workspaceId: uuid("workspace_id").notNull(),
+    copyId: uuid("copy_id").references(() => slackHistoryCopies.id, { onDelete: "set null" }),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "slack_dm_merges_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    // The copy's foreign key: a copy's deletion finds its row.
+    index("slack_dm_merges_copy_idx").on(table.copyId),
+    // The sweep's deletions still to finish, oldest first.
+    index("slack_dm_merges_updated_idx").on(table.updatedAt),
+  ],
+);
+
+/**
  * External Slack Connect invitations sent from Zeke (`conversations.inviteShared`),
  * linked to the newly created channel's `slack_links` row.
  *

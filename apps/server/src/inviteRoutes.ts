@@ -31,6 +31,7 @@ import {
   toWorkspace,
 } from "./jsonRoutes.ts";
 import { Rooms } from "./Rooms.ts";
+import { Slack } from "./Slack.ts";
 import { tellInviteAccepted, tellSlackChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -334,6 +335,7 @@ const acceptInvite = Effect.gen(function* () {
   if (!accepted.alreadyMember) {
     yield* tellInviteAccepted(user, accepted.workspace.id);
     yield* tellSlackPersonInvite(accepted.workspace.id, accepted.slackPersonId);
+    yield* (yield* Slack).matchJoinedMember(accepted.workspace.id, user.id);
   }
   return yield* encodeAcceptedInvite(
     {

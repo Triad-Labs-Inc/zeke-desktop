@@ -10,10 +10,7 @@ import {
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
   listMemberActiveDmChannelIds,
-  listWorkspacesWithPendingDmPromotion,
   markSlackDmPermissionRevoked,
-  type PromotedSlackPeopleResult,
-  promoteMatchedSlackPeople,
   releaseSlackDmDiscovery,
   saveSlackDmDiscoveryCursor,
   saveSlackPersonFromEvent,
@@ -39,14 +36,13 @@ import {
   type ParsedSlackDm,
   parseDiscoveredDm,
   parseDiscoveryCheckpoint,
-  type SlackDmPromotionTarget,
   sortDmsByRecentActivity,
 } from "./slackDmRules.ts";
 import { toPersonInput } from "./slackUsers.ts";
 
 /**
- * Per-person Slack DM discovery (`users.conversations?types=im,mpim&exclude_archived=true`)
- * and post-match Slack-only participant promotion.
+ * Per-person Slack DM discovery (`users.conversations?types=im,mpim&exclude_archived=true`).
+ * Post-match promotion of Slack-only participants is `slackDmPromotion.ts`.
  *
  * Security & privacy guarantees:
  * - Strictly uses the opted-in member's own Slack token — NEVER the Zeke Sync
@@ -64,7 +60,6 @@ const leaseSeconds = 60;
 const pageSize = 100;
 const sweepPageSize = 25;
 const maxPagesPerRun = 20;
-const maxPromotionPagesPerTrigger = 20;
 const defaultDiscoveryBudgetMillis = 25_000;
 const sweepDiscoveryBudgetMillis = 5_000;
 const sweepDiscoveriesPerRun = 3;
@@ -87,9 +82,6 @@ export interface SlackDmDiscoveryInput {
     readonly linkId: string;
   }) => Effect.Effect<void>;
   readonly enqueueHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<void>;
-  readonly enqueuePromotion?: (
-    targets: ReadonlyArray<SlackDmPromotionTarget>,
-  ) => Effect.Effect<void>;
   readonly rooms: Rooms["Service"];
   readonly routingNotes: RoutingNotes["Service"];
   readonly budgetMillis?: number;
@@ -104,14 +96,6 @@ type LeaseSettlement =
   | { readonly kind: "release"; readonly cursor?: string | null }
   | { readonly kind: "pause"; readonly retryAfterSeconds: number; readonly cursor?: string | null }
   | { readonly kind: "revoke-permission" };
-
-/** Outcome of one queued Slack DM participant promotion pass. */
-export type DmPromotionStepResult =
-  | { readonly kind: "done" }
-  | { readonly kind: "next"; readonly afterChannelId: string }
-  | { readonly kind: "retry"; readonly seconds: number; readonly afterChannelId: string | null };
-
-const promotionRetrySeconds = 30;
 
 /**
  * Refreshes routing notes for `userIds` and emits `NotesRefreshed` + `SlackChanged`
@@ -148,144 +132,6 @@ export const tellDmUsersRefreshed = (input: {
       linksChanged: input.linksChanged,
     });
   });
-
-/**
- * Runs one bounded pass of post-match Slack-only DM participant promotion
- * starting after `afterChannelId`. Returns `"next"` with the continuation
- * cursor if the page cap is reached with more candidates remaining.
- */
-export const runDmPromotionPass = (input: {
-  readonly run: SlackDmDiscoveryInput["run"];
-  readonly rooms: Rooms["Service"];
-  readonly routingNotes: RoutingNotes["Service"];
-  readonly workspaceId: string;
-  readonly afterChannelId?: string | null;
-  readonly maxPages?: number;
-  readonly pageSize?: number;
-}): Effect.Effect<DmPromotionStepResult> =>
-  Effect.suspend(() => {
-    let afterChannelId: string | undefined = input.afterChannelId ?? undefined;
-    return Effect.gen(function* () {
-      let nextCursor: string | null = null;
-      let promotedCount = 0;
-      const revealedUserIds = new Set<string>();
-      const pageCap = input.maxPages ?? maxPromotionPagesPerTrigger;
-      for (let page = 0; page < pageCap; page += 1) {
-        const result: PromotedSlackPeopleResult = yield* input.run(
-          promoteMatchedSlackPeople(input.workspaceId, {
-            ...(afterChannelId === undefined ? {} : { afterChannelId }),
-            ...(input.pageSize === undefined ? {} : { limit: input.pageSize }),
-          }),
-        );
-        promotedCount += result.promotedConversations.length;
-        for (const userId of result.revealedUserIds) {
-          revealedUserIds.add(userId);
-        }
-        nextCursor = result.nextChannelId;
-        if (nextCursor === null) {
-          break;
-        }
-        afterChannelId = nextCursor;
-      }
-      if (promotedCount > 0) {
-        yield* tellDmUsersRefreshed({
-          rooms: input.rooms,
-          routingNotes: input.routingNotes,
-          workspaceId: input.workspaceId,
-          userIds: [...revealedUserIds],
-          linksChanged: true,
-        });
-      }
-      if (nextCursor !== null) {
-        return { kind: "next", afterChannelId: nextCursor } as const;
-      }
-      return { kind: "done" } as const;
-    }).pipe(
-      Effect.catch(() =>
-        Effect.logWarning("Promoting matched Slack DM participants failed; it will retry.").pipe(
-          Effect.as({
-            kind: "retry",
-            seconds: promotionRetrySeconds,
-            afterChannelId: afterChannelId ?? null,
-          } as const),
-        ),
-      ),
-    );
-  });
-
-/**
- * Promotes newly matched Slack-only DM participants after a match change.
- * When a workspace has more candidates than one trigger's page cap, or if the
- * initial pass hits a transient failure, enqueues a history-queue continuation
- * carrying the last safe `afterChannelId` cursor.
- */
-export const promoteDmPeopleAfterMatch = (input: {
-  readonly run: SlackDmDiscoveryInput["run"];
-  readonly rooms: Rooms["Service"];
-  readonly routingNotes: RoutingNotes["Service"];
-  readonly enqueuePromotion: (
-    targets: ReadonlyArray<SlackDmPromotionTarget>,
-  ) => Effect.Effect<void>;
-  readonly workspaceId: string;
-  readonly maxPages?: number;
-  readonly pageSize?: number;
-}) =>
-  runDmPromotionPass(input).pipe(
-    Effect.flatMap((result) =>
-      result.kind === "next" || result.kind === "retry"
-        ? input.enqueuePromotion([
-            { workspaceId: input.workspaceId, afterChannelId: result.afterChannelId },
-          ])
-        : Effect.void,
-    ),
-  );
-
-/**
- * Paginates across all connected workspaces with pending DM participant
- * promotions (`afterWorkspaceId` keyset) and enqueues a recovery job for each,
- * so workspaces with persistent key collisions never starve later workspaces.
- */
-export const sweepPendingDmPromotions = (input: {
-  readonly run: SlackDmDiscoveryInput["run"];
-  readonly enqueuePromotion: (
-    targets: ReadonlyArray<SlackDmPromotionTarget>,
-  ) => Effect.Effect<void>;
-  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
-  readonly pageSize?: number;
-}): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const limit = Math.max(1, input.pageSize ?? 100);
-    let afterWorkspaceId: string | undefined = undefined;
-    while (true) {
-      const workspaceIds: ReadonlyArray<string> = yield* input.run(
-        listWorkspacesWithPendingDmPromotion({
-          limit,
-          ...(afterWorkspaceId === undefined ? {} : { afterWorkspaceId }),
-          ...(input.onlyWorkspaceIds === undefined
-            ? {}
-            : { onlyWorkspaceIds: input.onlyWorkspaceIds }),
-        }),
-      );
-      if (workspaceIds.length === 0) {
-        break;
-      }
-      yield* input.enqueuePromotion(
-        workspaceIds.map((workspaceId) => ({ workspaceId, afterChannelId: null })),
-      );
-      if (workspaceIds.length < limit) {
-        break;
-      }
-      const last = workspaceIds[workspaceIds.length - 1];
-      if (last === undefined || last === afterWorkspaceId) {
-        break;
-      }
-      afterWorkspaceId = last;
-    }
-  }).pipe(
-    Effect.catch(() =>
-      Effect.logWarning("Sweeping pending Slack DM participant promotions failed."),
-    ),
-  );
 
 /** Outcome of {@link makeSlackDmDiscovery}'s `discoverUnseenDm`. */
 export type UnseenDmOutcome = "linked" | "not_applicable" | "retry";
@@ -973,39 +819,9 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
       }
     });
 
-  const enqueuePromotion = input.enqueuePromotion ?? (() => Effect.void);
-
-  const promoteAfterMatch = (workspaceId: string) =>
-    promoteDmPeopleAfterMatch({
-      run: input.run,
-      rooms: input.rooms,
-      routingNotes: input.routingNotes,
-      enqueuePromotion,
-      workspaceId,
-    });
-
-  const takePromotionStep = (target: SlackDmPromotionTarget) =>
-    runDmPromotionPass({
-      run: input.run,
-      rooms: input.rooms,
-      routingNotes: input.routingNotes,
-      workspaceId: target.workspaceId,
-      afterChannelId: target.afterChannelId,
-    });
-
-  const sweepPromotions = (onlyWorkspaceIds?: ReadonlyArray<string>) =>
-    sweepPendingDmPromotions({
-      run: input.run,
-      enqueuePromotion,
-      ...(onlyWorkspaceIds === undefined ? {} : { onlyWorkspaceIds }),
-    });
-
   return {
     runForMember,
     discoverUnseenDm,
     sweep,
-    promoteAfterMatch,
-    takePromotionStep,
-    sweepPromotions,
   };
 };

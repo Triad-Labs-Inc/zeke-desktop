@@ -59,7 +59,8 @@ import type { Picture } from "../otherSiteFetch.ts";
 import type { PeopleReadOutcome } from "./peopleRead.ts";
 import type { SlackCallFailure, SlackTokenRevoked } from "./slackApi.ts";
 import type { AutoSyncActed, AutoSyncActFailure } from "./slackAutoSync.ts";
-import type { DmPromotionStepResult, UnseenDmOutcome } from "./slackDmDiscovery.ts";
+import type { UnseenDmOutcome } from "./slackDmDiscovery.ts";
+import type { DmPromotionStepResult } from "./slackDmPromotion.ts";
 import type { DmRemovalStepResult } from "./slackDmRemoval.ts";
 import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "./slackDmRules.ts";
 import type { EmojiImportStepResult } from "./slackEmojiImport.ts";
@@ -429,6 +430,17 @@ export interface SlackService {
     teamId: string,
     user: unknown,
   ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
+
+  /**
+   * After someone accepted an invite: in the background, matches them to
+   * their Slack person by their own account or email now
+   * (`matchJoinedSlackMember` in `@zeke/db`) rather than at the next read
+   * of Slack's people, then, if that matched them, runs what a match
+   * change runs (the authors' rewrite and the DM promotion). Never fails
+   * and never delays the request; the hourly read of the people catches
+   * anything it misses.
+   */
+  readonly matchJoinedMember: (workspaceId: string, userId: string) => Effect.Effect<void>;
 
   /**
    * Runs `call` with the member's own Slack token: the one way any call

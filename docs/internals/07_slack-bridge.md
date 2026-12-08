@@ -64,7 +64,22 @@ Sync bot:
   appear as Slack-only participants (`conversation_slack_people`) under **Direct messages** with
   their company name (detected via participant `team_id` / `is_stranger` + `team.info`, not by
   trusting `im.is_ext_shared`). Bot/app DMs are skipped. Matching a Slack-only teammate later
-  promotes them into `conversation_people`.
+  promotes them into `conversation_people`; someone who joins by invite is matched by account or
+  email at once rather than at the next hourly read of Slack's people.
+- **Promotion into an existing Zeke DM:** If people already talk in a Zeke DM when the Slack DM's
+  teammate is matched, the promoted key collides with it. Messages never move between channels
+  (`sequence`/`position` are fixed), so the Slack DM's link moves instead: the Zeke DM is linked
+  with a fresh history band, and the Slack-created conversation is unlinked and deleted only once
+  that copy is `done` and the Zeke DM holds what it shows (`slackDmMerge.ts` has the conditions).
+  Any other outcome leaves it as any DM unlink does, for good: the Zeke DM keeps the link, so the
+  merge is not tried again. Until then it stays in the list, unlinked, and what someone writes there
+  stays in Zeke and keeps it. A Zeke DM once linked to the same Slack DM is never a target: its
+  relink copies only from where the old link stopped, so older messages could not be checked.
+  Everyone in the Zeke DM sees the copied history, so a merge refuses a match an admin made unless
+  it is the person's own connected Slack account (an admin could match a Slack person to
+  themselves). Some things follow Slack rather than Zeke: messages older than the copy's 180 days
+  stay only in Slack, reactions are what Slack holds, and a message deleted or edited in Zeke while
+  the DM was not linked comes back as Slack holds it.
 - **Events API multi-user routing trap:** When multiple opted-in teammates share a Slack DM, Slack
   sends one `message.im` / `message.mpim` event with only one user in `authorizations`. Inbound DM
   handling must route by `(workspaceId, slackChannelId)` + active opted-in participants, not solely

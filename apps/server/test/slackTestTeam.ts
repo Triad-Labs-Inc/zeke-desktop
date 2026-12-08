@@ -29,7 +29,7 @@ import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
-import type { DmPromotionStepResult } from "../src/slack/slackDmDiscovery.ts";
+import type { DmPromotionStepResult } from "../src/slack/slackDmPromotion.ts";
 import type { DmRemovalStepResult } from "../src/slack/slackDmRemoval.ts";
 import type { SlackDmPromotionTarget, SlackDmRemovalTarget } from "../src/slack/slackDmRules.ts";
 import type { EmojiImportStepResult } from "../src/slack/slackEmojiImport.ts";

@@ -272,6 +272,8 @@ export const findWorkspaceMember = (input: {
  *    which locks them in one statement in user id order;
  * 3. then at most one `channels` row (every write to one channel in
  *    `channels.ts` locks it, so writes to the same channel take turns);
+ *    the one write that takes two, a Slack DM merged into the Zeke DM of
+ *    the same people (`slackDmMerge.ts`), takes them in `id` order;
  * 4. then `channel_members` rows, which are only inserted or deleted for
  *    people whose `workspace_members` row the write locked in step 2.
  *

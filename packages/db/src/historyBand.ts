@@ -82,6 +82,17 @@ export const historyCopyDays = 180;
 /** The largest band top: leaves 2^40 sequences above it for live messages. */
 const maxSequenceForBand = Number.MAX_SAFE_INTEGER - 2 ** 40;
 
+/** Whether a band above a channel's latest sequence `latest` fits. */
+const bandFits = (latest: number) => latest + historyBand <= maxSequenceForBand;
+
+/**
+ * Whether a link to the channel would find room for its band (none past
+ * `maxSequenceForBand`), under the channel row's lock: for a write that
+ * must not link without a copy (`slackDmMerge.ts`).
+ */
+export const hasRoomForHistory = (tx: Transaction, scope: ChannelScope) =>
+  readLatestSequence(tx, scope).pipe(Effect.map(bandFits));
+
 const microsPerSecond = 1_000_000n;
 
 /**
@@ -267,7 +278,7 @@ export const reserveSlackHistory = (
   Effect.gen(function* () {
     const latest = yield* readLatestSequence(tx, scope);
     const top = latest + historyBand;
-    const noRoom = top > maxSequenceForBand;
+    const noRoom = !bandFits(latest);
     const topPosition = noRoom ? null : yield* nextLivePosition(tx, scope);
     const [copy] = yield* tx
       .insert(slackHistoryCopies)

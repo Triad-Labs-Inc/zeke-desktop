@@ -63,7 +63,7 @@ import { fileObjectColumns, markedRemoving } from "../messageFileRows.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
 import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { rematch } from "./slackPeople.ts";
+import { rematch } from "./slackPeopleMatches.ts";
 import type { SlackReadToken } from "./slackPeopleReads.ts";
 import { isKeptAtSlackTs, retentionFloorMicros } from "../messageRetention.ts";
 import { findSlackReplyParent } from "../threads.ts";

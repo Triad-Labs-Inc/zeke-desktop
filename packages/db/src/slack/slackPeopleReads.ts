@@ -19,11 +19,11 @@ import {
 import { lockSlackOf } from "./slackLock.ts";
 import {
   distinctRows,
-  rematch,
   SlackPeopleNotConnected,
   type SlackPersonInput,
   upsertPeople,
 } from "./slackPeople.ts";
+import { rematch } from "./slackPeopleMatches.ts";
 import {
   activeMember,
   lockActor,

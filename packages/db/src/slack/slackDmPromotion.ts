@@ -1,4 +1,5 @@
 import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
   Database,
@@ -8,7 +9,7 @@ import {
   isUniqueViolation,
   toDatabaseError,
 } from "../Database.ts";
-import { lockChannelRow } from "../channelRowLock.ts";
+import { lockChannelRows } from "../channelRowLock.ts";
 import {
   channelMembers,
   channels,
@@ -19,6 +20,7 @@ import {
   slackWorkspaces,
   workspaceMembers,
 } from "../schema.ts";
+import { type MergedSlackDm, mergeSlackDmInTx } from "./slackDmMerge.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { activeMember, conversationPeopleKey, lockMemberRows, uuidShape } from "../workspaces.ts";
 
@@ -31,21 +33,32 @@ import { activeMember, conversationPeopleKey, lockMemberRows, uuidShape } from "
  * Behaviour:
  * - Runs in its own per-conversation transaction AFTER a match commits,
  *   bounded to `limit` conversations per pass.
- * - Canonical lock order (matching `slackConnections.ts`): channel row (2)
- *   -> `lockSlackOf` (3) -> `slack_people` share (8) -> `slack_dm_syncs`
- *   share (11b). Re-reads every participant match and active membership
- *   inside the transaction under `lockSlackOf` so stale pre-read matches
- *   can never grant DM access.
+ * - Canonical lock order (matching `slackConnections.ts`): member rows of
+ *   the conversation's people and the candidates (1) -> channel row, plus
+ *   the colliding one's in `id` order (2) -> `lockSlackOf` (3) ->
+ *   `slack_people` share (8) -> `slack_dm_syncs` share (11b). Re-reads
+ *   every participant match and active membership inside the transaction
+ *   under `lockSlackOf` so stale pre-read matches can never grant DM
+ *   access.
  * - Preserves DM privacy isolation: if the newly matched Zeke member has
  *   NOT turned DM sync on (`slack_dm_syncs.state != 'active'`), they are
  *   inserted into `conversation_people` with `pending_slack_dm = true` and
  *   NO `channel_members` row; if they DO have DM sync active, they get
  *   `pending_slack_dm = false` and a `channel_members` row immediately.
- * - Updates `channels.people_key` to the canonical mixed/Zeke key; skips
- *   safely if another conversation in the workspace already holds that key.
+ * - Updates `channels.people_key` to the canonical mixed/Zeke key. When
+ *   another conversation already holds that key (the Zeke DM of the same
+ *   people), the transaction runs again holding both channel rows, in `id`
+ *   order, and merges the Slack DM into it (`slackDmMerge.ts`), or skips
+ *   when that would lose anything.
  */
 
 const peopleKeyIndex = "channels_workspace_id_people_key_idx";
+
+/**
+ * Transactions per conversation: a first, one more holding the colliding
+ * conversation found, and one if that changed in between.
+ */
+const promotionTries = 3;
 
 /** Default maximum conversations promoted per pass. */
 const defaultPromotionLimit = 50;
@@ -53,9 +66,229 @@ const defaultPromotionLimit = 50;
 export interface PromotedSlackPeopleResult {
   readonly promotedConversations: ReadonlyArray<string>;
   readonly revealedUserIds: ReadonlyArray<string>;
+  /** Slack DMs merged into the Zeke DM of the same people (`slackDmMerge.ts`). */
+  readonly merged: ReadonlyArray<MergedSlackDm>;
   /** Cursor to continue from when more eligible conversations may remain; `null` when exhausted. */
   readonly nextChannelId: string | null;
 }
+
+type PromotionOutcome =
+  | { readonly kind: "skipped" }
+  | { readonly kind: "promoted"; readonly revealed: ReadonlyArray<string> }
+  | { readonly kind: "merged"; readonly merged: MergedSlackDm }
+  | { readonly kind: "retry"; readonly collidingChannelId: string };
+
+const skipped: PromotionOutcome = { kind: "skipped" };
+
+/**
+ * One conversation's promotion, in its own transaction.
+ * `collidingChannelId` is the conversation found holding the people key
+ * last time, whose row this one locks too, in `id` order, before the Slack
+ * lock; finding another answers `retry` with it, writing nothing.
+ */
+const promoteOneInTx = (
+  drizzle: EffectPgDatabase,
+  input: {
+    readonly workspaceId: string;
+    readonly channelId: string;
+    readonly candidateMatchedUserIds: ReadonlyArray<string>;
+    readonly collidingChannelId: string | null;
+  },
+): Effect.Effect<PromotionOutcome, DatabaseError> =>
+  inTransaction(drizzle, (tx) =>
+    Effect.gen(function* () {
+      const { workspaceId, channelId } = input;
+      // A plain read, so a merge can lock the member rows of the whole set of people;
+      // checked again under the locks below.
+      const peopleBefore = yield* tx
+        .select({ userId: conversationPeople.userId })
+        .from(conversationPeople)
+        .where(
+          and(
+            eq(conversationPeople.workspaceId, workspaceId),
+            eq(conversationPeople.channelId, channelId),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+
+      // Step 1: lock member rows (the candidates and the conversation's people) and keep
+      // ONLY active candidates (canonical lock order).
+      const lockedMembers = yield* lockMemberRows(tx, workspaceId, [
+        ...new Set([...input.candidateMatchedUserIds, ...peopleBefore.map((row) => row.userId)]),
+      ]);
+      const activeUserSet = new Set(
+        lockedMembers.filter((member) => member.isActive).map((member) => member.userId),
+      );
+      const activeCandidates = new Set(
+        input.candidateMatchedUserIds.filter((userId) => activeUserSet.has(userId)),
+      );
+      if (activeCandidates.size === 0) {
+        return skipped;
+      }
+      // Step 2: lock the channel row, and the colliding one's.
+      const lockedChannels = yield* lockChannelRows(
+        tx,
+        workspaceId,
+        input.collidingChannelId === null ? [channelId] : [channelId, input.collidingChannelId],
+      );
+      if (!lockedChannels.has(channelId)) {
+        return skipped;
+      }
+      // Step 3: workspace Slack lock serializes against concurrent match changes.
+      yield* lockSlackOf(tx, workspaceId);
+
+      // Step 8: re-read current conversation Slack people & their matches FOR SHARE under lock.
+      const currentSlack = yield* tx
+        .select({
+          slackPersonId: conversationSlackPeople.slackPersonId,
+          matchedUserId: slackPeople.matchedUserId,
+        })
+        .from(conversationSlackPeople)
+        .innerJoin(
+          slackPeople,
+          and(
+            eq(slackPeople.id, conversationSlackPeople.slackPersonId),
+            eq(slackPeople.workspaceId, conversationSlackPeople.workspaceId),
+          ),
+        )
+        .where(
+          and(
+            eq(conversationSlackPeople.workspaceId, workspaceId),
+            eq(conversationSlackPeople.channelId, channelId),
+          ),
+        )
+        .orderBy(asc(slackPeople.id))
+        .for("share")
+        .pipe(Effect.mapError(toDatabaseError));
+
+      // Promote ONLY matches whose member row was locked and verified active in Step 1.
+      const toPromote = currentSlack.filter(
+        (row): row is { readonly slackPersonId: string; readonly matchedUserId: string } =>
+          row.matchedUserId !== null && activeCandidates.has(row.matchedUserId),
+      );
+      if (toPromote.length === 0) {
+        return skipped;
+      }
+
+      // Step 11b: read active DM syncs for the matched users under lock.
+      const matchedIds = [...new Set(toPromote.map((entry) => entry.matchedUserId))];
+      const activeSyncSet = new Set(
+        (yield* tx
+          .select({ userId: slackDmSyncs.userId })
+          .from(slackDmSyncs)
+          .where(
+            and(
+              eq(slackDmSyncs.workspaceId, workspaceId),
+              inArray(slackDmSyncs.userId, matchedIds),
+              eq(slackDmSyncs.state, "active"),
+            ),
+          )
+          .for("share")
+          .pipe(Effect.mapError(toDatabaseError))).map((row) => row.userId),
+      );
+
+      const currentUsers = yield* tx
+        .select({ userId: conversationPeople.userId })
+        .from(conversationPeople)
+        .where(
+          and(
+            eq(conversationPeople.workspaceId, workspaceId),
+            eq(conversationPeople.channelId, channelId),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+
+      const promotedSlackIdSet = new Set(toPromote.map((entry) => entry.slackPersonId));
+      const remainingSlackIds = currentSlack
+        .map((entry) => entry.slackPersonId)
+        .filter((id) => !promotedSlackIdSet.has(id));
+      const existingUserSet = new Set(currentUsers.map((entry) => entry.userId));
+      const allUserIds = [...new Set([...existingUserSet, ...matchedIds])];
+      const nextKey = conversationPeopleKey({
+        userIds: allUserIds,
+        slackPersonIds: remainingSlackIds,
+      });
+
+      const [collision] = yield* tx
+        .select({ id: channels.id })
+        .from(channels)
+        .where(
+          and(
+            eq(channels.workspaceId, workspaceId),
+            eq(channels.kind, "conversation"),
+            eq(channels.peopleKey, nextKey),
+            ne(channels.id, channelId),
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.mapError(toDatabaseError));
+      if (collision !== undefined) {
+        if (!lockedChannels.has(collision.id)) {
+          return { kind: "retry", collidingChannelId: collision.id } as const;
+        }
+        // Every person of the set must be an active member whose row step 1 holds.
+        if (!allUserIds.every((userId) => activeUserSet.has(userId))) {
+          return skipped;
+        }
+        const mergedDm = yield* mergeSlackDmInTx(tx, {
+          workspaceId,
+          fromChannelId: channelId,
+          intoChannelId: collision.id,
+          userIds: allUserIds,
+        });
+        return mergedDm === undefined ? skipped : ({ kind: "merged", merged: mergedDm } as const);
+      }
+
+      yield* tx
+        .delete(conversationSlackPeople)
+        .where(
+          and(
+            eq(conversationSlackPeople.workspaceId, workspaceId),
+            eq(conversationSlackPeople.channelId, channelId),
+            inArray(conversationSlackPeople.slackPersonId, [...promotedSlackIdSet]),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+
+      const newUserIds = matchedIds.filter((userId) => !existingUserSet.has(userId));
+      const revealed = newUserIds.filter((userId) => activeSyncSet.has(userId));
+      if (newUserIds.length > 0) {
+        yield* tx
+          .insert(conversationPeople)
+          .values(
+            newUserIds.map((matchedUserId) => ({
+              workspaceId,
+              channelId,
+              userId: matchedUserId,
+              pendingSlackDm: !activeSyncSet.has(matchedUserId),
+            })),
+          )
+          .onConflictDoNothing()
+          .pipe(Effect.mapError(toDatabaseError));
+      }
+      if (revealed.length > 0) {
+        yield* tx
+          .insert(channelMembers)
+          .values(
+            revealed.map((matchedUserId) => ({
+              workspaceId,
+              channelId,
+              userId: matchedUserId,
+            })),
+          )
+          .onConflictDoNothing()
+          .pipe(Effect.mapError(toDatabaseError));
+      }
+
+      yield* tx
+        .update(channels)
+        .set({ peopleKey: nextKey })
+        .where(and(eq(channels.workspaceId, workspaceId), eq(channels.id, channelId)))
+        .pipe(Effect.mapError(toDatabaseError));
+
+      return { kind: "promoted", revealed } as const;
+    }),
+  );
 
 export const promoteMatchedSlackPeople = (
   workspaceId: string,
@@ -63,7 +296,7 @@ export const promoteMatchedSlackPeople = (
 ): Effect.Effect<PromotedSlackPeopleResult, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(workspaceId)) {
-      return { promotedConversations: [], revealedUserIds: [], nextChannelId: null };
+      return { promotedConversations: [], revealedUserIds: [], merged: [], nextChannelId: null };
     }
     const limit = Math.max(1, options.limit ?? defaultPromotionLimit);
     const afterChannelId =
@@ -109,189 +342,48 @@ export const promoteMatchedSlackPeople = (
       .pipe(Effect.mapError(toDatabaseError));
 
     if (pages.length === 0) {
-      return { promotedConversations: [], revealedUserIds: [], nextChannelId: null };
+      return { promotedConversations: [], revealedUserIds: [], merged: [], nextChannelId: null };
     }
     const lastChannelId = pages.at(-1)?.channelId ?? null;
 
     const promotedConversations: Array<string> = [];
     const revealedUserIds = new Set<string>();
+    const merged: Array<MergedSlackDm> = [];
 
     for (const { channelId, matchedUserIds: candidateMatchedUserIds } of pages) {
-      const outcome = yield* inTransaction(drizzle, (tx) =>
-        Effect.gen(function* () {
-          // Step 1: lock candidate member rows and keep ONLY active members (canonical lock order).
-          const lockedMembers = yield* lockMemberRows(tx, workspaceId, candidateMatchedUserIds);
-          const lockedMemberSet = new Set(
-            lockedMembers.filter((member) => member.isActive).map((member) => member.userId),
-          );
-          if (lockedMemberSet.size === 0) {
-            return { promoted: false, revealed: [] as Array<string> };
-          }
-          // Step 2: lock channel row.
-          const visibility = yield* lockChannelRow(tx, workspaceId, channelId);
-          if (visibility === null) {
-            return { promoted: false, revealed: [] as Array<string> };
-          }
-          // Step 3: workspace Slack lock serializes against concurrent match changes.
-          yield* lockSlackOf(tx, workspaceId);
-
-          // Step 8: re-read current conversation Slack people & their matches FOR SHARE under lock.
-          const currentSlack = yield* tx
-            .select({
-              slackPersonId: conversationSlackPeople.slackPersonId,
-              matchedUserId: slackPeople.matchedUserId,
-            })
-            .from(conversationSlackPeople)
-            .innerJoin(
-              slackPeople,
-              and(
-                eq(slackPeople.id, conversationSlackPeople.slackPersonId),
-                eq(slackPeople.workspaceId, conversationSlackPeople.workspaceId),
-              ),
-            )
-            .where(
-              and(
-                eq(conversationSlackPeople.workspaceId, workspaceId),
-                eq(conversationSlackPeople.channelId, channelId),
-              ),
-            )
-            .orderBy(asc(slackPeople.id))
-            .for("share")
-            .pipe(Effect.mapError(toDatabaseError));
-
-          // Promote ONLY matches whose member row was locked and verified active in Step 1.
-          const toPromote = currentSlack.filter(
-            (row): row is { readonly slackPersonId: string; readonly matchedUserId: string } =>
-              row.matchedUserId !== null && lockedMemberSet.has(row.matchedUserId),
-          );
-          if (toPromote.length === 0) {
-            return { promoted: false, revealed: [] as Array<string> };
-          }
-
-          // Step 11b: read active DM syncs for the matched users under lock.
-          const matchedIds = [...new Set(toPromote.map((entry) => entry.matchedUserId))];
-          const activeSyncSet = new Set(
-            (yield* tx
-              .select({ userId: slackDmSyncs.userId })
-              .from(slackDmSyncs)
-              .where(
-                and(
-                  eq(slackDmSyncs.workspaceId, workspaceId),
-                  inArray(slackDmSyncs.userId, matchedIds),
-                  eq(slackDmSyncs.state, "active"),
-                ),
-              )
-              .for("share")
-              .pipe(Effect.mapError(toDatabaseError))).map((row) => row.userId),
-          );
-
-          const currentUsers = yield* tx
-            .select({ userId: conversationPeople.userId })
-            .from(conversationPeople)
-            .where(
-              and(
-                eq(conversationPeople.workspaceId, workspaceId),
-                eq(conversationPeople.channelId, channelId),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-
-          const promotedSlackIdSet = new Set(toPromote.map((entry) => entry.slackPersonId));
-          const remainingSlackIds = currentSlack
-            .map((entry) => entry.slackPersonId)
-            .filter((id) => !promotedSlackIdSet.has(id));
-          const existingUserSet = new Set(currentUsers.map((entry) => entry.userId));
-          const allUserIds = [...new Set([...existingUserSet, ...matchedIds])];
-          const nextKey = conversationPeopleKey({
-            userIds: allUserIds,
-            slackPersonIds: remainingSlackIds,
-          });
-
-          // Skip safely if another conversation in the workspace already holds `nextKey`.
-          const [collision] = yield* tx
-            .select({ id: channels.id })
-            .from(channels)
-            .where(
-              and(
-                eq(channels.workspaceId, workspaceId),
-                eq(channels.kind, "conversation"),
-                eq(channels.peopleKey, nextKey),
-                ne(channels.id, channelId),
-              ),
-            )
-            .limit(1)
-            .pipe(Effect.mapError(toDatabaseError));
-          if (collision !== undefined) {
-            return { promoted: false, revealed: [] as Array<string> };
-          }
-
-          yield* tx
-            .delete(conversationSlackPeople)
-            .where(
-              and(
-                eq(conversationSlackPeople.workspaceId, workspaceId),
-                eq(conversationSlackPeople.channelId, channelId),
-                inArray(conversationSlackPeople.slackPersonId, [...promotedSlackIdSet]),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-
-          const newUserIds = matchedIds.filter((userId) => !existingUserSet.has(userId));
-          const revealed = newUserIds.filter((userId) => activeSyncSet.has(userId));
-          if (newUserIds.length > 0) {
-            yield* tx
-              .insert(conversationPeople)
-              .values(
-                newUserIds.map((matchedUserId) => ({
-                  workspaceId,
-                  channelId,
-                  userId: matchedUserId,
-                  pendingSlackDm: !activeSyncSet.has(matchedUserId),
-                })),
-              )
-              .onConflictDoNothing()
-              .pipe(Effect.mapError(toDatabaseError));
-          }
-          if (revealed.length > 0) {
-            yield* tx
-              .insert(channelMembers)
-              .values(
-                revealed.map((matchedUserId) => ({
-                  workspaceId,
-                  channelId,
-                  userId: matchedUserId,
-                })),
-              )
-              .onConflictDoNothing()
-              .pipe(Effect.mapError(toDatabaseError));
-          }
-
-          yield* tx
-            .update(channels)
-            .set({ peopleKey: nextKey })
-            .where(and(eq(channels.workspaceId, workspaceId), eq(channels.id, channelId)))
-            .pipe(Effect.mapError(toDatabaseError));
-
-          return { promoted: true, revealed };
-        }),
-      ).pipe(
-        Effect.catchIf(
-          (error) => isUniqueViolation(error, peopleKeyIndex),
-          () => Effect.succeed({ promoted: false, revealed: [] as Array<string> }),
-        ),
-      );
-
-      if (outcome.promoted) {
-        promotedConversations.push(channelId);
-        for (const userId of outcome.revealed) {
-          revealedUserIds.add(userId);
+      let collidingChannelId: string | null = null;
+      for (let tries = 0; tries < promotionTries; tries += 1) {
+        const outcome: PromotionOutcome = yield* promoteOneInTx(drizzle, {
+          workspaceId,
+          channelId,
+          candidateMatchedUserIds,
+          collidingChannelId,
+        }).pipe(
+          Effect.catchIf(
+            (error) => isUniqueViolation(error, peopleKeyIndex),
+            () => Effect.succeed(skipped),
+          ),
+        );
+        if (outcome.kind === "retry") {
+          collidingChannelId = outcome.collidingChannelId;
+          continue;
         }
+        if (outcome.kind === "promoted") {
+          promotedConversations.push(channelId);
+          for (const userId of outcome.revealed) {
+            revealedUserIds.add(userId);
+          }
+        } else if (outcome.kind === "merged") {
+          merged.push(outcome.merged);
+        }
+        break;
       }
     }
 
     return {
       promotedConversations,
       revealedUserIds: [...revealedUserIds],
+      merged,
       nextChannelId: pages.length >= limit ? lastChannelId : null,
     };
   }).pipe(Effect.withSpan("promoteMatchedSlackPeople"));

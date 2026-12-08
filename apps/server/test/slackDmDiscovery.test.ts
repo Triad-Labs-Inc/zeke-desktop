@@ -15,11 +15,8 @@ import {
 } from "@zeke/db";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { makeSlackApi } from "../src/slack/slackApi.ts";
-import {
-  makeSlackDmDiscovery,
-  promoteDmPeopleAfterMatch,
-  sweepPendingDmPromotions,
-} from "../src/slack/slackDmDiscovery.ts";
+import { makeSlackDmDiscovery } from "../src/slack/slackDmDiscovery.ts";
+import { promoteDmPeopleAfterMatch } from "../src/slack/slackDmPromotion.ts";
 import { handleDmPromotionMessage } from "../src/slack/slackHistoryQueue.ts";
 import {
   encodeDiscoveryCheckpoint,
@@ -31,81 +28,16 @@ import {
 import { decryptToken, importTokenKey } from "../src/slack/slackTokens.ts";
 import {
   SlackConnection,
-  SlackConnectFinished,
-  SlackConnectStarted,
-  slackDmReadScopes,
-  slackDmWriteScopes,
-  workspaceSlackConnectPath,
   workspaceSlackDmsStartPath,
   workspaceSlackDmsStopPath,
   workspaceSlackPath,
 } from "@zeke/shared";
 import { Effect, Redacted } from "effect";
 import { TimeoutError } from "effect/Cause";
-import { fakeGrantedScopes, fakeSlackSetUp, slackFileObject } from "./fakeSlack.ts";
-import {
-  callback,
-  connectWorkspace,
-  finish,
-  pageCode,
-  type SlackTeam,
-  withSlackTeam,
-} from "./slackTestTeam.ts";
-import type { TestSession } from "./testBetterAuth.ts";
-import { bearer, bodyText, expectJson, jsonRequest, timeout } from "./testRoutes.ts";
-
-const dmAllScopes = `${fakeGrantedScopes},${slackDmReadScopes.join(",")},${slackDmWriteScopes.join(",")}`;
-
-const connectWithDms = (
-  team: SlackTeam,
-  session: TestSession,
-  person: { readonly id: string; readonly teamId: string },
-  grantedScopes = dmAllScopes,
-) =>
-  Effect.gen(function* () {
-    const started = yield* expectJson(
-      yield* team.fetchSlack(
-        workspaceSlackConnectPath(team.workspaceId),
-        jsonRequest("POST", session.token, {
-          purpose: "own",
-          desktopBuild: "development",
-          dms: true,
-        }),
-      ),
-      200,
-      SlackConnectStarted,
-    );
-    const url = new URL(started.authorizeUrl);
-    const state = url.searchParams.get("state") ?? "";
-    const redirectUri = url.searchParams.get("redirect_uri") ?? "";
-    const code = team.slack.approve(person, redirectUri, grantedScopes);
-    const page = yield* callback(team, { code, state });
-    const html = yield* bodyText(page);
-    const { code: finishCode } = pageCode(html);
-    return yield* expectJson(yield* finish(team, session, finishCode), 200, SlackConnectFinished);
-  });
-
-const seedBasePeople = (team: SlackTeam) => {
-  const teamId = team.slack.teams.test.id;
-  team.slack.addUser({
-    id: team.slack.people.ada.id,
-    teamId,
-    realName: "Ada Lovelace",
-    email: team.ada.user.email,
-  });
-  team.slack.addUser({
-    id: team.slack.people.linus.id,
-    teamId,
-    realName: "Linus Torvalds",
-    email: team.linus.user.email,
-  });
-  team.slack.addUser({
-    id: "U0000GRA99",
-    teamId,
-    realName: "Grace Hopper",
-    email: team.grace.user.email,
-  });
-};
+import { fakeSlackSetUp, slackFileObject } from "./fakeSlack.ts";
+import { connectWorkspace, withSlackTeam } from "./slackTestTeam.ts";
+import { connectWithDms, seedBasePeople } from "./slackDmTeam.ts";
+import { bearer, expectJson, jsonRequest, timeout } from "./testRoutes.ts";
 
 describe("Slack DM discovery, history & copy removal (fake Slack)", () => {
   it("parses discovered DMs deterministically and sorts by recent activity", () => {
@@ -839,6 +771,8 @@ describe("Slack DM discovery, history & copy removal (fake Slack)", () => {
             run: (query) => query.pipe(Effect.provideService(Database, team.database)),
             rooms: team.rooms,
             routingNotes: RoutingNotes.fromDatabase(team.database),
+            readBoundary: () => Effect.void,
+            enqueueHistory: () => Effect.void,
             enqueuePromotion: (targets) =>
               Effect.sync(() => void queuedPromotions.push(...targets)),
             workspaceId: team.workspaceId,
@@ -876,6 +810,8 @@ describe("Slack DM discovery, history & copy removal (fake Slack)", () => {
             run: () => Effect.fail(new TimeoutError()),
             rooms: team.rooms,
             routingNotes: RoutingNotes.fromDatabase(team.database),
+            readBoundary: () => Effect.void,
+            enqueueHistory: () => Effect.void,
             enqueuePromotion: (targets) => Effect.sync(() => void retryQueued.push(...targets)),
             workspaceId: team.workspaceId,
           });
@@ -908,136 +844,6 @@ describe("Slack DM discovery, history & copy removal (fake Slack)", () => {
           assert.isFalse(acked);
           assert.strictEqual(retryDelay, 30);
         }),
-      ),
-    timeout,
-  );
-
-  it.live(
-    "paginates pending DM promotion recovery across workspaces past a persistent key collision",
-    () =>
-      withSlackTeam((teamA) =>
-        Effect.scoped(
-          withSlackTeam((teamB) =>
-            Effect.gen(function* () {
-              const [first, second] =
-                teamA.workspaceId < teamB.workspaceId ? [teamA, teamB] : [teamB, teamA];
-
-              // Workspace 1 (`first`): Linus already has a Zeke 1:1 with Grace, AND a synced Slack DM
-              // with Slack-only U0000COL1 later matched to Grace -> persistent people_key collision.
-              const firstTeamId = first.slack.teams.test.id;
-              first.slack.addUser({
-                id: first.slack.people.ada.id,
-                teamId: firstTeamId,
-                realName: "Ada Lovelace",
-                email: first.ada.user.email,
-              });
-              first.slack.addUser({
-                id: first.slack.people.linus.id,
-                teamId: firstTeamId,
-                realName: "Linus Torvalds",
-                email: first.linus.user.email,
-              });
-              const firstLinusMember = yield* findWorkspaceMember({
-                workspaceId: first.workspaceId,
-                userId: first.linus.user.id,
-              }).pipe(Effect.provideService(Database, first.database));
-              const firstAdaMember = yield* findWorkspaceMember({
-                workspaceId: first.workspaceId,
-                userId: first.ada.user.id,
-              }).pipe(Effect.provideService(Database, first.database));
-              yield* startConversation(firstLinusMember, [first.grace.user.id]).pipe(
-                Effect.provideService(Database, first.database),
-              );
-              yield* connectWorkspace(first, first.ada);
-              first.slack.addUser({
-                id: "U0000COL1",
-                teamId: firstTeamId,
-                realName: "Grace Clone",
-              });
-              first.slack.addChannel({
-                id: "D11COLLIDE",
-                teamId: firstTeamId,
-                name: "D11COLLIDE",
-                kind: "im",
-                members: [first.slack.people.linus.id, "U0000COL1"],
-                latestTs: `${Math.floor(Date.now() / 1000) - 15}.000100`,
-              });
-              yield* connectWithDms(first, first.linus, first.slack.people.linus);
-              const colKnown = yield* listKnownSlackPeopleByIds(first.workspaceId, [
-                "U0000COL1",
-              ]).pipe(Effect.provideService(Database, first.database));
-              const colPerson = colKnown.get("U0000COL1");
-              assert.isDefined(colPerson);
-              yield* matchSlackPerson(firstAdaMember, {
-                personId: colPerson.id,
-                choice: { kind: "member", userId: first.grace.user.id },
-              }).pipe(Effect.provideService(Database, first.database));
-
-              // Workspace 2 (`second`): clean Slack-only DM with U0000REC2 matched to Mary (no collision).
-              const secondTeamId = second.slack.teams.test.id;
-              seedBasePeople(second);
-              const secondAdaMember = yield* findWorkspaceMember({
-                workspaceId: second.workspaceId,
-                userId: second.ada.user.id,
-              }).pipe(Effect.provideService(Database, second.database));
-              const secondLinusMember = yield* findWorkspaceMember({
-                workspaceId: second.workspaceId,
-                userId: second.linus.user.id,
-              }).pipe(Effect.provideService(Database, second.database));
-              yield* connectWorkspace(second, second.ada);
-              second.slack.addUser({ id: "U0000REC2", teamId: secondTeamId, realName: "Mary Two" });
-              second.slack.addChannel({
-                id: "D12RECOVER",
-                teamId: secondTeamId,
-                name: "D12RECOVER",
-                kind: "im",
-                members: [second.slack.people.linus.id, "U0000REC2"],
-                latestTs: `${Math.floor(Date.now() / 1000) - 15}.000100`,
-              });
-              yield* connectWithDms(second, second.linus, second.slack.people.linus);
-              const recKnown = yield* listKnownSlackPeopleByIds(second.workspaceId, [
-                "U0000REC2",
-              ]).pipe(Effect.provideService(Database, second.database));
-              const recPerson = recKnown.get("U0000REC2");
-              assert.isDefined(recPerson);
-              yield* matchSlackPerson(secondAdaMember, {
-                personId: recPerson.id,
-                choice: { kind: "member", userId: second.mary.user.id },
-              }).pipe(Effect.provideService(Database, second.database));
-
-              // Sweep with pageSize = 1: even though `first` stays permanently pending due to the
-              // collision, workspace-ID pagination advances to `second` and schedules its recovery job.
-              const recovered: Array<SlackDmPromotionTarget> = [];
-              yield* sweepPendingDmPromotions({
-                run: (query) => query.pipe(Effect.provideService(Database, first.database)),
-                enqueuePromotion: (targets) => Effect.sync(() => void recovered.push(...targets)),
-                onlyWorkspaceIds: [first.workspaceId, second.workspaceId],
-                pageSize: 1,
-              });
-              assert.deepStrictEqual(
-                recovered.map((target) => target.workspaceId),
-                [first.workspaceId, second.workspaceId],
-              );
-
-              // Running the recovered job for `second` promotes Mary without another match event.
-              second.dmPromotionsQueued.push({
-                workspaceId: second.workspaceId,
-                afterChannelId: null,
-              });
-              const stepResults = yield* second.takeDmPromotions();
-              assert.strictEqual(stepResults[0]?.kind, "done");
-              const secondConvs = yield* listConversationsOf(secondLinusMember).pipe(
-                Effect.provideService(Database, second.database),
-              );
-              assert.isTrue(
-                secondConvs.some((c) => c.people.some((p) => p.userId === second.mary.user.id)),
-              );
-              assert.isFalse(
-                secondConvs.some((c) => c.slackPeople.some((sp) => sp.id === recPerson.id)),
-              );
-            }),
-          ),
-        ),
       ),
     timeout,
   );
