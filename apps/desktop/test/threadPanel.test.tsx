@@ -1203,7 +1203,7 @@ describe("The thread's text box", () => {
     expect(panel().textContent).toContain("100 messages in this channel have not been sent yet.");
   });
 
-  it("is Join to post for someone reading a public channel, who reads the thread", async () => {
+  it("is Join #lounge for someone reading a public channel, who reads the thread", async () => {
     renderThreads({
       selected: lounge,
       channels: channelsView(lounge, { viewedChannel: lounge }),
@@ -1215,7 +1215,7 @@ describe("The thread's text box", () => {
     const shown = await findPanel();
     expect(within(shown).getByText("Read me")).toBeTruthy();
     expect(within(shown).queryByRole("textbox")).toBeNull();
-    expect(within(shown).getByRole("button", { name: "Join to post" })).toBeTruthy();
+    expect(within(shown).getByRole("button", { name: "Join #lounge" })).toBeTruthy();
     // Without a text box, the panel's heading takes the focus (in an effect,
     // so a moment after the panel is found on a busy machine).
     await waitFor(() =>

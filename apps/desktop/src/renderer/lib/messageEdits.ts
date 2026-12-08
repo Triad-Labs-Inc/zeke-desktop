@@ -129,8 +129,8 @@ export const lastEditable = <Message extends { readonly id: string; readonly can
  */
 export const editHintOf = (savesEmpty: boolean) =>
   savesEmpty
-    ? "Enter saves. Esc cancels."
-    : "Enter saves. Esc cancels. Saving it empty asks to delete it.";
+    ? "Esc to cancel · Enter to save"
+    : "Esc to cancel · Enter to save · Saving it empty asks to delete it";
 
 /** What an edit on its way says where "(edited)" goes. */
 export const savingLabel = "Saving…";

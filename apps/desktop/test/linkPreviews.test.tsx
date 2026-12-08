@@ -399,6 +399,21 @@ describe("The author's Remove preview", () => {
     ).toBeNull();
   });
 
+  it("draws the card with a hairline all round, the × hidden until hover or keyboard focus", async () => {
+    renderPreviews([own()]);
+    const row = rowOf(await mainList(), "Good read");
+    const card = row.querySelector<HTMLElement>("[data-link-preview]");
+    expect(card?.className).toMatch(/(^| )border( |$)/);
+    expect(card?.className).not.toMatch(/border-l/);
+    const remove = within(row).getByRole("button", { name: "Remove preview" });
+    // Transparent, never `display: none`, so Tab still reaches it.
+    expect(remove.className).toContain("opacity-0");
+    expect(remove.className).toContain("group-hover/card:opacity-100");
+    expect(remove.className).toContain("focus-visible:opacity-100");
+    remove.focus();
+    expect(document.activeElement).toBe(remove);
+  });
+
   it("removes the preview with the ×, and opens nothing", async () => {
     const zeke = renderPreviews([own()]);
     const row = rowOf(await mainList(), "Good read");

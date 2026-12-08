@@ -90,7 +90,7 @@ export const listTextBox = (content: HTMLElement | null): HTMLElement | null =>
  * The scrolling list of messages that holds `content`, marked
  * `data-list-scroller` (and focusable from code, `tabIndex={-1}`): where
  * the focus goes after a delete in a list that has no text box (a channel
- * the person only views, "Join to post").
+ * the person only views, "Join #channel").
  */
 export const listScroller = (content: HTMLElement | null): HTMLElement | null =>
   content?.closest<HTMLElement>("[data-list-scroller]") ?? null;

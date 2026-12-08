@@ -106,7 +106,7 @@ export function ThreadPanel({
   thread: OpenThread;
   /**
    * What stands in place of the text box when the person cannot post
-   * here ("Join to post"), as under the main list; `null` when they can.
+   * here ("Join #channel"), as under the main list; `null` when they can.
    */
   postingBar: ReactNode;
   /** The send queue's line, the same as the channel's box shows (`sendQueueLine`). */
