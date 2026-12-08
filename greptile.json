@@ -1,0 +1,4 @@
+{
+  "disabledLabels": ["release", "skip-review"],
+  "ignoreKeywords": "release(desktop):\n[skip-review]"
+}
