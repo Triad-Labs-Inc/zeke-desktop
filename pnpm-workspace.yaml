@@ -10,3 +10,7 @@ allowBuilds:
   # Pulled in by electron-builder for Windows Squirrel installers. Its script
   # only copies a Windows 7-Zip executable; the macOS build never uses it.
   electron-winstaller: false
+  # Optional subdependencies of `eas-cli`; neither build script is needed on
+  # Linux CI or macOS.
+  dtrace-provider: false
+  protobufjs: false

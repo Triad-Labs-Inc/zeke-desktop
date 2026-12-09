@@ -1,6 +1,8 @@
 import { mobileBundleId, mobileDevelopmentBundleId } from "@zeke/shared/desktopSignIn";
 import { describe, expect, it } from "vitest";
+import rootPackageJson from "../../../package.json" with { type: "json" };
 import { expoConfigFor } from "../app.config.ts";
+import easConfig from "../eas.json" with { type: "json" };
 import { resolveAppConfig } from "../src/lib/appConfig.ts";
 import { failureSentence } from "../src/lib/failureCopy.ts";
 import { initialOf } from "../src/ui/initials.ts";
@@ -43,9 +45,15 @@ describe("resolveAppConfig", () => {
     expect(development.ios?.bundleIdentifier).toBe(mobileDevelopmentBundleId);
     expect(installed.ios?.bundleIdentifier).toBe(mobileBundleId);
     for (const config of [development, installed]) {
+      expect(config.owner).toBe("triad-labs-inc");
+      expect(config.extra?.["eas"]).toEqual({
+        projectId: "e165316b-95f8-405f-8174-8b71150b87ef",
+      });
+      expect(config.ios?.buildNumber).toBeUndefined();
       expect(config.plugins).toContain("expo-notifications");
       expect(config.ios?.infoPlist?.["UIBackgroundModes"]).toEqual(["remote-notification"]);
     }
+    expect(`pnpm@${easConfig.build.base.pnpm}`).toBe(rootPackageJson.packageManager);
     // Each variant's scheme reads back as the same build and bundle ID.
     expect(
       resolveAppConfig({ scheme: development.scheme ?? "", serverUrl: undefined }).bundleId,

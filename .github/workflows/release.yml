@@ -1,13 +1,21 @@
-# Publishes a release of the Mac app. Every installed copy of Zeke downloads
-# and runs whatever this workflow uploads, so read this before changing it.
+# Publishes a release of the Mac app, and (when `apps/mobile/` changed) builds
+# and auto-submits the iOS app to TestFlight via EAS. Every installed copy of
+# Zeke downloads and runs whatever this workflow uploads, so read this before
+# changing it.
 #
-# What starts it: pushing a tag `v<version>`, where <version> is `version`
-# in apps/desktop/package.json. Nothing else; no branch push or pull
-# request.
+# What starts it:
+# - pushing a tag `v<version>`, where <version> is `version` in
+#   apps/desktop/package.json: releases the Mac app, and also builds and
+#   auto-submits the iOS app to TestFlight when `apps/mobile/` changed since
+#   the previous `v*` tag;
+# - manual `workflow_dispatch` on `main`: builds and auto-submits the iOS app
+#   to TestFlight only (skips the Mac release).
+# Nothing else; no branch push or pull request.
 #
 # What it does: the `check` job, with no secrets, refuses a tag that must
 # not be released (scripts/release-check.ts, whose header lists what it
-# refuses) and a release without readable notes (scripts/release-notes.ts).
+# refuses) and a release without readable notes (scripts/release-notes.ts),
+# and decides whether `apps/mobile/` changed since the previous `v*` tag.
 # It cannot list the bucket, so the authoritative check, that the version is
 # higher than every version that ever had a file in the bucket (a withdrawn
 # one too), runs in the `release` job, before anything is uploaded. The
@@ -24,13 +32,14 @@
 # files, the same tag can run again; once any was uploaded, the version
 # number is spent and the next try needs a new one.
 #
-# Who can publish: whoever can push a `v*` tag. A tag push runs this file
-# AS IT IS AT THE TAGGED COMMIT, and its `release` job gets every secret of
-# the `release` environment. So someone able to push a `v*` tag on any
-# commit, even one on no branch, could run an edited copy of this workflow
-# with the signing certificate and the bucket's write key; the check that
-# the commit is on main runs inside that same file and stops only honest
-# mistakes. What actually limits it is outside the repository:
+# Who can publish: whoever can push a `v*` tag or dispatch on `main`. A tag
+# push runs this file AS IT IS AT THE TAGGED COMMIT, and its `release` and
+# `mobile` jobs get every secret of the `release` environment. So someone able
+# to push a `v*` tag on any commit, even one on no branch, could run an edited
+# copy of this workflow with the signing certificate, the bucket's write key,
+# and `EXPO_TOKEN`; the check that the commit is on main runs inside that same
+# file and stops only honest mistakes. What actually limits it is outside the
+# repository:
 #
 # - the `release` environment allows only tags `v*` and the branch `main`
 #   ("Deployment branches and tags"), so no other branch or tag can reach
@@ -48,15 +57,10 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
-
-# One release or withdrawal at a time (withdraw-release.yml uses the same
-# group), and never cancel one halfway.
-concurrency:
-  group: desktop-release
-  cancel-in-progress: false
 
 jobs:
   check:
@@ -64,38 +68,97 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+      run_desktop: ${{ steps.plan.outputs.run_desktop }}
+      run_mobile: ${{ steps.plan.outputs.run_mobile }}
     steps:
+      - name: Refuse any ref but main on manual dispatch
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Manual mobile TestFlight dispatch runs only on main (got ${GITHUB_REF})."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
         with:
           persist-credentials: false
-          # The whole history and origin/main, to check that the tagged
-          # commit is on main.
+          # The whole history, tags, and origin/main, to check that a tagged
+          # commit is on main and whether `apps/mobile/` changed since the
+          # previous `v*` tag.
           fetch-depth: 0
 
       # Reads the pnpm version from `packageManager` in package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: github.event_name == 'push'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: github.event_name == 'push'
         with:
           node-version: 24
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - if: github.event_name == 'push'
+        run: pnpm install --frozen-lockfile
 
       - name: Refuse a tag that must not be released
+        if: github.event_name == 'push'
         run: node apps/desktop/scripts/release-check.ts
 
       # Every release needs its notes, in the format the app and the
       # server read (packages/shared/src/releaseNotes.ts).
       - name: Refuse a release without readable notes
+        if: github.event_name == 'push'
         run: node apps/desktop/scripts/release-notes.ts check "${GITHUB_REF_NAME#v}"
 
       - name: The version this tag releases
         id: version
+        if: github.event_name == 'push'
         run: echo "version=${GITHUB_REF_NAME#v}" >> "${GITHUB_OUTPUT}"
+
+      - name: Decide which apps to release
+        id: plan
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "run_desktop=false" >> "${GITHUB_OUTPUT}"
+            echo "run_mobile=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "run_desktop=true" >> "${GITHUB_OUTPUT}"
+
+          # Drain all tags through awk (never closing the pipe early) to pick
+          # the most recent prior plain `vX.Y.Z` tag merged into this commit.
+          prev_tag="$(git tag --list --merged HEAD --sort=-v:refname 'v*' | awk -v cur="${GITHUB_REF_NAME}" '$0 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $0 != cur { if (!found) { print; found = 1 } }')"
+          if [ -z "${prev_tag}" ]; then
+            echo "No previous v* tag found; scheduling mobile TestFlight build."
+            echo "run_mobile=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          set +e
+          git diff --quiet "${prev_tag}..HEAD" -- apps/mobile
+          diff_status=$?
+          set -e
+
+          if [ "${diff_status}" -eq 0 ]; then
+            echo "No changes in apps/mobile since ${prev_tag}; skipping mobile TestFlight build."
+            echo "run_mobile=false" >> "${GITHUB_OUTPUT}"
+          elif [ "${diff_status}" -eq 1 ]; then
+            echo "Changes found in apps/mobile since ${prev_tag}; scheduling mobile TestFlight build."
+            echo "run_mobile=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::error::git diff against ${prev_tag} failed with status ${diff_status}."
+            exit "${diff_status}"
+          fi
 
   release:
     needs: check
+    if: needs.check.outputs.run_desktop == 'true'
+    # One desktop release or withdrawal at a time (withdraw-release.yml uses
+    # the same group), and never cancel one halfway. Kept job-level so a slow
+    # mobile EAS build never blocks or cancels an emergency desktop withdrawal.
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
     # Apple silicon (the `macos-15` label is arm64), so the arm64 app can
     # be started; codesign, notarytool, stapler and spctl exist only on
     # macOS.
@@ -201,3 +264,48 @@ jobs:
           apps/desktop/scripts/release-upload.sh "${RELEASE_VERSION}"
           apps/desktop/dist "${RUNNER_TEMP}/latest-mac.yml"
           "${RUNNER_TEMP}/release-notes.json"
+
+  mobile:
+    needs: check
+    if: needs.check.outputs.run_mobile == 'true'
+    # Separate from `desktop-release` so mobile TestFlight builds never block
+    # or cancel emergency desktop withdrawals.
+    concurrency:
+      group: mobile-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    # EAS cloud iOS build + TestFlight auto-submit; if the runner times out,
+    # the remote EAS build and auto-submit continue on Expo's servers.
+    timeout-minutes: 90
+    environment: release
+    # Keep `EXPO_TOKEN` scoped to the single `eas build` step so `pnpm install`
+    # and tests never run with it in their environment. `eas-cli` is locked in
+    # `pnpm-lock.yaml` (`apps/mobile/package.json`) under `allowBuilds`.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and test the mobile app
+        run: |
+          pnpm --filter @zeke/mobile typecheck
+          pnpm --filter @zeke/mobile test
+
+      - name: Build and auto-submit iOS app to TestFlight
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "${EXPO_TOKEN}" ]; then
+            echo "::error::EXPO_TOKEN is not set in the release environment."
+            exit 1
+          fi
+          pnpm --filter @zeke/mobile exec eas build --platform ios --profile production --auto-submit --non-interactive
