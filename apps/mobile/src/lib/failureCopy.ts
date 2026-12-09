@@ -1,3 +1,4 @@
+import { emailInviteTryLaterMessage } from "@zeke/shared/inviteEmails";
 import { maxOpenUploads } from "@zeke/shared/messageFileRules";
 import type { ApiFailure } from "./apiClient.ts";
 import type { CodeCheck } from "./signIn.ts";
@@ -141,5 +142,51 @@ export const uploadFailureSentence = (failure: ApiFailure): string => {
       return failureSentence(failure);
     default:
       return "Upload failed.";
+  }
+};
+
+/**
+ * The sentence of a failed channel action (create, rename, description,
+ * archive, leave, add or remove someone): the refusals only these routes
+ * answer, in the desktop app's words where it has them.
+ */
+export const channelFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "ChannelNameTaken":
+      return "Another channel has this name.";
+    case "ChannelNotFound":
+      return "That channel isn't available any more.";
+    case "ChannelArchived":
+      return "This channel is archived.";
+    case "MemberNotFound":
+      return "That person isn't in this workspace or channel any more.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't take that. Check the name and description, then try again.";
+    default:
+      return failureSentence(failure);
+  }
+};
+
+/** The sentence of a failed invite action (create, email, resend, regenerate, revoke). */
+export const inviteFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "InviteNotFound":
+      return "That invite isn't live any more.";
+    case "EmailInvitesDisabled":
+      return "Email invites are not set up on this server.";
+    case "TooManyEmailInvites":
+      return emailInviteTryLaterMessage;
+    case "EmailInviteSendFailed":
+      return "Zeke couldn't send that email. Try again later.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't take that. Check the addresses and the end date, then try again.";
+    default:
+      return failureSentence(failure);
   }
 };

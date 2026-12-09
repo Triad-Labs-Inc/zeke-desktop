@@ -14,10 +14,12 @@ import {
 } from "./sessionController.ts";
 import type { ChatServices } from "./chatServices.ts";
 import type { InboxController, InboxSnapshot } from "./inboxController.ts";
+import type { ManagementServices } from "./managementServices.ts";
 import type {
   NotificationSettingsController,
   NotificationSettingsSnapshot,
 } from "./notificationSettingsController.ts";
+import type { Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
 
@@ -73,8 +75,26 @@ export const useWorkspace = (): {
   return { workspace: snapshot, actions: workspace };
 };
 
+/**
+ * The session's entry for the workspace the person is in (its name and
+ * their role), or `undefined` while the list loads.
+ */
+export const useCurrentWorkspace = (): Workspace | undefined => {
+  const { session } = useAppSession();
+  const { workspace } = useWorkspace();
+  return session.workspaces.status === "loaded"
+    ? session.workspaces.workspaces.find(({ id }) => id === workspace.workspaceId)
+    : undefined;
+};
+
+/** The person's role in the workspace they are in, or `null` while unknown. */
+export const useWorkspaceRole = (): WorkspaceRole | null => useCurrentWorkspace()?.role ?? null;
+
 /** The services a conversation, a thread or the Threads list is made with. */
 export const useChatServices = (): ChatServices => useController().chat;
+
+/** The services Browse channels, a channel's details and Invite people are made with. */
+export const useManagementServices = (): ManagementServices => useController().management;
 
 /** The Inbox of the workspace the person is in, re-rendered on every change, and its actions. */
 export const useInbox = (): {

@@ -1,3 +1,4 @@
+import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
@@ -61,7 +62,7 @@ function ChannelChat({
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [targetDismissed, setTargetDismissed] = useState(false);
-  const { row, isChannel, isMember, viewerId } = place;
+  const { row, isChannel, isMember, canPost, viewerId } = place;
   const notFound = targetDismissed ? null : targetNotice(chat.target);
 
   useEffect(() => {
@@ -110,9 +111,35 @@ function ChannelChat({
           role: place.role,
           isChannel,
           isMember,
+          canPost,
           inMainList: true,
         });
-  const canJoin = !isMember && place.channel !== undefined && place.channel.visibility === "public";
+  const archived = place.isArchived;
+  const canJoin =
+    !isMember && !archived && place.channel !== undefined && place.channel.visibility === "public";
+
+  const headerTitle =
+    row === undefined ? null : (
+      <>
+        <RowAvatar kind={row.kind} isPrivate={row.isPrivate} names={row.avatarNames} size={28} />
+        <View style={styles.fill}>
+          <View style={[styles.title, { gap: spacing.xs }]}>
+            <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
+              {row.kind === "channel" ? `#${row.title}` : row.title}
+            </AppText>
+            {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
+            {row.external ? (
+              <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
+            ) : null}
+          </View>
+          {place.typing !== null || row.company !== null ? (
+            <AppText variant="caption" color="secondary" numberOfLines={1}>
+              {place.typing ?? row.company}
+            </AppText>
+          ) : null}
+        </View>
+      </>
+    );
 
   return (
     <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
@@ -136,30 +163,19 @@ function ChannelChat({
           <View style={styles.fill} />
         ) : (
           <>
-            <RowAvatar
-              kind={row.kind}
-              isPrivate={row.isPrivate}
-              names={row.avatarNames}
-              size={28}
-            />
-            <View style={styles.fill}>
-              <View style={[styles.title, { gap: spacing.xs }]}>
-                <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
-                  {row.kind === "channel" ? `#${row.title}` : row.title}
-                </AppText>
-                {row.slack ? (
-                  <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
-                ) : null}
-                {row.external ? (
-                  <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
-                ) : null}
-              </View>
-              {place.typing !== null || row.company !== null ? (
-                <AppText variant="caption" color="secondary" numberOfLines={1}>
-                  {place.typing ?? row.company}
-                </AppText>
-              ) : null}
-            </View>
+            {row.kind === "channel" ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`#${row.title}, channel details`}
+                accessibilityHint="Opens channel details"
+                onPress={() => router.push(`/channel/${encodeURIComponent(channelId)}/details`)}
+                style={[styles.title, styles.fill, { gap: spacing.md }]}
+              >
+                {headerTitle}
+              </Pressable>
+            ) : (
+              <View style={[styles.title, styles.fill, { gap: spacing.md }]}>{headerTitle}</View>
+            )}
             {isMember ? (
               <Pressable
                 accessibilityRole="button"
@@ -246,7 +262,7 @@ function ChannelChat({
             unsentNames={place.unsentNames}
             connected={chat.connected}
             now={now}
-            canReact={isMember}
+            canReact={canPost}
             onLoadOlder={() => {
               void actions.loadOlder();
             }}
@@ -264,7 +280,18 @@ function ChannelChat({
           />
         )}
 
-        {chat.status === "gone" ? null : canJoin ? (
+        {chat.status === "gone" ? null : archived ? (
+          <View
+            style={[
+              styles.join,
+              { padding: spacing.lg, gap: spacing.md, borderTopColor: colors.border },
+            ]}
+          >
+            <AppText color="secondary" align="center">
+              {archivedChannelRefusal}
+            </AppText>
+          </View>
+        ) : canJoin ? (
           <View
             style={[
               styles.join,
@@ -280,7 +307,7 @@ function ChannelChat({
               onPress={() => report(actions.join())}
             />
           </View>
-        ) : isMember ? (
+        ) : canPost ? (
           <MessageComposer
             draft={chat.draft}
             placeholder={

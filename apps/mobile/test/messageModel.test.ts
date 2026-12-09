@@ -385,6 +385,7 @@ describe("message helpers", () => {
       role: "member" as const,
       isChannel: true,
       isMember: true,
+      canPost: true,
       inMainList: true,
     };
     const mine = message(1, { author: adaAuthor });
@@ -408,7 +409,7 @@ describe("message helpers", () => {
       reply: false,
       markUnread: false,
     });
-    expect(messageMenu(theirs, { ...context, isMember: false })).toMatchObject({
+    expect(messageMenu(theirs, { ...context, isMember: false, canPost: false })).toMatchObject({
       react: false,
       markUnread: false,
     });

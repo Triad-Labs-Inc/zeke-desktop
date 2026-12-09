@@ -609,6 +609,11 @@ export const messageMenu = (
     /** A channel, not a conversation: owners and admins delete others' messages there. */
     readonly isChannel: boolean;
     readonly isMember: boolean;
+    /**
+     * Whether the person may post here (`canPostInChannel`: in it, and not
+     * archived): React and Edit need it. Deleting their own message does not.
+     */
+    readonly canPost: boolean;
     /** The main list, not a thread: Reply and Mark unread are offered there. */
     readonly inMainList: boolean;
   },
@@ -616,23 +621,23 @@ export const messageMenu = (
   const written = message.event === null;
   const deleted = isDeleted(message);
   const isAuthor = message.author?.userId === context.viewerId;
-  const canEdit = isAuthor && written && !deleted && context.isMember;
+  const isOwn = isAuthor && written && !deleted && context.isMember;
   const moderates = canDeleteMessage({
     isAuthor: false,
     role: context.role,
     kind: context.isChannel ? "channel" : "conversation",
   });
   return {
-    react: written && !deleted && context.isMember,
+    react: written && !deleted && context.canPost,
     reply:
       context.inMainList &&
       written &&
       message.reply === null &&
       (!deleted || message.thread !== null),
     copy: written && !deleted && message.text.trim() !== "",
-    edit: canEdit,
+    edit: isOwn && context.canPost,
     delete: deleteAsOf(
-      { canEdit, deleted, event: message.event, fromSlack: message.fromSlack },
+      { canEdit: isOwn, deleted, event: message.event, fromSlack: message.fromSlack },
       moderates,
     ),
     markUnread:

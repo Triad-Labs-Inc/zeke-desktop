@@ -122,6 +122,28 @@ import {
   StartFileUploadRequest,
   UnsentUploadsRemoved as SharedUnsentUploadsRemoved,
   unsentUploadsRemovePath,
+  AddChannelMemberRequest,
+  channelArchivePath,
+  channelDescriptionPath,
+  channelMemberPath,
+  channelPath,
+  CreateChannelRequest,
+  CreatedInvite as SharedCreatedInvite,
+  CreateInviteRequest,
+  EmailInvitesSent as SharedEmailInvitesSent,
+  Invite as SharedInvite,
+  InviteList as SharedInviteList,
+  InviteResent as SharedInviteResent,
+  leaveChannelPath,
+  RenameChannelRequest,
+  SendEmailInvitesRequest,
+  SetChannelArchivedRequest,
+  SetChannelDescriptionRequest,
+  workspaceEmailInvitesPath,
+  workspaceInvitePath,
+  workspaceInviteRegeneratePath,
+  workspaceInviteResendPath,
+  workspaceInvitesPath,
 } from "@zeke/shared";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
@@ -240,6 +262,16 @@ import {
   readUnsentUploadsRemoved,
   type SlackFile,
   type UnsentUploadsRemoved,
+  type CreatedInvite,
+  type EmailInvitesSent,
+  type Invite,
+  type InviteList,
+  type InviteResent,
+  readCreatedInvite,
+  readEmailInvitesSent,
+  readInvite,
+  readInviteList,
+  readInviteResent,
 } from "../src/lib/wire.ts";
 import { fileTypeBlockedSentence } from "../src/lib/failureCopy.ts";
 import { maxKeptUploads } from "../src/state/uploadController.ts";
@@ -431,7 +463,15 @@ describe("workspace shell wire contracts", () => {
     expect(sharedDecodes(SharedChannelList, list)).toBe(true);
     expect(readChannelList(list)).toEqual({
       _tag: "ChannelList",
-      channels: [{ ...generalChannel, isInChannel: true }],
+      channels: [
+        {
+          ...generalChannel,
+          isInChannel: true,
+          isCreator: false,
+          createdAt: "2026-01-02T03:04:05.000Z",
+          messageRetention: { own: null, keep: "forever" },
+        },
+      ],
       conversations: [groupConversation],
       unlistedConversationIds: [slackDm.id],
       hiddenConversations: [
@@ -2110,6 +2150,381 @@ describe("message file wire contracts", () => {
       [SharedFileUploadRemoved, { _tag: "FilePreviewStored", fileId }, readFileUploadRemoved],
     ];
     for (const [schema, sample, read] of answerSamples) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
+  });
+});
+
+describe("channel management and invite wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const inviteId = "3d8e9f0a-1b2c-4d3e-8f4a-7b8c9d0e1f2a";
+
+  const runChannel = {
+    ...generalChannel,
+    id: "4e9f0a1b-2c3d-4e4f-9a5b-8c9d0e1f2a3b",
+    name: "launch",
+    isGeneral: false,
+    isInChannel: true,
+    isCreator: true,
+    archivedAt: "2026-12-01T10:00:00.000Z",
+    createdAt: "2026-11-01T09:00:00.000Z",
+    createdByName: "Ada",
+    messageRetention: { own: "90d", keep: "90d" },
+  } as const;
+
+  const memberLink = {
+    _tag: "Invite",
+    id: inviteId,
+    role: "member",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    expiresAt: "2026-12-08T00:00:00.000Z",
+    guestAccessEndsAt: null,
+    createdByName: "Ada",
+  } as const;
+
+  const guestEmail = {
+    ...memberLink,
+    id: "5f0a1b2c-3d4e-4f5a-8b6c-9d0e1f2a3b4c",
+    role: "guest",
+    guestAccessEndsAt: "2027-01-31T23:59:59.999Z",
+    createdByName: null,
+    email: "lin@globex.example",
+  } as const;
+
+  const slackLink = {
+    ...memberLink,
+    id: "6a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d",
+    forSlackPerson: true,
+  };
+
+  it("has types every server answer fits, both ways", () => {
+    expectTypeOf<typeof SharedChannel.Encoded>().toExtend<Channel>();
+    expectTypeOf<typeof SharedInvite.Encoded>().toExtend<Invite>();
+    expectTypeOf<Invite>().toExtend<typeof SharedInvite.Encoded>();
+    expectTypeOf<typeof SharedCreatedInvite.Encoded>().toExtend<CreatedInvite>();
+    expectTypeOf<CreatedInvite>().toExtend<typeof SharedCreatedInvite.Encoded>();
+    expectTypeOf<typeof SharedInviteList.Encoded>().toExtend<InviteList>();
+    expectTypeOf<InviteList>().toExtend<typeof SharedInviteList.Encoded>();
+    expectTypeOf<typeof SharedEmailInvitesSent.Encoded>().toExtend<EmailInvitesSent>();
+    expectTypeOf<EmailInvitesSent>().toExtend<typeof SharedEmailInvitesSent.Encoded>();
+    expectTypeOf<typeof SharedInviteResent.Encoded>().toExtend<InviteResent>();
+    expectTypeOf<InviteResent>().toExtend<typeof SharedInviteResent.Encoded>();
+  });
+
+  it("calls the shared paths, every id in its own encoded segment", () => {
+    for (const [workspace, channel, other] of [
+      [workspaceId, channelId, inviteId],
+      ["w/1?x", "c#2 3", "u%4/5"],
+    ] as const) {
+      expect(apiPaths.channel(workspace, channel)).toBe(channelPath(workspace, channel));
+      expect(apiPaths.channelDescription(workspace, channel)).toBe(
+        channelDescriptionPath(workspace, channel),
+      );
+      expect(apiPaths.channelArchive(workspace, channel)).toBe(
+        channelArchivePath(workspace, channel),
+      );
+      expect(apiPaths.leaveChannel(workspace, channel)).toBe(leaveChannelPath(workspace, channel));
+      expect(apiPaths.channelMember(workspace, channel, other)).toBe(
+        channelMemberPath(workspace, channel, other),
+      );
+      expect(apiPaths.invites(workspace)).toBe(workspaceInvitesPath(workspace));
+      expect(apiPaths.invite(workspace, other)).toBe(workspaceInvitePath(workspace, other));
+      expect(apiPaths.emailInvites(workspace)).toBe(workspaceEmailInvitesPath(workspace));
+      expect(apiPaths.inviteResend(workspace, other)).toBe(
+        workspaceInviteResendPath(workspace, other),
+      );
+      expect(apiPaths.inviteRegenerate(workspace, other)).toBe(
+        workspaceInviteRegeneratePath(workspace, other),
+      );
+    }
+  });
+
+  it("sends each write with the route's method and a body the shared request Schemas accept", async () => {
+    const sent: Array<{ method: string; path: string; body: unknown }> = [];
+    const { fetch } = fakeFetch((request) => {
+      sent.push({
+        method: request.method,
+        path: request.url.slice("https://work.zeke.so".length),
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const guestEnd = "2027-01-31T23:59:59.999Z";
+    await api.createChannel("t", workspaceId, { name: "launch", visibility: "public" });
+    await api.createChannel("t", workspaceId, {
+      name: "launch-private",
+      visibility: "private",
+      description: "Plans for the launch",
+    });
+    await api.renameChannel("t", workspaceId, channelId, "launch-2027");
+    await api.setChannelDescription("t", workspaceId, channelId, "What we ship");
+    await api.setChannelDescription("t", workspaceId, channelId, null);
+    await api.setChannelArchived("t", workspaceId, channelId, true);
+    await api.addChannelMember("t", workspaceId, channelId, "graceUser03");
+    await api.createInvite("t", workspaceId, { role: "member" });
+    await api.createInvite("t", workspaceId, { role: "guest", guestAccessEndsAt: guestEnd });
+    await api.sendEmailInvites("t", workspaceId, ["lin@globex.example"], { role: "admin" });
+    await api.sendEmailInvites("t", workspaceId, ["a@acme.example", "b@acme.example"], {
+      role: "guest",
+      guestAccessEndsAt: guestEnd,
+    });
+    const schemas = [
+      CreateChannelRequest,
+      CreateChannelRequest,
+      RenameChannelRequest,
+      SetChannelDescriptionRequest,
+      SetChannelDescriptionRequest,
+      SetChannelArchivedRequest,
+      AddChannelMemberRequest,
+      CreateInviteRequest,
+      CreateInviteRequest,
+      SendEmailInvitesRequest,
+      SendEmailInvitesRequest,
+    ] as const;
+    expect(sent).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      expect({ index, accepted: sharedDecodes(schema, sent[index]?.body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `POST ${workspaceChannelsPath(workspaceId)}`,
+      `POST ${workspaceChannelsPath(workspaceId)}`,
+      `PATCH ${channelPath(workspaceId, channelId)}`,
+      `PUT ${channelDescriptionPath(workspaceId, channelId)}`,
+      `PUT ${channelDescriptionPath(workspaceId, channelId)}`,
+      `PUT ${channelArchivePath(workspaceId, channelId)}`,
+      `POST ${channelMembersPath(workspaceId, channelId)}`,
+      `POST ${workspaceInvitesPath(workspaceId)}`,
+      `POST ${workspaceInvitesPath(workspaceId)}`,
+      `POST ${workspaceEmailInvitesPath(workspaceId)}`,
+      `POST ${workspaceEmailInvitesPath(workspaceId)}`,
+    ]);
+    // Only a guest's invite carries an end date; the server refuses one on any other role.
+    expect(sent[7]?.body).toEqual({ role: "member" });
+    expect(sent[0]?.body).toEqual({ name: "launch", visibility: "public" });
+  });
+
+  it("sends the writes without a body to their routes, with the JSON content type", async () => {
+    const { fetch, requests } = fakeFetch(() => json(500, {}));
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    await api.leaveChannel("t", workspaceId, channelId);
+    await api.removeChannelMember("t", workspaceId, channelId, "graceUser03");
+    await api.listInvites("t", workspaceId);
+    await api.resendInvite("t", workspaceId, inviteId);
+    await api.regenerateInvite("t", workspaceId, inviteId);
+    await api.revokeInvite("t", workspaceId, inviteId);
+    expect(
+      requests.map(
+        (request) => `${request.method} ${request.url.slice("https://work.zeke.so".length)}`,
+      ),
+    ).toEqual([
+      `POST ${leaveChannelPath(workspaceId, channelId)}`,
+      `DELETE ${channelMemberPath(workspaceId, channelId, "graceUser03")}`,
+      `GET ${workspaceInvitesPath(workspaceId)}`,
+      `POST ${workspaceInviteResendPath(workspaceId, inviteId)}`,
+      `POST ${workspaceInviteRegeneratePath(workspaceId, inviteId)}`,
+      `DELETE ${workspaceInvitePath(workspaceId, inviteId)}`,
+    ]);
+    for (const request of requests.filter(({ method }) => method !== "GET")) {
+      expect(request.headers["content-type"]).toBe("application/json");
+      expect(request.headers["authorization"]).toBe("Bearer t");
+    }
+  });
+
+  it("reads every answer the server writes, as the shared Schemas decode it, and again from the cache", () => {
+    expect(sharedDecodes(SharedChannel, runChannel)).toBe(true);
+    expect(readChannel(runChannel)).toEqual(runChannel);
+    expect(readChannel(JSON.parse(JSON.stringify(runChannel)))).toEqual(runChannel);
+    const unarchived = { ...runChannel, archivedAt: null, createdByName: null };
+    expect(sharedDecodes(SharedChannel, unarchived)).toBe(true);
+    expect(readChannel(unarchived)).toEqual(unarchived);
+
+    const list = {
+      _tag: "InviteList",
+      invites: [memberLink, guestEmail, slackLink],
+      emailEnabled: true,
+    };
+    expect(sharedDecodes(SharedInviteList, list)).toBe(true);
+    expect(readInviteList(list)).toEqual(list);
+    const olderList = { _tag: "InviteList", invites: [memberLink] };
+    expect(sharedDecodes(SharedInviteList, olderList)).toBe(true);
+    expect(readInviteList(olderList)).toEqual(olderList);
+    const copyable = { ...memberLink, email: null };
+    expect(sharedDecodes(SharedInvite, copyable)).toBe(true);
+    expect(readInvite(copyable)).toEqual(copyable);
+
+    const created = {
+      ...guestEmail,
+      _tag: "CreatedInvite",
+      email: undefined,
+      link: "https://work.zeke.so/invite#code",
+    };
+    const { email: _email, ...createdJson } = created;
+    expect(sharedDecodes(SharedCreatedInvite, createdJson)).toBe(true);
+    expect(readCreatedInvite(createdJson)).toEqual(createdJson);
+
+    const emailed = {
+      _tag: "EmailInvitesSent",
+      sent: [guestEmail],
+      alreadyMembers: ["bram@acme.example"],
+      failed: [{ email: "x@globex.example", message: "Couldn't send now, try again later." }],
+      invites: [guestEmail, memberLink],
+    };
+    expect(sharedDecodes(SharedEmailInvitesSent, emailed)).toBe(true);
+    expect(readEmailInvitesSent(emailed)).toEqual(emailed);
+
+    const resent = { _tag: "InviteResent", invite: guestEmail, invites: [guestEmail] };
+    expect(sharedDecodes(SharedInviteResent, resent)).toBe(true);
+    expect(readInviteResent(resent)).toEqual(resent);
+  });
+
+  it("reads every known retention, and drops one from a newer server without losing the channel", () => {
+    for (const messageRetention of [
+      { own: null, keep: "forever" },
+      { own: "90d", keep: "90d" },
+    ] as const) {
+      expect(readChannel({ ...runChannel, messageRetention })).toEqual({
+        ...runChannel,
+        messageRetention,
+      });
+    }
+    const { messageRetention: _kept, ...withoutRetention } = runChannel;
+    for (const messageRetention of [
+      { own: "forever", keep: "5y" },
+      { own: "3d", keep: "forever" },
+      "forever",
+    ]) {
+      expect(readChannel({ ...runChannel, messageRetention })).toEqual(withoutRetention);
+    }
+    expect(
+      readChannelList({
+        _tag: "ChannelList",
+        channels: [{ ...runChannel, messageRetention: { own: null, keep: "5y" } }],
+        conversations: [],
+        unlistedConversationIds: [],
+      })?.channels,
+    ).toEqual([withoutRetention]);
+  });
+
+  it("still reads a channel cached before these fields were kept", () => {
+    const cached: unknown = JSON.parse(JSON.stringify(generalChannel));
+    expect(readChannel(cached)).toEqual(generalChannel);
+    expect(readChannel({ ...generalChannel, isInChannel: true })).toEqual({
+      ...generalChannel,
+      isInChannel: true,
+    });
+  });
+
+  it("reads every known retention, and drops one from a newer server without losing the channel", () => {
+    for (const messageRetention of [
+      { own: null, keep: "forever" },
+      { own: "90d", keep: "90d" },
+    ] as const) {
+      expect(readChannel({ ...runChannel, messageRetention })).toEqual({
+        ...runChannel,
+        messageRetention,
+      });
+    }
+    const { messageRetention: _kept, ...withoutRetention } = runChannel;
+    for (const messageRetention of [
+      { own: "forever", keep: "5y" },
+      { own: "3d", keep: "forever" },
+      "forever",
+    ]) {
+      expect(readChannel({ ...runChannel, messageRetention })).toEqual(withoutRetention);
+    }
+    expect(
+      readChannelList({
+        _tag: "ChannelList",
+        channels: [{ ...runChannel, messageRetention: { own: null, keep: "5y" } }],
+        conversations: [],
+        unlistedConversationIds: [],
+      })?.channels,
+    ).toEqual([withoutRetention]);
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const channels: ReadonlyArray<unknown> = [
+      { ...runChannel, isCreator: "yes" },
+      { ...runChannel, archivedAt: "yesterday" },
+      { ...runChannel, createdAt: null },
+      { ...runChannel, createdByName: 3 },
+    ];
+    for (const sample of channels) {
+      expect({
+        sample,
+        shared: sharedDecodes(SharedChannel, sample),
+        app: readChannel(sample),
+      }).toEqual({ sample, shared: false, app: undefined });
+    }
+    const invites: ReadonlyArray<unknown> = [
+      { ...memberLink, role: "owner" },
+      { ...memberLink, id: "not-a-uuid" },
+      { ...memberLink, expiresAt: "soon" },
+      { ...memberLink, guestAccessEndsAt: undefined },
+      { ...memberLink, createdByName: undefined },
+      { ...memberLink, forSlackPerson: false },
+      { ...memberLink, email: 3 },
+      { ...memberLink, _tag: "CreatedInvite" },
+    ];
+    for (const sample of invites) {
+      expect({
+        sample,
+        shared: sharedDecodes(SharedInvite, sample),
+        app: readInvite(sample),
+      }).toEqual({ sample, shared: false, app: undefined });
+    }
+    const answers: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, (body: unknown) => unknown, unknown]
+    > = [
+      [
+        SharedInviteList,
+        readInviteList,
+        { _tag: "InviteList", invites: [memberLink], emailEnabled: "yes" },
+      ],
+      [
+        SharedInviteList,
+        readInviteList,
+        { _tag: "InviteList", invites: [{ ...memberLink, role: "owner" }] },
+      ],
+      [SharedCreatedInvite, readCreatedInvite, { ...memberLink, _tag: "CreatedInvite" }],
+      [
+        SharedEmailInvitesSent,
+        readEmailInvitesSent,
+        {
+          _tag: "EmailInvitesSent",
+          sent: [],
+          alreadyMembers: [],
+          failed: [{ email: "x" }],
+          invites: [],
+        },
+      ],
+      [
+        SharedEmailInvitesSent,
+        readEmailInvitesSent,
+        { _tag: "EmailInvitesSent", sent: [], alreadyMembers: [1], failed: [], invites: [] },
+      ],
+      [SharedInviteResent, readInviteResent, { _tag: "InviteResent", invite: null, invites: [] }],
+    ];
+    for (const [schema, read, sample] of answers) {
       expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
         sample,
         shared: false,

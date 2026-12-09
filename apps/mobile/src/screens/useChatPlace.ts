@@ -1,4 +1,6 @@
+import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { useCallback, useMemo } from "react";
+import { isArchivedChannel } from "../lib/channelManagementModel.ts";
 import { mentionCandidates, withSlackSearch } from "../lib/mentionPicker.ts";
 import {
   knownPeople,
@@ -8,14 +10,14 @@ import {
 } from "../lib/messageModel.ts";
 import { channelRow, conversationRow } from "../lib/sidebarModel.ts";
 import type { Channel, ChannelSlackPerson, Message, WorkspaceRole } from "../lib/wire.ts";
-import { useAppSession, useWorkspace } from "../state/AppSessionProvider.tsx";
+import { useWorkspace, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
 import type { ChannelPeople } from "../state/chatServices.ts";
 import { sidebarInputOf } from "../state/workspaceController.ts";
 
 /**
  * What a conversation or thread screen knows of where it is, from the
  * workspace and its own controller: the row for its header, whether the
- * person is in it, their role, the names mentions show by, and whom the
+ * person is in it and may post there (not in an archived channel), their role, the names mentions show by, and whom the
  * `@` picker offers.
  */
 export const useChatPlace = (
@@ -26,7 +28,6 @@ export const useChatPlace = (
     readonly viewedChannel?: Channel | null;
   },
 ) => {
-  const { session } = useAppSession();
   const { workspace, actions } = useWorkspace();
   const viewerId = workspace.accountId ?? "";
   const listedChannel = workspace.channels.find(({ id }) => id === channelId);
@@ -46,11 +47,10 @@ export const useChatPlace = (
     conversation !== undefined ||
     (listedChannel !== undefined && listedChannel.isInChannel !== false) ||
     chat.viewedChannel?.isInChannel === true;
-  const role: WorkspaceRole =
-    session.workspaces.status === "loaded"
-      ? (session.workspaces.workspaces.find(({ id }) => id === workspace.workspaceId)?.role ??
-        "member")
-      : "member";
+  const role: WorkspaceRole = useWorkspaceRole() ?? "member";
+  /** An archived channel stays readable; nobody posts, reacts or edits in it. */
+  const isArchived = channel !== undefined && isArchivedChannel(channel);
+  const canPost = canPostInChannel({ isInChannel: isMember, isArchived });
   const peopleInChannel = channel?.memberCount ?? conversation?.people.length ?? 0;
 
   const channelSlackPeople = useMemo(
@@ -108,6 +108,8 @@ export const useChatPlace = (
     conversation,
     isChannel,
     isMember,
+    isArchived,
+    canPost,
     role,
     peopleInChannel,
     namesOf,

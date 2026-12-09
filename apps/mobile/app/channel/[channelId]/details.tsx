@@ -1,0 +1,566 @@
+import { channelNameMaxLength } from "@zeke/shared/channelNames";
+import { syncedChannelArchiveRefusal } from "@zeke/shared/workspacePermissions";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  StyleSheet,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  addableMembersOf,
+  archiveConfirmation,
+  canRemoveMemberFrom,
+  channelAbilitiesOf,
+  channelDescriptionProblem,
+  channelNameHint,
+  channelNameProblem,
+  createdLine,
+  descriptionCount,
+  filterChannelMembers,
+  formatDay,
+  isArchivedChannel,
+  leaveConfirmation,
+  peopleCount,
+  toChannelName,
+} from "../../../src/lib/channelManagementModel.ts";
+import { roleLabel } from "../../../src/lib/roleNames.ts";
+import type { Channel, ChannelMember, WorkspaceRole } from "../../../src/lib/wire.ts";
+import { useWorkspace, useWorkspaceRole } from "../../../src/state/AppSessionProvider.tsx";
+import type { ChannelDetailsController } from "../../../src/state/channelDetailsController.ts";
+import { useChannelDetails } from "../../../src/state/useManagement.ts";
+import type { ActionResult } from "../../../src/state/workspaceController.ts";
+import { useTheme } from "../../../src/theme/ThemeProvider.tsx";
+import { AppText } from "../../../src/ui/AppText.tsx";
+import { Avatar } from "../../../src/ui/Avatar.tsx";
+import { Banner } from "../../../src/ui/Banner.tsx";
+import { Button } from "../../../src/ui/Button.tsx";
+import { CardRow } from "../../../src/ui/Card.tsx";
+import { QuietLabel } from "../../../src/ui/Marks.tsx";
+import { ScreenContainer } from "../../../src/ui/ScreenContainer.tsx";
+import { ScreenHeader } from "../../../src/ui/ScreenHeader.tsx";
+import { SearchField } from "../../../src/ui/SearchField.tsx";
+import { Sheet } from "../../../src/ui/Sheet.tsx";
+import { SmallButton } from "../../../src/ui/SmallButton.tsx";
+import { TextInputField } from "../../../src/ui/TextInputField.tsx";
+
+/**
+ * A channel's details: its name, who can find it, whether it is archived,
+ * what it is for, who made it, its people, and what the person may change.
+ * Every control asks `@zeke/shared/workspacePermissions` with their role,
+ * whether they made it and are in it, and the channel's state.
+ */
+export default function ChannelDetailsScreen() {
+  const { channelId } = useLocalSearchParams<{ channelId: string }>();
+  return <ChannelDetails key={channelId} channelId={channelId} />;
+}
+
+/** Long lists of people get a search box. */
+const searchFrom = 8;
+
+function ChannelDetails({ channelId }: { readonly channelId: string }) {
+  const router = useRouter();
+  const { colors, spacing } = useTheme();
+  const { workspace } = useWorkspace();
+  const role = useWorkspaceRole();
+  const { details, actions } = useChannelDetails(channelId);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [memberQuery, setMemberQuery] = useState("");
+  const viewerId = workspace.accountId ?? "";
+  const { channel } = details;
+  const members = useMemo(() => details.members ?? [], [details.members]);
+  const shownMembers = useMemo(
+    () => filterChannelMembers(members, memberQuery),
+    [members, memberQuery],
+  );
+
+  useEffect(() => {
+    if (details.status === "closed") {
+      router.back();
+    } else if (details.status === "left") {
+      router.dismissTo("/home");
+    }
+  }, [details.status, router]);
+
+  const report = (result: Promise<ActionResult<unknown>>) => {
+    void result.then((done) => setProblem(done.ok ? null : done.problem));
+  };
+
+  if (channel === null || role === null) {
+    return (
+      <ScreenContainer>
+        <ScreenHeader title="Channel details" variant="inline" />
+        {details.status === "gone" ? (
+          <AppText color="secondary" align="center">
+            This channel isn't available any more.
+          </AppText>
+        ) : details.status === "error" ? (
+          <Banner
+            tone="offline"
+            message={details.problem ?? "Zeke couldn't load this channel."}
+            actionLabel="Try again"
+            onAction={actions.retry}
+          />
+        ) : (
+          <ActivityIndicator accessibilityLabel="Loading channel" color={colors.secondary} />
+        )}
+      </ScreenContainer>
+    );
+  }
+
+  const can = channelAbilitiesOf(channel, role);
+  const archived = isArchivedChannel(channel);
+  const created = createdLine(channel, formatDay);
+  const loadingMembers = details.members === null && details.membersProblem === null;
+
+  const confirmArchive = (choice: "archive" | "unarchive") => {
+    const words = archiveConfirmation(choice, channel.name);
+    Alert.alert(words.title, words.message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: words.action,
+        style: choice === "archive" ? "destructive" : "default",
+        onPress: () => report(actions.setArchived(choice === "archive")),
+      },
+    ]);
+  };
+
+  const confirmLeave = () => {
+    const words = leaveConfirmation(channel);
+    Alert.alert(words.title, words.message, [
+      { text: "Cancel", style: "cancel" },
+      { text: words.action, style: "destructive", onPress: () => report(actions.leave()) },
+    ]);
+  };
+
+  const confirmRemove = (member: ChannelMember) => {
+    Alert.alert(`Remove ${member.name} from #${channel.name}?`, "They can be added back later.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Remove",
+        style: "destructive",
+        onPress: () => report(actions.removeMember(member.userId)),
+      },
+    ]);
+  };
+
+  const header = (
+    <View style={{ gap: spacing.lg, paddingBottom: spacing.sm }}>
+      <ScreenHeader title="Channel details" variant="inline" />
+      {details.status === "gone" ? (
+        <Banner tone="info" message="This channel isn't available any more." />
+      ) : null}
+      {problem === null ? null : (
+        <Banner
+          tone="problem"
+          message={problem}
+          actionLabel="Dismiss"
+          onAction={() => setProblem(null)}
+        />
+      )}
+
+      <View style={{ gap: spacing.xs }}>
+        <View style={[styles.row, { gap: spacing.sm }]}>
+          <AppText variant="title" numberOfLines={2} style={styles.shrink}>
+            {channel.visibility === "private" ? `🔒︎ ${channel.name}` : `#${channel.name}`}
+          </AppText>
+          {archived ? <QuietLabel label="Archived" accessibilityLabel="Archived" /> : null}
+        </View>
+        <AppText variant="footnote" color="secondary">
+          {[
+            channel.visibility === "private" ? "Private channel" : "Public channel",
+            peopleCount(channel.memberCount),
+          ].join(" · ")}
+        </AppText>
+        {created === null ? null : (
+          <AppText variant="footnote" color="secondary">
+            {created}
+          </AppText>
+        )}
+      </View>
+
+      <NameSection channel={channel} canRename={can.rename} actions={actions} busy={details.busy} />
+      <DescriptionSection
+        channel={channel}
+        canEdit={can.editDescription}
+        actions={actions}
+        busy={details.busy}
+      />
+
+      <View style={{ gap: spacing.sm }}>
+        <View style={[styles.row, { gap: spacing.md }]}>
+          <AppText variant="footnote" color="secondary" style={styles.fill}>
+            {details.members === null ? "People" : `People · ${members.length}`}
+          </AppText>
+          {can.addPeople ? (
+            <SmallButton label="Add people" onPress={() => setAdding(true)} />
+          ) : null}
+        </View>
+        {members.length >= searchFrom ? (
+          <SearchField label="Search people" value={memberQuery} onChange={setMemberQuery} />
+        ) : null}
+        {details.membersProblem === null ? null : (
+          <Banner
+            tone="offline"
+            message={details.membersProblem}
+            actionLabel="Try again"
+            onAction={() => {
+              void actions.reloadMembers();
+            }}
+          />
+        )}
+        {loadingMembers ? (
+          <ActivityIndicator accessibilityLabel="Loading people" color={colors.secondary} />
+        ) : null}
+      </View>
+    </View>
+  );
+
+  const footer =
+    can.archive === null && !can.leave ? undefined : (
+      <View style={{ gap: spacing.sm, paddingTop: spacing.lg }}>
+        {can.archive === "stop-sync-first" ? (
+          <AppText variant="footnote" color="secondary">
+            {syncedChannelArchiveRefusal}
+          </AppText>
+        ) : null}
+        {can.archive === "archive" || can.archive === "unarchive" ? (
+          <Button
+            variant="secondary"
+            label={can.archive === "archive" ? "Archive channel" : "Unarchive channel"}
+            busy={details.busy === "archive"}
+            disabled={details.busy !== null}
+            onPress={() => confirmArchive(can.archive === "archive" ? "archive" : "unarchive")}
+          />
+        ) : null}
+        {can.leave ? (
+          <Button
+            variant="plain"
+            label="Leave channel"
+            busy={details.busy === "leave"}
+            disabled={details.busy !== null}
+            onPress={confirmLeave}
+          />
+        ) : null}
+      </View>
+    );
+
+  return (
+    <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
+      <KeyboardAvoidingView style={styles.fill} behavior="padding">
+        <FlatList
+          data={details.members === null ? [] : shownMembers}
+          keyExtractor={(member) => member.userId}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ padding: spacing.xl }}
+          ListHeaderComponent={header}
+          ListFooterComponent={footer}
+          ListEmptyComponent={
+            details.members === null ? undefined : (
+              <AppText color="secondary" style={{ paddingVertical: spacing.md }}>
+                {memberQuery.trim() === "" ? "Nobody is in this channel." : "Nobody matches."}
+              </AppText>
+            )
+          }
+          renderItem={({ item: member, index }) => (
+            <CardRow index={index} count={shownMembers.length} inset={spacing.lg}>
+              <View style={[styles.row, { padding: spacing.md, gap: spacing.md }]}>
+                <Avatar name={member.name} size={32} shape="circle" />
+                <View style={styles.fill}>
+                  <AppText numberOfLines={1}>
+                    {member.userId === viewerId ? `${member.name} (you)` : member.name}
+                  </AppText>
+                  <AppText variant="footnote" color="secondary">
+                    {roleLabel(member.role)}
+                  </AppText>
+                </View>
+                {canRemoveMemberFrom(channel, role, viewerId, member) ? (
+                  <SmallButton
+                    label="Remove"
+                    accessibilityLabel={`Remove ${member.name} from #${channel.name}`}
+                    tone="problem"
+                    busy={details.removingUserId === member.userId}
+                    disabled={details.busy !== null}
+                    onPress={() => confirmRemove(member)}
+                  />
+                ) : null}
+              </View>
+            </CardRow>
+          )}
+        />
+      </KeyboardAvoidingView>
+
+      <AddPeopleSheet
+        visible={adding}
+        channel={channel}
+        role={role}
+        members={members}
+        busy={details.busy === "add"}
+        onAdd={(userId) => actions.addMember(userId)}
+        onClose={() => setAdding(false)}
+      />
+    </SafeAreaView>
+  );
+}
+
+function NameSection({
+  channel,
+  canRename,
+  actions,
+  busy,
+}: {
+  readonly channel: Channel;
+  readonly canRename: boolean;
+  readonly actions: ChannelDetailsController;
+  readonly busy: string | null;
+}) {
+  const { spacing } = useTheme();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(channel.name);
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+  if (!canRename) {
+    return null;
+  }
+  if (!editing) {
+    return (
+      <View style={[styles.row, { gap: spacing.md }]}>
+        <AppText variant="footnote" color="secondary" style={styles.fill}>
+          Name
+        </AppText>
+        <SmallButton
+          label="Rename"
+          accessibilityLabel={`Rename #${channel.name}`}
+          onPress={() => {
+            setName(channel.name);
+            setProblem(undefined);
+            setEditing(true);
+          }}
+        />
+      </View>
+    );
+  }
+  const save = () => {
+    void actions.rename(name).then((result) => {
+      if (result.ok) {
+        setEditing(false);
+      } else {
+        setProblem(result.problem);
+      }
+    });
+  };
+  return (
+    <View style={{ gap: spacing.sm }}>
+      <TextInputField
+        label="Channel name"
+        value={name}
+        onChangeText={(text) => {
+          setName(toChannelName(text));
+          setProblem(undefined);
+        }}
+        hint={channelNameHint}
+        error={problem ?? channelNameProblem(name, false)}
+        maxLength={channelNameMaxLength}
+        autoCapitalize="none"
+        autoFocus
+        returnKeyType="done"
+        onSubmitEditing={save}
+      />
+      <View style={[styles.row, { gap: spacing.sm }]}>
+        <SmallButton label="Cancel" onPress={() => setEditing(false)} />
+        <SmallButton
+          label="Save name"
+          busy={busy === "rename"}
+          disabled={busy !== null || name === ""}
+          onPress={save}
+        />
+      </View>
+    </View>
+  );
+}
+
+function DescriptionSection({
+  channel,
+  canEdit,
+  actions,
+  busy,
+}: {
+  readonly channel: Channel;
+  readonly canEdit: boolean;
+  readonly actions: ChannelDetailsController;
+  readonly busy: string | null;
+}) {
+  const { spacing } = useTheme();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(channel.description ?? "");
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+  const saved = channel.description ?? null;
+  const shownProblem = problem ?? channelDescriptionProblem(text);
+
+  if (editing && canEdit) {
+    const save = () => {
+      void actions.setDescription(text).then((result) => {
+        if (result.ok) {
+          setEditing(false);
+        } else {
+          setProblem(result.problem);
+        }
+      });
+    };
+    return (
+      <View style={{ gap: spacing.sm }}>
+        <TextInputField
+          label="Description"
+          value={text}
+          onChangeText={(next) => {
+            setText(next);
+            setProblem(undefined);
+          }}
+          placeholder="What is this channel about?"
+          error={shownProblem}
+          multiline
+          autoFocus
+        />
+        <AppText variant="caption" color={shownProblem === undefined ? "secondary" : "problem"}>
+          {descriptionCount(text)}
+        </AppText>
+        <View style={[styles.row, { gap: spacing.sm }]}>
+          <SmallButton label="Cancel" onPress={() => setEditing(false)} />
+          <SmallButton
+            label="Save description"
+            busy={busy === "description"}
+            disabled={busy !== null || channelDescriptionProblem(text) !== undefined}
+            onPress={save}
+          />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={{ gap: spacing.xs }}>
+      <View style={[styles.row, { gap: spacing.md }]}>
+        <AppText variant="footnote" color="secondary" style={styles.fill}>
+          Description
+        </AppText>
+        {canEdit ? (
+          <SmallButton
+            label={saved === null ? "Add" : "Edit"}
+            accessibilityLabel={saved === null ? "Add a description" : "Edit the description"}
+            onPress={() => {
+              setText(saved ?? "");
+              setProblem(undefined);
+              setEditing(true);
+            }}
+          />
+        ) : null}
+      </View>
+      <AppText color={saved === null ? "secondary" : "onSurface"} selectable>
+        {saved ?? "No description."}
+      </AppText>
+    </View>
+  );
+}
+
+function AddPeopleSheet({
+  visible,
+  channel,
+  role,
+  members,
+  busy,
+  onAdd,
+  onClose,
+}: {
+  readonly visible: boolean;
+  readonly channel: Channel;
+  readonly role: WorkspaceRole;
+  readonly members: ReadonlyArray<ChannelMember>;
+  readonly busy: boolean;
+  readonly onAdd: (userId: string) => Promise<ActionResult>;
+  readonly onClose: () => void;
+}) {
+  const { spacing } = useTheme();
+  const { workspace } = useWorkspace();
+  const [query, setQuery] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [addingId, setAddingId] = useState<string | null>(null);
+  const [now] = useState(Date.now);
+  const workspaceMembers = workspace.members;
+  const candidates = useMemo(
+    () =>
+      addableMembersOf({
+        channel,
+        role,
+        workspaceMembers,
+        channelMembers: members,
+        query,
+        now,
+      }),
+    [channel, role, workspaceMembers, members, query, now],
+  );
+  return (
+    <Sheet
+      visible={visible}
+      title={`Add people to #${channel.name}`}
+      scrollable={false}
+      onClose={onClose}
+      onShow={() => {
+        setQuery("");
+        setProblem(null);
+      }}
+    >
+      <SearchField label="Search people" value={query} onChange={setQuery} />
+      {problem === null ? null : <Banner tone="problem" message={problem} />}
+      <FlatList
+        data={candidates}
+        keyExtractor={(member) => member.userId}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={{ paddingBottom: spacing.xl }}
+        ListEmptyComponent={
+          <AppText color="secondary" align="center">
+            {query.trim() === ""
+              ? "Everyone you can add is already in this channel."
+              : "Nobody matches."}
+          </AppText>
+        }
+        renderItem={({ item: member, index }) => (
+          <CardRow index={index} count={candidates.length} inset={spacing.lg}>
+            <View style={[styles.row, { padding: spacing.md, gap: spacing.md }]}>
+              <Avatar name={member.name} size={32} shape="circle" />
+              <View style={styles.fill}>
+                <AppText numberOfLines={1}>{member.name}</AppText>
+                <AppText variant="footnote" color="secondary" numberOfLines={1}>
+                  {member.role === "guest" ? `${member.email} · Guest` : member.email}
+                </AppText>
+              </View>
+              <SmallButton
+                label="Add"
+                accessibilityLabel={`Add ${member.name} to #${channel.name}`}
+                busy={busy && addingId === member.userId}
+                disabled={busy}
+                onPress={() => {
+                  setAddingId(member.userId);
+                  void onAdd(member.userId).then((result) => {
+                    setAddingId(null);
+                    setProblem(result.ok ? null : result.problem);
+                  });
+                }}
+              />
+            </View>
+          </CardRow>
+        )}
+      />
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  shrink: { flexShrink: 1 },
+  row: { flexDirection: "row", alignItems: "center" },
+});

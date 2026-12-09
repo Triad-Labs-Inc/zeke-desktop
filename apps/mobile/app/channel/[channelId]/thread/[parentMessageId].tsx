@@ -1,3 +1,4 @@
+import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
@@ -71,7 +72,7 @@ function ThreadChat({
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [targetDismissed, setTargetDismissed] = useState(false);
-  const { row, isChannel, isMember, viewerId } = place;
+  const { row, isChannel, isMember, canPost, viewerId } = place;
   const notFound = targetDismissed ? null : targetNotice(thread.target);
   const { parent } = thread;
 
@@ -116,6 +117,7 @@ function ThreadChat({
           role: place.role,
           isChannel,
           isMember,
+          canPost,
           inMainList: false,
         });
   const placeName = row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title;
@@ -134,7 +136,7 @@ function ThreadChat({
             grouped={false}
             names={place.namesOf(parent)}
             now={now}
-            canReact={isMember}
+            canReact={canPost}
             onLongPress={setSelected}
             onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
             onRetrySlack={(message) => report(actions.retrySlack(message.id))}
@@ -297,7 +299,7 @@ function ThreadChat({
             unsentNames={place.unsentNames}
             connected={thread.connected}
             now={now}
-            canReact={isMember}
+            canReact={canPost}
             onLoadOlder={() => {
               void actions.loadOlder();
             }}
@@ -314,7 +316,13 @@ function ThreadChat({
           />
         )}
 
-        {thread.status === "gone" || !isMember ? null : (
+        {thread.status === "gone" ? null : place.isArchived ? (
+          <View style={[styles.archived, { padding: spacing.lg, borderTopColor: colors.border }]}>
+            <AppText color="secondary" align="center">
+              {archivedChannelRefusal}
+            </AppText>
+          </View>
+        ) : !canPost ? null : (
           <MessageComposer
             draft={thread.draft}
             placeholder="Reply"
@@ -375,4 +383,5 @@ const styles = StyleSheet.create({
   bold: { fontWeight: "600" },
   count: { flexDirection: "row", alignItems: "center" },
   actions: { flexDirection: "row" },
+  archived: { borderTopWidth: StyleSheet.hairlineWidth },
 });

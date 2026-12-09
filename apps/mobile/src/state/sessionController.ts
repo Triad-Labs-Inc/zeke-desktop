@@ -30,6 +30,7 @@ import {
   type SessionPhase,
 } from "./j1Router.ts";
 import type { ChatServices } from "./chatServices.ts";
+import type { ManagementServices } from "./managementServices.ts";
 import { createFileAccess, type FileTransferPlatform } from "./fileAccess.ts";
 import { createInboxController } from "./inboxController.ts";
 import {
@@ -351,6 +352,15 @@ export const createSessionController = (services: SessionServices) => {
         : (snapshot.workspaces.workspaces.find(({ id }) => id === bound.workspaceId)?.role ?? null);
     },
     setTimer: services.live.setTimer,
+  };
+
+  /** What Browse channels, a channel's details and Invite people are made with. */
+  const management: ManagementServices = {
+    api,
+    workspace: workspaceController,
+    workspaceRole: chat.workspaceRole,
+    now: services.now,
+    onSessionEnded: chat.onSessionEnded,
   };
 
   /**
@@ -815,6 +825,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The services a conversation, thread or the Threads list is made with. */
     chat,
+
+    /** The services Browse channels, a channel's details and Invite people are made with. */
+    management,
 
     /** The Inbox of the workspace the person is in, and the tab's badge. */
     inbox,

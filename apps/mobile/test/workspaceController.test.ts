@@ -841,4 +841,83 @@ describe("workspace controller", () => {
     expect(heard).toEqual(["ChannelMessage"]);
     expect(bindings).toEqual([null, adaInAcme]);
   });
+
+  it("shows a channel a write answered and the lists a join or leave answered, and caches them", async () => {
+    const { controller, cache } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    const launch = {
+      _tag: "Channel",
+      id: "4e9f0a1b-2c3d-4e4f-9a5b-8c9d0e1f2a3b",
+      name: "launch",
+      visibility: "public",
+      isGeneral: false,
+      isInChannel: true,
+      isCreator: true,
+      memberCount: 1,
+      archivedAt: null,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      createdByName: ada.name,
+    } as const;
+    controller.putChannel(launch);
+    expect(names(controller).channels).toEqual(["general", "design", "launch", "partners"]);
+    controller.putChannel({ ...launch, archivedAt: "2026-12-02T10:00:00.000Z" });
+    expect(controller.getSnapshot().channels.find(({ id }) => id === launch.id)?.archivedAt).toBe(
+      "2026-12-02T10:00:00.000Z",
+    );
+    // A public channel the person only sees is not added to their lists.
+    controller.putChannel({
+      ...launch,
+      id: "5f0a1b2c-3d4e-4f5a-8b6c-9d0e1f2a3b4c",
+      isInChannel: false,
+    });
+    expect(names(controller).channels).toHaveLength(4);
+    await settle();
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(JSON.parse(rows.find(({ id }) => id === launch.id)?.payload ?? "{}")).toMatchObject({
+      isCreator: true,
+      archivedAt: "2026-12-02T10:00:00.000Z",
+      createdByName: ada.name,
+    });
+
+    controller.applyChannelList({
+      _tag: "ChannelList",
+      channels: [generalChannel],
+      conversations: [notesConversation],
+      unlistedConversationIds: [],
+    });
+    expect(names(controller)).toEqual({
+      channels: ["general"],
+      conversations: [notesConversation.id],
+      hidden: [],
+    });
+  });
+
+  it("still opens from channels an older app cached without the newer fields", async () => {
+    const { cache } = await setup();
+    await cache.replaceChannels(ada.id, acmeWorkspace.id, [
+      {
+        id: designChannel.id,
+        kind: "channel",
+        name: designChannel.name,
+        topic: null,
+        unreadCount: 0,
+        mentionCount: 0,
+        isFavorite: true,
+        isSlackLinked: false,
+        isExternal: false,
+        notify: null,
+        payload: JSON.stringify(designChannel),
+        latestSequence: 0,
+        lastReadSequence: null,
+        isHidden: false,
+      },
+    ]);
+    const server = fakeServer();
+    server.setOffline(true);
+    const { controller } = await setup({ server, cache });
+    controller.bind(adaInAcme);
+    await settle();
+    expect(controller.getSnapshot().channels).toEqual([designChannel]);
+  });
 });

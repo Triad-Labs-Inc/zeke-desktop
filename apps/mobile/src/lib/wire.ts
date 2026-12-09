@@ -1,4 +1,5 @@
 import { inboxItemKinds, inboxReactorsNamed } from "@zeke/shared/inboxFilters";
+import { isRetentionChoice, type RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   type FileKind,
   fileKinds,
@@ -225,6 +226,24 @@ export interface Channel {
   readonly isFavorite?: boolean;
   readonly slack?: ChannelSlackLink | null;
   readonly description?: string | null;
+  /**
+   * Whether the person created it. Missing (a row cached before it was
+   * kept) reads as not, which only hides buttons the server would allow.
+   */
+  readonly isCreator?: boolean;
+  /** What it keeps: its own choice (`null` while it follows the workspace) and the one in force. */
+  readonly messageRetention?: ChannelRetention;
+  /** ISO 8601: when it was archived, or `null` while active. */
+  readonly archivedAt?: string | null;
+  /** ISO 8601. */
+  readonly createdAt?: string;
+  /** Who created it, by name, or `null` once their account is gone. */
+  readonly createdByName?: string | null;
+}
+
+export interface ChannelRetention {
+  readonly own: RetentionChoice | null;
+  readonly keep: RetentionChoice;
 }
 
 export interface ConversationPerson {
@@ -366,6 +385,9 @@ const isStringOrNull = (value: unknown): value is string | null =>
 const isDateTimeText = (value: unknown): value is string =>
   typeof value === "string" && !Number.isNaN(Date.parse(value));
 
+const isDateTimeOrNull = (value: unknown): value is string | null =>
+  value === null || isDateTimeText(value);
+
 /** An optional field: absent, or one `check` accepts. */
 const isAbsentOr = <A>(
   value: unknown,
@@ -373,6 +395,15 @@ const isAbsentOr = <A>(
 ): value is A | undefined => value === undefined || check(value);
 
 const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+
+/** An optional field read by `read`: absent, or the value `read` gives; `false` when it cannot be read. */
+const optionalField = <A>(value: unknown, read: (item: unknown) => A | undefined) => {
+  if (value === undefined) {
+    return { present: false as const };
+  }
+  const found = read(value);
+  return found === undefined ? false : { present: true as const, value: found };
+};
 
 /** Every item read by `read`, or `undefined` when the value is not an array or any item fails. */
 export const readEach = <A>(
@@ -417,6 +448,37 @@ const readSlackLink = (value: unknown): ChannelSlackLink | null | undefined => {
   };
 };
 
+const readChannelRetention = (value: unknown): ChannelRetention | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { own, keep } = value;
+  return (own === null || isRetentionChoice(own)) && isRetentionChoice(keep)
+    ? { own, keep }
+    : undefined;
+};
+
+/** The fields a `Channel` may leave out about how it is run: each absent, or of its type. */
+const readChannelDetails = (body: Record<string, unknown>) => {
+  const { isCreator, archivedAt, createdAt, createdByName } = body;
+  if (!isAbsentOr(isCreator, isBoolean) || !isAbsentOr(createdByName, isStringOrNull)) {
+    return undefined;
+  }
+  if (!isAbsentOr(archivedAt, isDateTimeOrNull) || !isAbsentOr(createdAt, isDateTimeText)) {
+    return undefined;
+  }
+  // A newer server may keep for a choice this app does not know yet: the
+  // channel still reads, without the retention, rather than failing its list.
+  const retention = readChannelRetention(body["messageRetention"]);
+  return {
+    ...(isCreator === undefined ? {} : { isCreator }),
+    ...(retention === undefined ? {} : { messageRetention: retention }),
+    ...(archivedAt === undefined ? {} : { archivedAt }),
+    ...(createdAt === undefined ? {} : { createdAt }),
+    ...(createdByName === undefined ? {} : { createdByName }),
+  };
+};
+
 export const readChannel = (body: unknown): Channel | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Channel") {
     return undefined;
@@ -445,6 +507,10 @@ export const readChannel = (body: unknown): Channel | undefined => {
   if (body["slack"] !== undefined && slack === undefined) {
     return undefined;
   }
+  const details = readChannelDetails(body);
+  if (details === undefined) {
+    return undefined;
+  }
   return {
     _tag: "Channel",
     id,
@@ -456,6 +522,7 @@ export const readChannel = (body: unknown): Channel | undefined => {
     ...(isFavorite === undefined ? {} : { isFavorite }),
     ...(slack === undefined ? {} : { slack }),
     ...(description === undefined ? {} : { description }),
+    ...details,
   };
 };
 
@@ -1273,15 +1340,6 @@ const readLinkPreview = (value: unknown): LinkPreview | undefined => {
   };
 };
 
-/** An optional field read by `read`: absent, or the value `read` gives; `false` when it cannot be read. */
-const optionalField = <A>(value: unknown, read: (item: unknown) => A | undefined) => {
-  if (value === undefined) {
-    return { present: false as const };
-  }
-  const found = read(value);
-  return found === undefined ? false : { present: true as const, value: found };
-};
-
 const isIntOrNull = (value: unknown): value is number | null =>
   value === null || (typeof value === "number" && Number.isInteger(value));
 
@@ -1389,9 +1447,6 @@ export const readMessageFiles = (value: unknown): Array<MessageFile> | undefined
   const files = readEach(value, readMessageFile);
   return files === undefined || files.length > maxFilesPerMessage ? undefined : files;
 };
-
-const isDateTimeOrNull = (value: unknown): value is string | null =>
-  value === null || isDateTimeText(value);
 
 const isPositiveOrNull = (value: unknown): value is number | null =>
   value === null || isPositive(value);
@@ -2546,4 +2601,164 @@ export const readUnsentUploadsRemoved = (body: unknown): UnsentUploadsRemoved | 
   return isCountFrom0(removed) && isCountFrom0(remaining)
     ? { _tag: "UnsentUploadsRemoved", removed, remaining }
     : undefined;
+};
+
+/*
+ * Invite links and email invites (`Invites.ts`), for the owner and admins.
+ */
+
+/** A live invite: not revoked, not expired, not used up. Its link is never shown again. */
+export interface Invite {
+  readonly _tag: "Invite";
+  readonly id: string;
+  readonly role: GrantableRole;
+  /** ISO 8601. */
+  readonly createdAt: string;
+  /** ISO 8601: `inviteLifetimeDays` after `createdAt`. */
+  readonly expiresAt: string;
+  /** ISO 8601: when a guest link's access ends, or `null`. */
+  readonly guestAccessEndsAt: string | null;
+  readonly createdByName: string | null;
+  /** Made for one person from Slack's roster: single-use, and never regenerated. */
+  readonly forSlackPerson?: true;
+  /** The recipient's address when it was sent by email; missing or `null` for a copyable link. */
+  readonly email?: string | null;
+}
+
+/** An invite just made, with its whole `link`: the only time the server shows it. */
+export interface CreatedInvite extends Omit<Invite, "_tag"> {
+  readonly _tag: "CreatedInvite";
+  readonly link: string;
+}
+
+export interface InviteList {
+  readonly _tag: "InviteList";
+  /** Newest first. */
+  readonly invites: ReadonlyArray<Invite>;
+  /** Whether this server sends email invites; a server before them leaves it out. */
+  readonly emailEnabled?: boolean;
+}
+
+export interface EmailInviteFailure {
+  readonly email: string;
+  readonly message: string;
+}
+
+export interface EmailInvitesSent {
+  readonly _tag: "EmailInvitesSent";
+  readonly sent: ReadonlyArray<Invite>;
+  readonly alreadyMembers: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<EmailInviteFailure>;
+  /** The live invites after the call, newest first. */
+  readonly invites: ReadonlyArray<Invite>;
+}
+
+export interface InviteResent {
+  readonly _tag: "InviteResent";
+  /** The fresh email invite; the old one is revoked. */
+  readonly invite: Invite;
+  readonly invites: ReadonlyArray<Invite>;
+}
+
+const readInviteFields = (value: Record<string, unknown>) => {
+  const { id, role, createdAt, expiresAt, guestAccessEndsAt, createdByName } = value;
+  const { forSlackPerson, email } = value;
+  if (!isUuid(id) || !isGrantableRole(role) || !isStringOrNull(createdByName)) {
+    return undefined;
+  }
+  if (!isDateTimeText(createdAt) || !isDateTimeText(expiresAt)) {
+    return undefined;
+  }
+  if (!isDateTimeOrNull(guestAccessEndsAt) || !isAbsentOr(email, isStringOrNull)) {
+    return undefined;
+  }
+  if (forSlackPerson !== undefined && forSlackPerson !== true) {
+    return undefined;
+  }
+  return {
+    id,
+    role,
+    createdAt,
+    expiresAt,
+    guestAccessEndsAt,
+    createdByName,
+    ...(forSlackPerson === true ? { forSlackPerson: true as const } : {}),
+    ...(email === undefined ? {} : { email }),
+  };
+};
+
+export const readInvite = (value: unknown): Invite | undefined => {
+  if (!isRecord(value) || value["_tag"] !== "Invite") {
+    return undefined;
+  }
+  const fields = readInviteFields(value);
+  return fields === undefined ? undefined : { _tag: "Invite", ...fields };
+};
+
+const readInvites = (value: unknown) => readEach(value, readInvite);
+
+export const readCreatedInvite = (body: unknown): CreatedInvite | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "CreatedInvite" || typeof body["link"] !== "string") {
+    return undefined;
+  }
+  const fields = readInviteFields(body);
+  return fields === undefined
+    ? undefined
+    : { _tag: "CreatedInvite", ...fields, link: body["link"] };
+};
+
+export const readInviteList = (body: unknown): InviteList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "InviteList") {
+    return undefined;
+  }
+  const invites = readInvites(body["invites"]);
+  const { emailEnabled } = body;
+  if (invites === undefined || !isAbsentOr(emailEnabled, isBoolean)) {
+    return undefined;
+  }
+  return {
+    _tag: "InviteList",
+    invites,
+    ...(emailEnabled === undefined ? {} : { emailEnabled }),
+  };
+};
+
+const readEmailInviteFailure = (value: unknown): EmailInviteFailure | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { email, message } = value;
+  return typeof email === "string" && typeof message === "string" ? { email, message } : undefined;
+};
+
+export const readEmailInvitesSent = (body: unknown): EmailInvitesSent | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "EmailInvitesSent") {
+    return undefined;
+  }
+  const sent = readInvites(body["sent"]);
+  const alreadyMembers = readEach(body["alreadyMembers"], (item) =>
+    isStringValue(item) ? item : undefined,
+  );
+  const failed = readEach(body["failed"], readEmailInviteFailure);
+  const invites = readInvites(body["invites"]);
+  if (
+    sent === undefined ||
+    alreadyMembers === undefined ||
+    failed === undefined ||
+    invites === undefined
+  ) {
+    return undefined;
+  }
+  return { _tag: "EmailInvitesSent", sent, alreadyMembers, failed, invites };
+};
+
+export const readInviteResent = (body: unknown): InviteResent | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "InviteResent") {
+    return undefined;
+  }
+  const invite = readInvite(body["invite"]);
+  const invites = readInvites(body["invites"]);
+  return invite === undefined || invites === undefined
+    ? undefined
+    : { _tag: "InviteResent", invite, invites };
 };
