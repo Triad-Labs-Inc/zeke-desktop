@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type DatabaseStatus, HealthReport, SignInUnavailable } from "@zeke/shared";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import { createHash } from "node:crypto";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
@@ -21,6 +21,8 @@ import { Messages } from "../src/Messages.ts";
 import { Inbox } from "../src/Inbox.ts";
 import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
+import { Push } from "../src/Push.ts";
+import { PushDevices } from "../src/PushDevices.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Slack } from "../src/Slack.ts";
@@ -46,7 +48,13 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(MessageFiles, MessageFiles.unavailable),
       Effect.provideService(FileStore, FileStore.unavailable),
       Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
-      Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+      // One provide for the account's services: a pipe takes at most 20 steps.
+      Effect.provide(
+        Context.make(NotificationSettings, NotificationSettings.unavailable).pipe(
+          Context.add(PushDevices, PushDevices.unavailable),
+          Context.add(Push, Push.none),
+        ),
+      ),
       Effect.provideService(Inbox, Inbox.unavailable),
       Effect.provideService(Search, Search.unavailable),
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),

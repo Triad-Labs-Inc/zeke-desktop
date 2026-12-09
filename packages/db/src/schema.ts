@@ -27,6 +27,12 @@ import {
   customEmojiNameMaxLength,
   type SlackEmojiSkipReason,
 } from "@zeke/shared/customEmojiNames";
+import {
+  pushBundleIdMaxLength,
+  pushEnvironments,
+  pushPlatforms,
+  pushTokenMaxLength,
+} from "@zeke/shared/PushDevices";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
 import { slackDmRevokedReasons, slackDmSyncStates } from "@zeke/shared/slackDms";
 import { slackSharedInviteStatuses } from "@zeke/shared/slackSharedChannels";
@@ -841,6 +847,58 @@ export const notificationSettings = pgTable(
     check(
       "notification_settings_notify_about_check",
       sql`${table.notifyAbout} in ${valueList(notifyAboutValues)}`,
+    ),
+  ],
+);
+
+/**
+ * The phones that get one person's mobile pushes (`pushDevices.ts`). A
+ * device belongs to the account, not to a workspace, like
+ * `notification_settings`; deleting the user deletes its rows. A token
+ * names one app install on one gateway, so it is unique per platform and
+ * environment: registering it for another account moves the row to that
+ * account (a phone signed into someone else stops getting the first
+ * person's pushes). Each person keeps at most `maxPushDevicesPerUser`,
+ * the ones seen least recently pruned first (`(user_id, last_seen_at)`).
+ * The push consumer deletes a token the gateway says is dead.
+ */
+export const pushDevices = pgTable(
+  "push_devices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    platform: text("platform", { enum: pushPlatforms }).notNull(),
+    token: text("token").notNull(),
+    environment: text("environment", { enum: pushEnvironments }).notNull(),
+    bundleId: text("bundle_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("push_devices_platform_environment_token_key").on(
+      table.platform,
+      table.environment,
+      table.token,
+    ),
+    // One person's devices, newest first, for the pushes and the prune. It
+    // also serves the foreign key to `users` when a user is deleted.
+    index("push_devices_user_id_last_seen_at_idx").on(table.userId, table.lastSeenAt),
+    // The same lists as `pushPlatforms` and `pushEnvironments` in `@zeke/shared/PushDevices`.
+    check("push_devices_platform_check", sql`${table.platform} in ${valueList(pushPlatforms)}`),
+    check(
+      "push_devices_environment_check",
+      sql`${table.environment} in ${valueList(pushEnvironments)}`,
+    ),
+    check(
+      "push_devices_token_check",
+      sql`char_length(${table.token}) between 1 and ${sql.raw(String(pushTokenMaxLength))}`,
+    ),
+    check(
+      "push_devices_bundle_id_check",
+      sql`char_length(${table.bundleId}) between 1 and ${sql.raw(String(pushBundleIdMaxLength))}`,
     ),
   ],
 );

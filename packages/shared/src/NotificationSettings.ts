@@ -8,7 +8,8 @@ import { isUtcInstantText } from "./utcInstants.ts";
  * The notification settings the server keeps: the account's, one for all
  * its workspaces and computers, and each channel's own, per person. The
  * values and their words are in `notifySettings.ts`; what they decide is
- * the desktop app's (`notificationRules.ts`).
+ * `notificationRules.ts`, which the desktop app and the server's mobile
+ * pushes share.
  */
 
 /** The account's "Notify me about". */

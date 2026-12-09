@@ -303,6 +303,8 @@ describe("copying a linked Slack channel's history", () => {
               [at(2)],
             );
             team.recordedRooms.told.splice(0);
+            // The live one left its mobile push job; the waiting reply has none yet.
+            assert.strictEqual(team.pushJobs.splice(0).length, 1);
 
             const steps = yield* team.takeHistory();
             assert.isAbove(steps.length, 2);
@@ -395,6 +397,11 @@ describe("copying a linked Slack channel's history", () => {
               ),
             );
             assert.isTrue(told.some((command) => command.kind === "SlackChanged"));
+            // Mobile pushes likewise: the live reply's alone, never a copied message's.
+            assert.deepStrictEqual(
+              team.pushJobs.map((job) => job.messageId),
+              rows.filter((row) => row.text === "live reply").map((row) => row.id),
+            );
 
             // Read positions: Ada was at the latest, so copied history is not unread for her.
             const sequences = (session: TestSession) =>

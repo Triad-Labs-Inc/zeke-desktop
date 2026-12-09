@@ -978,6 +978,7 @@ export const sendSlackMessage = (
           parentShownChange,
           sent: {
             message: yield* readMessage(tx, scope, inserted.messageId),
+            inserted: true,
             latestSequence: sequence,
             latestPosition: inserted.position,
             conversationPeopleIds: null,

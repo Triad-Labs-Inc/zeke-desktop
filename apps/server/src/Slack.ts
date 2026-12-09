@@ -46,6 +46,7 @@ import { makeSlackSharedChannels } from "./slack/slackSharedChannels.ts";
 import { makeSlackSweepService } from "./slack/slackSweepService.ts";
 import { makeSlackTokenVault } from "./slack/slackTokenVault.ts";
 import type { SlackFromDatabaseOptions } from "./slack/slackTypes.ts";
+import { noPushWork } from "./push/pushJobs.ts";
 import { unavailableSlack } from "./slack/slackUnavailable.ts";
 import { tellCustomEmojiChanged } from "./tellRooms.ts";
 import { databaseFailures, runOn } from "./Workspaces.ts";
@@ -208,6 +209,7 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       botOn: withBot,
       rooms,
       enqueueFiles: options.work.enqueueSlackFiles,
+      enqueuePush: (options.push ?? noPushWork).enqueue,
       removeFiles,
       linkPreviews: options.linkPreviews,
       channelMadePrivate: (teamId, slackChannelId, eventTime) =>

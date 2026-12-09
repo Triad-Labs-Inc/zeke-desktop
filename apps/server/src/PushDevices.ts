@@ -1,0 +1,54 @@
+import { type Database, registerPushDevice, unregisterPushDevice } from "@zeke/db";
+import type { PushEnvironment, PushPlatform, WorkspacesUnavailable } from "@zeke/shared";
+import { Context, Effect } from "effect";
+import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
+
+/**
+ * The signed-in person's push devices, for the routes in
+ * `push/pushRoutes.ts` after sign-in: the user id is always the session's.
+ * `Server.ts` picks the implementation, and tests provide their own. A
+ * failed query is logged only by its category (`databaseFailures`), never
+ * with a token.
+ */
+export class PushDevices extends Context.Service<
+  PushDevices,
+  {
+    /** Registers the device for `userId`, moving it from any other account. */
+    readonly register: (
+      userId: string,
+      input: {
+        readonly platform: PushPlatform;
+        readonly token: string;
+        readonly environment: PushEnvironment;
+        readonly bundleId: string;
+      },
+    ) => Effect.Effect<void, WorkspacesUnavailable>;
+
+    /** Removes `userId`'s own device; whether there was one. */
+    readonly unregister: (
+      userId: string,
+      input: {
+        readonly platform: PushPlatform;
+        readonly token: string;
+        readonly environment: PushEnvironment;
+      },
+    ) => Effect.Effect<boolean, WorkspacesUnavailable>;
+  }
+>()("@zeke/server/PushDevices") {
+  /** For a server without a database: every call answers 503. */
+  static readonly unavailable = PushDevices.of({
+    register: () => Effect.fail(workspacesUnavailable),
+    unregister: () => Effect.fail(workspacesUnavailable),
+  });
+
+  /** For a server with a database. */
+  static readonly fromDatabase = (database: Database["Service"]) => {
+    const run = runOn(database);
+    return PushDevices.of({
+      register: (userId, input) =>
+        run(registerPushDevice(userId, input)).pipe(Effect.catchTags(databaseFailures)),
+      unregister: (userId, input) =>
+        run(unregisterPushDevice(userId, input)).pipe(Effect.catchTags(databaseFailures)),
+    });
+  };
+}

@@ -29,6 +29,7 @@ import {
   messageFiles,
   messageMentions,
   messages,
+  pushDevices,
   slackAccounts,
   slackChannelReads,
   slackChannels,
@@ -187,6 +188,24 @@ export const deleteWorkspacesOfUserForTests = (
 
 /** Entries past which a channel's deletion needs fresh statistics. */
 const longChannelForCleanUp = 1_000;
+
+/** `userId`'s push devices, seen most recently first: the routes answer no list. */
+export const pushDevicesForTests = (userId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: pushDevices.id,
+        platform: pushDevices.platform,
+        token: pushDevices.token,
+        environment: pushDevices.environment,
+        bundleId: pushDevices.bundleId,
+      })
+      .from(pushDevices)
+      .where(eq(pushDevices.userId, userId))
+      .orderBy(sql`${pushDevices.lastSeenAt} desc`, sql`${pushDevices.id} desc`)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
 
 /**
  * Adds `userId` to a workspace with `role`, and for a guest an optional

@@ -130,6 +130,12 @@ export class ConversationPersonGone extends Schema.TaggedError<
 /** What {@link sendMessage} answers. */
 export interface SentMessage {
   readonly message: ChannelMessage;
+  /**
+   * Whether this call newly inserted the message row (`false` when an
+   * idempotent retry returned an already-saved row for the same
+   * `clientMessageId`).
+   */
+  readonly inserted: boolean;
   /** The channel's latest sequence, read in the same transaction. */
   readonly latestSequence: number;
   /**
@@ -364,6 +370,7 @@ export const sendMessage = (
           const latest = yield* readLatestSequenceAndPosition(tx, access);
           return {
             message: yield* toChannelMessage(tx, access, saved),
+            inserted: false,
             latestSequence: latest.latestSequence,
             latestPosition: latest.latestPosition,
             conversationPeopleIds,
@@ -421,6 +428,7 @@ export const sendMessage = (
             : undefined;
         const sent: SentMessage = {
           message: yield* readMessage(tx, access, inserted.messageId),
+          inserted: true,
           latestSequence: sequence,
           // Taken under the channel's lock past the largest: the latest.
           latestPosition: inserted.position,

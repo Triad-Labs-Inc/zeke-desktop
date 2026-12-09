@@ -1,0 +1,563 @@
+import {
+  type NotificationMentions,
+  type NotifyPlace,
+  type NotifyRule,
+  shouldNotifyForMessage,
+  shouldNotifyForReaction,
+} from "@zeke/shared/notificationRules";
+import {
+  defaultNotificationSettings,
+  isNotificationsPaused,
+  type NotificationSettingsValues,
+} from "@zeke/shared/notifySettings";
+import type { PushEnvironment, PushPlatform } from "@zeke/shared/PushDevices";
+import { and, desc, eq, exists, inArray, notInArray, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  toDatabaseError,
+} from "./Database.ts";
+import { decodeMentionPeople, slackMentionPeopleOf } from "./messageRowParts.ts";
+import {
+  channelMembers,
+  channels,
+  messageMentions,
+  messageReactions,
+  messages,
+  notificationSettings,
+  pushDevices,
+  slackPeople,
+  type StoredMentions,
+  users,
+  workspaceMembers,
+  workspaces,
+} from "./schema.ts";
+import { activeMember, peopleKey, uuidShape } from "./workspaces.ts";
+
+/**
+ * The phones that get mobile pushes (`push_devices`), and who among them a
+ * message or a reaction notifies.
+ *
+ * A device belongs to the signed-in account, never to a workspace:
+ * registering and unregistering take the person's user id from the
+ * session, as `notificationSettings.ts` does, so nobody else's id reaches
+ * them. {@link deletePushDeviceByToken} and the two reads of recipients act
+ * for nobody: the server's push consumer calls them with ids its own
+ * routes put on its queue after a committed write, and they read every
+ * membership, setting and device from our rows again, so someone removed
+ * from the channel, a guest whose end date passed, or a message deleted
+ * since gets no push. What decides is `@zeke/shared/notificationRules`,
+ * the desktop app's own rule.
+ */
+
+/** The most devices one person keeps; registering past it prunes the ones seen least recently. */
+export const maxPushDevicesPerUser = 20;
+
+/** A device as the push consumer sends to it. The token is a secret of the phone: never log it. */
+export interface PushDeviceTarget {
+  readonly id: string;
+  readonly platform: PushPlatform;
+  readonly token: string;
+  readonly environment: PushEnvironment;
+  readonly bundleId: string;
+}
+
+/**
+ * Registers `token` for `userId`, in one transaction under the person's
+ * `users` row lock, so two registrations of theirs at once never keep more
+ * than {@link maxPushDevicesPerUser}: the upsert moves a token another
+ * account held to this one (a phone signed into a new account), and marks
+ * it seen now; then the person's devices past the newest
+ * {@link maxPushDevicesPerUser} by `last_seen_at` go.
+ */
+export const registerPushDevice = (
+  userId: string,
+  input: {
+    readonly platform: PushPlatform;
+    readonly token: string;
+    readonly environment: PushEnvironment;
+    readonly bundleId: string;
+  },
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, userId))
+          .for("no key update");
+        yield* tx
+          .insert(pushDevices)
+          .values({ userId, ...input })
+          .onConflictDoUpdate({
+            target: [pushDevices.platform, pushDevices.environment, pushDevices.token],
+            set: {
+              userId,
+              bundleId: input.bundleId,
+              updatedAt: sql`now()`,
+              lastSeenAt: sql`now()`,
+            },
+          });
+        const kept = tx
+          .select({ id: pushDevices.id })
+          .from(pushDevices)
+          .where(eq(pushDevices.userId, userId))
+          .orderBy(desc(pushDevices.lastSeenAt), desc(pushDevices.id))
+          .limit(maxPushDevicesPerUser);
+        yield* tx
+          .delete(pushDevices)
+          .where(and(eq(pushDevices.userId, userId), notInArray(pushDevices.id, kept)));
+      }).pipe(Effect.mapError(toDatabaseError)),
+    );
+  }).pipe(Effect.withSpan("registerPushDevice"));
+
+/** Removes `userId`'s own device with `token`; whether there was one. Another person's stays. */
+export const unregisterPushDevice = (
+  userId: string,
+  input: {
+    readonly platform: PushPlatform;
+    readonly token: string;
+    readonly environment: PushEnvironment;
+  },
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const removed = yield* drizzle
+      .delete(pushDevices)
+      .where(
+        and(
+          eq(pushDevices.userId, userId),
+          eq(pushDevices.platform, input.platform),
+          eq(pushDevices.environment, input.environment),
+          eq(pushDevices.token, input.token),
+        ),
+      )
+      .returning({ id: pushDevices.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return removed.length > 0;
+  }).pipe(Effect.withSpan("unregisterPushDevice"));
+
+/**
+ * Removes the device with `token`, whoever's it is: for the push consumer
+ * alone, when the gateway answers that the token is dead. Whether there
+ * was one.
+ */
+export const deletePushDeviceByToken = (input: {
+  readonly platform: PushPlatform;
+  readonly environment: PushEnvironment;
+  readonly token: string;
+}): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const removed = yield* drizzle
+      .delete(pushDevices)
+      .where(
+        and(
+          eq(pushDevices.platform, input.platform),
+          eq(pushDevices.environment, input.environment),
+          eq(pushDevices.token, input.token),
+        ),
+      )
+      .returning({ id: pushDevices.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return removed.length > 0;
+  }).pipe(Effect.withSpan("deletePushDeviceByToken"));
+
+/** What a push says of a message, and where its tap goes. Its text is never logged. */
+export interface PushMessage {
+  readonly workspaceId: string;
+  readonly workspaceName: string;
+  readonly channelId: string;
+  /** `null` for a conversation. */
+  readonly channelName: string | null;
+  readonly isConversation: boolean;
+  readonly messageId: string;
+  /** Its thread's parent for a reply, else `null`. */
+  readonly parentMessageId: string | null;
+  /** Whether it shows in the main list (not a plain reply). */
+  readonly inMainList: boolean;
+  /** `null` for an account deleted since, or a person only in Slack. */
+  readonly authorUserId: string | null;
+  /** The author's name now: their account's, or their Slack name; `null` when neither is known. */
+  readonly authorName: string | null;
+  readonly text: string;
+  /** What it mentions, with the names now, as a page reads them; `null` with none. */
+  readonly mentions: NotificationMentions | null;
+}
+
+/** One person a push goes to, with their own settings for its words and sound. */
+export interface PushRecipient {
+  readonly userId: string;
+  readonly mentionsRecipient: boolean;
+  readonly showMessage: boolean;
+  readonly playSound: boolean;
+  /** Their devices, seen most recently first. */
+  readonly devices: ReadonlyArray<PushDeviceTarget>;
+}
+
+/** Where `message` was written as seen by `recipientUserId`, for the shared notification rules. */
+const notifyPlaceOf = (
+  message: Pick<PushMessage, "isConversation" | "channelName">,
+  conversationPeopleKey: string | null,
+  recipientUserId: string,
+): NotifyPlace =>
+  message.isConversation
+    ? {
+        kind: "conversation",
+        isNotes:
+          conversationPeopleKey !== null && conversationPeopleKey === peopleKey([recipientUserId]),
+      }
+    : { kind: "channel", name: message.channelName ?? "" };
+
+/** The message `input` names, as a push reads it, with Postgres' clock; `undefined` when gone. */
+const readPushMessage = (
+  input: { readonly workspaceId: string; readonly channelId: string; readonly messageId: string },
+  reaction?: { readonly reactorUserId: string; readonly emoji: string },
+) =>
+  Effect.gen(function* () {
+    if (![input.workspaceId, input.channelId, input.messageId].every((id) => uuidShape.test(id))) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        kind: messages.kind,
+        deletedAt: messages.deletedAt,
+        copiedFromSlack: messages.copiedFromSlack,
+        authorUserId: messages.authorUserId,
+        text: messages.text,
+        parentMessageId: messages.parentMessageId,
+        alsoInChannel: messages.alsoInChannel,
+        mentions: messages.mentions,
+        channelKind: channels.kind,
+        channelName: channels.name,
+        peopleKey: channels.peopleKey,
+        workspaceName: workspaces.name,
+        authorName: users.name,
+        slackAuthorName: slackPeople.name,
+        slackAuthorKind: slackPeople.kind,
+        mentionPeople: sql<unknown>`case when ${messages.mentions} is null then null else (
+          select coalesce(
+            json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
+              order by named.position),
+            '[]'::json)
+          from jsonb_array_elements_text(${messages.mentions} -> 'userIds')
+            with ordinality as named(user_id, position)
+          join ${users} as mentioned on mentioned.id = named.user_id
+        ) end`,
+        slackMentionPeople: slackMentionPeopleOf(messages.mentions, input.workspaceId),
+        nowMs: sql<number>`(extract(epoch from now()) * 1000)::float8`.mapWith(Number),
+        reactorName:
+          reaction === undefined
+            ? sql<string | null>`null`
+            : sql<
+                string | null
+              >`(select reactor.name from ${users} as reactor where reactor.id = ${reaction.reactorUserId})`,
+        reacted:
+          reaction === undefined
+            ? sql<boolean>`false`
+            : sql<boolean>`exists (
+                select 1 from ${messageReactions} as reacted
+                where reacted.message_id = ${messages.id}
+                  and reacted.emoji = ${reaction.emoji}
+                  and reacted.user_id = ${reaction.reactorUserId}
+              )`,
+      })
+      .from(messages)
+      .innerJoin(
+        channels,
+        and(eq(channels.id, messages.channelId), eq(channels.workspaceId, messages.workspaceId)),
+      )
+      .innerJoin(workspaces, eq(workspaces.id, messages.workspaceId))
+      .leftJoin(users, eq(users.id, messages.authorUserId))
+      .leftJoin(slackPeople, eq(slackPeople.id, messages.slackAuthorId))
+      .where(
+        and(
+          eq(messages.id, input.messageId),
+          eq(messages.channelId, input.channelId),
+          eq(messages.workspaceId, input.workspaceId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    // A history line, a deleted message and Slack's copied history never push.
+    if (row === undefined || row.kind !== "text" || row.deletedAt !== null || row.copiedFromSlack) {
+      return undefined;
+    }
+    const stored: StoredMentions | null = row.mentions;
+    const slackNamed =
+      row.slackMentionPeople === null ? [] : decodeMentionPeople(row.slackMentionPeople);
+    const isConversation = row.channelKind === "conversation";
+    const message: PushMessage = {
+      workspaceId: input.workspaceId,
+      workspaceName: row.workspaceName,
+      channelId: input.channelId,
+      channelName: row.channelName,
+      isConversation,
+      messageId: input.messageId,
+      parentMessageId: row.parentMessageId,
+      inMainList: row.parentMessageId === null || row.alsoInChannel,
+      authorUserId: row.authorUserId,
+      authorName: row.authorName ?? slackAuthorNameOf(row.slackAuthorName, row.slackAuthorKind),
+      text: row.text,
+      mentions:
+        stored === null
+          ? null
+          : {
+              people: [...decodeMentionPeople(row.mentionPeople ?? []), ...slackNamed],
+              channel: stored.channel,
+              here: stored.here,
+            },
+    };
+    return {
+      message,
+      peopleKey: row.peopleKey,
+      nowMs: row.nowMs,
+      reactorName: row.reactorName,
+      reacted: row.reacted,
+    };
+  });
+
+/** A Slack author's name as the desktop app shows it (`slackAuthorNameOf` there). */
+const slackAuthorNameOf = (name: string | null, kind: "person" | "app" | null) => {
+  if (name === null || kind === null) {
+    return null;
+  }
+  return name.trim() !== "" ? name : kind === "app" ? "Slack app" : "Slack user";
+};
+
+/**
+ * The people of the channel who may hear of `messageId` on a phone, with
+ * their settings and their mention row of it: an active member of the
+ * workspace, in the channel, with at least one device. `onlyUserId` reads
+ * one person alone.
+ */
+const readCandidates = (
+  input: { readonly workspaceId: string; readonly channelId: string; readonly messageId: string },
+  onlyUserId?: string,
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const hasDevice = exists(
+      drizzle
+        .select({ id: pushDevices.id })
+        .from(pushDevices)
+        .where(eq(pushDevices.userId, channelMembers.userId)),
+    );
+    return yield* drizzle
+      .select({
+        userId: channelMembers.userId,
+        channelNotify: channelMembers.notify,
+        notifyAbout: notificationSettings.notifyAbout,
+        showMessage: notificationSettings.showMessage,
+        playSound: notificationSettings.playSound,
+        notifyReactions: notificationSettings.notifyReactions,
+        pausedUntil: notificationSettings.pausedUntil,
+        mentioned: sql<boolean>`${messageMentions.messageId} is not null`,
+      })
+      .from(channelMembers)
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
+          eq(workspaceMembers.userId, channelMembers.userId),
+          activeMember,
+        ),
+      )
+      .leftJoin(notificationSettings, eq(notificationSettings.userId, channelMembers.userId))
+      .leftJoin(
+        messageMentions,
+        and(
+          eq(messageMentions.messageId, input.messageId),
+          eq(messageMentions.userId, channelMembers.userId),
+        ),
+      )
+      .where(
+        and(
+          eq(channelMembers.workspaceId, input.workspaceId),
+          eq(channelMembers.channelId, input.channelId),
+          onlyUserId === undefined ? undefined : eq(channelMembers.userId, onlyUserId),
+          hasDevice,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+type Candidate = Effect.Success<ReturnType<typeof readCandidates>>[number];
+
+/** A candidate's account settings: the defaults with no row. */
+const settingsOf = (candidate: Candidate): NotificationSettingsValues =>
+  candidate.notifyAbout === null
+    ? defaultNotificationSettings
+    : {
+        notifyAbout: candidate.notifyAbout,
+        showMessage: candidate.showMessage ?? defaultNotificationSettings.showMessage,
+        playSound: candidate.playSound ?? defaultNotificationSettings.playSound,
+        notifyReactions: candidate.notifyReactions ?? defaultNotificationSettings.notifyReactions,
+        pausedUntil: candidate.pausedUntil === null ? null : candidate.pausedUntil.toISOString(),
+      };
+
+/** A candidate's {@link NotifyRule} at `nowMs`, Postgres' clock. */
+const ruleOf = (candidate: Candidate, nowMs: number): NotifyRule => {
+  const settings = settingsOf(candidate);
+  return {
+    notifyAbout: settings.notifyAbout,
+    channel: candidate.channelNotify,
+    reactions: settings.notifyReactions,
+    paused: isNotificationsPaused(settings.pausedUntil, nowMs),
+  };
+};
+
+/** The devices of `userIds`, each person's seen most recently first. */
+const readDevices = (userIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (userIds.length === 0) {
+      return new Map<string, Array<PushDeviceTarget>>();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        id: pushDevices.id,
+        userId: pushDevices.userId,
+        platform: pushDevices.platform,
+        token: pushDevices.token,
+        environment: pushDevices.environment,
+        bundleId: pushDevices.bundleId,
+      })
+      .from(pushDevices)
+      .where(inArray(pushDevices.userId, [...userIds]))
+      .orderBy(desc(pushDevices.lastSeenAt), desc(pushDevices.id))
+      .pipe(Effect.mapError(toDatabaseError));
+    const byUser = new Map<string, Array<PushDeviceTarget>>();
+    for (const { userId, ...device } of rows) {
+      const list = byUser.get(userId) ?? [];
+      list.push(device);
+      byUser.set(userId, list);
+    }
+    return byUser;
+  });
+
+/** `candidates` as recipients with their devices; one without a device left now is left out. */
+const withDevices = (candidates: ReadonlyArray<Candidate>) =>
+  Effect.gen(function* () {
+    const devices = yield* readDevices(candidates.map((candidate) => candidate.userId));
+    const recipients: Array<PushRecipient> = [];
+    for (const candidate of candidates) {
+      const own = devices.get(candidate.userId) ?? [];
+      if (own.length === 0) {
+        continue;
+      }
+      const settings = settingsOf(candidate);
+      recipients.push({
+        userId: candidate.userId,
+        mentionsRecipient: candidate.mentioned,
+        showMessage: settings.showMessage,
+        playSound: settings.playSound,
+        devices: own,
+      });
+    }
+    return recipients;
+  });
+
+/**
+ * Who a new message notifies on a phone, by `shouldNotifyForMessage` with
+ * each person's settings read now: `undefined` for a message gone,
+ * deleted, a history line or copied from Slack's history (a copy never
+ * pushes), else the message and its recipients (maybe none).
+ */
+export const listPushRecipientsForMessage = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly messageId: string;
+}): Effect.Effect<
+  { readonly message: PushMessage; readonly recipients: ReadonlyArray<PushRecipient> } | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const read = yield* readPushMessage(input);
+    if (read === undefined) {
+      return undefined;
+    }
+    const { message } = read;
+    const candidates = (yield* readCandidates(input)).filter((candidate) =>
+      shouldNotifyForMessage({
+        rule: ruleOf(candidate, read.nowMs),
+        recipientUserId: candidate.userId,
+        authorUserId: message.authorUserId,
+        place: notifyPlaceOf(message, read.peopleKey, candidate.userId),
+        inMainList: message.inMainList,
+        isHistoryLine: false,
+        mentionsRecipient: candidate.mentioned,
+      }),
+    );
+    return { message, recipients: yield* withDevices(candidates) };
+  }).pipe(Effect.withSpan("listPushRecipientsForMessage"));
+
+/**
+ * Who `reactorUserId`'s `emoji` on a message notifies on a phone: its
+ * author alone, by `shouldNotifyForReaction` with their settings read
+ * now, while the reaction is still there and they are still an active
+ * member in the channel with a device. `undefined` when nobody is.
+ */
+export const listPushRecipientsForReaction = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly reactorUserId: string;
+  readonly emoji: string;
+}): Effect.Effect<
+  | {
+      readonly message: PushMessage;
+      readonly reactorUserId: string;
+      readonly reactorName: string | null;
+      readonly emoji: string;
+      readonly recipient: PushRecipient;
+    }
+  | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const read = yield* readPushMessage(input, {
+      reactorUserId: input.reactorUserId,
+      emoji: input.emoji,
+    });
+    if (read === undefined || !read.reacted) {
+      return undefined;
+    }
+    const { message } = read;
+    const authorUserId = message.authorUserId;
+    if (authorUserId === null || authorUserId === input.reactorUserId) {
+      return undefined;
+    }
+    const [author] = yield* readCandidates(input, authorUserId);
+    if (
+      author === undefined ||
+      !shouldNotifyForReaction({
+        rule: ruleOf(author, read.nowMs),
+        recipientUserId: author.userId,
+        authorUserId,
+        reactorUserId: input.reactorUserId,
+        place: notifyPlaceOf(message, read.peopleKey, author.userId),
+        isHistoryLine: false,
+      })
+    ) {
+      return undefined;
+    }
+    const [recipient] = yield* withDevices([author]);
+    if (recipient === undefined) {
+      return undefined;
+    }
+    return {
+      message,
+      reactorUserId: input.reactorUserId,
+      reactorName: read.reactorName,
+      emoji: input.emoji,
+      recipient,
+    };
+  }).pipe(Effect.withSpan("listPushRecipientsForReaction"));

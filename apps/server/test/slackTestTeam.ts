@@ -8,7 +8,7 @@ import {
   workspaceSlackConnectPath,
 } from "@zeke/shared";
 import type { SlackReadMarkKey } from "@zeke/db";
-import { Duration, Effect, Logger } from "effect";
+import { Context, Duration, Effect, Logger } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
@@ -26,6 +26,8 @@ import { Messages } from "../src/Messages.ts";
 import { Inbox } from "../src/Inbox.ts";
 import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
+import { Push } from "../src/Push.ts";
+import { PushDevices } from "../src/PushDevices.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
@@ -218,6 +220,7 @@ export const withSlackTeam = <A, E>(
             enqueueDmPromotion: (targets) =>
               Effect.sync(() => void dmPromotionsQueued.push(...targets)),
           },
+          push: team.pushWork.work,
           fileStore: files.store,
           ...(options.history === undefined ? {} : { history: options.history }),
           ...(options.fileCopy === undefined ? {} : { fileCopy: options.fileCopy }),
@@ -276,7 +279,13 @@ export const withSlackTeam = <A, E>(
                   sweepOnly: [team.workspaceId],
                 }),
               ),
-              Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+              // One provide for the account's services: a pipe takes at most 20 steps.
+              Effect.provide(
+                Context.make(NotificationSettings, NotificationSettings.unavailable).pipe(
+                  Context.add(PushDevices, PushDevices.unavailable),
+                  Context.add(Push, Push.none),
+                ),
+              ),
               Effect.provideService(Inbox, Inbox.unavailable),
               Effect.provideService(Search, Search.unavailable),
               Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
