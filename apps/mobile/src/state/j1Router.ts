@@ -146,6 +146,7 @@ export const screenOfSegments = (segments: ReadonlyArray<string>): J1Screen | un
     case "(tabs)":
     case "channel":
     case "notification-settings":
+    case "search":
       return "workspace";
     default:
       return undefined;

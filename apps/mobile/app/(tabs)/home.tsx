@@ -27,6 +27,7 @@ import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { LiveBanner } from "../../src/ui/LiveBanner.tsx";
 import { UnreadMarks } from "../../src/ui/Marks.tsx";
+import { SearchButton } from "../../src/ui/SearchButton.tsx";
 import { SegmentedControl } from "../../src/ui/SegmentedControl.tsx";
 import { SidebarRowView } from "../../src/ui/SidebarRowView.tsx";
 
@@ -78,6 +79,7 @@ export default function Home() {
           </AppText>
           <AppText color="secondary">⌄</AppText>
         </Pressable>
+        <SearchButton />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="View options"

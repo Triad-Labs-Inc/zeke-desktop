@@ -2,6 +2,7 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useChatServices } from "./AppSessionProvider.tsx";
 import { createChannelController } from "./channelController.ts";
+import { createSearchController } from "./searchController.ts";
 import { createThreadController } from "./threadController.ts";
 import { createThreadsController } from "./threadsController.ts";
 
@@ -48,4 +49,16 @@ export const useThreadsList = () => {
   }, [controller]);
   const threads = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { threads, actions: controller };
+};
+
+/** The Search screen's controller: fresh for each Search screen, reset with the workspace. */
+export const useWorkspaceSearch = () => {
+  const services = useChatServices();
+  const [controller] = useState(() => createSearchController(services));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  const search = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { search, actions: controller };
 };

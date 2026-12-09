@@ -1,9 +1,16 @@
 import { inboxItemKinds, inboxReactorsNamed } from "@zeke/shared/inboxFilters";
+import { type FileKind, fileKinds } from "@zeke/shared/messageFileRules";
 import {
   type ChannelNotify,
   channelNotifyValues,
   notifyAboutValues,
 } from "@zeke/shared/notifySettings";
+import {
+  type SearchFileType,
+  type SearchTab,
+  searchFileTypes,
+  searchTabs,
+} from "@zeke/shared/searchQuery";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { uuidPattern } from "@zeke/shared/uuids";
@@ -13,7 +20,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
  * checks. The server writes them from the Effect Schemas in `@zeke/shared`
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
  * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
- * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`), which the app
+ * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -2055,4 +2062,229 @@ export const readServerNotificationSettings = (
     }
   }
   return { settings, extra };
+};
+
+/*
+ * Workspace search (`Search.ts`): one page of one tab's hits. As above,
+ * each check refuses a value of the wrong type and ignores fields the app
+ * does not read; a hit of a kind this app does not know refuses the page,
+ * as the Schema's union does.
+ */
+
+/** Where a page of results continues: hand back the page's `nextCursor` unchanged. */
+export interface SearchCursor {
+  readonly key: string;
+  readonly id: string;
+  readonly rank: string | null;
+}
+
+/** Where a message or file hit is (`placeFields` in `Threads.ts`). */
+type SearchPlace = Pick<
+  FollowedThreadItem,
+  "channelId" | "channelKind" | "channelName" | "channelVisibility" | "people" | "slackPeople"
+>;
+
+export interface SearchMessageHit extends SearchPlace {
+  readonly _tag: "SearchMessageHit";
+  readonly messageId: string;
+  readonly sequence: number;
+  /** Its thread's parent for a reply, else `null`. */
+  readonly parentMessageId: string | null;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly excerpt: string;
+  readonly excerptCutBefore: boolean;
+  readonly excerptCut: boolean;
+  readonly createdAt: string;
+  readonly replyCount: number;
+  readonly fileCount: number;
+  readonly hasLink: boolean;
+}
+
+export interface SearchFileHit extends SearchPlace {
+  readonly _tag: "SearchFileHit";
+  readonly fileId: string;
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly parentMessageId: string | null;
+  readonly name: string;
+  readonly kind: FileKind | null;
+  readonly media: string | null;
+  readonly fileType: SearchFileType;
+  readonly size: number;
+  readonly hasPreview: boolean;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly createdAt: string;
+}
+
+export interface SearchChannelHit {
+  readonly _tag: "SearchChannelHit";
+  readonly channelId: string;
+  readonly name: string;
+  readonly visibility: "public" | "private";
+  readonly isGeneral: boolean;
+  readonly isMember: boolean;
+  readonly memberCount: number;
+  readonly createdAt: string;
+}
+
+export interface SearchPersonHit {
+  readonly _tag: "SearchPersonHit";
+  readonly userId: string;
+  readonly name: string;
+  readonly image: string | null;
+  readonly role: WorkspaceRole;
+  readonly isSelf: boolean;
+}
+
+export type SearchHit = SearchMessageHit | SearchFileHit | SearchChannelHit | SearchPersonHit;
+
+export interface SearchResults {
+  readonly _tag: "SearchResults";
+  readonly tab: SearchTab;
+  readonly hits: ReadonlyArray<SearchHit>;
+  /** Where the next page starts; `null` on the last. */
+  readonly nextCursor: SearchCursor | null;
+}
+
+const isSearchTabValue = (value: unknown): value is SearchTab =>
+  searchTabs.some((tab) => tab === value);
+
+const isSearchFileTypeValue = (value: unknown): value is SearchFileType =>
+  searchFileTypes.some((fileType) => fileType === value);
+
+const isFileKindOrNull = (value: unknown): value is FileKind | null =>
+  value === null || fileKinds.some((kind) => kind === value);
+
+const isUuidOrNull = (value: unknown): value is string | null => value === null || isUuid(value);
+
+/** The fields a message hit and a file hit share: their message's place, author and time. */
+const readSearchMessageFields = (value: Record<string, unknown>) => {
+  const place = readThreadPlace(value);
+  const author = readMessageAuthor(value["author"]);
+  const slackAuthor = readSlackAuthor(value["slackAuthor"]);
+  const { messageId, sequence, parentMessageId, createdAt } = value;
+  if (place === undefined || author === undefined || slackAuthor === undefined) {
+    return undefined;
+  }
+  if (!isUuid(messageId) || !isPositive(sequence) || !isUuidOrNull(parentMessageId)) {
+    return undefined;
+  }
+  return isDateTimeText(createdAt)
+    ? { ...place, messageId, sequence, parentMessageId, author, slackAuthor, createdAt }
+    : undefined;
+};
+
+const readSearchMessageHit = (value: Record<string, unknown>): SearchMessageHit | undefined => {
+  const fields = readSearchMessageFields(value);
+  const { excerpt, excerptCutBefore, excerptCut, replyCount, fileCount, hasLink } = value;
+  if (fields === undefined || typeof excerpt !== "string") {
+    return undefined;
+  }
+  if (!isBoolean(excerptCutBefore) || !isBoolean(excerptCut) || !isBoolean(hasLink)) {
+    return undefined;
+  }
+  return isCountFrom0(replyCount) && isCountFrom0(fileCount)
+    ? {
+        _tag: "SearchMessageHit",
+        ...fields,
+        excerpt,
+        excerptCutBefore,
+        excerptCut,
+        replyCount,
+        fileCount,
+        hasLink,
+      }
+    : undefined;
+};
+
+const readSearchFileHit = (value: Record<string, unknown>): SearchFileHit | undefined => {
+  const fields = readSearchMessageFields(value);
+  const { fileId, name, kind, media, fileType, size, hasPreview } = value;
+  if (fields === undefined || !isUuid(fileId) || typeof name !== "string") {
+    return undefined;
+  }
+  if (!isFileKindOrNull(kind) || !isStringOrNull(media) || !isSearchFileTypeValue(fileType)) {
+    return undefined;
+  }
+  return isPositive(size) && isBoolean(hasPreview)
+    ? { _tag: "SearchFileHit", ...fields, fileId, name, kind, media, fileType, size, hasPreview }
+    : undefined;
+};
+
+const readSearchChannelHit = (value: Record<string, unknown>): SearchChannelHit | undefined => {
+  const { channelId, name, visibility, isGeneral, isMember, memberCount, createdAt } = value;
+  if (!isUuid(channelId) || typeof name !== "string") {
+    return undefined;
+  }
+  if ((visibility !== "public" && visibility !== "private") || !isBoolean(isGeneral)) {
+    return undefined;
+  }
+  return isBoolean(isMember) && isCountFrom0(memberCount) && isDateTimeText(createdAt)
+    ? {
+        _tag: "SearchChannelHit",
+        channelId,
+        name,
+        visibility,
+        isGeneral,
+        isMember,
+        memberCount,
+        createdAt,
+      }
+    : undefined;
+};
+
+const readSearchPersonHit = (value: Record<string, unknown>): SearchPersonHit | undefined => {
+  const { userId, name, image, role, isSelf } = value;
+  if (typeof userId !== "string" || typeof name !== "string" || !isStringOrNull(image)) {
+    return undefined;
+  }
+  return isWorkspaceRole(role) && isBoolean(isSelf)
+    ? { _tag: "SearchPersonHit", userId, name, image, role, isSelf }
+    : undefined;
+};
+
+export const readSearchHit = (value: unknown): SearchHit | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  switch (value["_tag"]) {
+    case "SearchMessageHit":
+      return readSearchMessageHit(value);
+    case "SearchFileHit":
+      return readSearchFileHit(value);
+    case "SearchChannelHit":
+      return readSearchChannelHit(value);
+    case "SearchPersonHit":
+      return readSearchPersonHit(value);
+    default:
+      return undefined;
+  }
+};
+
+const readSearchCursor = (value: unknown): SearchCursor | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { key, id, rank } = value;
+  return typeof key === "string" && typeof id === "string" && isStringOrNull(rank)
+    ? { key, id, rank }
+    : undefined;
+};
+
+export const readSearchResults = (body: unknown): SearchResults | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SearchResults") {
+    return undefined;
+  }
+  const { tab } = body;
+  const hits = readEach(body["hits"], readSearchHit);
+  const nextCursor = readSearchCursor(body["nextCursor"]);
+  if (!isSearchTabValue(tab) || hits === undefined || nextCursor === undefined) {
+    return undefined;
+  }
+  return { _tag: "SearchResults", tab, hits, nextCursor };
 };

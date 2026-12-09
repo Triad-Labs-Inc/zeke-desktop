@@ -100,11 +100,19 @@ import {
   UnregisterPushDeviceRequest,
   pushDevicesPath,
   mobileBundleIds,
+  SearchResults as SharedSearchResults,
+  WorkspaceSearchOptions as SharedWorkspaceSearchOptions,
+  workspaceSearchPath,
 } from "@zeke/shared";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { apiPaths, createApiClient, liveSocketUrl } from "../src/lib/apiClient.ts";
+import {
+  apiPaths,
+  createApiClient,
+  liveSocketUrl,
+  type WorkspaceSearchOptions,
+} from "../src/lib/apiClient.ts";
 import { quickReactions } from "../src/lib/messageModel.ts";
 import { saveRequestOf } from "../src/lib/notificationSettingsModel.ts";
 import {
@@ -196,11 +204,15 @@ import {
   readServerNotificationSettings,
   readTagOnly,
   type TagOnly,
+  readSearchResults,
+  type SearchResults,
 } from "../src/lib/wire.ts";
 import { workspaceNameProblem } from "../src/lib/workspaceName.ts";
-import { messageBody } from "./chatSamples.ts";
-import { acmeWorkspace, fakeFetch, json } from "./fakes.ts";
+import { messageBody, uuidOf } from "./chatSamples.ts";
+import { acmeWorkspace, fakeFetch, json, noWait } from "./fakes.ts";
 import { generalChannel, groupConversation, slackDm } from "./shellSamples.ts";
+import { searchPlanOf } from "../src/lib/searchModel.ts";
+import { parseSearchQuery } from "@zeke/shared/searchQuery";
 
 /**
  * The app reads the server's answers without bundling Effect, so its types
@@ -1472,5 +1484,314 @@ describe("inbox, notification settings and push device wire contracts", () => {
     expect(
       readLiveNotice(JSON.stringify({ _tag: "ChannelNotifyChanged", channelId, setting: "loud" })),
     ).toBeUndefined();
+  });
+});
+
+describe("workspace search wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const messageId = messageBody(1).id;
+  const parentMessageId = messageBody(2).id;
+  const fileId = uuidOf(1, 7);
+  const author = { _tag: "Person", userId: "bramUser02", name: "Bram", image: null };
+  const slackAuthor = {
+    slackPersonId: "S1",
+    name: "Lin",
+    kind: "person",
+    company: "Globex",
+    hasPicture: true,
+  };
+  const channelPlace = {
+    channelId,
+    channelKind: "channel",
+    channelName: "general",
+    channelVisibility: "public",
+    people: [],
+    slackPeople: [],
+  };
+  const conversationPlace = {
+    channelId: groupConversation.id,
+    channelKind: "conversation",
+    channelName: null,
+    channelVisibility: "private",
+    people: [
+      { userId: "adaUser01", name: "Ada", image: null, isInWorkspace: true },
+      {
+        userId: "bramUser02",
+        name: "Bram",
+        image: "https://work.zeke.so/a.png",
+        isInWorkspace: false,
+      },
+    ],
+    slackPeople: [{ id: "U123", name: "Lin", external: true, company: "Globex" }],
+  };
+  const messageHit = {
+    _tag: "SearchMessageHit",
+    messageId,
+    sequence: 4,
+    parentMessageId: null,
+    ...channelPlace,
+    author,
+    slackAuthor: null,
+    excerpt: "Deploy <@adaUser01> at ten",
+    excerptCutBefore: true,
+    excerptCut: false,
+    createdAt: "2026-12-09T10:00:00.123Z",
+    replyCount: 2,
+    fileCount: 0,
+    hasLink: true,
+  };
+  const replyHit = {
+    ...messageHit,
+    messageId: messageBody(3).id,
+    parentMessageId,
+    ...conversationPlace,
+    author: null,
+    slackAuthor,
+    excerptCutBefore: false,
+    excerptCut: true,
+    replyCount: 0,
+    fileCount: 3,
+    hasLink: false,
+  };
+  const fileHit = {
+    _tag: "SearchFileHit",
+    fileId,
+    messageId,
+    sequence: 4,
+    parentMessageId,
+    ...channelPlace,
+    name: "deploy plan.pdf",
+    kind: null,
+    media: "pdf",
+    fileType: "pdf",
+    size: 2048,
+    hasPreview: true,
+    author,
+    slackAuthor: null,
+    createdAt: "2026-12-09T10:00:00.000Z",
+  };
+  const imageHit = {
+    ...fileHit,
+    fileId: uuidOf(2, 7),
+    name: "screen.png",
+    kind: "png",
+    media: null,
+    fileType: "image",
+    size: 1,
+    hasPreview: false,
+    author: null,
+    slackAuthor,
+  };
+  const channelHit = {
+    _tag: "SearchChannelHit",
+    channelId,
+    name: "general",
+    visibility: "public",
+    isGeneral: true,
+    isMember: false,
+    memberCount: 0,
+    createdAt: "2026-11-01T00:00:00.000Z",
+  };
+  const personHit = {
+    _tag: "SearchPersonHit",
+    userId: "adaUser01",
+    name: "Ada",
+    image: null,
+    role: "guest",
+    isSelf: true,
+  };
+  const results = (hits: ReadonlyArray<unknown>, change: Record<string, unknown> = {}) => ({
+    _tag: "SearchResults",
+    tab: "messages",
+    hits,
+    nextCursor: { key: "2026-12-09 10:00:00.123456+00", id: messageId, rank: "0.0607927" },
+    ...change,
+  });
+
+  it("has types every server answer and query fits, both ways", () => {
+    expectTypeOf<typeof SharedSearchResults.Encoded>().toExtend<SearchResults>();
+    expectTypeOf<typeof SharedWorkspaceSearchOptions.Encoded>().toExtend<WorkspaceSearchOptions>();
+    expectTypeOf<WorkspaceSearchOptions>().toExtend<typeof SharedWorkspaceSearchOptions.Encoded>();
+  });
+
+  it("calls the shared path for every query the server reads", () => {
+    const cursor = { key: "general", id: channelId, rank: null };
+    for (const options of [
+      {},
+      { q: "" },
+      { q: 'deploy "release notes" ✓&=?' },
+      { tab: "messages" },
+      { tab: "files", fileType: "all" },
+      { tab: "files", fileType: "pdf", sort: "relevant" },
+      { tab: "channels", q: "gen", limit: 50 },
+      { tab: "people", cursor },
+      { channelId, authorUserId: "adaUser01", hasFile: true, hasLink: true },
+      { hasFile: false, hasLink: false, sort: "newest", limit: 1 },
+      { sort: "relevant", cursor: { key: "2026-12-09 10:00:00+00", id: messageId, rank: "0.5" } },
+    ] as const) {
+      expect(apiPaths.search(workspaceId, options)).toBe(workspaceSearchPath(workspaceId, options));
+    }
+    expect(apiPaths.search(workspaceId)).toBe(workspaceSearchPath(workspaceId));
+  });
+
+  it("asks only what the shared options Schema accepts", () => {
+    const resolved = { status: "resolved", id: channelId } as const;
+    const person = { status: "resolved", id: "adaUser01" } as const;
+    const none = { status: "none" } as const;
+    for (const [text, tab, sort, fileType] of [
+      ["in:#general from:@ada has:file has:link deploy", "messages", "relevant", "all"],
+      ["deploy", "files", "newest", "video"],
+      ["", "channels", "newest", "all"],
+      ["", "people", "relevant", "pdf"],
+    ] as const) {
+      const query = parseSearchQuery(text);
+      const plan = searchPlanOf(
+        query,
+        { tab, sort, fileType },
+        query.inChannel === null ? none : resolved,
+        query.fromPerson === null ? none : person,
+      );
+      const options = plan.kind === "search" ? plan.options : undefined;
+      expect({
+        text,
+        kind: plan.kind,
+        accepted: sharedDecodes(SharedWorkspaceSearchOptions, options),
+      }).toEqual({ text, kind: "search", accepted: true });
+    }
+  });
+
+  it("sends a bearer GET to the search path, and stops when asked to", async () => {
+    const { fetch, requests } = fakeFetch(() => json(200, results([])));
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const answer = await api.searchWorkspace("t", workspaceId, { q: "deploy", tab: "files" });
+    expect(answer).toEqual({ ok: true, value: readSearchResults(results([])) });
+    expect(requests[0]).toMatchObject({
+      method: "GET",
+      url: `https://work.zeke.so${workspaceSearchPath(workspaceId, { q: "deploy", tab: "files" })}`,
+      body: undefined,
+    });
+    expect(requests[0]?.headers["authorization"]).toBe("Bearer t");
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const hanging = fakeFetch(
+      (request) =>
+        new Promise<Response>((_, reject) => {
+          if (request.url.includes("search")) {
+            reject(new TypeError("aborted"));
+          }
+        }),
+    );
+    const stopped = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch: hanging.fetch,
+      getRetries: 2,
+      sleep: noWait,
+    });
+    expect(await stopped.searchWorkspace("t", workspaceId, {}, { signal: aborted.signal })).toEqual(
+      { ok: false, error: { kind: "offline", reason: "network" } },
+    );
+    // An aborted search is never tried again.
+    expect(hanging.requests).toHaveLength(1);
+  });
+
+  it("reads every answer the server writes, as the shared Schema decodes it, and again after JSON", () => {
+    const samples: ReadonlyArray<unknown> = [
+      results([messageHit, replyHit]),
+      results([], { nextCursor: null }),
+      results([fileHit, imageHit], { tab: "files" }),
+      results([channelHit], {
+        tab: "channels",
+        nextCursor: { key: "general", id: channelId, rank: null },
+      }),
+      results([personHit], { tab: "people", nextCursor: null }),
+      // The union is per hit, not per tab, as the Schema reads it.
+      results([messageHit, fileHit, channelHit, personHit]),
+      // Fields of a newer server are ignored.
+      results([{ ...messageHit, futureField: 1 }], { futureField: true }),
+    ];
+    for (const sample of samples) {
+      const value = readSearchResults(sample);
+      expect({
+        sample,
+        shared: sharedDecodes(SharedSearchResults, sample),
+        app: value !== undefined,
+      }).toEqual({
+        sample,
+        shared: true,
+        app: true,
+      });
+      expect(readSearchResults(JSON.parse(JSON.stringify(value)))).toEqual(value);
+    }
+    const page = readSearchResults(results([messageHit, replyHit]));
+    expect(page?.nextCursor).toEqual({
+      key: "2026-12-09 10:00:00.123456+00",
+      id: messageId,
+      rank: "0.0607927",
+    });
+    expect(page?.hits[1]).toMatchObject({
+      _tag: "SearchMessageHit",
+      parentMessageId,
+      author: null,
+      slackAuthor: { name: "Lin", company: "Globex" },
+      people: [{ name: "Ada" }, { name: "Bram", isInWorkspace: false }],
+      slackPeople: [{ id: "U123", external: true }],
+    });
+    expect(page?.hits[0]).not.toHaveProperty("futureField");
+    expect(readSearchResults(results([fileHit, imageHit]))?.hits).toMatchObject([
+      { kind: null, media: "pdf", fileType: "pdf", size: 2048 },
+      { kind: "png", media: null, fileType: "image", size: 1 },
+    ]);
+  });
+
+  it("refuses what the shared Schema refuses", () => {
+    const { excerptCutBefore: _cut, ...withoutCutBefore } = messageHit;
+    const { people: _people, ...withoutPeople } = fileHit;
+    const samples: ReadonlyArray<unknown> = [
+      results([{ ...messageHit, sequence: 0 }]),
+      results([{ ...messageHit, messageId: "not-a-uuid" }]),
+      results([{ ...messageHit, parentMessageId: "nope" }]),
+      results([withoutCutBefore]),
+      results([{ ...messageHit, replyCount: -1 }]),
+      results([{ ...messageHit, fileCount: 1.5 }]),
+      results([{ ...messageHit, hasLink: "yes" }]),
+      results([{ ...messageHit, createdAt: "yesterday" }]),
+      results([{ ...messageHit, channelKind: "room" }]),
+      results([{ ...messageHit, author: { ...author, _tag: "Bot" } }]),
+      results([{ ...replyHit, slackAuthor: { ...slackAuthor, kind: "robot" } }]),
+      results([{ ...fileHit, fileType: "spreadsheet" }]),
+      results([{ ...fileHit, kind: "bmp" }]),
+      results([{ ...fileHit, size: 0 }]),
+      results([{ ...fileHit, fileId: 7 }]),
+      results([withoutPeople]),
+      results([{ ...channelHit, visibility: "secret" }]),
+      results([{ ...channelHit, memberCount: -1 }]),
+      results([{ ...personHit, role: "boss" }]),
+      results([{ ...personHit, isSelf: null }]),
+      results([{ ...personHit, _tag: "SearchSomethingNew" }]),
+      results([messageHit], { tab: "everything" }),
+      results([messageHit], { nextCursor: { key: "k", id: "i", rank: 1 } }),
+      results([messageHit], { nextCursor: { key: "k" } }),
+      { ...results([]), hits: { 0: messageHit } },
+      { ...results([]), _tag: "InboxPage" },
+    ];
+    for (const sample of samples) {
+      expect({
+        sample,
+        shared: sharedDecodes(SharedSearchResults, sample),
+        app: readSearchResults(sample),
+      }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
   });
 });
