@@ -1,0 +1,367 @@
+import { clippedPreviewText } from "@zeke/shared/conversationPreviews";
+import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { unreadCountWords } from "@zeke/shared/unreadCounts";
+import type { LivePresence } from "./liveNotices.ts";
+import type { Channel, Conversation, ConversationLastEntryPreview } from "./wire.ts";
+
+/**
+ * What Home and the DMs tab show, as pure functions of the workspace's
+ * channels, conversations, read state and presence: the sections, their
+ * rows, the rolled-up marks of a collapsed section, and the tab badges.
+ * No React Native here, so the rules run in Vitest.
+ *
+ * Unread is a clay dot, never a count; mentions are a number. Titles and
+ * previews use the words the desktop app uses (`@zeke/shared`).
+ */
+
+/** The person's read state in one channel, from `channel-sequences` and live notices. */
+export interface ReadState {
+  readonly latestSequence: number;
+  readonly lastReadSequence: number | null;
+  readonly unreadCount: number;
+  readonly mentionCount: number;
+  /** When a live notice last said it has a new message, in epoch milliseconds. */
+  readonly activityAt: number | null;
+}
+
+export interface SidebarInput {
+  readonly viewerId: string;
+  readonly channels: ReadonlyArray<Channel>;
+  /** The conversations listed on Home. */
+  readonly conversations: ReadonlyArray<Conversation>;
+  readonly readState: ReadonlyMap<string, ReadState>;
+  readonly presence: ReadonlyMap<string, LivePresence>;
+}
+
+export type SectionKey = "favorites" | "channels" | "dms";
+
+export type ViewFilter = "all" | "unreads";
+
+export type ViewSort = "alphabetical" | "recent";
+
+export interface ViewOptions {
+  readonly filter: ViewFilter;
+  readonly sort: ViewSort;
+  readonly collapsed: ReadonlySet<SectionKey>;
+}
+
+export const defaultViewOptions: ViewOptions = {
+  filter: "all",
+  sort: "alphabetical",
+  collapsed: new Set(),
+};
+
+export type RowKind = "channel" | "dm" | "group" | "notes";
+
+export interface SidebarRow {
+  readonly id: string;
+  readonly kind: RowKind;
+  /** A channel's bare name, or a conversation's title ("Ada", "Ada, Bram", "Grace (you)"). */
+  readonly title: string;
+  readonly isPrivate: boolean;
+  readonly isFavorite: boolean;
+  /** The clay dot. */
+  readonly unread: boolean;
+  readonly mentionCount: number;
+  /** Synced with Slack: the quiet Slack mark. */
+  readonly slack: boolean;
+  /** Shared with another company through Slack Connect: the `EXT` badge. */
+  readonly external: boolean;
+  /** The other companies of a conversation's Slack Connect people, or `null`. */
+  readonly company: string | null;
+  /** The names of a conversation's other people, at most two, for its avatar or a group's stack. */
+  readonly avatarNames: ReadonlyArray<string>;
+  /** A one-to-one's other person's presence, or `null` when unknown or not a one-to-one. */
+  readonly presence: LivePresence | null;
+  /** A conversation's last entry as one line, or `null`. */
+  readonly preview: string | null;
+  /** The newest activity known, in epoch milliseconds, or `null`. */
+  readonly activityAt: number | null;
+}
+
+export interface Rollup {
+  readonly unread: boolean;
+  readonly mentionCount: number;
+}
+
+export interface SidebarSection {
+  readonly key: SectionKey;
+  readonly title: string;
+  readonly collapsed: boolean;
+  /** Empty while collapsed: the header shows {@link rollup} instead. */
+  readonly rows: ReadonlyArray<SidebarRow>;
+  readonly rollup: Rollup;
+}
+
+const emptyReadState: ReadState = {
+  latestSequence: 0,
+  lastReadSequence: null,
+  unreadCount: 0,
+  mentionCount: 0,
+  activityAt: null,
+};
+
+const sectionTitles: Readonly<Record<SectionKey, string>> = {
+  favorites: "Favorites",
+  channels: "Channels",
+  dms: "Direct messages",
+};
+
+const latest = (a: number | null, b: number | null) =>
+  a === null ? b : b === null ? a : Math.max(a, b);
+
+const timeOf = (iso: string | null) => {
+  if (iso === null) {
+    return null;
+  }
+  const time = Date.parse(iso);
+  return Number.isNaN(time) ? null : time;
+};
+
+/** What kind of row a conversation is, by its other people. */
+export const conversationKind = (conversation: Conversation, viewerId: string): RowKind => {
+  if (conversation.isNotes) {
+    return "notes";
+  }
+  const others =
+    conversation.people.filter(({ userId }) => userId !== viewerId).length +
+    (conversation.slackPeople?.length ?? 0);
+  return others > 1 ? "group" : "dm";
+};
+
+/** A conversation's last entry as one line: "You: …", "Ada: …" in a group, or the words alone. */
+const previewLine = (
+  preview: ConversationLastEntryPreview | null | undefined,
+  kind: RowKind,
+): string | null => {
+  if (preview === null || preview === undefined) {
+    return null;
+  }
+  const text = clippedPreviewText(preview.text);
+  if (preview.isSelf) {
+    return `You: ${text}`;
+  }
+  return kind === "group" && preview.authorName !== null ? `${preview.authorName}: ${text}` : text;
+};
+
+const countsOf = (state: ReadState) => ({
+  unread: state.unreadCount > 0,
+  mentionCount: state.mentionCount,
+});
+
+export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow => {
+  const state = input.readState.get(channel.id) ?? emptyReadState;
+  return {
+    id: channel.id,
+    kind: "channel",
+    title: channel.name,
+    isPrivate: channel.visibility === "private",
+    isFavorite: channel.isFavorite === true,
+    ...countsOf(state),
+    slack: channel.slack !== undefined && channel.slack !== null,
+    external: channel.slack?.shared === true,
+    company: null,
+    avatarNames: [],
+    presence: null,
+    preview: null,
+    activityAt: state.activityAt,
+  };
+};
+
+export const conversationRow = (
+  conversation: Conversation,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence">,
+): SidebarRow => {
+  const state = input.readState.get(conversation.id) ?? emptyReadState;
+  const kind = conversationKind(conversation, input.viewerId);
+  const others = conversation.people.filter(({ userId }) => userId !== input.viewerId);
+  const slackPeople = conversation.slackPeople ?? [];
+  const names = [...others.map(({ name }) => name), ...slackPeople.map(({ name }) => name)];
+  const [onlyOther] = others;
+  const self = conversation.people.find(({ userId }) => userId === input.viewerId);
+  return {
+    id: conversation.id,
+    kind,
+    title: conversationTitleOf(conversation, input.viewerId),
+    isPrivate: true,
+    isFavorite: conversation.isFavorite === true,
+    ...countsOf(state),
+    slack: conversation.slack !== undefined && conversation.slack !== null,
+    external: conversation.slack?.external === true || slackPeople.some(({ external }) => external),
+    company: conversationCompanyOf(slackPeople),
+    avatarNames: kind === "notes" && self !== undefined ? [self.name] : names.slice(0, 2),
+    presence:
+      kind === "dm" && onlyOther !== undefined && slackPeople.length === 0
+        ? (input.presence.get(onlyOther.userId) ?? null)
+        : null,
+    preview: previewLine(conversation.lastEntryPreview, kind),
+    activityAt: latest(timeOf(conversation.lastEntryAt), state.activityAt),
+  };
+};
+
+const byTitle = (a: SidebarRow, b: SidebarRow) =>
+  a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
+
+const byRecent = (a: SidebarRow, b: SidebarRow) => {
+  if (a.activityAt !== b.activityAt) {
+    if (a.activityAt === null) {
+      return 1;
+    }
+    if (b.activityAt === null) {
+      return -1;
+    }
+    return b.activityAt - a.activityAt;
+  }
+  return byTitle(a, b);
+};
+
+/** `rows` in `sort`'s order; the person's notes stay first among conversations, as the server lists them. */
+const sorted = (rows: ReadonlyArray<SidebarRow>, sort: ViewSort) => {
+  const compare = sort === "recent" ? byRecent : byTitle;
+  return rows.toSorted((a, b) => {
+    if ((a.kind === "notes") !== (b.kind === "notes")) {
+      return a.kind === "notes" ? -1 : 1;
+    }
+    return compare(a, b);
+  });
+};
+
+/** The rolled-up marks of `rows`: a dot if any is unread, and the sum of their mentions. */
+const rollupOf = (rows: ReadonlyArray<SidebarRow>): Rollup => ({
+  unread: rows.some(({ unread }) => unread),
+  mentionCount: rows.reduce((sum, { mentionCount }) => sum + mentionCount, 0),
+});
+
+const isUnread = (row: SidebarRow) => row.unread || row.mentionCount > 0;
+
+/**
+ * Home's sections: Favorites (starred channels and conversations), then
+ * Channels and Direct messages without them. With "Unreads only", only
+ * rows with a dot or a mention stay, and a section left empty goes. An
+ * empty Favorites never shows.
+ */
+export const homeSections = (
+  input: SidebarInput,
+  options: ViewOptions,
+): ReadonlyArray<SidebarSection> => {
+  const channelRows = input.channels.map((channel) => channelRow(channel, input));
+  const conversationRows = input.conversations.map((conversation) =>
+    conversationRow(conversation, input),
+  );
+  const all = [...channelRows, ...conversationRows];
+  const groups: ReadonlyArray<readonly [SectionKey, ReadonlyArray<SidebarRow>]> = [
+    ["favorites", all.filter(({ isFavorite }) => isFavorite)],
+    ["channels", channelRows.filter(({ isFavorite }) => !isFavorite)],
+    ["dms", conversationRows.filter(({ isFavorite }) => !isFavorite)],
+  ];
+  return groups.flatMap(([key, rows]) => {
+    const shown = options.filter === "unreads" ? rows.filter(isUnread) : rows;
+    if (shown.length === 0 && (key === "favorites" || options.filter === "unreads")) {
+      return [];
+    }
+    const collapsed = options.collapsed.has(key);
+    return [
+      {
+        key,
+        title: sectionTitles[key],
+        collapsed,
+        rows: collapsed ? [] : sorted(shown, options.sort),
+        rollup: rollupOf(rows),
+      },
+    ];
+  });
+};
+
+/**
+ * The DMs tab: every conversation the person can reach, hidden ones
+ * included, newest first.
+ */
+export const dmRows = (
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence">,
+  conversations: ReadonlyArray<Conversation>,
+): ReadonlyArray<SidebarRow> =>
+  conversations.map((conversation) => conversationRow(conversation, input)).toSorted(byRecent);
+
+export interface TabBadges {
+  /** Channels: Home's own tab. */
+  readonly home: Rollup;
+  /** Every conversation, hidden ones included. */
+  readonly dms: Rollup;
+  /** The Inbox arrives with its feed; until then it never shows a mark. */
+  readonly inbox: Rollup;
+}
+
+export const tabBadges = (
+  input: SidebarInput,
+  hiddenConversations: ReadonlyArray<Conversation>,
+): TabBadges => ({
+  home: rollupOf(input.channels.map((channel) => channelRow(channel, input))),
+  dms: rollupOf(dmRows(input, [...input.conversations, ...hiddenConversations])),
+  inbox: { unread: false, mentionCount: 0 },
+});
+
+const monthNames = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/** A short time for a row: "now", "5m", "3h", "2d", then "Mar 4". */
+export const relativeTimeLabel = (at: number, now: number): string => {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) {
+    return "now";
+  }
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  if (days < 7) {
+    return `${days}d`;
+  }
+  const date = new Date(at);
+  return `${monthNames[date.getMonth()] ?? ""} ${date.getDate()}`;
+};
+
+/** Spoken label for a sidebar row, including presence, unread state, and Slack/EXT badges. */
+export const rowAccessibilityLabel = (row: SidebarRow): string => {
+  const parts: Array<string> = [row.kind === "channel" ? `${row.title} channel` : row.title];
+  if (row.presence === "online") {
+    parts.push("online");
+  } else if (row.presence === "away") {
+    parts.push("away");
+  }
+  if (row.mentionCount > 0) {
+    parts.push(unreadCountWords(row.mentionCount, "mention", "mentions"));
+  } else if (row.unread) {
+    parts.push("unread");
+  }
+  if (row.slack) {
+    parts.push("Synced with Slack");
+  }
+  if (row.external) {
+    parts.push("external");
+  }
+  return parts.join(", ");
+};
+
+/** Spoken label for a tab or collapsed section with its rolled-up unread/mention state. */
+export const rollupAccessibilityLabel = (label: string, rollup: Rollup): string => {
+  if (rollup.mentionCount > 0) {
+    return `${label}, ${unreadCountWords(rollup.mentionCount, "mention", "mentions")}`;
+  }
+  return rollup.unread ? `${label}, unread` : label;
+};

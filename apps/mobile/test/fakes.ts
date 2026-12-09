@@ -3,6 +3,13 @@ import { DatabaseSync } from "node:sqlite";
 import { base64UrlEncode } from "../src/lib/base64url.ts";
 import type { SecureStorage } from "../src/lib/authStore.ts";
 import type { SqliteDriver } from "../src/lib/cacheDb.ts";
+import type {
+  AppActivity,
+  AppActivityState,
+  LiveServices,
+  SetTimer,
+  WebSocketFactory,
+} from "../src/lib/liveRoom.ts";
 import type { CryptoProvider } from "../src/lib/pkce.ts";
 
 /** Node's randomness and SHA-256, as `expo-crypto` gives them on the phone. */
@@ -102,3 +109,126 @@ export const designWorkspace = {
   name: "Acme Design",
   role: "member",
 } as const;
+
+/** A clock whose timers run only when the test moves time on. */
+export const fakeClock = (start = 1_700_000_000_000) => {
+  let now = start;
+  let nextId = 0;
+  const timers = new Map<number, { readonly at: number; readonly callback: () => void }>();
+  const setTimer: SetTimer = (callback, ms) => {
+    nextId += 1;
+    const id = nextId;
+    timers.set(id, { at: now + ms, callback });
+    return () => {
+      timers.delete(id);
+    };
+  };
+  /** Moves time on by `ms`, running each timer that falls due, in order, and the promises it starts. */
+  const advance = async (ms: number) => {
+    const end = now + ms;
+    for (;;) {
+      const due = [...timers.entries()]
+        .filter(([, timer]) => timer.at <= end)
+        .toSorted(([idA, a], [idB, b]) => a.at - b.at || idA - idB)[0];
+      if (due === undefined) {
+        break;
+      }
+      const [id, timer] = due;
+      timers.delete(id);
+      now = Math.max(now, timer.at);
+      timer.callback();
+      await settle();
+    }
+    now = end;
+    await settle();
+  };
+  return { now: () => now, setTimer, advance, pending: () => timers.size };
+};
+
+/** Lets every promise already settled run its callbacks. */
+export const settle = async () => {
+  for (let round = 0; round < 20; round += 1) {
+    await Promise.resolve();
+  }
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+};
+
+export interface FakeSocket {
+  readonly url: string;
+  readonly token: string;
+  readonly sent: Array<string>;
+  /** The close code this app asked for, or `undefined` while it did not close it. */
+  closedWith: number | undefined;
+  readonly open: () => void;
+  readonly receive: (notice: unknown) => void;
+  readonly receiveText: (text: string) => void;
+  /** The server or the network closed it. */
+  readonly drop: (code: number) => void;
+}
+
+/**
+ * A socket factory that keeps every socket it made, for the test to drive.
+ * With `autoPong`, each `ping` is answered at once, as the runtime does.
+ */
+export const fakeSockets = (options: { readonly autoPong?: boolean } = {}) => {
+  const sockets: Array<FakeSocket> = [];
+  const openSocket: WebSocketFactory = (url, token, handlers) => {
+    const socket: FakeSocket = {
+      url,
+      token,
+      sent: [],
+      closedWith: undefined,
+      open: () => handlers.onOpen(),
+      receive: (notice) => handlers.onMessage(JSON.stringify(notice)),
+      receiveText: (text) => handlers.onMessage(text),
+      drop: (code) => handlers.onClose(code),
+    };
+    sockets.push(socket);
+    return {
+      send: (text) => {
+        socket.sent.push(text);
+        if (options.autoPong === true && text === "ping") {
+          handlers.onMessage("pong");
+        }
+      },
+      close: (code) => {
+        socket.closedWith = code ?? 1000;
+      },
+    };
+  };
+  return { sockets, openSocket, last: () => sockets.at(-1) };
+};
+
+/** iOS's app state, which the test moves. */
+export const fakeAppActivity = (initial: AppActivityState = "active") => {
+  let state = initial;
+  const listeners = new Set<(state: AppActivityState) => void>();
+  const activity: AppActivity = {
+    current: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return {
+    activity,
+    set: (next: AppActivityState) => {
+      state = next;
+      for (const listener of listeners) {
+        listener(next);
+      }
+    },
+  };
+};
+
+/** Live services whose sockets never open and whose timers never run: for tests about other things. */
+export const inertLive = (): LiveServices => ({
+  openSocket: () => ({ send: () => undefined, close: () => undefined }),
+  appActivity: fakeAppActivity().activity,
+  setTimer: () => () => undefined,
+  random: () => 0.5,
+});

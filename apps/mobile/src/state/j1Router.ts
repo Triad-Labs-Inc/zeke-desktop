@@ -144,6 +144,7 @@ export const screenOfSegments = (segments: ReadonlyArray<string>): J1Screen | un
     case "workspace-picker":
       return "workspace-picker";
     case "(tabs)":
+    case "channel":
       return "workspace";
     default:
       return undefined;

@@ -1,0 +1,326 @@
+import { channelNotifyValues } from "@zeke/shared/notifySettings";
+import { isIntAtLeast, isRecord, isUuid, readEach } from "./wire.ts";
+
+/**
+ * The live room's protocol as the phone reads it: the values of
+ * `packages/shared/src/Live.ts`, copied because that module brings Effect,
+ * and a hand-written reader of its notices. `test/wire.test.ts` holds the
+ * values and the reader to the shared ones.
+ *
+ * Like the shared `readLiveNotice`, the reader answers `undefined` for text
+ * that is not JSON (`pong` included), a kind it does not know, and a known
+ * kind it cannot read: the room adds kinds over time, and a notice only
+ * ever says "look again", so dropping one is safe.
+ */
+
+/** `liveHeartbeatSeconds`: how often the app sends {@link livePing}. */
+export const liveHeartbeatSeconds = 30;
+
+/** `livePing`: the heartbeat, plain text. */
+export const livePing = "ping";
+
+/** `livePong`: the runtime's answer to the heartbeat. */
+export const livePong = "pong";
+
+/** `liveCheckIntervalSeconds`: how often a connected app calls the check route. */
+export const liveCheckIntervalSeconds = 10 * 60;
+
+/** `liveTypingExpirySeconds`: how long someone shows as typing without a new notice. */
+export const liveTypingExpirySeconds = 6;
+
+/** `liveCloseCodes`: the room's close codes; `Live.ts` says what each asks of the app. */
+export const liveCloseCodes = {
+  accessEnded: 4001,
+  checkAgain: 4002,
+  sessionEnded: 4003,
+  tooManyConnections: 4004,
+  policyViolation: 1008,
+} as const;
+
+export type LivePresence = "online" | "away" | "offline";
+
+export interface LiveMentionNotice {
+  readonly userIds: ReadonlyArray<string>;
+  readonly channel: boolean;
+  readonly here: boolean;
+}
+
+/** Every notice of `LiveNotice`, with the fields the phone reads. */
+export type LiveNotice =
+  | {
+      readonly _tag: "Hello";
+      readonly protocolVersion: number;
+      readonly people: ReadonlyArray<{
+        readonly userId: string;
+        readonly presence: LivePresence;
+      }>;
+    }
+  | {
+      readonly _tag: "ChannelMessage";
+      readonly channelId: string;
+      readonly sequence: number;
+      readonly authorUserId?: string | null;
+      readonly inMainList?: boolean;
+      readonly mentions?: LiveMentionNotice;
+    }
+  | {
+      readonly _tag: "MessagesChanged";
+      readonly channelId: string;
+      readonly change: number;
+      readonly mentions?: LiveMentionNotice;
+      readonly mentionsRemoved?: boolean;
+      readonly countsChanged?: boolean;
+      readonly deletedSequence?: number;
+    }
+  | { readonly _tag: "MessageReacted"; readonly channelId: string }
+  | { readonly _tag: "ChannelRead"; readonly channelId: string; readonly lastReadSequence: number }
+  | {
+      readonly _tag: "ChannelUnread";
+      readonly channelId: string;
+      readonly lastReadSequence: number;
+      readonly latestSequence: number;
+      readonly unreadCount: number;
+      readonly mentionCount: number;
+    }
+  | { readonly _tag: "ThreadRead"; readonly channelId: string }
+  | { readonly _tag: "ThreadFollow"; readonly channelId: string }
+  | { readonly _tag: "ChannelNotifyChanged"; readonly channelId: string }
+  | { readonly _tag: "NotificationSettingsChanged" }
+  | { readonly _tag: "InboxChanged" }
+  | { readonly _tag: "ChannelsChanged" }
+  | { readonly _tag: "MembersChanged" }
+  | { readonly _tag: "SlackChanged"; readonly linksChanged?: boolean }
+  | { readonly _tag: "CustomEmojiChanged" }
+  | {
+      readonly _tag: "Presence";
+      readonly userId: string;
+      readonly presence: LivePresence | "hidden";
+    }
+  | {
+      readonly _tag: "Typing";
+      readonly channelId: string;
+      readonly userId: string;
+      readonly typing: boolean;
+    }
+  | {
+      readonly _tag: "ThreadTyping";
+      readonly channelId: string;
+      readonly parentMessageId: string;
+      readonly userId: string;
+      readonly typing: boolean;
+    };
+
+const isPresence = (value: unknown): value is LivePresence =>
+  value === "online" || value === "away" || value === "offline";
+
+const isOptionalBoolean = (value: unknown): value is boolean | undefined =>
+  value === undefined || typeof value === "boolean";
+
+const readMentions = (value: unknown): LiveMentionNotice | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const userIds = readEach(value["userIds"], (item) =>
+    typeof item === "string" ? item : undefined,
+  );
+  const { channel, here } = value;
+  return userIds !== undefined && typeof channel === "boolean" && typeof here === "boolean"
+    ? { userIds, channel, here }
+    : undefined;
+};
+
+/** `mentions` when the notice has it, `null` when it has none, `undefined` when it cannot be read. */
+const optionalMentions = (value: unknown): LiveMentionNotice | null | undefined =>
+  value === undefined ? null : readMentions(value);
+
+const readHello = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { protocolVersion } = body;
+  const people = readEach(body["people"], (item) => {
+    if (!isRecord(item)) {
+      return undefined;
+    }
+    const { userId, presence } = item;
+    return typeof userId === "string" && isPresence(presence) ? { userId, presence } : undefined;
+  });
+  return Number.isInteger(protocolVersion) && typeof protocolVersion === "number" && people
+    ? { _tag: "Hello", protocolVersion, people }
+    : undefined;
+};
+
+const readChannelMessage = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { channelId, sequence, position, authorUserId, inMainList, isReply } = body;
+  if (!isUuid(channelId) || !isIntAtLeast(sequence, 1)) {
+    return undefined;
+  }
+  if (position !== undefined && !isIntAtLeast(position, 1)) {
+    return undefined;
+  }
+  if (authorUserId !== undefined && authorUserId !== null && typeof authorUserId !== "string") {
+    return undefined;
+  }
+  if (!isOptionalBoolean(inMainList) || !isOptionalBoolean(isReply)) {
+    return undefined;
+  }
+  const mentions = optionalMentions(body["mentions"]);
+  if (mentions === undefined) {
+    return undefined;
+  }
+  return {
+    _tag: "ChannelMessage",
+    channelId,
+    sequence,
+    ...(authorUserId === undefined ? {} : { authorUserId }),
+    ...(inMainList === undefined ? {} : { inMainList }),
+    ...(mentions === null ? {} : { mentions }),
+  };
+};
+
+const readMessagesChanged = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { channelId, change, mentionsRemoved, countsChanged, deletedSequence } = body;
+  if (!isUuid(channelId) || !isIntAtLeast(change, 1)) {
+    return undefined;
+  }
+  if (!isOptionalBoolean(mentionsRemoved) || !isOptionalBoolean(countsChanged)) {
+    return undefined;
+  }
+  if (!isOptionalBoolean(body["reactionOnly"]) || !isOptionalBoolean(body["copied"])) {
+    return undefined;
+  }
+  if (deletedSequence !== undefined && !isIntAtLeast(deletedSequence, 1)) {
+    return undefined;
+  }
+  const mentions = optionalMentions(body["mentions"]);
+  if (mentions === undefined) {
+    return undefined;
+  }
+  return {
+    _tag: "MessagesChanged",
+    channelId,
+    change,
+    ...(mentions === null ? {} : { mentions }),
+    ...(mentionsRemoved === undefined ? {} : { mentionsRemoved }),
+    ...(countsChanged === undefined ? {} : { countsChanged }),
+    ...(deletedSequence === undefined ? {} : { deletedSequence }),
+  };
+};
+
+const readChannelUnread = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { channelId, markId, lastReadSequence, latestSequence, unreadCount, mentionCount } = body;
+  if (!isUuid(channelId) || !isUuid(markId)) {
+    return undefined;
+  }
+  if (!isIntAtLeast(lastReadSequence, 0) || !isIntAtLeast(latestSequence, 0)) {
+    return undefined;
+  }
+  if (!isIntAtLeast(unreadCount, 0) || !isIntAtLeast(mentionCount, 0)) {
+    return undefined;
+  }
+  return {
+    _tag: "ChannelUnread",
+    channelId,
+    lastReadSequence,
+    latestSequence,
+    unreadCount,
+    mentionCount,
+  };
+};
+
+/** A notice of a channel's thread (`ThreadRead`, `ThreadFollow`): read for its channel only. */
+const readThreadNotice = (
+  tag: "ThreadRead" | "ThreadFollow",
+  body: Record<string, unknown>,
+): LiveNotice | undefined => {
+  const { channelId, parentMessageId } = body;
+  return isUuid(channelId) && isUuid(parentMessageId) ? { _tag: tag, channelId } : undefined;
+};
+
+const readTyping = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { channelId, userId, typing } = body;
+  return isUuid(channelId) && typeof userId === "string" && typeof typing === "boolean"
+    ? { _tag: "Typing", channelId, userId, typing }
+    : undefined;
+};
+
+const readThreadTyping = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { channelId, parentMessageId, userId, typing } = body;
+  if (!isUuid(channelId) || !isUuid(parentMessageId)) {
+    return undefined;
+  }
+  return typeof userId === "string" && typeof typing === "boolean"
+    ? { _tag: "ThreadTyping", channelId, parentMessageId, userId, typing }
+    : undefined;
+};
+
+const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
+  const { channelId } = body;
+  switch (body["_tag"]) {
+    case "Hello":
+      return readHello(body);
+    case "ChannelMessage":
+      return readChannelMessage(body);
+    case "MessagesChanged":
+      return readMessagesChanged(body);
+    case "MessageReacted": {
+      const { messageId, reactorUserId, sequence, change } = body;
+      if (!isUuid(channelId) || !isUuid(messageId) || typeof reactorUserId !== "string") {
+        return undefined;
+      }
+      return isIntAtLeast(sequence, 1) && isIntAtLeast(change, 1)
+        ? { _tag: "MessageReacted", channelId }
+        : undefined;
+    }
+    case "ChannelRead": {
+      const { lastReadSequence } = body;
+      return isUuid(channelId) && isIntAtLeast(lastReadSequence, 0)
+        ? { _tag: "ChannelRead", channelId, lastReadSequence }
+        : undefined;
+    }
+    case "ChannelUnread":
+      return readChannelUnread(body);
+    case "ThreadRead":
+    case "ThreadFollow":
+      return readThreadNotice(body["_tag"], body);
+    case "ChannelNotifyChanged":
+      return isUuid(channelId) && channelNotifyValues.some((value) => value === body["setting"])
+        ? { _tag: "ChannelNotifyChanged", channelId }
+        : undefined;
+    case "NotificationSettingsChanged":
+    case "InboxChanged":
+    case "ChannelsChanged":
+    case "MembersChanged":
+    case "CustomEmojiChanged":
+      return { _tag: body["_tag"] };
+    case "SlackChanged": {
+      const { linksChanged } = body;
+      if (!isOptionalBoolean(linksChanged)) {
+        return undefined;
+      }
+      return linksChanged === undefined
+        ? { _tag: "SlackChanged" }
+        : { _tag: "SlackChanged", linksChanged };
+    }
+    case "Presence": {
+      const { userId, presence } = body;
+      return typeof userId === "string" && (isPresence(presence) || presence === "hidden")
+        ? { _tag: "Presence", userId, presence }
+        : undefined;
+    }
+    case "Typing":
+      return readTyping(body);
+    case "ThreadTyping":
+      return readThreadTyping(body);
+    default:
+      return undefined;
+  }
+};
+
+/** Reads one text message from the room; see the top of this file for what reads as nothing. */
+export const readLiveNotice = (text: string): LiveNotice | undefined => {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return isRecord(body) ? readNotice(body) : undefined;
+};

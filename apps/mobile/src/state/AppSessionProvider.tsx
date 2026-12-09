@@ -12,6 +12,7 @@ import {
   type SessionServices,
   type SessionSnapshot,
 } from "./sessionController.ts";
+import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
 
@@ -53,4 +54,14 @@ export const useAppSession = (): {
   const controller = useController();
   const session = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { session, actions: controller };
+};
+
+/** The workspace the person is in, re-rendered on every change, and its actions. */
+export const useWorkspace = (): {
+  readonly workspace: WorkspaceSnapshot;
+  readonly actions: WorkspaceController;
+} => {
+  const { workspace } = useController();
+  const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
+  return { workspace: snapshot, actions: workspace };
 };

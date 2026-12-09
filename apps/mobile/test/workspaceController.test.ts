@@ -1,0 +1,610 @@
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { createApiClient } from "../src/lib/apiClient.ts";
+import { type CacheDb, openCacheDb } from "../src/lib/cacheDb.ts";
+import { isRecord } from "../src/lib/wire.ts";
+import {
+  createWorkspaceController,
+  type WorkspaceBinding,
+} from "../src/state/workspaceController.ts";
+import {
+  acmeWorkspace,
+  ada,
+  bram,
+  designWorkspace,
+  fakeAppActivity,
+  fakeClock,
+  fakeFetch,
+  fakeSockets,
+  json,
+  nodeSqliteDriver,
+  noWait,
+  type RecordedRequest,
+  settle,
+} from "./fakes.ts";
+import {
+  bramDm,
+  designChannel,
+  generalChannel,
+  groupConversation,
+  notesConversation,
+  partnersChannel,
+  slackDm,
+} from "./shellSamples.ts";
+
+const serverOrigin = "https://work.zeke.so";
+
+type Body = Record<string, unknown>;
+
+/**
+ * Our server's workspace shell routes, per workspace, with a switch for
+ * going offline and a way to hold one route's answer until the test lets
+ * it go.
+ */
+const fakeServer = () => {
+  const lists = new Map<
+    string,
+    { channels: Array<Body>; conversations: Array<Body>; hidden: Array<Body> }
+  >();
+  const sequences = new Map<string, Array<Body>>();
+  const members = new Map<string, Array<Body>>();
+  const tokens = new Map<string, string>([
+    ["ada-token", ada.id],
+    ["bram-token", bram.id],
+  ]);
+  const held = new Map<string, Array<() => void>>();
+  const holding = new Set<string>();
+  const refusing = new Map<string, Response>();
+  let offline = false;
+
+  const answer = (method: string, path: string, workspaceId: string, body: Body): Response => {
+    const list = lists.get(workspaceId) ?? { channels: [], conversations: [], hidden: [] };
+    const tail = path.slice(`/api/workspaces/${workspaceId}`.length);
+    switch (`${method} ${tail}`) {
+      case "GET /channels":
+        return json(200, {
+          _tag: "ChannelList",
+          channels: list.channels,
+          conversations: list.conversations,
+          unlistedConversationIds: list.hidden.map(({ id }) => id),
+          hiddenConversations: list.hidden,
+        });
+      case "GET /channel-sequences":
+        return json(200, {
+          _tag: "ChannelSequences",
+          channels: sequences.get(workspaceId) ?? [],
+          unlistedConversationIds: [],
+        });
+      case "GET /members":
+        return json(200, { _tag: "MemberList", members: members.get(workspaceId) ?? [] });
+      case "GET /conversation-candidates":
+        return json(200, { _tag: "ConversationCandidateList", people: [] });
+      case "POST /conversations/find":
+        return json(200, {
+          _tag: "FoundConversation",
+          conversation:
+            list.conversations.find(
+              (conversation) =>
+                JSON.stringify(body["userIds"]) === JSON.stringify([bram.id]) &&
+                conversation["id"] === bramDm.id,
+            ) ?? null,
+        });
+      case "POST /conversations":
+        list.conversations.push(groupConversation);
+        return json(200, {
+          _tag: "OpenedConversation",
+          conversation: groupConversation,
+          created: true,
+        });
+      default: {
+        const hide = /^\/conversations\/([^/]+)\/hide$/.exec(tail);
+        if (method === "POST" && hide !== null) {
+          const moved = list.conversations.find(({ id }) => id === hide[1]);
+          list.conversations = list.conversations.filter(({ id }) => id !== hide[1]);
+          if (moved !== undefined) {
+            list.hidden.push(moved);
+          }
+          return json(200, { _tag: "ConversationHidden" });
+        }
+        const favorite = /^\/channels\/([^/]+)\/favorite$/.exec(tail);
+        if (method === "PUT" && favorite !== null) {
+          return json(200, {
+            _tag: "ChannelFavoriteSaved",
+            channelId: favorite[1],
+            favorite: body["favorite"],
+          });
+        }
+        return json(404, {});
+      }
+    }
+  };
+
+  const route = async (request: RecordedRequest): Promise<Response> => {
+    if (offline) {
+      throw new TypeError("Network request failed");
+    }
+    const path = request.url.slice(serverOrigin.length);
+    const user = tokens.get(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
+    if (user === undefined) {
+      return json(401, {});
+    }
+    const key = `${request.method} ${path}`;
+    if (holding.has(key)) {
+      await new Promise<void>((resolve) => {
+        held.set(key, [...(held.get(key) ?? []), resolve]);
+      });
+    }
+    const refusal = refusing.get(key);
+    if (refusal !== undefined) {
+      return refusal.clone();
+    }
+    const workspaceId = /^\/api\/workspaces\/([^/]+)/.exec(path)?.[1] ?? "";
+    const parsed: unknown = request.body === undefined ? {} : JSON.parse(request.body);
+    const body: Body = isRecord(parsed) ? parsed : {};
+    return answer(request.method, path, workspaceId, body);
+  };
+
+  return {
+    route,
+    lists,
+    sequences,
+    members,
+    tokens,
+    setOffline: (value: boolean) => {
+      offline = value;
+    },
+    hold: (key: string) => {
+      holding.add(key);
+    },
+    release: (key: string) => {
+      holding.delete(key);
+      for (const resolve of held.get(key) ?? []) {
+        resolve();
+      }
+      held.delete(key);
+    },
+    refuse: (key: string, response: Response) => {
+      refusing.set(key, response);
+    },
+  };
+};
+
+const setup = async (
+  options: { readonly server?: ReturnType<typeof fakeServer>; readonly cache?: CacheDb } = {},
+) => {
+  const server = options.server ?? fakeServer();
+  if (options.server === undefined) {
+    server.lists.set(acmeWorkspace.id, {
+      channels: [generalChannel, designChannel, partnersChannel],
+      conversations: [notesConversation, bramDm, groupConversation],
+      hidden: [slackDm],
+    });
+    server.sequences.set(acmeWorkspace.id, [
+      {
+        channelId: generalChannel.id,
+        latestSequence: 5,
+        lastReadSequence: 3,
+        unreadCount: 2,
+        mentionCount: 0,
+      },
+      {
+        channelId: bramDm.id,
+        latestSequence: 2,
+        lastReadSequence: 2,
+        unreadCount: 0,
+        mentionCount: 0,
+      },
+    ]);
+    server.members.set(acmeWorkspace.id, [
+      {
+        _tag: "Member",
+        userId: bram.id,
+        name: bram.name,
+        email: bram.email,
+        image: null,
+        role: "member",
+        accessEndsAt: null,
+        joinedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+  }
+  const cache =
+    options.cache ?? (await openCacheDb(nodeSqliteDriver(new DatabaseSync(":memory:"))));
+  const { fetch, requests } = fakeFetch(server.route);
+  const clock = fakeClock();
+  const sockets = fakeSockets({ autoPong: true });
+  const activity = fakeAppActivity();
+  const events = { sessionEnded: [] as Array<string>, workspacesChanged: 0 };
+  const controller = createWorkspaceController({
+    api: createApiClient({
+      serverOrigin,
+      scheme: "zeke-mobile",
+      fetch,
+      sleep: noWait,
+      getRetries: 0,
+    }),
+    serverOrigin,
+    cache: () => cache,
+    live: {
+      openSocket: sockets.openSocket,
+      appActivity: activity.activity,
+      setTimer: clock.setTimer,
+      random: () => 0.5,
+    },
+    now: clock.now,
+    onSessionEnded: (accountId) => events.sessionEnded.push(accountId),
+    onWorkspacesChanged: () => {
+      events.workspacesChanged += 1;
+    },
+  });
+  const socket = () => {
+    const last = sockets.last();
+    if (last === undefined) {
+      throw new Error("No socket was opened.");
+    }
+    return last;
+  };
+  return { server, cache, controller, requests, clock, sockets, socket, events };
+};
+
+const adaInAcme: WorkspaceBinding = {
+  accountId: ada.id,
+  workspaceId: acmeWorkspace.id,
+  token: "ada-token",
+};
+
+const names = (controller: ReturnType<typeof createWorkspaceController>) => {
+  const snapshot = controller.getSnapshot();
+  return {
+    channels: snapshot.channels.map(({ name }) => name),
+    conversations: snapshot.conversations.map(({ id }) => id),
+    hidden: snapshot.hiddenConversations.map(({ id }) => id),
+  };
+};
+
+describe("workspace controller", () => {
+  it("loads channels, read state and people, and keeps them in the cache", async () => {
+    const { controller, cache } = await setup();
+    controller.bind(adaInAcme);
+    expect(controller.getSnapshot().status).toBe("loading");
+    await settle();
+    const snapshot = controller.getSnapshot();
+    expect(snapshot).toMatchObject({
+      status: "ready",
+      problem: null,
+      workspaceId: acmeWorkspace.id,
+    });
+    expect(names(controller)).toEqual({
+      channels: ["general", "design", "partners"],
+      conversations: [notesConversation.id, bramDm.id, groupConversation.id],
+      hidden: [slackDm.id],
+    });
+    expect(snapshot.readState.get(generalChannel.id)).toMatchObject({
+      unreadCount: 2,
+      latestSequence: 5,
+    });
+    expect(snapshot.members.map(({ name }) => name)).toEqual(["Bram"]);
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows.map(({ id, isHidden }) => [id, isHidden])).toContainEqual([slackDm.id, true]);
+    expect(rows.find(({ id }) => id === generalChannel.id)).toMatchObject({
+      unreadCount: 2,
+      lastReadSequence: 3,
+    });
+  });
+
+  it("opens from the cache offline, then takes the server's lists when it answers", async () => {
+    const first = await setup();
+    first.controller.bind(adaInAcme);
+    await settle();
+    first.controller.bind(null);
+
+    const server = fakeServer();
+    server.setOffline(true);
+    const { controller } = await setup({ server, cache: first.cache });
+    controller.bind(adaInAcme);
+    await settle();
+    expect(controller.getSnapshot()).toMatchObject({
+      status: "ready",
+      problem: "You're offline. Check your connection and try again.",
+    });
+    expect(names(controller).channels).toEqual(["general", "design", "partners"]);
+    expect(controller.getSnapshot().readState.get(generalChannel.id)?.unreadCount).toBe(2);
+    expect(controller.getSnapshot().members.map(({ name }) => name)).toEqual(["Bram"]);
+
+    server.setOffline(false);
+    server.lists.set(acmeWorkspace.id, {
+      channels: [generalChannel],
+      conversations: [],
+      hidden: [],
+    });
+    await controller.refresh();
+    expect(controller.getSnapshot().problem).toBeNull();
+    expect(names(controller)).toEqual({ channels: ["general"], conversations: [], hidden: [] });
+  });
+
+  it("hides a conversation at once and puts it back where it was if the server refuses", async () => {
+    const { controller, server } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    const hidePath = `POST /api/workspaces/${acmeWorkspace.id}/conversations/${bramDm.id}/hide`;
+    server.hold(hidePath);
+    server.refuse(
+      hidePath,
+      json(403, { _tag: "WorkspaceActionNotAllowed", message: "Your notes stay in your list." }),
+    );
+    const hiding = controller.hideConversation(bramDm.id);
+    expect(names(controller).conversations).toEqual([notesConversation.id, groupConversation.id]);
+    expect(names(controller).hidden).toEqual([bramDm.id, slackDm.id]);
+    server.release(hidePath);
+    expect(await hiding).toEqual({ ok: false, problem: "Your notes stay in your list." });
+    expect(names(controller).conversations).toEqual([
+      notesConversation.id,
+      bramDm.id,
+      groupConversation.id,
+    ]);
+    expect(names(controller).hidden).toEqual([slackDm.id]);
+    expect(await controller.hideConversation(notesConversation.id)).toMatchObject({ ok: false });
+  });
+
+  it("keeps a hide in flight through a list that arrives before its answer", async () => {
+    const { controller, server, cache } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    const hidePath = `POST /api/workspaces/${acmeWorkspace.id}/conversations/${groupConversation.id}/hide`;
+    server.hold(hidePath);
+    const hiding = controller.hideConversation(groupConversation.id);
+    await controller.refresh();
+    expect(names(controller).conversations).not.toContain(groupConversation.id);
+    server.release(hidePath);
+    expect(await hiding).toEqual({ ok: true, value: undefined });
+    await controller.refresh();
+    expect(names(controller).hidden).toContain(groupConversation.id);
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows.find(({ id }) => id === groupConversation.id)?.isHidden).toBe(true);
+  });
+
+  it("stars at once, takes the server's answer, and flips back on a refusal", async () => {
+    const { controller, server } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    const starring = controller.toggleFavorite(generalChannel.id);
+    expect(controller.getSnapshot().channels[0]?.isFavorite).toBe(true);
+    expect(await starring).toEqual({ ok: true, value: undefined });
+    expect(controller.getSnapshot().channels[0]?.isFavorite).toBe(true);
+
+    server.refuse(
+      `PUT /api/workspaces/${acmeWorkspace.id}/channels/${bramDm.id}/favorite`,
+      json(404, { _tag: "ChannelNotFound", message: "No such channel." }),
+    );
+    expect(await controller.toggleFavorite(bramDm.id)).toEqual({
+      ok: false,
+      problem: "That conversation isn't available any more.",
+    });
+    expect(controller.getSnapshot().conversations[1]?.isFavorite).not.toBe(true);
+  });
+
+  it("counts live messages, reads, and presence, and reloads what a notice says changed", async () => {
+    const { controller, socket, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    socket().receive({
+      _tag: "Hello",
+      protocolVersion: 1,
+      people: [{ userId: bram.id, presence: "online" }],
+    });
+    expect(controller.getSnapshot().live).toMatchObject({ status: "connected" });
+    expect(controller.getSnapshot().live.presence.get(bram.id)).toBe("online");
+
+    socket().receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 6,
+      authorUserId: bram.id,
+      inMainList: true,
+      mentions: { userIds: [ada.id], channel: false, here: false },
+    });
+    socket().receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 7,
+      authorUserId: ada.id,
+      inMainList: true,
+    });
+    expect(controller.getSnapshot().readState.get(generalChannel.id)).toMatchObject({
+      latestSequence: 7,
+      unreadCount: 3,
+      mentionCount: 1,
+    });
+    socket().receive({ _tag: "ChannelRead", channelId: generalChannel.id, lastReadSequence: 7 });
+    expect(controller.getSnapshot().readState.get(generalChannel.id)).toMatchObject({
+      lastReadSequence: 7,
+      unreadCount: 0,
+      mentionCount: 0,
+    });
+
+    const channelLoads = () =>
+      requests.filter(({ url }) => url.endsWith(`/${acmeWorkspace.id}/channels`)).length;
+    const before = channelLoads();
+    socket().receive({ _tag: "SlackChanged", linksChanged: false });
+    await settle();
+    expect(channelLoads()).toBe(before);
+    socket().receive({ _tag: "SlackChanged", linksChanged: true });
+    await settle();
+    expect(channelLoads()).toBe(before + 1);
+    socket().receive({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(channelLoads()).toBe(before + 2);
+  });
+
+  it("reloads people and workspaces on MembersChanged, and counts again on a counted delete", async () => {
+    const { controller, socket, requests, events } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    const loads = (suffix: string) => requests.filter(({ url }) => url.endsWith(suffix)).length;
+    const members = loads("/members");
+    socket().receive({ _tag: "MembersChanged" });
+    await settle();
+    expect(loads("/members")).toBe(members + 1);
+    expect(events.workspacesChanged).toBe(1);
+    const sequences = loads("/channel-sequences");
+    socket().receive({
+      _tag: "MessagesChanged",
+      channelId: generalChannel.id,
+      change: 3,
+      countsChanged: true,
+      deletedSequence: 2,
+    });
+    await settle();
+    expect(loads("/channel-sequences")).toBe(sequences);
+    socket().receive({
+      _tag: "MessagesChanged",
+      channelId: generalChannel.id,
+      change: 4,
+      countsChanged: true,
+      deletedSequence: 5,
+    });
+    await settle();
+    expect(loads("/channel-sequences")).toBe(sequences + 1);
+  });
+
+  it("drops a late answer for a workspace or account it no longer shows", async () => {
+    const server = fakeServer();
+    server.lists.set(acmeWorkspace.id, {
+      channels: [generalChannel],
+      conversations: [],
+      hidden: [],
+    });
+    server.lists.set(designWorkspace.id, {
+      channels: [designChannel],
+      conversations: [],
+      hidden: [],
+    });
+    const { controller, cache, sockets } = await setup({ server });
+    const acmePath = `GET /api/workspaces/${acmeWorkspace.id}/channels`;
+    server.hold(acmePath);
+    controller.bind(adaInAcme);
+    await settle();
+    controller.bind({ accountId: ada.id, workspaceId: designWorkspace.id, token: "ada-token" });
+    await settle();
+    server.release(acmePath);
+    await settle();
+    expect(controller.getSnapshot().workspaceId).toBe(designWorkspace.id);
+    expect(names(controller).channels).toEqual(["design"]);
+    expect(await cache.listChannels(ada.id, acmeWorkspace.id)).toEqual([]);
+    expect(sockets.sockets[0]?.closedWith).toBe(1000);
+    // A notice from the first room never reaches the second workspace.
+    sockets.sockets[0]?.receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 9,
+      authorUserId: bram.id,
+      inMainList: true,
+    });
+    expect(controller.getSnapshot().readState.has(generalChannel.id)).toBe(false);
+
+    server.hold(`GET /api/workspaces/${designWorkspace.id}/channels`);
+    controller.bind({ accountId: bram.id, workspaceId: designWorkspace.id, token: "bram-token" });
+    controller.bind(null);
+    server.release(`GET /api/workspaces/${designWorkspace.id}/channels`);
+    await settle();
+    expect(controller.getSnapshot()).toMatchObject({ status: "idle", channels: [] });
+    expect(await cache.listChannels(bram.id, designWorkspace.id)).toEqual([]);
+  });
+
+  it("says when the session or the workspace ended", async () => {
+    const server = fakeServer();
+    server.lists.set(acmeWorkspace.id, {
+      channels: [generalChannel],
+      conversations: [],
+      hidden: [],
+    });
+    server.tokens.delete("ada-token");
+    const { controller, events } = await setup({ server });
+    controller.bind(adaInAcme);
+    await settle();
+    expect(events.sessionEnded).toContain(ada.id);
+
+    server.tokens.set("ada-token", ada.id);
+    server.refuse(
+      `GET /api/workspaces/${acmeWorkspace.id}/channels`,
+      json(404, { _tag: "WorkspaceNotFound", message: "No such workspace." }),
+    );
+    await controller.refresh();
+    expect(events.workspacesChanged).toBeGreaterThan(0);
+    expect(controller.getSnapshot().problem).toBe("You're no longer in this workspace.");
+  });
+
+  it("opens the conversation people have, or starts one and lists it", async () => {
+    const { controller, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    expect(await controller.openConversation([bram.id])).toEqual({ ok: true, value: bramDm.id });
+    expect(
+      requests.some(({ url, method }) => method === "POST" && url.endsWith("/conversations")),
+    ).toBe(false);
+
+    controller.bind(null);
+    const fresh = await setup({
+      server: (() => {
+        const server = fakeServer();
+        server.lists.set(acmeWorkspace.id, { channels: [], conversations: [], hidden: [] });
+        return server;
+      })(),
+    });
+    fresh.controller.bind(adaInAcme);
+    await settle();
+    const opened = await fresh.controller.openConversation([bram.id, "graceUser03"]);
+    expect(opened).toEqual({ ok: true, value: groupConversation.id });
+    expect(names(fresh.controller).conversations).toEqual([groupConversation.id]);
+    const start = fresh.requests.find(
+      ({ url, method }) => method === "POST" && url.endsWith("/conversations"),
+    );
+    expect(start?.body).toBe(JSON.stringify({ userIds: [bram.id, "graceUser03"] }));
+  });
+
+  it("catches up when the live connection comes back", async () => {
+    const { controller, socket, clock, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    const loads = () => requests.filter(({ url }) => url.endsWith("/channels")).length;
+    const before = loads();
+    socket().drop(1006);
+    expect(controller.getSnapshot().live.status).toBe("reconnecting");
+    await clock.advance(1000);
+    socket().open();
+    await settle();
+    expect(loads()).toBe(before + 1);
+  });
+
+  it("keeps a healthy live socket open when reconnect is called after a list failure", async () => {
+    const { controller, socket, sockets, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    expect(sockets.sockets).toHaveLength(1);
+    const loadsBefore = requests.filter(({ url }) => url.endsWith("/channels")).length;
+
+    controller.reconnect();
+    await settle();
+    expect(sockets.sockets).toHaveLength(1);
+    expect(controller.getSnapshot().live.status).toBe("connected");
+    expect(requests.filter(({ url }) => url.endsWith("/channels")).length).toBe(loadsBefore + 1);
+  });
+
+  it("resumes with backoff after sessionConfirmed following a 4003 close", async () => {
+    const { controller, socket, sockets, clock } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    socket().drop(4003);
+    expect(controller.getSnapshot().live.status).toBe("offline");
+
+    controller.sessionConfirmed();
+    expect(sockets.sockets).toHaveLength(1);
+    await clock.advance(1_500);
+    expect(sockets.sockets).toHaveLength(2);
+  });
+});

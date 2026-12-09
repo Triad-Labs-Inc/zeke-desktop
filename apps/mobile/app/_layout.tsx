@@ -1,6 +1,8 @@
 import { Stack, useRootNavigationState, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
+import { StyleSheet } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { createAppServices } from "../src/platform/services.ts";
 import { AppSessionProvider, useAppSession } from "../src/state/AppSessionProvider.tsx";
@@ -51,21 +53,34 @@ function ThemedStack() {
         }}
       >
         <Stack.Screen name="create-workspace" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen name="channel/[channelId]" options={{ animation: "slide_from_right" }} />
       </Stack>
       <RouteGuard />
     </>
   );
 }
 
+/** The theme follows the appearance chosen in the You tab, which the session keeps. */
+function ThemedApp() {
+  const { session } = useAppSession();
+  return (
+    <ThemeProvider preference={session.appearance}>
+      <ThemedStack />
+    </ThemeProvider>
+  );
+}
+
 export default function RootLayout() {
   const [services] = useState(createAppServices);
   return (
-    <SafeAreaProvider>
-      <ThemeProvider>
+    <GestureHandlerRootView style={styles.fill}>
+      <SafeAreaProvider>
         <AppSessionProvider services={services}>
-          <ThemedStack />
+          <ThemedApp />
         </AppSessionProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
+
+const styles = StyleSheet.create({ fill: { flex: 1 } });

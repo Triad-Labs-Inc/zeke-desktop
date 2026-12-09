@@ -124,6 +124,7 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments([])).toBe("splash");
     expect(screenOfSegments(["invite", "[code]"])).toBe("invite");
     expect(screenOfSegments(["(tabs)", "home"])).toBe("workspace");
+    expect(screenOfSegments(["channel", "[channelId]"])).toBe("workspace");
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
 });

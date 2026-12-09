@@ -1,0 +1,804 @@
+import { unreadCountCap } from "@zeke/shared/unreadCounts";
+import type { ApiClient, ApiFailure } from "../lib/apiClient.ts";
+import type { CacheDb, CachedChannel } from "../lib/cacheDb.ts";
+import { failureSentence } from "../lib/failureCopy.ts";
+import type { LiveNotice } from "../lib/liveNotices.ts";
+import {
+  createLiveRoom,
+  type LiveRoom,
+  type LiveRoomSnapshot,
+  type LiveServices,
+} from "../lib/liveRoom.ts";
+import { conversationKind, type ReadState, type SidebarInput } from "../lib/sidebarModel.ts";
+import {
+  type Channel,
+  type ChannelSequence,
+  type Conversation,
+  type ConversationCandidate,
+  type Member,
+  readChannel,
+  readConversation,
+  readMemberList,
+} from "../lib/wire.ts";
+
+/**
+ * The workspace the person is in: its channels, conversations, read state,
+ * people, and live room, for the workspace shell's tabs. Plain TypeScript
+ * with no React Native import, so it runs in Vitest against fakes.
+ *
+ * It is bound to one `(account, workspace, token)` at a time by the session
+ * controller. Every bind grows `generation`, and every answer, cache read
+ * and live notice is checked against the generation it started in, so
+ * nothing of one workspace or account ever shows in another.
+ *
+ * It opens from the cache at once, then asks the server; Postgres stays the
+ * source of truth, and every list from the server replaces what the cache
+ * said.
+ */
+
+export interface WorkspaceBinding {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly token: string;
+}
+
+export interface WorkspaceServices {
+  readonly api: ApiClient;
+  readonly serverOrigin: string;
+  /** The cache, or `null` when it could not be opened: the app works without it. */
+  readonly cache: () => CacheDb | null;
+  readonly live: LiveServices;
+  readonly now: () => number;
+  /** A route or the room said the session ended: the session controller checks it. */
+  readonly onSessionEnded: (accountId: string) => void;
+  /** The person's access to the workspace may have ended, or their role changed: load the workspaces again. */
+  readonly onWorkspacesChanged: () => void;
+}
+
+export interface WorkspaceSnapshot {
+  readonly accountId: string | null;
+  readonly workspaceId: string | null;
+  /** `loading` until the cache or the server first answered for this workspace. */
+  readonly status: "idle" | "loading" | "ready";
+  readonly channels: ReadonlyArray<Channel>;
+  /** The conversations listed on Home. */
+  readonly conversations: ReadonlyArray<Conversation>;
+  /** The ones the person hid, for the DMs tab. */
+  readonly hiddenConversations: ReadonlyArray<Conversation>;
+  readonly readState: ReadonlyMap<string, ReadState>;
+  readonly members: ReadonlyArray<Member>;
+  readonly live: LiveRoomSnapshot;
+  /** Why the lists may be out of date, or `null`. */
+  readonly problem: string | null;
+}
+
+export type ActionResult<A = void> =
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly problem: string };
+
+const idleLive: LiveRoomSnapshot = { status: "offline", presence: new Map(), typing: new Map() };
+
+const idleSnapshot: WorkspaceSnapshot = {
+  accountId: null,
+  workspaceId: null,
+  status: "idle",
+  channels: [],
+  conversations: [],
+  hiddenConversations: [],
+  readState: new Map(),
+  members: [],
+  live: idleLive,
+  problem: null,
+};
+
+const switchedProblem = "You switched workspace or account before this finished.";
+
+const sameBinding = (a: WorkspaceBinding | null, b: WorkspaceBinding | null) =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.accountId === b.accountId &&
+    a.workspaceId === b.workspaceId &&
+    a.token === b.token);
+
+const readStateOf = (sequence: ChannelSequence, activityAt: number | null): ReadState => ({
+  latestSequence: sequence.latestSequence,
+  lastReadSequence: sequence.lastReadSequence ?? null,
+  unreadCount: sequence.unreadCount ?? 0,
+  mentionCount: sequence.mentionCount ?? 0,
+  activityAt,
+});
+
+const withoutId = <A extends { readonly id: string }>(items: ReadonlyArray<A>, id: string) =>
+  items.filter((item) => item.id !== id);
+
+/**
+ * Runs `load` once at a time: a call while it runs asks for one more run
+ * after it, so the last answer always reflects the last request.
+ */
+const coalesced = (load: () => Promise<void>) => {
+  let running: Promise<void> | null = null;
+  let again = false;
+  const run = async (): Promise<void> => {
+    if (running !== null) {
+      again = true;
+      return running;
+    }
+    running = (async () => {
+      do {
+        again = false;
+        await load();
+      } while (again);
+    })();
+    try {
+      await running;
+    } finally {
+      running = null;
+    }
+  };
+  return run;
+};
+
+export const createWorkspaceController = (services: WorkspaceServices) => {
+  const { api } = services;
+  let snapshot: WorkspaceSnapshot = idleSnapshot;
+  let binding: WorkspaceBinding | null = null;
+  let generation = 0;
+  let room: LiveRoom | null = null;
+  /** Hides and stars sent and not yet answered: a list from the server keeps showing them. */
+  const pendingHides = new Set<string>();
+  const pendingFavorites = new Map<string, boolean>();
+  const listeners = new Set<() => void>();
+
+  const update = (change: Partial<WorkspaceSnapshot>) => {
+    snapshot = { ...snapshot, ...change };
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  /** The binding still current for an answer that started in `started`, or `null`. */
+  const current = (started: number) => (started === generation ? binding : null);
+
+  const withPending = <A extends Channel | Conversation>(item: A): A => {
+    const favorite = pendingFavorites.get(item.id);
+    return favorite === undefined ? item : { ...item, isFavorite: favorite };
+  };
+
+  /** Applies the server's lists, keeping what the person changed and the server has not yet answered. */
+  const applyLists = (
+    channels: ReadonlyArray<Channel>,
+    listed: ReadonlyArray<Conversation>,
+    hidden: ReadonlyArray<Conversation>,
+  ) => {
+    const pendingHidden = listed.filter(({ id }) => pendingHides.has(id));
+    update({
+      channels: channels.map(withPending),
+      conversations: listed.filter(({ id }) => !pendingHides.has(id)).map(withPending),
+      hiddenConversations: [
+        ...pendingHidden,
+        ...hidden.filter(({ id }) => !pendingHides.has(id)),
+      ].map(withPending),
+    });
+  };
+
+  const cachedRows = (): ReadonlyArray<CachedChannel> => {
+    const accountId = snapshot.accountId ?? "";
+    const row = (
+      item: Channel | Conversation,
+      kind: CachedChannel["kind"],
+      name: string,
+      isHidden: boolean,
+    ): CachedChannel => {
+      const state = snapshot.readState.get(item.id);
+      return {
+        id: item.id,
+        kind,
+        name,
+        topic: item["_tag"] === "Channel" ? (item.description ?? null) : null,
+        unreadCount: state?.unreadCount ?? 0,
+        mentionCount: state?.mentionCount ?? 0,
+        isFavorite: item.isFavorite === true,
+        isSlackLinked: item.slack !== undefined && item.slack !== null,
+        isExternal:
+          item["_tag"] === "Channel" ? item.slack?.shared === true : item.slack?.external === true,
+        notify: null,
+        payload: JSON.stringify(item),
+        latestSequence: state?.latestSequence ?? 0,
+        lastReadSequence: state?.lastReadSequence ?? null,
+        isHidden,
+      };
+    };
+    const conversationRow = (conversation: Conversation, isHidden: boolean) =>
+      row(
+        conversation,
+        conversationKind(conversation, accountId) === "group" ? "group" : "dm",
+        "",
+        isHidden,
+      );
+    return [
+      ...snapshot.channels.map((channel) => row(channel, "channel", channel.name, false)),
+      ...snapshot.conversations.map((conversation) => conversationRow(conversation, false)),
+      ...snapshot.hiddenConversations.map((conversation) => conversationRow(conversation, true)),
+    ];
+  };
+
+  const saveLists = async (started: number) => {
+    const bound = current(started);
+    const cache = services.cache();
+    if (bound === null || cache === null) {
+      return;
+    }
+    await cache
+      .replaceChannels(bound.accountId, bound.workspaceId, cachedRows())
+      .catch(() => undefined);
+  };
+
+  const saveMembers = async (started: number, members: ReadonlyArray<Member>) => {
+    const bound = current(started);
+    const cache = services.cache();
+    if (bound === null || cache === null) {
+      return;
+    }
+    await cache
+      .replaceMembers(
+        bound.accountId,
+        bound.workspaceId,
+        members.map((member) => ({ userId: member.userId, payload: JSON.stringify(member) })),
+      )
+      .catch(() => undefined);
+  };
+
+  /** Draws the workspace from the cache, if it has it and the workspace is still the one bound. */
+  const hydrate = async (started: number, bound: WorkspaceBinding) => {
+    const cache = services.cache();
+    if (cache === null) {
+      return;
+    }
+    const [rows, memberRows] = await Promise.all([
+      cache.listChannels(bound.accountId, bound.workspaceId).catch(() => []),
+      cache.listMembers(bound.accountId, bound.workspaceId).catch(() => []),
+    ]);
+    if (current(started) === null || snapshot.status !== "loading" || rows.length === 0) {
+      return;
+    }
+    const channels: Array<Channel> = [];
+    const listed: Array<Conversation> = [];
+    const hidden: Array<Conversation> = [];
+    const readState = new Map<string, ReadState>();
+    for (const row of rows) {
+      const payload = parseJson(row.payload);
+      const channel = row.kind === "channel" ? readChannel(payload) : undefined;
+      const conversation = row.kind === "channel" ? undefined : readConversation(payload);
+      if (channel !== undefined) {
+        channels.push(channel);
+      } else if (conversation !== undefined) {
+        (row.isHidden ? hidden : listed).push(conversation);
+      } else {
+        continue;
+      }
+      readState.set(row.id, {
+        latestSequence: row.latestSequence,
+        lastReadSequence: row.lastReadSequence,
+        unreadCount: row.unreadCount,
+        mentionCount: row.mentionCount,
+        activityAt: null,
+      });
+    }
+    const members =
+      readMemberList({
+        _tag: "MemberList",
+        members: memberRows.map(({ payload }) => parseJson(payload)),
+      })?.members ?? [];
+    update({ status: "ready", readState, members });
+    applyLists(channels, listed, hidden);
+  };
+
+  /** What a failed answer means beyond its sentence: the session or the workspace may be gone. */
+  const failed = (started: number, failure: ApiFailure) => {
+    const bound = current(started);
+    if (bound === null) {
+      return;
+    }
+    if (failure.kind === "unauthorized") {
+      services.onSessionEnded(bound.accountId);
+    } else if (failure.kind === "refused" && failure.tag === "WorkspaceNotFound") {
+      services.onWorkspacesChanged();
+    }
+  };
+
+  const loadSequences = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null) {
+      return;
+    }
+    const result = await api.listChannelSequences(bound.token, bound.workspaceId);
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      failed(started, result.error);
+      return;
+    }
+    const readState = new Map<string, ReadState>();
+    for (const sequence of result.value.channels) {
+      const known = snapshot.readState.get(sequence.channelId);
+      readState.set(sequence.channelId, readStateOf(sequence, known?.activityAt ?? null));
+    }
+    update({ readState });
+    await saveLists(started);
+  };
+
+  let refreshSequences = coalesced(loadSequences);
+
+  const loadChannels = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null) {
+      return;
+    }
+    const result = await api.listChannels(bound.token, bound.workspaceId);
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      update({ status: "ready", problem: failureSentence(result.error) });
+      failed(started, result.error);
+      return;
+    }
+    update({ status: "ready", problem: null });
+    applyLists(
+      result.value.channels,
+      result.value.conversations,
+      result.value.hiddenConversations ?? [],
+    );
+    await refreshSequences();
+  };
+
+  const loadMembers = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null) {
+      return;
+    }
+    const result = await api.listMembers(bound.token, bound.workspaceId);
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      failed(started, result.error);
+      return;
+    }
+    update({ members: result.value.members });
+    await saveMembers(started, result.value.members);
+  };
+
+  let refreshChannels = coalesced(loadChannels);
+  let refreshMembers = coalesced(loadMembers);
+
+  const resetRunners = () => {
+    refreshSequences = coalesced(loadSequences);
+    refreshChannels = coalesced(loadChannels);
+    refreshMembers = coalesced(loadMembers);
+  };
+
+  const refresh = async () => {
+    await Promise.all([refreshChannels(), refreshMembers()]);
+  };
+
+  const setReadState = (channelId: string, change: (state: ReadState) => ReadState) => {
+    const known = snapshot.readState.get(channelId) ?? {
+      latestSequence: 0,
+      lastReadSequence: null,
+      unreadCount: 0,
+      mentionCount: 0,
+      activityAt: null,
+    };
+    const readState = new Map(snapshot.readState);
+    readState.set(channelId, change(known));
+    update({ readState });
+  };
+
+  const isListed = (channelId: string) =>
+    snapshot.channels.some(({ id }) => id === channelId) ||
+    snapshot.conversations.some(({ id }) => id === channelId);
+
+  /**
+   * A new message: counted at once when the notice says enough (who wrote
+   * it, whether it is in the main list, whom it mentions), as the desktop
+   * app does; anything it cannot count is asked of the server.
+   */
+  const heardMessage = (notice: Extract<LiveNotice, { _tag: "ChannelMessage" }>) => {
+    const viewerId = snapshot.accountId;
+    const fromOther =
+      notice.authorUserId !== undefined &&
+      notice.authorUserId !== null &&
+      notice.authorUserId !== viewerId;
+    const mentionsMe =
+      fromOther &&
+      notice.mentions !== undefined &&
+      (notice.mentions.channel || notice.mentions.userIds.some((id) => id === viewerId));
+    setReadState(notice.channelId, (state) =>
+      notice.sequence <= state.latestSequence
+        ? state
+        : {
+            ...state,
+            latestSequence: notice.sequence,
+            unreadCount:
+              fromOther && notice.inMainList === true
+                ? Math.min(unreadCountCap, state.unreadCount + 1)
+                : state.unreadCount,
+            mentionCount: mentionsMe
+              ? Math.min(unreadCountCap, state.mentionCount + 1)
+              : state.mentionCount,
+            activityAt: services.now(),
+          },
+    );
+    if (notice.mentions?.here === true && fromOther) {
+      // Whether the person counted as online then is the server's to say.
+      void refreshSequences();
+    }
+    const isConversation = !snapshot.channels.some(({ id }) => id === notice.channelId);
+    if (isConversation) {
+      // A new or hidden conversation comes back to Home with its message,
+      // and a listed one has a new preview and place.
+      void refreshChannels();
+    }
+  };
+
+  const heard = (notice: LiveNotice) => {
+    switch (notice["_tag"]) {
+      case "ChannelMessage":
+        heardMessage(notice);
+        return;
+      case "MessagesChanged": {
+        const lastRead = snapshot.readState.get(notice.channelId)?.lastReadSequence ?? null;
+        const readPast =
+          notice.deletedSequence !== undefined &&
+          lastRead !== null &&
+          lastRead >= notice.deletedSequence &&
+          notice.mentionsRemoved !== true;
+        if (
+          notice.mentions !== undefined ||
+          notice.mentionsRemoved === true ||
+          (notice.countsChanged === true && !readPast)
+        ) {
+          void refreshSequences();
+        }
+        return;
+      }
+      case "ChannelRead":
+        setReadState(notice.channelId, (state) => {
+          if (
+            state.lastReadSequence !== null &&
+            notice.lastReadSequence <= state.lastReadSequence
+          ) {
+            return state;
+          }
+          const caughtUp = notice.lastReadSequence >= state.latestSequence;
+          return {
+            ...state,
+            lastReadSequence: notice.lastReadSequence,
+            unreadCount: caughtUp ? 0 : state.unreadCount,
+            mentionCount: caughtUp ? 0 : state.mentionCount,
+          };
+        });
+        if (
+          notice.lastReadSequence < (snapshot.readState.get(notice.channelId)?.latestSequence ?? 0)
+        ) {
+          void refreshSequences();
+        }
+        return;
+      case "ChannelUnread":
+        setReadState(notice.channelId, (state) => ({
+          ...state,
+          latestSequence: Math.max(state.latestSequence, notice.latestSequence),
+          lastReadSequence: notice.lastReadSequence,
+          unreadCount: notice.unreadCount,
+          mentionCount: notice.mentionCount,
+        }));
+        return;
+      case "ChannelsChanged":
+        void refreshChannels();
+        return;
+      case "SlackChanged":
+        if (notice.linksChanged !== false) {
+          void refreshChannels();
+        }
+        return;
+      case "MembersChanged":
+        void refreshMembers();
+        services.onWorkspacesChanged();
+        return;
+      default:
+        // Threads, reactions, the Inbox and notification settings arrive
+        // with the screens that show them.
+        return;
+    }
+  };
+
+  const openRoom = (started: number, bound: WorkspaceBinding) => {
+    room = createLiveRoom({
+      serverOrigin: services.serverOrigin,
+      workspaceId: bound.workspaceId,
+      token: bound.token,
+      services: services.live,
+      now: services.now,
+      checkLive: (token, workspaceId) => api.checkLive(token, workspaceId),
+      onNotice: (notice) => {
+        if (current(started) !== null) {
+          heard(notice);
+        }
+      },
+      onChange: (live) => {
+        if (current(started) !== null) {
+          update({ live });
+        }
+      },
+      onCatchUp: () => {
+        if (current(started) !== null) {
+          void refresh();
+        }
+      },
+      onAccessEnded: () => {
+        if (current(started) !== null) {
+          services.onWorkspacesChanged();
+        }
+      },
+      onSessionEnded: () => {
+        if (current(started) !== null) {
+          services.onSessionEnded(bound.accountId);
+        }
+      },
+    });
+    room.start();
+  };
+
+  const closeRoom = () => {
+    room?.stop();
+    room = null;
+  };
+
+  /** Moves a conversation between Home's list and the hidden ones. */
+  const moveConversation = (channelId: string, toHidden: boolean, index?: number) => {
+    const from = toHidden ? snapshot.conversations : snapshot.hiddenConversations;
+    const conversation = from.find(({ id }) => id === channelId);
+    if (conversation === undefined) {
+      return;
+    }
+    const to = toHidden ? snapshot.hiddenConversations : snapshot.conversations;
+    const placed = [...withoutId(to, channelId)];
+    placed.splice(index ?? 0, 0, conversation);
+    update(
+      toHidden
+        ? { conversations: withoutId(from, channelId), hiddenConversations: placed }
+        : { conversations: placed, hiddenConversations: withoutId(from, channelId) },
+    );
+  };
+
+  const setFavorite = (channelId: string, favorite: boolean) => {
+    const star = <A extends Channel | Conversation>(item: A): A =>
+      item.id === channelId ? { ...item, isFavorite: favorite } : item;
+    update({
+      channels: snapshot.channels.map(star),
+      conversations: snapshot.conversations.map(star),
+      hiddenConversations: snapshot.hiddenConversations.map(star),
+    });
+  };
+
+  const isFavorite = (channelId: string) =>
+    [...snapshot.channels, ...snapshot.conversations, ...snapshot.hiddenConversations].find(
+      ({ id }) => id === channelId,
+    )?.isFavorite === true;
+
+  return {
+    getSnapshot: () => snapshot,
+
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    /**
+     * Binds the controller to a workspace of an account, or to nothing.
+     * The same binding again changes nothing; any other starts over from
+     * the cache, with a new live room.
+     */
+    bind: (next: WorkspaceBinding | null) => {
+      if (sameBinding(binding, next)) {
+        return;
+      }
+      generation += 1;
+      const started = generation;
+      binding = next;
+      closeRoom();
+      resetRunners();
+      pendingHides.clear();
+      pendingFavorites.clear();
+      if (next === null) {
+        update(idleSnapshot);
+        return;
+      }
+      update({
+        ...idleSnapshot,
+        accountId: next.accountId,
+        workspaceId: next.workspaceId,
+        status: "loading",
+        live: { ...idleLive, status: "connecting" },
+      });
+      openRoom(started, next);
+      void hydrate(started, next).then(() => {
+        if (current(started) !== null) {
+          void refresh();
+        }
+      });
+    },
+
+    /** Loads the lists again, as pulling down does. */
+    refresh,
+
+    /**
+     * Retries a disconnected live room and reloads lists: the banner's "Try again".
+     * Keeps an already-connected live socket intact when only lists failed.
+     */
+    reconnect: () => {
+      const bound = binding;
+      if (bound === null) {
+        return;
+      }
+      if (room === null) {
+        openRoom(generation, bound);
+      } else {
+        room.retry();
+      }
+      void refresh();
+    },
+
+    /** Called after `/api/me` confirmed the session following a `session-ended` close. */
+    sessionConfirmed: () => {
+      if (binding === null) {
+        return;
+      }
+      room?.resumeSession();
+      void refresh();
+    },
+
+    /** Hides a conversation from Home at once; it comes back if the server refuses. */
+    hideConversation: async (channelId: string): Promise<ActionResult> => {
+      const bound = binding;
+      const index = snapshot.conversations.findIndex(({ id }) => id === channelId);
+      const conversation = snapshot.conversations[index];
+      if (bound === null || conversation === undefined || conversation.isNotes) {
+        return { ok: false, problem: "That conversation can't be hidden." };
+      }
+      const started = generation;
+      pendingHides.add(channelId);
+      moveConversation(channelId, true);
+      const result = await api.hideConversation(bound.token, bound.workspaceId, channelId);
+      if (current(started) === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      pendingHides.delete(channelId);
+      if (!result.ok) {
+        moveConversation(channelId, false, index);
+        failed(started, result.error);
+        return { ok: false, problem: failureSentence(result.error) };
+      }
+      await saveLists(started);
+      return { ok: true, value: undefined };
+    },
+
+    /** Stars or unstars a channel or conversation at once; it flips back if the server refuses. */
+    toggleFavorite: async (channelId: string): Promise<ActionResult> => {
+      const bound = binding;
+      if (bound === null || pendingFavorites.has(channelId)) {
+        return { ok: false, problem: "Wait a moment and try again." };
+      }
+      const started = generation;
+      const favorite = !isFavorite(channelId);
+      pendingFavorites.set(channelId, favorite);
+      setFavorite(channelId, favorite);
+      const result = await api.setChannelFavorite(
+        bound.token,
+        bound.workspaceId,
+        channelId,
+        favorite,
+      );
+      if (current(started) === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      pendingFavorites.delete(channelId);
+      if (!result.ok) {
+        setFavorite(channelId, !favorite);
+        failed(started, result.error);
+        return { ok: false, problem: failureSentence(result.error) };
+      }
+      setFavorite(channelId, result.value.favorite);
+      await saveLists(started);
+      return { ok: true, value: undefined };
+    },
+
+    /** The people the person may start a conversation with. */
+    loadCandidates: async (): Promise<ActionResult<ReadonlyArray<ConversationCandidate>>> => {
+      const bound = binding;
+      if (bound === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      const started = generation;
+      const result = await api.listConversationCandidates(bound.token, bound.workspaceId);
+      if (current(started) === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      if (!result.ok) {
+        failed(started, result.error);
+        return { ok: false, problem: failureSentence(result.error) };
+      }
+      return { ok: true, value: result.value.people };
+    },
+
+    /**
+     * The conversation of the person and `userIds` (the others): the one
+     * they have, opened without bringing a hidden one back, or a new one.
+     * Answers its channel id.
+     */
+    openConversation: async (userIds: ReadonlyArray<string>): Promise<ActionResult<string>> => {
+      const bound = binding;
+      if (bound === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      const started = generation;
+      const found = await api.findConversation(bound.token, bound.workspaceId, userIds);
+      if (current(started) === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      if (found.ok && found.value.conversation !== null) {
+        return { ok: true, value: found.value.conversation.id };
+      }
+      if (!found.ok) {
+        failed(started, found.error);
+        return { ok: false, problem: failureSentence(found.error) };
+      }
+      const opened = await api.startConversation(bound.token, bound.workspaceId, userIds);
+      if (current(started) === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      if (!opened.ok) {
+        failed(started, opened.error);
+        return { ok: false, problem: failureSentence(opened.error) };
+      }
+      const { conversation } = opened.value;
+      if (!isListed(conversation.id)) {
+        update({
+          conversations: [conversation, ...snapshot.conversations],
+          hiddenConversations: withoutId(snapshot.hiddenConversations, conversation.id),
+        });
+      }
+      void refreshChannels();
+      return { ok: true, value: conversation.id };
+    },
+  };
+};
+
+export type WorkspaceController = ReturnType<typeof createWorkspaceController>;
+
+/** What the sidebar model reads of a snapshot. */
+export const sidebarInputOf = (snapshot: WorkspaceSnapshot): SidebarInput => ({
+  viewerId: snapshot.accountId ?? "",
+  channels: snapshot.channels,
+  conversations: snapshot.conversations,
+  readState: snapshot.readState,
+  presence: snapshot.live.presence,
+});
+
+const parseJson = (text: string | null): unknown => {
+  if (text === null) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};

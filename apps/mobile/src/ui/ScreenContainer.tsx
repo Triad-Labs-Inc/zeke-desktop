@@ -12,16 +12,22 @@ export function ScreenContainer({
   footer,
   surface = "surfacePaper",
   centered = false,
+  inTab = false,
 }: {
   readonly children: ReactNode;
   readonly footer?: ReactNode;
   readonly surface?: "surface" | "surfacePaper";
   /** Centers short content vertically, as on the sign-in screen. */
   readonly centered?: boolean;
+  /** Inside a tab navigator, skip the bottom safe-area edge so padding does not double. */
+  readonly inTab?: boolean;
 }) {
   const { colors, spacing } = useTheme();
   return (
-    <SafeAreaView style={[styles.fill, { backgroundColor: colors[surface] }]}>
+    <SafeAreaView
+      {...(inTab ? { edges: ["top", "left", "right"] as const } : {})}
+      style={[styles.fill, { backgroundColor: colors[surface] }]}
+    >
       <KeyboardAvoidingView style={styles.fill} behavior="padding">
         <ScrollView
           keyboardShouldPersistTaps="handled"
