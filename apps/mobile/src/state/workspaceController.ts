@@ -164,6 +164,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     string,
     {
       queued: { readonly setting: ChannelNotify; readonly version: number } | null;
+      /** True when a differing live `ChannelNotifyChanged` arrived while this queue was active. */
+      sawNotice: boolean;
       waiters: Array<(result: ActionResult) => void>;
     }
   >();
@@ -617,10 +619,15 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       case "ChannelsChanged":
         void refreshChannels();
         return;
-      case "ChannelNotifyChanged":
-        if (notifyQueues.has(notice.channelId)) {
+      case "ChannelNotifyChanged": {
+        const activeQueue = notifyQueues.get(notice.channelId);
+        if (activeQueue !== undefined) {
           // A local save is in flight or queued: remember the server's value for rollback
-          // without flickering the UI back to an earlier echo.
+          // without flickering the UI back to an earlier echo. If it differs from what is
+          // shown (e.g. another device saved a newer choice), reconcile once the queue drains.
+          if (notice.setting !== snapshot.notify.get(notice.channelId)) {
+            activeQueue.sawNotice = true;
+          }
           confirmedNotify.set(notice.channelId, {
             setting: notice.setting,
             version: notifyVersion,
@@ -633,6 +640,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
           });
         }
         return;
+      }
       case "SlackChanged":
         if (notice.linksChanged !== false) {
           void refreshChannels();
@@ -983,8 +991,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       }
       const queue: {
         queued: { readonly setting: ChannelNotify; readonly version: number } | null;
+        sawNotice: boolean;
         waiters: Array<(result: ActionResult) => void>;
-      } = { queued: null, waiters: [] };
+      } = { queued: null, sawNotice: false, waiters: [] };
       notifyQueues.set(channelId, queue);
       return (async (): Promise<ActionResult> => {
         let next: { readonly setting: ChannelNotify; readonly version: number } = {
@@ -1039,6 +1048,10 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
               }
             } else if (latest) {
               setNotify(channelId, result.value.setting);
+            }
+            if (queue.sawNotice) {
+              // Another device's live notice landed during the save: reconcile with the server.
+              void refreshSequences();
             }
             for (const resolve of queue.waiters) {
               resolve(outcome);

@@ -563,4 +563,32 @@ describe("a channel's own notification setting", () => {
     expect(r2.ok).toBe(false);
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
   });
+
+  it("reconciles with the server if another device changes the setting while a save is in flight", async () => {
+    const { net, controller, sockets } = await workspaceSetup();
+    const socket = sockets.last();
+    socket?.open();
+    socket?.receive({ _tag: "Hello", protocolVersion: 1, people: [] });
+
+    const saving = controller.setChannelNotify(generalChannel.id, "all");
+    await settle();
+    const put = net.next(`PUT ${generalNotifyPath}`);
+    // Another device mutes the channel after the phone's PUT, before the phone hears its response.
+    socket?.receive({
+      _tag: "ChannelNotifyChanged",
+      channelId: generalChannel.id,
+      setting: "nothing",
+    });
+    put.answer(200, {
+      _tag: "ChannelNotifySaved",
+      channelId: generalChannel.id,
+      setting: "all",
+    });
+    expect(await saving).toEqual({ ok: true, value: undefined });
+    await settle();
+    // Draining after a differing live notice reconciles with the server's final setting.
+    net.next(`GET ${workspacePath}/channel-sequences`).answer(200, sequencesWith("nothing"));
+    await settle();
+    expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
+  });
 });
