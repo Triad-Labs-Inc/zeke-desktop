@@ -2,13 +2,13 @@
 
 How to publish a new macOS release of Zeke, verify it, withdraw a bad release, and handle certificate or secret rotation.
 
-Pushing tag `v<version>` on a commit of `main` triggers **Release** (`.github/workflows/release.yml`). It builds `arm64` and `x64` apps, signs them with our Developer ID certificate, notarises them with Apple, verifies the archives against the app's own update rules, and uploads them to the R2 bucket `zeke-desktop-releases`. `https://work.zeke.so/download` then serves the new DMGs and installed apps pick up the update from `https://work.zeke.so/download/mac` (`macUpdateFeedUrl` in `packages/shared/src/desktopDownloads.ts`).
+Pushing tag `v<version>` on a commit of `main` triggers **Release** (`.github/workflows/release.yml`). It builds `arm64` and `x64` apps, signs them with our Developer ID certificate, notarises them with Apple, verifies the archives against the app's own update rules, and uploads them to the R2 bucket `zeke-desktop-releases`. `https://work.zeke.so/download` then serves the new DMGs and installed apps pick up the update from `https://work.zeke.so/download/mac` (`macUpdateFeedUrl` in `packages/shared/src/desktopDownloads.ts`). When `apps/mobile/` changed since the previous `v*` tag, the workflow also runs a parallel `mobile` job that builds and auto-submits the iOS app to TestFlight via EAS (`apps/mobile/eas.json`). Running **Release** manually via `workflow_dispatch` on `main` runs only the `mobile` TestFlight job without shipping a Mac release.
 
 The update feed address is baked into every installed app and must never change. Update verification rules live in `apps/desktop/src/main/updates/updateRules.ts` and are summarised in [05_desktop-and-cache.md](../internals/05_desktop-and-cache.md).
 
 ## Trust boundaries (operator summary)
 
-- **Who can release:** anyone who can push a `v*` tag (a tag can point to any commit, not only `main`, and runs the workflow from that commit). The `release tags` ruleset restricts who can push `v*` tags, and the `release` GitHub environment's required reviewers gate every run.
+- **Who can release:** anyone who can push a `v*` tag or run `workflow_dispatch` on `main` (a tag can point to any commit, not only `main`, and runs the workflow from that commit). The `release tags` ruleset restricts who can push `v*` tags, and the `release` GitHub environment's required reviewers gate every run.
 - **What an installed app requires:** HTTPS to `work.zeke.so` (no redirects, uncompressed with `content-length`), a strictly newer `X.Y.Z` version, a 404 on the permanent withdrawal marker (`Zeke-<version>-withdrawn`), SHA-512 match, archive structure/size/`Info.plist` checks (`updateRules.ts`), and Squirrel.Mac's Developer ID team signature + downgrade check.
 - **Immutability:** the R2 bucket lock prevents overwriting or deleting any `mac/Zeke-…` archive or withdrawal marker. Once any file for a version is uploaded, that version number is permanently spent. Only `latest-mac.yml` and `release-notes.json` are replaced on release.
 - **If the R2 upload token leaks:** an attacker cannot ship arbitrary code (Squirrel.Mac enforces our Developer ID team signature), but they can rewrite `latest-mac.yml`, withdraw versions, or upload a sentinel high version that blocks future releases until the bucket lock is temporarily lifted in `apps/server/src/downloads/releasesBucket.ts`.
@@ -30,6 +30,7 @@ Enter every secret by hand in **Settings > Environments > `release`** (never pas
 | `CLOUDFLARE_ACCOUNT_ID`      | Cloudflare Account ID                                               | Step 3 |
 | `R2_ACCESS_KEY_ID`           | R2 account token Access Key ID                                      | Step 3 |
 | `R2_SECRET_ACCESS_KEY`       | R2 account token Secret Access Key                                  | Step 3 |
+| `EXPO_TOKEN`                 | Expo / EAS access token for iOS TestFlight builds & auto-submit     | Step 4 |
 
 ### 1. Developer ID Application certificate
 
@@ -58,11 +59,18 @@ Requires an App Store Connect **Admin** (must be a **Team** key for `notarytool`
 2. Name it `zeke-desktop-release-upload`, grant **Object Read & Write** scoped only to `zeke-desktop-releases` (Read is needed to list keys and read archived feeds during withdrawals).
 3. Save `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`.
 
-### 4. GitHub `release` environment and tag ruleset
+### 4. Expo / EAS iOS credentials and token
+
+1. Create an access token in Expo (`triad-labs-inc` organization **Access Tokens**) → `EXPO_TOKEN`.
+2. Run `pnpm --filter @zeke/mobile exec eas login` and `pnpm --filter @zeke/mobile exec eas credentials --platform ios` once interactively (profile `production`) to store the Apple Distribution certificate, App Store provisioning profile for `so.zeke.mobile`, and App Store Connect API key on Expo's servers so CI can run `--auto-submit --non-interactive`.
+
+On `v*` tags, the `mobile` job checks only `apps/mobile/` since the previous `v*` tag so desktop-only `packages/shared/` edits do not consume EAS builds; use manual `workflow_dispatch` on `main` when a `packages/shared/`-only change needs a TestFlight build or to retry a failed mobile build without re-tagging desktop.
+
+### 5. GitHub `release` environment and tag ruleset
 
 1. **Settings > Environments > `release`**:
-   - Restrict deployment branches and tags to Tag `v*` and Branch `main` (Withdraw release runs from `main`).
-   - Add all nine secrets above.
+   - Restrict deployment branches and tags to Tag `v*` and Branch `main` (Withdraw release and manual mobile TestFlight dispatches run from `main`).
+   - Add all ten secrets above.
    - Enable **Required reviewers** (and **Prevent self-review** when there are two or more reviewers) and uncheck **Allow administrators to bypass configured protection rules**.
 2. **Settings > Rules > Rulesets > New tag ruleset** (`release tags`, Active):
    - Target `v*`; enable **Restrict creations**, **Restrict updates**, and **Restrict deletions**.
@@ -170,6 +178,7 @@ Installed apps validate updates by bundle ID (`so.zeke.desktop`) and Apple Team 
 | `.p12` and password               | Revoke certificate in Apple Developer, issue a new one on the same team, cut a release.                                                  |
 | App Store Connect API key (`.p8`) | Revoke in **Users and Access > Integrations > Team Keys**, generate a new one, update secrets. Installed apps are unaffected.            |
 | R2 token                          | Delete in **R2 > API Tokens**, create a new scoped token, update secrets, and verify `latest-mac.yml` matches the last intended release. |
+| Expo access token (`EXPO_TOKEN`)  | Revoke in Expo **Access Tokens**, audit recent EAS builds and TestFlight submissions, create a new token, and update `EXPO_TOKEN`.       |
 | GitHub admin or tag bypass rights | Revoke access and audit the `release` environment, `release tags` ruleset, and recent **Release** runs.                                  |
 
 To clear local updater caches on a Mac, see [packaged-app.md](packaged-app.md).
