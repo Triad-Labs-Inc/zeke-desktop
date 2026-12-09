@@ -173,13 +173,16 @@ export const createAuthStore = (storage: SecureStorage, now: () => number = Date
     /** Forgets an account and its token; another signed-in account becomes active if it was. */
     removeAccount: async (accountId: string): Promise<AuthSnapshot> => {
       const snapshot = await readSnapshot();
-      await storage.deleteItem(sessionKeyOf(accountId));
       const accounts = snapshot.accounts.filter((account) => account.id !== accountId);
       const activeAccountId =
         snapshot.activeAccountId === accountId
           ? await nextSignedIn({ ...snapshot, accounts }, accountId)
           : snapshot.activeAccountId;
-      return writeSnapshot({ accounts, activeAccountId });
+      // Write the updated index before deleting the token so a failed delete
+      // can never restore the removed account on the next launch.
+      const updated = await writeSnapshot({ accounts, activeAccountId });
+      await storage.deleteItem(sessionKeyOf(accountId));
+      return updated;
     },
 
     /** Forgets an account's token but keeps its profile, after a 401 for example. */

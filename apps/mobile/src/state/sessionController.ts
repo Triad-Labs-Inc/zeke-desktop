@@ -149,6 +149,10 @@ export const createSessionController = (services: SessionServices) => {
   let pendingSignIn: PendingSignIn | undefined;
   /** Grows with every change of account, so late answers for an older one are dropped. */
   let generation = 0;
+  /** Grows whenever the current account creates or joins a workspace, so an older list never hides it. */
+  let workspaceListVersion = 0;
+  /** Identifies the latest sign-in attempt so a dropped attempt never clears a newer one's UI. */
+  let signInAttempt = 0;
   let stopped = false;
   let stopLinks: (() => void) | undefined;
 
@@ -241,11 +245,17 @@ export const createSessionController = (services: SessionServices) => {
       return;
     }
     const started = generation;
+    const listVersion = workspaceListVersion;
     const result = await api.listWorkspaces(activeToken);
     if (started !== generation) {
       return;
     }
     if (result.ok) {
+      if (listVersion !== workspaceListVersion) {
+        // A workspace was created or joined while this list was in flight:
+        // fetch again so we keep both the new workspace and every existing one.
+        return refreshWorkspaces();
+      }
       update({
         workspaces: { status: "loaded", workspaces: result.value.workspaces, problem: null },
       });
@@ -311,8 +321,17 @@ export const createSessionController = (services: SessionServices) => {
   };
 
   const finishSignIn = async (code: SignInCodeContents, codeVerifier: string) => {
+    const started = generation;
+    signInAttempt += 1;
+    const attempt = signInAttempt;
     update({ signIn: { status: "exchanging", problem: null, canPasteCode: false } });
     const result = await api.exchangeSignInCode(code, codeVerifier);
+    if (started !== generation || attempt !== signInAttempt) {
+      if (attempt === signInAttempt && currentSnapshot().signIn.status === "exchanging") {
+        update({ signIn: idleSignIn });
+      }
+      return false;
+    }
     if (!result.ok) {
       update({
         signIn: { status: "idle", problem: failureSentence(result.error), canPasteCode: false },
@@ -320,6 +339,12 @@ export const createSessionController = (services: SessionServices) => {
       return false;
     }
     const saved = await authStore.saveAccountSession(result.value).catch(() => undefined);
+    if (started !== generation || attempt !== signInAttempt) {
+      if (attempt === signInAttempt && currentSnapshot().signIn.status === "exchanging") {
+        update({ signIn: idleSignIn });
+      }
+      return false;
+    }
     const account = saved?.accounts.find(({ id }) => id === result.value.user.id);
     if (account === undefined) {
       update({
@@ -395,6 +420,7 @@ export const createSessionController = (services: SessionServices) => {
     if (expectedGeneration !== generation) {
       return;
     }
+    workspaceListVersion += 1;
     const current = snapshot.workspaces;
     const workspaces = current.status === "loaded" ? current.workspaces : [];
     const next = workspaces.some(({ id }) => id === workspace.id)
@@ -485,18 +511,26 @@ export const createSessionController = (services: SessionServices) => {
       if (snapshot.signIn.status !== "idle" || snapshot.signingOut) {
         return;
       }
+      const started = generation;
+      signInAttempt += 1;
+      const attempt = signInAttempt;
       update({ signIn: { status: "browser", problem: null, canPasteCode: false } });
       let pending: PendingSignIn;
       try {
         pending = await startPendingSignIn(services.crypto, services.now());
       } catch {
-        update({
-          signIn: {
-            status: "idle",
-            problem: "Couldn't start sign-in on this phone. Try again.",
-            canPasteCode: false,
-          },
-        });
+        if (attempt === signInAttempt) {
+          update({
+            signIn: {
+              status: "idle",
+              problem: "Couldn't start sign-in on this phone. Try again.",
+              canPasteCode: false,
+            },
+          });
+        }
+        return;
+      }
+      if (started !== generation || attempt !== signInAttempt) {
         return;
       }
       pendingSignIn = pending;
@@ -504,6 +538,9 @@ export const createSessionController = (services: SessionServices) => {
       const result = await services
         .openAuthSession(url, signInRedirectUrl(config.build))
         .catch(() => ({ type: "closed" }) as const);
+      if (started !== generation || attempt !== signInAttempt) {
+        return;
+      }
       if (result.type === "returned") {
         await applyCodeCheck(
           checkReturnedLink(pendingSignIn, result.url, config.build, services.now()),
@@ -512,7 +549,7 @@ export const createSessionController = (services: SessionServices) => {
         return;
       }
       // A code from a link may have finished the sign-in meanwhile.
-      if (currentSnapshot().signIn.status === "browser") {
+      if (attempt === signInAttempt && currentSnapshot().signIn.status === "browser") {
         update({
           signIn: { status: "idle", problem: null, canPasteCode: pendingSignIn !== undefined },
         });
@@ -651,18 +688,25 @@ export const createSessionController = (services: SessionServices) => {
       }
       const accountId = snapshot.account?.id;
       const ending = token;
+      pendingSignIn = undefined;
       generation += 1;
       const started = generation;
       token = null;
-      update({ signingOut: true });
+      update({ signingOut: true, signIn: idleSignIn });
       try {
         if (ending !== null) {
           // Forgotten whatever the server answers: offline, the session then
           // ends when it expires.
           await api.signOut(ending).catch(() => undefined);
         }
+        let keychainProblem: string | null = null;
         if (accountId !== undefined) {
-          await authStore.removeAccount(accountId).catch(() => undefined);
+          try {
+            await authStore.removeAccount(accountId);
+          } catch {
+            keychainProblem =
+              "You're signed out here, but Zeke couldn't clear your saved session from the Keychain.";
+          }
           await cache?.clearAccountData(accountId).catch(() => undefined);
         }
         if (started !== generation) {
@@ -672,8 +716,9 @@ export const createSessionController = (services: SessionServices) => {
         if (started !== generation) {
           return;
         }
-        if (next === null) {
-          await showSignedOut();
+        // Never restore the account that was just signed out if Keychain removal failed.
+        if (next === null || next.account.id === accountId) {
+          await showSignedOut(keychainProblem);
         } else {
           await enterSession(next.account, next.token);
         }
@@ -689,8 +734,12 @@ export const createSessionController = (services: SessionServices) => {
       if (snapshot.signingOut || accountId === snapshot.account?.id) {
         return;
       }
+      pendingSignIn = undefined;
       generation += 1;
       const started = generation;
+      if (snapshot.signIn.status !== "idle" || snapshot.signIn.canPasteCode) {
+        update({ signIn: idleSignIn });
+      }
       await authStore.setActiveAccount(accountId).catch(() => undefined);
       const next = await authStore.getActiveSession().catch(() => null);
       if (started !== generation) {

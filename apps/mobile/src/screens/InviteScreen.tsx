@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { deadInviteSentence } from "../lib/failureCopy.ts";
 import { rolePhrase } from "../lib/roleNames.ts";
@@ -8,6 +9,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Button } from "../ui/Button.tsx";
 import { ScreenContainer } from "../ui/ScreenContainer.tsx";
+import { PasteCodeSheet } from "./PasteCodeSheet.tsx";
 
 /**
  * The waiting invite: what it is for, before signing in, and then joining.
@@ -17,8 +19,17 @@ import { ScreenContainer } from "../ui/ScreenContainer.tsx";
 export function InviteScreen() {
   const { session, actions } = useAppSession();
   const { colors, spacing } = useTheme();
+  const [pasting, setPasting] = useState(false);
   const invite = session.pendingInvite;
   const notNow = <Button label="Not now" variant="plain" onPress={actions.dismissInvite} />;
+
+  const submitCode = (code: string) => {
+    void actions.submitSignInCode(code).then((done) => {
+      if (done) {
+        setPasting(false);
+      }
+    });
+  };
 
   if (invite === null || invite.view.status === "loading") {
     return (
@@ -99,13 +110,22 @@ export function InviteScreen() {
                   }}
                 />
               ) : (
-                <Button
-                  label="Sign in with Google to join"
-                  busy={signingIn}
-                  onPress={() => {
-                    void actions.signInWithGoogle();
-                  }}
-                />
+                <>
+                  <Button
+                    label="Sign in with Google to join"
+                    busy={signingIn}
+                    onPress={() => {
+                      void actions.signInWithGoogle();
+                    }}
+                  />
+                  {session.signIn.canPasteCode ? (
+                    <Button
+                      label="Paste sign-in code"
+                      variant="secondary"
+                      onPress={() => setPasting(true)}
+                    />
+                  ) : null}
+                </>
               )}
               {notNow}
             </>
@@ -122,7 +142,23 @@ export function InviteScreen() {
               Joining as {session.account.email}
             </AppText>
           ) : null}
-          {problem === null ? null : <Banner tone="problem" message={problem} />}
+          {problem !== null && !pasting ? <Banner tone="problem" message={problem} /> : null}
+          {!signedIn && session.signIn.canPasteCode && problem === null ? (
+            <Banner
+              tone="info"
+              message="Didn't come back to Zeke? Paste the code the browser shows, or try again."
+            />
+          ) : null}
+          <PasteCodeSheet
+            visible={pasting}
+            busy={session.signIn.status === "exchanging"}
+            problem={session.signIn.problem}
+            onSubmit={submitCode}
+            onClose={() => {
+              setPasting(false);
+              actions.dismissSignInProblem();
+            }}
+          />
         </ScreenContainer>
       );
     }

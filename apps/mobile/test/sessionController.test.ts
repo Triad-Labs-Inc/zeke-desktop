@@ -606,6 +606,158 @@ describe("session controller", () => {
     expect(controller.getSnapshot().account?.id).toBe(bram.id);
     expect(storage.items.has(sessionKeyOf(bram.id))).toBe(true);
   });
+
+  it("stays signed out locally when Keychain deletion fails during sign-out", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const backing = memoryStorage();
+    let failDeletes = false;
+    const flakyStorage = {
+      ...backing,
+      deleteItem: (key: string) =>
+        failDeletes ? Promise.reject(new Error("Keychain locked")) : backing.deleteItem(key),
+    };
+    const run = await setup({
+      server,
+      storage: Object.assign(flakyStorage, { items: backing.items }),
+    });
+    await run.controller.signInWithGoogle();
+    expect(run.controller.getSnapshot().account?.id).toBe(ada.id);
+
+    server.setOffline(true);
+    failDeletes = true;
+    await run.controller.signOut();
+    expect(run.controller.getSnapshot().phase).toBe("signed-out");
+    expect(run.controller.getSnapshot().account).toBeNull();
+    expect(run.controller.getSnapshot().signIn.problem).toMatch(/Keychain/);
+
+    // Restarting the app keeps the account signed out even though the raw token stayed behind.
+    const restarted = await setup({
+      server,
+      storage: Object.assign(flakyStorage, { items: backing.items }),
+    });
+    expect(restarted.controller.getSnapshot().phase).toBe("signed-out");
+    expect(restarted.controller.getSnapshot().account).toBeNull();
+  });
+
+  it("drops a late sign-in exchange when the user switches accounts or signs out meanwhile", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    let releaseExchange: ((response: Response) => void) | undefined;
+    let holdExchange = false;
+    const baseRoute = server.route;
+    const heldFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : "";
+      if (holdExchange && url.endsWith("/api/auth/electron/token")) {
+        return await new Promise<Response>((resolve) => {
+          releaseExchange = resolve;
+        });
+      }
+      return baseRoute({
+        url,
+        method: init?.method ?? "GET",
+        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+    };
+    const storage = memoryStorage();
+    const database = new DatabaseSync(":memory:");
+    const controller = createSessionController({
+      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      api: createApiClient({
+        serverOrigin,
+        scheme: "zeke-mobile",
+        fetch: heldFetch,
+        sleep: noWait,
+      }),
+      authStore: createAuthStore(storage),
+      openCache: () => openCacheDb(nodeSqliteDriver(database)),
+      crypto: nodeCrypto,
+      openAuthSession: (url) => Promise.resolve(server.browser(url)),
+      links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      now: () => 1_700_000_000_000,
+    });
+    await controller.start();
+    await controller.signInWithGoogle();
+    expect(controller.getSnapshot().account?.id).toBe(ada.id);
+
+    // Start adding Bram, hold the exchange, and sign out of Ada before the exchange returns.
+    holdExchange = true;
+    server.signInAs(bram);
+    const lateSignIn = controller.signInWithGoogle();
+    await Promise.resolve();
+    await Promise.resolve();
+    await controller.signOut();
+    releaseExchange?.(json(200, { token: "late-bram-token", user: bram }));
+    await lateSignIn;
+
+    expect(controller.getSnapshot().phase).toBe("signed-out");
+    expect(storage.items.has(sessionKeyOf(bram.id))).toBe(false);
+  });
+
+  it("refetches when an older refreshWorkspaces response lands after a create, keeping both new and existing workspaces", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    let releaseFirstList: ((response: Response) => void) | undefined;
+    let holdFirstList = true;
+    const baseRoute = server.route;
+    const heldFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : "";
+      const method = init?.method ?? "GET";
+      if (holdFirstList && method === "GET" && url.endsWith("/api/workspaces")) {
+        holdFirstList = false;
+        return await new Promise<Response>((resolve) => {
+          releaseFirstList = resolve;
+        });
+      }
+      return baseRoute({
+        url,
+        method,
+        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+    };
+    const storage = memoryStorage();
+    const database = new DatabaseSync(":memory:");
+    const controller = createSessionController({
+      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      api: createApiClient({
+        serverOrigin,
+        scheme: "zeke-mobile",
+        fetch: heldFetch,
+        sleep: noWait,
+      }),
+      authStore: createAuthStore(storage),
+      openCache: () => openCacheDb(nodeSqliteDriver(database)),
+      crypto: nodeCrypto,
+      openAuthSession: (url) => Promise.resolve(server.browser(url)),
+      links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      now: () => 1_700_000_000_000,
+    });
+    await controller.start();
+
+    // Fresh sign-in with empty cache: initial listWorkspaces is held while user creates a workspace.
+    const signIn = controller.signInWithGoogle();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const created = await controller.createWorkspace("New Team");
+    expect(created.ok).toBe(true);
+
+    // Releasing the stale initial list triggers a fresh fetch containing all three workspaces.
+    releaseFirstList?.(
+      json(200, { _tag: "WorkspaceList", workspaces: [acmeWorkspace, designWorkspace] }),
+    );
+    await signIn;
+
+    expect(controller.getSnapshot().workspaces).toMatchObject({
+      status: "loaded",
+      workspaces: [
+        expect.objectContaining({ name: "Acme" }),
+        expect.objectContaining({ name: "Acme Design" }),
+        expect.objectContaining({ name: "New Team" }),
+      ],
+    });
+  });
 });
 
 describe("session controller without a working Keychain", () => {
