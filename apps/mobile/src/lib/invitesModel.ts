@@ -59,25 +59,25 @@ export const guestEndLabels: Readonly<Record<GuestEndChoice, string>> = {
 };
 
 /**
- * The end of the guest's last day for `choice`, counted in days from
- * `now` on the phone's calendar: 23:59:59.999 local time, as the desktop
- * app sends a picked day. `undefined` for no end date.
+ * The end of the day `days` from `now` on the phone's calendar:
+ * 23:59:59.999 local time, as the desktop app sends a picked day.
  */
-export const guestAccessEndsAtFor = (choice: GuestEndChoice, now: number): string | undefined => {
-  if (choice === "none") {
-    return undefined;
-  }
+export const endOfDayIn = (days: number, now: number): string => {
   const today = new Date(now);
   return new Date(
     today.getFullYear(),
     today.getMonth(),
-    today.getDate() + Number(choice),
+    today.getDate() + days,
     23,
     59,
     59,
     999,
   ).toISOString();
 };
+
+/** The end of the guest's last day for `choice` (`endOfDayIn`); `undefined` for no end date. */
+export const guestAccessEndsAtFor = (choice: GuestEndChoice, now: number): string | undefined =>
+  choice === "none" ? undefined : endOfDayIn(Number(choice), now);
 
 /** The role and end date an invite is made with: an end date only for a guest. */
 export const inviteChoiceOf = (

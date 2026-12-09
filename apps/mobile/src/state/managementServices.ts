@@ -3,10 +3,10 @@ import type { WorkspaceRole } from "../lib/wire.ts";
 import type { WorkspaceBinding, WorkspaceController } from "./workspaceController.ts";
 
 /**
- * What Browse channels, a channel's details and Invite people are made
- * with. Each is bound with the workspace (`attach`), and checks every
- * answer against the binding it started in, so nothing of one workspace
- * or account ever lands in another.
+ * What Browse channels, a channel's details, Invite people, Members and
+ * Workspace settings are made with. Each is bound with the workspace
+ * (`attach`), and checks every answer against the binding it started in,
+ * so nothing of one workspace or account ever lands in another.
  */
 export interface ManagementServices {
   readonly api: ApiClient;
@@ -18,6 +18,8 @@ export interface ManagementServices {
     | "favoriteVersion"
     | "applyChannelList"
     | "putChannel"
+    | "putMember"
+    | "putMembers"
     | "refresh"
   >;
   /** The person's role in the bound workspace, or `null` while unknown. */

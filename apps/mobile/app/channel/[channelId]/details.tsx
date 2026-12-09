@@ -38,11 +38,26 @@ import {
 } from "../../../src/lib/slackModel.ts";
 import type { Channel, ChannelMember, WorkspaceRole } from "../../../src/lib/wire.ts";
 import {
+  canSetChannelRetention,
+  channelKeepOf,
+  type ChannelRetentionOption,
+  channelRetentionOptionLabel,
+  channelRetentionOptions,
+  isShorterRetention,
+  retentionConfirmation,
+  retentionLabel,
+  workspaceKeepOf,
+} from "../../../src/lib/workspaceSettingsModel.ts";
+import {
+  useCurrentWorkspace,
   useSlack,
   useWorkspace,
   useWorkspaceRole,
 } from "../../../src/state/AppSessionProvider.tsx";
-import type { ChannelDetailsController } from "../../../src/state/channelDetailsController.ts";
+import type {
+  ChannelDetailsController,
+  ChannelWrite,
+} from "../../../src/state/channelDetailsController.ts";
 import { useChannelDetails } from "../../../src/state/useManagement.ts";
 import type { ActionResult } from "../../../src/state/workspaceController.ts";
 import { useTheme } from "../../../src/theme/ThemeProvider.tsx";
@@ -51,6 +66,7 @@ import { Avatar } from "../../../src/ui/Avatar.tsx";
 import { Banner } from "../../../src/ui/Banner.tsx";
 import { Button } from "../../../src/ui/Button.tsx";
 import { CardRow } from "../../../src/ui/Card.tsx";
+import { ChoiceRows } from "../../../src/ui/ChoiceRows.tsx";
 import { QuietLabel } from "../../../src/ui/Marks.tsx";
 import { ScreenContainer } from "../../../src/ui/ScreenContainer.tsx";
 import { ScreenHeader } from "../../../src/ui/ScreenHeader.tsx";
@@ -205,6 +221,13 @@ function ChannelDetails({ channelId }: { readonly channelId: string }) {
       {channel.slack === undefined || channel.slack === null ? null : (
         <ZekeSyncSection channel={channel} role={role} />
       )}
+      <KeepMessagesSection
+        channel={channel}
+        role={role}
+        busy={details.busy}
+        actions={actions}
+        report={report}
+      />
 
       <View style={{ gap: spacing.sm }}>
         <View style={[styles.row, { gap: spacing.md }]}>
@@ -430,6 +453,93 @@ function ZekeSyncSection({
           />
         ) : null}
       </View>
+    </View>
+  );
+}
+
+/**
+ * The channel's "Keep messages": what it keeps now, worked out from its own
+ * choice and the workspace's current one, for everyone the server told;
+ * owners and admins choose "Workspace setting" or a time of its own. A
+ * shorter time than it keeps now asks first, as the desktop app does.
+ */
+function KeepMessagesSection({
+  channel,
+  role,
+  busy,
+  actions,
+  report,
+}: {
+  readonly channel: Channel;
+  readonly role: WorkspaceRole;
+  readonly busy: ChannelWrite | null;
+  readonly actions: ChannelDetailsController;
+  readonly report: (result: Promise<ActionResult<unknown>>) => void;
+}) {
+  const { spacing } = useTheme();
+  const current = useCurrentWorkspace();
+  if (channel.messageRetention === undefined || current === undefined) {
+    return null;
+  }
+  const workspaceKeep = workspaceKeepOf(current);
+  const keep = channelKeepOf(channel, workspaceKeep);
+  const own = channel.messageRetention.own;
+
+  const choose = (option: ChannelRetentionOption) => {
+    if (option === own) {
+      return;
+    }
+    const next = option ?? workspaceKeep;
+    // The server's `keep` is what deletes; the one worked out here may be
+    // newer (a workspace change since). Shorter than either asks first.
+    const serverKeep = channel.messageRetention?.keep ?? keep;
+    if (!isShorterRetention(serverKeep, next) && !isShorterRetention(keep, next)) {
+      report(actions.setRetention(option));
+      return;
+    }
+    const words = retentionConfirmation(
+      { workspaceName: current.name, channelName: channel.name },
+      next,
+      channel.slack === undefined || channel.slack === null ? null : "Slack keeps its own copies.",
+    );
+    Alert.alert(words.title, words.message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: words.action,
+        style: "destructive",
+        onPress: () => report(actions.setRetention(option)),
+      },
+    ]);
+  };
+
+  return (
+    <View style={{ gap: spacing.xs }}>
+      <AppText variant="footnote" color="secondary" accessibilityRole="header">
+        Keep messages
+      </AppText>
+      {canSetChannelRetention(channel, role) ? (
+        <>
+          <ChoiceRows<ChannelRetentionOption>
+            groupLabel={`Keep messages in #${channel.name}`}
+            value={own}
+            disabled={busy !== null}
+            onChoose={choose}
+            options={channelRetentionOptions.map((option) => ({
+              value: option,
+              label: channelRetentionOptionLabel(option, workspaceKeep),
+            }))}
+          />
+          <AppText variant="footnote" color="secondary">
+            Shortening asks first.
+          </AppText>
+        </>
+      ) : (
+        <AppText>
+          {own === null
+            ? `${retentionLabel(keep)}, as the workspace keeps them.`
+            : `${retentionLabel(keep)}, chosen for this channel.`}
+        </AppText>
+      )}
     </View>
   );
 }

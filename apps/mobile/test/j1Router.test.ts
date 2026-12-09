@@ -144,12 +144,14 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
 
-  it("guards Browse channels, a channel's details, Invite people and Zeke Sync as the workspace", () => {
+  it("guards Browse channels, a channel's details, Invite people, Zeke Sync, Members and Workspace settings as the workspace", () => {
     const routes = [
       ["channels"],
       ["channel", "[channelId]", "details"],
       ["invites"],
       ["slack-settings"],
+      ["members"],
+      ["workspace-settings"],
     ] as const;
     for (const segments of routes) {
       const screen = screenOfSegments(segments);

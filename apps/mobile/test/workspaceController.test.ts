@@ -292,6 +292,46 @@ describe("workspace controller", () => {
     });
   });
 
+  it("shows a member write's answer at once, and drops a list of people asked for before it", async () => {
+    const { controller, server, cache } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    const membersPath = `GET /api/workspaces/${acmeWorkspace.id}/members`;
+    const before = controller.getSnapshot().members[0];
+    if (before === undefined) {
+      throw new Error("Bram should be listed.");
+    }
+    // A list asked for before the write, which still says Bram is a member.
+    server.hold(membersPath);
+    void controller.refresh();
+    await settle();
+    const guest = { ...before, role: "guest" as const, accessEndsAt: "2027-01-31T23:59:59.999Z" };
+    controller.putMember(guest);
+    expect(controller.getSnapshot().members).toEqual([guest]);
+    // The older list answers Bram as a member; the load the write asked for waits.
+    server.release(membersPath);
+    server.hold(membersPath);
+    await settle();
+    expect(controller.getSnapshot().members).toEqual([guest]);
+    server.members.set(acmeWorkspace.id, [guest]);
+    server.release(membersPath);
+    await settle();
+    expect(controller.getSnapshot().members).toEqual([guest]);
+    const rows = await cache.listMembers(ada.id, acmeWorkspace.id);
+    expect(
+      rows.map(({ payload }) => {
+        const member: unknown = JSON.parse(payload);
+        return isRecord(member) ? member["role"] : undefined;
+      }),
+    ).toEqual(["guest"]);
+
+    server.members.set(acmeWorkspace.id, []);
+    controller.putMembers([]);
+    expect(controller.getSnapshot().members).toEqual([]);
+    await settle();
+    expect(controller.getSnapshot().members).toEqual([]);
+  });
+
   it("opens from the cache offline, then takes the server's lists when it answers", async () => {
     const first = await setup();
     first.controller.bind(adaInAcme);

@@ -371,4 +371,49 @@ describe("apiClient", () => {
       error: { kind: "unauthorized" },
     });
   });
+
+  it("retries the storage read after a 503, never a settings or member write", async () => {
+    const storage = {
+      _tag: "WorkspaceStorage",
+      usedBytes: 10,
+      limitBytes: 50_000_000_000,
+      members: 1,
+    };
+    let reads = 0;
+    const { api, requests } = clientWith((request) => {
+      if (request.method === "GET") {
+        reads += 1;
+        return reads === 1 ? json(503, {}) : json(200, storage);
+      }
+      return json(503, {});
+    });
+    expect(await api.getWorkspaceStorage("t", acmeWorkspace.id)).toEqual({
+      ok: true,
+      value: storage,
+    });
+    expect(await api.leaveWorkspace("t", acmeWorkspace.id)).toEqual({
+      ok: false,
+      error: { kind: "server", status: 503 },
+    });
+    expect(await api.removeMember("t", acmeWorkspace.id, ada.id)).toEqual({
+      ok: false,
+      error: { kind: "server", status: 503 },
+    });
+    expect(requests.map(({ method }) => method)).toEqual(["GET", "GET", "POST", "DELETE"]);
+  });
+
+  it("stops a storage read its caller cancelled", async () => {
+    const controller = new AbortController();
+    const { api, requests } = clientWith((request) => {
+      controller.abort();
+      return request.signal?.aborted === true
+        ? Promise.reject(new DOMException("Aborted", "AbortError"))
+        : json(503, {});
+    });
+    const result = await api.getWorkspaceStorage("t", acmeWorkspace.id, {
+      signal: controller.signal,
+    });
+    expect(result).toEqual({ ok: false, error: { kind: "offline", reason: "network" } });
+    expect(requests).toHaveLength(1);
+  });
 });

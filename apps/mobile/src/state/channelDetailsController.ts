@@ -1,4 +1,5 @@
 import { normalizeChannelDescription } from "@zeke/shared/channelNames";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   canRemoveMemberFrom,
   channelAbilitiesOf,
@@ -6,6 +7,7 @@ import {
   channelNameProblem,
 } from "../lib/channelManagementModel.ts";
 import { channelFailureSentence } from "../lib/failureCopy.ts";
+import { canSetChannelRetention } from "../lib/workspaceSettingsModel.ts";
 import type { ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { Channel, ChannelMember, ChannelMemberList, WorkspaceRole } from "../lib/wire.ts";
 import {
@@ -35,7 +37,8 @@ import {
  * workspace keeps it.
  */
 
-export type ChannelWrite = "rename" | "description" | "archive" | "leave" | "add" | "remove";
+export type ChannelWrite =
+  "rename" | "description" | "archive" | "leave" | "add" | "remove" | "retention";
 
 export interface ChannelDetailsSnapshot {
   /**
@@ -346,6 +349,27 @@ export const createChannelDetailsController = (services: ManagementServices, cha
       return write(
         "archive",
         (bound) => api.setChannelArchived(bound.token, bound.workspaceId, channelId, archived),
+        applyChannel,
+      );
+    },
+
+    /**
+     * Sets the channel's own "Keep messages", or follows the workspace again
+     * with `null` (owners and admins). The screen asks first for a shorter
+     * time; this saves what it is given.
+     */
+    setRetention: (keep: RetentionChoice | null): Promise<ActionResult> => {
+      const channel = snapshot.channel;
+      const viewer = role();
+      if (channel === null || viewer === null || !canSetChannelRetention(channel, viewer)) {
+        return Promise.resolve(refused);
+      }
+      if ((channel.messageRetention?.own ?? null) === keep) {
+        return Promise.resolve({ ok: true, value: undefined });
+      }
+      return write(
+        "retention",
+        (bound) => api.setChannelRetention(bound.token, bound.workspaceId, channelId, keep),
         applyChannel,
       );
     },

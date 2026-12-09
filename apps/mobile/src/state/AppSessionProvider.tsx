@@ -23,6 +23,7 @@ import type { Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
 import type { SlackController, SlackSnapshot } from "./slackController.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
+import type { WorkspaceSettingsServices } from "./workspaceSettingsController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
 
@@ -96,6 +97,9 @@ export const useChatServices = (): ChatServices => useController().chat;
 
 /** The services Browse channels, a channel's details and Invite people are made with. */
 export const useManagementServices = (): ManagementServices => useController().management;
+
+/** The services Workspace settings are made with. */
+export const useSettingsServices = (): WorkspaceSettingsServices => useController().settings;
 
 /** The Inbox of the workspace the person is in, re-rendered on every change, and its actions. */
 export const useInbox = (): {
