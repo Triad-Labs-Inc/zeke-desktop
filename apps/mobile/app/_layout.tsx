@@ -11,7 +11,12 @@ import {
   usePush,
   useWorkspace,
 } from "../src/state/AppSessionProvider.tsx";
-import { guardRedirect, screenOfSegments, screenPaths } from "../src/state/j1Router.ts";
+import {
+  guardRedirect,
+  pushNavigationAction,
+  screenOfSegments,
+  screenPaths,
+} from "../src/state/j1Router.ts";
 import { j1StateOf } from "../src/state/sessionController.ts";
 import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider.tsx";
 
@@ -62,20 +67,27 @@ function PushNavigator() {
   const request = session.pushNavigation;
 
   useEffect(() => {
-    if (
-      request === null ||
-      !navigationReady ||
-      screen !== "workspace" ||
-      workspace.workspaceId !== request.workspaceId ||
-      guardRedirect(j1StateOf(session), screen) !== null
-    ) {
+    if (!navigationReady) {
       return;
     }
-    actions.pushNavigated(request.id);
+    const action = pushNavigationAction({
+      request,
+      screen,
+      activeWorkspaceId: workspace.workspaceId,
+      state: j1StateOf(session),
+    });
+    if (action === null) {
+      return;
+    }
+    if (action.kind === "enter-workspace") {
+      router.replace(screenPaths.workspace);
+      return;
+    }
+    actions.pushNavigated(action.id);
     if (router.canDismiss()) {
       router.dismissAll();
     }
-    router.push(request.path);
+    router.push(action.path);
   }, [request, navigationReady, screen, workspace.workspaceId, session, actions, router]);
   return null;
 }

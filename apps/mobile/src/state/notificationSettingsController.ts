@@ -6,6 +6,7 @@ import {
 import type { ApiClient } from "../lib/apiClient.ts";
 import { failureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
+import type { LiveStatus } from "../lib/liveRoom.ts";
 import {
   type LaterFields,
   laterFieldsOf,
@@ -58,6 +59,15 @@ interface AccountBinding {
   readonly token: string;
 }
 
+const settleWaiters = (
+  waiters: ReadonlyArray<(result: ActionResult<NotificationSettingsValues>) => void>,
+  result: ActionResult<NotificationSettingsValues>,
+) => {
+  for (const resolve of waiters) {
+    resolve(result);
+  }
+};
+
 export const createNotificationSettingsController = (services: NotificationSettingsServices) => {
   const { api } = services;
   let snapshot: NotificationSettingsSnapshot = initialSnapshot;
@@ -68,6 +78,10 @@ export const createNotificationSettingsController = (services: NotificationSetti
   /** What the server last kept, to put back after a refusal. */
   let confirmed: NotificationSettingsValues | null = null;
   let later: LaterFields = { notifyReactions: false, pausedUntil: false };
+  /** Pending edits queued while a save is already in flight, so saves never overtake each other. */
+  let pendingSave: NotificationSettingsValues | null = null;
+  let pendingWaiters: Array<(result: ActionResult<NotificationSettingsValues>) => void> = [];
+  let connected = false;
   let detach: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
@@ -103,7 +117,50 @@ export const createNotificationSettingsController = (services: NotificationSetti
     update({ status: "ready", settings: confirmed, problem: null });
   };
 
+  /** Sends queued edits one PUT at a time so quick edits never overwrite each other out of order. */
+  const flushSaves = async () => {
+    while (pendingSave !== null) {
+      const started = generation;
+      const version = saveVersion;
+      const bound = account;
+      const toSave = pendingSave;
+      const waiters = pendingWaiters;
+      pendingSave = null;
+      pendingWaiters = [];
+      if (bound === null) {
+        settleWaiters(waiters, { ok: false, problem: switchedProblem });
+        return;
+      }
+      const result = await api.saveNotificationSettings(bound.token, saveRequestOf(toSave, later));
+      if (current(started) === null) {
+        settleWaiters(waiters, { ok: false, problem: switchedProblem });
+        return;
+      }
+      if (!result.ok) {
+        if (result.error.kind === "unauthorized") {
+          services.onSessionEnded(bound.accountId);
+        }
+        const problem = failureSentence(result.error);
+        settleWaiters(waiters, { ok: false, problem });
+        if (pendingSave === null && version === saveVersion) {
+          update({ settings: confirmed, saving: false, problem });
+        }
+        continue;
+      }
+      confirmed = settingsValuesOf(result.value);
+      later = {
+        notifyReactions: later.notifyReactions || result.value.notifyReactions !== undefined,
+        pausedUntil: later.pausedUntil || result.value.pausedUntil !== undefined,
+      };
+      settleWaiters(waiters, { ok: true, value: confirmed });
+      if (pendingSave === null && version === saveVersion) {
+        update({ settings: confirmed, saving: false, problem: null });
+      }
+    }
+  };
+
   let refreshNow = coalesced(load);
+  let runSaves = coalesced(flushSaves);
 
   const bind = (next: WorkspaceBinding | null) => {
     const nextAccount = next === null ? null : { accountId: next.accountId, token: next.token };
@@ -112,6 +169,11 @@ export const createNotificationSettingsController = (services: NotificationSetti
     }
     generation += 1;
     refreshNow = coalesced(load);
+    runSaves = coalesced(flushSaves);
+    const abandoned = pendingWaiters;
+    pendingSave = null;
+    pendingWaiters = [];
+    settleWaiters(abandoned, { ok: false, problem: switchedProblem });
     const sameAccount = account !== null && account.accountId === nextAccount?.accountId;
     account = nextAccount;
     if (!sameAccount) {
@@ -133,52 +195,38 @@ export const createNotificationSettingsController = (services: NotificationSetti
     }
   };
 
-  /** Shows `change` at once and saves the settings whole. */
-  const change = async (
+  const liveStatus = (status: LiveStatus) => {
+    const reconnected = status === "connected" && !connected;
+    connected = status === "connected";
+    if (reconnected && account !== null && snapshot.status === "ready" && !snapshot.saving) {
+      void refreshNow();
+    }
+  };
+
+  /** Shows `change` at once and queues the whole-object save sequentially. */
+  const change = (
     edit: Partial<NotificationSettingsValues>,
   ): Promise<ActionResult<NotificationSettingsValues>> => {
     const bound = account;
     const shown = snapshot.settings;
     if (bound === null || shown === null) {
-      return { ok: false, problem: "Your settings are still loading. Try again in a moment." };
+      return Promise.resolve({
+        ok: false,
+        problem: "Your settings are still loading. Try again in a moment.",
+      });
     }
-    const started = generation;
     saveVersion += 1;
-    const version = saveVersion;
     const next = { ...shown, ...edit };
     later = {
       notifyReactions: later.notifyReactions || edit.notifyReactions !== undefined,
       pausedUntil: later.pausedUntil || edit.pausedUntil !== undefined,
     };
+    pendingSave = next;
     update({ settings: next, saving: true, problem: null });
-    const result = await api.saveNotificationSettings(bound.token, saveRequestOf(next, later));
-    if (current(started) === null) {
-      return { ok: false, problem: switchedProblem };
-    }
-    if (version !== saveVersion) {
-      // A newer change is being saved; keep any confirmed server state from this one,
-      // and let the latest save decide what shows.
-      if (result.ok) {
-        confirmed = settingsValuesOf(result.value);
-        return { ok: true, value: confirmed };
-      }
-      return { ok: false, problem: failureSentence(result.error) };
-    }
-    if (!result.ok) {
-      if (result.error.kind === "unauthorized") {
-        services.onSessionEnded(bound.accountId);
-      }
-      const problem = failureSentence(result.error);
-      update({ settings: confirmed, saving: false, problem });
-      return { ok: false, problem };
-    }
-    confirmed = settingsValuesOf(result.value);
-    later = {
-      notifyReactions: later.notifyReactions || result.value.notifyReactions !== undefined,
-      pausedUntil: later.pausedUntil || result.value.pausedUntil !== undefined,
-    };
-    update({ settings: confirmed, saving: false, problem: null });
-    return { ok: true, value: confirmed };
+    return new Promise<ActionResult<NotificationSettingsValues>>((resolve) => {
+      pendingWaiters.push(resolve);
+      void runSaves();
+    });
   };
 
   return {
@@ -193,15 +241,20 @@ export const createNotificationSettingsController = (services: NotificationSetti
 
     start: () => {
       if (detach === null) {
-        detach = services.workspace.attach({ bind, heard, liveStatus: () => undefined });
+        detach = services.workspace.attach({ bind, heard, liveStatus });
       }
     },
 
     stop: () => {
       detach?.();
       detach = null;
+      connected = false;
       generation += 1;
       account = null;
+      const abandoned = pendingWaiters;
+      pendingSave = null;
+      pendingWaiters = [];
+      settleWaiters(abandoned, { ok: false, problem: switchedProblem });
     },
 
     /** Reads the settings again: "Try again". */

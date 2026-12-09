@@ -89,6 +89,12 @@ export const touchesInbox = (notice: LiveNotice, viewerId: string): boolean => {
   }
 };
 
+/** Maximum pages re-fetched together when read state on older pages may have changed. */
+const maxRefreshPages = 5;
+
+/** Whether a notice can change read state or visibility of items already loaded on older pages. */
+const mayChangeOlderPages = (notice: LiveNotice): boolean => notice["_tag"] !== "ChannelMessage";
+
 export const createInboxController = (services: InboxServices) => {
   const { api } = services;
   let snapshot: InboxSnapshot = initialSnapshot;
@@ -97,7 +103,9 @@ export const createInboxController = (services: InboxServices) => {
   /** Grows when the list starts over (a filter, pull to refresh), so an older page is dropped. */
   let listVersion = 0;
   let paged = false;
+  let loadedPages = 1;
   let pendingReset = true;
+  let pendingFullRefresh = false;
   let nextBefore: InboxCursor | null = null;
   /** Items marked read and not yet answered: a list read meanwhile keeps them read. */
   const pendingReads = new Set<string>();
@@ -138,24 +146,33 @@ export const createInboxController = (services: InboxServices) => {
     }
     const shouldReset = pendingReset;
     pendingReset = false;
+    const shouldRefreshPages = pendingFullRefresh;
+    pendingFullRefresh = false;
     const { filter, unreadsOnly } = snapshot;
     const result = await api.listInbox(bound.token, bound.workspaceId, { filter, unreadsOnly });
     if (current(started) === null || version !== listVersion) {
       return;
     }
     if (!result.ok) {
+      if (shouldReset) {
+        pendingReset = true;
+      }
+      if (shouldRefreshPages) {
+        pendingFullRefresh = true;
+      }
       failed(bound, result.error);
       update({ status: "ready", problem: failureSentence(result.error) });
       return;
     }
     const page = result.value;
-    const stillUnread = page.items.filter(
-      ({ itemKey, isUnread }) => isUnread && pendingReads.has(itemKey),
-    ).length;
-    const unreadCount = markAllPending ? 0 : Math.max(0, page.unreadCount - stillUnread);
     if (shouldReset || !paged || !page.hasMore) {
       paged = false;
+      loadedPages = 1;
       nextBefore = page.nextBefore;
+      const stillUnread = page.items.filter(
+        ({ itemKey, isUnread }) => isUnread && pendingReads.has(itemKey),
+      ).length;
+      const unreadCount = markAllPending ? 0 : Math.max(0, page.unreadCount - stillUnread);
       update({
         status: "ready",
         items: withPending(page.items),
@@ -165,6 +182,58 @@ export const createInboxController = (services: InboxServices) => {
       });
       return;
     }
+    if (shouldRefreshPages) {
+      const targetPages = Math.min(loadedPages, maxRefreshPages);
+      const collected: Array<InboxItem> = [...page.items];
+      const known = new Set(page.items.map(({ itemKey }) => itemKey));
+      let cursor = page.nextBefore;
+      let hasMore: boolean = page.hasMore;
+      let fetched = 1;
+      while (fetched < targetPages && hasMore && cursor !== null) {
+        const nextPage = await api.listInbox(bound.token, bound.workspaceId, {
+          filter,
+          unreadsOnly,
+          before: cursor,
+        });
+        if (current(started) === null || version !== listVersion) {
+          return;
+        }
+        if (!nextPage.ok) {
+          pendingFullRefresh = true;
+          failed(bound, nextPage.error);
+          update({ status: "ready", problem: failureSentence(nextPage.error) });
+          return;
+        }
+        for (const entry of nextPage.value.items) {
+          if (!known.has(entry.itemKey)) {
+            known.add(entry.itemKey);
+            collected.push(entry);
+          }
+        }
+        cursor = nextPage.value.nextBefore;
+        hasMore = nextPage.value.hasMore;
+        fetched += 1;
+      }
+      loadedPages = fetched;
+      paged = fetched > 1;
+      nextBefore = cursor;
+      const stillUnread = collected.filter(
+        ({ itemKey, isUnread }) => isUnread && pendingReads.has(itemKey),
+      ).length;
+      const unreadCount = markAllPending ? 0 : Math.max(0, page.unreadCount - stillUnread);
+      update({
+        status: "ready",
+        items: withPending(collected),
+        hasMore,
+        unreadCount,
+        problem: null,
+      });
+      return;
+    }
+    const stillUnread = page.items.filter(
+      ({ itemKey, isUnread }) => isUnread && pendingReads.has(itemKey),
+    ).length;
+    const unreadCount = markAllPending ? 0 : Math.max(0, page.unreadCount - stillUnread);
     update({
       status: "ready",
       items: withPending(mergedInboxHead(snapshot.items, page.items, page.nextBefore)),
@@ -194,7 +263,9 @@ export const createInboxController = (services: InboxServices) => {
   const startOver = () => {
     listVersion += 1;
     paged = false;
+    loadedPages = 1;
     pendingReset = true;
+    pendingFullRefresh = false;
     nextBefore = null;
   };
 
@@ -222,8 +293,13 @@ export const createInboxController = (services: InboxServices) => {
         unreadsOnly: snapshot.unreadsOnly,
         connected: snapshot.connected,
       });
-    } else if (snapshot.loadingMore || snapshot.markingAll) {
-      update({ loadingMore: false, markingAll: false });
+    } else {
+      if (paged) {
+        pendingFullRefresh = true;
+      }
+      if (snapshot.loadingMore || snapshot.markingAll) {
+        update({ loadingMore: false, markingAll: false });
+      }
     }
     if (next !== null) {
       update({ status: snapshot.status === "ready" ? "ready" : "loading" });
@@ -233,6 +309,9 @@ export const createInboxController = (services: InboxServices) => {
 
   const heard = (notice: LiveNotice) => {
     if (binding !== null && touchesInbox(notice, binding.accountId)) {
+      if (mayChangeOlderPages(notice)) {
+        pendingFullRefresh = true;
+      }
       refreshSoon();
     }
   };
@@ -241,6 +320,7 @@ export const createInboxController = (services: InboxServices) => {
     const reconnected = status === "connected" && !snapshot.connected;
     update({ connected: status === "connected" });
     if (reconnected && binding !== null && snapshot.status === "ready") {
+      pendingFullRefresh = true;
       void refreshNow();
     }
   };
@@ -323,6 +403,7 @@ export const createInboxController = (services: InboxServices) => {
         return;
       }
       paged = true;
+      loadedPages += 1;
       nextBefore = result.value.nextBefore;
       const known = new Set(snapshot.items.map(({ itemKey }) => itemKey));
       update({

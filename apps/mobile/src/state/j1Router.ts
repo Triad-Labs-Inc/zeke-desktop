@@ -151,3 +151,42 @@ export const screenOfSegments = (segments: ReadonlyArray<string>): J1Screen | un
       return undefined;
   }
 };
+
+/** What `PushNavigator` should do for a waiting notification tap on `screen`. */
+export type PushNavigationAction =
+  | { readonly kind: "enter-workspace" }
+  | { readonly kind: "open"; readonly id: number; readonly path: string };
+
+/**
+ * Decides the next navigation step for a notification tap once its workspace
+ * is bound: if the picker or create screen is open, enters the workspace's
+ * root first (since `guardRedirect` lets the picker stay open); once on the
+ * workspace screen, opens the conversation or thread.
+ */
+export const pushNavigationAction = (input: {
+  readonly request: {
+    readonly id: number;
+    readonly workspaceId: string;
+    readonly path: string;
+  } | null;
+  readonly screen: J1Screen | undefined;
+  readonly activeWorkspaceId: string | null;
+  readonly state: J1State;
+}): PushNavigationAction | null => {
+  const { request, screen, activeWorkspaceId, state } = input;
+  if (
+    request === null ||
+    screen === undefined ||
+    activeWorkspaceId !== request.workspaceId ||
+    guardRedirect(state, "workspace") !== null
+  ) {
+    return null;
+  }
+  if (screen === "workspace-picker" || screen === "create-workspace") {
+    return { kind: "enter-workspace" };
+  }
+  if (screen === "workspace") {
+    return { kind: "open", id: request.id, path: request.path };
+  }
+  return null;
+};

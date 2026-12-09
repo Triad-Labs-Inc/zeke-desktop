@@ -262,6 +262,50 @@ describe("account notification settings", () => {
     expect(setup.reads()).toBe(2);
   });
 
+  it("serializes quick edits so an earlier save never overwrites a later one, and refreshes on reconnect", async () => {
+    const setup = settingsSetup();
+    setup.hub.bind(adaInAcme);
+    await settle();
+
+    setup.server.hold(`PUT ${settingsPath}`);
+    const first = setup.controller.change({ playSound: false });
+    await settle();
+    // Only the first PUT is in flight; pause queues behind it and merges both changes.
+    const second = setup.controller.pause("30-minutes");
+    await settle();
+    expect(setup.saves()).toHaveLength(1);
+
+    setup.server.release(`PUT ${settingsPath}`);
+    await Promise.all([first, second]);
+    await settle();
+    expect(setup.saves()).toHaveLength(2);
+    expect(setup.saves()[1]).toMatchObject({
+      playSound: false,
+      pausedUntil: new Date(now + 30 * 60_000).toISOString(),
+    });
+    expect(setup.controller.getSnapshot().settings).toMatchObject({
+      playSound: false,
+      pausedUntil: new Date(now + 30 * 60_000).toISOString(),
+    });
+
+    // While disconnected, another device changes settings; reconnecting reloads them.
+    setup.hub.setStatus("offline");
+    setup.server.settings.set(ada.id, {
+      _tag: "NotificationSettings",
+      ...oldServer,
+      notifyAbout: "all",
+      notifyReactions: false,
+      pausedUntil: null,
+    });
+    setup.hub.setStatus("connected");
+    await settle();
+    expect(setup.controller.getSnapshot().settings).toMatchObject({
+      notifyAbout: "all",
+      notifyReactions: false,
+      pausedUntil: null,
+    });
+  });
+
   it("drops a read that a newer save overtook", async () => {
     const setup = settingsSetup();
     setup.hub.bind(adaInAcme);

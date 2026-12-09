@@ -111,7 +111,18 @@ export const createPushController = (services: PushServices) => {
   let focusClaims: ReadonlyArray<PushFocus> = [];
   let badge: number | null = null;
   let stops: Array<() => void> = [];
+  /** Serializes all POST/DELETE /api/push/devices writes so the final server write always matches the active account. */
+  let deviceWrite: Promise<void> = Promise.resolve();
   const listeners = new Set<() => void>();
+
+  const serializeWrite = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = deviceWrite.then(work, work);
+    deviceWrite = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
 
   const update = (change: Partial<PushSnapshot>) => {
     snapshot = { ...snapshot, ...change };
@@ -153,15 +164,27 @@ export const createPushController = (services: PushServices) => {
       update({ registered: true, problem: null });
       return true;
     }
-    const result = await api.registerPushDevice(bound.token, { token, environment });
-    if (current(started) === null) {
+    const result = await serializeWrite(async () => {
+      const active = current(started);
+      if (active === null) {
+        return null;
+      }
+      if (registeredFor === key) {
+        return { ok: true as const };
+      }
+      const response = await api.registerPushDevice(active.token, { token, environment });
+      if (response.ok && current(started) !== null) {
+        registeredFor = key;
+      }
+      return response;
+    });
+    if (result === null || current(started) === null) {
       return false;
     }
     if (!result.ok) {
       update({ registered: false, problem: tokenProblem });
       return false;
     }
-    registeredFor = key;
     update({ registered: true, problem: null });
     return true;
   };
@@ -305,22 +328,56 @@ export const createPushController = (services: PushServices) => {
       }
       return new Promise<void>((resolve) => {
         let settled = false;
+        let queuedStarted = false;
+        let cancelTotal: (() => void) | null = null;
+        let cancelFallback: (() => void) | null = null;
         const finish = () => {
           if (!settled) {
             settled = true;
-            cancel();
+            cancelTotal?.();
+            cancelFallback?.();
             resolve();
           }
         };
-        const cancel = services.setTimer(finish, unregisterTimeoutMs);
-        void (async () => {
+        const removeDevice = async () => {
           const token = deviceToken ?? (await readToken()) ?? null;
           if (token !== null && !settled) {
+            registeredFor = null;
             await api
               .unregisterPushDevice(sessionToken, { token, environment })
               .catch(() => undefined);
           }
-        })().finally(finish);
+        };
+        cancelTotal = services.setTimer(finish, unregisterTimeoutMs);
+        // Wait up to half the sign-out window for an in-flight write to finish so
+        // POST -> DELETE stays serialized; if the queue is still blocked then, send
+        // DELETE directly while this session token is still valid so sign-out never
+        // abandons device removal.
+        cancelFallback = services.setTimer(
+          () => {
+            if (settled || queuedStarted) {
+              return;
+            }
+            void removeDevice().finally(() => {
+              if (!queuedStarted) {
+                finish();
+              }
+            });
+          },
+          Math.floor(unregisterTimeoutMs / 2),
+        );
+        void serializeWrite(async () => {
+          if (settled) {
+            return;
+          }
+          queuedStarted = true;
+          cancelFallback?.();
+          await removeDevice();
+        }).finally(() => {
+          if (queuedStarted) {
+            finish();
+          }
+        });
       });
     },
 

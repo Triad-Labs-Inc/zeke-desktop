@@ -4,6 +4,7 @@ import {
   guardRedirect,
   type J1State,
   j1Destination,
+  pushNavigationAction,
   screenOfSegments,
 } from "../src/state/j1Router.ts";
 
@@ -126,5 +127,57 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["(tabs)", "home"])).toBe("workspace");
     expect(screenOfSegments(["channel", "[channelId]"])).toBe("workspace");
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
+  });
+});
+
+describe("pushNavigationAction", () => {
+  const request = { id: 1, workspaceId: "w2", path: "/channel/c1" };
+
+  it("leaves the workspace picker or create screen first, then opens the chat", () => {
+    const state = signedIn(["w1", "w2"], { enteredWorkspaceId: "w2" });
+    expect(
+      pushNavigationAction({
+        request,
+        screen: "workspace-picker",
+        activeWorkspaceId: "w2",
+        state,
+      }),
+    ).toEqual({ kind: "enter-workspace" });
+    expect(
+      pushNavigationAction({
+        request,
+        screen: "create-workspace",
+        activeWorkspaceId: "w2",
+        state,
+      }),
+    ).toEqual({ kind: "enter-workspace" });
+    expect(
+      pushNavigationAction({
+        request,
+        screen: "workspace",
+        activeWorkspaceId: "w2",
+        state,
+      }),
+    ).toEqual({ kind: "open", id: 1, path: "/channel/c1" });
+  });
+
+  it("waits when another workspace is bound or an invite takes precedence", () => {
+    const state = signedIn(["w1", "w2"], { enteredWorkspaceId: "w2" });
+    expect(
+      pushNavigationAction({
+        request,
+        screen: "workspace-picker",
+        activeWorkspaceId: "w1",
+        state,
+      }),
+    ).toBeNull();
+    expect(
+      pushNavigationAction({
+        request,
+        screen: "workspace-picker",
+        activeWorkspaceId: "w2",
+        state: { ...state, hasPendingInvite: true },
+      }),
+    ).toBeNull();
   });
 });

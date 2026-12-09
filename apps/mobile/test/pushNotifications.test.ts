@@ -352,6 +352,94 @@ describe("push controller", () => {
     ]);
   });
 
+  it("serializes device writes so an older account's POST never lands after a switch or sign-out DELETE", async () => {
+    const setup = pushSetup(fakePlatform({ permission: "granted" }));
+    setup.server.hold(`POST ${devicesPath}`);
+    setup.push.bindAccount({ accountId: ada.id, token: "ada-token" });
+    await settle();
+    // Ada's POST is in flight; switch to Bram before it completes.
+    setup.push.bindAccount({ accountId: bram.id, token: "bram-token" });
+    await settle();
+    // Only Ada's in-flight POST has been issued so far; Bram waits behind it.
+    expect(deviceCalls(setup.requests)).toHaveLength(1);
+    expect(deviceCalls(setup.requests)[0]?.session).toBe("Bearer ada-token");
+
+    setup.server.release(`POST ${devicesPath}`);
+    await settle();
+    expect(deviceCalls(setup.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
+      "POST Bearer ada-token",
+      "POST Bearer bram-token",
+    ]);
+
+    // Hold a new registration for Bram (via token rotation), then sign out before it finishes.
+    setup.server.hold(`POST ${devicesPath}`);
+    await setup.push.start();
+    setup.fake.rotate(tokenB);
+    await settle();
+    const unregistering = setup.push.unregister("bram-token");
+    await settle();
+    // DELETE must wait until Bram's in-flight POST finishes so DELETE is always last.
+    expect(deviceCalls(setup.requests).at(-1)?.method).toBe("POST");
+    setup.server.release(`POST ${devicesPath}`);
+    await unregistering;
+    await settle();
+    expect(
+      deviceCalls(setup.requests)
+        .slice(-2)
+        .map((c) => `${c.method} ${c.session}`),
+    ).toEqual(["POST Bearer bram-token", "DELETE Bearer bram-token"]);
+  });
+
+  it("still sends DELETE before sign-out resolves when a prior POST stalls past the queue wait", async () => {
+    const setup = pushSetup(fakePlatform({ permission: "granted" }));
+    setup.server.hold(`POST ${devicesPath}`);
+    setup.push.bindAccount({ accountId: ada.id, token: "ada-token" });
+    await settle();
+    expect(deviceCalls(setup.requests).map((c) => c.method)).toEqual(["POST"]);
+
+    let done = false;
+    void setup.push.unregister("ada-token")?.then(() => {
+      done = true;
+    });
+    await settle();
+    // Waiting on the stalled POST: DELETE has not fired yet, and sign-out has not resolved.
+    expect(done).toBe(false);
+    expect(deviceCalls(setup.requests).map((c) => c.method)).toEqual(["POST"]);
+
+    // Halfway through the unregister window, fallback sends DELETE directly while the session is valid.
+    await setup.clock.advance(Math.floor(unregisterTimeoutMs / 2));
+    await settle();
+    expect(done).toBe(true);
+    expect(deviceCalls(setup.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
+      "POST Bearer ada-token",
+      "DELETE Bearer ada-token",
+    ]);
+
+    // When the stalled POST finally resolves past unregisterTimeoutMs, no stray second DELETE runs.
+    await setup.clock.advance(unregisterTimeoutMs);
+    setup.server.release(`POST ${devicesPath}`);
+    await settle();
+    expect(deviceCalls(setup.requests).map((c) => c.method)).toEqual(["POST", "DELETE"]);
+
+    // If both a stalled POST and the fallback DELETE hang (offline), sign-out still caps at unregisterTimeoutMs.
+    const offline = pushSetup(fakePlatform({ permission: "granted" }));
+    offline.server.hold(`POST ${devicesPath}`);
+    offline.server.hold(`DELETE ${devicesPath}`);
+    offline.push.bindAccount({ accountId: ada.id, token: "ada-token" });
+    await settle();
+    let offlineDone = false;
+    void offline.push.unregister("ada-token")?.then(() => {
+      offlineDone = true;
+    });
+    await settle();
+    await offline.clock.advance(Math.floor(unregisterTimeoutMs / 2));
+    await settle();
+    expect(offlineDone).toBe(false);
+    expect(deviceCalls(offline.requests).map((c) => c.method)).toEqual(["POST", "DELETE"]);
+    await offline.clock.advance(unregisterTimeoutMs - Math.floor(unregisterTimeoutMs / 2));
+    expect(offlineDone).toBe(true);
+  });
+
   it("unregisters with the signing-out session (even when permission was turned off), and never waits past its time", async () => {
     // Even if permission was denied in iOS Settings (so syncQuietly never cached deviceToken),
     // unregister reads the APNs token from iOS and removes it on sign-out.

@@ -109,7 +109,13 @@ describe("inbox", () => {
       "",
       inboxPage([mentionItem(7), mentionItem(6), mentionItem(5)], 7, cursorOf(mentionItem(5))),
     );
-    setup.hub.emit({ _tag: "InboxChanged" });
+    setup.hub.emit({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 7,
+      authorUserId: bram.id,
+      mentions: { userIds: [ada.id], channel: false, here: false },
+    });
     await settle();
     expect(inbox.getSnapshot().items.map(({ itemKey }) => itemKey)).toEqual([
       String(mentionItem(7)["itemKey"]),
@@ -120,6 +126,24 @@ describe("inbox", () => {
       String(mentionItem(2)["itemKey"]),
     ]);
     expect(inbox.getSnapshot().unreadCount).toBe(7);
+
+    // Another device reads an item on page 2: InboxChanged refreshes loaded pages so older unread marks update.
+    const cursor5 = cursorOf(mentionItem(5));
+    setup.server.pages.set(
+      queryOf({ before: cursor5 }),
+      inboxPage([mentionItem(4), mentionItem(3), mentionItem(2, { isUnread: false })], 6),
+    );
+    setup.server.pages.set(
+      "",
+      inboxPage([mentionItem(7), mentionItem(6), mentionItem(5)], 6, cursor5),
+    );
+    setup.hub.emit({ _tag: "InboxChanged" });
+    await settle();
+    const olderTwo = inbox
+      .getSnapshot()
+      .items.find(({ itemKey }) => itemKey === String(mentionItem(2)["itemKey"]));
+    expect(olderTwo?.isUnread).toBe(false);
+    expect(inbox.getSnapshot().unreadCount).toBe(6);
 
     // A page asked while only page 1 was held is dropped if a live refresh moved nextBefore first.
     const movedSetup = inboxSetup();
