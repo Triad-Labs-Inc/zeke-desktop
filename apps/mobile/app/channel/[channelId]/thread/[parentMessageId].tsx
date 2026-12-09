@@ -1,0 +1,348 @@
+import * as Clipboard from "expo-clipboard";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
+import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { toTypedText } from "../../../../src/lib/mentionPicker.ts";
+import {
+  copiedText,
+  isDeleted,
+  messageMenu,
+  replyCountLabel,
+  streamRows,
+} from "../../../../src/lib/messageModel.ts";
+import type { Message } from "../../../../src/lib/wire.ts";
+import { ChatStream } from "../../../../src/screens/ChatStream.tsx";
+import { MessageActionSheet } from "../../../../src/screens/MessageActionSheet.tsx";
+import { useChatPlace } from "../../../../src/screens/useChatPlace.ts";
+import { useThreadChat } from "../../../../src/state/useChat.ts";
+import type { ActionResult } from "../../../../src/state/workspaceController.ts";
+import { useTheme } from "../../../../src/theme/ThemeProvider.tsx";
+import { AppText } from "../../../../src/ui/AppText.tsx";
+import { Banner } from "../../../../src/ui/Banner.tsx";
+import { Divider } from "../../../../src/ui/Divider.tsx";
+import { type ComposerEdit, MessageComposer } from "../../../../src/ui/MessageComposer.tsx";
+import { MessageRow } from "../../../../src/ui/MessageRow.tsx";
+import { useMinuteClock } from "../../../../src/ui/useMinuteClock.ts";
+
+/** A thread: its parent (or the tombstone of one deleted), its replies, and the reply box. */
+export default function ThreadScreen() {
+  const { channelId, parentMessageId } = useLocalSearchParams<{
+    channelId: string;
+    parentMessageId: string;
+  }>();
+  return (
+    <ThreadChat
+      key={`${channelId} ${parentMessageId}`}
+      channelId={channelId}
+      parentMessageId={parentMessageId}
+    />
+  );
+}
+
+function ThreadChat({
+  channelId,
+  parentMessageId,
+}: {
+  readonly channelId: string;
+  readonly parentMessageId: string;
+}) {
+  const router = useRouter();
+  const { colors, radii, spacing } = useTheme();
+  const { thread, actions } = useThreadChat(channelId, parentMessageId);
+  const place = useChatPlace(channelId, thread);
+  const [selected, setSelected] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<ComposerEdit | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const { row, isChannel, isMember, viewerId } = place;
+  const { parent } = thread;
+
+  useEffect(() => {
+    if (thread.status === "closed") {
+      router.back();
+    }
+  }, [thread.status, router]);
+
+  const searchSlack = useCallback(
+    (query: string) => {
+      void actions.searchSlackPeople(query);
+    },
+    [actions],
+  );
+
+  const report = (result: Promise<ActionResult>) => {
+    void result.then((done) => setProblem(done.ok ? null : done.problem));
+  };
+
+  const startEdit = (message: Message) => {
+    const typed = toTypedText(message.text, place.namesOf(message), isChannel);
+    setEditing({
+      messageId: message.id,
+      text: typed.text,
+      picked: typed.picked,
+      savedText: message.text,
+    });
+  };
+
+  const now = useMinuteClock();
+  const rows = streamRows(thread.replies, thread.unsent, {
+    viewerId,
+    unreadAfterSequence: null,
+    now,
+  });
+  const menu =
+    selected === null
+      ? null
+      : messageMenu(selected, {
+          viewerId,
+          role: place.role,
+          isChannel,
+          isMember,
+          inMainList: false,
+        });
+  const placeName = row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title;
+  const parentHeader =
+    parent === null ? null : (
+      <View style={{ paddingBottom: spacing.sm }}>
+        {isDeleted(parent) ? (
+          <View style={{ paddingHorizontal: spacing.lg, paddingVertical: spacing.md }}>
+            <AppText color="secondary" style={styles.italic}>
+              The message that started this thread was deleted. Its replies are still here.
+            </AppText>
+          </View>
+        ) : (
+          <MessageRow
+            message={parent}
+            grouped={false}
+            names={place.namesOf(parent)}
+            now={now}
+            canReact={isMember}
+            onLongPress={setSelected}
+            onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
+            onRetrySlack={(message) => report(actions.retrySlack(message.id))}
+          />
+        )}
+        <View
+          style={[
+            styles.count,
+            { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.sm },
+          ]}
+        >
+          <AppText variant="caption" color="secondary">
+            {parent.thread === null ? "No replies yet" : replyCountLabel(parent.thread.replyCount)}
+          </AppText>
+          <View style={styles.fill}>
+            <Divider />
+          </View>
+        </View>
+      </View>
+    );
+
+  return (
+    <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
+      <View
+        style={[
+          styles.header,
+          { paddingHorizontal: spacing.lg, gap: spacing.md, borderBottomColor: colors.border },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={() => router.back()}
+          hitSlop={12}
+        >
+          <AppText variant="title" color="secondary">
+            ‹
+          </AppText>
+        </Pressable>
+        <View style={styles.fill}>
+          <AppText variant="headline">Thread</AppText>
+          {placeName === "" ? null : (
+            <AppText variant="caption" color="secondary" numberOfLines={1}>
+              {placeName}
+            </AppText>
+          )}
+        </View>
+        {thread.status === "ready" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: thread.following }}
+            onPress={() => report(actions.toggleFollow())}
+            style={[
+              styles.follow,
+              {
+                borderRadius: radii.lg,
+                borderColor: thread.following ? colors.border : colors.tertiary,
+                backgroundColor: thread.following ? colors.surface : colors.highlight,
+                paddingHorizontal: spacing.md,
+              },
+            ]}
+          >
+            <AppText variant="footnote" color={thread.following ? "secondary" : "tertiaryInk"}>
+              {thread.following ? "Following" : "Follow"}
+            </AppText>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <KeyboardAvoidingView behavior="padding" style={styles.fill}>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          {thread.rescuedDraft === null ? null : (
+            <View
+              accessibilityRole="alert"
+              style={{
+                backgroundColor: colors.threadTint,
+                borderRadius: radii.md,
+                padding: spacing.md,
+                gap: spacing.sm,
+              }}
+            >
+              <AppText variant="footnote">
+                This thread is gone, so your reply can't be sent. Here's what you wrote:
+              </AppText>
+              <AppText variant="footnote" color="secondary" selectable numberOfLines={6}>
+                {thread.rescuedDraft}
+              </AppText>
+              <View style={[styles.actions, { gap: spacing.lg }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Clipboard.setStringAsync(thread.rescuedDraft ?? "").catch(() => undefined);
+                  }}
+                  hitSlop={8}
+                >
+                  <AppText variant="footnote" color="tertiaryInk" style={styles.bold}>
+                    Copy
+                  </AppText>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void actions.dismissRescue();
+                  }}
+                  hitSlop={8}
+                >
+                  <AppText variant="footnote" color="secondary">
+                    Dismiss
+                  </AppText>
+                </Pressable>
+              </View>
+            </View>
+          )}
+          {place.live === "offline" ? (
+            <Banner
+              tone="offline"
+              message="You're offline. Replies you send wait until you're back."
+            />
+          ) : null}
+          {thread.problem === null ? null : (
+            <Banner
+              tone="offline"
+              message={thread.problem}
+              actionLabel="Try again"
+              onAction={() => {
+                void actions.refresh();
+              }}
+            />
+          )}
+          {problem === null ? null : (
+            <Banner
+              tone="problem"
+              message={problem}
+              actionLabel="Dismiss"
+              onAction={() => setProblem(null)}
+            />
+          )}
+        </View>
+
+        {thread.status === "gone" ? (
+          <View style={[styles.center, { padding: spacing.xl }]}>
+            <AppText color="secondary" align="center">
+              This thread isn't available any more.
+            </AppText>
+          </View>
+        ) : (
+          <ChatStream
+            rows={rows}
+            header={parentHeader}
+            loadingOlder={thread.loadingOlder}
+            namesOf={place.namesOf}
+            unsentNames={place.unsentNames}
+            connected={thread.connected}
+            now={now}
+            canReact={isMember}
+            onLoadOlder={() => {
+              void actions.loadOlder();
+            }}
+            onLongPress={setSelected}
+            onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
+            onRetrySlack={(message) => report(actions.retrySlack(message.id))}
+            onRetryUnsent={(id) => {
+              void actions.retryUnsent(id);
+            }}
+            onDiscardUnsent={(id) => {
+              void actions.discardUnsent(id);
+            }}
+          />
+        )}
+
+        {thread.status === "gone" || !isMember ? null : (
+          <MessageComposer
+            draft={thread.draft}
+            placeholder="Reply"
+            candidates={place.candidates}
+            inChannel={isChannel}
+            channelName={place.channel?.name ?? ""}
+            peopleInChannel={place.peopleInChannel}
+            alsoSendLabel={
+              row?.kind === "channel"
+                ? `Also send to #${row.title}`
+                : "Also send to the conversation"
+            }
+            editing={editing}
+            onChangeDraft={(text) => {
+              void actions.saveDraft(text);
+            }}
+            onSend={(text, alsoInChannel) => actions.reply(text, alsoInChannel)}
+            onSaveEdit={async (messageId, text) => {
+              const result = await actions.editMessage(messageId, text);
+              if (result.ok) {
+                setEditing(null);
+              }
+              return result;
+            }}
+            onCancelEdit={() => setEditing(null)}
+            onSearchSlack={searchSlack}
+          />
+        )}
+      </KeyboardAvoidingView>
+
+      <MessageActionSheet
+        message={selected}
+        menu={menu}
+        copyText={selected === null ? "" : copiedText(selected.text, place.namesOf(selected))}
+        onClose={() => setSelected(null)}
+        onReact={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
+        onEdit={startEdit}
+        onDelete={(message) => report(actions.deleteMessage(message.id))}
+      />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 52,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  follow: { minHeight: 30, justifyContent: "center", borderWidth: StyleSheet.hairlineWidth * 2 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  italic: { fontStyle: "italic" },
+  bold: { fontWeight: "600" },
+  count: { flexDirection: "row", alignItems: "center" },
+  actions: { flexDirection: "row" },
+});

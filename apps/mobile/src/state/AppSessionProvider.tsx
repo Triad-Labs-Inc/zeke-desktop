@@ -12,6 +12,7 @@ import {
   type SessionServices,
   type SessionSnapshot,
 } from "./sessionController.ts";
+import type { ChatServices } from "./chatServices.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
@@ -65,3 +66,6 @@ export const useWorkspace = (): {
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   return { workspace: snapshot, actions: workspace };
 };
+
+/** The services a conversation, a thread or the Threads list is made with. */
+export const useChatServices = (): ChatServices => useController().chat;

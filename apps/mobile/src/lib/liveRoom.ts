@@ -492,6 +492,15 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
       connect("connecting");
     },
 
+    /** Sends `text` on the open socket; `false` when none is open, and nothing is sent. */
+    send: (text: string): boolean => {
+      if (socket === null || !isOpen) {
+        return false;
+      }
+      socket.send(text);
+      return true;
+    },
+
     /** Tries again at once: after `tooManyConnections`, `session-ended`, or to skip a waiting pause. */
     retry: () => {
       if (stopped || !foreground || halted === "access-ended") {

@@ -1,33 +1,89 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { Pressable, StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { channelRow, conversationRow } from "../../src/lib/sidebarModel.ts";
-import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
-import { sidebarInputOf } from "../../src/state/workspaceController.ts";
+import { toTypedText } from "../../src/lib/mentionPicker.ts";
+import { copiedText, messageMenu, streamRows } from "../../src/lib/messageModel.ts";
+import type { Message } from "../../src/lib/wire.ts";
+import { ChatStream } from "../../src/screens/ChatStream.tsx";
+import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
+import { useChatPlace } from "../../src/screens/useChatPlace.ts";
+import { useChannelChat } from "../../src/state/useChat.ts";
+import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
+import { Button } from "../../src/ui/Button.tsx";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
+import { type ComposerEdit, MessageComposer } from "../../src/ui/MessageComposer.tsx";
 import { RowAvatar } from "../../src/ui/RowAvatar.tsx";
+import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
-/** A channel or conversation: its header and star; its messages open here. */
+/** A channel or conversation: its messages, and the box to write in it. */
 export default function ChannelScreen() {
   const { channelId } = useLocalSearchParams<{ channelId: string }>();
+  return <ChannelChat key={channelId} channelId={channelId} />;
+}
+
+function ChannelChat({ channelId }: { readonly channelId: string }) {
   const router = useRouter();
-  const { workspace, actions } = useWorkspace();
   const { colors, spacing } = useTheme();
-  const input = sidebarInputOf(workspace);
-  const channel = workspace.channels.find(({ id }) => id === channelId);
-  const conversation = [...workspace.conversations, ...workspace.hiddenConversations].find(
-    ({ id }) => id === channelId,
+  const { chat, actions } = useChannelChat(channelId);
+  const place = useChatPlace(channelId, chat);
+  const [selected, setSelected] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<ComposerEdit | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const { row, isChannel, isMember, viewerId } = place;
+
+  useEffect(() => {
+    if (chat.status === "closed") {
+      router.back();
+    }
+  }, [chat.status, router]);
+
+  const searchSlack = useCallback(
+    (query: string) => {
+      void actions.searchSlackPeople(query);
+    },
+    [actions],
   );
-  const row =
-    channel !== undefined
-      ? channelRow(channel, input)
-      : conversation !== undefined
-        ? conversationRow(conversation, input)
-        : undefined;
-  const description = channel?.description ?? null;
+
+  const report = (result: Promise<ActionResult>) => {
+    void result.then((done) => setProblem(done.ok ? null : done.problem));
+  };
+
+  const openThread = (message: Message) =>
+    router.push(
+      `/channel/${encodeURIComponent(channelId)}/thread/${encodeURIComponent(message.id)}`,
+    );
+
+  const startEdit = (message: Message) => {
+    const typed = toTypedText(message.text, place.namesOf(message), isChannel);
+    setEditing({
+      messageId: message.id,
+      text: typed.text,
+      picked: typed.picked,
+      savedText: message.text,
+    });
+  };
+
+  const now = useMinuteClock();
+  const rows = streamRows(chat.messages, chat.unsent, {
+    viewerId,
+    unreadAfterSequence: chat.unreadAfterSequence,
+    now,
+  });
+  const menu =
+    selected === null
+      ? null
+      : messageMenu(selected, {
+          viewerId,
+          role: place.role,
+          isChannel,
+          isMember,
+          inMainList: true,
+        });
+  const canJoin = !isMember && place.channel !== undefined && place.channel.visibility === "public";
 
   return (
     <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
@@ -57,51 +113,160 @@ export default function ChannelScreen() {
               names={row.avatarNames}
               size={28}
             />
-            <View style={[styles.title, { gap: spacing.xs }]}>
-              <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
-                {row.title}
-              </AppText>
-              {row.slack ? (
-                <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
-              ) : null}
-              {row.external ? (
-                <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
+            <View style={styles.fill}>
+              <View style={[styles.title, { gap: spacing.xs }]}>
+                <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
+                  {row.kind === "channel" ? `#${row.title}` : row.title}
+                </AppText>
+                {row.slack ? (
+                  <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
+                ) : null}
+                {row.external ? (
+                  <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
+                ) : null}
+              </View>
+              {place.typing !== null || row.company !== null ? (
+                <AppText variant="caption" color="secondary" numberOfLines={1}>
+                  {place.typing ?? row.company}
+                </AppText>
               ) : null}
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={row.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-              accessibilityState={{ selected: row.isFavorite }}
-              onPress={() => {
-                void actions.toggleFavorite(row.id);
+            {isMember ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={row.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
+                accessibilityState={{ selected: row.isFavorite }}
+                onPress={() => report(place.toggleFavorite(row.id))}
+                hitSlop={12}
+              >
+                <AppText variant="headline" color={row.isFavorite ? "tertiary" : "secondary"}>
+                  {row.isFavorite ? "★" : "☆"}
+                </AppText>
+              </Pressable>
+            ) : null}
+          </>
+        )}
+      </View>
+
+      <KeyboardAvoidingView behavior="padding" style={styles.fill}>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          {place.live === "reconnecting" ? <Banner tone="offline" message="Reconnecting…" /> : null}
+          {place.live === "offline" ? (
+            <Banner
+              tone="offline"
+              message="You're offline. Messages you send wait until you're back."
+            />
+          ) : null}
+          {chat.problem === null ? null : (
+            <Banner
+              tone="offline"
+              message={chat.problem}
+              actionLabel="Try again"
+              onAction={() => {
+                void actions.refresh();
               }}
-              hitSlop={12}
-            >
-              <AppText variant="headline" color={row.isFavorite ? "tertiary" : "secondary"}>
-                {row.isFavorite ? "★" : "☆"}
-              </AppText>
-            </Pressable>
-          </>
-        )}
-      </View>
-      <View style={[styles.body, { padding: spacing.xl, gap: spacing.sm }]}>
-        {row === undefined ? (
-          <Banner tone="offline" message="This conversation isn't on this phone yet." />
+            />
+          )}
+          {problem === null ? null : (
+            <Banner
+              tone="problem"
+              message={problem}
+              actionLabel="Dismiss"
+              onAction={() => setProblem(null)}
+            />
+          )}
+        </View>
+
+        {chat.status === "gone" ? (
+          <View style={[styles.center, { padding: spacing.xl }]}>
+            <AppText color="secondary" align="center">
+              This conversation isn't available any more.
+            </AppText>
+          </View>
         ) : (
-          <>
-            {row.company === null ? null : (
-              <AppText variant="footnote" color="secondary">
-                {row.company}
-              </AppText>
-            )}
-            {description === null ? null : (
-              <AppText color="secondary" align="center">
-                {description}
-              </AppText>
-            )}
-          </>
+          <ChatStream
+            rows={rows}
+            loadingOlder={chat.loadingOlder}
+            namesOf={place.namesOf}
+            unsentNames={place.unsentNames}
+            connected={chat.connected}
+            now={now}
+            canReact={isMember}
+            onLoadOlder={() => {
+              void actions.loadOlder();
+            }}
+            onLongPress={setSelected}
+            onOpenThread={openThread}
+            onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
+            onRetrySlack={(message) => report(actions.retrySlack(message.id))}
+            onRetryUnsent={(id) => {
+              void actions.retryUnsent(id);
+            }}
+            onDiscardUnsent={(id) => {
+              void actions.discardUnsent(id);
+            }}
+          />
         )}
-      </View>
+
+        {chat.status === "gone" ? null : canJoin ? (
+          <View
+            style={[
+              styles.join,
+              { padding: spacing.lg, gap: spacing.md, borderTopColor: colors.border },
+            ]}
+          >
+            <AppText color="secondary" align="center">
+              {`Join #${place.channel?.name ?? ""} to post and keep your place.`}
+            </AppText>
+            <Button
+              label="Join channel"
+              busy={chat.joining}
+              onPress={() => report(actions.join())}
+            />
+          </View>
+        ) : isMember ? (
+          <MessageComposer
+            draft={chat.draft}
+            placeholder={
+              row === undefined
+                ? "Message"
+                : row.kind === "channel"
+                  ? `Message #${row.title}`
+                  : `Message ${row.title}`
+            }
+            candidates={place.candidates}
+            inChannel={isChannel}
+            channelName={place.channel?.name ?? ""}
+            peopleInChannel={place.peopleInChannel}
+            editing={editing}
+            onChangeDraft={(text) => {
+              void actions.saveDraft(text);
+            }}
+            onSend={(text) => actions.send(text)}
+            onSaveEdit={async (messageId, text) => {
+              const result = await actions.editMessage(messageId, text);
+              if (result.ok) {
+                setEditing(null);
+              }
+              return result;
+            }}
+            onCancelEdit={() => setEditing(null)}
+            onSearchSlack={searchSlack}
+          />
+        ) : null}
+      </KeyboardAvoidingView>
+
+      <MessageActionSheet
+        message={selected}
+        menu={menu}
+        copyText={selected === null ? "" : copiedText(selected.text, place.namesOf(selected))}
+        onClose={() => setSelected(null)}
+        onReact={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
+        onReply={openThread}
+        onEdit={startEdit}
+        onDelete={(message) => report(actions.deleteMessage(message.id))}
+        onMarkUnread={(message) => report(actions.markUnreadFrom(message.id))}
+      />
     </SafeAreaView>
   );
 }
@@ -114,7 +279,8 @@ const styles = StyleSheet.create({
     minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { flex: 1, flexDirection: "row", alignItems: "center" },
+  title: { flexDirection: "row", alignItems: "center" },
   shrink: { flexShrink: 1 },
-  body: { flex: 1, alignItems: "center", justifyContent: "center" },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  join: { borderTopWidth: StyleSheet.hairlineWidth },
 });

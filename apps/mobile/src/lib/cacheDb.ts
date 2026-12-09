@@ -528,6 +528,31 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       return rows.map(readMessage);
     },
 
+    /** The cached replies of one thread, oldest first. */
+    listReplies: async (
+      place: ChannelPlace,
+      parentMessageId: string,
+    ): Promise<ReadonlyArray<CachedMessage>> => {
+      const rows = await driver.all(
+        `SELECT message_id, sequence, position, parent_message_id, payload FROM messages
+         WHERE account_id = ? AND workspace_id = ? AND channel_id = ? AND parent_message_id = ?
+         ORDER BY sequence`,
+        [place.accountId, place.workspaceId, place.channelId, parentMessageId],
+      );
+      return rows.map(readMessage);
+    },
+
+    /** Forgets messages of the account that are gone (deleted, or dropped from a page). */
+    removeMessages: (accountId: string, messageIds: ReadonlyArray<string>) =>
+      transaction(async () => {
+        for (const messageId of messageIds) {
+          await driver.run("DELETE FROM messages WHERE account_id = ? AND message_id = ?", [
+            accountId,
+            messageId,
+          ]);
+        }
+      }),
+
     /** One cached message of the account, by its id. */
     getMessage: async (
       accountId: string,

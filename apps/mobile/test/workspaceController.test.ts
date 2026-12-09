@@ -792,4 +792,53 @@ describe("workspace controller", () => {
     const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
     expect(rows.find(({ id }) => id === bramDm.id)?.isFavorite).toBe(true);
   });
+
+  it("binds attached controllers with it, forwards the room's notices, and tells the room what is on screen", async () => {
+    const { controller, socket, clock } = await setup();
+    const bindings: Array<WorkspaceBinding | null> = [];
+    const heard: Array<string> = [];
+    const statuses: Array<string> = [];
+    const detach = controller.attach({
+      bind: (binding) => bindings.push(binding),
+      heard: (notice) => heard.push(notice["_tag"]),
+      liveStatus: (status) => statuses.push(status),
+    });
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    await settle();
+    socket().receive({ _tag: "ChannelMessage", channelId: generalChannel.id, sequence: 9 });
+    expect(bindings).toEqual([null, adaInAcme]);
+    expect(heard).toEqual(["ChannelMessage"]);
+    expect(statuses).toContain("connected");
+
+    const viewed = () =>
+      socket()
+        .sent.filter((text) => text.startsWith("{"))
+        .map((text): unknown => JSON.parse(text));
+    controller.setViewing(generalChannel.id);
+    controller.setViewing(designChannel.id);
+    expect(viewed()).toEqual([{ _tag: "Viewing", channelId: generalChannel.id }]);
+    await clock.advance(2500);
+    expect(viewed().at(-1)).toEqual({ _tag: "Viewing", channelId: designChannel.id });
+    // A thread over design claims it again: closing it keeps design viewed.
+    controller.setViewing(designChannel.id);
+    controller.stopViewing(designChannel.id);
+    // Leaving a screen below the top one changes nothing the room hears.
+    controller.stopViewing(generalChannel.id);
+    await clock.advance(5000);
+    expect(viewed()).toHaveLength(2);
+    controller.stopViewing(designChannel.id);
+    await clock.advance(5000);
+    expect(viewed().at(-1)).toEqual({ _tag: "Viewing", channelId: null });
+    expect(
+      controller.sendLive({ _tag: "Typing", channelId: generalChannel.id, typing: true }),
+    ).toBe(true);
+
+    detach();
+    socket().receive({ _tag: "ChannelMessage", channelId: generalChannel.id, sequence: 10 });
+    controller.bind(null);
+    expect(heard).toEqual(["ChannelMessage"]);
+    expect(bindings).toEqual([null, adaInAcme]);
+  });
 });

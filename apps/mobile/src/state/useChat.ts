@@ -1,0 +1,51 @@
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useChatServices } from "./AppSessionProvider.tsx";
+import { createChannelController } from "./channelController.ts";
+import { createThreadController } from "./threadController.ts";
+import { createThreadsController } from "./threadsController.ts";
+
+/**
+ * The chat controllers for a screen: made once for the screen's place
+ * (callers key the screen by it), started while it shows, and its
+ * snapshot re-rendered on every change.
+ */
+
+export const useChannelChat = (channelId: string) => {
+  const services = useChatServices();
+  const [controller] = useState(() => createChannelController(services, channelId));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  useFocusEffect(
+    useCallback(() => {
+      controller.setFocused(true);
+      return () => controller.setFocused(false);
+    }, [controller]),
+  );
+  const chat = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { chat, actions: controller };
+};
+
+export const useThreadChat = (channelId: string, parentMessageId: string) => {
+  const services = useChatServices();
+  const [controller] = useState(() => createThreadController(services, channelId, parentMessageId));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  const thread = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { thread, actions: controller };
+};
+
+export const useThreadsList = () => {
+  const services = useChatServices();
+  const [controller] = useState(() => createThreadsController(services));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  const threads = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { threads, actions: controller };
+};

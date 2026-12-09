@@ -2,12 +2,18 @@ import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import type { ApiClient, ApiFailure } from "../lib/apiClient.ts";
 import type { CacheDb, CachedChannel } from "../lib/cacheDb.ts";
 import { failureSentence } from "../lib/failureCopy.ts";
-import type { LiveNotice } from "../lib/liveNotices.ts";
+import {
+  type LiveClientMessage,
+  type LiveNotice,
+  liveStateChangeIntervalSeconds,
+  writeLiveClientMessage,
+} from "../lib/liveNotices.ts";
 import {
   createLiveRoom,
   type LiveRoom,
   type LiveRoomSnapshot,
   type LiveServices,
+  type LiveStatus,
 } from "../lib/liveRoom.ts";
 import { conversationKind, type ReadState, type SidebarInput } from "../lib/sidebarModel.ts";
 import {
@@ -20,6 +26,7 @@ import {
   readConversation,
   readMemberList,
 } from "../lib/wire.ts";
+import { coalesced } from "./coalesced.ts";
 
 /**
  * The workspace the person is in: its channels, conversations, read state,
@@ -40,6 +47,18 @@ export interface WorkspaceBinding {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly token: string;
+}
+
+/**
+ * A controller that lives beside the workspace (a conversation on screen,
+ * the Threads list, the send queue): it is bound with the workspace, hears
+ * the room's notices, and knows when the room connects. Its binding is the
+ * workspace's, token included, which never reaches a screen.
+ */
+export interface WorkspaceParticipant {
+  readonly bind: (binding: WorkspaceBinding | null) => void;
+  readonly heard: (notice: LiveNotice) => void;
+  readonly liveStatus: (status: LiveStatus) => void;
 }
 
 export interface WorkspaceServices {
@@ -90,9 +109,12 @@ const idleSnapshot: WorkspaceSnapshot = {
   problem: null,
 };
 
-const switchedProblem = "You switched workspace or account before this finished.";
+export const switchedProblem = "You switched workspace or account before this finished.";
 
-const sameBinding = (a: WorkspaceBinding | null, b: WorkspaceBinding | null) =>
+/** The gap between two `Viewing` messages: the room's interval and a margin for the network. */
+const viewingGapMillis = liveStateChangeIntervalSeconds * 1000 + 500;
+
+export const sameBinding = (a: WorkspaceBinding | null, b: WorkspaceBinding | null) =>
   a === b ||
   (a !== null &&
     b !== null &&
@@ -111,33 +133,6 @@ const readStateOf = (sequence: ChannelSequence, activityAt: number | null): Read
 const withoutId = <A extends { readonly id: string }>(items: ReadonlyArray<A>, id: string) =>
   items.filter((item) => item.id !== id);
 
-/**
- * Runs `load` once at a time: a call while it runs asks for one more run
- * after it, so the last answer always reflects the last request.
- */
-const coalesced = (load: () => Promise<void>) => {
-  let running: Promise<void> | null = null;
-  let again = false;
-  const run = async (): Promise<void> => {
-    if (running !== null) {
-      again = true;
-      return running;
-    }
-    running = (async () => {
-      do {
-        again = false;
-        await load();
-      } while (again);
-    })();
-    try {
-      await running;
-    } finally {
-      running = null;
-    }
-  };
-  return run;
-};
-
 export const createWorkspaceController = (services: WorkspaceServices) => {
   const { api } = services;
   let snapshot: WorkspaceSnapshot = idleSnapshot;
@@ -154,6 +149,15 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   const pendingHides = new Set<string>();
   const pendingFavorites = new Map<string, boolean>();
   const listeners = new Set<() => void>();
+  const participants = new Set<WorkspaceParticipant>();
+  /**
+   * The channels screens show, the top one last (a thread over its
+   * channel claims it twice), and what the room was last told.
+   */
+  let viewingClaims: ReadonlyArray<string> = [];
+  let toldViewing: string | null = null;
+  let toldViewingAt = Number.NEGATIVE_INFINITY;
+  let cancelViewing: (() => void) | null = null;
 
   const update = (change: Partial<WorkspaceSnapshot>) => {
     snapshot = { ...snapshot, ...change };
@@ -585,11 +589,28 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       onNotice: (notice) => {
         if (current(started) !== null) {
           heard(notice);
+          for (const participant of participants) {
+            participant.heard(notice);
+          }
         }
       },
       onChange: (live) => {
-        if (current(started) !== null) {
-          update({ live });
+        if (current(started) === null) {
+          return;
+        }
+        const changed = live.status !== snapshot.live.status;
+        update({ live });
+        if (!changed) {
+          return;
+        }
+        if (live.status === "connected") {
+          // A new connection knows nothing of what this one was viewing.
+          toldViewing = null;
+          toldViewingAt = Number.NEGATIVE_INFINITY;
+          tellViewing();
+        }
+        for (const participant of participants) {
+          participant.liveStatus(live.status);
         }
       },
       onCatchUp: () => {
@@ -614,6 +635,29 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   const closeRoom = () => {
     room?.stop();
     room = null;
+  };
+
+  /**
+   * Tells the room the channel on screen when it changed, at most once per
+   * `liveStateChangeIntervalSeconds` and a margin, as `Live.ts` asks: a
+   * change sooner waits, and the room hears the latest.
+   */
+  const tellViewing = () => {
+    cancelViewing?.();
+    cancelViewing = null;
+    const viewing = viewingClaims.at(-1) ?? null;
+    if (room === null || viewing === toldViewing) {
+      return;
+    }
+    const wait = toldViewingAt + viewingGapMillis - services.now();
+    if (wait > 0) {
+      cancelViewing = services.live.setTimer(tellViewing, wait);
+      return;
+    }
+    if (room.send(writeLiveClientMessage({ _tag: "Viewing", channelId: viewing }))) {
+      toldViewing = viewing;
+      toldViewingAt = services.now();
+    }
   };
 
   /** Moves a conversation between Home's list and the hidden ones. */
@@ -673,6 +717,11 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       const started = generation;
       binding = next;
       closeRoom();
+      cancelViewing?.();
+      cancelViewing = null;
+      viewingClaims = [];
+      toldViewing = null;
+      toldViewingAt = Number.NEGATIVE_INFINITY;
       resetRunners();
       readStateVersions.clear();
       favoriteVersions.clear();
@@ -680,6 +729,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       pendingFavorites.clear();
       if (next === null) {
         update(idleSnapshot);
+        for (const participant of participants) {
+          participant.bind(null);
+        }
         return;
       }
       update({
@@ -689,6 +741,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         status: "loading",
         live: { ...idleLive, status: "connecting" },
       });
+      for (const participant of participants) {
+        participant.bind(next);
+      }
       openRoom(started, next);
       void hydrate(started, next).then(() => {
         if (current(started) !== null) {
@@ -699,6 +754,51 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
 
     /** Loads the lists again, as pulling down does. */
     refresh,
+
+    /**
+     * Binds `participant` with the workspace from now on, and at once with
+     * the current binding; the answer lets it go.
+     */
+    attach: (participant: WorkspaceParticipant) => {
+      participants.add(participant);
+      participant.bind(binding);
+      participant.liveStatus(snapshot.live.status);
+      return () => {
+        participants.delete(participant);
+      };
+    },
+
+    /** Sends `message` to the room when connected; `false` when it was not sent. */
+    sendLive: (message: LiveClientMessage): boolean =>
+      room?.send(writeLiveClientMessage(message)) ?? false,
+
+    /** A screen shows `channelId`: the room sends a public channel's messages to its viewers. */
+    setViewing: (channelId: string) => {
+      viewingClaims = [...viewingClaims, channelId];
+      tellViewing();
+    },
+
+    /** A screen of `channelId` went away; the screens still open keep theirs. */
+    stopViewing: (channelId: string) => {
+      const index = viewingClaims.lastIndexOf(channelId);
+      if (index !== -1) {
+        viewingClaims = viewingClaims.toSpliced(index, 1);
+        tellViewing();
+      }
+    },
+
+    /** This phone moved its read position: counted at once, as the room's own `ChannelRead` would. */
+    noteChannelRead: (channelId: string, lastReadSequence: number) => {
+      heard({ _tag: "ChannelRead", channelId, lastReadSequence });
+    },
+
+    /** This phone marked a channel unread: counted at once, as the room's own `ChannelUnread` would. */
+    noteChannelUnread: (
+      channelId: string,
+      position: Omit<Extract<LiveNotice, { _tag: "ChannelUnread" }>, "_tag" | "channelId">,
+    ) => {
+      heard({ _tag: "ChannelUnread", channelId, ...position });
+    },
 
     /**
      * Retries a disconnected live room and reloads lists: the banner's "Try again".

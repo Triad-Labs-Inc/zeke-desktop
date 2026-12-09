@@ -7,30 +7,61 @@ import {
   type AcceptedInvite,
   type ChannelFavoriteSaved,
   type ChannelList,
+  type ChannelMemberList,
+  type ChannelReadPosition,
   type ChannelSequences,
+  type ChannelSlackPeopleList,
+  type ChannelUnreadPosition,
   type ConversationCandidateList,
   type CurrentUser,
+  type FollowedThreadList,
+  type FollowedThreadsCursor,
   type FoundConversation,
   isRecord,
   type InvitePreview,
   type MemberList,
+  type MessageAnswer,
+  type MessageChanges,
+  type MessageDeleted,
+  type MessagePage,
+  type MessageSent,
   type NewSession,
   type OpenedConversation,
+  type PublicChannelList,
   readAcceptedInvite,
   readChannelFavoriteSaved,
   readChannelList,
+  readChannelMemberList,
+  readChannelReadPosition,
   readChannelSequences,
+  readChannelSlackPeopleList,
+  readChannelUnreadPosition,
   readConversationCandidateList,
   readCurrentUser,
+  readFollowedThreadList,
   readFoundConversation,
   readInvitePreview,
   readMemberList,
+  readMessageAnswer,
+  readMessageChanges,
+  readMessageDeleted,
+  readMessagePage,
+  readMessageSent,
   readNewSession,
   readOpenedConversation,
+  readPublicChannelList,
+  readSlackSyncRetried,
   readTagOnly,
+  readThreadFollowState,
+  readThreadPage,
+  readThreadReadPosition,
   readWorkspace,
   readWorkspaceList,
+  type SlackSyncRetried,
   type TagOnly,
+  type ThreadFollowState,
+  type ThreadPage,
+  type ThreadReadPosition,
   type Workspace,
   type WorkspaceList,
 } from "./wire.ts";
@@ -60,6 +91,38 @@ const workspacePath = (workspaceId: string) => `/api/workspaces/${encodeURICompo
 
 const channelPath = (workspaceId: string, channelId: string) =>
   `${workspacePath(workspaceId)}/channels/${encodeURIComponent(channelId)}`;
+
+/** `channelMessagesPath` in `Messages.ts`. */
+const messagesPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/messages`;
+
+const oneMessagePath = (workspaceId: string, channelId: string, messageId: string) =>
+  `${messagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`;
+
+/**
+ * `path` with the query `parameters` hold, in their order, leaving out the
+ * ones that are `undefined`: `withQuery` in `Messages.ts`, whose paths the
+ * server checks name by name.
+ */
+const withQuery = (
+  path: string,
+  parameters: ReadonlyArray<readonly [string, number | undefined]>,
+) => {
+  const query = new URLSearchParams();
+  for (const [name, value] of parameters) {
+    if (value !== undefined) {
+      query.set(name, String(value));
+    }
+  }
+  const text = query.toString();
+  return text === "" ? path : `${path}?${text}`;
+};
+
+/** A page of a channel's messages by position: the newest, the one before a position, or every one after it. */
+export type PositionPage =
+  | { readonly limit?: number }
+  | { readonly beforePosition: number; readonly limit?: number }
+  | { readonly afterPosition: number; readonly limit?: number };
 
 /** The server paths of `@zeke/shared` this file calls, from Effect-free modules or copied with their source named. */
 export const apiPaths = {
@@ -96,6 +159,87 @@ export const apiPaths = {
   liveSocket: (workspaceId: string) => `${workspacePath(workspaceId)}/live`,
   /** `liveCheckPath` in `Live.ts`. */
   liveCheck: (workspaceId: string) => `${workspacePath(workspaceId)}/live/check`,
+  /** `publicChannelsPath` in `Channels.ts`. */
+  publicChannels: (workspaceId: string) => `${workspacePath(workspaceId)}/public-channels`,
+  /** `joinChannelPath` in `Channels.ts`. */
+  joinChannel: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/join`,
+  /** `channelMembersPath` in `Channels.ts`. */
+  channelMembers: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/members`,
+  /** `channelSlackPeoplePath` in `Channels.ts`. */
+  channelSlackPeople: (workspaceId: string, channelId: string, query: string) =>
+    `${channelPath(workspaceId, channelId)}/slack-people?query=${encodeURIComponent(query)}`,
+  /** `messagesByPositionPath` in `Messages.ts`. */
+  messagesByPosition: (workspaceId: string, channelId: string, page: PositionPage = {}) =>
+    withQuery(messagesPath(workspaceId, channelId), [
+      ["positions", 1],
+      ["beforePosition", "beforePosition" in page ? page.beforePosition : undefined],
+      ["afterPosition", "afterPosition" in page ? page.afterPosition : undefined],
+      ["limit", page.limit],
+    ]),
+  /** `messagesChangedAfterPath` in `Messages.ts`, with `positions`. */
+  messagesChangedAfter: (workspaceId: string, channelId: string, changedAfter: number) =>
+    withQuery(messagesPath(workspaceId, channelId), [
+      ["positions", 1],
+      ["changedAfter", changedAfter],
+    ]),
+  /** `sendMessagePath` in `Messages.ts`, with `positions`. */
+  sendMessage: (workspaceId: string, channelId: string) =>
+    withQuery(messagesPath(workspaceId, channelId), [["positions", 1]]),
+  /** `messagePath` in `Messages.ts`, with `positions`. */
+  message: (workspaceId: string, channelId: string, messageId: string) =>
+    withQuery(oneMessagePath(workspaceId, channelId, messageId), [["positions", 1]]),
+  /** `messageReactionPath` in `Messages.ts`, with `positions`. */
+  messageReaction: (workspaceId: string, channelId: string, messageId: string, emoji: string) =>
+    withQuery(
+      `${oneMessagePath(workspaceId, channelId, messageId)}/reactions/${encodeURIComponent(emoji)}`,
+      [["positions", 1]],
+    ),
+  /** `messageSlackRetryPath` in `Messages.ts`. */
+  messageSlackRetry: (workspaceId: string, channelId: string, messageId: string) =>
+    `${oneMessagePath(workspaceId, channelId, messageId)}/slack-retry`,
+  /** `threadRepliesPath` in `Messages.ts`, with `positions`. */
+  threadReplies: (
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    page: { readonly before?: number; readonly limit?: number } = {},
+  ) =>
+    withQuery(`${oneMessagePath(workspaceId, channelId, messageId)}/replies`, [
+      ["positions", 1],
+      ["before", page.before],
+      ["limit", page.limit],
+    ]),
+  /** `threadReadPath` in `Messages.ts`. */
+  threadRead: (workspaceId: string, channelId: string, messageId: string) =>
+    `${oneMessagePath(workspaceId, channelId, messageId)}/thread-read`,
+  /** `channelReadPath` in `Messages.ts`. */
+  channelRead: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/read`,
+  /** `channelUnreadPath` in `Messages.ts`. */
+  channelUnread: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/unread`,
+  /** `threadFollowPath` in `Threads.ts`. */
+  threadFollow: (workspaceId: string, channelId: string, parentMessageId: string) =>
+    `${channelPath(workspaceId, channelId)}/threads/${encodeURIComponent(parentMessageId)}/follow`,
+  /** `workspaceThreadsPath` in `Threads.ts`. */
+  workspaceThreads: (
+    workspaceId: string,
+    options: { readonly unreadsOnly?: boolean; readonly before?: FollowedThreadsCursor } = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (options.unreadsOnly === true) {
+      query.set("unreadsOnly", "1");
+    }
+    if (options.before !== undefined) {
+      query.set("beforeLastReplyAt", options.before.lastReplyAt);
+      query.set("beforeParentId", options.before.parentMessageId);
+    }
+    const text = query.toString();
+    const path = `${workspacePath(workspaceId)}/threads`;
+    return text === "" ? path : `${path}?${text}`;
+  },
 } as const;
 
 /**
@@ -203,6 +347,24 @@ const workspaceItemRefusals: ReadonlyArray<RefusalTag> = [
   "MemberNotFound",
 ];
 
+/**
+ * The refusals of a route about a channel's messages: also a message gone,
+ * a reply to what cannot have a thread, an archived channel, a one-to-one
+ * whose other person left, the Slack rules of a synced channel, and the
+ * reaction limits.
+ */
+const messageRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceItemRefusals,
+  "MessageNotFound",
+  "ReplyNotAllowed",
+  "ChannelArchived",
+  "ConversationPersonGone",
+  "SlackAccountNeeded",
+  "SlackTextTooLong",
+  "TooManyReactions",
+  "ReactingTooFast",
+];
+
 /** What an invite route can refuse: a dead code, or a body the server could not read. */
 const inviteRefusals: ReadonlyArray<RefusalTag> = ["InviteNotFound", "InvalidWorkspaceRequest"];
 
@@ -225,7 +387,7 @@ const isTransient = (result: ApiResult<Answer>) =>
   result.value.status === 504;
 
 interface RequestSpec {
-  readonly method: "GET" | "POST" | "PUT";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly path: string;
   readonly token?: string;
   /** JSON text; a `POST` without one still says `content-type: application/json`. */
@@ -527,6 +689,288 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         workspaceItemRefusals,
         readChannelFavoriteSaved,
+      ),
+
+    /** Every public channel, whether the person is in it or not: how a channel they only view is found. */
+    listPublicChannels: (
+      token: string,
+      workspaceId: string,
+    ): Promise<ApiResult<PublicChannelList>> =>
+      call(
+        { method: "GET", path: apiPaths.publicChannels(workspaceId), token },
+        workspaceItemRefusals,
+        readPublicChannelList,
+      ),
+
+    /** Joins a public channel; answers the person's channels after the change. */
+    joinChannel: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Promise<ApiResult<ChannelList>> =>
+      call(
+        { method: "POST", path: apiPaths.joinChannel(workspaceId, channelId), token },
+        workspaceItemRefusals,
+        readChannelList,
+      ),
+
+    /** A channel's people, and the Slack-only people its messages may mention. */
+    listChannelMembers: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Promise<ApiResult<ChannelMemberList>> =>
+      call(
+        { method: "GET", path: apiPaths.channelMembers(workspaceId, channelId), token },
+        workspaceItemRefusals,
+        readChannelMemberList,
+      ),
+
+    /** The Slack-only people of a synced channel whose names match `query`. */
+    searchChannelSlackPeople: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      query: string,
+    ): Promise<ApiResult<ChannelSlackPeopleList>> =>
+      call(
+        { method: "GET", path: apiPaths.channelSlackPeople(workspaceId, channelId, query), token },
+        workspaceItemRefusals,
+        readChannelSlackPeopleList,
+      ),
+
+    /** A page of a channel's messages by position (`PositionPage`). */
+    listMessages: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      page: PositionPage = {},
+    ): Promise<ApiResult<MessagePage>> =>
+      call(
+        { method: "GET", path: apiPaths.messagesByPosition(workspaceId, channelId, page), token },
+        messageRefusals,
+        readMessagePage,
+      ),
+
+    /** The channel's messages changed after change `changedAfter`, deleted ones included. */
+    listMessageChanges: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      changedAfter: number,
+    ): Promise<ApiResult<MessageChanges>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.messagesChangedAfter(workspaceId, channelId, changedAfter),
+          token,
+        },
+        messageRefusals,
+        readMessageChanges,
+      ),
+
+    /**
+     * Sends a message, or a reply with `parentMessageId`. The same
+     * `clientMessageId` again answers the message already saved, so a retry
+     * after a lost answer never posts twice.
+     */
+    sendMessage: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      message: {
+        readonly clientMessageId: string;
+        readonly text: string;
+        readonly parentMessageId: string | null;
+        readonly alsoInChannel: boolean;
+      },
+    ): Promise<ApiResult<MessageSent>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.sendMessage(workspaceId, channelId),
+          token,
+          body: JSON.stringify({
+            clientMessageId: message.clientMessageId,
+            text: message.text,
+            ...(message.parentMessageId === null
+              ? {}
+              : { parentMessageId: message.parentMessageId }),
+            ...(message.parentMessageId !== null && message.alsoInChannel
+              ? { alsoInChannel: true }
+              : {}),
+          }),
+        },
+        messageRefusals,
+        readMessageSent,
+      ),
+
+    /** Replaces a message's text; `editId` is the same only when the same edit is tried again. */
+    editMessage: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      edit: { readonly text: string; readonly editId: string },
+    ): Promise<ApiResult<MessageAnswer<"MessageEdited">>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.message(workspaceId, channelId, messageId),
+          token,
+          body: JSON.stringify(edit),
+        },
+        messageRefusals,
+        readMessageAnswer("MessageEdited"),
+      ),
+
+    deleteMessage: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Promise<ApiResult<MessageDeleted>> =>
+      call(
+        { method: "DELETE", path: apiPaths.message(workspaceId, channelId, messageId), token },
+        messageRefusals,
+        readMessageDeleted,
+      ),
+
+    /** Adds (`true`) or takes back the person's reaction `emoji`; both are idempotent. */
+    setReaction: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      emoji: string,
+      reacted: boolean,
+    ): Promise<ApiResult<MessageAnswer<"MessageReactionChanged">>> =>
+      call(
+        {
+          method: reacted ? "PUT" : "DELETE",
+          path: apiPaths.messageReaction(workspaceId, channelId, messageId, emoji),
+          token,
+        },
+        messageRefusals,
+        readMessageAnswer("MessageReactionChanged"),
+      ),
+
+    /** Try again for what the person wrote about a message that did not reach Slack. */
+    retrySlack: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Promise<ApiResult<SlackSyncRetried>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.messageSlackRetry(workspaceId, channelId, messageId),
+          token,
+        },
+        messageRefusals,
+        readSlackSyncRetried,
+      ),
+
+    /** A thread's parent and a page of its replies: the newest, or those before sequence `before`. */
+    listReplies: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      page: { readonly before?: number } = {},
+    ): Promise<ApiResult<ThreadPage>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.threadReplies(workspaceId, channelId, messageId, page),
+          token,
+        },
+        messageRefusals,
+        readThreadPage,
+      ),
+
+    markThreadRead: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      sequence: number,
+    ): Promise<ApiResult<ThreadReadPosition>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.threadRead(workspaceId, channelId, messageId),
+          token,
+          body: JSON.stringify({ sequence }),
+        },
+        messageRefusals,
+        readThreadReadPosition,
+      ),
+
+    setThreadFollow: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      parentMessageId: string,
+      following: boolean,
+    ): Promise<ApiResult<ThreadFollowState>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.threadFollow(workspaceId, channelId, parentMessageId),
+          token,
+          body: JSON.stringify({ following }),
+        },
+        messageRefusals,
+        readThreadFollowState,
+      ),
+
+    /** The threads the person follows, newest last reply first. */
+    listThreads: (
+      token: string,
+      workspaceId: string,
+      page: { readonly unreadsOnly?: boolean; readonly before?: FollowedThreadsCursor } = {},
+    ): Promise<ApiResult<FollowedThreadList>> =>
+      call(
+        { method: "GET", path: apiPaths.workspaceThreads(workspaceId, page), token },
+        workspaceItemRefusals,
+        readFollowedThreadList,
+      ),
+
+    markChannelRead: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      sequence: number,
+    ): Promise<ApiResult<ChannelReadPosition>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.channelRead(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ sequence }),
+        },
+        messageRefusals,
+        readChannelReadPosition,
+      ),
+
+    /** Moves the read position to just before `messageId`; `markId` comes back in the answer. */
+    markChannelUnread: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      mark: { readonly messageId: string; readonly markId: string },
+    ): Promise<ApiResult<ChannelUnreadPosition>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.channelUnread(workspaceId, channelId),
+          token,
+          body: JSON.stringify(mark),
+        },
+        messageRefusals,
+        readChannelUnreadPosition,
       ),
 
     /** The regular check that keeps a live connection (`liveCheckPath`). */

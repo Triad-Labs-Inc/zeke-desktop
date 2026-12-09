@@ -6,6 +6,7 @@ import { readAppLink } from "../lib/deepLinks.ts";
 import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
 import type { LiveServices } from "../lib/liveRoom.ts";
 import type { CryptoProvider } from "../lib/pkce.ts";
+import { uuidFromBytes } from "../lib/randomIds.ts";
 import {
   checkPastedSignInCode,
   checkReturnedLink,
@@ -22,6 +23,8 @@ import { isWorkspaceRole, type InvitePreview, type Workspace } from "../lib/wire
 import { workspaceNameProblem } from "../lib/workspaceName.ts";
 import type { ThemePreference } from "../theme/tokens.ts";
 import { currentWorkspaceId, type J1State, type SessionPhase } from "./j1Router.ts";
+import type { ChatServices } from "./chatServices.ts";
+import { createSendQueue } from "./sendQueue.ts";
 import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
 
 /**
@@ -200,6 +203,32 @@ export const createSessionController = (services: SessionServices) => {
       void refreshWorkspaces();
     },
   });
+
+  const newId = () => uuidFromBytes(services.crypto.randomBytes(16));
+
+  const sendQueue = createSendQueue({
+    api,
+    cache: () => cache,
+    now: services.now,
+    newId,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  workspaceController.attach(sendQueue);
+
+  /** What the conversation, thread and Threads controllers are made with. */
+  const chat: ChatServices = {
+    api,
+    cache: () => cache,
+    now: services.now,
+    newId,
+    workspace: workspaceController,
+    queue: sendQueue,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  };
 
   const update = (change: Partial<SessionSnapshot>) => {
     snapshot = { ...snapshot, ...change };
@@ -593,6 +622,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The workspace the person is in; screens subscribe to it beside the session. */
     workspace: workspaceController,
+
+    /** The services a conversation, thread or the Threads list is made with. */
+    chat,
 
     /** Keeps the appearance chosen in the You tab, on this phone, for every account. */
     setAppearance: async (appearance: ThemePreference) => {

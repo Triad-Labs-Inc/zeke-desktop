@@ -38,19 +38,68 @@ import {
   WorkspaceName,
   workspacesPath,
   writeLiveNotice,
+  Message as SharedMessage,
+  MessagePage as SharedMessagePage,
+  ThreadPage as SharedThreadPage,
+  MessageChanges as SharedMessageChanges,
+  MessageSent as SharedMessageSent,
+  MessageEdited as SharedMessageEdited,
+  MessageReactionChanged as SharedMessageReactionChanged,
+  MessageDeleted as SharedMessageDeleted,
+  SlackSyncRetried as SharedSlackSyncRetried,
+  ChannelReadPosition as SharedChannelReadPosition,
+  ChannelUnreadPosition as SharedChannelUnreadPosition,
+  ThreadReadPosition as SharedThreadReadPosition,
+  ThreadFollowState as SharedThreadFollowState,
+  FollowedThreadList as SharedFollowedThreadList,
+  ChannelMemberList as SharedChannelMemberList,
+  ChannelSlackPeopleList as SharedChannelSlackPeopleList,
+  PublicChannelList as SharedPublicChannelList,
+  type LiveClientMessage as SharedLiveClientMessage,
+  liveStateChangeIntervalSeconds as sharedLiveStateChangeIntervalSeconds,
+  liveTypingRepeatSeconds as sharedLiveTypingRepeatSeconds,
+  readLiveClientMessage,
+  messagesByPositionPath,
+  messagesChangedAfterPath,
+  sendMessagePath,
+  messagePath,
+  messageReactionPath,
+  messageSlackRetryPath,
+  threadRepliesPath,
+  threadReadPath,
+  channelReadPath,
+  channelUnreadPath,
+  threadFollowPath,
+  workspaceThreadsPath,
+  joinChannelPath,
+  channelMembersPath,
+  channelSlackPeoplePath,
+  publicChannelsPath,
+  SendMessageRequest,
+  EditMessageRequest,
+  MarkChannelReadRequest,
+  MarkChannelUnreadRequest,
+  MarkThreadReadRequest,
+  SetThreadFollowRequest,
 } from "@zeke/shared";
+import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { apiPaths, liveSocketUrl } from "../src/lib/apiClient.ts";
+import { apiPaths, createApiClient, liveSocketUrl } from "../src/lib/apiClient.ts";
+import { quickReactions } from "../src/lib/messageModel.ts";
 import {
   liveCheckIntervalSeconds,
   liveCloseCodes,
   liveHeartbeatSeconds,
+  type LiveClientMessage,
   type LiveNotice,
   livePing,
   livePong,
+  liveStateChangeIntervalSeconds,
   liveTypingExpirySeconds,
+  liveTypingRepeatSeconds,
   readLiveNotice,
+  writeLiveClientMessage,
 } from "../src/lib/liveNotices.ts";
 import {
   type AcceptedInvite,
@@ -81,9 +130,43 @@ import {
   readWorkspaceList,
   type Workspace,
   type WorkspaceList,
+  type ChannelMemberList,
+  type ChannelReadPosition,
+  type ChannelSlackPeopleList,
+  type ChannelUnreadPosition,
+  type FollowedThreadList,
+  isRecord,
+  type Message,
+  type MessageAnswer,
+  type MessageChanges,
+  type MessageDeleted,
+  type MessagePage,
+  type MessageSent,
+  type PublicChannelList,
+  readChannelMemberList,
+  readChannelReadPosition,
+  readChannelSlackPeopleList,
+  readChannelUnreadPosition,
+  readFollowedThreadList,
+  readMessage,
+  readMessageAnswer,
+  readMessageChanges,
+  readMessageDeleted,
+  readMessagePage,
+  readMessageSent,
+  readPublicChannelList,
+  readSlackSyncRetried,
+  readThreadFollowState,
+  readThreadPage,
+  readThreadReadPosition,
+  type SlackSyncRetried,
+  type ThreadFollowState,
+  type ThreadPage,
+  type ThreadReadPosition,
 } from "../src/lib/wire.ts";
 import { workspaceNameProblem } from "../src/lib/workspaceName.ts";
-import { acmeWorkspace } from "./fakes.ts";
+import { messageBody } from "./chatSamples.ts";
+import { acmeWorkspace, fakeFetch, json } from "./fakes.ts";
 import { generalChannel, groupConversation, slackDm } from "./shellSamples.ts";
 
 /**
@@ -267,7 +350,7 @@ describe("workspace shell wire contracts", () => {
     expect(sharedDecodes(SharedChannelList, list)).toBe(true);
     expect(readChannelList(list)).toEqual({
       _tag: "ChannelList",
-      channels: [generalChannel],
+      channels: [{ ...generalChannel, isInChannel: true }],
       conversations: [groupConversation],
       unlistedConversationIds: [slackDm.id],
       hiddenConversations: [
@@ -494,6 +577,501 @@ describe("workspace shell wire contracts", () => {
         shared: undefined,
         app: undefined,
       });
+    }
+  });
+});
+
+describe("message and thread wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const messageId = messageBody(1).id;
+
+  it("has types every server answer fits", () => {
+    expectTypeOf<typeof SharedMessage.Encoded>().toExtend<Message>();
+    expectTypeOf<typeof SharedMessagePage.Encoded>().toExtend<MessagePage>();
+    expectTypeOf<typeof SharedThreadPage.Encoded>().toExtend<ThreadPage>();
+    expectTypeOf<typeof SharedMessageChanges.Encoded>().toExtend<MessageChanges>();
+    expectTypeOf<typeof SharedMessageSent.Encoded>().toExtend<MessageSent>();
+    expectTypeOf<typeof SharedMessageEdited.Encoded>().toExtend<MessageAnswer<"MessageEdited">>();
+    expectTypeOf<typeof SharedMessageReactionChanged.Encoded>().toExtend<
+      MessageAnswer<"MessageReactionChanged">
+    >();
+    expectTypeOf<typeof SharedMessageDeleted.Encoded>().toExtend<MessageDeleted>();
+    expectTypeOf<typeof SharedSlackSyncRetried.Encoded>().toExtend<SlackSyncRetried>();
+    expectTypeOf<typeof SharedChannelReadPosition.Encoded>().toExtend<ChannelReadPosition>();
+    expectTypeOf<typeof SharedChannelUnreadPosition.Encoded>().toExtend<ChannelUnreadPosition>();
+    expectTypeOf<typeof SharedThreadReadPosition.Encoded>().toExtend<ThreadReadPosition>();
+    expectTypeOf<typeof SharedThreadFollowState.Encoded>().toExtend<ThreadFollowState>();
+    expectTypeOf<typeof SharedFollowedThreadList.Encoded>().toExtend<FollowedThreadList>();
+    expectTypeOf<typeof SharedChannelMemberList.Encoded>().toExtend<ChannelMemberList>();
+    expectTypeOf<typeof SharedChannelSlackPeopleList.Encoded>().toExtend<ChannelSlackPeopleList>();
+    expectTypeOf<typeof SharedPublicChannelList.Encoded>().toExtend<PublicChannelList>();
+    expectTypeOf<LiveClientMessage>().toExtend<SharedLiveClientMessage>();
+  });
+
+  it("calls the shared paths", () => {
+    const pages = [{}, { beforePosition: 41, limit: 50 }, { afterPosition: 0 }] as const;
+    for (const page of pages) {
+      expect(apiPaths.messagesByPosition(workspaceId, channelId, page)).toBe(
+        messagesByPositionPath(workspaceId, channelId, page),
+      );
+    }
+    expect(apiPaths.messagesChangedAfter(workspaceId, channelId, 7)).toBe(
+      messagesChangedAfterPath(workspaceId, channelId, { changedAfter: 7, positions: true }),
+    );
+    expect(apiPaths.sendMessage(workspaceId, channelId)).toBe(
+      sendMessagePath(workspaceId, channelId, { positions: true }),
+    );
+    expect(apiPaths.message(workspaceId, channelId, messageId)).toBe(
+      messagePath(workspaceId, channelId, messageId, { positions: true }),
+    );
+    for (const emoji of quickReactions) {
+      expect(apiPaths.messageReaction(workspaceId, channelId, messageId, emoji)).toBe(
+        messageReactionPath(workspaceId, channelId, messageId, emoji, { positions: true }),
+      );
+    }
+    expect(apiPaths.messageSlackRetry(workspaceId, channelId, messageId)).toBe(
+      messageSlackRetryPath(workspaceId, channelId, messageId),
+    );
+    expect(apiPaths.threadReplies(workspaceId, channelId, messageId)).toBe(
+      threadRepliesPath(workspaceId, channelId, messageId, { positions: true }),
+    );
+    expect(apiPaths.threadReplies(workspaceId, channelId, messageId, { before: 9 })).toBe(
+      threadRepliesPath(workspaceId, channelId, messageId, { positions: true, before: 9 }),
+    );
+    expect(apiPaths.threadRead(workspaceId, channelId, messageId)).toBe(
+      threadReadPath(workspaceId, channelId, messageId),
+    );
+    expect(apiPaths.channelRead(workspaceId, channelId)).toBe(
+      channelReadPath(workspaceId, channelId),
+    );
+    expect(apiPaths.channelUnread(workspaceId, channelId)).toBe(
+      channelUnreadPath(workspaceId, channelId),
+    );
+    expect(apiPaths.threadFollow(workspaceId, channelId, messageId)).toBe(
+      threadFollowPath(workspaceId, channelId, messageId),
+    );
+    const before = { lastReplyAt: "2026-12-09T10:00:00.123456Z", parentMessageId: messageId };
+    for (const options of [{}, { unreadsOnly: true }, { unreadsOnly: true, before }]) {
+      expect(apiPaths.workspaceThreads(workspaceId, options)).toBe(
+        workspaceThreadsPath(workspaceId, options),
+      );
+    }
+    expect(apiPaths.joinChannel(workspaceId, channelId)).toBe(
+      joinChannelPath(workspaceId, channelId),
+    );
+    expect(apiPaths.channelMembers(workspaceId, channelId)).toBe(
+      channelMembersPath(workspaceId, channelId),
+    );
+    expect(apiPaths.channelSlackPeople(workspaceId, channelId, "Lin & co")).toBe(
+      channelSlackPeoplePath(workspaceId, channelId, "Lin & co"),
+    );
+    expect(apiPaths.publicChannels(workspaceId)).toBe(publicChannelsPath(workspaceId));
+  });
+
+  it("sends bodies the shared request Schemas accept", async () => {
+    const bodies: Array<{ readonly url: string; readonly body: unknown }> = [];
+    const { fetch } = fakeFetch((request) => {
+      bodies.push({
+        url: request.url,
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const send = { clientMessageId: messageBody(9).id, text: "Hi", alsoInChannel: true };
+    await api.sendMessage("t", workspaceId, channelId, { ...send, parentMessageId: null });
+    await api.sendMessage("t", workspaceId, channelId, { ...send, parentMessageId: messageId });
+    await api.editMessage("t", workspaceId, channelId, messageId, {
+      text: "Edited",
+      editId: messageBody(10).id,
+    });
+    await api.markChannelRead("t", workspaceId, channelId, 4);
+    await api.markChannelUnread("t", workspaceId, channelId, {
+      messageId,
+      markId: messageBody(11).id,
+    });
+    await api.markThreadRead("t", workspaceId, channelId, messageId, 3);
+    await api.setThreadFollow("t", workspaceId, channelId, messageId, true);
+    const schemas = [
+      SendMessageRequest,
+      SendMessageRequest,
+      EditMessageRequest,
+      MarkChannelReadRequest,
+      MarkChannelUnreadRequest,
+      MarkThreadReadRequest,
+      SetThreadFollowRequest,
+    ] as const;
+    expect(bodies).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      expect({ index, accepted: sharedDecodes(schema, bodies[index]?.body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+    // A message, not a reply, never says `alsoInChannel`, which the server refuses alone.
+    expect(bodies[0]?.body).toEqual({ clientMessageId: send.clientMessageId, text: "Hi" });
+  });
+
+  it("reads every answer the server writes, as the shared Schemas decode it", () => {
+    const parent = messageBody(1, {
+      thread: {
+        replyCount: 1,
+        lastReplyAt: "2026-12-09T10:00:00.000Z",
+        lastReplySequence: 2,
+        recentRepliers: [{ userId: "slack:S1", name: "Lin", hasPicture: true }],
+        following: true,
+        lastSeenSequence: 1,
+      },
+      mentions: {
+        people: [
+          { userId: "adaUser01", name: "Ada" },
+          { userId: "S1", name: "Lin", slack: true },
+        ],
+        channel: true,
+        here: false,
+      },
+      mentionsReader: true,
+      reactions: [
+        { emoji: "👍", count: 2, reacted: true, people: [{ userId: "b", name: "Bram" }] },
+      ],
+      linkPreviews: [
+        {
+          position: 0,
+          url: "https://zeke.so/",
+          state: "ready",
+          source: "page",
+          siteName: "Zeke",
+          title: "Zeke",
+          hasImage: false,
+          hasIcon: true,
+        },
+      ],
+      files: [
+        {
+          id: messageBody(5).id,
+          name: "plan.pdf",
+          size: 10,
+          kind: null,
+          width: null,
+          height: null,
+          hasPreview: false,
+        },
+      ],
+      slackAuthor: null,
+      fromSlack: true,
+      slackNotSent: true,
+      slackNotSentReason: "unavailable",
+      slackHistory: true,
+      editedAt: "2026-12-09T11:00:00.000Z",
+      change: 3,
+    });
+    const reply = messageBody(2, {
+      author: null,
+      slackAuthor: {
+        slackPersonId: "S1",
+        name: "Lin",
+        kind: "person",
+        company: "Globex",
+        hasPicture: false,
+      },
+      reply: {
+        parentMessageId: parent.id,
+        parentSequence: 1,
+        parentPosition: 1,
+        parentExcerpt: "Message 1",
+        parentExcerptCut: false,
+        alsoInChannel: true,
+        thread: { replyCount: 1, lastReplyAt: "2026-12-09T10:00:00.000Z", lastReplySequence: 2 },
+      },
+    });
+    const event = messageBody(3, {
+      text: "",
+      event: { _tag: "SlackLinked", slackChannelName: "general", automatic: true },
+    });
+    const samples: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [SharedMessage, parent, readMessage],
+      [SharedMessage, reply, readMessage],
+      [SharedMessage, event, readMessage],
+      [
+        SharedMessagePage,
+        {
+          _tag: "MessagePage",
+          messages: [parent, reply, event],
+          latestSequence: 3,
+          latestChange: 3,
+          latestPosition: 5,
+          hasMore: false,
+        },
+        readMessagePage,
+      ],
+      [
+        SharedThreadPage,
+        {
+          _tag: "ThreadPage",
+          parent,
+          replies: [reply],
+          latestSequence: 3,
+          latestChange: 3,
+          latestPosition: 5,
+          hasMore: false,
+        },
+        readThreadPage,
+      ],
+      [
+        SharedMessageChanges,
+        { _tag: "MessageChanges", messages: [parent], latestChange: 3, hasMore: false },
+        readMessageChanges,
+      ],
+      [
+        SharedMessageSent,
+        { _tag: "MessageSent", message: parent, latestSequence: 3, latestPosition: 5 },
+        readMessageSent,
+      ],
+      [
+        SharedMessageEdited,
+        { _tag: "MessageEdited", message: parent },
+        readMessageAnswer("MessageEdited"),
+      ],
+      [
+        SharedMessageReactionChanged,
+        { _tag: "MessageReactionChanged", message: parent },
+        readMessageAnswer("MessageReactionChanged"),
+      ],
+      [
+        SharedMessageDeleted,
+        { _tag: "MessageDeleted", messages: [parent], change: 4 },
+        readMessageDeleted,
+      ],
+      [SharedSlackSyncRetried, { _tag: "SlackSyncRetried", queued: 1 }, readSlackSyncRetried],
+      [
+        SharedChannelReadPosition,
+        { _tag: "ChannelReadPosition", channelId, lastReadSequence: 3 },
+        readChannelReadPosition,
+      ],
+      [
+        SharedChannelUnreadPosition,
+        {
+          _tag: "ChannelUnreadPosition",
+          channelId,
+          markId: messageId,
+          lastReadSequence: 1,
+          latestSequence: 3,
+          unreadCount: 2,
+          mentionCount: 0,
+        },
+        readChannelUnreadPosition,
+      ],
+      [
+        SharedThreadReadPosition,
+        { _tag: "ThreadReadPosition", channelId, parentMessageId: messageId, lastSeenSequence: 2 },
+        readThreadReadPosition,
+      ],
+      [
+        SharedThreadFollowState,
+        {
+          _tag: "ThreadFollowState",
+          channelId,
+          parentMessageId: messageId,
+          following: false,
+          lastSeenSequence: 0,
+        },
+        readThreadFollowState,
+      ],
+      [
+        SharedChannelMemberList,
+        {
+          _tag: "ChannelMemberList",
+          members: [
+            {
+              _tag: "ChannelMember",
+              userId: "graceUser03",
+              name: "Grace",
+              email: "grace@acme.example",
+              image: null,
+              role: "guest",
+              joinedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+          slackPeople: [
+            {
+              id: "S1",
+              name: "Lin",
+              external: true,
+              company: "Globex",
+              hasPicture: true,
+              inChannel: true,
+            },
+            {
+              id: "S2",
+              name: "Old",
+              external: false,
+              company: null,
+              inactive: true,
+              inChannel: false,
+            },
+          ],
+          slackPeopleHasMore: true,
+        },
+        readChannelMemberList,
+      ],
+      [
+        SharedChannelSlackPeopleList,
+        {
+          _tag: "ChannelSlackPeopleList",
+          slackPeople: [
+            { id: "S3", name: "Kai", external: false, company: null, inChannel: false },
+          ],
+        },
+        readChannelSlackPeopleList,
+      ],
+      [
+        SharedPublicChannelList,
+        {
+          _tag: "PublicChannelList",
+          channels: [{ ...generalChannel, isInChannel: false, isCreator: false }],
+        },
+        readPublicChannelList,
+      ],
+      [
+        SharedFollowedThreadList,
+        {
+          _tag: "FollowedThreadList",
+          threads: [
+            {
+              channelId,
+              channelKind: "channel",
+              channelName: "general",
+              channelVisibility: "public",
+              people: [],
+              slackPeople: [],
+              parentMessageId: parent.id,
+              parentSequence: 1,
+              parentAuthor: parent["author"],
+              parentSlackAuthor: null,
+              parentExcerpt: "Message 1",
+              parentExcerptCut: false,
+              parentCreatedAt: "2026-12-09T09:00:00.000Z",
+              parentFileCount: 0,
+              replyCount: 1,
+              lastReplyAt: "2026-12-09T10:00:00.000Z",
+              lastReplySequence: 2,
+              lastSeenSequence: 1,
+              recentRepliers: [{ userId: "bramUser02", name: "Bram" }],
+              latestReply: {
+                messageId: reply.id,
+                sequence: 2,
+                author: null,
+                slackAuthor: reply["slackAuthor"],
+                excerpt: "Sure",
+                excerptCut: false,
+                createdAt: "2026-12-09T10:00:00.000Z",
+                fileCount: 0,
+              },
+              following: true,
+              hasNew: true,
+            },
+          ],
+          hasMore: true,
+          hasUnread: true,
+          nextBefore: { lastReplyAt: "2026-12-09 10:00:00.123456+00", parentMessageId: parent.id },
+        },
+        readFollowedThreadList,
+      ],
+    ];
+    for (const [schema, sample, read] of samples) {
+      const tag = isRecord(sample) ? sample["_tag"] : undefined;
+      expect({
+        tag,
+        shared: sharedDecodes(schema, sample),
+        app: read(sample) !== undefined,
+      }).toEqual({
+        tag,
+        shared: true,
+        app: true,
+      });
+    }
+    const decodedParent = readMessage(parent);
+    expect(decodedParent).toMatchObject({
+      position: 1,
+      mentions: { channel: true, people: [{ userId: "adaUser01" }, { userId: "S1", slack: true }] },
+      files: [{ name: "plan.pdf" }],
+      linkPreviews: [{ title: "Zeke", siteName: "Zeke", hasImage: false, hasIcon: true }],
+      slackNotSentReason: "unavailable",
+    });
+    // Cached SQLite rows store JSON.stringify(decoded): every decoded message must re-read cleanly.
+    for (const decoded of [decodedParent, readMessage(reply), readMessage(event)]) {
+      expect(decoded).toBeDefined();
+      expect(readMessage(JSON.parse(JSON.stringify(decoded)))).toEqual(decoded);
+    }
+    expect(readMessage(reply)?.slackAuthor).toMatchObject({ company: "Globex" });
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const samples: ReadonlyArray<unknown> = [
+      messageBody(1, { id: "not-a-uuid" }),
+      messageBody(1, { sequence: 0 }),
+      messageBody(1, { position: 0 }),
+      messageBody(1, { createdAt: "yesterday" }),
+      messageBody(1, { author: { userId: "a", name: "Ada", image: null } }),
+      messageBody(1, { event: { _tag: "SomethingNew" } }),
+      messageBody(1, { reactions: [{ emoji: "", count: 1, reacted: true, people: [] }] }),
+      messageBody(1, {
+        linkPreviews: [
+          { position: 0, url: "x", state: "odd", source: "page", hasImage: false, hasIcon: false },
+        ],
+      }),
+      messageBody(1, {
+        thread: { replyCount: 0, lastReplyAt: "2026-12-09T10:00:00.000Z", lastReplySequence: 1 },
+      }),
+      messageBody(1, {
+        mentions: {
+          people: [{ userId: "a", name: "Ada", slack: false }],
+          channel: false,
+          here: false,
+        },
+      }),
+      messageBody(1, { change: 0 }),
+    ];
+    for (const sample of samples) {
+      expect({
+        sample,
+        shared: sharedDecodes(SharedMessage, sample),
+        app: readMessage(sample),
+      }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
+  });
+
+  it("writes client messages the room reads, and keeps the room's timings", () => {
+    const messages: ReadonlyArray<LiveClientMessage> = [
+      { _tag: "Viewing", channelId },
+      { _tag: "Viewing", channelId: null },
+      { _tag: "Typing", channelId, typing: true },
+      { _tag: "ThreadTyping", channelId, parentMessageId: messageId, typing: false },
+    ];
+    for (const message of messages) {
+      expect(readLiveClientMessage(writeLiveClientMessage(message))).toEqual(message);
+    }
+    expect({ liveStateChangeIntervalSeconds, liveTypingRepeatSeconds }).toEqual({
+      liveStateChangeIntervalSeconds: sharedLiveStateChangeIntervalSeconds,
+      liveTypingRepeatSeconds: sharedLiveTypingRepeatSeconds,
+    });
+  });
+
+  it("keeps each quick reaction in the form the server stores", () => {
+    for (const emoji of quickReactions) {
+      expect({ emoji, canonical: isReactionEmoji(emoji) }).toEqual({ emoji, canonical: true });
     }
   });
 });

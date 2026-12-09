@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { FlatList, Pressable, RefreshControl, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { dmRows, relativeTimeLabel } from "../../src/lib/sidebarModel.ts";
@@ -10,16 +10,7 @@ import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { SidebarRowView } from "../../src/ui/SidebarRowView.tsx";
-
-/** The time now, moved on every minute, for the rows' relative times. */
-const useMinuteClock = () => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-};
+import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
 /** Every conversation, newest first, with its last entry; hidden ones too. */
 export default function DirectMessages() {
