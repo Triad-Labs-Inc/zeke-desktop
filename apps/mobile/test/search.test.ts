@@ -1,10 +1,12 @@
 import { parseSearchQuery, searchTextParts } from "@zeke/shared/searchQuery";
 import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
+import { type MessageTarget, targetNotice } from "../src/lib/messageModel.ts";
 import {
   appendedHits,
   blockedNoticeOf,
   filterTokensOf,
+  messageTargetOf,
   namedChannelsOf,
   needsPublicChannels,
   noResultsText,
@@ -338,6 +340,8 @@ describe("search model: what a search asks", () => {
   });
 });
 
+const targetAt = (status: MessageTarget["status"]) => ({ messageId: uuidOf(1, 1), status });
+
 describe("search model: hits", () => {
   it("keys hits by kind and id, and appends a page without listing a hit twice", () => {
     const one = hitOf(messageHit(1));
@@ -353,12 +357,15 @@ describe("search model: hits", () => {
 
   it("opens a reply's thread, a parent's thread, a channel, or nothing for a person", () => {
     const channel = `/channel/${generalChannel.id}`;
-    expect(searchHitPath(hitOf(messageHit(1)))).toBe(channel);
+    // A top-level message without replies opens its channel at the message.
+    expect(searchHitPath(hitOf(messageHit(1)))).toBe(`${channel}?messageId=${uuidOf(1, 1)}`);
+    // A parent opens its thread, where it is at the top.
     expect(searchHitPath(hitOf(messageHit(1, "x", { replyCount: 2 })))).toBe(
       `${channel}/thread/${uuidOf(1, 1)}`,
     );
+    // A reply opens its thread at the reply, with the sequence thread pages read by.
     expect(searchHitPath(hitOf(messageHit(3, "x", { parentMessageId: uuidOf(2, 1) })))).toBe(
-      `${channel}/thread/${uuidOf(2, 1)}`,
+      `${channel}/thread/${uuidOf(2, 1)}?messageId=${uuidOf(3, 1)}&sequence=3`,
     );
     const file = {
       ...messageHit(4),
@@ -371,9 +378,10 @@ describe("search model: hits", () => {
       size: 10,
       hasPreview: false,
     };
-    expect(searchHitPath(hitOf(file))).toBe(channel);
+    // A file opens at its message, in the channel or in the thread.
+    expect(searchHitPath(hitOf(file))).toBe(`${channel}?messageId=${uuidOf(4, 1)}`);
     expect(searchHitPath(hitOf({ ...file, parentMessageId: uuidOf(2, 1) }))).toBe(
-      `${channel}/thread/${uuidOf(2, 1)}`,
+      `${channel}/thread/${uuidOf(2, 1)}?messageId=${uuidOf(4, 1)}&sequence=4`,
     );
     expect(
       searchHitPath(
@@ -401,6 +409,39 @@ describe("search model: hits", () => {
         }),
       ),
     ).toBeNull();
+  });
+
+  it("reads the message a route opens at, and never trusts a malformed one", () => {
+    const id = uuidOf(3, 1);
+    const path = searchHitPath(hitOf(messageHit(3, "x", { parentMessageId: uuidOf(2, 1) })));
+    const query = new URLSearchParams(path?.split("?")[1] ?? "");
+    expect(messageTargetOf(query.get("messageId"), query.get("sequence"))).toEqual({
+      messageId: id,
+      sequence: 3,
+    });
+    expect(messageTargetOf(id, undefined)).toEqual({ messageId: id, sequence: null });
+    expect(messageTargetOf([id, uuidOf(4, 1)], ["7", "8"])).toEqual({ messageId: id, sequence: 7 });
+    // A sequence that is not a positive whole number is left out; the message still opens.
+    for (const sequence of ["0", "-3", "1.5", "1e3", " 4", "abc", "", "99999999999999999"]) {
+      expect(messageTargetOf(id, sequence)).toEqual({ messageId: id, sequence: null });
+    }
+    // A message id that is not a UUID names no message.
+    for (const messageId of [undefined, null, "", "not-a-uuid", `${id}/../x`, 42, []]) {
+      expect(messageTargetOf(messageId, "3")).toBeNull();
+    }
+  });
+
+  it("says why a screen could not show the message it opened at, and nothing otherwise", () => {
+    expect(targetNotice(targetAt("missing"))).toBe(
+      "That message isn't here any more. It may have been deleted.",
+    );
+    expect(targetNotice(targetAt("far"))).toBe(
+      "That message is further back. Scroll up to find it.",
+    );
+    for (const status of ["seeking", "found", "failed"] as const) {
+      expect(targetNotice(targetAt(status))).toBeNull();
+    }
+    expect(targetNotice(null)).toBeNull();
   });
 
   it("writes rows with highlights on what the words matched, names for mentions, and cut marks", () => {

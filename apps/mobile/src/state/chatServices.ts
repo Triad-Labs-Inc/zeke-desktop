@@ -56,6 +56,9 @@ export interface ChatServices {
 /** How many messages a page asks for. */
 export const chatPageSize = 50;
 
+/** How many older pages a screen reads looking for its target before it stops. */
+export const maxSeekPages = 20;
+
 /** The account and workspace a controller was opened in: it never shows another's. */
 export const samePlace = (place: WorkspaceBinding | null, binding: WorkspaceBinding) =>
   place === null ||

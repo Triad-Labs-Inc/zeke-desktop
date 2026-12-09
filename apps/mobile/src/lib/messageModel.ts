@@ -319,6 +319,30 @@ export const streamRows = (
   return rows;
 };
 
+/**
+ * The message a screen was opened at (a search hit): `seeking` while older
+ * pages load toward it, `found` once it is held, `missing` when the pages
+ * were read back past it without it (deleted, or no longer here), `far`
+ * when it is further back than the screen reads on its own, and `failed`
+ * when a page could not be read (the screen's problem says why).
+ */
+export interface MessageTarget {
+  readonly messageId: string;
+  readonly status: "seeking" | "found" | "missing" | "far" | "failed";
+}
+
+/** What the screen says about a target it could not show, or `null`. */
+export const targetNotice = (target: MessageTarget | null): string | null => {
+  switch (target?.status) {
+    case "missing":
+      return "That message isn't here any more. It may have been deleted.";
+    case "far":
+      return "That message is further back. Scroll up to find it.";
+    default:
+      return null;
+  }
+};
+
 /** The unsent messages still to show: those whose message has not come back from the server yet. */
 export const stillUnsent = (
   unsent: ReadonlyArray<QueuedMessage>,

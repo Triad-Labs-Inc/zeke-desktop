@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { chatPageSize, maxSeekPages } from "../src/state/chatServices.ts";
 import { createThreadController } from "../src/state/threadController.ts";
 import { createThreadsController } from "../src/state/threadsController.ts";
 import { adaInAcme, chatServer, chatSetup, generalPath } from "./chatServer.ts";
@@ -254,6 +255,43 @@ const openThread = async (
   return thread;
 };
 
+/** A thread under one parent with `count` replies by Bram: reply `n` has sequence `n + 1`. */
+const longThread = (count: number) => {
+  const server = chatServer();
+  const parent = server.add(general, { text: "Long thread" });
+  const replies = Array.from({ length: count }, (_, index) =>
+    server.add(general, { text: `Reply ${index + 1}`, parentId: parent.id }),
+  );
+  return { server, parent, replies };
+};
+
+const olderPagesOf = (parentId: string) =>
+  `GET ${generalPath}/messages/${parentId}/replies?positions=1&before=`;
+
+const openAt = async (
+  setup: Awaited<ReturnType<typeof chatSetup>>,
+  parentMessageId: string,
+  targetMessageId: string,
+  targetSequence: number | null,
+) => {
+  const thread = createThreadController(setup.services, general, parentMessageId, {
+    targetMessageId,
+    targetSequence,
+  });
+  setup.hub.bind(adaInAcme);
+  thread.start();
+  await settle();
+  return thread;
+};
+
+const replyAt = (replies: ReadonlyArray<{ id: string; sequence: number }>, n: number) => {
+  const reply = replies[n - 1];
+  if (reply === undefined) {
+    throw new Error(`The thread has no reply ${n}.`);
+  }
+  return reply;
+};
+
 describe("thread controller", () => {
   it("loads the parent and replies, and marks the newest reply seen", async () => {
     const { server, parent } = threadServer();
@@ -478,5 +516,90 @@ describe("thread controller", () => {
       "Picnic moved indoors",
       "Rain says no",
     ]);
+  });
+
+  describe("opened at a reply", () => {
+    it("reads older replies back to a reply beyond the newest page, and finds it", async () => {
+      const { server, parent, replies } = longThread(130);
+      const setup = await chatSetup({ server });
+      const target = replyAt(replies, 10);
+      const thread = await openAt(setup, parent.id, target.id, target.sequence);
+
+      expect(thread.getSnapshot().target).toEqual({ messageId: target.id, status: "found" });
+      // The newest page held replies 81–130; two older pages reach 1–80, which holds 10.
+      expect(setup.asked(olderPagesOf(parent.id))).toHaveLength(2);
+      const texts = thread.getSnapshot().replies.map(({ text }) => text);
+      expect(texts).toHaveLength(130);
+      expect(new Set(texts).size).toBe(130);
+      expect(texts[0]).toBe("Reply 1");
+      expect(thread.getSnapshot()).toMatchObject({ hasOlder: false, loadingOlder: false });
+    });
+
+    it("says a deleted reply is missing as soon as the replies held reach back past it", async () => {
+      const { server, parent, replies } = longThread(130);
+      const target = replyAt(replies, 100);
+      server.remove(general, target.id);
+      const setup = await chatSetup({ server });
+      const thread = await openAt(setup, parent.id, target.id, target.sequence);
+      expect(thread.getSnapshot().target).toEqual({ messageId: target.id, status: "missing" });
+      expect(setup.asked(olderPagesOf(parent.id))).toHaveLength(0);
+    });
+
+    it("reads every page for a reply it has no sequence for, then says it is missing", async () => {
+      const { server, parent } = longThread(70);
+      const setup = await chatSetup({ server });
+      const thread = await openAt(setup, parent.id, uuidOf(9, 9), null);
+      expect(thread.getSnapshot().target).toEqual({ messageId: uuidOf(9, 9), status: "missing" });
+      expect(setup.asked(olderPagesOf(parent.id))).toHaveLength(1);
+      expect(thread.getSnapshot().replies).toHaveLength(70);
+    });
+
+    it("says the reply is missing when the whole thread is gone", async () => {
+      const { server, parent, replies } = longThread(3);
+      const target = replyAt(replies, 2);
+      server.remove(general, parent.id);
+      for (const reply of replies) {
+        server.remove(general, reply.id);
+      }
+      const setup = await chatSetup({ server });
+      const thread = await openAt(setup, parent.id, target.id, target.sequence);
+      expect(thread.getSnapshot()).toMatchObject({
+        status: "gone",
+        target: { messageId: target.id, status: "missing" },
+      });
+    });
+
+    it("stops after a bounded number of older pages when the reply is further back", async () => {
+      const { server, parent, replies } = longThread(chatPageSize * (maxSeekPages + 2));
+      const setup = await chatSetup({ server });
+      const target = replyAt(replies, 1);
+      const thread = await openAt(setup, parent.id, target.id, target.sequence);
+      expect(thread.getSnapshot().target).toEqual({ messageId: target.id, status: "far" });
+      expect(setup.asked(olderPagesOf(parent.id))).toHaveLength(maxSeekPages);
+    });
+
+    it("drops older replies that arrive after the workspace changed", async () => {
+      const { server, parent, replies } = longThread(130);
+      const setup = await chatSetup({ server });
+      const target = replyAt(replies, 10);
+      server.hold(olderPagesOf(parent.id));
+      const thread = await openAt(setup, parent.id, target.id, target.sequence);
+      expect(thread.getSnapshot()).toMatchObject({
+        loadingOlder: true,
+        target: { messageId: target.id, status: "seeking" },
+      });
+
+      setup.hub.bind({ ...adaInAcme, workspaceId: acmeWorkspace.id, accountId: bram.id });
+      server.release(olderPagesOf(parent.id));
+      await settle();
+      expect(thread.getSnapshot()).toMatchObject({
+        status: "closed",
+        replies: [],
+        parent: null,
+        target: null,
+      });
+      const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
+      expect(await setup.cache.listReplies(place, parent.id)).toHaveLength(50);
+    });
   });
 });

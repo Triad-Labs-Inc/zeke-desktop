@@ -206,9 +206,10 @@ export default function Search() {
     </>
   );
 
+  // Drawn as the list's empty slot (a blocked search has no hits), so any number of matches scroll.
   const ambiguousPicker =
     plan.kind === "ambiguous-author" ? (
-      <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.sm }}>
+      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
         <AppText variant="footnote" color="secondary">
           {blockedNoticeOf(plan)}
         </AppText>
@@ -450,7 +451,6 @@ export default function Search() {
       ) : null}
 
       <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>{notices}</View>
-      {ambiguousPicker}
 
       <FlatList
         data={search.hits}
@@ -459,7 +459,7 @@ export default function Search() {
         keyboardDismissMode="on-drag"
         ItemSeparatorComponent={ItemSeparator}
         contentContainerStyle={{ paddingTop: spacing.sm, paddingBottom: spacing.xl }}
-        ListEmptyComponent={empty}
+        ListEmptyComponent={ambiguousPicker ?? empty}
         ListFooterComponent={
           search.hits.length === 0 ? undefined : (
             <View style={{ padding: spacing.lg, gap: spacing.sm }}>

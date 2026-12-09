@@ -44,16 +44,17 @@ import { replyCountLabel, threadPlaceLabel } from "./messageModel.ts";
 import { pushTargetPath } from "./pushNotifications.ts";
 import { roleLabel } from "./roleNames.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
-import type {
-  Channel,
-  Conversation,
-  Member,
-  SearchChannelHit,
-  SearchFileHit,
-  SearchHit,
-  SearchMessageHit,
-  SearchPersonHit,
-  WorkspaceRole,
+import {
+  type Channel,
+  type Conversation,
+  isUuid,
+  type Member,
+  type SearchChannelHit,
+  type SearchFileHit,
+  type SearchHit,
+  type SearchMessageHit,
+  type SearchPersonHit,
+  type WorkspaceRole,
 } from "./wire.ts";
 
 export {
@@ -234,21 +235,64 @@ export const appendedHits = (
  * channel; a channel to itself, where a channel the person is not in
  * offers Join. A person opens a conversation, which the screen starts
  * (`null` here).
+ *
+ * A reply or a top-level message without replies carries its `messageId`
+ * (and a reply its `sequence`, which thread pages read by), so the screen
+ * loads back to it and shows it; a parent opens its thread, at the top.
+ * The screen reads them with {@link messageTargetOf}.
  */
 export const searchHitPath = (hit: SearchHit): string | null => {
   switch (hit["_tag"]) {
     case "SearchMessageHit":
-      return pushTargetPath({
-        channelId: hit.channelId,
-        parentMessageId: hit.parentMessageId ?? (hit.replyCount > 0 ? hit.messageId : null),
-      });
-    case "SearchFileHit":
-      return pushTargetPath({ channelId: hit.channelId, parentMessageId: hit.parentMessageId });
+    case "SearchFileHit": {
+      if (hit.parentMessageId !== null) {
+        return `${pushTargetPath(hit)}?${targetQuery(hit.messageId, hit.sequence)}`;
+      }
+      if (hit["_tag"] === "SearchMessageHit" && hit.replyCount > 0) {
+        return pushTargetPath({ channelId: hit.channelId, parentMessageId: hit.messageId });
+      }
+      return `${pushTargetPath(hit)}?${targetQuery(hit.messageId, null)}`;
+    }
     case "SearchChannelHit":
       return pushTargetPath({ channelId: hit.channelId, parentMessageId: null });
     default:
       return null;
   }
+};
+
+const targetQuery = (messageId: string, sequence: number | null) => {
+  const query = new URLSearchParams({ messageId });
+  if (sequence !== null) {
+    query.set("sequence", String(sequence));
+  }
+  return query.toString();
+};
+
+/** The message a screen opens at, from its route's (untrusted) `messageId` and `sequence`. */
+export interface MessageJump {
+  readonly messageId: string;
+  /** A reply's sequence, which tells a thread when it has read back past it; else `null`. */
+  readonly sequence: number | null;
+}
+
+const firstParam = (value: unknown): unknown => (Array.isArray(value) ? value[0] : value);
+
+/**
+ * The jump a route's params name, or `null`: a `messageId` that is not a
+ * UUID names none, and a `sequence` that is not a positive whole number
+ * is left out, so a hand-made link never builds a malformed request.
+ */
+export const messageTargetOf = (messageId: unknown, sequence: unknown): MessageJump | null => {
+  const id = firstParam(messageId);
+  if (!isUuid(id)) {
+    return null;
+  }
+  const text = firstParam(sequence);
+  const number = typeof text === "string" && /^[1-9]\d{0,15}$/u.test(text) ? Number(text) : null;
+  return {
+    messageId: id,
+    sequence: number !== null && Number.isSafeInteger(number) ? number : null,
+  };
 };
 
 // ---------------------------------------------------------------------------

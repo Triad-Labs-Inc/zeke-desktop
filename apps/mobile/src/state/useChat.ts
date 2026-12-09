@@ -12,9 +12,12 @@ import { createThreadsController } from "./threadsController.ts";
  * snapshot re-rendered on every change.
  */
 
-export const useChannelChat = (channelId: string) => {
+/** `targetMessageId`: the message the screen opens at (fixed for the screen's life). */
+export const useChannelChat = (channelId: string, targetMessageId: string | null = null) => {
   const services = useChatServices();
-  const [controller] = useState(() => createChannelController(services, channelId));
+  const [controller] = useState(() =>
+    createChannelController(services, channelId, { targetMessageId }),
+  );
   useEffect(() => {
     controller.start();
     return () => controller.stop();
@@ -29,9 +32,19 @@ export const useChannelChat = (channelId: string) => {
   return { chat, actions: controller };
 };
 
-export const useThreadChat = (channelId: string, parentMessageId: string) => {
+/** `target`: the reply the screen opens at (fixed for the screen's life). */
+export const useThreadChat = (
+  channelId: string,
+  parentMessageId: string,
+  target: { readonly messageId: string; readonly sequence: number | null } | null = null,
+) => {
   const services = useChatServices();
-  const [controller] = useState(() => createThreadController(services, channelId, parentMessageId));
+  const [controller] = useState(() =>
+    createThreadController(services, channelId, parentMessageId, {
+      targetMessageId: target?.messageId ?? null,
+      targetSequence: target?.sequence ?? null,
+    }),
+  );
   useEffect(() => {
     controller.start();
     return () => controller.stop();
