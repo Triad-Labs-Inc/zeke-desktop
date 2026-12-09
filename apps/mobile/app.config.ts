@@ -27,13 +27,20 @@ const config: ExpoConfig = {
     supportsTablet: false,
     ...(isDevelopment ? {} : { associatedDomains: [`applinks:${universalLinkHost}`] }),
     infoPlist: {
-      // Pushes arrive while the app is in the background (the APNs
-      // pipeline on the server); registering for them comes in a later PR.
+      // Pushes arrive while the app is in the background, sent by the
+      // server straight through APNs (`apps/server/src/push`).
       UIBackgroundModes: ["remote-notification"],
       ITSAppUsesNonExemptEncryption: false,
     },
   },
-  plugins: ["expo-router", "expo-sqlite", "expo-secure-store"],
+  plugins: [
+    "expo-router",
+    "expo-sqlite",
+    "expo-secure-store",
+    // Adds the `aps-environment` entitlement: `development` for a run from
+    // Xcode, which the App Store export turns to `production`.
+    "expo-notifications",
+  ],
   experiments: {
     typedRoutes: false,
   },

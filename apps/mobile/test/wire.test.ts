@@ -81,11 +81,36 @@ import {
   MarkChannelUnreadRequest,
   MarkThreadReadRequest,
   SetThreadFollowRequest,
+  InboxPage as SharedInboxPage,
+  InboxItem as SharedInboxItem,
+  InboxItemRead as SharedInboxItemRead,
+  InboxMarkedAllRead as SharedInboxMarkedAllRead,
+  MarkInboxItemReadRequest as SharedMarkInboxItemReadRequest,
+  workspaceInboxPath,
+  workspaceInboxReadPath,
+  workspaceInboxMarkAllReadPath,
+  NotificationSettings as SharedNotificationSettings,
+  SaveNotificationSettingsRequest as SharedSaveNotificationSettingsRequest,
+  notificationSettingsPath,
+  channelNotifyPath,
+  SetChannelNotifyRequest,
+  ChannelNotifySaved as SharedChannelNotifySaved,
+  pushDevicesPath,
+  RegisterPushDeviceRequest as SharedRegisterPushDeviceRequest,
+  UnregisterPushDeviceRequest as SharedUnregisterPushDeviceRequest,
+  PushDeviceRegistered as SharedPushDeviceRegistered,
+  PushDeviceUnregistered as SharedPushDeviceUnregistered,
 } from "@zeke/shared";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { apiPaths, createApiClient, liveSocketUrl } from "../src/lib/apiClient.ts";
+import {
+  apiPaths,
+  apnsDeviceTokenPattern,
+  createApiClient,
+  liveSocketUrl,
+} from "../src/lib/apiClient.ts";
+import { inboxReadRequestOf } from "../src/lib/inboxModel.ts";
 import { quickReactions } from "../src/lib/messageModel.ts";
 import {
   liveCheckIntervalSeconds,
@@ -163,10 +188,29 @@ import {
   type ThreadFollowState,
   type ThreadPage,
   type ThreadReadPosition,
+  type ChannelNotifySaved,
+  type InboxItem,
+  type InboxItemRead,
+  type InboxMarkedAllRead,
+  type InboxPage,
+  type MarkInboxItemReadRequest,
+  type NotificationSettings,
+  type RegisterPushDeviceRequest,
+  type SaveNotificationSettingsRequest,
+  type TagOnly,
+  type UnregisterPushDeviceRequest,
+  readChannelNotifySaved,
+  readInboxItem,
+  readInboxItemRead,
+  readInboxMarkedAllRead,
+  readInboxPage,
+  readNotificationSettings,
+  readTagOnly,
 } from "../src/lib/wire.ts";
 import { workspaceNameProblem } from "../src/lib/workspaceName.ts";
 import { messageBody } from "./chatSamples.ts";
 import { acmeWorkspace, fakeFetch, json } from "./fakes.ts";
+import { inboxPage, mentionItem, reactionItem, threadItem } from "./inboxSamples.ts";
 import { generalChannel, groupConversation, slackDm } from "./shellSamples.ts";
 
 /**
@@ -388,6 +432,7 @@ describe("workspace shell wire contracts", () => {
         lastReadSequence: 4,
         unreadCount: 3,
         mentionCount: 1,
+        notifySetting: "usual",
       },
       { channelId: slackDm.id, latestSequence: 0 },
     ]);
@@ -1072,6 +1117,328 @@ describe("message and thread wire contracts", () => {
   it("keeps each quick reaction in the form the server stores", () => {
     for (const emoji of quickReactions) {
       expect({ emoji, canonical: isReactionEmoji(emoji) }).toEqual({ emoji, canonical: true });
+    }
+  });
+});
+
+describe("inbox, notification and push wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const apnsToken = "ab".repeat(32);
+
+  it("has types every server answer fits, and request bodies the server's types take", () => {
+    expectTypeOf<typeof SharedInboxPage.Encoded>().toExtend<InboxPage>();
+    expectTypeOf<typeof SharedInboxItem.Encoded>().toExtend<InboxItem>();
+    expectTypeOf<typeof SharedInboxItemRead.Encoded>().toExtend<InboxItemRead>();
+    expectTypeOf<typeof SharedInboxMarkedAllRead.Encoded>().toExtend<InboxMarkedAllRead>();
+    expectTypeOf<typeof SharedNotificationSettings.Encoded>().toExtend<NotificationSettings>();
+    expectTypeOf<typeof SharedChannelNotifySaved.Encoded>().toExtend<ChannelNotifySaved>();
+    expectTypeOf<typeof SharedPushDeviceRegistered.Encoded>().toExtend<
+      TagOnly<"PushDeviceRegistered">
+    >();
+    expectTypeOf<typeof SharedPushDeviceUnregistered.Encoded>().toExtend<
+      TagOnly<"PushDeviceUnregistered">
+    >();
+    expectTypeOf<MarkInboxItemReadRequest>().toExtend<
+      typeof SharedMarkInboxItemReadRequest.Encoded
+    >();
+    expectTypeOf<SaveNotificationSettingsRequest>().toExtend<
+      typeof SharedSaveNotificationSettingsRequest.Encoded
+    >();
+    expectTypeOf<RegisterPushDeviceRequest>().toExtend<
+      typeof SharedRegisterPushDeviceRequest.Encoded
+    >();
+    expectTypeOf<UnregisterPushDeviceRequest>().toExtend<
+      typeof SharedUnregisterPushDeviceRequest.Encoded
+    >();
+  });
+
+  it("calls the shared paths", () => {
+    const before = { activityAt: "2026-12-09T10:00:00.123456Z", itemKey: "mention:a b" };
+    for (const options of [
+      {},
+      { filter: "all" },
+      { filter: "mentions" },
+      { filter: "reactions", unreadsOnly: true },
+      { filter: "threads", unreadsOnly: false, limit: 30, before },
+    ] as const) {
+      expect(apiPaths.inbox(workspaceId, options)).toBe(workspaceInboxPath(workspaceId, options));
+    }
+    expect(apiPaths.inboxRead(workspaceId)).toBe(workspaceInboxReadPath(workspaceId));
+    expect(apiPaths.inboxMarkAllRead(workspaceId)).toBe(workspaceInboxMarkAllReadPath(workspaceId));
+    expect(apiPaths.channelNotify(workspaceId, channelId)).toBe(
+      channelNotifyPath(workspaceId, channelId),
+    );
+    expect(apiPaths.notificationSettings).toBe(notificationSettingsPath);
+    expect(apiPaths.pushDevices).toBe(pushDevicesPath);
+  });
+
+  it("sends bodies the shared request Schemas accept", async () => {
+    const sent: Array<{ readonly method: string; readonly url: string; readonly body: unknown }> =
+      [];
+    const { fetch } = fakeFetch((request) => {
+      sent.push({
+        method: request.method,
+        url: request.url,
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    for (const sample of [mentionItem(1), threadItem(2), reactionItem(3)]) {
+      const item = readInboxItem(sample);
+      if (item !== undefined) {
+        await api.markInboxItemRead("t", workspaceId, inboxReadRequestOf(item));
+      }
+    }
+    await api.markAllInboxRead("t", workspaceId);
+    await api.setChannelNotify("t", workspaceId, channelId, "nothing");
+    const base = { notifyAbout: "all", showMessage: false, playSound: true } as const;
+    await api.saveNotificationSettings("t", base);
+    await api.saveNotificationSettings("t", { ...base, notifyReactions: false, pausedUntil: null });
+    await api.saveNotificationSettings("t", {
+      ...base,
+      pausedUntil: "2026-12-10T09:00:00.000Z",
+    });
+    await api.registerPushDevice("t", { token: apnsToken, environment: "sandbox" });
+    await api.unregisterPushDevice("t", { token: apnsToken, environment: "production" });
+    // Never sent: not an APNs token.
+    await api.registerPushDevice("t", { token: "ExponentPushToken[x]", environment: "sandbox" });
+    await api.unregisterPushDevice("t", { token: "abc", environment: "sandbox" });
+    const schemas: ReadonlyArray<Schema.Decoder<unknown> | null> = [
+      SharedMarkInboxItemReadRequest,
+      SharedMarkInboxItemReadRequest,
+      SharedMarkInboxItemReadRequest,
+      null,
+      SetChannelNotifyRequest,
+      SharedSaveNotificationSettingsRequest,
+      SharedSaveNotificationSettingsRequest,
+      SharedSaveNotificationSettingsRequest,
+      SharedRegisterPushDeviceRequest,
+      SharedUnregisterPushDeviceRequest,
+    ];
+    expect(sent).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      const body = sent[index]?.body;
+      expect({
+        index,
+        accepted: schema === null ? body === undefined : sharedDecodes(schema, body),
+      }).toEqual({ index, accepted: true });
+    }
+    expect(sent[1]?.body).toEqual({
+      kind: "thread",
+      channelId,
+      messageId: readInboxItem(threadItem(2))?.parentMessageId,
+      lastReplySequence: 9,
+    });
+    expect(sent[3]?.method).toBe("POST");
+    expect(sent[3]?.url).toMatch(/mark-all-read$/);
+    // An older server's fields stay out unless the app has them.
+    expect(sent[5]?.body).toEqual(base);
+    expect(sent[6]?.body).toEqual({ ...base, notifyReactions: false, pausedUntil: null });
+    expect(sent[8]).toMatchObject({
+      method: "POST",
+      body: {
+        platform: "ios",
+        token: apnsToken,
+        environment: "sandbox",
+        bundleId: "so.zeke.mobile",
+      },
+    });
+    expect(sent[9]).toMatchObject({ method: "DELETE" });
+  });
+
+  it("checks APNs tokens as the server does", () => {
+    for (const token of [
+      apnsToken,
+      "AB".repeat(32),
+      "a".repeat(200),
+      "a".repeat(63),
+      "g".repeat(64),
+    ]) {
+      expect({
+        token,
+        app: apnsDeviceTokenPattern.test(token),
+        shared: sharedDecodes(SharedUnregisterPushDeviceRequest, {
+          platform: "ios",
+          token,
+          environment: "sandbox",
+        }),
+      }).toEqual({
+        token,
+        app: apnsDeviceTokenPattern.test(token),
+        shared: apnsDeviceTokenPattern.test(token),
+      });
+    }
+  });
+
+  it("reads every answer the server writes, as the shared Schemas decode it", () => {
+    const answers: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [
+        SharedInboxPage,
+        inboxPage([mentionItem(3), threadItem(2), reactionItem(1)], 3, {
+          activityAt: "2026-12-09T10:01:00.123456Z",
+          itemKey: "reaction:x",
+        }),
+        readInboxPage,
+      ],
+      [
+        SharedInboxPage,
+        inboxPage(
+          [
+            mentionItem(4, {
+              mentionKind: "channel",
+              author: null,
+              slackAuthor: {
+                slackPersonId: "U1",
+                name: "Lin",
+                kind: "person",
+                company: "Partner Co",
+                hasPicture: false,
+              },
+              parentMessageId: threadItem(2)["parentMessageId"],
+              fileCount: 2,
+              excerptCut: true,
+            }),
+            threadItem(5, { latestReply: null, recentRepliers: [] }),
+            reactionItem(6, { reactors: [], totalReactorCount: 9 }),
+          ],
+          0,
+        ),
+        readInboxPage,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "mention", channelId, messageId: channelId, unreadCount: 2 },
+        readInboxItemRead,
+      ],
+      [
+        SharedInboxMarkedAllRead,
+        {
+          _tag: "InboxMarkedAllRead",
+          markedAllReadAt: "2026-12-09T12:00:00.123456Z",
+          unreadCount: 0,
+        },
+        readInboxMarkedAllRead,
+      ],
+      [
+        SharedNotificationSettings,
+        {
+          _tag: "NotificationSettings",
+          notifyAbout: "nothing",
+          showMessage: true,
+          playSound: false,
+        },
+        readNotificationSettings,
+      ],
+      [
+        SharedNotificationSettings,
+        {
+          _tag: "NotificationSettings",
+          notifyAbout: "all",
+          showMessage: false,
+          playSound: true,
+          notifyReactions: false,
+          pausedUntil: "2026-12-10T09:00:00.000000Z",
+        },
+        readNotificationSettings,
+      ],
+      [
+        SharedChannelNotifySaved,
+        { _tag: "ChannelNotifySaved", channelId, setting: "mentions" },
+        readChannelNotifySaved,
+      ],
+      [
+        SharedPushDeviceRegistered,
+        { _tag: "PushDeviceRegistered" },
+        readTagOnly("PushDeviceRegistered"),
+      ],
+      [
+        SharedPushDeviceUnregistered,
+        { _tag: "PushDeviceUnregistered" },
+        readTagOnly("PushDeviceUnregistered"),
+      ],
+    ];
+    for (const [index, [schema, body, read]] of answers.entries()) {
+      expect({ index, shared: sharedDecodes(schema, body) }).toEqual({ index, shared: true });
+      expect({ index, read: read(body) }).toEqual({ index, read: body });
+    }
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const samples: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [SharedInboxItem, mentionItem(1, { messageId: "nope" }), readInboxItem],
+      [SharedInboxItem, mentionItem(1, { mentionKind: "everyone" }), readInboxItem],
+      [SharedInboxItem, mentionItem(1, { activityAt: "yesterday" }), readInboxItem],
+      [SharedInboxItem, mentionItem(1, { isUnread: "yes" }), readInboxItem],
+      [SharedInboxItem, mentionItem(1, { sequence: 0 }), readInboxItem],
+      [SharedInboxItem, threadItem(1, { replyCount: 0 }), readInboxItem],
+      [SharedInboxItem, threadItem(1, { channelKind: "dm" }), readInboxItem],
+      [SharedInboxItem, reactionItem(1, { totalReactorCount: 0 }), readInboxItem],
+      [SharedInboxItem, reactionItem(1, { emojis: [{ emoji: "🎉", count: 0 }] }), readInboxItem],
+      [
+        SharedInboxItem,
+        reactionItem(1, {
+          reactors: Array.from({ length: 6 }, (_, n) => ({ userId: `u${n}`, name: "Ada" })),
+        }),
+        readInboxItem,
+      ],
+      [SharedInboxItem, { ...mentionItem(1), _tag: "InboxSomethingNew" }, readInboxItem],
+      [SharedInboxPage, { ...inboxPage([], 0), unreadCount: -1 }, readInboxPage],
+      [SharedInboxPage, { ...inboxPage([], 0), nextBefore: { activityAt: 1 } }, readInboxPage],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "star", channelId, messageId: channelId, unreadCount: 0 },
+        readInboxItemRead,
+      ],
+      [
+        SharedNotificationSettings,
+        { _tag: "NotificationSettings", notifyAbout: "some", showMessage: true, playSound: true },
+        readNotificationSettings,
+      ],
+      [
+        SharedNotificationSettings,
+        {
+          _tag: "NotificationSettings",
+          notifyAbout: "all",
+          showMessage: true,
+          playSound: true,
+          pausedUntil: "2026-12-10T09:00:00+01:00",
+        },
+        readNotificationSettings,
+      ],
+      [
+        SharedNotificationSettings,
+        {
+          _tag: "NotificationSettings",
+          notifyAbout: "all",
+          showMessage: true,
+          playSound: true,
+          pausedUntil: "2026-02-30T09:00:00Z",
+        },
+        readNotificationSettings,
+      ],
+      [
+        SharedChannelNotifySaved,
+        { _tag: "ChannelNotifySaved", channelId, setting: "loud" },
+        readChannelNotifySaved,
+      ],
+    ];
+    for (const [index, [schema, sample, read]] of samples.entries()) {
+      expect({ index, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        index,
+        shared: false,
+        app: undefined,
+      });
     }
   });
 });

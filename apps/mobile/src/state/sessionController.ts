@@ -4,8 +4,10 @@ import type { AccountProfile, AuthStore } from "../lib/authStore.ts";
 import { type CacheDb, deviceMetaKeys, metaKeys } from "../lib/cacheDb.ts";
 import { readAppLink } from "../lib/deepLinks.ts";
 import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
+import { chatPathOf } from "../lib/inboxModel.ts";
 import type { LiveServices } from "../lib/liveRoom.ts";
 import type { CryptoProvider } from "../lib/pkce.ts";
+import type { PushTarget } from "../lib/pushNotifications.ts";
 import { uuidFromBytes } from "../lib/randomIds.ts";
 import {
   checkPastedSignInCode,
@@ -19,13 +21,26 @@ import {
   startPendingSignIn,
 } from "../lib/signIn.ts";
 import type { SignInCodeContents } from "../lib/signInCode.ts";
+import { appBadgeCount } from "../lib/sidebarModel.ts";
 import { isWorkspaceRole, type InvitePreview, type Workspace } from "../lib/wire.ts";
 import { workspaceNameProblem } from "../lib/workspaceName.ts";
 import type { ThemePreference } from "../theme/tokens.ts";
 import { currentWorkspaceId, type J1State, type SessionPhase } from "./j1Router.ts";
 import type { ChatServices } from "./chatServices.ts";
+import { createInboxController } from "./inboxController.ts";
+import { createNotificationSettingsController } from "./notificationSettingsController.ts";
+import {
+  createPushController,
+  noPushPlatform,
+  type PushAccount,
+  type PushPlatform,
+} from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
-import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
+import {
+  createWorkspaceController,
+  sidebarInputOf,
+  type WorkspaceBinding,
+} from "./workspaceController.ts";
 
 /**
  * The app's session: who is signed in, their workspaces, the one they are
@@ -55,6 +70,8 @@ export interface SessionServices {
   /** The live room's socket, app state, timers and randomness. */
   readonly live: LiveServices;
   readonly now: () => number;
+  /** This phone's pushes (`platform/expoNotifications.ts`); without it the app has none. */
+  readonly push?: PushPlatform;
 }
 
 export interface AccountEntry {
@@ -115,6 +132,18 @@ export interface SessionSnapshot {
   readonly serverProblem: string | null;
   /** The appearance chosen in the You tab, kept on the phone. */
   readonly appearance: ThemePreference;
+  /**
+   * A tapped notification's channel or thread, checked against the
+   * account's workspaces and entered: the root layout opens `path` once
+   * the workspace shows, then calls `pushNavigated(id)`.
+   */
+  readonly pushNavigation: PushNavigation | null;
+}
+
+export interface PushNavigation {
+  readonly id: number;
+  readonly workspaceId: string;
+  readonly path: string;
 }
 
 export type CreateWorkspaceResult =
@@ -137,6 +166,7 @@ export const initialSnapshot: SessionSnapshot = {
   signingOut: false,
   serverProblem: null,
   appearance: "system",
+  pushNavigation: null,
 };
 
 /** The router's view of a snapshot (`j1Router.ts`). */
@@ -171,6 +201,15 @@ export const createSessionController = (services: SessionServices) => {
   let signInAttempt = 0;
   let stopped = false;
   let stopLinks: (() => void) | undefined;
+  /**
+   * A tapped notification waiting for the account's workspaces, to be
+   * checked against them before anything opens. Forgotten on sign-out and
+   * on a switch of account.
+   */
+  let pendingPush: PushTarget | null = null;
+  let pushNavigationId = 0;
+  /** Whether the server answered the workspace list since this account was entered. */
+  let workspacesFresh = false;
 
   /** Read through a call, so TypeScript does not keep a narrowing across an `await`. */
   const currentSnapshot = () => snapshot;
@@ -217,6 +256,54 @@ export const createSessionController = (services: SessionServices) => {
   });
   workspaceController.attach(sendQueue);
 
+  const onSessionEnded = (accountId: string) => {
+    void verifySession(accountId);
+  };
+
+  const inboxController = createInboxController({
+    api,
+    workspace: workspaceController,
+    onSessionEnded,
+    setTimer: services.live.setTimer,
+    refreshDelayMs: 300,
+  });
+  inboxController.start();
+
+  const notificationSettings = createNotificationSettingsController({
+    api,
+    workspace: workspaceController,
+    onSessionEnded,
+    now: services.now,
+  });
+  notificationSettings.start();
+
+  const push = createPushController({
+    api,
+    platform: services.push ?? noPushPlatform,
+    setTimer: services.live.setTimer,
+    onTarget: (target) => {
+      receivePushTarget(target);
+    },
+  });
+
+  /** The app icon's number: the Inbox and unread conversations of the workspace the person is in. */
+  const syncBadge = () => {
+    const workspace = workspaceController.getSnapshot();
+    if (workspace.workspaceId === null) {
+      void push.syncBadge(0);
+      return;
+    }
+    void push.syncBadge(
+      appBadgeCount(
+        sidebarInputOf(workspace),
+        [...workspace.conversations, ...workspace.hiddenConversations],
+        inboxController.getSnapshot().unreadCount,
+      ),
+    );
+  };
+  workspaceController.subscribe(syncBadge);
+  inboxController.subscribe(syncBadge);
+
   /** What the conversation, thread and Threads controllers are made with. */
   const chat: ChatServices = {
     api,
@@ -230,18 +317,87 @@ export const createSessionController = (services: SessionServices) => {
     },
   };
 
+  /** The account to register this phone's push token for: the one signed in, never while signing out. */
+  const pushAccount = (): PushAccount | null =>
+    stopped ||
+    snapshot.phase !== "signed-in" ||
+    snapshot.signingOut ||
+    snapshot.account === null ||
+    token === null
+      ? null
+      : { accountId: snapshot.account.id, token };
+
   const update = (change: Partial<SessionSnapshot>) => {
     snapshot = { ...snapshot, ...change };
     workspaceController.bind(stopped ? null : workspaceBinding());
+    push.bindAccount(pushAccount());
     for (const listener of listeners) {
       listener();
     }
+    consumePush();
   };
 
   /** Forgets the token in memory; the workspace lets go of it at once. */
   const dropToken = () => {
     token = null;
     workspaceController.bind(null);
+    push.bindAccount(null);
+  };
+
+  /**
+   * Opens a waiting tapped notification once the account's workspaces are
+   * known (from the server, or from the cache when the server could not
+   * answer). A workspace that is not the account's is dropped without a
+   * word, so a payload never reveals or opens anything of another account.
+   */
+  function consumePush() {
+    const target = pendingPush;
+    const workspaces = snapshot.workspaces;
+    if (
+      target === null ||
+      snapshot.phase !== "signed-in" ||
+      snapshot.signingOut ||
+      snapshot.account === null ||
+      token === null ||
+      workspaces.status !== "loaded" ||
+      (!workspacesFresh && workspaces.problem === null)
+    ) {
+      return;
+    }
+    pendingPush = null;
+    if (!workspaces.workspaces.some(({ id }) => id === target.workspaceId)) {
+      return;
+    }
+    const accountId = snapshot.account.id;
+    pushNavigationId += 1;
+    const entering = snapshot.enteredWorkspaceId !== target.workspaceId;
+    update({
+      enteredWorkspaceId: target.workspaceId,
+      pushNavigation: {
+        id: pushNavigationId,
+        workspaceId: target.workspaceId,
+        path: chatPathOf(target),
+      },
+    });
+    if (entering) {
+      void cache?.setMeta(accountId, metaKeys.lastWorkspaceId, target.workspaceId).catch(() => {
+        // The next launch opens the workspace before this one; nothing is lost.
+      });
+    }
+  }
+
+  /** A tapped notification: kept until it can be checked against the account's workspaces. */
+  function receivePushTarget(target: PushTarget) {
+    pendingPush = target;
+    consumePush();
+  }
+
+  /** Forgets a tapped notification not yet opened, and one not yet navigated to. */
+  const forgetPush = () => {
+    pendingPush = null;
+    if (snapshot.pushNavigation !== null) {
+      update({ pushNavigation: null });
+    }
   };
 
   const updateInvite = (code: string, view: InviteView) => {
@@ -334,6 +490,7 @@ export const createSessionController = (services: SessionServices) => {
         // fetch again so we keep both the new workspace and every existing one.
         return refreshWorkspaces();
       }
+      workspacesFresh = true;
       update({
         workspaces: { status: "loaded", workspaces: result.value.workspaces, problem: null },
       });
@@ -378,6 +535,7 @@ export const createSessionController = (services: SessionServices) => {
   const enterSession = async (account: AccountProfile, sessionToken: string) => {
     generation += 1;
     const started = generation;
+    workspacesFresh = false;
     // The token and the account in the snapshot change together: the
     // workspace is never bound to one account's rows with another's token.
     dropToken();
@@ -572,6 +730,7 @@ export const createSessionController = (services: SessionServices) => {
       stopLinks = services.links.subscribe((url) => {
         void receiveLink(url);
       });
+      void push.start();
       const initial = await services.links.initialUrl().catch(() => null);
       const initialLink = initial === null ? Promise.resolve() : receiveLink(initial);
       const openedCache = await services.openCache().catch(() => null);
@@ -611,6 +770,8 @@ export const createSessionController = (services: SessionServices) => {
     stop: async () => {
       stopped = true;
       workspaceController.bind(null);
+      push.bindAccount(null);
+      push.stop();
       stopLinks?.();
       stopLinks = undefined;
       const opened = cache;
@@ -625,6 +786,25 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The services a conversation, thread or the Threads list is made with. */
     chat,
+
+    /** The Inbox, bound with the workspace from sign-in so its count is always current. */
+    inbox: inboxController,
+
+    /** The account's notification settings. */
+    notificationSettings,
+
+    /** This phone's pushes: permission, registration, focus and the icon's number. */
+    push,
+
+    /** A tapped notification, from the push controller or a test. */
+    receivePushTarget,
+
+    /** The root layout opened the tapped notification's channel or thread. */
+    pushNavigated: (id: number) => {
+      if (snapshot.pushNavigation?.id === id) {
+        update({ pushNavigation: null });
+      }
+    },
 
     /** Keeps the appearance chosen in the You tab, on this phone, for every account. */
     setAppearance: async (appearance: ThemePreference) => {
@@ -818,9 +998,16 @@ export const createSessionController = (services: SessionServices) => {
       generation += 1;
       const started = generation;
       dropToken();
+      forgetPush();
       update({ signingOut: true, signIn: idleSignIn });
       try {
         if (ending !== null) {
+          // This phone stops getting the account's pushes while its session
+          // still works; a slow or offline answer never holds sign-out up.
+          const unregistering = push.unregister(ending);
+          if (unregistering !== null) {
+            await unregistering;
+          }
           // Forgotten whatever the server answers: offline, the session then
           // ends when it expires.
           await api.signOut(ending).catch(() => undefined);
@@ -863,6 +1050,7 @@ export const createSessionController = (services: SessionServices) => {
       pendingSignIn = undefined;
       generation += 1;
       const started = generation;
+      forgetPush();
       if (snapshot.signIn.status !== "idle" || snapshot.signIn.canPasteCode) {
         update({ signIn: idleSignIn });
       }

@@ -15,6 +15,7 @@ import type { Message } from "../../../../src/lib/wire.ts";
 import { ChatStream } from "../../../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../../../src/screens/MessageActionSheet.tsx";
 import { useChatPlace } from "../../../../src/screens/useChatPlace.ts";
+import { usePushFocus } from "../../../../src/screens/usePushFocus.ts";
 import { useThreadChat } from "../../../../src/state/useChat.ts";
 import type { ActionResult } from "../../../../src/state/workspaceController.ts";
 import { useTheme } from "../../../../src/theme/ThemeProvider.tsx";
@@ -56,6 +57,7 @@ function ThreadChat({
   const [problem, setProblem] = useState<string | null>(null);
   const { row, isChannel, isMember, viewerId } = place;
   const { parent } = thread;
+  usePushFocus(channelId, parentMessageId);
 
   useEffect(() => {
     if (thread.status === "closed") {

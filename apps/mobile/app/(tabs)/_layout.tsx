@@ -1,8 +1,13 @@
 import { Tabs } from "expo-router";
 import { createContext, useContext } from "react";
 import { type ColorValue, StyleSheet, View } from "react-native";
-import { rollupAccessibilityLabel, tabBadges, type TabBadges } from "../../src/lib/sidebarModel.ts";
-import { useAppSession, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import {
+  inboxTabAccessibilityLabel,
+  rollupAccessibilityLabel,
+  tabBadges,
+  type TabBadges,
+} from "../../src/lib/sidebarModel.ts";
+import { useAppSession, useInbox, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -15,6 +20,8 @@ const TabBadgesContext = createContext<TabBadges>({
   dms: emptyRollup,
   inbox: emptyRollup,
 });
+
+const inboxUnreadNoun = { one: "unread", many: "unread" } as const;
 
 /** A tab's glyph with its clay dot or mention count at the corner. */
 function TabIcon({
@@ -33,7 +40,11 @@ function TabIcon({
         {glyph}
       </AppText>
       <View style={styles.mark}>
-        <UnreadMarks unread={rollup.unread} mentionCount={rollup.mentionCount} />
+        <UnreadMarks
+          unread={rollup.unread}
+          mentionCount={rollup.mentionCount}
+          {...(tab === "inbox" ? { countNoun: inboxUnreadNoun } : {})}
+        />
       </View>
     </View>
   );
@@ -63,7 +74,12 @@ const youIcon = () => <YouIcon />;
 export default function WorkspaceTabs() {
   const { colors } = useTheme();
   const { workspace } = useWorkspace();
-  const badges = tabBadges(sidebarInputOf(workspace), workspace.hiddenConversations);
+  const { inbox } = useInbox();
+  const badges = tabBadges(
+    sidebarInputOf(workspace),
+    workspace.hiddenConversations,
+    inbox.unreadCount,
+  );
 
   return (
     <TabBadgesContext value={badges}>
@@ -96,7 +112,7 @@ export default function WorkspaceTabs() {
           name="inbox"
           options={{
             title: "Inbox",
-            tabBarAccessibilityLabel: rollupAccessibilityLabel("Inbox", badges.inbox),
+            tabBarAccessibilityLabel: inboxTabAccessibilityLabel(inbox.unreadCount),
             tabBarIcon: inboxIcon,
           }}
         />

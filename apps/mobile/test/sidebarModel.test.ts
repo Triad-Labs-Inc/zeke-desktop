@@ -4,6 +4,7 @@ import {
   defaultViewOptions,
   dmRows,
   homeSections,
+  inboxTabAccessibilityLabel,
   type ReadState,
   relativeTimeLabel,
   rollupAccessibilityLabel,
@@ -221,6 +222,8 @@ describe("sidebar model", () => {
     expect(rollupAccessibilityLabel("DMs", { unread: true, mentionCount: 3 })).toBe(
       "DMs, 3 mentions",
     );
-    expect(rollupAccessibilityLabel("Inbox", { unread: false, mentionCount: 0 })).toBe("Inbox");
+    expect(inboxTabAccessibilityLabel(0)).toBe("Inbox");
+    expect(inboxTabAccessibilityLabel(1)).toBe("Inbox, 1 unread");
+    expect(inboxTabAccessibilityLabel(3)).toBe("Inbox, 3 unread");
   });
 });

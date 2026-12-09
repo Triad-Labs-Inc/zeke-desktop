@@ -18,9 +18,11 @@ import {
 import { conversationKind, type ReadState, type SidebarInput } from "../lib/sidebarModel.ts";
 import {
   type Channel,
+  type ChannelNotify,
   type ChannelSequence,
   type Conversation,
   type ConversationCandidate,
+  isChannelNotify,
   type Member,
   readChannel,
   readConversation,
@@ -85,6 +87,8 @@ export interface WorkspaceSnapshot {
   /** The ones the person hid, for the DMs tab. */
   readonly hiddenConversations: ReadonlyArray<Conversation>;
   readonly readState: ReadonlyMap<string, ReadState>;
+  /** The person's own notification setting per channel; missing reads as `usual`. */
+  readonly notify: ReadonlyMap<string, ChannelNotify>;
   readonly members: ReadonlyArray<Member>;
   readonly live: LiveRoomSnapshot;
   /** Why the lists may be out of date, or `null`. */
@@ -104,6 +108,7 @@ const idleSnapshot: WorkspaceSnapshot = {
   conversations: [],
   hiddenConversations: [],
   readState: new Map(),
+  notify: new Map(),
   members: [],
   live: idleLive,
   problem: null,
@@ -144,6 +149,10 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   /** Monotonic counter + per-channel versions so older list/find answers never undo newer stars. */
   let favoriteVersion = 0;
   const favoriteVersions = new Map<string, number>();
+  /** The same for notification settings: one saved or heard while a list was in flight wins. */
+  let notifyVersion = 0;
+  const notifyVersions = new Map<string, number>();
+  const pendingNotify = new Set<string>();
   let room: LiveRoom | null = null;
   /** Hides and stars sent and not yet answered: a list from the server keeps showing them. */
   const pendingHides = new Set<string>();
@@ -219,7 +228,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         isSlackLinked: item.slack !== undefined && item.slack !== null,
         isExternal:
           item["_tag"] === "Channel" ? item.slack?.shared === true : item.slack?.external === true,
-        notify: null,
+        notify: snapshot.notify.get(item.id) ?? null,
         payload: JSON.stringify(item),
         latestSequence: state?.latestSequence ?? 0,
         lastReadSequence: state?.lastReadSequence ?? null,
@@ -283,6 +292,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const listed: Array<Conversation> = [];
     const hidden: Array<Conversation> = [];
     const readState = new Map<string, ReadState>();
+    const notify = new Map<string, ChannelNotify>();
     for (const row of rows) {
       const payload = parseJson(row.payload);
       const channel = row.kind === "channel" ? readChannel(payload) : undefined;
@@ -301,13 +311,16 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         mentionCount: row.mentionCount,
         activityAt: null,
       });
+      if (isChannelNotify(row.notify)) {
+        notify.set(row.id, row.notify);
+      }
     }
     const members =
       readMemberList({
         _tag: "MemberList",
         members: memberRows.map(({ payload }) => parseJson(payload)),
       })?.members ?? [];
-    update({ status: "ready", readState, members });
+    update({ status: "ready", readState, notify, members });
     applyLists(channels, listed, hidden);
   };
 
@@ -327,6 +340,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   const loadSequences = async () => {
     const started = generation;
     const seqVersion = readStateVersion;
+    const startedNotifyVersion = notifyVersion;
     const bound = binding;
     if (bound === null) {
       return;
@@ -356,7 +370,18 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         readState.set(channelId, known);
       }
     }
-    update({ readState, problem: null });
+    const notify = new Map<string, ChannelNotify>();
+    for (const sequence of result.value.channels) {
+      const known = snapshot.notify.get(sequence.channelId);
+      const newer =
+        pendingNotify.has(sequence.channelId) ||
+        (notifyVersions.get(sequence.channelId) ?? 0) > startedNotifyVersion;
+      const setting = newer ? known : sequence.notifySetting;
+      if (setting !== undefined && setting !== "usual") {
+        notify.set(sequence.channelId, setting);
+      }
+    }
+    update({ readState, notify, problem: null });
     if (snapshot.status === "ready") {
       await scheduleSaveLists();
     }
@@ -438,6 +463,22 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const readState = new Map(snapshot.readState);
     readState.set(channelId, change(known));
     update({ readState });
+    if (snapshot.status === "ready") {
+      void scheduleSaveLists();
+    }
+  };
+
+  /** Shows `setting` for `channelId` at once, newer than any list already in flight. */
+  const setNotify = (channelId: string, setting: ChannelNotify) => {
+    notifyVersion += 1;
+    notifyVersions.set(channelId, notifyVersion);
+    const notify = new Map(snapshot.notify);
+    if (setting === "usual") {
+      notify.delete(channelId);
+    } else {
+      notify.set(channelId, setting);
+    }
+    update({ notify });
     if (snapshot.status === "ready") {
       void scheduleSaveLists();
     }
@@ -571,9 +612,16 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         void refreshMembers();
         services.onWorkspacesChanged();
         return;
+      case "ChannelNotifyChanged":
+        // Saved on another of the person's devices; a save of this phone
+        // still in flight answers for itself.
+        if (!pendingNotify.has(notice.channelId)) {
+          setNotify(notice.channelId, notice.setting);
+        }
+        return;
       default:
-        // Threads, reactions, the Inbox and notification settings arrive
-        // with the screens that show them.
+        // Threads, reactions, the Inbox and the account's notification
+        // settings have controllers of their own.
         return;
     }
   };
@@ -725,6 +773,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       resetRunners();
       readStateVersions.clear();
       favoriteVersions.clear();
+      notifyVersions.clear();
+      pendingNotify.clear();
       pendingHides.clear();
       pendingFavorites.clear();
       if (next === null) {
@@ -881,6 +931,34 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       return { ok: true, value: undefined };
     },
 
+    /**
+     * Saves the person's own notification setting for a channel or
+     * conversation; the sidebar and the cache follow when the server has
+     * kept it.
+     */
+    setChannelNotify: async (
+      channelId: string,
+      setting: ChannelNotify,
+    ): Promise<ActionResult<ChannelNotify>> => {
+      const bound = binding;
+      if (bound === null || pendingNotify.has(channelId)) {
+        return { ok: false, problem: "Wait a moment and try again." };
+      }
+      const started = generation;
+      pendingNotify.add(channelId);
+      const result = await api.setChannelNotify(bound.token, bound.workspaceId, channelId, setting);
+      if (current(started) === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      pendingNotify.delete(channelId);
+      if (!result.ok) {
+        failed(started, result.error);
+        return { ok: false, problem: failureSentence(result.error) };
+      }
+      setNotify(channelId, result.value.setting);
+      return { ok: true, value: result.value.setting };
+    },
+
     /** The people the person may start a conversation with. */
     loadCandidates: async (): Promise<ActionResult<ReadonlyArray<ConversationCandidate>>> => {
       const bound = binding;
@@ -973,6 +1051,7 @@ export const sidebarInputOf = (snapshot: WorkspaceSnapshot): SidebarInput => ({
   conversations: snapshot.conversations,
   readState: snapshot.readState,
   presence: snapshot.live.presence,
+  notify: snapshot.notify,
 });
 
 const parseJson = (text: string | null): unknown => {

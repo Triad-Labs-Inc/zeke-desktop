@@ -1,11 +1,16 @@
 import { Stack, useRootNavigationState, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
-import { StyleSheet } from "react-native";
+import { AppState, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { createAppServices } from "../src/platform/services.ts";
-import { AppSessionProvider, useAppSession } from "../src/state/AppSessionProvider.tsx";
+import {
+  AppSessionProvider,
+  useAppSession,
+  usePush,
+  useWorkspace,
+} from "../src/state/AppSessionProvider.tsx";
 import { guardRedirect, screenOfSegments, screenPaths } from "../src/state/j1Router.ts";
 import { j1StateOf } from "../src/state/sessionController.ts";
 import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider.tsx";
@@ -40,6 +45,55 @@ function RouteGuard() {
   return null;
 }
 
+/**
+ * Opens a tapped notification's channel or thread. The session checked
+ * the workspace is the account's own and entered it; this waits until the
+ * workspace shows (the guard has nothing to change, and screens of the
+ * workspace before have closed), then opens the place from the workspace's
+ * first screen.
+ */
+function PushNavigator() {
+  const { session, actions } = useAppSession();
+  const { workspace } = useWorkspace();
+  const segments = useSegments();
+  const router = useRouter();
+  const navigationReady = useRootNavigationState()?.key !== undefined;
+  const screen = screenOfSegments(segments);
+  const request = session.pushNavigation;
+
+  useEffect(() => {
+    if (
+      request === null ||
+      !navigationReady ||
+      screen !== "workspace" ||
+      workspace.workspaceId !== request.workspaceId ||
+      guardRedirect(j1StateOf(session), screen) !== null
+    ) {
+      return;
+    }
+    actions.pushNavigated(request.id);
+    if (router.canDismiss()) {
+      router.dismissAll();
+    }
+    router.push(request.path);
+  }, [request, navigationReady, screen, workspace.workspaceId, session, actions, router]);
+  return null;
+}
+
+/** iOS's permission may change in Settings while Zeke is away: check it as the app comes back. */
+function PushPermissionWatcher() {
+  const { actions } = usePush();
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") {
+        actions.recheck();
+      }
+    });
+    return () => subscription.remove();
+  }, [actions]);
+  return null;
+}
+
 function ThemedStack() {
   const { colors, scheme } = useTheme();
   return (
@@ -58,8 +112,11 @@ function ThemedStack() {
           name="channel/[channelId]/thread/[parentMessageId]"
           options={{ animation: "slide_from_right" }}
         />
+        <Stack.Screen name="notification-settings" options={{ animation: "slide_from_right" }} />
       </Stack>
       <RouteGuard />
+      <PushNavigator />
+      <PushPermissionWatcher />
     </>
   );
 }

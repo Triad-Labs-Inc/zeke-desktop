@@ -584,6 +584,7 @@ export const workspaceSnapshot = (change: Partial<WorkspaceSnapshot> = {}): Work
   conversations: [],
   hiddenConversations: [],
   readState: new Map(),
+  notify: new Map(),
   members: [],
   live: { status: "connected", presence: new Map(), typing: new Map() },
   problem: null,

@@ -1,3 +1,4 @@
+import { channelNotifyLabels, isMutedSetting } from "@zeke/shared/notifySettings";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
@@ -5,9 +6,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows } from "../../src/lib/messageModel.ts";
 import type { Message } from "../../src/lib/wire.ts";
+import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
+import { usePushFocus } from "../../src/screens/usePushFocus.ts";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
@@ -33,7 +36,10 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [notifyOpen, setNotifyOpen] = useState(false);
   const { row, isChannel, isMember, viewerId } = place;
+  const muted = isMutedSetting(place.notify);
+  usePushFocus(channelId, null);
 
   useEffect(() => {
     if (chat.status === "closed") {
@@ -124,6 +130,7 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
                 {row.external ? (
                   <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
                 ) : null}
+                {muted ? <QuietLabel label="Muted" accessibilityLabel="Muted" /> : null}
               </View>
               {place.typing !== null || row.company !== null ? (
                 <AppText variant="caption" color="secondary" numberOfLines={1}>
@@ -131,6 +138,19 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
                 </AppText>
               ) : null}
             </View>
+            {isMember ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Notifications"
+                accessibilityValue={{ text: channelNotifyLabels[place.notify] }}
+                onPress={() => setNotifyOpen(true)}
+                hitSlop={12}
+              >
+                <AppText variant="headline" color="secondary" style={muted ? null : styles.quiet}>
+                  {muted ? "🔕" : "🔔"}
+                </AppText>
+              </Pressable>
+            ) : null}
             {isMember ? (
               <Pressable
                 accessibilityRole="button"
@@ -256,6 +276,20 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
         ) : null}
       </KeyboardAvoidingView>
 
+      <ChannelNotifySheet
+        visible={notifyOpen}
+        title={
+          row === undefined
+            ? "this conversation"
+            : row.kind === "channel"
+              ? `#${row.title}`
+              : row.title
+        }
+        setting={place.notify}
+        onSelect={(setting) => place.setChannelNotify(channelId, setting)}
+        onClose={() => setNotifyOpen(false)}
+      />
+
       <MessageActionSheet
         message={selected}
         menu={menu}
@@ -283,4 +317,5 @@ const styles = StyleSheet.create({
   shrink: { flexShrink: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   join: { borderTopWidth: StyleSheet.hairlineWidth },
+  quiet: { opacity: 0.55 },
 });

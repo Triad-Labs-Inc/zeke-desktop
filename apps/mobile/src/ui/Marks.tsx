@@ -25,11 +25,24 @@ function UnreadDot({ size = 8 }: { readonly size?: number }) {
   );
 }
 
-function MentionBadge({ count }: { readonly count: number }) {
+interface CountNoun {
+  readonly one: string;
+  readonly many: string;
+}
+
+const mentionNoun: CountNoun = { one: "mention", many: "mentions" };
+
+function MentionBadge({
+  count,
+  noun = mentionNoun,
+}: {
+  readonly count: number;
+  readonly noun?: CountNoun;
+}) {
   const { colors } = useTheme();
   return (
     <View
-      accessibilityLabel={unreadCountWords(count, "mention", "mentions")}
+      accessibilityLabel={unreadCountWords(count, noun.one, noun.many)}
       style={[styles.badge, { backgroundColor: colors.tertiary }]}
     >
       <AppText variant="caption" style={[styles.badgeText, { color: colors.surface }]}>
@@ -43,12 +56,19 @@ function MentionBadge({ count }: { readonly count: number }) {
 export function UnreadMarks({
   unread,
   mentionCount,
+  countNoun,
 }: {
   readonly unread: boolean;
   readonly mentionCount: number;
+  readonly countNoun?: CountNoun;
 }) {
   if (mentionCount > 0) {
-    return <MentionBadge count={mentionCount} />;
+    return (
+      <MentionBadge
+        count={mentionCount}
+        {...(countNoun === undefined ? {} : { noun: countNoun })}
+      />
+    );
   }
   return unread ? <UnreadDot /> : null;
 }

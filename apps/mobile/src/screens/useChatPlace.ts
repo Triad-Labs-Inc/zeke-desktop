@@ -117,5 +117,8 @@ export const useChatPlace = (
     typing,
     live: workspace.live.status,
     toggleFavorite: actions.toggleFavorite,
+    /** The person's own notification setting here. */
+    notify: workspace.notify.get(channelId) ?? "usual",
+    setChannelNotify: actions.setChannelNotify,
   };
 };

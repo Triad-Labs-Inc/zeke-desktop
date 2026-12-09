@@ -451,7 +451,9 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    expect(run.requests.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
+    expect(
+      run.requests.filter(({ url }) => url === `${serverOrigin}/api/auth/sign-out`),
+    ).toHaveLength(1);
     expect(run.storage.items.has(sessionKeyOf(bram.id))).toBe(false);
     const leftover = run.database
       .prepare("SELECT account_id FROM workspaces UNION SELECT account_id FROM kv_meta")

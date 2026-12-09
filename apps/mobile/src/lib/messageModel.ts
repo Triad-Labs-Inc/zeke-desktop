@@ -621,7 +621,7 @@ export const threadPlaceLabel = (item: FollowedThreadItem, viewerId: string): st
     : conversationTitleOf(item, viewerId);
 
 /** An excerpt as one plain line, its tokens as names, "…" when the text went on. */
-const excerptLine = (
+export const excerptLine = (
   excerpt: string,
   cut: boolean,
   fileCount: number,

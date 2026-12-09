@@ -86,6 +86,7 @@ export function SidebarRowView({
           <AppText
             variant="body"
             numberOfLines={1}
+            color={row.muted ? "secondary" : "onSurface"}
             style={[styles.title, emphasized && styles.emphasized]}
           >
             {row.title}
