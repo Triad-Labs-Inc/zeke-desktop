@@ -145,7 +145,7 @@ export const mergeMessages = (
       byId.set(parent.id, withReplySummary(parent, message));
     }
   }
-  return [...byId.values()].toSorted(byPlace);
+  return [...byId.values()].sort(byPlace);
 };
 
 /*
@@ -487,9 +487,11 @@ export const toggledReactions = (
   }
   const count = reaction.count + (add ? 1 : -1);
   if (count <= 0) {
-    return reactions.toSpliced(index, 1);
+    return reactions.filter((_, itemIndex) => itemIndex !== index);
   }
-  return reactions.with(index, { ...reaction, count, reacted: add });
+  return reactions.map((item, itemIndex) =>
+    itemIndex === index ? { ...reaction, count, reacted: add } : item,
+  );
 };
 
 /** A reaction pill's spoken label: "👍 2, including you". */

@@ -869,7 +869,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     stopViewing: (channelId: string) => {
       const index = viewingClaims.lastIndexOf(channelId);
       if (index !== -1) {
-        viewingClaims = viewingClaims.toSpliced(index, 1);
+        viewingClaims = viewingClaims.filter((_, itemIndex) => itemIndex !== index);
         tellViewing();
       }
     },

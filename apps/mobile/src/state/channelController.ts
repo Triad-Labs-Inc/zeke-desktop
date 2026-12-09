@@ -433,7 +433,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     }
     const messages = messagesOfRows(rows)
       .filter((message) => isMainListMessage(message) && !isDroppedMessage(message))
-      .toReversed();
+      .reverse();
     if (snapshot.status === "loading" && messages.length > 0) {
       for (const message of messages) {
         catchUpPosition = Math.max(catchUpPosition, message.position ?? 0);
