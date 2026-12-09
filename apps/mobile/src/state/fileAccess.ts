@@ -31,6 +31,12 @@ import {
  *   past the bound is refused before any download (`claimedTooLarge`).
  * - A read is remembered with its verdict; one whose file iOS removed
  *   from the cache, or that would not draw (`forget`), is read again.
+ * - The downloads are kept to {@link rememberedReads} files and
+ *   {@link maxDownloadBytes} bytes: past either, the least recently used
+ *   go from the disk too. A file held (`hold`: on screen, open in Quick
+ *   Look or the share sheet) is never removed; it goes once let go if it
+ *   was forgotten or evicted meanwhile. Eviction runs a task after a read
+ *   lands, so whoever asked for the file holds it first.
  *
  * Nothing here logs a name, an id or a token.
  */
@@ -58,6 +64,8 @@ export interface FileTransferPlatform {
   readonly wipe: () => Promise<void>;
   /** Whether a downloaded file is still on the phone: iOS may empty the cache. */
   readonly exists: (uri: string) => boolean;
+  /** A downloaded file's size in bytes, 0 when it cannot be read. */
+  readonly size: (uri: string) => number;
 }
 
 export interface FileAccessServices {
@@ -78,8 +86,11 @@ export type FileRead =
       readonly tooLarge?: true;
     };
 
-/** How many reads are remembered; the oldest is forgotten first. */
-const rememberedReads = 200;
+/** How many downloads are kept; the least recently used goes first. */
+export const rememberedReads = 200;
+
+/** How many bytes of downloads are kept; past it the least recently used go from the disk. */
+export const maxDownloadBytes = 100 * 1024 * 1024;
 
 const downloadFailed: FileRead = {
   ok: false,
@@ -111,29 +122,95 @@ export const createFileAccess = (services: FileAccessServices) => {
   /** Whether a read's header allowed drawing it for a rendition, by its read's key. */
   const verdicts = new Map<string, boolean>();
   const controllers = new Set<AbortController>();
+  /** The downloads on the disk, by read key, least recently used first. */
+  const stored = new Map<string, { readonly uri: string; readonly bytes: number }>();
+  let storedBytes = 0;
+  /** The read key each download's address was stored under, to tell one still wanted. */
+  const keysByUri = new Map<string, string>();
+  /** How many holders each downloaded file has: those are never removed. */
+  const holds = new Map<string, number>();
+  let evictionPlanned = false;
 
   const keyOf = (file: MessageFile, part: "file" | "preview") =>
     `${String(generation)} ${part} ${file.id.toLowerCase()}`;
 
+  const unstore = (key: string) => {
+    const entry = stored.get(key);
+    if (entry !== undefined) {
+      stored.delete(key);
+      storedBytes -= entry.bytes;
+    }
+    return entry;
+  };
+
+  /** Forgets a read; its file stays on the disk (see {@link removeUnwanted}). */
   const forgetKey = (key: string) => {
     reads.delete(key);
     verdicts.delete(`${key} preview`);
     verdicts.delete(`${key} image`);
+    return unstore(key);
+  };
+
+  /** Removes a downloaded file no read wants and no one holds. */
+  const removeUnwanted = (uri: string) => {
+    const key = keysByUri.get(uri);
+    if ((key !== undefined && reads.has(key)) || (holds.get(uri) ?? 0) > 0) {
+      return;
+    }
+    keysByUri.delete(uri);
+    void platform.remove(uri);
+  };
+
+  /** Removes the least recently used downloads not held while past either bound. */
+  const evict = () => {
+    evictionPlanned = false;
+    for (const [key, entry] of stored) {
+      if (stored.size <= rememberedReads && storedBytes <= maxDownloadBytes) {
+        return;
+      }
+      if ((holds.get(entry.uri) ?? 0) > 0) {
+        continue;
+      }
+      forgetKey(key);
+      removeUnwanted(entry.uri);
+    }
+  };
+
+  /** Evicts on a later task, so the read that just landed is held by whoever asked first. */
+  const planEviction = () => {
+    if (evictionPlanned) {
+      return;
+    }
+    evictionPlanned = true;
+    setTimeout(evict, 0);
+  };
+
+  /** Marks a download as just used. */
+  const touch = (key: string) => {
+    const entry = stored.get(key);
+    if (entry !== undefined) {
+      stored.delete(key);
+      stored.set(key, entry);
+    }
   };
 
   const remember = (key: string, read: Promise<FileRead>) => {
     reads.set(key, read);
-    if (reads.size > rememberedReads) {
-      const oldest = reads.keys().next().value;
-      if (oldest !== undefined) {
-        forgetKey(oldest);
-      }
-    }
-    // A failure is not kept: the next ask tries again.
     void read.then((result) => {
-      if (!result.ok && reads.get(key) === read) {
-        reads.delete(key);
+      if (reads.get(key) !== read) {
+        return;
       }
+      if (!result.ok) {
+        // A failure is not kept: the next ask tries again.
+        reads.delete(key);
+        return;
+      }
+      unstore(key);
+      const bytes = platform.size(result.uri);
+      stored.set(key, { uri: result.uri, bytes });
+      storedBytes += bytes;
+      keysByUri.set(result.uri, key);
+      planEviction();
     });
   };
 
@@ -200,6 +277,7 @@ export const createFileAccess = (services: FileAccessServices) => {
         return { key, read: { ok: false, problem: switchedProblem, canRetry: false } };
       }
       if (!result.ok || platform.exists(result.uri)) {
+        touch(key);
         return { key, read: result };
       }
       // iOS emptied the cache under it: read it again.
@@ -214,6 +292,31 @@ export const createFileAccess = (services: FileAccessServices) => {
     const read = fetchPart(channelId, file, part, onProgress);
     remember(key, read);
     return { key, read: await read };
+  };
+
+  /**
+   * Keeps the downloaded file at `uri` on the disk while it is shown,
+   * opened or shared; the returned call lets go of it, once. Take it in
+   * the same task the read answered.
+   */
+  const hold = (uri: string): (() => void) => {
+    const started = generation;
+    holds.set(uri, (holds.get(uri) ?? 0) + 1);
+    let held = true;
+    return () => {
+      if (!held || started !== generation) {
+        return;
+      }
+      held = false;
+      const left = (holds.get(uri) ?? 1) - 1;
+      if (left > 0) {
+        holds.set(uri, left);
+        return;
+      }
+      holds.delete(uri);
+      removeUnwanted(uri);
+      planEviction();
+    };
   };
 
   const participant: WorkspaceParticipant = {
@@ -234,6 +337,11 @@ export const createFileAccess = (services: FileAccessServices) => {
       binding = next;
       reads.clear();
       verdicts.clear();
+      // The wipe removes every download: what is still held is let go with it.
+      stored.clear();
+      storedBytes = 0;
+      keysByUri.clear();
+      holds.clear();
       for (const controller of controllers) {
         controller.abort();
       }
@@ -268,10 +376,16 @@ export const createFileAccess = (services: FileAccessServices) => {
       const verdictKey = `${key} ${rendition}`;
       let allowed = verdicts.get(verdictKey);
       if (allowed === undefined) {
-        const head = await platform
-          .readHead(read.uri, imageHeaderBytes)
-          .catch(() => new Uint8Array(0));
-        allowed = mayDecode(imageSizeOf(head), rendition);
+        // Held while its header is read, so no eviction removes it before the caller holds it.
+        const release = hold(read.uri);
+        try {
+          const head = await platform
+            .readHead(read.uri, imageHeaderBytes)
+            .catch(() => new Uint8Array(0));
+          allowed = mayDecode(imageSizeOf(head), rendition);
+        } finally {
+          release();
+        }
         if (reads.has(key)) {
           verdicts.set(verdictKey, allowed);
         }
@@ -284,9 +398,15 @@ export const createFileAccess = (services: FileAccessServices) => {
      * the picture it gave would not draw.
      */
     forget: (file: MessageFile) => {
-      forgetKey(keyOf(file, "file"));
-      forgetKey(keyOf(file, "preview"));
+      for (const part of ["file", "preview"] as const) {
+        const entry = forgetKey(keyOf(file, part));
+        if (entry !== undefined) {
+          removeUnwanted(entry.uri);
+        }
+      }
     },
+
+    hold,
 
     /** The whole file on the phone, to open or share; `onProgress` hears its bytes come in. */
     download: (

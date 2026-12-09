@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type AccessibilityActionEvent,
   ActivityIndicator,
@@ -21,8 +21,11 @@ import { ImageViewerModal } from "./ImageViewerModal.tsx";
  * A message's files: each picture as a tile (its preview, or the image
  * itself when small), a picture with nothing small to draw as a quiet
  * tile, and every other file (SVG and HTML included) as a card that
- * downloads it with the session and opens it in Quick Look. A Slack
- * message's files still being copied, or left in Slack, follow.
+ * downloads it with the session and opens it in Quick Look, a video's
+ * poster or a PDF's first page drawn on its card when saved. A Slack
+ * message's files still being copied, or left in Slack, follow. Every
+ * picture drawn, and every file opened, is held on the disk while shown
+ * (`FileAccess.hold`).
  */
 const longPressActionProps = (onMessageActions: (() => void) | undefined) =>
   onMessageActions === undefined
@@ -85,6 +88,7 @@ export function MessageFiles({
             key={file.id}
             channelId={channelId}
             file={file}
+            hasPreview={view.source === "preview"}
             {...(onMessageActions === undefined ? {} : { onMessageActions })}
           />
         );
@@ -99,6 +103,58 @@ export function MessageFiles({
       <ImageViewerModal channelId={channelId} file={viewing} onClose={() => setViewing(null)} />
     </View>
   );
+}
+
+/**
+ * A picture of `file` for `use` (none while `use` is `null`), held on the
+ * disk while shown: `failed` forgets a read that would not draw, so
+ * `attempt + 1` downloads it again.
+ */
+function useHeldPicture(
+  channelId: string,
+  file: MessageFile,
+  use: PictureUse | null,
+  attempt: number,
+): { readonly read: FileRead | null; readonly failed: () => void } {
+  const { files } = useChatServices();
+  // Each answer is kept with the read it is for, so Try again shows loading, never the old failure.
+  const key = `${file.id} ${use ?? "none"} ${String(attempt)}`;
+  const [shown, setShown] = useState<{ readonly key: string; readonly read: FileRead } | null>(
+    null,
+  );
+  // A re-render hands a new object for the same file: the read follows its id (in `key`).
+  const latestFile = useRef(file);
+  useEffect(() => {
+    latestFile.current = file;
+  }, [file]);
+
+  useEffect(() => {
+    if (use === null) {
+      return undefined;
+    }
+    let current = true;
+    let release: (() => void) | null = null;
+    void files.picture(channelId, latestFile.current, use).then((result) => {
+      if (current) {
+        // Held in the task the read answered, before any eviction runs.
+        release = result.ok ? files.hold(result.uri) : null;
+        setShown({ key, read: result });
+      }
+    });
+    return () => {
+      current = false;
+      release?.();
+    };
+  }, [channelId, files, use, key]);
+
+  return {
+    read: shown?.key === key ? shown.read : null,
+    failed: () => {
+      // Gone from the cache, or bytes that will not draw: read it again on Try again.
+      files.forget(latestFile.current);
+      setShown({ key, read: pictureFailed });
+    },
+  };
 }
 
 /** A picture's tile, at the size its claimed shape clamps to, with loading, failure and Try again. */
@@ -116,32 +172,9 @@ function PictureTile({
   readonly onMessageActions?: () => void;
 }) {
   const { colors, radii } = useTheme();
-  const { files } = useChatServices();
   const [attempt, setAttempt] = useState(0);
-  // Each answer is kept with the read it is for, so Try again shows loading, never the old failure.
-  const key = `${file.id} ${use} ${String(attempt)}`;
-  const [shown, setShown] = useState<{ readonly key: string; readonly read: FileRead } | null>(
-    null,
-  );
-  const read = shown?.key === key ? shown.read : null;
+  const { read, failed: pictureWouldNotDraw } = useHeldPicture(channelId, file, use, attempt);
   const size = tileSizeOf(file);
-  // A re-render hands a new object for the same file: the read follows its id (in `key`).
-  const latestFile = useRef(file);
-  useEffect(() => {
-    latestFile.current = file;
-  }, [file]);
-
-  useEffect(() => {
-    let current = true;
-    void files.picture(channelId, latestFile.current, use).then((result) => {
-      if (current) {
-        setShown({ key, read: result });
-      }
-    });
-    return () => {
-      current = false;
-    };
-  }, [channelId, files, use, key]);
 
   const failed = read !== null && !read.ok ? read : null;
   return (
@@ -172,11 +205,7 @@ function PictureTile({
           source={{ uri: read.uri }}
           resizeMode="cover"
           style={StyleSheet.absoluteFill}
-          onError={() => {
-            // Gone from the cache, or bytes that will not draw: read it again on Try again.
-            files.forget(file);
-            setShown({ key, read: pictureFailed });
-          }}
+          onError={pictureWouldNotDraw}
         />
       ) : (
         <View style={styles.tileProblem}>
@@ -194,9 +223,10 @@ function PictureTile({
   );
 }
 
-/** The quiet shell every card shares: a badge, a name and a line under it. */
+/** The quiet shell every card shares: a badge (or a saved preview), a name and a line under it. */
 function CardShell({
   badge,
+  thumbnail,
   name,
   detail,
   detailTone = "secondary",
@@ -207,6 +237,8 @@ function CardShell({
   onMessageActions,
 }: {
   readonly badge: string;
+  /** Drawn over the badge once loaded: a video's poster, a PDF's first page. */
+  readonly thumbnail?: ReactNode;
   readonly name: string;
   readonly detail: string;
   readonly detailTone?: "secondary" | "problem";
@@ -245,6 +277,7 @@ function CardShell({
         <AppText variant="caption" color="secondary" numberOfLines={1}>
           {badge}
         </AppText>
+        {thumbnail}
       </View>
       <View style={styles.cardText}>
         <AppText variant="callout" numberOfLines={1}>
@@ -282,36 +315,63 @@ function PictureCard({
   );
 }
 
-/** Any other file: downloaded with the session, with its progress, then opened in Quick Look. */
+/**
+ * Any other file: downloaded with the session, with its progress, then
+ * opened in Quick Look, held on the disk while the card is shown. A saved
+ * preview (a video's poster, a PDF's first page) is drawn over its badge.
+ */
 function FileCard({
   channelId,
   file,
+  hasPreview,
   onMessageActions,
 }: {
   readonly channelId: string;
   readonly file: MessageFile;
+  readonly hasPreview: boolean;
   readonly onMessageActions?: () => void;
 }) {
   const { files } = useChatServices();
   const [busy, setBusy] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const preview = useHeldPicture(channelId, file, hasPreview ? "tile-preview" : null, 0);
+  // The file last opened stays on the disk while Quick Look or the share sheet may show it.
+  const openedHold = useRef<(() => void) | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      openedHold.current?.();
+      openedHold.current = null;
+    };
+  }, []);
 
   const open = async () => {
     setBusy(true);
     setProblem(null);
     setPercent(null);
     const read = await files.download(channelId, file, (written, total) => {
-      if (total > 0) {
+      if (mounted.current && total > 0) {
         setPercent(Math.min(100, Math.floor((written / total) * 100)));
       }
     });
+    if (!mounted.current) {
+      return;
+    }
     if (!read.ok) {
       setBusy(false);
       setProblem(read.problem);
       return;
     }
+    const release = openedHold.current;
+    openedHold.current = files.hold(read.uri);
+    release?.();
     const opened = await openDownloadedFile(read.uri);
+    if (!mounted.current) {
+      return;
+    }
     setBusy(false);
     setProblem(opened ? null : "This file can't be opened on this phone.");
   };
@@ -320,9 +380,20 @@ function FileCard({
   const detail =
     problem ??
     (busy ? (percent === null ? "Downloading…" : `Downloading ${String(percent)}%`) : size);
+  const thumbnail =
+    preview.read !== null && preview.read.ok ? (
+      <Image
+        accessibilityIgnoresInvertColors
+        source={{ uri: preview.read.uri }}
+        resizeMode="cover"
+        style={StyleSheet.absoluteFill}
+        onError={preview.failed}
+      />
+    ) : null;
   return (
     <CardShell
       badge={extensionBadge(file.name)}
+      thumbnail={thumbnail}
       name={file.name}
       detail={detail}
       detailTone={problem === null ? "secondary" : "problem"}
@@ -378,7 +449,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 320,
   },
-  badge: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  badge: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
   cardText: { flex: 1, minWidth: 0, gap: 2 },
   bold: { fontWeight: "600" },
 });

@@ -26,6 +26,13 @@ import { accountIdPattern } from "./wire.ts";
  * download is kept. No React Native here, so the tests run them on Node.
  */
 
+/**
+ * The longest side, in pixels, of the preview the phone makes of an image
+ * it uploads: the desktop app's (`previewLongestSide` in its
+ * `imagePreviews.ts`), enough for a tile on a 2x or 3x screen.
+ */
+export const previewLongestSide = 720;
+
 /** A file picked on the phone, before it is checked or uploaded. */
 export interface PickedFile {
   /** A local `file://` address the platform can read. */

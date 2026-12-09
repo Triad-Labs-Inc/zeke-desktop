@@ -86,6 +86,7 @@ export const noFilePlatform: FilePlatform = {
   upload: {
     readBytes: () => Promise.reject(new Error("No files on this device.")),
     discardPicked: () => undefined,
+    makeImagePreview: () => Promise.resolve(null),
   },
   transfer: {
     download: () => Promise.reject(new Error("No files on this device.")),
@@ -93,6 +94,7 @@ export const noFilePlatform: FilePlatform = {
     remove: () => Promise.resolve(),
     wipe: () => Promise.resolve(),
     exists: () => false,
+    size: () => 0,
   },
 };
 

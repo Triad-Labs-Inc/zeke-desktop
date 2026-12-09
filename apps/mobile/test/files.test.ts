@@ -17,7 +17,11 @@ import {
   tileSizeOf,
 } from "../src/lib/fileModel.ts";
 import type { MessageFile } from "../src/lib/wire.ts";
-import type { FileTransferPlatform } from "../src/state/fileAccess.ts";
+import {
+  type FileTransferPlatform,
+  maxDownloadBytes,
+  rememberedReads,
+} from "../src/state/fileAccess.ts";
 import type { FilePlatform } from "../src/state/sessionController.ts";
 import { maxRunningUploads, type StagedUpload, uploadsIn } from "../src/state/uploadController.ts";
 import { adaInAcme, chatSetup, generalPath, sentBody, serverOrigin } from "./chatServer.ts";
@@ -52,6 +56,7 @@ const fileServer = () => {
     readonly body: Record<string, unknown>;
     complete: boolean;
     removed: boolean;
+    preview?: Uint8Array;
   }
   const uploads = new Map<string, Upload>();
   let ids = 0;
@@ -82,6 +87,9 @@ const fileServer = () => {
 
   const route = (request: RecordedRequest): Response | Promise<Response> | undefined => {
     const path = request.url.slice(serverOrigin.length);
+    if (/\/messages(?:\?|$)/.test(path) && request.method === "POST") {
+      return refused("message")?.();
+    }
     if (path === "/api/me/unsent-uploads/remove" && request.method === "POST") {
       return held("remove", request, () => {
         const answer = removeAnswers.shift() ?? { removed: 0, remaining: 0 };
@@ -89,7 +97,7 @@ const fileServer = () => {
       });
     }
     const match =
-      /^\/api\/workspaces\/[^/]+\/channels\/[^/]+\/files(?:\/([^/]+)(?:\/(pieces|complete)(?:\/(\d+))?)?)?$/.exec(
+      /^\/api\/workspaces\/[^/]+\/channels\/[^/]+\/files(?:\/([^/]+)(?:\/(pieces|complete|preview)(?:\/(\d+))?)?)?$/.exec(
         path,
       );
     if (match === null) {
@@ -127,6 +135,10 @@ const fileServer = () => {
       return json(404, { _tag: "FileNotFound", message: "Not found." });
     }
     if (step === undefined && request.method === "DELETE") {
+      const refusal = refused("delete");
+      if (refusal !== undefined) {
+        return refusal();
+      }
       upload.removed = true;
       return json(200, { _tag: "FileUploadRemoved", fileId: upload.fileId });
     }
@@ -138,7 +150,20 @@ const fileServer = () => {
       }
       return held(`piece:${String(number)}`, request, () => {
         upload.pieces.set(number, request.bytes ?? new Uint8Array(0));
-        return json(200, { _tag: "FilePieceStored", piece: number, kind: null });
+        // The kind the server reads from piece 1's bytes, here from the name.
+        const name = String(upload.body["name"]);
+        const kind = name.endsWith(".png") ? "png" : name.endsWith(".jpg") ? "jpeg" : null;
+        return json(200, { _tag: "FilePieceStored", piece: number, kind });
+      });
+    }
+    if (step === "preview" && request.method === "PUT") {
+      const refusal = refused("preview");
+      if (refusal !== undefined) {
+        return refusal();
+      }
+      return held("preview", request, () => {
+        upload.preview = request.bytes ?? new Uint8Array(0);
+        return json(200, { _tag: "FilePreviewStored", fileId: upload.fileId });
       });
     }
     if (step === "complete" && request.method === "POST") {
@@ -153,7 +178,7 @@ const fileServer = () => {
           kind: name.endsWith(".png") ? "png" : null,
           width: null,
           height: null,
-          hasPreview: false,
+          hasPreview: upload.preview !== undefined,
         },
       });
     }
@@ -183,12 +208,17 @@ const fileServer = () => {
   };
 };
 
+/** A phone that makes no preview of a picked image. */
+const noPreview = (): Promise<Uint8Array<ArrayBuffer> | null> => Promise.resolve(null);
+
 /** Picked files kept in memory, read a range at a time as the phone reads them. */
 const memoryFiles = () => {
   const contents = new Map<string, Uint8Array>();
   const reads: Array<{ readonly uri: string; readonly offset: number; readonly length: number }> =
     [];
   const discarded: Array<string> = [];
+  const previewsMade: Array<string> = [];
+  let previewAnswer: () => Promise<Uint8Array<ArrayBuffer> | null> = noPreview;
   const pick = (
     name: string,
     bytes: Uint8Array | string,
@@ -221,8 +251,23 @@ const memoryFiles = () => {
       discarded.push(uri);
       contents.delete(uri);
     },
+    makeImagePreview: (uri) => {
+      previewsMade.push(uri);
+      return previewAnswer();
+    },
   };
-  return { pick, platform, reads, contents, discarded };
+  return {
+    pick,
+    platform,
+    reads,
+    contents,
+    discarded,
+    previewsMade,
+    /** What the next previews made answer. */
+    answerPreviews: (answer: () => Promise<Uint8Array<ArrayBuffer> | null>) => {
+      previewAnswer = answer;
+    },
+  };
 };
 
 /** Downloads kept in memory, by place, with switches to hold one. */
@@ -231,6 +276,8 @@ const memoryTransfer = () => {
   const served = new Map<string, Uint8Array>();
   const asked: Array<{ readonly request: FileReadRequest; readonly place: DownloadPlace }> = [];
   const removed: Array<string> = [];
+  /** Sizes the file system says, by local address, in place of the bytes' own length. */
+  const sizes = new Map<string, number>();
   let wipes = 0;
   let holding = false;
   const held: Array<() => void> = [];
@@ -263,10 +310,12 @@ const memoryTransfer = () => {
       return Promise.resolve();
     },
     exists: (uri) => saved.has(uri),
+    size: (uri) => sizes.get(uri) ?? saved.get(uri)?.length ?? 0,
   };
   return {
     platform,
     saved,
+    sizes,
     served,
     asked,
     removed,
@@ -296,6 +345,12 @@ const pngHeader = (width: number, height: number) => {
   bytes[25] = 6;
   return bytes;
 };
+
+/** Waits past the eviction a landed read plans on a later task. */
+const afterEviction = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 5);
+  });
 
 /** Settles promises until `check` holds. */
 const until = async (check: () => boolean) => {
@@ -334,6 +389,44 @@ const setup = async (
 };
 
 const filesPath = `${generalPath}/files`;
+
+type Env = Awaited<ReturnType<typeof setup>>;
+
+const pickedPhoto = (env: Env, header = pngHeader(4032, 3024)) =>
+  env.memory.pick("photo.jpg", header, { isImage: true, width: 4032, height: 3024 });
+/** The file steps asked, by method and last path part, only piece 1 of the pieces. */
+const steps = (env: Env) =>
+  env
+    .fileRequests(`POST ${filesPath}`)
+    .concat(env.fileRequests(`PUT ${filesPath}`))
+    .toSorted((one, two) => env.requests.indexOf(one) - env.requests.indexOf(two))
+    .map(({ method, url }) => `${method} ${url.split("/").at(-1) ?? ""}`)
+    .filter((step) => !/^PUT \d+$/.test(step) || step === "PUT 1");
+
+/** The refusal of a send to an archived channel: a message "Not sent". */
+const archived = () => json(403, { _tag: "ChannelArchived", message: "Archived." });
+
+/** A large file with no picture, `mib` MiB as its message says. */
+const largeFileOf = (n: number, mib: number): MessageFile => ({
+  id: uuidOf(90 + n, 5),
+  name: `film-${String(n)}.mov`,
+  size: mib * 1024 * 1024,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+});
+
+/** A small picture with a saved preview. */
+const previewedOf = (n: number): MessageFile => ({
+  id: uuidOf(1000 + n, 5),
+  name: "photo.png",
+  size: 900,
+  kind: "png",
+  width: 64,
+  height: 36,
+  hasPreview: true,
+});
 
 const picked = (name: string, size: number): PickedFile => ({
   uri: `file:///p/${name}`,
@@ -517,6 +610,97 @@ describe("uploading in pieces", () => {
     expect(env.fileRequests(`DELETE ${filesPath}`).map(({ url }) => url)).toEqual([
       `${serverOrigin}${filesPath}/${uuidOf(1, 5)}`,
     ]);
+  });
+});
+
+describe("previews of uploaded images", () => {
+  it("stores a bounded preview of a photo before completing it", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    const preview = Uint8Array.from([0xff, 0xd8, 0xff, 1, 2, 3]);
+    env.memory.answerPreviews(() => Promise.resolve(preview));
+    const file = pickedPhoto(env);
+    await env.uploads.add(place, [file]);
+    await until(() => env.only().status === "ready");
+    expect(env.memory.previewsMade).toEqual([file.uri]);
+    expect(steps(env)).toEqual(["POST files", "PUT 1", "PUT preview", "POST complete"]);
+    expect(env.server.uploads.get(uuidOf(1, 5))?.preview).toEqual(preview);
+    expect(env.only().file?.hasPreview).toBe(true);
+  });
+
+  it("completes without a preview when none can be made or stored", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    env.memory.answerPreviews(() => Promise.reject(new Error("Could not decode.")));
+    await env.uploads.add(place, [pickedPhoto(env)]);
+    await until(() => env.only().status === "ready");
+    expect(env.fileRequests(`PUT ${filesPath}/${uuidOf(1, 5)}/preview`)).toEqual([]);
+    expect(env.only().file?.hasPreview).toBe(false);
+
+    // A preview the server refuses is not asked again; the file still completes.
+    env.uploads.remove(env.only().id);
+    env.memory.answerPreviews(() => Promise.resolve(Uint8Array.from([0xff, 0xd8, 0xff])));
+    env.server.refuseNext("preview", () =>
+      json(409, { _tag: "TooManyFileWrites", message: "Too many writes." }),
+    );
+    await env.uploads.add(place, [pickedPhoto(env)]);
+    await until(() => env.only().status === "ready");
+    expect(env.fileRequests(`PUT ${filesPath}/${uuidOf(2, 5)}/preview`)).toHaveLength(1);
+    expect(env.fileRequests(`POST ${filesPath}/${uuidOf(2, 5)}/complete`)).toHaveLength(1);
+  });
+
+  it("makes none for a file that is not an image kind, or one whose header says too large a picture", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    env.memory.answerPreviews(() => Promise.resolve(Uint8Array.from([0xff, 0xd8, 0xff])));
+    await env.uploads.add(place, [
+      env.memory.pick("photo.heic", pngHeader(400, 300), {
+        isImage: true,
+        width: 400,
+        height: 300,
+      }),
+      pickedPhoto(env, pngHeader(60_000, 60_000)),
+      env.memory.pick("notes.png", pngHeader(40, 30)),
+    ]);
+    await until(() => env.staged().every(({ status }) => status === "ready"));
+    expect(env.memory.previewsMade).toEqual([]);
+    expect(
+      env.fileRequests(`PUT ${filesPath}`).filter(({ url }) => url.endsWith("/preview")),
+    ).toEqual([]);
+  });
+
+  it("stops at once when the file is removed while its preview is stored", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    env.memory.answerPreviews(() => Promise.resolve(Uint8Array.from([0xff, 0xd8, 0xff])));
+    env.server.hold("preview");
+    await env.uploads.add(place, [pickedPhoto(env)]);
+    await until(() => env.fileRequests(`PUT ${filesPath}/${uuidOf(1, 5)}/preview`).length === 1);
+    const [request] = env.fileRequests(`PUT ${filesPath}/${uuidOf(1, 5)}/preview`);
+    env.uploads.remove(env.only().id);
+    expect(request?.signal?.aborted).toBe(true);
+    env.server.release("preview");
+    await settle();
+    expect(env.fileRequests(`POST ${filesPath}/${uuidOf(1, 5)}/complete`)).toEqual([]);
+    expect(env.fileRequests(`DELETE ${filesPath}`)).toHaveLength(1);
+  });
+
+  it("stops when the session ends while the preview is stored", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    env.memory.answerPreviews(() => Promise.resolve(Uint8Array.from([0xff, 0xd8, 0xff])));
+    env.server.refuseNext("preview", () =>
+      json(401, { _tag: "Unauthorized", message: "Sign in again." }),
+    );
+    await env.uploads.add(place, [pickedPhoto(env)]);
+    await until(() => env.only().status === "failed");
+    expect(env.sessionEnded).toEqual([adaInAcme.accountId]);
+    expect(env.fileRequests(`POST ${filesPath}/${uuidOf(1, 5)}/complete`)).toEqual([]);
   });
 });
 
@@ -721,6 +905,107 @@ describe("cleaning up uploads not sent", () => {
         "installationId"
       ],
     ).toBe(installationId);
+  });
+
+  it("removes nothing at sign-in when the queued messages cannot be read", async () => {
+    const real = await openCacheDb(nodeSqliteDriver(new DatabaseSync(":memory:")));
+    let locked = true;
+    const cache: typeof real = {
+      ...real,
+      listQueuedMessages: (accountId) =>
+        locked
+          ? Promise.reject(new Error("The cache is locked."))
+          : real.listQueuedMessages(accountId),
+    };
+    const env = await setup({ cache });
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    expect(env.fileRequests("POST /api/me/unsent-uploads/remove")).toEqual([]);
+    // Uploads still run; the removal is asked again at the account's next binding.
+    await env.uploads.add(place, [env.memory.pick("a.txt", "abc")]);
+    await until(() => env.only().status === "ready");
+    locked = false;
+    env.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+    await env.uploads.swept();
+    expect(env.fileRequests("POST /api/me/unsent-uploads/remove")).toHaveLength(1);
+  });
+
+  it("removes a discarded message's uploads with its own session, giving back their slots", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    await env.uploads.add(place, [env.memory.pick("a.txt", "abc"), env.memory.pick("b.txt", "de")]);
+    await until(() => env.staged().every(({ status }) => status === "ready"));
+    const taken = env.uploads.takeReady(place);
+    if (!taken.ok) {
+      throw new Error(taken.problem);
+    }
+    env.server.refuseNext("message", archived);
+    const queued = await env.queue.enqueue({
+      channelId: generalChannel.id,
+      text: "",
+      parentMessageId: null,
+      alsoInChannel: false,
+      files: taken.files,
+    });
+    if (!queued.ok) {
+      throw new Error(queued.problem);
+    }
+    taken.sent();
+    await until(() => env.queue.getSnapshot().entries[0]?.status === "failed");
+    expect(env.fileRequests(`DELETE ${filesPath}`)).toEqual([]);
+    await env.queue.discard(queued.value.clientMessageId);
+    await settle();
+    expect(env.queue.getSnapshot().entries).toEqual([]);
+    expect(
+      env
+        .fileRequests(`DELETE ${filesPath}`)
+        .map(({ url, headers }) => [url, headers["authorization"]]),
+    ).toEqual([
+      [`${serverOrigin}${filesPath}/${uuidOf(1, 5)}`, "Bearer ada-token"],
+      [`${serverOrigin}${filesPath}/${uuidOf(2, 5)}`, "Bearer ada-token"],
+    ]);
+    expect(await env.cache.listQueuedMessages(adaInAcme.accountId)).toEqual([]);
+
+    // A text-only message removes nothing; a removal with no answer is left to the next sweep.
+    env.server.refuseNext("message", archived);
+    const textOnly = await env.queue.enqueue({
+      channelId: generalChannel.id,
+      text: "Hello",
+      parentMessageId: null,
+      alsoInChannel: false,
+    });
+    if (!textOnly.ok) {
+      throw new Error(textOnly.problem);
+    }
+    await until(() => env.queue.getSnapshot().entries[0]?.status === "failed");
+    await env.queue.discard(textOnly.value.clientMessageId);
+    await settle();
+    expect(env.fileRequests(`DELETE ${filesPath}`)).toHaveLength(2);
+
+    await env.uploads.add(place, [env.memory.pick("c.txt", "abc")]);
+    await until(() => env.only().status === "ready");
+    const more = env.uploads.takeReady(place);
+    if (!more.ok) {
+      throw new Error(more.problem);
+    }
+    env.server.refuseNext("message", archived);
+    const offline = await env.queue.enqueue({
+      channelId: generalChannel.id,
+      text: "",
+      parentMessageId: null,
+      alsoInChannel: false,
+      files: more.files,
+    });
+    if (!offline.ok) {
+      throw new Error(offline.problem);
+    }
+    await until(() => env.queue.getSnapshot().entries[0]?.status === "failed");
+    env.server.refuseNext("delete", () => Promise.reject(new TypeError("Network request failed")));
+    await env.queue.discard(offline.value.clientMessageId);
+    await settle();
+    expect(env.queue.getSnapshot().entries).toEqual([]);
+    expect(env.fileRequests(`DELETE ${filesPath}`)).toHaveLength(3);
   });
 });
 
@@ -1061,6 +1346,112 @@ describe("keeping the phone's memory and cache small", () => {
     expect(claimedTooLarge({ width: null, height: null, size: 101 * 1024 * 1024 }, "preview")).toBe(
       false,
     );
+  });
+
+  it("keeps downloads within their byte budget, removing the least recently used from the disk", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    const [a, b, c] = [largeFileOf(1, 40), largeFileOf(2, 40), largeFileOf(3, 40)];
+    for (const file of [a, b, c]) {
+      env.transfer.served.set(`${serverOrigin}${filesPath}/${file.id}?media=1`, Uint8Array.of(1));
+    }
+    // The budget counts the size the file system says.
+    for (const file of [a, b, c]) {
+      env.transfer.sizes.set(
+        `file:///cache/zeke-files/${adaInAcme.accountId}/${acmeWorkspace.id}/${file.id}/${file.name}`,
+        file.size,
+      );
+    }
+    const download = async (file: MessageFile) => {
+      const read = await env.files.download(generalChannel.id, file);
+      if (!read.ok) {
+        throw new Error(read.problem);
+      }
+      return read.uri;
+    };
+    const aUri = await download(a);
+    const bUri = await download(b);
+    // Used again: `b` is now the least recently used.
+    await download(a);
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([]);
+    expect(3 * a.size).toBeGreaterThan(maxDownloadBytes);
+    const cUri = await download(c);
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([bUri]);
+    expect(env.transfer.saved.has(aUri)).toBe(true);
+    expect(env.transfer.saved.has(cUri)).toBe(true);
+    // An evicted file downloads again when asked.
+    const asked = env.transfer.asked.length;
+    await download(b);
+    expect(env.transfer.asked).toHaveLength(asked + 1);
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([bUri, aUri]);
+  });
+
+  it("never removes a file held on screen or open, and removes it once let go", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    const [a, b] = [largeFileOf(11, 60), largeFileOf(12, 60)];
+    for (const file of [a, b]) {
+      env.transfer.served.set(`${serverOrigin}${filesPath}/${file.id}?media=1`, Uint8Array.of(1));
+      env.transfer.sizes.set(
+        `file:///cache/zeke-files/${adaInAcme.accountId}/${acmeWorkspace.id}/${file.id}/${file.name}`,
+        file.size,
+      );
+    }
+    const first = await env.files.download(generalChannel.id, a);
+    if (!first.ok) {
+      throw new Error(first.problem);
+    }
+    const releaseA = env.files.hold(first.uri);
+    const second = await env.files.download(generalChannel.id, b);
+    if (!second.ok) {
+      throw new Error(second.problem);
+    }
+    // Held in the task the read answered: before the eviction it planned.
+    const releaseB = env.files.hold(second.uri);
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([]);
+    releaseA();
+    releaseA();
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([first.uri]);
+    releaseB();
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([first.uri]);
+  });
+
+  it(`keeps at most ${String(rememberedReads)} downloads, and removes a forgotten one from the disk`, async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    const uris: Array<string> = [];
+    for (let n = 0; n <= rememberedReads; n += 1) {
+      const file = previewedOf(n);
+      env.transfer.served.set(`${serverOrigin}${filesPath}/${file.id}/preview`, pngHeader(64, 36));
+      const read = await env.files.picture(generalChannel.id, file, "tile-preview");
+      if (!read.ok) {
+        throw new Error(read.problem);
+      }
+      uris.push(read.uri);
+    }
+    await afterEviction();
+    expect(env.transfer.removed).toEqual([uris[0]]);
+
+    // A picture that would not draw is forgotten and removed, unless it is still on screen.
+    const last = previewedOf(rememberedReads);
+    const release = env.files.hold(uris[rememberedReads] ?? "");
+    env.files.forget(last);
+    expect(env.transfer.removed).toEqual([uris[0]]);
+    release();
+    expect(env.transfer.removed).toEqual([uris[0], uris[rememberedReads]]);
+    const before = previewedOf(rememberedReads - 1);
+    env.files.forget(before);
+    expect(env.transfer.removed).toEqual([
+      uris[0],
+      uris[rememberedReads],
+      uris[rememberedReads - 1],
+    ]);
   });
 
   it("opens HTML and SVG in the share sheet, never in Quick Look's WebKit", () => {

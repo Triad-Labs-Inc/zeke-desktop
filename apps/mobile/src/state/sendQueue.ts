@@ -367,7 +367,13 @@ export const createSendQueue = (services: SendQueueServices) => {
       await flush();
     },
 
-    /** Gives up a message that is not on its way now. */
+    /**
+     * Gives up a message that is not on its way now, and removes its
+     * uploads on the server, with the session of the workspace it was
+     * written in, so they give back their open-upload slots. A removal
+     * that fails is left to the next sign-in's sweep, which no longer
+     * keeps them.
+     */
     discard: async (clientMessageId: string) => {
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
@@ -379,6 +385,14 @@ export const createSendQueue = (services: SendQueueServices) => {
         .cache()
         ?.removeQueuedMessage(bound.accountId, clientMessageId)
         .catch(() => undefined);
+      if (entry.workspaceId !== bound.workspaceId) {
+        return;
+      }
+      for (const file of entry.files) {
+        void services.api
+          .deleteUnsentUpload(bound.token, bound.workspaceId, entry.channelId, file.id)
+          .catch(() => undefined);
+      }
     },
 
     /** Tries what is in line now: after a reconnect, or when a screen opens. */

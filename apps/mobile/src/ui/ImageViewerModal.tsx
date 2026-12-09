@@ -64,16 +64,20 @@ export function ImageViewerModal({
 
   useEffect(() => {
     let current = true;
+    let release: (() => void) | null = null;
     const picture = latestFile.current;
     if (picture !== null && key !== null) {
       void files.picture(channelId, picture, "large").then((result) => {
         if (current) {
+          // Kept on the disk while shown and shared.
+          release = result.ok ? files.hold(result.uri) : null;
           setShown({ key, read: result });
         }
       });
     }
     return () => {
       current = false;
+      release?.();
     };
   }, [channelId, files, key]);
 
@@ -82,15 +86,21 @@ export function ImageViewerModal({
       return;
     }
     let uri: string | null = read.ok ? read.uri : null;
+    let release: (() => void) | null = null;
     if (uri === null) {
       // Too large to draw: the person asked, so the whole file comes down to share.
       setDownloading(key);
       const whole = await files.download(channelId, file);
-      setDownloading(null);
       uri = whole.ok ? whole.uri : null;
+      release = uri === null ? null : files.hold(uri);
+      setDownloading(null);
     }
-    const shared = uri !== null && (await shareDownloadedFile(uri));
-    setShareFailed(shared ? null : key);
+    try {
+      const shared = uri !== null && (await shareDownloadedFile(uri));
+      setShareFailed(shared ? null : key);
+    } finally {
+      release?.();
+    }
   };
 
   const canShare = read !== null && (read.ok || read.tooLarge === true) && !isDownloading;

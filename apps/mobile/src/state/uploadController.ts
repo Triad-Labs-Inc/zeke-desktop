@@ -1,9 +1,13 @@
+import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
 import {
+  canDecodeForPreview,
   executableSniffLength,
+  type FileKind,
   maxFilesPerMessage,
   maxImageSide,
   pieceLengthOf,
   piecesOf,
+  previewSourceMaxSize,
 } from "@zeke/shared/messageFileRules";
 import type { ApiClient, ApiFailure } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
@@ -37,6 +41,11 @@ import {
  *   with its token). A file picked after its box closed is never added.
  * - The picker's copy of a file is deleted once it is no longer needed:
  *   the file removed, refused, or its message queued.
+ * - An image the server read as one of its kinds, within the bounds the
+ *   desktop app decodes (`previewSourceMaxSize`, `canDecodeForPreview` by
+ *   its own header), gets a small preview stored before it completes, so
+ *   a full-size phone photo shows as a picture on every app. A preview
+ *   that cannot be made or stored leaves the file to complete without one.
  * - A file the server no longer holds at a step (`FileNotFound`,
  *   `FileNotReady`, `TooManyFileWrites`) starts over once by itself; a
  *   lost connection pauses it until the room connects again; any other
@@ -45,7 +54,8 @@ import {
  *   account), before any upload starts, it asks the server to remove
  *   every unsent upload this installation started for the person but
  *   those its queued messages still need: what a crash or a force-quit
- *   left behind.
+ *   left behind. Only a queue read from the cache says what is safe to
+ *   remove: with no cache, or a read that fails, nothing is removed.
  *
  * Nothing here logs a name, an id or a byte.
  */
@@ -101,6 +111,12 @@ export interface UploadPlatform {
    * file outside the app's cache. Never throws.
    */
   readonly discardPicked: (uri: string) => void;
+  /**
+   * A JPEG preview of the image at `uri`, its longest side at most
+   * `previewLongestSide` and at most `filePreviewMaxSize` bytes, or `null`
+   * when none can be made under the cap. Leaves no file behind.
+   */
+  readonly makeImagePreview: (uri: string) => Promise<Uint8Array<ArrayBuffer> | null>;
 }
 
 export interface UploadServices {
@@ -174,12 +190,32 @@ interface UploadProgress {
   running: boolean;
   /** Paused by a lost connection: tried again when the room connects. */
   waitingForNetwork: boolean;
+  /** The kind the server read from piece 1: only an image kind takes a preview. */
+  kind: FileKind | null;
+  /** Whether this upload's preview was stored, or given up for good. */
+  previewSettled: boolean;
 }
 
 const samePlace = (upload: StagedUpload, place: UploadPlace) =>
   upload.channelId === place.channelId && upload.parentMessageId === place.parentMessageId;
 
 const placeKey = (place: UploadPlace) => `${place.channelId} ${place.parentMessageId ?? ""}`;
+
+/** The queued messages' file ids, or `null` when the queue cannot be read: then nothing is safe to remove. */
+const queuedFileIds = async (
+  cache: CacheDb | null,
+  accountId: string,
+): Promise<ReadonlyArray<string> | null> => {
+  if (cache === null) {
+    return null;
+  }
+  try {
+    const queued = await cache.listQueuedMessages(accountId);
+    return [...new Set(queued.flatMap((entry) => entry.files.map(({ id }) => id)))];
+  } catch {
+    return null;
+  }
+};
 
 export const createUploadController = (services: UploadServices) => {
   const { api } = services;
@@ -335,7 +371,14 @@ export const createUploadController = (services: UploadServices) => {
             change(id, { status: "failed", problem: "Upload failed.", canRetry: true });
             return;
           }
-          Object.assign(entry, { fileId, pieceSize, pieces, piecesStored: 0 });
+          Object.assign(entry, {
+            fileId,
+            pieceSize,
+            pieces,
+            piecesStored: 0,
+            kind: null,
+            previewSettled: false,
+          });
           change(id, { stored: 0 });
         }
         const fileId = entry.fileId;
@@ -382,7 +425,26 @@ export const createUploadController = (services: UploadServices) => {
             break;
           }
           entry.piecesStored = piece;
+          if (piece === 1) {
+            entry.kind = stored.value.kind;
+          }
           change(id, { stored: Math.min(upload.size, piece * entry.pieceSize) });
+        }
+        if (failure === null && !entry.previewSettled) {
+          const preview = await storePreview(upload, entry, bound, fileId, alive);
+          if (preview === "stopped") {
+            return;
+          }
+          if (preview !== "stored" && preview !== "skipped") {
+            if (preview.kind === "unauthorized") {
+              failWith(id, entry, preview, bound);
+              return;
+            }
+            // Refused (`TooManyFileWrites`, not taken): the file completes without one.
+            if (preview.kind === "refused") {
+              entry.previewSettled = true;
+            }
+          }
         }
         if (failure === null) {
           const controller = new AbortController();
@@ -414,7 +476,12 @@ export const createUploadController = (services: UploadServices) => {
           // The server no longer takes this upload: one new start, the old one removed.
           restarted = true;
           deleteOnServer(bound, upload.channelId, fileId);
-          Object.assign(entry, { fileId: null, piecesStored: 0 });
+          Object.assign(entry, {
+            fileId: null,
+            piecesStored: 0,
+            kind: null,
+            previewSettled: false,
+          });
           continue;
         }
         failWith(id, entry, failure, bound);
@@ -423,6 +490,65 @@ export const createUploadController = (services: UploadServices) => {
     } finally {
       entry.running = false;
     }
+  };
+
+  /**
+   * Makes and stores the preview of an image upload whose pieces are all
+   * stored, before it completes: `skipped` when it takes none or none
+   * could be made, `stopped` when the upload was removed or switched
+   * meanwhile, or the failure of the store.
+   */
+  const storePreview = async (
+    upload: StagedUpload,
+    entry: UploadProgress,
+    bound: WorkspaceBinding,
+    fileId: string,
+    alive: () => boolean,
+  ): Promise<"stored" | "skipped" | "stopped" | ApiFailure> => {
+    if (!upload.isImage || entry.kind === null || upload.size > previewSourceMaxSize) {
+      entry.previewSettled = true;
+      return "skipped";
+    }
+    let bytes: Uint8Array<ArrayBuffer> | null;
+    try {
+      // Only an image whose own header says a size the desktop app would decode.
+      const head = await services.platform.readBytes(
+        upload.uri,
+        0,
+        Math.min(upload.size, imageHeaderBytes),
+      );
+      bytes = canDecodeForPreview(imageSizeOf(head))
+        ? await services.platform.makeImagePreview(upload.uri)
+        : null;
+    } catch {
+      bytes = null;
+    }
+    if (!alive()) {
+      return "stopped";
+    }
+    if (bytes === null || bytes.length === 0) {
+      entry.previewSettled = true;
+      return "skipped";
+    }
+    const controller = new AbortController();
+    entry.abort = controller;
+    const stored = await api.putFilePreview(
+      bound.token,
+      bound.workspaceId,
+      upload.channelId,
+      fileId,
+      bytes,
+      controller.signal,
+    );
+    entry.abort = null;
+    if (!alive()) {
+      return "stopped";
+    }
+    if (!stored.ok) {
+      return stored.error;
+    }
+    entry.previewSettled = true;
+    return "stored";
   };
 
   /** Uploads running now: a dropped upload's run no longer counts, even before it ends. */
@@ -462,13 +588,18 @@ export const createUploadController = (services: UploadServices) => {
    * Asks the server to remove this installation's unsent uploads but the
    * ones the account's queued messages still need; again while it says
    * some remain, at most {@link unsentRemovalMaxCalls} times. Never with
-   * more to keep than the server keeps: the daily sweep does it then.
+   * more to keep than the server keeps, nor without a queue read from the
+   * cache: the daily sweep does it then.
    */
   const sweep = async (bound: WorkspaceBinding) => {
-    const cache = services.cache();
-    const queued =
-      cache === null ? [] : await cache.listQueuedMessages(bound.accountId).catch(() => []);
-    const keep = [...new Set(queued.flatMap((entry) => entry.files.map(({ id }) => id)))];
+    const keep = await queuedFileIds(services.cache(), bound.accountId);
+    if (keep === null) {
+      if (sweptAccountId === bound.accountId) {
+        // Asked again at the account's next binding.
+        sweptAccountId = null;
+      }
+      return;
+    }
     if (keep.length > maxKeptUploads) {
       return;
     }
@@ -631,6 +762,8 @@ export const createUploadController = (services: UploadServices) => {
           abort: null,
           running: false,
           waitingForNetwork: false,
+          kind: null,
+          previewSettled: false,
         });
       }
       publish([...snapshot.uploads, ...added]);
