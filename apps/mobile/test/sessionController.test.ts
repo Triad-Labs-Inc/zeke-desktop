@@ -14,6 +14,7 @@ import {
   bram,
   designWorkspace,
   fakeFetch,
+  inertLive,
   json,
   memoryStorage,
   nodeCrypto,
@@ -189,6 +190,7 @@ const setup = async (
         };
       },
     },
+    live: inertLive(),
     now: () => 1_000_000,
   });
   await controller.start();
@@ -202,6 +204,31 @@ const setup = async (
 };
 
 describe("session controller", () => {
+  it("keeps the appearance on the phone across launches", async () => {
+    const database = new DatabaseSync(":memory:");
+    const first = await setup({ database });
+    expect(first.controller.getSnapshot().appearance).toBe("system");
+    await first.controller.setAppearance("dark");
+    expect(first.controller.getSnapshot().appearance).toBe("dark");
+    const again = await setup({ database });
+    expect(again.controller.getSnapshot().appearance).toBe("dark");
+  });
+
+  it("binds the workspace the person is in, and lets go of it on sign out", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const { controller } = await setup({ server });
+    expect(controller.workspace.getSnapshot().status).toBe("idle");
+    await controller.signInWithGoogle();
+    expect(controller.workspace.getSnapshot()).toMatchObject({
+      accountId: ada.id,
+      workspaceId: acmeWorkspace.id,
+    });
+    expect(JSON.stringify(controller.workspace.getSnapshot())).not.toContain("session-1");
+    await controller.signOut();
+    expect(controller.workspace.getSnapshot()).toMatchObject({ status: "idle", accountId: null });
+  });
+
   it("starts signed out on a new phone", async () => {
     const { controller, destination } = await setup();
     expect(controller.getSnapshot().phase).toBe("signed-out");
@@ -492,6 +519,7 @@ describe("session controller", () => {
       crypto: nodeCrypto,
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      live: inertLive(),
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -556,6 +584,7 @@ describe("session controller", () => {
       crypto: nodeCrypto,
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      live: inertLive(),
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -676,6 +705,7 @@ describe("session controller", () => {
       crypto: nodeCrypto,
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      live: inertLive(),
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -785,6 +815,7 @@ describe("session controller", () => {
       crypto: nodeCrypto,
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      live: inertLive(),
       now: () => 1_700_000_000_000,
     });
     await controller.start();

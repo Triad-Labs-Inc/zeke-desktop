@@ -37,6 +37,12 @@ const refusalSentence = (failure: Extract<ApiFailure, { kind: "refused" }>): str
       return "That name can't be used for a workspace. Try another.";
     case "WorkspaceActionNotAllowed":
       return failure.message ?? "Your role in this workspace can't do that.";
+    case "WorkspaceNotFound":
+      return "You're no longer in this workspace.";
+    case "ChannelNotFound":
+      return "That conversation isn't available any more.";
+    case "MemberNotFound":
+      return "Someone you picked is no longer in this workspace.";
     default:
       return "Zeke couldn't do that. Try again.";
   }

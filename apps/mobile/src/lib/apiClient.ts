@@ -5,16 +5,32 @@ import { readInviteCode } from "./deepLinks.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 import {
   type AcceptedInvite,
+  type ChannelFavoriteSaved,
+  type ChannelList,
+  type ChannelSequences,
+  type ConversationCandidateList,
   type CurrentUser,
+  type FoundConversation,
   isRecord,
   type InvitePreview,
+  type MemberList,
   type NewSession,
+  type OpenedConversation,
   readAcceptedInvite,
+  readChannelFavoriteSaved,
+  readChannelList,
+  readChannelSequences,
+  readConversationCandidateList,
   readCurrentUser,
+  readFoundConversation,
   readInvitePreview,
+  readMemberList,
   readNewSession,
+  readOpenedConversation,
+  readTagOnly,
   readWorkspace,
   readWorkspaceList,
+  type TagOnly,
   type Workspace,
   type WorkspaceList,
 } from "./wire.ts";
@@ -39,6 +55,12 @@ import {
  * Nothing here logs a token, a code or a body.
  */
 
+/** `workspacePath` in `Workspaces.ts`: each id percent-encoded into its own segment. */
+const workspacePath = (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}`;
+
+const channelPath = (workspaceId: string, channelId: string) =>
+  `${workspacePath(workspaceId)}/channels/${encodeURIComponent(channelId)}`;
+
 /** The server paths of `@zeke/shared` this file calls, from Effect-free modules or copied with their source named. */
 export const apiPaths = {
   /** `currentUserPath` in `CurrentUser.ts`. */
@@ -51,7 +73,39 @@ export const apiPaths = {
   acceptInvite: "/api/invites/accept",
   codeExchange: desktopCodeExchangePath,
   signOut: signOutPath,
+  /** `workspaceChannelsPath` in `Channels.ts`. */
+  channels: (workspaceId: string) => `${workspacePath(workspaceId)}/channels`,
+  /** `channelSequencesPath` in `Messages.ts`, without positions. */
+  channelSequences: (workspaceId: string) => `${workspacePath(workspaceId)}/channel-sequences`,
+  /** `channelFavoritePath` in `Channels.ts`. */
+  channelFavorite: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/favorite`,
+  /** `workspaceMembersPath` in `WorkspaceMembers.ts`. */
+  members: (workspaceId: string) => `${workspacePath(workspaceId)}/members`,
+  /** `conversationCandidatesPath` in `Conversations.ts`. */
+  conversationCandidates: (workspaceId: string) =>
+    `${workspacePath(workspaceId)}/conversation-candidates`,
+  /** `conversationsPath` in `Conversations.ts`. */
+  conversations: (workspaceId: string) => `${workspacePath(workspaceId)}/conversations`,
+  /** `findConversationPath` in `Conversations.ts`. */
+  findConversation: (workspaceId: string) => `${workspacePath(workspaceId)}/conversations/find`,
+  /** `hideConversationPath` in `Conversations.ts`. */
+  hideConversation: (workspaceId: string, channelId: string) =>
+    `${workspacePath(workspaceId)}/conversations/${encodeURIComponent(channelId)}/hide`,
+  /** `liveSocketPath` in `Live.ts`. */
+  liveSocket: (workspaceId: string) => `${workspacePath(workspaceId)}/live`,
+  /** `liveCheckPath` in `Live.ts`. */
+  liveCheck: (workspaceId: string) => `${workspacePath(workspaceId)}/live/check`,
 } as const;
+
+/**
+ * `liveSocketUrl` in `Live.ts`: the workspace's WebSocket address on the
+ * same host, `wss:` for `https:` and `ws:` for `http:`. Written on the
+ * text, since React Native's `URL` cannot change a protocol; the origin is
+ * one `serverOriginProblem` accepted, so it has no path.
+ */
+export const liveSocketUrl = (serverOrigin: string, workspaceId: string) =>
+  `${serverOrigin.replace(/^http/, "ws")}${apiPaths.liveSocket(workspaceId)}`;
 
 export type ApiFailure =
   /** The token is unknown, expired or signed out: sign in again. */
@@ -137,6 +191,18 @@ const workspaceRefusals: ReadonlyArray<RefusalTag> = [
   "InvalidWorkspaceRequest",
 ];
 
+/**
+ * The refusals of a route about one workspace's channels, people or live
+ * room: also a workspace the person is no longer in, a channel they can no
+ * longer see, and a person no longer in the workspace.
+ */
+const workspaceItemRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceRefusals,
+  "WorkspaceNotFound",
+  "ChannelNotFound",
+  "MemberNotFound",
+];
+
 /** What an invite route can refuse: a dead code, or a body the server could not read. */
 const inviteRefusals: ReadonlyArray<RefusalTag> = ["InviteNotFound", "InvalidWorkspaceRequest"];
 
@@ -159,7 +225,7 @@ const isTransient = (result: ApiResult<Answer>) =>
   result.value.status === 504;
 
 interface RequestSpec {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PUT";
   readonly path: string;
   readonly token?: string;
   /** JSON text; a `POST` without one still says `content-type: application/json`. */
@@ -363,6 +429,113 @@ export const createApiClient = (options: ApiClientOptions) => {
      */
     acceptInvite: (token: string, code: string): Promise<ApiResult<AcceptedInvite>> =>
       callWithInviteCode(apiPaths.acceptInvite, code, token, readAcceptedInvite),
+
+    /** The person's channels and the conversations of their lists. */
+    listChannels: (token: string, workspaceId: string): Promise<ApiResult<ChannelList>> =>
+      call(
+        { method: "GET", path: apiPaths.channels(workspaceId), token },
+        workspaceItemRefusals,
+        readChannelList,
+      ),
+
+    /** Each channel's latest sequence and the person's read state: the one place unread counts come from. */
+    listChannelSequences: (
+      token: string,
+      workspaceId: string,
+    ): Promise<ApiResult<ChannelSequences>> =>
+      call(
+        { method: "GET", path: apiPaths.channelSequences(workspaceId), token },
+        workspaceItemRefusals,
+        readChannelSequences,
+      ),
+
+    listMembers: (token: string, workspaceId: string): Promise<ApiResult<MemberList>> =>
+      call(
+        { method: "GET", path: apiPaths.members(workspaceId), token },
+        workspaceItemRefusals,
+        readMemberList,
+      ),
+
+    listConversationCandidates: (
+      token: string,
+      workspaceId: string,
+    ): Promise<ApiResult<ConversationCandidateList>> =>
+      call(
+        { method: "GET", path: apiPaths.conversationCandidates(workspaceId), token },
+        workspaceItemRefusals,
+        readConversationCandidateList,
+      ),
+
+    /** The conversation of the person and `userIds` (the others only), without starting one. */
+    findConversation: (
+      token: string,
+      workspaceId: string,
+      userIds: ReadonlyArray<string>,
+    ): Promise<ApiResult<FoundConversation>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.findConversation(workspaceId),
+          token,
+          body: JSON.stringify({ userIds }),
+        },
+        workspaceItemRefusals,
+        readFoundConversation,
+      ),
+
+    /** Starts the conversation of the person and `userIds`, or opens the one they have. */
+    startConversation: (
+      token: string,
+      workspaceId: string,
+      userIds: ReadonlyArray<string>,
+    ): Promise<ApiResult<OpenedConversation>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.conversations(workspaceId),
+          token,
+          body: JSON.stringify({ userIds }),
+        },
+        workspaceItemRefusals,
+        readOpenedConversation,
+      ),
+
+    /** Hides a conversation from Home until its next message. */
+    hideConversation: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Promise<ApiResult<TagOnly<"ConversationHidden">>> =>
+      call(
+        { method: "POST", path: apiPaths.hideConversation(workspaceId, channelId), token },
+        workspaceItemRefusals,
+        readTagOnly("ConversationHidden"),
+      ),
+
+    setChannelFavorite: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      favorite: boolean,
+    ): Promise<ApiResult<ChannelFavoriteSaved>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.channelFavorite(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ favorite }),
+        },
+        workspaceItemRefusals,
+        readChannelFavoriteSaved,
+      ),
+
+    /** The regular check that keeps a live connection (`liveCheckPath`). */
+    checkLive: (token: string, workspaceId: string): Promise<ApiResult<TagOnly<"LiveChecked">>> =>
+      call(
+        { method: "POST", path: apiPaths.liveCheck(workspaceId), token },
+        workspaceItemRefusals,
+        readTagOnly("LiveChecked"),
+      ),
   };
 };
 

@@ -249,4 +249,55 @@ describe("apiClient", () => {
       origin: "zeke-mobile:/",
     });
   });
+
+  it("hides a conversation and checks the live room with a JSON content type and no body", async () => {
+    const { api, requests } = clientWith(({ url }) =>
+      json(200, { _tag: url.endsWith("/hide") ? "ConversationHidden" : "LiveChecked" }),
+    );
+    const channelId = "0a5b6c7d-8e9f-4a0b-8c1d-4e5f6a7b8c9d";
+    expect(await api.hideConversation("t", acmeWorkspace.id, channelId)).toEqual({
+      ok: true,
+      value: { _tag: "ConversationHidden" },
+    });
+    expect(await api.checkLive("t", acmeWorkspace.id)).toEqual({
+      ok: true,
+      value: { _tag: "LiveChecked" },
+    });
+    expect(requests.map(({ method, url, body }) => ({ method, url, body }))).toEqual([
+      {
+        method: "POST",
+        url: `https://work.zeke.so/api/workspaces/${acmeWorkspace.id}/conversations/${channelId}/hide`,
+        body: undefined,
+      },
+      {
+        method: "POST",
+        url: `https://work.zeke.so/api/workspaces/${acmeWorkspace.id}/live/check`,
+        body: undefined,
+      },
+    ]);
+    for (const request of requests) {
+      expect(request.headers).toMatchObject({
+        authorization: "Bearer t",
+        "content-type": "application/json",
+      });
+    }
+  });
+
+  it("stars with a PUT and reads a workspace that is gone as its own refusal", async () => {
+    const channelId = "6c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
+    const { api, requests } = clientWith(({ method }) =>
+      method === "PUT"
+        ? json(200, { _tag: "ChannelFavoriteSaved", channelId, favorite: true })
+        : json(404, { _tag: "WorkspaceNotFound", message: "No such workspace." }),
+    );
+    expect(await api.setChannelFavorite("t", acmeWorkspace.id, channelId, true)).toEqual({
+      ok: true,
+      value: { _tag: "ChannelFavoriteSaved", channelId, favorite: true },
+    });
+    expect(requests[0]).toMatchObject({ method: "PUT", body: JSON.stringify({ favorite: true }) });
+    expect(await api.listChannels("t", acmeWorkspace.id)).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "WorkspaceNotFound", status: 404 },
+    });
+  });
 });

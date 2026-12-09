@@ -1,6 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { cacheMigrations, type CachedChannel, metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
+import {
+  cacheMigrations,
+  type CachedChannel,
+  deviceMetaKeys,
+  metaKeys,
+  openCacheDb,
+} from "../src/lib/cacheDb.ts";
 import { nodeSqliteDriver } from "./fakes.ts";
 
 const place = { accountId: "ada", workspaceId: "w1", channelId: "c1" };
@@ -16,6 +22,10 @@ const channel = (id: string, overrides: Partial<CachedChannel> = {}): CachedChan
   isSlackLinked: false,
   isExternal: false,
   notify: null,
+  payload: null,
+  latestSequence: 0,
+  lastReadSequence: null,
+  isHidden: false,
   ...overrides,
 });
 
@@ -74,7 +84,15 @@ describe("cacheDb", () => {
       isFavorite: true,
       notify: "mentions",
     });
-    const dm = channel("dm-bram", { kind: "dm", isSlackLinked: true, isExternal: true });
+    const dm = channel("dm-bram", {
+      kind: "dm",
+      isSlackLinked: true,
+      isExternal: true,
+      payload: JSON.stringify({ _tag: "Conversation" }),
+      latestSequence: 12,
+      lastReadSequence: 9,
+      isHidden: true,
+    });
     await cache.replaceChannels("ada", "w1", [general, dm]);
     expect(await cache.listChannels("ada", "w1")).toEqual([general, dm]);
     expect(await cache.listChannels("ada", "w2")).toEqual([]);
@@ -180,6 +198,40 @@ describe("cacheDb", () => {
     expect(await cache.listQueuedMessages("bram")).toEqual([]);
   });
 
+  it("upgrades a version 1 file in place, keeping its rows", async () => {
+    const database = new DatabaseSync(":memory:");
+    const [first] = cacheMigrations;
+    database.exec(`${first ?? ""}; PRAGMA user_version = 1;`);
+    database.exec(
+      `INSERT INTO channels (account_id, workspace_id, channel_id, position, kind, name)
+       VALUES ('ada', 'w1', 'c1', 0, 'channel', 'general')`,
+    );
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    expect(await cache.schemaVersion()).toBe(cacheMigrations.length);
+    expect(await cache.listChannels("ada", "w1")).toEqual([channel("c1", { name: "general" })]);
+  });
+
+  it("keeps a workspace's people per account, in the server's order", async () => {
+    const cache = await openCacheDb(nodeSqliteDriver());
+    const grace = { userId: "grace", payload: JSON.stringify({ name: "Grace" }) };
+    const bram = { userId: "bram", payload: JSON.stringify({ name: "Bram" }) };
+    await cache.replaceMembers("ada", "w1", [grace, bram]);
+    expect(await cache.listMembers("ada", "w1")).toEqual([grace, bram]);
+    expect(await cache.listMembers("bram", "w1")).toEqual([]);
+    await cache.replaceMembers("ada", "w1", [bram]);
+    expect(await cache.listMembers("ada", "w1")).toEqual([bram]);
+  });
+
+  it("keeps the phone's own settings apart from every account", async () => {
+    const database = new DatabaseSync(":memory:");
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    expect(await cache.getDeviceMeta(deviceMetaKeys.appearance)).toBeUndefined();
+    await cache.setDeviceMeta(deviceMetaKeys.appearance, "dark");
+    await cache.setDeviceMeta(deviceMetaKeys.appearance, "light");
+    await cache.clearAccountData("ada");
+    expect(await cache.getDeviceMeta(deviceMetaKeys.appearance)).toBe("light");
+  });
+
   it("keeps meta values per account", async () => {
     const cache = await openCacheDb(nodeSqliteDriver());
     await cache.setMeta("ada", metaKeys.lastWorkspaceId, "w1");
@@ -199,6 +251,7 @@ describe("cacheDb", () => {
         { id: "w1", name: "Acme", role: "member", iconVersion: null },
       ]);
       await cache.replaceChannels(accountId, "w1", [channel("c1")]);
+      await cache.replaceMembers(accountId, "w1", [{ userId: "u1", payload: "{}" }]);
       await cache.saveMessages(own, [message(1, 100)]);
       await cache.saveDraft({ ...own, parentMessageId: null }, "draft", 1);
       await cache.enqueueMessage(accountId, {
@@ -216,6 +269,7 @@ describe("cacheDb", () => {
     for (const table of [
       "workspaces",
       "channels",
+      "members",
       "messages",
       "drafts",
       "offline_queue",

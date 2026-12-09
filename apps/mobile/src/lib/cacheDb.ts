@@ -113,6 +113,30 @@ export const cacheMigrations: ReadonlyArray<string> = [
     PRIMARY KEY (account_id, key)
   ) WITHOUT ROWID;
   `,
+  // The workspace shell: each row's whole server object (a `Channel` or a
+  // `Conversation`) and read state, so Home and DMs draw from the cache
+  // alone; the workspace's people; and the phone's own settings, which
+  // belong to no account.
+  `
+  ALTER TABLE channels ADD COLUMN payload TEXT;
+  ALTER TABLE channels ADD COLUMN latest_sequence INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE channels ADD COLUMN last_read_sequence INTEGER;
+  ALTER TABLE channels ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE members (
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (account_id, workspace_id, user_id)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE device_meta (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+  ) WITHOUT ROWID;
+  `,
 ];
 
 export interface CachedWorkspace {
@@ -136,6 +160,18 @@ export interface CachedChannel {
   readonly isExternal: boolean;
   /** The channel's notification setting, as the server names it, or `null` for the default. */
   readonly notify: string | null;
+  /** The server's `Channel` or `Conversation` as JSON text, or `null` for a row from before it was kept. */
+  readonly payload: string | null;
+  readonly latestSequence: number;
+  readonly lastReadSequence: number | null;
+  /** A conversation the person hid from Home, kept for the DMs list. */
+  readonly isHidden: boolean;
+}
+
+export interface CachedMember {
+  readonly userId: string;
+  /** The server's `Member` as JSON text. */
+  readonly payload: string;
 }
 
 export interface CachedMessage {
@@ -235,7 +271,15 @@ const readMessage = (row: SqlRow): CachedMessage => ({
 });
 
 /** The tables `clearAccountData` empties of an account's rows. */
-const accountTables = ["workspaces", "channels", "messages", "drafts", "offline_queue", "kv_meta"];
+const accountTables = [
+  "workspaces",
+  "channels",
+  "members",
+  "messages",
+  "drafts",
+  "offline_queue",
+  "kv_meta",
+];
 
 /**
  * Opens the cache on `driver`: brings the schema up to date, then answers
@@ -339,7 +383,8 @@ export const openCacheDb = async (driver: SqliteDriver) => {
     ): Promise<ReadonlyArray<CachedChannel>> => {
       const rows = await driver.all(
         `SELECT channel_id, kind, name, topic, unread_count, mention_count, is_favorite,
-                is_slack_linked, is_external, notify
+                is_slack_linked, is_external, notify, payload, latest_sequence,
+                last_read_sequence, is_hidden
          FROM channels WHERE account_id = ? AND workspace_id = ? ORDER BY position`,
         [accountId, workspaceId],
       );
@@ -354,6 +399,10 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         isSlackLinked: integer(row, "is_slack_linked") === 1,
         isExternal: integer(row, "is_external") === 1,
         notify: textOrNull(row, "notify"),
+        payload: textOrNull(row, "payload"),
+        latestSequence: integer(row, "latest_sequence"),
+        lastReadSequence: integerOrNull(row, "last_read_sequence"),
+        isHidden: integer(row, "is_hidden") === 1,
       }));
     },
 
@@ -371,8 +420,9 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         for (const [position, channel] of channels.entries()) {
           await driver.run(
             `INSERT INTO channels (account_id, workspace_id, channel_id, position, kind, name,
-               topic, unread_count, mention_count, is_favorite, is_slack_linked, is_external, notify)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               topic, unread_count, mention_count, is_favorite, is_slack_linked, is_external, notify,
+               payload, latest_sequence, last_read_sequence, is_hidden)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               accountId,
               workspaceId,
@@ -387,7 +437,44 @@ export const openCacheDb = async (driver: SqliteDriver) => {
               flag(channel.isSlackLinked),
               flag(channel.isExternal),
               channel.notify,
+              channel.payload,
+              channel.latestSequence,
+              channel.lastReadSequence,
+              flag(channel.isHidden),
             ],
+          );
+        }
+      }),
+
+    /** A workspace's people in the server's order. */
+    listMembers: async (
+      accountId: string,
+      workspaceId: string,
+    ): Promise<ReadonlyArray<CachedMember>> => {
+      const rows = await driver.all(
+        `SELECT user_id, payload FROM members
+         WHERE account_id = ? AND workspace_id = ? ORDER BY position`,
+        [accountId, workspaceId],
+      );
+      return rows.map((row) => ({ userId: text(row, "user_id"), payload: text(row, "payload") }));
+    },
+
+    /** Replaces a workspace's people with `members`, in their order. */
+    replaceMembers: (
+      accountId: string,
+      workspaceId: string,
+      members: ReadonlyArray<CachedMember>,
+    ) =>
+      transaction(async () => {
+        await driver.run("DELETE FROM members WHERE account_id = ? AND workspace_id = ?", [
+          accountId,
+          workspaceId,
+        ]);
+        for (const [position, member] of members.entries()) {
+          await driver.run(
+            `INSERT INTO members (account_id, workspace_id, user_id, position, payload)
+             VALUES (?, ?, ?, ?, ?)`,
+            [accountId, workspaceId, member.userId, position, member.payload],
           );
         }
       }),
@@ -590,6 +677,20 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       await write("DELETE FROM kv_meta WHERE account_id = ? AND key = ?", [accountId, key]);
     },
 
+    /** One of the phone's own settings (`deviceMetaKeys`), kept whoever is signed in. */
+    getDeviceMeta: async (key: string): Promise<string | undefined> => {
+      const [row] = await driver.all("SELECT value FROM device_meta WHERE key = ?", [key]);
+      return row === undefined ? undefined : text(row, "value");
+    },
+
+    setDeviceMeta: async (key: string, value: string): Promise<void> => {
+      await write(
+        `INSERT INTO device_meta (key, value) VALUES (?, ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        [key, value],
+      );
+    },
+
     /** Drops every row of the account, for signing out: nothing of it stays on the phone. */
     clearAccountData: (accountId: string) =>
       transaction(async () => {
@@ -603,6 +704,12 @@ export const openCacheDb = async (driver: SqliteDriver) => {
 };
 
 export type CacheDb = Awaited<ReturnType<typeof openCacheDb>>;
+
+/** `device_meta` keys: the phone's settings, never anything about an account. */
+export const deviceMetaKeys = {
+  /** The appearance chosen in the You tab: `system`, `light` or `dark`. */
+  appearance: "appearance",
+} as const;
 
 /** `kv_meta` keys. */
 export const metaKeys = {

@@ -3,11 +3,13 @@ import { createApiClient } from "../lib/apiClient.ts";
 import { createAuthStore } from "../lib/authStore.ts";
 import { openCacheDb } from "../lib/cacheDb.ts";
 import type { SessionServices } from "../state/sessionController.ts";
+import { reactNativeAppActivity } from "./appActivity.ts";
 import { appConfig } from "./appConfig.ts";
 import { openAuthSession } from "./browserAuth.ts";
 import { expoCrypto } from "./expoCrypto.ts";
 import { expoSecureStorage } from "./expoSecureStorage.ts";
 import { openExpoSqliteDriver } from "./expoSqliteDriver.ts";
+import { openMobileWebSocket } from "./mobileWebSocket.ts";
 
 /** The phone's services for the session controller. */
 export const createAppServices = (): SessionServices => ({
@@ -27,6 +29,15 @@ export const createAppServices = (): SessionServices => ({
       const subscription = Linking.addEventListener("url", ({ url }) => onUrl(url));
       return () => subscription.remove();
     },
+  },
+  live: {
+    openSocket: openMobileWebSocket,
+    appActivity: reactNativeAppActivity,
+    setTimer: (callback, ms) => {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
+    random: Math.random,
   },
   now: Date.now,
 });

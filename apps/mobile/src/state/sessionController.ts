@@ -1,9 +1,10 @@
 import type { ApiClient } from "../lib/apiClient.ts";
 import type { AppConfig } from "../lib/appConfig.ts";
 import type { AccountProfile, AuthStore } from "../lib/authStore.ts";
-import { type CacheDb, metaKeys } from "../lib/cacheDb.ts";
+import { type CacheDb, deviceMetaKeys, metaKeys } from "../lib/cacheDb.ts";
 import { readAppLink } from "../lib/deepLinks.ts";
 import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
+import type { LiveServices } from "../lib/liveRoom.ts";
 import type { CryptoProvider } from "../lib/pkce.ts";
 import {
   checkPastedSignInCode,
@@ -19,7 +20,9 @@ import {
 import type { SignInCodeContents } from "../lib/signInCode.ts";
 import { isWorkspaceRole, type InvitePreview, type Workspace } from "../lib/wire.ts";
 import { workspaceNameProblem } from "../lib/workspaceName.ts";
-import type { J1State, SessionPhase } from "./j1Router.ts";
+import type { ThemePreference } from "../theme/tokens.ts";
+import { currentWorkspaceId, type J1State, type SessionPhase } from "./j1Router.ts";
+import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
 
 /**
  * The app's session: who is signed in, their workspaces, the one they are
@@ -28,7 +31,9 @@ import type { J1State, SessionPhase } from "./j1Router.ts";
  * React provider (`AppSessionProvider.tsx`) only subscribes to it.
  *
  * The session token lives in this object's memory and the Keychain, never
- * in its snapshot: screens never see it.
+ * in its snapshot: screens never see it. The workspace the person is in is
+ * the `workspace` controller's, which this one binds to the active account,
+ * workspace and token after every change.
  */
 
 export interface SessionServices {
@@ -44,6 +49,8 @@ export interface SessionServices {
     readonly initialUrl: () => Promise<string | null>;
     readonly subscribe: (onUrl: (url: string) => void) => () => void;
   };
+  /** The live room's socket, app state, timers and randomness. */
+  readonly live: LiveServices;
   readonly now: () => number;
 }
 
@@ -103,11 +110,16 @@ export interface SessionSnapshot {
   readonly signIn: SignInView;
   readonly signingOut: boolean;
   readonly serverProblem: string | null;
+  /** The appearance chosen in the You tab, kept on the phone. */
+  readonly appearance: ThemePreference;
 }
 
 export type CreateWorkspaceResult =
   | { readonly ok: true; readonly workspace: Workspace }
   | { readonly ok: false; readonly problem: string };
+
+const isThemePreference = (value: unknown): value is ThemePreference =>
+  value === "system" || value === "light" || value === "dark";
 
 const idleSignIn: SignInView = { status: "idle", problem: null, canPasteCode: false };
 
@@ -121,6 +133,7 @@ export const initialSnapshot: SessionSnapshot = {
   signIn: idleSignIn,
   signingOut: false,
   serverProblem: null,
+  appearance: "system",
 };
 
 /** The router's view of a snapshot (`j1Router.ts`). */
@@ -159,11 +172,47 @@ export const createSessionController = (services: SessionServices) => {
   /** Read through a call, so TypeScript does not keep a narrowing across an `await`. */
   const currentSnapshot = () => snapshot;
 
+  /** The workspace to bind: the one the signed-in person is in, with their token. */
+  const workspaceBinding = (): WorkspaceBinding | null => {
+    const workspaceId = currentWorkspaceId(j1StateOf(snapshot));
+    if (
+      snapshot.phase !== "signed-in" ||
+      snapshot.signingOut ||
+      snapshot.account === null ||
+      token === null ||
+      workspaceId === null
+    ) {
+      return null;
+    }
+    return { accountId: snapshot.account.id, workspaceId, token };
+  };
+
+  const workspaceController = createWorkspaceController({
+    api,
+    serverOrigin: config.serverOrigin,
+    cache: () => cache,
+    live: services.live,
+    now: services.now,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+    onWorkspacesChanged: () => {
+      void refreshWorkspaces();
+    },
+  });
+
   const update = (change: Partial<SessionSnapshot>) => {
     snapshot = { ...snapshot, ...change };
+    workspaceController.bind(stopped ? null : workspaceBinding());
     for (const listener of listeners) {
       listener();
     }
+  };
+
+  /** Forgets the token in memory; the workspace lets go of it at once. */
+  const dropToken = () => {
+    token = null;
+    workspaceController.bind(null);
   };
 
   const updateInvite = (code: string, view: InviteView) => {
@@ -222,7 +271,7 @@ export const createSessionController = (services: SessionServices) => {
     }
     generation += 1;
     const endedGen = generation;
-    token = null;
+    dropToken();
     await authStore.clearSessionToken(accountId).catch(() => undefined);
     const accounts = await loadAccounts().catch(() => snapshot.accounts);
     if (endedGen !== generation) {
@@ -274,11 +323,35 @@ export const createSessionController = (services: SessionServices) => {
     });
   };
 
+  /**
+   * The live room said the session ended, or a workspace route answered
+   * 401: ask `/api/me`, the one answer that decides it. A session that is
+   * still good gets its live connection back.
+   */
+  async function verifySession(accountId: string): Promise<void> {
+    const activeToken = token;
+    if (snapshot.account?.id !== accountId || activeToken === null) {
+      return;
+    }
+    const started = generation;
+    const result = await api.getCurrentUser(activeToken);
+    if (started !== generation) {
+      return;
+    }
+    if (!result.ok && result.error.kind === "unauthorized") {
+      await sessionEnded(started, accountId);
+    } else if (result.ok) {
+      workspaceController.sessionConfirmed();
+    }
+  }
+
   /** Shows the signed-in account from what the phone has, then asks the server. */
   const enterSession = async (account: AccountProfile, sessionToken: string) => {
     generation += 1;
     const started = generation;
-    token = sessionToken;
+    // The token and the account in the snapshot change together: the
+    // workspace is never bound to one account's rows with another's token.
+    dropToken();
     const [cached, lastWorkspaceId, accounts] = await Promise.all([
       cachedWorkspaces(account.id),
       cache?.getMeta(account.id, metaKeys.lastWorkspaceId).catch(() => undefined) ??
@@ -288,6 +361,7 @@ export const createSessionController = (services: SessionServices) => {
     if (started !== generation) {
       return;
     }
+    token = sessionToken;
     update({
       phase: "signed-in",
       account,
@@ -305,7 +379,7 @@ export const createSessionController = (services: SessionServices) => {
   const showSignedOut = async (problem: string | null = null) => {
     generation += 1;
     const started = generation;
-    token = null;
+    dropToken();
     const accounts = await loadAccounts().catch(() => []);
     if (started !== generation) {
       return;
@@ -477,6 +551,12 @@ export const createSessionController = (services: SessionServices) => {
         return;
       }
       cache = openedCache;
+      const appearance = await openedCache
+        ?.getDeviceMeta(deviceMetaKeys.appearance)
+        .catch(() => undefined);
+      if (isThemePreference(appearance)) {
+        update({ appearance });
+      }
       const active = await authStore.getActiveSession().catch(() => null);
       if (stopped) {
         return;
@@ -501,6 +581,7 @@ export const createSessionController = (services: SessionServices) => {
 
     stop: async () => {
       stopped = true;
+      workspaceController.bind(null);
       stopLinks?.();
       stopLinks = undefined;
       const opened = cache;
@@ -509,6 +590,15 @@ export const createSessionController = (services: SessionServices) => {
     },
 
     receiveLink,
+
+    /** The workspace the person is in; screens subscribe to it beside the session. */
+    workspace: workspaceController,
+
+    /** Keeps the appearance chosen in the You tab, on this phone, for every account. */
+    setAppearance: async (appearance: ThemePreference) => {
+      update({ appearance });
+      await cache?.setDeviceMeta(deviceMetaKeys.appearance, appearance).catch(() => undefined);
+    },
 
     /** Opens the server's sign-in page in the browser and finishes with the code it hands back. */
     signInWithGoogle: async () => {
@@ -695,7 +785,7 @@ export const createSessionController = (services: SessionServices) => {
       pendingSignIn = undefined;
       generation += 1;
       const started = generation;
-      token = null;
+      dropToken();
       update({ signingOut: true, signIn: idleSignIn });
       try {
         if (ending !== null) {
