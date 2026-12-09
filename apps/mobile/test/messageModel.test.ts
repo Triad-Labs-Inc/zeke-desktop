@@ -68,6 +68,7 @@ const queued = (clientMessageId: string, change: Partial<QueuedMessage> = {}): Q
   error: null,
   createdAt: Date.parse(localTime(14)),
   attempts: 0,
+  files: [],
   ...change,
 });
 

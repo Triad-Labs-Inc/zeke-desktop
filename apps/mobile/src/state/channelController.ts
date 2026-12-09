@@ -9,7 +9,7 @@ import {
   mergeMessages,
   stillUnsent,
 } from "../lib/messageModel.ts";
-import type { Channel, ChannelSlackPerson, Message } from "../lib/wire.ts";
+import type { Channel, ChannelSlackPerson, Message, MessageFile } from "../lib/wire.ts";
 import {
   type ChannelPeople,
   type ChatServices,
@@ -743,8 +743,11 @@ export const createChannelController = (
       }
     },
 
-    /** Sends `text` (as sent: tokens included) through the queue, and clears the draft. */
-    send: async (text: string): Promise<ActionResult> => {
+    /**
+     * Sends `text` (as sent: tokens included) and its completed `files`
+     * through the queue, and clears the draft. With files the text may be empty.
+     */
+    send: async (text: string, files: ReadonlyArray<MessageFile> = []): Promise<ActionResult> => {
       stopTyping();
       const draftBefore = snapshot.draft;
       const result = await queue.enqueue({
@@ -752,6 +755,7 @@ export const createChannelController = (
         text,
         parentMessageId: null,
         alsoInChannel: false,
+        files,
       });
       if (!result.ok) {
         return result;

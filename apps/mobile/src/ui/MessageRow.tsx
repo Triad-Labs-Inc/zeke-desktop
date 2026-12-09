@@ -20,6 +20,7 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { MessageBody } from "./MessageBody.tsx";
+import { MessageFiles } from "./MessageFiles.tsx";
 
 const avatarSize = 36;
 const messageAccessibilityActions = [{ name: "longpress", label: "Message actions" }];
@@ -150,7 +151,6 @@ export const MessageRow = memo(function MessageRow({
   const company = message.slackAuthor?.company ?? null;
   const reactions = message.reactions ?? [];
   const thread = message.thread;
-  const fileCount = message.files?.length ?? 0;
   const createdTime = timeLabel(Date.parse(message.createdAt));
   const openActions = () => onLongPress(message);
   const handleAccessibilityAction = (event: AccessibilityActionEvent) => {
@@ -232,11 +232,17 @@ export const MessageRow = memo(function MessageRow({
             (edited)
           </AppText>
         ) : null}
-        {fileCount > 0 || (message.filesNotCopied ?? 0) > 0 ? (
+        {deleted ? null : (
+          <MessageFiles
+            channelId={message.channelId}
+            files={message.files ?? []}
+            slackFiles={message.slackFiles ?? []}
+            onMessageActions={openActions}
+          />
+        )}
+        {(message.filesNotCopied ?? 0) > 0 ? (
           <AppText variant="footnote" color="secondary">
-            {fileCount > 0
-              ? `${fileCount === 1 ? "1 file" : `${fileCount} files`}: open Zeke on your computer to see ${fileCount === 1 ? "it" : "them"}.`
-              : `${message.filesNotCopied === 1 ? "1 file was" : `${message.filesNotCopied ?? 0} files were`} not carried over.`}
+            {`${message.filesNotCopied === 1 ? "1 file was" : `${String(message.filesNotCopied ?? 0)} files were`} not carried over.`}
           </AppText>
         ) : null}
         {(message.linkPreviews ?? []).map((preview) => (
@@ -343,7 +349,14 @@ export function UnsentRow({
     >
       <View style={{ width: avatarSize }} />
       <View style={[styles.content, { gap: spacing.xs }]}>
-        <MessageBody text={entry.body} names={names} muted />
+        {entry.body.trim() === "" ? null : <MessageBody text={entry.body} names={names} muted />}
+        {entry.files.length === 0 ? null : (
+          <AppText variant="footnote" color="secondary" numberOfLines={2}>
+            {entry.files.length === 1
+              ? (entry.files[0]?.name ?? "1 file")
+              : `${String(entry.files.length)} files`}
+          </AppText>
+        )}
         <View style={[styles.header, { gap: spacing.md }]}>
           <AppText variant="caption" color={failed ? "problem" : "secondary"} style={styles.shrink}>
             {failed && entry.error !== null

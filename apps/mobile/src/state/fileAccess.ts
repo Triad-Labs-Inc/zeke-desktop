@@ -1,0 +1,300 @@
+import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
+import type { ApiClient, FileReadRequest } from "../lib/apiClient.ts";
+import {
+  claimedTooLarge,
+  type DownloadPlace,
+  downloadPlaceOf,
+  mayDecode,
+} from "../lib/fileModel.ts";
+import type { MessageFile } from "../lib/wire.ts";
+import {
+  type WorkspaceBinding,
+  type WorkspaceParticipant,
+  sameBinding,
+  switchedProblem,
+} from "./workspaceController.ts";
+
+/**
+ * Reading the files of the workspace bound onto the phone: a tile's
+ * picture, the large view's picture, and a file to open or share. The
+ * token stays in here and in the request's header (`fileReadRequest`),
+ * never in an address, and every download lands under the downloads
+ * folder at a place `downloadPlaceOf` checked.
+ *
+ * - Every change of account or workspace, and signing out, forgets what
+ *   was read and wipes the downloads folder; an answer that arrives
+ *   after it is deleted, never shown.
+ * - A picture is drawn only once its own header says a size within the
+ *   bound of its use (`mayDecode`): the uploader's width and height are
+ *   claims, and a preview is checked by the server only by its kind and
+ *   size, so a few bytes could say a picture of gigabytes. A claim already
+ *   past the bound is refused before any download (`claimedTooLarge`).
+ * - A read is remembered with its verdict; one whose file iOS removed
+ *   from the cache, or that would not draw (`forget`), is read again.
+ *
+ * Nothing here logs a name, an id or a token.
+ */
+
+/** What the phone gives the downloads. */
+export interface FileTransferPlatform {
+  /**
+   * Downloads `request` to `place` under the downloads folder, replacing a
+   * file there; resolves with its local address, rejects on any failure
+   * (no answer, a status other than 2xx, a cancel).
+   */
+  readonly download: (
+    request: FileReadRequest,
+    place: DownloadPlace,
+    options: {
+      readonly signal: AbortSignal;
+      readonly onProgress?: (written: number, total: number) => void;
+    },
+  ) => Promise<string>;
+  /** Up to `length` first bytes of a downloaded file. */
+  readonly readHead: (uri: string, length: number) => Promise<Uint8Array>;
+  /** Removes one downloaded file; never rejects. */
+  readonly remove: (uri: string) => Promise<void>;
+  /** Removes every download, and the pickers' copies; never rejects. */
+  readonly wipe: () => Promise<void>;
+  /** Whether a downloaded file is still on the phone: iOS may empty the cache. */
+  readonly exists: (uri: string) => boolean;
+}
+
+export interface FileAccessServices {
+  readonly api: ApiClient;
+  readonly platform: FileTransferPlatform;
+}
+
+/** A tile's picture (`preview`: its small picture, `image`: the image itself when small) or the large view's. */
+export type PictureUse = "tile-preview" | "tile-image" | "large";
+
+export type FileRead =
+  | { readonly ok: true; readonly uri: string }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      readonly canRetry: boolean;
+      /** A picture too large to draw here, which may still be downloaded to share when asked. */
+      readonly tooLarge?: true;
+    };
+
+/** How many reads are remembered; the oldest is forgotten first. */
+const rememberedReads = 200;
+
+const downloadFailed: FileRead = {
+  ok: false,
+  problem: "Zeke couldn't download this file. Try again.",
+  canRetry: true,
+};
+
+/** What a picture that downloaded but would not draw says; Try again downloads it again. */
+export const pictureFailed: FileRead = {
+  ok: false,
+  problem: "Zeke couldn't show this picture. Try again.",
+  canRetry: true,
+};
+
+const tooLarge: FileRead = {
+  ok: false,
+  problem: "This picture is too large to show here.",
+  canRetry: false,
+  tooLarge: true,
+};
+
+export const createFileAccess = (services: FileAccessServices) => {
+  const { api, platform } = services;
+  let binding: WorkspaceBinding | null = null;
+  let generation = 0;
+  /** The wipe of the last binding's downloads: every download starts after it. */
+  let wiping: Promise<void> = Promise.resolve();
+  const reads = new Map<string, Promise<FileRead>>();
+  /** Whether a read's header allowed drawing it for a rendition, by its read's key. */
+  const verdicts = new Map<string, boolean>();
+  const controllers = new Set<AbortController>();
+
+  const keyOf = (file: MessageFile, part: "file" | "preview") =>
+    `${String(generation)} ${part} ${file.id.toLowerCase()}`;
+
+  const forgetKey = (key: string) => {
+    reads.delete(key);
+    verdicts.delete(`${key} preview`);
+    verdicts.delete(`${key} image`);
+  };
+
+  const remember = (key: string, read: Promise<FileRead>) => {
+    reads.set(key, read);
+    if (reads.size > rememberedReads) {
+      const oldest = reads.keys().next().value;
+      if (oldest !== undefined) {
+        forgetKey(oldest);
+      }
+    }
+    // A failure is not kept: the next ask tries again.
+    void read.then((result) => {
+      if (!result.ok && reads.get(key) === read) {
+        reads.delete(key);
+      }
+    });
+  };
+
+  /** Downloads `part` of `file`, with the binding it started in. */
+  const fetchPart = async (
+    channelId: string,
+    file: MessageFile,
+    part: "file" | "preview",
+    onProgress?: (written: number, total: number) => void,
+  ): Promise<FileRead> => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null) {
+      return { ok: false, problem: switchedProblem, canRetry: false };
+    }
+    const place = downloadPlaceOf(bound, file, part);
+    if (place === undefined) {
+      return { ok: false, problem: "Zeke can't open this file.", canRetry: false };
+    }
+    await wiping;
+    if (started !== generation) {
+      return { ok: false, problem: switchedProblem, canRetry: false };
+    }
+    const controller = new AbortController();
+    controllers.add(controller);
+    let uri: string;
+    try {
+      uri = await platform.download(
+        api.fileReadRequest(bound.token, bound.workspaceId, channelId, file.id, part),
+        place,
+        { signal: controller.signal, ...(onProgress === undefined ? {} : { onProgress }) },
+      );
+    } catch {
+      return started === generation
+        ? downloadFailed
+        : { ok: false, problem: switchedProblem, canRetry: false };
+    } finally {
+      controllers.delete(controller);
+    }
+    if (started !== generation) {
+      // Another account's or workspace's bytes never stay on the phone.
+      await platform.remove(uri);
+      return { ok: false, problem: switchedProblem, canRetry: false };
+    }
+    return { ok: true, uri };
+  };
+
+  /**
+   * `part` of `file` on the phone, with its read's key: what was read and
+   * is still there, the read on its way, or a new one.
+   */
+  const partOf = async (
+    channelId: string,
+    file: MessageFile,
+    part: "file" | "preview",
+    onProgress?: (written: number, total: number) => void,
+  ): Promise<{ readonly key: string; readonly read: FileRead }> => {
+    const started = generation;
+    const key = keyOf(file, part);
+    const known = reads.get(key);
+    if (known !== undefined) {
+      const result = await known;
+      if (started !== generation) {
+        return { key, read: { ok: false, problem: switchedProblem, canRetry: false } };
+      }
+      if (!result.ok || platform.exists(result.uri)) {
+        return { key, read: result };
+      }
+      // iOS emptied the cache under it: read it again.
+      if (reads.get(key) === known) {
+        forgetKey(key);
+      }
+      const again = reads.get(key);
+      if (again !== undefined) {
+        return { key, read: await again };
+      }
+    }
+    const read = fetchPart(channelId, file, part, onProgress);
+    remember(key, read);
+    return { key, read: await read };
+  };
+
+  const participant: WorkspaceParticipant = {
+    bind: (next) => {
+      if (sameBinding(binding, next)) {
+        return;
+      }
+      if (
+        binding !== null &&
+        next !== null &&
+        binding.accountId === next.accountId &&
+        binding.workspaceId === next.workspaceId
+      ) {
+        binding = next;
+        return;
+      }
+      generation += 1;
+      binding = next;
+      reads.clear();
+      verdicts.clear();
+      for (const controller of controllers) {
+        controller.abort();
+      }
+      controllers.clear();
+      wiping = wiping.then(() => platform.wipe());
+    },
+    heard: () => undefined,
+    liveStatus: () => undefined,
+  };
+
+  return {
+    ...participant,
+
+    /**
+     * A picture of `file` for `use`, kept on the phone: a tile's preview,
+     * a tile's whole small image, or the large view's image. Drawn only
+     * when its own header says a size within the bound of its use.
+     */
+    picture: async (channelId: string, file: MessageFile, use: PictureUse): Promise<FileRead> => {
+      const rendition = use === "large" ? "image" : "preview";
+      if (use !== "tile-preview" && claimedTooLarge(file, rendition)) {
+        return tooLarge;
+      }
+      const { key, read } = await partOf(
+        channelId,
+        file,
+        use === "tile-preview" ? "preview" : "file",
+      );
+      if (!read.ok) {
+        return read;
+      }
+      const verdictKey = `${key} ${rendition}`;
+      let allowed = verdicts.get(verdictKey);
+      if (allowed === undefined) {
+        const head = await platform
+          .readHead(read.uri, imageHeaderBytes)
+          .catch(() => new Uint8Array(0));
+        allowed = mayDecode(imageSizeOf(head), rendition);
+        if (reads.has(key)) {
+          verdicts.set(verdictKey, allowed);
+        }
+      }
+      return allowed ? read : tooLarge;
+    },
+
+    /**
+     * Forgets what was read of `file`, so the next ask downloads it again:
+     * the picture it gave would not draw.
+     */
+    forget: (file: MessageFile) => {
+      forgetKey(keyOf(file, "file"));
+      forgetKey(keyOf(file, "preview"));
+    },
+
+    /** The whole file on the phone, to open or share; `onProgress` hears its bytes come in. */
+    download: (
+      channelId: string,
+      file: MessageFile,
+      onProgress?: (written: number, total: number) => void,
+    ): Promise<FileRead> => partOf(channelId, file, "file", onProgress).then(({ read }) => read),
+  };
+};
+
+export type FileAccess = ReturnType<typeof createFileAccess>;

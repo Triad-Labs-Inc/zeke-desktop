@@ -8,7 +8,7 @@ import type { ApiClient } from "../lib/apiClient.ts";
 import type { CacheDb, QueuedMessage } from "../lib/cacheDb.ts";
 import { messageFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
-import type { Message } from "../lib/wire.ts";
+import type { Message, MessageFile } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
 import {
   type ActionResult,
@@ -65,7 +65,18 @@ export interface NewMessage {
   readonly text: string;
   readonly parentMessageId: string | null;
   readonly alsoInChannel: boolean;
+  /** Completed uploads it carries, in order (`uploadController.ts`); with one, `text` may be empty. */
+  readonly files?: ReadonlyArray<MessageFile>;
 }
+
+/** The send's body of a queued message: its files go as `fileIds`. */
+const sendBodyOf = (entry: QueuedMessage) => ({
+  clientMessageId: entry.clientMessageId,
+  text: entry.body,
+  parentMessageId: entry.parentMessageId,
+  alsoInChannel: entry.broadcastToChannel,
+  fileIds: entry.files.map(({ id }) => id),
+});
 
 const emptySnapshot: SendQueueSnapshot = { workspaceId: null, entries: [] };
 
@@ -149,12 +160,7 @@ export const createSendQueue = (services: SendQueueServices) => {
         bound.token,
         bound.workspaceId,
         next.channelId,
-        {
-          clientMessageId: next.clientMessageId,
-          text: next.body,
-          parentMessageId: next.parentMessageId,
-          alsoInChannel: next.broadcastToChannel,
-        },
+        sendBodyOf(next),
       );
       if (current(started) === null) {
         return;
@@ -246,8 +252,9 @@ export const createSendQueue = (services: SendQueueServices) => {
 
     /**
      * Puts a new message in line with its own `clientMessageId`, keeps it in
-     * the cache, and starts sending. Refused at once for a text the server
-     * would refuse, or past the caps of `unsentMessages.ts`.
+     * the cache (its files' ids with it), and starts sending. Refused at
+     * once for a text the server would refuse (an empty one only without
+     * files), or past the caps of `unsentMessages.ts`.
      */
     enqueue: async (message: NewMessage): Promise<ActionResult<QueuedMessage>> => {
       const bound = binding;
@@ -255,7 +262,8 @@ export const createSendQueue = (services: SendQueueServices) => {
         return { ok: false, problem: "Choose a workspace first." };
       }
       const started = generation;
-      const problem = messageTextProblem(message.text);
+      const files = message.files ?? [];
+      const problem = messageTextProblem(message.text, { withFiles: files.length > 0 });
       if (problem !== undefined) {
         return {
           ok: false,
@@ -297,6 +305,7 @@ export const createSendQueue = (services: SendQueueServices) => {
         error: null,
         createdAt: services.now(),
         attempts: 0,
+        files,
       };
       if (cache === null) {
         // Without a local cache, keeping an unsent message only in memory would
@@ -306,12 +315,7 @@ export const createSendQueue = (services: SendQueueServices) => {
           bound.token,
           bound.workspaceId,
           entry.channelId,
-          {
-            clientMessageId: entry.clientMessageId,
-            text: entry.body,
-            parentMessageId: entry.parentMessageId,
-            alsoInChannel: entry.broadcastToChannel,
-          },
+          sendBodyOf(entry),
         );
         if (current(started) === null) {
           return { ok: false, problem: switchedProblem };

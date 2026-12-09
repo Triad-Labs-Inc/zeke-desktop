@@ -5,13 +5,25 @@ import type { LiveClientMessage, LiveNotice } from "../src/lib/liveNotices.ts";
 import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import { isRecord } from "../src/lib/wire.ts";
 import type { ChatServices } from "../src/state/chatServices.ts";
+import { createFileAccess } from "../src/state/fileAccess.ts";
 import { createSendQueue } from "../src/state/sendQueue.ts";
+import { type FilePlatform, noFilePlatform } from "../src/state/sessionController.ts";
+import { createUploadController } from "../src/state/uploadController.ts";
 import type {
   WorkspaceBinding,
   WorkspaceParticipant,
   WorkspaceSnapshot,
 } from "../src/state/workspaceController.ts";
-import { ada, acmeWorkspace, bram, fakeFetch, json, nodeSqliteDriver, noWait } from "./fakes.ts";
+import {
+  ada,
+  acmeWorkspace,
+  bram,
+  type FakeRoute,
+  fakeFetch,
+  json,
+  nodeSqliteDriver,
+  noWait,
+} from "./fakes.ts";
 import { localTime, type MessageBody, messageBody, person, uuidOf } from "./chatSamples.ts";
 import { generalChannel } from "./shellSamples.ts";
 
@@ -617,12 +629,17 @@ export const chatSetup = async (
     readonly server?: ChatServer;
     readonly cache?: CacheDb;
     readonly snapshot?: WorkspaceSnapshot;
+    readonly files?: FilePlatform;
+    /** Routes tried before the chat server's: an answer, or `undefined` to pass the request on. */
+    readonly routes?: (request: Parameters<FakeRoute>[0]) => ReturnType<FakeRoute> | undefined;
   } = {},
 ) => {
   const server = options.server ?? chatServer();
   const cache =
     options.cache ?? (await openCacheDb(nodeSqliteDriver(new DatabaseSync(":memory:"))));
-  const { fetch, requests } = fakeFetch(server.route);
+  const { fetch, requests } = fakeFetch(
+    (request) => options.routes?.(request) ?? server.route(request),
+  );
   const api = createApiClient({
     serverOrigin,
     scheme: "zeke-mobile",
@@ -646,6 +663,17 @@ export const chatSetup = async (
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
   });
   hub.attach(queue);
+  const filePlatform = options.files ?? noFilePlatform;
+  const uploads = createUploadController({
+    api,
+    cache: () => cache,
+    newId,
+    platform: filePlatform.upload,
+    onSessionEnded: (accountId) => sessionEnded.push(accountId),
+  });
+  hub.attach(uploads);
+  const files = createFileAccess({ api, platform: filePlatform.transfer });
+  hub.attach(files);
   const services: ChatServices = {
     api,
     cache: () => cache,
@@ -653,6 +681,8 @@ export const chatSetup = async (
     newId,
     workspace: hub,
     queue,
+    uploads,
+    files,
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
     workspaceRole: () => "owner",
     setTimer: (callback, ms) => {
@@ -666,6 +696,8 @@ export const chatSetup = async (
     requests,
     hub,
     queue,
+    uploads,
+    files,
     services,
     sessionEnded,
     advance: (ms: number) => {

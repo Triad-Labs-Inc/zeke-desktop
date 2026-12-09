@@ -1,3 +1,4 @@
+import { fetch as expoFetch } from "expo/fetch";
 import * as Linking from "expo-linking";
 import { createApiClient } from "../lib/apiClient.ts";
 import { createAuthStore } from "../lib/authStore.ts";
@@ -7,6 +8,7 @@ import { reactNativeAppActivity } from "./appActivity.ts";
 import { appConfig } from "./appConfig.ts";
 import { openAuthSession } from "./browserAuth.ts";
 import { expoCrypto } from "./expoCrypto.ts";
+import { expoFilePlatform } from "./fileTransfer.ts";
 import { pushPlatform } from "./expoNotifications.ts";
 import { expoSecureStorage } from "./expoSecureStorage.ts";
 import { openExpoSqliteDriver } from "./expoSqliteDriver.ts";
@@ -18,7 +20,11 @@ export const createAppServices = (): SessionServices => ({
   api: createApiClient({
     serverOrigin: appConfig.serverOrigin,
     scheme: appConfig.scheme,
-    fetch: (input, init) => fetch(input, init),
+    // A file's piece goes through `expo/fetch`, which hands its bytes to
+    // iOS as they are; React Native's own `fetch` turns them into base64 on
+    // the JS thread first. Every other call keeps React Native's `fetch`.
+    fetch: (input, init) =>
+      init.body instanceof Uint8Array ? expoFetch(input, init) : fetch(input, init),
   }),
   authStore: createAuthStore(expoSecureStorage),
   openCache: async () => openCacheDb(await openExpoSqliteDriver()),
@@ -42,4 +48,5 @@ export const createAppServices = (): SessionServices => ({
   },
   now: Date.now,
   push: pushPlatform,
+  files: expoFilePlatform,
 });

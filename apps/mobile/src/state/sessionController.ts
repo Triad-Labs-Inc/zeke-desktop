@@ -30,6 +30,7 @@ import {
   type SessionPhase,
 } from "./j1Router.ts";
 import type { ChatServices } from "./chatServices.ts";
+import { createFileAccess, type FileTransferPlatform } from "./fileAccess.ts";
 import { createInboxController } from "./inboxController.ts";
 import {
   type AccountBinding,
@@ -37,6 +38,7 @@ import {
 } from "./notificationSettingsController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
+import { createUploadController, type UploadPlatform } from "./uploadController.ts";
 import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
 
 /**
@@ -69,7 +71,30 @@ export interface SessionServices {
   readonly now: () => number;
   /** iOS's notifications; a device (or test) without them leaves it out. */
   readonly push?: PushPlatform;
+  /** The phone's files: reading picked files to upload, and downloads. Left out, none can be read. */
+  readonly files?: FilePlatform;
 }
+
+/** What the phone gives the attachments: picked files' bytes and the downloads folder. */
+export interface FilePlatform {
+  readonly upload: UploadPlatform;
+  readonly transfer: FileTransferPlatform;
+}
+
+/** A phone (or test) without files: nothing reads, nothing downloads. */
+export const noFilePlatform: FilePlatform = {
+  upload: {
+    readBytes: () => Promise.reject(new Error("No files on this device.")),
+    discardPicked: () => undefined,
+  },
+  transfer: {
+    download: () => Promise.reject(new Error("No files on this device.")),
+    readHead: () => Promise.reject(new Error("No files on this device.")),
+    remove: () => Promise.resolve(),
+    wipe: () => Promise.resolve(),
+    exists: () => false,
+  },
+};
 
 export interface AccountEntry {
   readonly profile: AccountProfile;
@@ -247,6 +272,20 @@ export const createSessionController = (services: SessionServices) => {
   });
   workspaceController.attach(sendQueue);
 
+  const filePlatform = services.files ?? noFilePlatform;
+  const uploads = createUploadController({
+    api,
+    cache: () => cache,
+    newId,
+    platform: filePlatform.upload,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  workspaceController.attach(uploads);
+  const files = createFileAccess({ api, platform: filePlatform.transfer });
+  workspaceController.attach(files);
+
   const notificationSettings = createNotificationSettingsController({
     api,
     onSessionEnded: (accountId) => {
@@ -298,6 +337,8 @@ export const createSessionController = (services: SessionServices) => {
     newId,
     workspace: workspaceController,
     queue: sendQueue,
+    uploads,
+    files,
     onSessionEnded: (accountId) => {
       void verifySession(accountId);
     },

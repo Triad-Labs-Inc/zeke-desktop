@@ -1,4 +1,5 @@
 import { draftKeyOf, type DraftPlaceFields } from "@zeke/shared/draftKeys";
+import { type MessageFile, readMessageFiles } from "./wire.ts";
 
 /**
  * The phone's local cache: what the app last saw from the server, kept so
@@ -137,6 +138,14 @@ export const cacheMigrations: ReadonlyArray<string> = [
     value TEXT NOT NULL
   ) WITHOUT ROWID;
   `,
+  // A queued message's completed uploads (`MessageFile`s as JSON), sent as
+  // its `fileIds` and kept from the removal of unsent uploads. Cached
+  // messages are read again: an older app kept files as names alone, which
+  // the reader of whole `MessageFile`s would skip.
+  `
+  ALTER TABLE offline_queue ADD COLUMN files TEXT NOT NULL DEFAULT '[]';
+  DELETE FROM messages;
+  `,
 ];
 
 export interface CachedWorkspace {
@@ -198,6 +207,8 @@ export interface QueuedMessage {
   readonly error: string | null;
   readonly createdAt: number;
   readonly attempts: number;
+  /** Its completed uploads, in the order it shows them; empty for a message of text alone. */
+  readonly files: ReadonlyArray<MessageFile>;
 }
 
 export interface ChannelPlace {
@@ -249,6 +260,15 @@ const queueStatusOf = (value: string): QueueStatus => {
   return value === "sending" ? "sending" : value === "failed" ? "failed" : "queued";
 };
 
+/** The files column of a queued row; one this app can no longer read holds none. */
+const queuedFilesOf = (row: SqlRow): ReadonlyArray<MessageFile> => {
+  try {
+    return readMessageFiles(JSON.parse(text(row, "files"))) ?? [];
+  } catch {
+    return [];
+  }
+};
+
 const readQueued = (row: SqlRow): QueuedMessage => ({
   clientMessageId: text(row, "client_message_id"),
   workspaceId: text(row, "workspace_id"),
@@ -260,6 +280,7 @@ const readQueued = (row: SqlRow): QueuedMessage => ({
   error: textOrNull(row, "error"),
   createdAt: integer(row, "created_at"),
   attempts: integer(row, "attempts"),
+  files: queuedFilesOf(row),
 });
 
 const readMessage = (row: SqlRow): CachedMessage => ({
@@ -604,12 +625,12 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         | "parentMessageId"
         | "broadcastToChannel"
         | "createdAt"
-      >,
+      > & { readonly files?: ReadonlyArray<MessageFile> },
     ): Promise<void> => {
       await write(
         `INSERT INTO offline_queue (client_message_id, account_id, workspace_id, channel_id, body,
-           parent_message_id, broadcast_to_channel, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           parent_message_id, broadcast_to_channel, created_at, files)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           message.clientMessageId,
           accountId,
@@ -619,6 +640,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           message.parentMessageId,
           flag(message.broadcastToChannel),
           message.createdAt,
+          JSON.stringify(message.files ?? []),
         ],
       );
     },
@@ -736,6 +758,12 @@ export const deviceMetaKeys = {
   appearance: "appearance",
   /** `1` once the person chose "Not now" on the Inbox's push prompt. */
   pushPromptDismissed: "push_prompt_dismissed",
+  /**
+   * This installation's id (`InstallationId` in `MessageFiles.ts`): a random
+   * UUID made once, never derived from the phone, that scopes the removal
+   * of unsent uploads to the ones this installation started.
+   */
+  installationId: "installation_id",
 } as const;
 
 /** `kv_meta` keys. */

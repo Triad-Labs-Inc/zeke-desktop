@@ -103,6 +103,25 @@ import {
   SearchResults as SharedSearchResults,
   WorkspaceSearchOptions as SharedWorkspaceSearchOptions,
   workspaceSearchPath,
+  channelFilePath,
+  channelFilesPath,
+  fileCompletePath,
+  fileMediaQuery,
+  filePiecePath,
+  filePreviewPath,
+  FilePieceStored as SharedFilePieceStored,
+  FilePreviewStored as SharedFilePreviewStored,
+  FileUploadCompleted as SharedFileUploadCompleted,
+  FileUploadRemoved as SharedFileUploadRemoved,
+  FileUploadStarted as SharedFileUploadStarted,
+  fileTypeBlockedSentence as sharedFileTypeBlockedSentence,
+  MessageFile as SharedMessageFile,
+  maxKeptUploads as sharedMaxKeptUploads,
+  RemoveUnsentUploadsRequest,
+  SlackFile as SharedSlackFile,
+  StartFileUploadRequest,
+  UnsentUploadsRemoved as SharedUnsentUploadsRemoved,
+  unsentUploadsRemovePath,
 } from "@zeke/shared";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
@@ -206,7 +225,24 @@ import {
   type TagOnly,
   readSearchResults,
   type SearchResults,
+  type FilePieceStored,
+  type FilePreviewStored,
+  type FileUploadCompleted,
+  type FileUploadRemoved,
+  type FileUploadStarted,
+  type MessageFile,
+  readFilePieceStored,
+  readFilePreviewStored,
+  readFileUploadCompleted,
+  readFileUploadRemoved,
+  readFileUploadStarted,
+  readMessageFile,
+  readUnsentUploadsRemoved,
+  type SlackFile,
+  type UnsentUploadsRemoved,
 } from "../src/lib/wire.ts";
+import { fileTypeBlockedSentence } from "../src/lib/failureCopy.ts";
+import { maxKeptUploads } from "../src/state/uploadController.ts";
 import { workspaceNameProblem } from "../src/lib/workspaceName.ts";
 import { messageBody, uuidOf } from "./chatSamples.ts";
 import { acmeWorkspace, fakeFetch, json, noWait } from "./fakes.ts";
@@ -1788,6 +1824,293 @@ describe("workspace search wire contracts", () => {
         shared: sharedDecodes(SharedSearchResults, sample),
         app: readSearchResults(sample),
       }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
+  });
+});
+
+describe("message file wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const fileId = uuidOf(40, 7);
+  const imageFile = {
+    id: fileId,
+    name: "photo.jpg",
+    size: 2400,
+    kind: "jpeg",
+    width: 4032,
+    height: 3024,
+    hasPreview: true,
+  } as const;
+  const pdfFile = {
+    id: uuidOf(41, 7),
+    name: "plan.pdf",
+    size: 10,
+    kind: null,
+    width: null,
+    height: null,
+    hasPreview: true,
+    media: { kind: "pdf", pages: 12 },
+  } as const;
+
+  it("has types every server answer fits, and that fit the server's types", () => {
+    expectTypeOf<typeof SharedMessageFile.Encoded>().toExtend<MessageFile>();
+    expectTypeOf<MessageFile>().toExtend<typeof SharedMessageFile.Encoded>();
+    expectTypeOf<typeof SharedSlackFile.Encoded>().toExtend<SlackFile>();
+    expectTypeOf<SlackFile>().toExtend<typeof SharedSlackFile.Encoded>();
+    expectTypeOf<typeof SharedFileUploadStarted.Encoded>().toExtend<FileUploadStarted>();
+    expectTypeOf<FileUploadStarted>().toExtend<typeof SharedFileUploadStarted.Encoded>();
+    expectTypeOf<typeof SharedFilePieceStored.Encoded>().toExtend<FilePieceStored>();
+    expectTypeOf<FilePieceStored>().toExtend<typeof SharedFilePieceStored.Encoded>();
+    expectTypeOf<typeof SharedFilePreviewStored.Encoded>().toExtend<FilePreviewStored>();
+    expectTypeOf<FilePreviewStored>().toExtend<typeof SharedFilePreviewStored.Encoded>();
+    expectTypeOf<typeof SharedFileUploadCompleted.Encoded>().toExtend<FileUploadCompleted>();
+    expectTypeOf<FileUploadCompleted>().toExtend<typeof SharedFileUploadCompleted.Encoded>();
+    expectTypeOf<typeof SharedFileUploadRemoved.Encoded>().toExtend<FileUploadRemoved>();
+    expectTypeOf<FileUploadRemoved>().toExtend<typeof SharedFileUploadRemoved.Encoded>();
+    expectTypeOf<typeof SharedUnsentUploadsRemoved.Encoded>().toExtend<UnsentUploadsRemoved>();
+    expectTypeOf<UnsentUploadsRemoved>().toExtend<typeof SharedUnsentUploadsRemoved.Encoded>();
+  });
+
+  it("calls the shared paths and keeps the shared words and limits", () => {
+    expect(apiPaths.channelFiles(workspaceId, channelId)).toBe(
+      channelFilesPath(workspaceId, channelId),
+    );
+    expect(apiPaths.channelFile(workspaceId, channelId, fileId)).toBe(
+      channelFilePath(workspaceId, channelId, fileId),
+    );
+    expect(apiPaths.fileContent(workspaceId, channelId, fileId)).toBe(
+      `${channelFilePath(workspaceId, channelId, fileId)}?${fileMediaQuery}`,
+    );
+    for (const piece of [1, 2, 128]) {
+      expect(apiPaths.filePiece(workspaceId, channelId, fileId, piece)).toBe(
+        filePiecePath(workspaceId, channelId, fileId, piece),
+      );
+    }
+    expect(apiPaths.fileComplete(workspaceId, channelId, fileId)).toBe(
+      fileCompletePath(workspaceId, channelId, fileId),
+    );
+    expect(apiPaths.filePreview(workspaceId, channelId, fileId)).toBe(
+      filePreviewPath(workspaceId, channelId, fileId),
+    );
+    expect(apiPaths.unsentUploadsRemove).toBe(unsentUploadsRemovePath);
+    expect(fileTypeBlockedSentence).toBe(sharedFileTypeBlockedSentence);
+    expect(maxKeptUploads).toBe(sharedMaxKeptUploads);
+  });
+
+  it("sends bodies the shared request Schemas accept, a message of files alone included", async () => {
+    const bodies: Array<{ readonly url: string; readonly body: unknown }> = [];
+    const { fetch } = fakeFetch((request) => {
+      bodies.push({
+        url: request.url,
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const installationId = uuidOf(50, 7);
+    await api.startFileUpload("t", workspaceId, channelId, {
+      name: "photo.jpg",
+      size: 2400,
+      width: 4032,
+      height: 3024,
+      installationId,
+    });
+    await api.startFileUpload("t", workspaceId, channelId, {
+      name: "notes.txt",
+      size: 1,
+      installationId,
+    });
+    await api.removeUnsentUploads("t", installationId, [fileId]);
+    await api.sendMessage("t", workspaceId, channelId, {
+      clientMessageId: messageBody(9).id,
+      text: "",
+      parentMessageId: null,
+      alsoInChannel: false,
+      fileIds: [fileId, pdfFile.id],
+    });
+    const schemas = [
+      StartFileUploadRequest,
+      StartFileUploadRequest,
+      RemoveUnsentUploadsRequest,
+      SendMessageRequest,
+    ] as const;
+    expect(bodies).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      expect({ index, accepted: sharedDecodes(schema, bodies[index]?.body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+    expect(bodies[1]?.body).toEqual({ name: "notes.txt", size: 1, installationId });
+    // A message with an empty text and no file is still refused, as the server refuses it.
+    expect(
+      sharedDecodes(SendMessageRequest, { clientMessageId: messageBody(9).id, text: "" }),
+    ).toBe(false);
+  });
+
+  it("reads every upload answer the server writes, as the shared Schemas decode it", () => {
+    const samples: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [SharedMessageFile, imageFile, readMessageFile],
+      [SharedMessageFile, pdfFile, readMessageFile],
+      [
+        SharedFileUploadStarted,
+        { _tag: "FileUploadStarted", fileId, pieceSize: 8 * 1024 * 1024, pieces: 3 },
+        readFileUploadStarted,
+      ],
+      [
+        SharedFilePieceStored,
+        { _tag: "FilePieceStored", piece: 1, kind: "jpeg", media: null },
+        readFilePieceStored,
+      ],
+      [
+        SharedFilePieceStored,
+        { _tag: "FilePieceStored", piece: 2, kind: null, media: "mp4" },
+        readFilePieceStored,
+      ],
+      [
+        SharedFilePieceStored,
+        { _tag: "FilePieceStored", piece: 3, kind: null },
+        readFilePieceStored,
+      ],
+      [SharedFilePreviewStored, { _tag: "FilePreviewStored", fileId }, readFilePreviewStored],
+      [
+        SharedFileUploadCompleted,
+        { _tag: "FileUploadCompleted", file: pdfFile },
+        readFileUploadCompleted,
+      ],
+      [SharedFileUploadRemoved, { _tag: "FileUploadRemoved", fileId }, readFileUploadRemoved],
+      [
+        SharedUnsentUploadsRemoved,
+        { _tag: "UnsentUploadsRemoved", removed: 2, remaining: 0 },
+        readUnsentUploadsRemoved,
+      ],
+      [
+        SharedMessage,
+        messageBody(4, {
+          text: "",
+          files: [imageFile, pdfFile],
+          slackFiles: [
+            { position: 0, name: "deck.key", size: 900, state: "copying", link: null },
+            {
+              position: 2,
+              name: "big.mov",
+              size: null,
+              state: "in-slack",
+              link: "https://acme.slack.com/files/U1/F1",
+              downloadable: false,
+              reason: "too-large",
+            },
+          ],
+        }),
+        readMessage,
+      ],
+    ];
+    for (const [schema, sample, read] of samples) {
+      expect({
+        sample,
+        shared: sharedDecodes(schema, sample),
+        app: read(sample) !== undefined,
+      }).toEqual({ sample, shared: true, app: true });
+    }
+    expect(readMessageFile(pdfFile)).toEqual(pdfFile);
+    const message = readMessage(messageBody(4, { files: [imageFile, pdfFile] }));
+    expect(message?.files).toEqual([imageFile, pdfFile]);
+    // Cached rows are JSON.stringify(decoded): a message with files re-reads the same.
+    expect(readMessage(JSON.parse(JSON.stringify(message)))).toEqual(message);
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const fileSamples: ReadonlyArray<unknown> = [
+      { ...imageFile, id: "not-a-uuid" },
+      { ...imageFile, size: 0 },
+      { ...imageFile, kind: "svg" },
+      { ...imageFile, width: 1.5 },
+      { ...imageFile, hasPreview: "yes" },
+      { ...imageFile, media: { kind: 7 } },
+      { ...imageFile, media: { kind: "mp4", durationMillis: 1.5 } },
+      { ...imageFile, name: undefined },
+    ];
+    for (const sample of fileSamples) {
+      expect({
+        sample,
+        shared: sharedDecodes(SharedMessageFile, sample),
+        app: readMessageFile(sample),
+      }).toEqual({ sample, shared: false, app: undefined });
+    }
+    const messageSamples: ReadonlyArray<unknown> = [
+      messageBody(1, {
+        files: Array.from({ length: 11 }, (_, index) => ({
+          ...imageFile,
+          id: uuidOf(60 + index, 7),
+        })),
+      }),
+      messageBody(1, { files: [{ ...imageFile, kind: "svg" }] }),
+      messageBody(1, {
+        slackFiles: [{ position: 0, name: "a", size: 1, state: "lost", link: null }],
+      }),
+      messageBody(1, {
+        slackFiles: [{ position: 10, name: "a", size: 1, state: "copying", link: null }],
+      }),
+    ];
+    for (const sample of messageSamples) {
+      expect({
+        shared: sharedDecodes(SharedMessage, sample),
+        app: readMessage(sample),
+      }).toEqual({ shared: false, app: undefined });
+    }
+    const answerSamples: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [
+        SharedFileUploadStarted,
+        { _tag: "FileUploadStarted", fileId, pieceSize: 0, pieces: 1 },
+        readFileUploadStarted,
+      ],
+      [
+        SharedFileUploadStarted,
+        { _tag: "FileUploadStarted", fileId: "x", pieceSize: 1, pieces: 1 },
+        readFileUploadStarted,
+      ],
+      [
+        SharedFilePieceStored,
+        { _tag: "FilePieceStored", piece: 0, kind: null },
+        readFilePieceStored,
+      ],
+      [
+        SharedFilePieceStored,
+        { _tag: "FilePieceStored", piece: 1, kind: "bmp" },
+        readFilePieceStored,
+      ],
+      [
+        SharedFilePieceStored,
+        { _tag: "FilePieceStored", piece: 1, kind: null, media: 3 },
+        readFilePieceStored,
+      ],
+      [
+        SharedFileUploadCompleted,
+        { _tag: "FileUploadCompleted", file: { ...pdfFile, size: -1 } },
+        readFileUploadCompleted,
+      ],
+      [
+        SharedUnsentUploadsRemoved,
+        { _tag: "UnsentUploadsRemoved", removed: -1, remaining: 0 },
+        readUnsentUploadsRemoved,
+      ],
+      [SharedFileUploadRemoved, { _tag: "FilePreviewStored", fileId }, readFileUploadRemoved],
+    ];
+    for (const [schema, sample, read] of answerSamples) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
         sample,
         shared: false,
         app: undefined,
