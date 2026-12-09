@@ -613,6 +613,7 @@ describe("workspace controller", () => {
     first.controller.bind(adaInAcme);
     await settle();
     first.socket().open();
+    await settle();
     // Slack-only author (`authorUserId: null`) must count as unread and be saved to cache.
     first.socket().receive({
       _tag: "ChannelMessage",
@@ -694,6 +695,7 @@ describe("workspace controller", () => {
     controller.bind(adaInAcme);
     await settle();
     socket().open();
+    await settle();
 
     // Hold the next /channel-sequences fetch while a live message arrives on #general.
     const key = `GET /api/workspaces/${acmeWorkspace.id}/channel-sequences`;
@@ -722,5 +724,72 @@ describe("workspace controller", () => {
     expect(requests.filter(({ url }) => url.endsWith("/channel-sequences")).length).toBe(
       seqBefore + 1,
     );
+  });
+
+  it("refreshes sequences on unseen-channel gaps and notices missing counting fields without advancing sequence", async () => {
+    const { controller, socket, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    await settle();
+
+    // A notice without authorUserId / inMainList must NOT advance latestSequence locally, and must ask the server.
+    const beforeMissing = requests.filter(({ url }) => url.endsWith("/channel-sequences")).length;
+    socket().receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 9,
+    });
+    expect(controller.getSnapshot().readState.get(generalChannel.id)?.latestSequence).toBe(5);
+    await settle();
+    expect(requests.filter(({ url }) => url.endsWith("/channel-sequences")).length).toBeGreaterThan(
+      beforeMissing,
+    );
+
+    // An unseen channel receiving sequence 7 (skipping 1..6) must also refresh sequences.
+    const unseenChannelId = "00000000-0000-0000-0000-000000000999";
+    const beforeUnseen = requests.filter(({ url }) => url.endsWith("/channel-sequences")).length;
+    socket().receive({
+      _tag: "ChannelMessage",
+      channelId: unseenChannelId,
+      sequence: 7,
+      authorUserId: bram.id,
+      inMainList: true,
+    });
+    await settle();
+    expect(requests.filter(({ url }) => url.endsWith("/channel-sequences")).length).toBeGreaterThan(
+      beforeUnseen,
+    );
+  });
+
+  it("keeps a confirmed star when an older findConversation answer lands after toggleFavorite", async () => {
+    const { controller, server, cache } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    expect(
+      controller.getSnapshot().conversations.find(({ id }) => id === bramDm.id)?.isFavorite,
+    ).toBeFalsy();
+
+    // Start opening the DM while findConversation returns the older `isFavorite: false`.
+    const findKey = `POST /api/workspaces/${acmeWorkspace.id}/conversations/find`;
+    server.hold(findKey);
+    const opening = controller.openConversation([bram.id]);
+    await settle();
+
+    // User dismisses the picker and stars the DM; the star finishes before findConversation returns.
+    expect(await controller.toggleFavorite(bramDm.id)).toEqual({ ok: true, value: undefined });
+    expect(
+      controller.getSnapshot().conversations.find(({ id }) => id === bramDm.id)?.isFavorite,
+    ).toBe(true);
+
+    // Older findConversation response lands: the confirmed star must stay true in memory and SQLite.
+    server.release(findKey);
+    expect(await opening).toEqual({ ok: true, value: bramDm.id });
+    await settle();
+    expect(
+      controller.getSnapshot().conversations.find(({ id }) => id === bramDm.id)?.isFavorite,
+    ).toBe(true);
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows.find(({ id }) => id === bramDm.id)?.isFavorite).toBe(true);
   });
 });

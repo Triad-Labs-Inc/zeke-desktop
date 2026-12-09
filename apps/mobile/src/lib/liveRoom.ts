@@ -180,7 +180,9 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
   let openedAt = 0;
   let heardAt = 0;
   let everOpened = false;
-  let catchUpOnOpen = false;
+  // Catch up on the first open too so changes between initial HTTP reads and
+  // the first WebSocket handshake (or an offline launch) are never missed.
+  let catchUpOnOpen = true;
   /** Failed tries in a row, for the pause. */
   let attempt = 0;
   /** Timers of the socket in hand: the open deadline, the heartbeat, the check. */
@@ -455,7 +457,7 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
       // Load what was missed at once, without waiting for the socket.
       options.onCatchUp();
     }
-    catchUpOnOpen = false;
+    catchUpOnOpen = !shouldCatchUp;
     connect("connecting");
   };
 

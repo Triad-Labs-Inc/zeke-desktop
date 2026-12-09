@@ -146,6 +146,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   /** Monotonic counter + per-channel versions so older sequences answers never clobber newer live counts. */
   let readStateVersion = 0;
   const readStateVersions = new Map<string, number>();
+  /** Monotonic counter + per-channel versions so older list/find answers never undo newer stars. */
+  let favoriteVersion = 0;
+  const favoriteVersions = new Map<string, number>();
   let room: LiveRoom | null = null;
   /** Hides and stars sent and not yet answered: a list from the server keeps showing them. */
   const pendingHides = new Set<string>();
@@ -162,9 +165,15 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   /** The binding still current for an answer that started in `started`, or `null`. */
   const current = (started: number) => (started === generation ? binding : null);
 
-  const withPending = <A extends Channel | Conversation>(item: A): A => {
-    const favorite = pendingFavorites.get(item.id);
-    return favorite === undefined ? item : { ...item, isFavorite: favorite };
+  const withFavorite = <A extends Channel | Conversation>(item: A, favBefore?: number): A => {
+    const pending = pendingFavorites.get(item.id);
+    if (pending !== undefined) {
+      return { ...item, isFavorite: pending };
+    }
+    if (favBefore !== undefined && (favoriteVersions.get(item.id) ?? 0) > favBefore) {
+      return { ...item, isFavorite: isFavorite(item.id) };
+    }
+    return item;
   };
 
   /** Applies the server's lists, keeping what the person changed and the server has not yet answered. */
@@ -172,15 +181,17 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     channels: ReadonlyArray<Channel>,
     listed: ReadonlyArray<Conversation>,
     hidden: ReadonlyArray<Conversation>,
+    favBefore?: number,
   ) => {
+    const keep = <A extends Channel | Conversation>(item: A): A => withFavorite(item, favBefore);
     const pendingHidden = listed.filter(({ id }) => pendingHides.has(id));
     update({
-      channels: channels.map(withPending),
-      conversations: listed.filter(({ id }) => !pendingHides.has(id)).map(withPending),
+      channels: channels.map(keep),
+      conversations: listed.filter(({ id }) => !pendingHides.has(id)).map(keep),
       hiddenConversations: [
         ...pendingHidden,
         ...hidden.filter(({ id }) => !pendingHides.has(id)),
-      ].map(withPending),
+      ].map(keep),
     });
   };
 
@@ -351,6 +362,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
 
   const loadChannels = async () => {
     const started = generation;
+    const favBefore = favoriteVersion;
     const bound = binding;
     if (bound === null) {
       return;
@@ -369,6 +381,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       result.value.channels,
       result.value.conversations,
       result.value.hiddenConversations ?? [],
+      favBefore,
     );
     await scheduleSaveLists();
     await refreshSequences();
@@ -446,27 +459,28 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       notice.mentions !== undefined &&
       (notice.mentions.channel || notice.mentions.userIds.some((id) => id === viewerId));
     const known = snapshot.readState.get(notice.channelId);
+    const previousSequence = known?.latestSequence ?? 0;
     const hasGapOrOutOfOrder =
-      known !== undefined &&
-      known.latestSequence > 0 &&
-      (notice.sequence > known.latestSequence + 1 || notice.sequence < known.latestSequence);
+      notice.sequence > previousSequence + 1 || notice.sequence < previousSequence;
     const missingCountingFields = !hasAuthor || notice.inMainList === undefined;
-    setReadState(notice.channelId, (state) =>
-      notice.sequence <= state.latestSequence
-        ? state
-        : {
-            ...state,
-            latestSequence: notice.sequence,
-            unreadCount:
-              fromOther && notice.inMainList === true
-                ? Math.min(unreadCountCap, state.unreadCount + 1)
-                : state.unreadCount,
-            mentionCount: mentionsMe
-              ? Math.min(unreadCountCap, state.mentionCount + 1)
-              : state.mentionCount,
-            activityAt: services.now(),
-          },
-    );
+    if (!missingCountingFields) {
+      setReadState(notice.channelId, (state) =>
+        notice.sequence <= state.latestSequence
+          ? state
+          : {
+              ...state,
+              latestSequence: notice.sequence,
+              unreadCount:
+                fromOther && notice.inMainList === true
+                  ? Math.min(unreadCountCap, state.unreadCount + 1)
+                  : state.unreadCount,
+              mentionCount: mentionsMe
+                ? Math.min(unreadCountCap, state.mentionCount + 1)
+                : state.mentionCount,
+              activityAt: services.now(),
+            },
+      );
+    }
     if (
       (notice.mentions?.here === true && fromOther) ||
       hasGapOrOutOfOrder ||
@@ -620,6 +634,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   };
 
   const setFavorite = (channelId: string, favorite: boolean) => {
+    favoriteVersion += 1;
+    favoriteVersions.set(channelId, favoriteVersion);
     const star = <A extends Channel | Conversation>(item: A): A =>
       item.id === channelId ? { ...item, isFavorite: favorite } : item;
     update({
@@ -659,6 +675,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       closeRoom();
       resetRunners();
       readStateVersions.clear();
+      favoriteVersions.clear();
       pendingHides.clear();
       pendingFavorites.clear();
       if (next === null) {
@@ -793,12 +810,13 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         return { ok: false, problem: switchedProblem };
       }
       const started = generation;
+      const favBefore = favoriteVersion;
       const found = await api.findConversation(bound.token, bound.workspaceId, userIds);
       if (current(started) === null) {
         return { ok: false, problem: switchedProblem };
       }
       if (found.ok && found.value.conversation !== null) {
-        const { conversation } = found.value;
+        const conversation = withFavorite(found.value.conversation, favBefore);
         // Keep the found conversation in local state so ChannelScreen can render
         // it immediately even if lists were stale, without changing hidden status.
         if (snapshot.conversations.some(({ id }) => id === conversation.id)) {
@@ -816,7 +834,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         } else {
           update({ conversations: [conversation, ...snapshot.conversations] });
         }
-        void scheduleSaveLists();
+        if (snapshot.status === "ready") {
+          void scheduleSaveLists();
+        }
         return { ok: true, value: conversation.id };
       }
       if (!found.ok) {

@@ -251,19 +251,20 @@ describe("live room", () => {
     expect(sockets.sockets).toHaveLength(2);
   });
 
-  it("catches up after it reconnects from a drop", async () => {
+  it("catches up on the first open and after it reconnects from a drop", async () => {
     const { socket, clock, events } = setup();
     socket().open();
-    expect(events.catchUps).toBe(0);
+    expect(events.catchUps).toBe(1);
     socket().drop(1006);
     await clock.advance(1000);
     socket().open();
-    expect(events.catchUps).toBe(1);
+    expect(events.catchUps).toBe(2);
   });
 
   it("disconnects in the background and reconnects with a catch-up on coming back", async () => {
     const { socket, sockets, clock, room, activity, events } = setup();
     socket().open();
+    expect(events.catchUps).toBe(1);
     socket().receive({
       _tag: "Hello",
       protocolVersion: 1,
@@ -278,18 +279,21 @@ describe("live room", () => {
     await clock.advance(10 * 60_000);
     expect(sockets.sockets).toHaveLength(1);
     activity.set("active");
-    expect(events.catchUps).toBe(1);
+    expect(events.catchUps).toBe(2);
     expect(sockets.sockets).toHaveLength(2);
     expect(room.getSnapshot().status).toBe("connecting");
     socket().open();
-    expect(events.catchUps).toBe(1);
+    expect(events.catchUps).toBe(2);
   });
 
-  it("waits to connect when it starts in the background, and closes for good on stop", () => {
-    const { sockets, activity, room } = setup({ initial: "background" });
+  it("waits to connect when it starts in the background, catches up on first open, and closes for good on stop", () => {
+    const { socket, sockets, activity, room, events } = setup({ initial: "background" });
     expect(sockets.sockets).toHaveLength(0);
     activity.set("active");
     expect(sockets.sockets).toHaveLength(1);
+    expect(events.catchUps).toBe(0);
+    socket().open();
+    expect(events.catchUps).toBe(1);
     room.stop();
     expect(sockets.sockets[0]?.closedWith).toBe(1000);
     activity.set("background");
