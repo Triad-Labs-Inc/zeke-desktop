@@ -298,11 +298,22 @@ export const createSendQueue = (services: SendQueueServices) => {
         createdAt: services.now(),
         attempts: 0,
       };
-      publish([...snapshot.entries, entry]);
-      await cache?.enqueueMessage(bound.accountId, entry).catch(() => undefined);
-      if (current(started) !== null) {
-        void flush();
+      if (cache !== null) {
+        try {
+          await cache.enqueueMessage(bound.accountId, entry);
+        } catch {
+          return { ok: false, problem: "Couldn't save your message on this device. Try again." };
+        }
+        if (current(started) === null) {
+          // Undo the row written before the switch so returning never sends it alongside the draft.
+          await cache
+            .removeQueuedMessage(bound.accountId, entry.clientMessageId)
+            .catch(() => undefined);
+          return { ok: false, problem: switchedProblem };
+        }
       }
+      publish([...snapshot.entries, entry]);
+      void flush();
       return { ok: true, value: entry };
     },
 

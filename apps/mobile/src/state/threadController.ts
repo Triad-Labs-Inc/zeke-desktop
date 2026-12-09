@@ -82,7 +82,12 @@ export const createThreadController = (
   let place: WorkspaceBinding | null = null;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
-  let latestChange = 0;
+  /** Furthest change number for which every channel change up to it has been fetched. */
+  let syncedChange = 0;
+  /** Whether the first newest-page fetch has baselined the thread against the server. */
+  let baselined = false;
+  /** Messages confirmed deleted (with their deletion change), so delayed pages never restore them. */
+  const dropped = new Map<string, number>();
   let typingSentAt = Number.NEGATIVE_INFINITY;
   let typingSent = false;
   let detach: (() => void) | null = null;
@@ -145,15 +150,23 @@ export const createThreadController = (
     });
   };
 
-  /** Reads the server's messages into the thread and the cache. */
+  const noteDropped = (messages: ReadonlyArray<Message>) => {
+    for (const message of messages) {
+      if (isDroppedMessage(message)) {
+        dropped.set(message.id, Math.max(dropped.get(message.id) ?? 0, message.change ?? 0));
+      }
+    }
+  };
+
+  /** Reads the server's messages into the thread and saves only accepted copies to the cache. */
   const apply = (started: number, messages: ReadonlyArray<Message>) => {
     const bound = current(started);
     if (bound === null) {
       return;
     }
+    noteDropped(messages);
     let parent = snapshot.parent;
     for (const message of messages) {
-      latestChange = Math.max(latestChange, message.change ?? 0);
       if (message.id === parentMessageId) {
         parent = parent === null ? message : newerCopy(parent, message);
       }
@@ -162,14 +175,39 @@ export const createThreadController = (
       snapshot.replies,
       messages.filter((message) => message.id !== parentMessageId),
       isReplyHere,
+      dropped,
     );
     // A reply carries its parent's newest summary.
     const withSummary =
       parent === null
         ? parent
-        : (mergeMessages([parent], messages.filter(isReplyHere), () => false)[0] ?? parent);
+        : (mergeMessages([parent], messages.filter(isReplyHere), () => false, dropped)[0] ??
+          parent);
     show(withSummary, replies);
-    void saveMessages(services.cache(), placeOf(bound), messages);
+    const acceptedById = new Map<string, Message>([
+      ...(withSummary === null ? [] : ([[withSummary.id, withSummary]] as const)),
+      ...replies.map((reply) => [reply.id, reply] as const),
+    ]);
+    const toSave: Array<Message> = [];
+    const seen = new Set<string>();
+    for (const message of messages) {
+      if (seen.has(message.id)) {
+        continue;
+      }
+      seen.add(message.id);
+      if (isDroppedMessage(message)) {
+        toSave.push(message);
+      } else {
+        const accepted = acceptedById.get(message.id);
+        if (accepted !== undefined) {
+          toSave.push(accepted);
+        }
+      }
+    }
+    if (withSummary !== null && !seen.has(withSummary.id) && messages.some(isReplyHere)) {
+      toSave.push(withSummary);
+    }
+    void saveMessages(services.cache(), placeOf(bound), toSave);
   };
 
   const markSeen = async () => {
@@ -198,21 +236,41 @@ export const createThreadController = (
   };
 
   const readPage = (started: number, page: ThreadPage, replace: boolean) => {
-    latestChange = Math.max(latestChange, page.latestChange ?? 0);
     if (replace) {
-      // Replies outside the page's window stay: older pages already loaded, and
-      // newer replies arrived while the page was in flight.
       const first = page.replies[0]?.sequence ?? Number.POSITIVE_INFINITY;
       const last = Math.max(
         page.parent.thread?.lastReplySequence ?? 0,
         page.replies.at(-1)?.sequence ?? 0,
       );
       const pageIds = new Set(page.replies.map(({ id }) => id));
+      const gone = snapshot.replies
+        .filter(
+          (reply) => reply.sequence >= first && reply.sequence <= last && !pageIds.has(reply.id),
+        )
+        .map(({ id }) => id);
+      for (const id of gone) {
+        dropped.set(id, Math.max(dropped.get(id) ?? 0, page.latestChange ?? 0));
+      }
+      // On the initial replace after cache hydration, drop older cached replies below the page
+      // so syncedChange can baseline directly from `page.latestChange` without a full history scan.
+      const keepOlder = baselined;
       const kept = snapshot.replies.filter(
-        (reply) => reply.sequence < first || reply.sequence > last || pageIds.has(reply.id),
+        (reply) =>
+          (keepOlder && reply.sequence < first) || reply.sequence > last || pageIds.has(reply.id),
       );
+      const hasKeptOlder = kept.some((reply) => reply.sequence < first);
       show(snapshot.parent, kept);
-      update({ hasOlder: kept.some((reply) => reply.sequence < first) || page.hasMore });
+      update({ hasOlder: hasKeptOlder || page.hasMore });
+      if (!baselined) {
+        syncedChange = Math.max(syncedChange, page.latestChange ?? 0);
+        baselined = true;
+      } else if (!hasKeptOlder) {
+        syncedChange = Math.max(syncedChange, page.latestChange ?? 0);
+      }
+      const bound = current(started);
+      if (bound !== null && gone.length > 0) {
+        void saveMessages(services.cache(), placeOf(bound), [], gone);
+      }
     }
     apply(started, [page.parent, ...page.replies]);
   };
@@ -258,18 +316,24 @@ export const createThreadController = (
   const loadChanges = async () => {
     const started = generation;
     const bound = binding;
-    if (bound === null || snapshot.status === "gone") {
+    if (bound === null || !baselined || snapshot.status === "gone") {
       return;
     }
-    const result = await changesSince(api, bound, channelId, latestChange);
+    const result = await changesSince(api, bound, channelId, syncedChange);
     if (current(started) === null || !result.ok) {
       return;
     }
-    latestChange = Math.max(latestChange, result.value.latest);
+    syncedChange = Math.max(syncedChange, result.value.latest);
+    const heldReplyIds = new Set(snapshot.replies.map(({ id }) => id));
+    // Deleted replies arrive with `reply: null`, so match held reply IDs too.
     const mine = result.value.messages.filter(
-      (message) => message.id === parentMessageId || isReplyHere(message),
+      (message) =>
+        message.id === parentMessageId || isReplyHere(message) || heldReplyIds.has(message.id),
     );
     apply(started, mine);
+    if (result.value.hasMore) {
+      void readChanges();
+    }
   };
 
   let refreshLatest = coalesced(loadLatest);
@@ -380,6 +444,7 @@ export const createThreadController = (
     }
     generation += 1;
     const started = generation;
+    baselined = false;
     refreshLatest = coalesced(loadLatest);
     readChanges = coalesced(loadChanges);
     if (snapshot.loadingOlder) {
@@ -513,12 +578,15 @@ export const createThreadController = (
         return { ok: false, problem: "This thread isn't available any more." };
       }
       stopTyping();
+      const draftBefore = snapshot.draft;
       const result = await queue.enqueue({ channelId, text, parentMessageId, alsoInChannel });
       if (!result.ok) {
         return result;
       }
-      update({ draft: "" });
-      await saveDraftText("");
+      if (snapshot.draft === draftBefore) {
+        update({ draft: "" });
+        await saveDraftText("");
+      }
       return { ok: true, value: undefined };
     },
 

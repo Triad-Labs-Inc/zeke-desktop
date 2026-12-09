@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import {
   activeMention,
@@ -10,6 +10,7 @@ import {
   mentionOptions,
   type PickedPerson,
   picksWritten,
+  restoreDraftPicks,
   toSentText,
 } from "../lib/mentionPicker.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
@@ -69,6 +70,7 @@ export function MessageComposer({
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const [restored, setRestored] = useState(false);
+  const [restoredDraft, setRestoredDraft] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<ReadonlyArray<PickedPerson>>([]);
   const [caret, setCaret] = useState(0);
@@ -77,11 +79,13 @@ export function MessageComposer({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const latestText = useRef(text);
 
   // The draft read from the cache fills the box once.
   if (!restored && draft !== null) {
     setRestored(true);
     setText(draft);
+    setRestoredDraft(draft);
     setPicked(picksWritten(draft, candidates));
   }
 
@@ -95,9 +99,15 @@ export function MessageComposer({
       setPicked(editing.picked);
     } else {
       setText(draft ?? "");
+      setRestoredDraft(draft ?? "");
       setPicked(picksWritten(draft ?? "", candidates));
     }
   }
+
+  // Derive restored-draft mentions from the latest candidates so names loaded
+  // asynchronously (channel members, Slack people) still become mention tokens on send.
+  const effectivePicked =
+    editing !== null ? picked : restoreDraftPicks(restoredDraft, text, picked, candidates);
 
   const active = activeMention(text, caret);
   const options =
@@ -116,8 +126,12 @@ export function MessageComposer({
   }, [query, onSearchSlack]);
 
   const change = (next: string) => {
+    latestText.current = next;
     setText(next);
     setProblem(null);
+    if (next === "") {
+      setRestoredDraft(null);
+    }
     setPicked((current) => picksWritten(next, current));
     if (editing === null) {
       onChangeDraft(next);
@@ -138,7 +152,7 @@ export function MessageComposer({
     setForcedCaret(inserted.caret);
   };
 
-  const finish = async (work: Promise<ActionResult>) => {
+  const finish = async (work: Promise<ActionResult>, submittedText: string) => {
     setBusy(true);
     const result = await work;
     setBusy(false);
@@ -147,9 +161,11 @@ export function MessageComposer({
       return;
     }
     setProblem(null);
-    if (editing === null) {
+    if (editing === null && latestText.current === submittedText) {
+      latestText.current = "";
       setText("");
       setPicked([]);
+      setRestoredDraft(null);
       setAlsoSend(false);
     }
   };
@@ -158,11 +174,14 @@ export function MessageComposer({
     if (text.trim() === "" || busy) {
       return;
     }
-    const sentText = toSentText(text, picked, inChannel);
+    const submittedText = text;
+    latestText.current = submittedText;
+    const sentText = toSentText(text, effectivePicked, inChannel);
     const isPlainReply = alsoSendLabel !== undefined && !alsoSend;
     const go = () => {
       void finish(
         editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
+        submittedText,
       );
     };
     const broadcast = broadcastToAsk({
@@ -195,7 +214,13 @@ export function MessageComposer({
           <AppText variant="footnote" color="tertiaryInk" style={styles.fill}>
             Editing message
           </AppText>
-          <Pressable accessibilityRole="button" onPress={onCancelEdit} hitSlop={8}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            onPress={onCancelEdit}
+            hitSlop={8}
+          >
             <AppText variant="footnote" color="secondary">
               Cancel
             </AppText>
@@ -212,7 +237,8 @@ export function MessageComposer({
       {alsoSendLabel === undefined || editing !== null ? null : (
         <Pressable
           accessibilityRole="checkbox"
-          accessibilityState={{ checked: alsoSend }}
+          accessibilityState={{ checked: alsoSend, disabled: busy }}
+          disabled={busy}
           onPress={() => setAlsoSend(!alsoSend)}
           style={[styles.row, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}
         >

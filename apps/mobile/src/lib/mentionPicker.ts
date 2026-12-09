@@ -449,3 +449,26 @@ export const picksWritten = (
     return true;
   });
 };
+
+/**
+ * Re-matches `@Name` mentions that were already present in a restored draft
+ * as channel members and Slack-only people finish loading, without turning
+ * newly hand-typed names into unpicked mentions.
+ */
+export const restoreDraftPicks = (
+  restoredDraft: string | null,
+  currentText: string,
+  currentPicked: ReadonlyArray<PickedPerson>,
+  candidates: ReadonlyArray<PickedPerson>,
+): ReadonlyArray<PickedPerson> => {
+  if (restoredDraft === null || !restoredDraft.includes("@") || !currentText.includes("@")) {
+    return currentPicked;
+  }
+  const fromDraft = picksWritten(currentText, picksWritten(restoredDraft, candidates));
+  if (fromDraft.length === 0) {
+    return currentPicked;
+  }
+  const known = new Set(currentPicked.map(({ userId }) => userId));
+  const added = fromDraft.filter(({ userId }) => !known.has(userId));
+  return added.length === 0 ? currentPicked : [...currentPicked, ...added];
+};

@@ -105,6 +105,82 @@ describe("threads list", () => {
     await settle();
     expect(threads.getSnapshot().threads).toEqual([]);
   });
+
+  it("preserves loaded older pages on live refresh and drops an overlapping loadMore after pull-to-refresh", async () => {
+    const server = chatServer();
+    const t4 = followedThread(4, { lastReplyAt: localTime(10, 40) });
+    const t3 = followedThread(3, { lastReplyAt: localTime(10, 30) });
+    const t2 = followedThread(2, { lastReplyAt: localTime(10, 20) });
+    const t1 = followedThread(1, { lastReplyAt: localTime(10, 10) });
+    const cursor1 = { lastReplyAt: localTime(10, 30), parentMessageId: uuidOf(3, 3) };
+    const cursor2 = { lastReplyAt: localTime(10, 10), parentMessageId: uuidOf(1, 3) };
+    server.threadsLists.set("all", {
+      _tag: "FollowedThreadList",
+      threads: [t4, t3],
+      hasMore: true,
+      hasUnread: true,
+      nextBefore: cursor1,
+    });
+    server.threadsLists.set(`all:${uuidOf(3, 3)}`, {
+      _tag: "FollowedThreadList",
+      threads: [t2, t1],
+      hasMore: true,
+      hasUnread: true,
+      nextBefore: cursor2,
+    });
+    const setup = await chatSetup({ server });
+    const threads = createThreadsController(setup.services);
+    setup.hub.bind(adaInAcme);
+    threads.start();
+    await settle();
+    await threads.loadMore();
+    expect(threads.getSnapshot().threads.map(({ parentExcerpt }) => parentExcerpt)).toEqual([
+      "Parent 4",
+      "Parent 3",
+      "Parent 2",
+      "Parent 1",
+    ]);
+
+    // A live reply moves Parent 2 to the top; older loaded pages stay intact.
+    const t2Updated = followedThread(2, { lastReplyAt: localTime(10, 50), replyCount: 3 });
+    server.threadsLists.set("all", {
+      _tag: "FollowedThreadList",
+      threads: [t2Updated, t4],
+      hasMore: true,
+      hasUnread: true,
+      nextBefore: { lastReplyAt: localTime(10, 40), parentMessageId: uuidOf(4, 3) },
+    });
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 99, isReply: true });
+    await settle();
+    expect(threads.getSnapshot().threads.map(({ parentExcerpt }) => parentExcerpt)).toEqual([
+      "Parent 2",
+      "Parent 4",
+      "Parent 3",
+      "Parent 1",
+    ]);
+
+    // An overlapping loadMore started before an explicit refresh is discarded.
+    const t0 = followedThread(0, { lastReplyAt: localTime(10, 0) });
+    server.threadsLists.set(`all:${uuidOf(1, 3)}`, {
+      _tag: "FollowedThreadList",
+      threads: [t0],
+      hasMore: false,
+      hasUnread: true,
+      nextBefore: null,
+    });
+    server.holdAnswer(`GET ${threadsPath}?beforeLastReplyAt=`);
+    const paging = threads.loadMore();
+    await settle();
+    await threads.refresh();
+    server.releaseAnswer(`GET ${threadsPath}?beforeLastReplyAt=`);
+    await paging;
+    await settle();
+    expect(threads.getSnapshot().threads.map(({ parentExcerpt }) => parentExcerpt)).toEqual([
+      "Parent 2",
+      "Parent 4",
+    ]);
+    expect(threads.getSnapshot().loadingMore).toBe(false);
+  });
 });
 
 /** A server with a parent by Bram and two replies, the first by Ada. */
@@ -304,5 +380,26 @@ describe("thread controller", () => {
       "Rain says no",
       "Just sent",
     ]);
+  });
+
+  it("removes a reply deleted by another person even though the server clears its reply field, and lowers the parent count", async () => {
+    const { server, parent } = threadServer();
+    const setup = await chatSetup({ server });
+    const thread = await openThread(setup, parent.id);
+    const secondReply = thread.getSnapshot().replies[1];
+    expect(thread.getSnapshot().parent?.thread).toMatchObject({
+      replyCount: 2,
+      lastReplySequence: 3,
+    });
+
+    server.remove(general, secondReply?.id ?? "");
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 2 });
+    await settle();
+
+    expect(thread.getSnapshot().replies.map(({ text }) => text)).toEqual(["Picnic"]);
+    expect(thread.getSnapshot().parent?.thread).toMatchObject({
+      replyCount: 1,
+      lastReplySequence: 2,
+    });
   });
 });

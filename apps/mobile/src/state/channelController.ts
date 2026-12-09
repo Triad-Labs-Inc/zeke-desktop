@@ -103,10 +103,18 @@ export const createChannelController = (services: ChatServices, channelId: strin
   let place: WorkspaceBinding | null = null;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
-  let latestChange = 0;
-  let latestPosition = 0;
+  /** Furthest change number for which every channel change up to it has been fetched. */
+  let syncedChange = 0;
+  /** Whether `loadLatest` has established the change baseline for this binding. */
+  let baselined = false;
+  /** Furthest position for which every channel message up to it has been fetched contiguously. */
+  let catchUpPosition = 0;
+  /** Messages confirmed deleted (with their deletion change), so delayed pages never restore them. */
+  const dropped = new Map<string, number>();
   /** The largest sequence this phone told the server it read. */
   let markedRead = 0;
+  /** Whether the channel screen is currently focused; read marks wait while a thread covers it. */
+  let focused = true;
   /** Marked unread from a message: no read position moves until the person sends or opens it again. */
   let holdRead = false;
   let joined = false;
@@ -162,22 +170,54 @@ export const createChannelController = (services: ChatServices, channelId: strin
     update({ messages, unsent: unsentOf(queue.getSnapshot().entries, messages) });
   };
 
-  const noteLatest = (messages: ReadonlyArray<Message>) => {
+  const noteDropped = (messages: ReadonlyArray<Message>) => {
     for (const message of messages) {
-      latestPosition = Math.max(latestPosition, message.position ?? 0);
-      latestChange = Math.max(latestChange, message.change ?? 0);
+      if (isDroppedMessage(message)) {
+        dropped.set(message.id, Math.max(dropped.get(message.id) ?? 0, message.change ?? 0));
+      }
     }
   };
 
-  /** Reads the server's messages into the main list and the cache. */
+  /** Reads the server's messages into the main list and saves only accepted copies to the cache. */
   const apply = (started: number, messages: ReadonlyArray<Message>) => {
     const bound = current(started);
     if (bound === null) {
       return;
     }
-    noteLatest(messages);
-    setMessages(mergeMessages(snapshot.messages, messages, isMainListMessage));
-    void saveMessages(services.cache(), placeOf(bound), messages);
+    noteDropped(messages);
+    const next = mergeMessages(snapshot.messages, messages, isMainListMessage, dropped);
+    setMessages(next);
+    const acceptedById = new Map(next.map((message) => [message.id, message]));
+    const toSave: Array<Message> = [];
+    const seen = new Set<string>();
+    const include = (message: Message) => {
+      if (!seen.has(message.id)) {
+        seen.add(message.id);
+        toSave.push(message);
+      }
+    };
+    for (const message of messages) {
+      if (isDroppedMessage(message)) {
+        include(message);
+      } else {
+        const accepted = acceptedById.get(message.id);
+        if (accepted !== undefined) {
+          include(accepted);
+        } else {
+          const droppedAt = dropped.get(message.id);
+          if (droppedAt === undefined || (message.change ?? 0) > droppedAt) {
+            // Plain replies or edits to rows outside the held window still update the cache.
+            include(message);
+          }
+        }
+      }
+      const parentId = message.reply?.parentMessageId;
+      const parent = parentId === undefined ? undefined : acceptedById.get(parentId);
+      if (parent !== undefined) {
+        include(parent);
+      }
+    }
+    void saveMessages(services.cache(), placeOf(bound), toSave);
   };
 
   const failed = (started: number, problem: string, gone: boolean, unauthorized: boolean) => {
@@ -199,7 +239,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     const started = generation;
     const bound = binding;
     const sequence = readableSequence();
-    if (bound === null || holdRead || sequence <= markedRead || !isMember()) {
+    if (bound === null || !focused || holdRead || sequence <= markedRead || !isMember()) {
       return;
     }
     markedRead = sequence;
@@ -241,6 +281,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
       return;
     }
     const page = result.value;
+    noteDropped(page.messages);
     const kept = page.messages.filter((message) => !isDroppedMessage(message));
     const keptIds = new Set(kept.map(({ id }) => id));
     const first = kept[0]?.position;
@@ -255,13 +296,16 @@ export const createChannelController = (services: ChatServices, channelId: strin
           !keptIds.has(message.id),
       )
       .map(({ id }) => id);
+    for (const id of gone) {
+      dropped.set(id, Math.max(dropped.get(id) ?? 0, page.latestChange ?? 0));
+    }
     const preserved = snapshot.messages.filter(
       (message) => keptIds.has(message.id) || (message.position ?? 0) > pageCeiling,
     );
-    const next = mergeMessages(preserved, kept, isMainListMessage);
-    latestChange = Math.max(latestChange, page.latestChange ?? 0);
-    latestPosition = Math.max(latestPosition, pageCeiling);
-    noteLatest(next);
+    const next = mergeMessages(preserved, kept, isMainListMessage, dropped);
+    syncedChange = Math.max(syncedChange, page.latestChange ?? 0);
+    baselined = true;
+    catchUpPosition = Math.max(catchUpPosition, pageCeiling);
     setMessages(next);
     update({ status: "ready", hasOlder: page.hasMore, problem: null });
     await saveMessages(services.cache(), placeOf(bound), next, gone);
@@ -275,7 +319,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     if (bound === null || snapshot.status === "gone") {
       return;
     }
-    if (latestPosition === 0) {
+    if (catchUpPosition === 0 || !baselined) {
       await loadLatest();
       return;
     }
@@ -285,7 +329,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
         return;
       }
       const result = await api.listMessages(bound.token, bound.workspaceId, channelId, {
-        afterPosition: latestPosition,
+        afterPosition: catchUpPosition,
         limit: chatPageSize,
       });
       if (current(started) === null) {
@@ -301,10 +345,18 @@ export const createChannelController = (services: ChatServices, channelId: strin
         return;
       }
       apply(started, result.value.messages);
-      latestPosition = Math.max(latestPosition, result.value.latestPosition ?? 0);
-      if (!result.value.hasMore || result.value.messages.length === 0) {
+      const pageLast = result.value.messages.reduce(
+        (largest, message) => Math.max(largest, message.position ?? 0),
+        0,
+      );
+      if (!result.value.hasMore) {
+        catchUpPosition = Math.max(catchUpPosition, result.value.latestPosition ?? 0, pageLast);
         break;
       }
+      if (pageLast <= catchUpPosition || result.value.messages.length === 0) {
+        break;
+      }
+      catchUpPosition = pageLast;
     }
     await readChanges();
     await markRead();
@@ -313,15 +365,18 @@ export const createChannelController = (services: ChatServices, channelId: strin
   const loadChanges = async () => {
     const started = generation;
     const bound = binding;
-    if (bound === null || snapshot.status === "gone") {
+    if (bound === null || !baselined || snapshot.status === "gone") {
       return;
     }
-    const result = await changesSince(api, bound, channelId, latestChange);
+    const result = await changesSince(api, bound, channelId, syncedChange);
     if (current(started) === null || !result.ok) {
       return;
     }
-    latestChange = Math.max(latestChange, result.value.latest);
+    syncedChange = Math.max(syncedChange, result.value.latest);
     apply(started, result.value.messages);
+    if (result.value.hasMore) {
+      void readChanges();
+    }
   };
 
   let runCatchUp = coalesced(catchUp);
@@ -365,8 +420,10 @@ export const createChannelController = (services: ChatServices, channelId: strin
       .filter((message) => isMainListMessage(message) && !isDroppedMessage(message))
       .toReversed();
     if (snapshot.status === "loading" && messages.length > 0) {
-      noteLatest(messages);
-      setMessages(mergeMessages([], messages, () => true));
+      for (const message of messages) {
+        catchUpPosition = Math.max(catchUpPosition, message.position ?? 0);
+      }
+      setMessages(mergeMessages([], messages, () => true, dropped));
       update({ status: "ready", hasOlder: true });
     }
     update({ draft: snapshot.draft ?? draft ?? "" });
@@ -428,6 +485,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     }
     generation += 1;
     const started = generation;
+    baselined = false;
     runCatchUp = coalesced(catchUp);
     readChanges = coalesced(loadChanges);
     if (snapshot.loadingOlder) {
@@ -511,6 +569,17 @@ export const createChannelController = (services: ChatServices, channelId: strin
       binding = null;
     },
 
+    /** Gates read marks on whether the channel screen is focused (e.g., not covered by a thread). */
+    setFocused: (next: boolean) => {
+      const returned = next && !focused;
+      focused = next;
+      if (!next) {
+        stopTyping();
+      } else if (returned && binding !== null && snapshot.status === "ready") {
+        void runCatchUp();
+      }
+    },
+
     /** Reads the page before the oldest message held, by position. */
     loadOlder: async () => {
       const started = generation;
@@ -564,6 +633,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     /** Sends `text` (as sent: tokens included) through the queue, and clears the draft. */
     send: async (text: string): Promise<ActionResult> => {
       stopTyping();
+      const draftBefore = snapshot.draft;
       const result = await queue.enqueue({
         channelId,
         text,
@@ -575,12 +645,14 @@ export const createChannelController = (services: ChatServices, channelId: strin
       }
       holdRead = false;
       const bound = binding;
-      update({ draft: "" });
-      if (bound !== null) {
-        await services
-          .cache()
-          ?.saveDraft({ ...placeOf(bound), parentMessageId: null }, "", services.now())
-          .catch(() => undefined);
+      if (snapshot.draft === draftBefore) {
+        update({ draft: "" });
+        if (bound !== null) {
+          await services
+            .cache()
+            ?.saveDraft({ ...placeOf(bound), parentMessageId: null }, "", services.now())
+            .catch(() => undefined);
+        }
       }
       return { ok: true, value: undefined };
     },

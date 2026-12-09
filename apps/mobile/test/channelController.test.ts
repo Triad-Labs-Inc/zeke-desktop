@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChannelController, createChannelController } from "../src/state/channelController.ts";
+import { createSendQueue } from "../src/state/sendQueue.ts";
 import {
   adaInAcme,
   chatServer,
@@ -431,9 +432,37 @@ describe("channel controller", () => {
     const server = serverWith(3);
     const setup = await chatSetup({ server });
     const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
+    const controller = await open(setup);
+    expect(texts(controller)).toEqual(["Message 1", "Message 2", "Message 3"]);
+
+    // Hold a refresh's newest-page response (built with messages 1..3),
+    // not catch-up's afterPosition query.
+    server.holdAnswer(`GET ${generalPath}/messages?positions=1&limit=50`);
+    const refreshing = controller.refresh();
+    await settle();
+
+    // While the refresh page is still in flight, a new message arrives and catch-up delivers it.
+    server.add(general, { text: "Fresh" });
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 4 });
+    await settle();
+    expect(texts(controller)).toEqual(["Message 1", "Message 2", "Message 3", "Fresh"]);
+
+    // Now the stale newest-page answer arrives: Fresh must stay both on screen and in SQLite.
+    server.releaseAnswer(`GET ${generalPath}/messages?positions=1&limit=50`);
+    await refreshing;
+    await settle();
+    expect(texts(controller)).toEqual(["Message 1", "Message 2", "Message 3", "Fresh"]);
+    const cached = await setup.cache.listMessages(place, { limit: 10 });
+    expect(cached.map(({ sequence }) => sequence)).toEqual([4, 3, 2, 1]);
+  });
+
+  it("baselines and syncs changes after opening from cache offline and reconnecting", async () => {
+    const server = serverWith(2);
+    const setup = await chatSetup({ server });
+    const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
     await setup.cache.saveMessages(
       place,
-      [1, 2, 3].map((sequence) => {
+      [1, 2].map((sequence) => {
         const body = messageBody(sequence);
         return {
           messageId: body.id,
@@ -444,23 +473,194 @@ describe("channel controller", () => {
         };
       }),
     );
-    // Hold only the initial newest-page response (after it is built with messages 1..3),
-    // not catch-up's afterPosition query.
+
+    server.setOffline(true);
+    setup.hub.setStatus("offline");
+    const controller = await open(setup);
+    expect(texts(controller)).toEqual(["Message 1", "Message 2"]);
+
+    server.setOffline(false);
+    setup.hub.setStatus("connected");
+    await settle();
+
+    const first = server.listOf(general)[0];
+    if (first !== undefined) {
+      server.touch(general, first, { text: "Edited after reconnect" });
+    }
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 1 });
+    await settle();
+    expect(texts(controller)).toEqual(["Edited after reconnect", "Message 2"]);
+  });
+
+  it("catches up all pages when more than 50 messages arrive, even after sending a message", async () => {
+    const server = serverWith(3);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+
+    // 65 messages arrive on the server while we have only seen through position 5 (seq 3).
+    for (let i = 0; i < 65; i += 1) {
+      server.add(general);
+    }
+    // Sending our own message must not jump the catch-up cursor past the 65 unseen messages.
+    await controller.send("My message");
+    await settle();
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 69 });
+    await settle();
+
+    expect(controller.getSnapshot().messages).toHaveLength(69);
+    expect(texts(controller)[3]).toBe("Message 4");
+    expect(texts(controller)[67]).toBe("Message 68");
+    expect(texts(controller)[68]).toBe("My message");
+  });
+
+  it("does not skip an earlier message edit after a local reaction raises change", async () => {
+    const server = serverWith(2);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+    const [first, second] = controller.getSnapshot().messages;
+    // Server records an edit to message 1 (change 1) before we react to message 2 (change 2).
+    const firstOnServer = server.find(general, first?.id ?? "");
+    if (firstOnServer !== undefined) {
+      server.touch(general, firstOnServer, { text: "Edited first" });
+    }
+    expect((await controller.toggleReaction(second?.id ?? "", "👍")).ok).toBe(true);
+    // Notice arrives for message changes: change 1 must still be fetched.
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 2 });
+    await settle();
+    expect(controller.getSnapshot().messages[0]?.text).toBe("Edited first");
+  });
+
+  it("keeps edited cache rows and drops deleted messages when a delayed older page arrives", async () => {
+    const server = serverWith(60);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+    // Hold the older-page response built before message 5 is edited and message 6 is deleted.
+    server.holdAnswer(`GET ${generalPath}/messages?positions=1&beforePosition=`);
+    const loading = controller.loadOlder();
+    await settle();
+
+    const msg5 = server.listOf(general)[4];
+    const msg6 = server.listOf(general)[5];
+    if (msg5 !== undefined) {
+      server.touch(general, msg5, { text: "Edited five" });
+    }
+    if (msg6 !== undefined) {
+      server.remove(general, msg6.id);
+    }
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 2 });
+    await settle();
+
+    server.releaseAnswer(`GET ${generalPath}/messages?positions=1&beforePosition=`);
+    await loading;
+    await settle();
+
+    const bySeq = new Map(controller.getSnapshot().messages.map((m) => [m.sequence, m]));
+    expect(bySeq.get(5)?.text).toBe("Edited five");
+    expect(bySeq.get(6)).toBeUndefined();
+    const cachedFive = await setup.cache.getMessage(ada.id, msg5?.id ?? "");
+    expect(JSON.parse(cachedFive?.payload ?? "{}")).toMatchObject({ text: "Edited five" });
+    expect(await setup.cache.getMessage(ada.id, msg6?.id ?? "")).toBeUndefined();
+  });
+
+  it("does not mark new messages read while unfocused, then marks them read when focus returns", async () => {
+    const server = serverWith(2);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    controller.setFocused(false);
+    server.add(general, { text: "Arrived while in thread" });
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 3 });
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    controller.setFocused(true);
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`).map(({ body }) => body)).toEqual([
+      '{"sequence":2}',
+      '{"sequence":3}',
+    ]);
+  });
+
+  it("refuses to send and keeps the draft when the queue cannot be saved to SQLite", async () => {
+    const server = serverWith(0);
+    const setup = await chatSetup({ server });
+    const failingCache = {
+      ...setup.cache,
+      enqueueMessage: () => Promise.reject(new Error("disk full")),
+    };
+    const queue = createSendQueue({
+      api: setup.services.api,
+      cache: () => failingCache,
+      now: setup.services.now,
+      newId: setup.services.newId,
+      onSessionEnded: setup.services.onSessionEnded,
+    });
+    setup.hub.attach(queue);
+    const controller = createChannelController(
+      { ...setup.services, queue, cache: () => failingCache },
+      general,
+    );
+    setup.hub.bind(adaInAcme);
+    controller.start();
+    await settle();
+
+    await controller.saveDraft("Important note");
+    const result = await controller.send("Important note");
+    expect(result.ok).toBe(false);
+    expect(controller.getSnapshot().draft).toBe("Important note");
+    expect(controller.getSnapshot().unsent).toEqual([]);
+
+    // Without any SQLite cache at all, online sending falls back to the in-memory queue.
+    const memoryQueue = createSendQueue({
+      api: setup.services.api,
+      cache: () => null,
+      now: setup.services.now,
+      newId: setup.services.newId,
+      onSessionEnded: setup.services.onSessionEnded,
+    });
+    setup.hub.attach(memoryQueue);
+    const online = createChannelController(
+      { ...setup.services, queue: memoryQueue, cache: () => null },
+      general,
+    );
+    online.start();
+    await settle();
+    expect((await online.send("Sent without cache")).ok).toBe(true);
+    await settle();
+    expect(texts(online)).toEqual(["Sent without cache"]);
+  });
+
+  it("does not scan changedAfter=0 before loadLatest baselines, and still caches plain replies", async () => {
+    const server = serverWith(2);
+    const parent = server.listOf(general)[0];
+    const setup = await chatSetup({ server });
+    const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
+    await setup.cache.saveMessages(place, [
+      {
+        messageId: messageBody(1).id,
+        sequence: 1,
+        position: Number(messageBody(1)["position"]),
+        parentMessageId: null,
+        payload: JSON.stringify(messageBody(1)),
+      },
+    ]);
     server.holdAnswer(`GET ${generalPath}/messages?positions=1&limit=50`);
     const controller = await open(setup);
-    expect(texts(controller)).toEqual(["Message 1", "Message 2", "Message 3"]);
-
-    // While the initial page is still in flight, a new message arrives and catch-up delivers it.
-    server.add(general, { text: "Fresh" });
-    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 4 });
+    // A notice arriving before loadLatest completes must not query changedAfter=0.
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 1 });
     await settle();
-    expect(texts(controller)).toEqual(["Message 1", "Message 2", "Message 3", "Fresh"]);
+    expect(setup.asked(`GET ${generalPath}/messages?positions=1&changedAfter=0`)).toEqual([]);
 
-    // Now the stale newest-page answer arrives: Fresh must stay both on screen and in SQLite.
     server.releaseAnswer(`GET ${generalPath}/messages?positions=1&limit=50`);
     await settle();
-    expect(texts(controller)).toEqual(["Message 1", "Message 2", "Message 3", "Fresh"]);
-    const cached = await setup.cache.listMessages(place, { limit: 10 });
-    expect(cached.map(({ sequence }) => sequence)).toEqual([4, 3, 2, 1]);
+
+    // A plain reply arriving via catch-up stays out of the main list but is saved to SQLite.
+    const reply = server.add(general, { text: "Thread reply", parentId: parent?.id ?? "" });
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: reply.sequence });
+    await settle();
+    expect(texts(controller)).toEqual(["Message 1", "Message 2"]);
+    const cachedReplies = await setup.cache.listReplies(place, parent?.id ?? "");
+    expect(cachedReplies.map(({ messageId }) => messageId)).toEqual([reply.id]);
   });
 });

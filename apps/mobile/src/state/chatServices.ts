@@ -106,33 +106,49 @@ const maxChangePages = 20;
 
 /**
  * Every message of the channel changed after change `after`, page after
- * page, with the channel's latest change: an edit, a reaction, a delete
- * (dropped ones too, which is how a list learns one is gone), a thread's
- * new summary.
+ * page, with the furthest change actually fetched (`latest`): an edit, a
+ * reaction, a delete (dropped ones too, which is how a list learns one is
+ * gone), a thread's new summary. When the 20-page cap stops while more
+ * changes remain (`hasMore: true`), `latest` stops at the last fetched
+ * row rather than jumping to the channel ceiling.
  */
 export const changesSince = async (
   api: ApiClient,
   bound: WorkspaceBinding,
   channelId: string,
   after: number,
-): Promise<ApiResult<{ readonly messages: ReadonlyArray<Message>; readonly latest: number }>> => {
+): Promise<
+  ApiResult<{
+    readonly messages: ReadonlyArray<Message>;
+    readonly latest: number;
+    readonly hasMore: boolean;
+  }>
+> => {
   const messages: Array<Message> = [];
   let from = after;
   let latest = after;
+  let hasMore = false;
   for (let page = 0; page < maxChangePages; page += 1) {
     const result = await api.listMessageChanges(bound.token, bound.workspaceId, channelId, from);
     if (!result.ok) {
       return result;
     }
     messages.push(...result.value.messages);
-    latest = Math.max(latest, result.value.latestChange);
     const last = result.value.messages.at(-1)?.change;
-    if (!result.value.hasMore || last === undefined || last === null || last <= from) {
+    if (!result.value.hasMore) {
+      latest = Math.max(latest, result.value.latestChange, last ?? 0);
+      hasMore = false;
       break;
     }
+    if (last === undefined || last === null || last <= from) {
+      hasMore = false;
+      break;
+    }
+    latest = Math.max(latest, last);
     from = last;
+    hasMore = true;
   }
-  return { ok: true, value: { messages, latest } };
+  return { ok: true, value: { messages, latest, hasMore } };
 };
 
 /** What the message actions need of the controller that holds the messages. */

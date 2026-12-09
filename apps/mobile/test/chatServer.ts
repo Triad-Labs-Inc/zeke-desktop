@@ -317,10 +317,14 @@ export const chatServer = () => {
     }
     const tail = path.slice(workspace.length);
     if (tail === "/threads") {
-      const key = url.searchParams.get("unreadsOnly") === "1" ? "unreads" : "all";
+      const base = url.searchParams.get("unreadsOnly") === "1" ? "unreads" : "all";
+      const before = url.searchParams.get("beforeParentId");
+      const pageBody =
+        (before === null ? undefined : threadsLists.get(`${base}:${before}`)) ??
+        threadsLists.get(base);
       return json(
         200,
-        threadsLists.get(key) ?? {
+        pageBody ?? {
           _tag: "FollowedThreadList",
           threads: [],
           hasMore: false,

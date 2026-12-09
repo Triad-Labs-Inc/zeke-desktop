@@ -68,17 +68,27 @@ const newerThread = (
 
 /**
  * Of two copies of one message, the newer: the one with the larger
- * `change` (an edit, a reaction, a delete), or the one just read when they
- * tie. Its thread summary is the newer of the two, since a reply moves the
- * summary without a change of its parent; only a strictly newer change
- * that has no thread (its last reply went) takes the thread away.
+ * `change` (an edit, a reaction, a delete, or a reply deletion), or the
+ * one just read when they tie. A strictly newer `change` is authoritative
+ * for its thread summary (including lowered counts or a removed thread
+ * after reply deletion); ties keep the summary with the later reply,
+ * since adding a reply moves the summary without bumping parent `change`.
  */
 export const newerCopy = (held: Message, incoming: Message): Message => {
   const incomingIsNewer = changeOf(incoming) >= changeOf(held);
   const base = incomingIsNewer ? incoming : held;
   const other = incomingIsNewer ? held : incoming;
-  if (base.thread === null && changeOf(base) > changeOf(other)) {
-    return base;
+  if (changeOf(base) > changeOf(other)) {
+    if (base.thread === null || other.thread === null) {
+      return base;
+    }
+    const seen = Math.min(
+      base.thread.lastReplySequence,
+      Math.max(base.thread.lastSeenSequence ?? 0, other.thread.lastSeenSequence ?? 0),
+    );
+    return seen === (base.thread.lastSeenSequence ?? 0)
+      ? base
+      : { ...base, thread: { ...base.thread, lastSeenSequence: seen } };
   }
   const thread = newerThread(base.thread, other.thread);
   return thread === base.thread ? base : { ...base, thread };
@@ -99,14 +109,16 @@ const byPlace = (first: Message, second: Message) =>
 
 /**
  * `held` with `incoming` read into it: a dropped message leaves; a message
- * held already becomes its newer copy; a new one joins when `admits` says
- * it belongs. A reply also brings its parent's summary up to date. In
- * order of position.
+ * already dropped at the same or newer `change` never returns from a
+ * delayed page; a message held already becomes its newer copy; a new one
+ * joins when `admits` says it belongs. A reply also brings its parent's
+ * summary up to date. In order of position.
  */
 export const mergeMessages = (
   held: ReadonlyArray<Message>,
   incoming: ReadonlyArray<Message>,
   admits: (message: Message) => boolean,
+  dropped?: ReadonlyMap<string, number>,
 ): ReadonlyArray<Message> => {
   if (incoming.length === 0) {
     return held;
@@ -116,10 +128,16 @@ export const mergeMessages = (
     const known = byId.get(message.id);
     if (isDroppedMessage(message)) {
       byId.delete(message.id);
-    } else if (known !== undefined) {
-      byId.set(message.id, newerCopy(known, message));
-    } else if (admits(message)) {
-      byId.set(message.id, message);
+    } else {
+      const droppedAt = dropped?.get(message.id);
+      if (droppedAt !== undefined && changeOf(message) <= droppedAt) {
+        continue;
+      }
+      if (known !== undefined) {
+        byId.set(message.id, newerCopy(known, message));
+      } else if (admits(message)) {
+        byId.set(message.id, message);
+      }
     }
     const parentId = message.reply?.parentMessageId;
     const parent = parentId === undefined ? undefined : byId.get(parentId);

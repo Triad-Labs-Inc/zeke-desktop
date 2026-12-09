@@ -8,6 +8,7 @@ import {
   mentionCandidates,
   mentionOptions,
   picksWritten,
+  restoreDraftPicks,
   toSentText,
   toTypedText,
   withSlackSearch,
@@ -112,17 +113,28 @@ describe("message lists", () => {
     expect(merged[1]?.deletedAt).toBe(localTime(11));
   });
 
-  it("keeps the summary with the later reply, unless a newer change took the thread away", () => {
+  it("keeps the summary with the later reply on a tie, and accepts a newer parent change after reply deletion", () => {
     const withThread = message(1, { thread: summary(5, 2) });
     const olderSummary = message(1, { thread: summary(4, 1) });
     expect(newerCopy(withThread, olderSummary).thread?.lastReplySequence).toBe(5);
     const editedWithoutReplies = message(1, { text: "Edited", change: 2, thread: null });
     expect(newerCopy(withThread, editedWithoutReplies).thread).toBeNull();
-    const edit = message(1, { text: "Edited", change: 1, thread: summary(3, 1) });
-    expect(newerCopy(withThread, edit)).toMatchObject({
+    const afterReplyDeleted = message(1, { text: "Edited", change: 1, thread: summary(3, 1) });
+    expect(newerCopy(withThread, afterReplyDeleted)).toMatchObject({
       text: "Edited",
-      thread: { lastReplySequence: 5 },
+      thread: { replyCount: 1, lastReplySequence: 3 },
     });
+  });
+
+  it("never brings back a message whose deletion version is already recorded", () => {
+    const first = message(1);
+    const second = message(2);
+    const deleted = message(2, { deletedAt: localTime(11), text: "", author: null, change: 4 });
+    const dropped = new Map([[second.id, 4]]);
+    const afterDelete = mergeMessages([first, second], [deleted], () => true, dropped);
+    expect(afterDelete.map(({ sequence }) => sequence)).toEqual([1]);
+    const afterDelayedPage = mergeMessages(afterDelete, [second], () => true, dropped);
+    expect(afterDelayedPage.map(({ sequence }) => sequence)).toEqual([1]);
   });
 
   it("orders by position and leaves out what `admits` refuses", () => {
@@ -633,12 +645,27 @@ describe("mention picker", () => {
     ).toBe("channel");
   });
 
-  it("reads back the picks a draft still writes", () => {
+  it("reads back the picks a draft still writes, and resolves restored draft mentions once people load", () => {
     expect(
       picksWritten("Hi @Bram and @Bram", [
         { userId: bram.id, name: "Bram" },
         { userId: grace.id, name: "Grace" },
       ]),
     ).toEqual([{ userId: bram.id, name: "Bram" }]);
+
+    // Draft restored before Slack people loaded: resolves @Lin when Lin arrives, without picking hand-typed @Grace.
+    const restored = restoreDraftPicks(
+      "Hey @Lin, check this",
+      "Hey @Lin, check this @Grace",
+      [],
+      [
+        { userId: "S1", name: "Lin" },
+        { userId: grace.id, name: "Grace" },
+      ],
+    );
+    expect(restored).toEqual([{ userId: "S1", name: "Lin" }]);
+    expect(toSentText("Hey @Lin, check this @Grace", restored, true)).toBe(
+      `Hey ${personToken("S1")}, check this @Grace`,
+    );
   });
 });

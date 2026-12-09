@@ -54,11 +54,18 @@ const touchesThreads = (notice: LiveNotice) => {
   }
 };
 
+const isOlderOrEqual = (item: FollowedThreadItem, cursor: FollowedThreadsCursor) =>
+  item.lastReplyAt < cursor.lastReplyAt ||
+  (item.lastReplyAt === cursor.lastReplyAt && item.parentMessageId <= cursor.parentMessageId);
+
 export const createThreadsController = (services: ChatServices) => {
   const { api, workspace } = services;
   let snapshot: ThreadsSnapshot = initialSnapshot;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
+  let listVersion = 0;
+  let paged = false;
+  let pendingReset = true;
   let nextBefore: FollowedThreadsCursor | null = null;
   let detach: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -78,6 +85,8 @@ export const createThreadsController = (services: ChatServices) => {
     if (bound === null) {
       return;
     }
+    const shouldReset = pendingReset;
+    pendingReset = false;
     const unreadsOnly = snapshot.unreadsOnly;
     const result = await api.listThreads(bound.token, bound.workspaceId, { unreadsOnly });
     if (current(started) === null || unreadsOnly !== snapshot.unreadsOnly) {
@@ -90,12 +99,37 @@ export const createThreadsController = (services: ChatServices) => {
       update({ status: "ready", problem: failureSentence(result.error) });
       return;
     }
-    nextBefore = result.value.nextBefore;
+    if (shouldReset || !paged || !result.value.hasMore) {
+      paged = false;
+      nextBefore = result.value.nextBefore;
+      update({
+        status: "ready",
+        threads: result.value.threads,
+        hasUnread: result.value.hasUnread,
+        hasMore: result.value.hasMore,
+        problem: null,
+      });
+      return;
+    }
+    // Live refresh while older pages are loaded: update the head window without wiping older pages.
+    const fresh = result.value.threads;
+    const freshIds = new Set(fresh.map(({ parentMessageId }) => parentMessageId));
+    const lastFresh = fresh.at(-1);
+    const boundary =
+      result.value.nextBefore ??
+      (lastFresh === undefined
+        ? null
+        : { lastReplyAt: lastFresh.lastReplyAt, parentMessageId: lastFresh.parentMessageId });
+    const tail =
+      boundary === null
+        ? []
+        : snapshot.threads.filter(
+            (item) => !freshIds.has(item.parentMessageId) && isOlderOrEqual(item, boundary),
+          );
     update({
       status: "ready",
-      threads: result.value.threads,
+      threads: [...fresh, ...tail],
       hasUnread: result.value.hasUnread,
-      hasMore: result.value.hasMore,
       problem: null,
     });
   };
@@ -107,6 +141,7 @@ export const createThreadsController = (services: ChatServices) => {
       return;
     }
     generation += 1;
+    listVersion += 1;
     refresh = coalesced(loadFirst);
     const sameWorkspace =
       binding !== null &&
@@ -114,8 +149,10 @@ export const createThreadsController = (services: ChatServices) => {
       binding.accountId === next.accountId &&
       binding.workspaceId === next.workspaceId;
     binding = next;
-    nextBefore = null;
     if (!sameWorkspace) {
+      paged = false;
+      pendingReset = true;
+      nextBefore = null;
       update({
         ...initialSnapshot,
         unreadsOnly: snapshot.unreadsOnly,
@@ -168,13 +205,20 @@ export const createThreadsController = (services: ChatServices) => {
     },
 
     /** Reads the first page again: pull to refresh. */
-    refresh: () => refresh(),
+    refresh: () => {
+      listVersion += 1;
+      pendingReset = true;
+      return refresh();
+    },
 
     /** Shows all followed threads, or only those with news. */
     setUnreadsOnly: (unreadsOnly: boolean) => {
       if (unreadsOnly === snapshot.unreadsOnly) {
         return;
       }
+      listVersion += 1;
+      paged = false;
+      pendingReset = true;
       update({ unreadsOnly, threads: [], hasMore: false, loadingMore: false, status: "loading" });
       nextBefore = null;
       void refresh();
@@ -183,6 +227,7 @@ export const createThreadsController = (services: ChatServices) => {
     /** Reads the next page, from where the last one ended. */
     loadMore: async () => {
       const started = generation;
+      const version = listVersion;
       const bound = binding;
       const before = nextBefore;
       if (bound === null || before === null || snapshot.loadingMore) {
@@ -191,13 +236,21 @@ export const createThreadsController = (services: ChatServices) => {
       const unreadsOnly = snapshot.unreadsOnly;
       update({ loadingMore: true });
       const result = await api.listThreads(bound.token, bound.workspaceId, { unreadsOnly, before });
-      if (current(started) === null || unreadsOnly !== snapshot.unreadsOnly) {
+      if (
+        current(started) === null ||
+        unreadsOnly !== snapshot.unreadsOnly ||
+        version !== listVersion
+      ) {
+        if (current(started) !== null && snapshot.loadingMore) {
+          update({ loadingMore: false });
+        }
         return;
       }
       if (!result.ok) {
         update({ loadingMore: false, problem: failureSentence(result.error) });
         return;
       }
+      paged = true;
       nextBefore = result.value.nextBefore;
       const known = new Set(snapshot.threads.map(({ parentMessageId }) => parentMessageId));
       update({

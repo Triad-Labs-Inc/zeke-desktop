@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useChatServices } from "./AppSessionProvider.tsx";
 import { createChannelController } from "./channelController.ts";
 import { createThreadController } from "./threadController.ts";
@@ -17,6 +18,12 @@ export const useChannelChat = (channelId: string) => {
     controller.start();
     return () => controller.stop();
   }, [controller]);
+  useFocusEffect(
+    useCallback(() => {
+      controller.setFocused(true);
+      return () => controller.setFocused(false);
+    }, [controller]),
+  );
   const chat = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { chat, actions: controller };
 };
