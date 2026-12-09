@@ -38,6 +38,7 @@
     "./PushDevices": "./src/PushDevices.ts",
     "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",
     "./reactionEmoji": "./src/reactionEmoji.ts",
+    "./refusalStatuses": "./src/refusalStatuses.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./searchQuery": "./src/searchQuery.ts",
     "./serverOrigins": "./src/serverOrigins.ts",

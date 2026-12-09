@@ -124,6 +124,36 @@
       }
     },
     {
+      "files": ["apps/mobile/app/**", "apps/mobile/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "The mobile app's screens stay plain React Native. Import Effect-free helpers from @zeke/shared/<lowercase module>."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/desktopSignIn."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "The mobile app's screens stay plain React Native, without Effect."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["apps/server/src/**"],
       "rules": {
         "no-restricted-imports": [
