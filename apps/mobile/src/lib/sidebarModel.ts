@@ -229,7 +229,7 @@ const byRecent = (a: SidebarRow, b: SidebarRow) => {
 /** `rows` in `sort`'s order; the person's notes stay first among conversations, as the server lists them. */
 const sorted = (rows: ReadonlyArray<SidebarRow>, sort: ViewSort) => {
   const compare = sort === "recent" ? byRecent : byTitle;
-  return rows.toSorted((a, b) => {
+  return [...rows].sort((a, b) => {
     if ((a.kind === "notes") !== (b.kind === "notes")) {
       return a.kind === "notes" ? -1 : 1;
     }
@@ -291,7 +291,7 @@ export const dmRows = (
   input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
   conversations: ReadonlyArray<Conversation>,
 ): ReadonlyArray<SidebarRow> =>
-  conversations.map((conversation) => conversationRow(conversation, input)).toSorted(byRecent);
+  conversations.map((conversation) => conversationRow(conversation, input)).sort(byRecent);
 
 export interface TabBadges {
   /** Channels: Home's own tab. */

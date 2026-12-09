@@ -50,6 +50,28 @@ export const excerptOf = (text: string): { readonly excerpt: string; readonly cu
 export type MessageTextProblem = "empty" | "too-long" | "not-storable";
 
 /**
+ * Whether `text` is well-formed UTF-16 (no lone surrogates). Written out
+ * instead of `String.prototype.isWellFormed` (ES2024), which Hermes lacks.
+ */
+const isWellFormedUtf16 = (text: string): boolean => {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1;
+        continue;
+      }
+      return false;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/**
  * What is wrong with `text` as a message, or `undefined` when it can be
  * sent. `withFiles`: the message carries at least one file, so its text
  * may be empty.
@@ -58,7 +80,7 @@ export const messageTextProblem = (
   text: string,
   options: { readonly withFiles?: boolean } = {},
 ): MessageTextProblem | undefined => {
-  if (text.includes("\u0000") || !text.isWellFormed()) {
+  if (text.includes("\u0000") || !isWellFormedUtf16(text)) {
     return "not-storable";
   }
   if (text.trim().length === 0 && options.withFiles !== true) {

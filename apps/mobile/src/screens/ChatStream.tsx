@@ -45,7 +45,7 @@ export function ChatStream({
   readonly onDiscardUnsent: (clientMessageId: string) => void;
 }) {
   const { colors, spacing } = useTheme();
-  const newestFirst = useMemo(() => rows.toReversed(), [rows]);
+  const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
   return (
     <FlatList
       inverted

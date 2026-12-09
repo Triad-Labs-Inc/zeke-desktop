@@ -126,6 +126,9 @@
     {
       "files": ["apps/mobile/app/**", "apps/mobile/src/**"],
       "rules": {
+        // Hermes implements up to ES2022 and lacks ES2023 `toSorted`/`toReversed`.
+        "unicorn/no-array-sort": "off",
+        "unicorn/no-array-reverse": "off",
         "no-restricted-imports": [
           "error",
           {
@@ -151,6 +154,14 @@
             ]
           }
         ]
+      }
+    },
+    {
+      // Lowercase `@zeke/shared` helpers are bundled into `apps/mobile` and run on Hermes (ES2022).
+      "files": ["packages/shared/src/**"],
+      "rules": {
+        "unicorn/no-array-sort": "off",
+        "unicorn/no-array-reverse": "off"
       }
     },
     {

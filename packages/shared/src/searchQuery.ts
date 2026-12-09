@@ -343,7 +343,7 @@ const highlightPattern = (parts: SearchTextParts) => {
         `${wordsOf(phrase).map(escapeForPattern).join("[^\\p{L}\\p{M}\\p{N}]+")}(?![\\p{L}\\p{M}\\p{N}])`,
     ),
     ...parts.words.map(escapeForPattern),
-  ].toSorted((a, b) => b.length - a.length);
+  ].sort((a, b) => b.length - a.length);
   return alternatives.length === 0
     ? undefined
     : new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(?:${alternatives.join("|")})`, "giu");

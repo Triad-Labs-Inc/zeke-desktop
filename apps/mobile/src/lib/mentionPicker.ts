@@ -150,7 +150,7 @@ export const mentionCandidates = (input: {
   }
   const byName = (first: PickedPerson, second: PickedPerson) =>
     first.name.localeCompare(second.name);
-  return [...[...inChannel.values()].toSorted(byName), ...[...others.values()].toSorted(byName)];
+  return [...[...inChannel.values()].sort(byName), ...[...others.values()].sort(byName)];
 };
 
 /** `people` with `found` (a live Slack search's answer) added, each person once. */
@@ -285,9 +285,7 @@ const withTokens = (typed: string, candidates: ReadonlyArray<Candidate>): string
   for (const candidate of candidates) {
     byWords.set(candidate.words, [...(byWords.get(candidate.words) ?? []), candidate]);
   }
-  const longestFirst = [...byWords.keys()].toSorted(
-    (first, second) => second.length - first.length,
-  );
+  const longestFirst = [...byWords.keys()].sort((first, second) => second.length - first.length);
   const markers = underscoreMarkers(text);
   const joins = (position: number) => isNameCharacter(text[position]) && !markers.has(position);
   const met = new Map<string, number>();

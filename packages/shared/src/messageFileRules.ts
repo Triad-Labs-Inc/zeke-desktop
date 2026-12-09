@@ -280,6 +280,49 @@ const keptExtensionMaxLength = 16;
 export type FileNameProblem = "empty" | "too-long" | "not-allowed" | "spacing";
 
 /**
+ * UTF-16 well-formedness helpers, written out instead of ES2024
+ * `String.prototype.isWellFormed` / `toWellFormed` so this module runs on Hermes.
+ */
+const isWellFormedUtf16 = (text: string): boolean => {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1;
+        continue;
+      }
+      return false;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const toWellFormedUtf16 = (text: string): string => {
+  let result = "";
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1;
+        continue;
+      }
+      result += `${text.slice(start, index)}\uFFFD`;
+      start = index + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      result += `${text.slice(start, index)}\uFFFD`;
+      start = index + 1;
+    }
+  }
+  return start === 0 ? text : result + text.slice(start);
+};
+
+/**
  * `name` made into one the server takes, for an app to apply to the name
  * the computer gave before it starts an upload, so an honest app is never
  * refused for a name it could fix:
@@ -307,7 +350,7 @@ export type FileNameProblem = "empty" | "too-long" | "not-allowed" | "spacing";
  * `fileNameProblem(cleanFileName(name))` is `undefined` or `empty`.
  */
 export const cleanFileName = (name: string): string => {
-  const base = name.toWellFormed().split(/[/\\]/).at(-1) ?? "";
+  const base = toWellFormedUtf16(name).split(/[/\\]/).at(-1) ?? "";
   const cleaned = base
     .replace(formatCharacters, "")
     .replace(/\s/gu, " ")
@@ -356,7 +399,7 @@ export const cleanFileName = (name: string): string => {
  */
 export const fileNameProblem = (name: string): FileNameProblem | undefined => {
   if (
-    !name.isWellFormed() ||
+    !isWellFormedUtf16(name) ||
     forbiddenNameCharacter.test(name) ||
     invisibleMark.test(name) ||
     pathSeparator.test(name)

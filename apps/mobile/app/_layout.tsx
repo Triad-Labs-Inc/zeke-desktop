@@ -1,7 +1,7 @@
 import { Stack, useRootNavigationState, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useState } from "react";
-import { StyleSheet } from "react-native";
+import { Component, type ReactNode, useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { createAppServices } from "../src/platform/services.ts";
@@ -14,6 +14,9 @@ import {
 } from "../src/state/j1Router.ts";
 import { j1StateOf } from "../src/state/sessionController.ts";
 import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider.tsx";
+import { AppText } from "../src/ui/AppText.tsx";
+import { Button } from "../src/ui/Button.tsx";
+import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
 
 /**
  * Sends the person to the screen J1 says they belong on whenever the
@@ -75,11 +78,15 @@ function PushRouter() {
   return null;
 }
 
+function ThemedStatusBar() {
+  const { scheme } = useTheme();
+  return <StatusBar style={scheme === "dark" ? "light" : "dark"} />;
+}
+
 function ThemedStack() {
-  const { colors, scheme } = useTheme();
+  const { colors } = useTheme();
   return (
     <>
-      <StatusBar style={scheme === "dark" ? "light" : "dark"} />
       <Stack
         screenOptions={{
           headerShown: false,
@@ -101,12 +108,70 @@ function ThemedStack() {
   );
 }
 
+/**
+ * Catches unexpected React render errors so TestFlight / release builds show a
+ * readable recovery screen instead of unmounting the root stack and aborting.
+ */
+class AppErrorBoundary extends Component<
+  { readonly children: ReactNode },
+  { readonly error: Error | null }
+> {
+  override state: { readonly error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error instanceof Error ? error : new Error("Unexpected error") };
+  }
+
+  override render() {
+    if (this.state.error !== null) {
+      // Never render raw exception messages in release builds: URL, decode, or
+      // SQLite errors can carry deep-link tokens, message text, or PII.
+      const message = __DEV__
+        ? `${this.state.error.name}: ${this.state.error.message}`
+        : "Zeke hit an unexpected problem. Try again, or reopen the app if it keeps happening.";
+      return <ErrorFallback message={message} onRetry={() => this.setState({ error: null })} />;
+    }
+    return this.props.children;
+  }
+}
+
+function ErrorFallback({
+  message,
+  onRetry,
+}: {
+  readonly message: string;
+  readonly onRetry: () => void;
+}) {
+  const { spacing } = useTheme();
+  return (
+    <ScreenContainer centered footer={<Button label="Try again" onPress={onRetry} />}>
+      <View style={{ gap: spacing.sm }}>
+        <AppText variant="title" align="center" accessibilityRole="header">
+          Something went wrong
+        </AppText>
+        <AppText
+          variant="footnote"
+          color="secondary"
+          align="center"
+          numberOfLines={8}
+          selectable={__DEV__}
+        >
+          {message}
+        </AppText>
+      </View>
+    </ScreenContainer>
+  );
+}
+
 /** The theme follows the appearance chosen in the You tab, which the session keeps. */
 function ThemedApp() {
   const { session } = useAppSession();
   return (
     <ThemeProvider preference={session.appearance}>
-      <ThemedStack />
+      <ThemedStatusBar />
+      <AppErrorBoundary>
+        <ThemedStack />
+      </AppErrorBoundary>
     </ThemeProvider>
   );
 }
