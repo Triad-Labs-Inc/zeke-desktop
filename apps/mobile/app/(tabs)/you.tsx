@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { roleLabel } from "../../src/lib/roleNames.ts";
@@ -14,8 +15,9 @@ import { Card } from "../../src/ui/Card.tsx";
 import { ScreenContainer } from "../../src/ui/ScreenContainer.tsx";
 import { SegmentedControl } from "../../src/ui/SegmentedControl.tsx";
 
-/** You: the account, its workspaces and other accounts, appearance, and signing out. */
+/** You: the account, its workspaces and other accounts, appearance, notifications, and signing out. */
 export default function You() {
+  const router = useRouter();
   const { session, actions } = useAppSession();
   const { workspace } = useWorkspace();
   const { colors, spacing } = useTheme();
@@ -97,14 +99,16 @@ export default function You() {
       </View>
 
       <Card>
-        <View style={[styles.row, { padding: spacing.lg, gap: spacing.md }]}>
-          <View style={styles.text}>
-            <AppText color="secondary">Notifications</AppText>
-            <AppText variant="footnote" color="secondary">
-              Manage account notification settings on Zeke for Mac for now.
-            </AppText>
-          </View>
-        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Notifications"
+          accessibilityHint="Pause notifications, choose what notifies you, and push on this iPhone"
+          onPress={() => router.push("/notification-settings")}
+          style={rowStyle}
+        >
+          <AppText style={styles.text}>Notifications</AppText>
+          <AppText color="secondary">›</AppText>
+        </Pressable>
       </Card>
 
       <View style={{ gap: spacing.xs }}>

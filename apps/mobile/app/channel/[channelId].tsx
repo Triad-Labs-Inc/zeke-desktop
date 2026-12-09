@@ -5,9 +5,12 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows } from "../../src/lib/messageModel.ts";
 import type { Message } from "../../src/lib/wire.ts";
+import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
+import { usePushFocus } from "../../src/screens/usePushFocus.ts";
+import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
@@ -30,6 +33,10 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
   const { colors, spacing } = useTheme();
   const { chat, actions } = useChannelChat(channelId);
   const place = useChatPlace(channelId, chat);
+  const { workspace, actions: workspaceActions } = useWorkspace();
+  const [choosingNotify, setChoosingNotify] = useState(false);
+  usePushFocus(channelId);
+  const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -131,6 +138,24 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
                 </AppText>
               ) : null}
             </View>
+            {isMember ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  row.muted
+                    ? "Notifications, muted"
+                    : row.kind === "channel"
+                      ? "Notifications for this channel"
+                      : "Notifications for this conversation"
+                }
+                onPress={() => setChoosingNotify(true)}
+                hitSlop={12}
+              >
+                <AppText variant="headline" color={row.muted ? "tertiary" : "secondary"}>
+                  {row.muted ? "🔕\uFE0E" : "🔔\uFE0E"}
+                </AppText>
+              </Pressable>
+            ) : null}
             {isMember ? (
               <Pressable
                 accessibilityRole="button"
@@ -255,6 +280,14 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
           />
         ) : null}
       </KeyboardAvoidingView>
+
+      <ChannelNotifySheet
+        visible={choosingNotify}
+        placeName={row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title}
+        setting={notify}
+        onChange={(setting) => report(workspaceActions.setChannelNotify(channelId, setting))}
+        onClose={() => setChoosingNotify(false)}
+      />
 
       <MessageActionSheet
         message={selected}

@@ -1,5 +1,9 @@
 import type { ExpoConfig } from "expo/config";
-import { mobileBundleId, mobileLinkScheme } from "@zeke/shared/desktopSignIn";
+import {
+  mobileBundleId,
+  mobileDevelopmentBundleId,
+  mobileLinkScheme,
+} from "@zeke/shared/desktopSignIn";
 import { productionServerOrigin } from "@zeke/shared/serverOrigins";
 
 /**
@@ -10,33 +14,36 @@ import { productionServerOrigin } from "@zeke/shared/serverOrigins";
  * The Apple team ID is never written here. EAS or Xcode signing supplies it,
  * and the server names it in its `apple-app-site-association` file.
  */
-const isDevelopment = process.env["APP_VARIANT"] === "development";
-
 const universalLinkHost = new URL(productionServerOrigin).host;
 
-const config: ExpoConfig = {
-  name: isDevelopment ? "Zeke Dev" : "Zeke",
-  slug: "zeke-mobile",
-  version: "0.0.0",
-  platforms: ["ios"],
-  orientation: "portrait",
-  userInterfaceStyle: "automatic",
-  scheme: isDevelopment ? mobileLinkScheme.development : mobileLinkScheme.installed,
-  ios: {
-    bundleIdentifier: isDevelopment ? `${mobileBundleId}.dev` : mobileBundleId,
-    supportsTablet: false,
-    ...(isDevelopment ? {} : { associatedDomains: [`applinks:${universalLinkHost}`] }),
-    infoPlist: {
-      // Pushes arrive while the app is in the background (the APNs
-      // pipeline on the server); registering for them comes in a later PR.
-      UIBackgroundModes: ["remote-notification"],
-      ITSAppUsesNonExemptEncryption: false,
+/** The Expo config of one variant; `APP_VARIANT` picks the one built. */
+export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
+  const isDevelopment = variant === "development";
+  return {
+    name: isDevelopment ? "Zeke Dev" : "Zeke",
+    slug: "zeke-mobile",
+    version: "0.0.0",
+    platforms: ["ios"],
+    orientation: "portrait",
+    userInterfaceStyle: "automatic",
+    scheme: isDevelopment ? mobileLinkScheme.development : mobileLinkScheme.installed,
+    ios: {
+      // The server takes push devices of both bundle IDs and sends each to its own topic.
+      bundleIdentifier: isDevelopment ? mobileDevelopmentBundleId : mobileBundleId,
+      supportsTablet: false,
+      ...(isDevelopment ? {} : { associatedDomains: [`applinks:${universalLinkHost}`] }),
+      infoPlist: {
+        // Pushes arrive while the app is in the background, straight from
+        // the server through APNs (`apps/server/src/push`).
+        UIBackgroundModes: ["remote-notification"],
+        ITSAppUsesNonExemptEncryption: false,
+      },
     },
-  },
-  plugins: ["expo-router", "expo-sqlite", "expo-secure-store"],
-  experiments: {
-    typedRoutes: false,
-  },
+    plugins: ["expo-router", "expo-sqlite", "expo-secure-store", "expo-notifications"],
+    experiments: {
+      typedRoutes: false,
+    },
+  };
 };
 
-export default config;
+export default expoConfigFor(process.env["APP_VARIANT"]);

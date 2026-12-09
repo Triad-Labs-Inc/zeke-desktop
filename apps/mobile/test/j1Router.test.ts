@@ -4,7 +4,10 @@ import {
   guardRedirect,
   type J1State,
   j1Destination,
+  type PendingPush,
+  pushNavigationAction,
   screenOfSegments,
+  screenPaths,
 } from "../src/state/j1Router.ts";
 
 const signedIn = (
@@ -125,6 +128,34 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["invite", "[code]"])).toBe("invite");
     expect(screenOfSegments(["(tabs)", "home"])).toBe("workspace");
     expect(screenOfSegments(["channel", "[channelId]"])).toBe("workspace");
+    expect(screenOfSegments(["notification-settings"])).toBe("workspace");
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
+  });
+});
+
+describe("pushNavigationAction", () => {
+  const pending: PendingPush = { id: 3, workspaceId: "w2", path: "/channel/c1/thread/m1" };
+
+  it("goes into the workspace first from the picker or from creating one", () => {
+    expect(pushNavigationAction("workspace-picker", pending)).toEqual({ kind: "enter-workspace" });
+    expect(pushNavigationAction("create-workspace", pending)).toEqual({ kind: "enter-workspace" });
+    // The session entered the tap's workspace, so the guard keeps the person there.
+    expect(
+      guardRedirect(signedIn(["w1", "w2"], { enteredWorkspaceId: "w2" }), "workspace"),
+    ).toBeNull();
+    expect(screenPaths.workspace).toBe("/home");
+  });
+
+  it("opens the channel or thread once in the workspace, and waits anywhere else", () => {
+    expect(pushNavigationAction("workspace", pending)).toEqual({
+      kind: "open",
+      id: 3,
+      path: "/channel/c1/thread/m1",
+    });
+    for (const screen of ["splash", "sign-in", "invite", undefined] as const) {
+      expect(pushNavigationAction(screen, pending)).toBeNull();
+    }
+    expect(pushNavigationAction("workspace", null)).toBeNull();
+    expect(pushNavigationAction("workspace-picker", null)).toBeNull();
   });
 });

@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
+import { type AppConfig, resolveAppConfig } from "../src/lib/appConfig.ts";
 import { createAuthStore, sessionKeyOf } from "../src/lib/authStore.ts";
 import { metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
 import type { BrowserResult } from "../src/lib/signIn.ts";
 import type { Workspace } from "../src/lib/wire.ts";
-import { j1Destination } from "../src/state/j1Router.ts";
+import { j1Destination, pushNavigationAction } from "../src/state/j1Router.ts";
+import type { PushPlatform } from "../src/state/pushController.ts";
 import { createSessionController, j1StateOf } from "../src/state/sessionController.ts";
 import {
   acmeWorkspace,
@@ -14,6 +16,7 @@ import {
   bram,
   designWorkspace,
   fakeFetch,
+  fakePushPlatform,
   inertLive,
   json,
   memoryStorage,
@@ -21,8 +24,11 @@ import {
   nodeSqliteDriver,
   noWait,
   type RecordedRequest,
+  settle,
   signInCodeFor,
+  testDeviceToken,
 } from "./fakes.ts";
+import { uuidOf } from "./chatSamples.ts";
 
 const serverOrigin = "https://work.zeke.so";
 
@@ -118,6 +124,10 @@ const fakeServer = () => {
           alreadyMember,
         });
       }
+      case "POST /api/push/devices":
+        return user === undefined ? json(401, {}) : json(200, { _tag: "PushDeviceRegistered" });
+      case "DELETE /api/push/devices":
+        return user === undefined ? json(401, {}) : json(200, { _tag: "PushDeviceUnregistered" });
       case "POST /api/auth/sign-out":
         tokens.delete(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
         return json(200, {});
@@ -163,6 +173,8 @@ const setup = async (
     readonly storage?: ReturnType<typeof memoryStorage>;
     readonly database?: DatabaseSync;
     readonly server?: ReturnType<typeof fakeServer>;
+    readonly push?: PushPlatform;
+    readonly config?: AppConfig;
   } = {},
 ) => {
   const server = options.server ?? fakeServer();
@@ -172,8 +184,18 @@ const setup = async (
   const browserUrls: Array<string> = [];
   let onLink: ((url: string) => void) | undefined;
   const controller = createSessionController({
-    config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
-    api: createApiClient({ serverOrigin, scheme: "zeke-mobile", fetch, sleep: noWait }),
+    config: options.config ?? {
+      build: "installed",
+      scheme: "zeke-mobile",
+      bundleId: "so.zeke.mobile",
+      serverOrigin,
+    },
+    api: createApiClient({
+      serverOrigin,
+      scheme: options.config?.scheme ?? "zeke-mobile",
+      fetch,
+      sleep: noWait,
+    }),
     authStore: createAuthStore(storage),
     openCache: () => openCacheDb(nodeSqliteDriver(database)),
     crypto: nodeCrypto,
@@ -192,6 +214,7 @@ const setup = async (
     },
     live: inertLive(),
     now: () => 1_000_000,
+    ...(options.push === undefined ? {} : { push: options.push }),
   });
   await controller.start();
   const destination = () => j1Destination(j1StateOf(controller.getSnapshot()));
@@ -451,7 +474,9 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    expect(run.requests.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
+    // The Inbox of the next workspace is read as it opens, beside the workspace list.
+    const beyondInbox = run.requests.filter(({ url }) => !url.endsWith("/inbox"));
+    expect(beyondInbox.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
     expect(run.storage.items.has(sessionKeyOf(bram.id))).toBe(false);
     const leftover = run.database
       .prepare("SELECT account_id FROM workspaces UNION SELECT account_id FROM kv_meta")
@@ -507,7 +532,12 @@ describe("session controller", () => {
     const storage = memoryStorage();
     const database = new DatabaseSync(":memory:");
     const controller = createSessionController({
-      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      config: {
+        build: "installed",
+        scheme: "zeke-mobile",
+        bundleId: "so.zeke.mobile",
+        serverOrigin,
+      },
       api: createApiClient({
         serverOrigin,
         scheme: "zeke-mobile",
@@ -572,7 +602,12 @@ describe("session controller", () => {
     const storage = memoryStorage();
     const database = new DatabaseSync(":memory:");
     const controller = createSessionController({
-      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      config: {
+        build: "installed",
+        scheme: "zeke-mobile",
+        bundleId: "so.zeke.mobile",
+        serverOrigin,
+      },
       api: createApiClient({
         serverOrigin,
         scheme: "zeke-mobile",
@@ -693,7 +728,12 @@ describe("session controller", () => {
     const storage = memoryStorage();
     const database = new DatabaseSync(":memory:");
     const controller = createSessionController({
-      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      config: {
+        build: "installed",
+        scheme: "zeke-mobile",
+        bundleId: "so.zeke.mobile",
+        serverOrigin,
+      },
       api: createApiClient({
         serverOrigin,
         scheme: "zeke-mobile",
@@ -803,7 +843,12 @@ describe("session controller", () => {
     const storage = memoryStorage();
     const database = new DatabaseSync(":memory:");
     const controller = createSessionController({
-      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      config: {
+        build: "installed",
+        scheme: "zeke-mobile",
+        bundleId: "so.zeke.mobile",
+        serverOrigin,
+      },
       api: createApiClient({
         serverOrigin,
         scheme: "zeke-mobile",
@@ -840,6 +885,182 @@ describe("session controller", () => {
         expect.objectContaining({ name: "New Team" }),
       ],
     });
+  });
+});
+
+/** The push device calls and the sign-out, in the order sent. */
+const pushRequests = (requests: ReadonlyArray<RecordedRequest>) =>
+  requests
+    .filter(({ url }) => url.endsWith("/api/push/devices") || url.endsWith("/api/auth/sign-out"))
+    .map(({ method, url, headers, body }) => ({
+      call: `${method} ${url.slice(serverOrigin.length)}`,
+      auth: headers["authorization"],
+      body: body === undefined ? undefined : (JSON.parse(body) as unknown),
+    }));
+
+describe("session controller and pushes", () => {
+  const channelId = uuidOf(7, 2);
+  const tapFor = (workspaceId: string, id = "tap-1") => ({
+    id,
+    data: { workspaceId, channelId, messageId: uuidOf(8, 3) },
+  });
+  it("registers this phone at sign-in, and unregisters it before the session ends", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const device = fakePushPlatform();
+    const run = await setup({ server, push: device.platform });
+    await run.controller.signInWithGoogle();
+    await settle();
+    await run.controller.signOut();
+    expect(pushRequests(run.requests)).toEqual([
+      {
+        call: "POST /api/push/devices",
+        auth: "Bearer session-1",
+        body: {
+          platform: "ios",
+          token: testDeviceToken,
+          environment: "production",
+          bundleId: "so.zeke.mobile",
+        },
+      },
+      {
+        call: "DELETE /api/push/devices",
+        auth: "Bearer session-1",
+        body: { platform: "ios", token: testDeviceToken, environment: "production" },
+      },
+      { call: "POST /api/auth/sign-out", auth: "Bearer session-1", body: {} },
+    ]);
+  });
+
+  it("registers a development build (APP_VARIANT=development) under its own bundle ID", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const config = resolveAppConfig({ scheme: "zeke-mobile-dev", serverUrl: serverOrigin });
+    expect(config.bundleId).toBe("so.zeke.mobile.dev");
+    const run = await setup({
+      server,
+      config,
+      push: fakePushPlatform({ isDevRuntime: true }).platform,
+      browser: (url) => {
+        const returned = server.browser(url);
+        return returned.type === "returned"
+          ? { ...returned, url: returned.url.replace("zeke-mobile://", "zeke-mobile-dev://") }
+          : returned;
+      },
+    });
+    await run.controller.signInWithGoogle();
+    await settle();
+    expect(run.controller.getSnapshot().phase).toBe("signed-in");
+    expect(pushRequests(run.requests)[0]?.body).toEqual({
+      platform: "ios",
+      token: testDeviceToken,
+      environment: "sandbox",
+      bundleId: "so.zeke.mobile.dev",
+    });
+  });
+
+  it("opens a tap from the workspace picker in the tap's workspace, once", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const device = fakePushPlatform();
+    const run = await setup({ server, push: device.platform });
+    await run.controller.signInWithGoogle();
+    expect(run.destination()).toEqual({ screen: "workspace-picker" });
+
+    device.tap(tapFor(designWorkspace.id));
+    const pending = run.controller.getSnapshot().pendingPush;
+    expect(pending).toMatchObject({
+      workspaceId: designWorkspace.id,
+      path: `/channel/${channelId}`,
+    });
+    expect(run.destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+    expect(pushNavigationAction("workspace-picker", pending)).toEqual({ kind: "enter-workspace" });
+    const open = pushNavigationAction("workspace", pending);
+    expect(open).toMatchObject({ kind: "open", path: `/channel/${channelId}` });
+    run.controller.pushNavigated(pending?.id ?? 0);
+    expect(run.controller.getSnapshot().pendingPush).toBeNull();
+    // The same tap delivered again is not opened twice.
+    device.tap(tapFor(designWorkspace.id));
+    expect(run.controller.getSnapshot().pendingPush).toBeNull();
+  });
+
+  it("opens a tap while creating a workspace, after going into the tap's workspace", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const device = fakePushPlatform();
+    const run = await setup({ server, push: device.platform });
+    await run.controller.signInWithGoogle();
+    run.controller.leaveWorkspace();
+    device.tap(tapFor(acmeWorkspace.id));
+    const pending = run.controller.getSnapshot().pendingPush;
+    expect(pending?.workspaceId).toBe(acmeWorkspace.id);
+    expect(pushNavigationAction("create-workspace", pending)).toEqual({ kind: "enter-workspace" });
+    expect(run.controller.getSnapshot().enteredWorkspaceId).toBe(acmeWorkspace.id);
+  });
+
+  it("drops a tap for a workspace the active account is not in", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const device = fakePushPlatform();
+    const run = await setup({ server, push: device.platform });
+    await run.controller.signInWithGoogle();
+    await run.controller.enterWorkspace(acmeWorkspace.id);
+    device.tap(tapFor(uuidOf(99, 1)));
+    expect(run.controller.getSnapshot()).toMatchObject({
+      pendingPush: null,
+      enteredWorkspaceId: acmeWorkspace.id,
+    });
+  });
+
+  it("keeps a tap that opened the app until the account's workspaces are known", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const storage = memoryStorage();
+    const database = new DatabaseSync(":memory:");
+    const first = await setup({ server, storage, database });
+    await first.controller.signInWithGoogle();
+    await first.controller.stop();
+
+    const device = fakePushPlatform();
+    device.setFirstTap(tapFor(designWorkspace.id, "cold"));
+    const relaunch = await setup({ server, storage, database, push: device.platform });
+    await settle();
+    expect(relaunch.controller.getSnapshot().pendingPush).toMatchObject({
+      workspaceId: designWorkspace.id,
+    });
+    expect(relaunch.destination()).toEqual({
+      screen: "workspace",
+      workspaceId: designWorkspace.id,
+    });
+  });
+
+  it("sends nothing about pushes from a phone without them", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    await run.controller.signOut();
+    expect(pushRequests(run.requests).map(({ call }) => call)).toEqual(["POST /api/auth/sign-out"]);
+  });
+
+  it("drops a waiting push tap if the person enters another workspace or signs out", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const device = fakePushPlatform();
+    const run = await setup({ server, push: device.platform });
+    await run.controller.signInWithGoogle();
+    device.tap(tapFor(designWorkspace.id, "tap-switch-workspace"));
+    expect(run.controller.getSnapshot().pendingPush?.workspaceId).toBe(designWorkspace.id);
+
+    // Entering another workspace (e.g. accepting an invite or picking another workspace) drops the old tap.
+    await run.controller.enterWorkspace(acmeWorkspace.id);
+    expect(run.controller.getSnapshot().pendingPush).toBeNull();
+
+    // Signing out also drops any waiting tap.
+    device.tap(tapFor(designWorkspace.id, "tap-before-signout"));
+    expect(run.controller.getSnapshot().pendingPush?.workspaceId).toBe(designWorkspace.id);
+    await run.controller.signOut();
+    expect(run.controller.getSnapshot().pendingPush).toBeNull();
   });
 });
 

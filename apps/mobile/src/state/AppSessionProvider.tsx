@@ -13,6 +13,12 @@ import {
   type SessionSnapshot,
 } from "./sessionController.ts";
 import type { ChatServices } from "./chatServices.ts";
+import type { InboxController, InboxSnapshot } from "./inboxController.ts";
+import type {
+  NotificationSettingsController,
+  NotificationSettingsSnapshot,
+} from "./notificationSettingsController.ts";
+import type { PushController, PushSnapshot } from "./pushController.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
@@ -69,3 +75,33 @@ export const useWorkspace = (): {
 
 /** The services a conversation, a thread or the Threads list is made with. */
 export const useChatServices = (): ChatServices => useController().chat;
+
+/** The Inbox of the workspace the person is in, re-rendered on every change, and its actions. */
+export const useInbox = (): {
+  readonly inbox: InboxSnapshot;
+  readonly actions: InboxController;
+} => {
+  const { inbox } = useController();
+  const snapshot = useSyncExternalStore(inbox.subscribe, inbox.getSnapshot);
+  return { inbox: snapshot, actions: inbox };
+};
+
+/** The account's notification settings, re-rendered on every change, and their actions. */
+export const useNotificationSettings = (): {
+  readonly settings: NotificationSettingsSnapshot;
+  readonly actions: NotificationSettingsController;
+} => {
+  const { notificationSettings } = useController();
+  const snapshot = useSyncExternalStore(
+    notificationSettings.subscribe,
+    notificationSettings.getSnapshot,
+  );
+  return { settings: snapshot, actions: notificationSettings };
+};
+
+/** This phone's pushes, re-rendered on every change, and their actions. */
+export const usePush = (): { readonly push: PushSnapshot; readonly actions: PushController } => {
+  const { push } = useController();
+  const snapshot = useSyncExternalStore(push.subscribe, push.getSnapshot);
+  return { push: snapshot, actions: push };
+};

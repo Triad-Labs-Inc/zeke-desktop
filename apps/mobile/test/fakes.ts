@@ -11,6 +11,8 @@ import type {
   WebSocketFactory,
 } from "../src/lib/liveRoom.ts";
 import type { CryptoProvider } from "../src/lib/pkce.ts";
+import type { PushPermission } from "../src/lib/pushNotifications.ts";
+import type { PushPlatform, PushTap } from "../src/state/pushController.ts";
 
 /** Node's randomness and SHA-256, as `expo-crypto` gives them on the phone. */
 export const nodeCrypto: CryptoProvider = {
@@ -232,3 +234,143 @@ export const inertLive = (): LiveServices => ({
   setTimer: () => () => undefined,
   random: () => 0.5,
 });
+
+export interface HeldRequest {
+  readonly request: RecordedRequest;
+  /** The request's body as JSON, or `undefined`. */
+  readonly body: unknown;
+  /** Whether the app aborted it (its signal fired) before it was answered. */
+  readonly aborted: () => boolean;
+  readonly answer: (status: number, body: unknown) => void;
+  /** No answer: the network failed. */
+  readonly fail: () => void;
+}
+
+/**
+ * A `fetch` whose every request waits until the test answers it, in any
+ * order, so a test can play out answers that arrive late or out of order.
+ * An aborted request rejects at once, as `fetch` does.
+ */
+export const scriptedFetch = (serverOrigin: string) => {
+  const waiting: Array<HeldRequest> = [];
+  const requests: Array<RecordedRequest> = [];
+  const keyOf = (request: RecordedRequest) =>
+    `${request.method} ${request.url.slice(serverOrigin.length)}`;
+  const fetch = (input: string, init: RequestInit): Promise<Response> => {
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((value, key) => {
+      headers[key] = value;
+    });
+    const request: RecordedRequest = {
+      url: input,
+      method: init.method ?? "GET",
+      headers,
+      body: typeof init.body === "string" ? init.body : undefined,
+    };
+    requests.push(request);
+    return new Promise<Response>((resolve, reject) => {
+      let aborted = false;
+      const held: HeldRequest = {
+        request,
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+        aborted: () => aborted,
+        answer: (status, body) => {
+          waiting.splice(waiting.indexOf(held), 1);
+          resolve(json(status, body));
+        },
+        fail: () => {
+          waiting.splice(waiting.indexOf(held), 1);
+          reject(new TypeError("Network request failed"));
+        },
+      };
+      const signal = init.signal;
+      if (signal !== undefined && signal !== null) {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+          const index = waiting.indexOf(held);
+          if (index !== -1) {
+            waiting.splice(index, 1);
+          }
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      }
+      waiting.push(held);
+    });
+  };
+  /** The waiting requests whose method and path start with `prefix`, oldest first. */
+  const held = (prefix: string) =>
+    waiting.filter((entry) => keyOf(entry.request).startsWith(prefix));
+  /** The oldest waiting request whose method and path start with `prefix`; fails the test if none. */
+  const next = (prefix: string): HeldRequest => {
+    const [entry] = held(prefix);
+    if (entry === undefined) {
+      throw new Error(
+        `No waiting request for ${prefix}; waiting: ${waiting.map((item) => keyOf(item.request)).join(", ")}`,
+      );
+    }
+    return entry;
+  };
+  /** The requests made so far whose method and path start with `prefix`. */
+  const asked = (prefix: string) => requests.filter((request) => keyOf(request).startsWith(prefix));
+  return { fetch, requests, waiting, held, next, asked };
+};
+
+/** A synthetic APNs device token: 64 hexadecimal characters. */
+export const testDeviceToken = "ab".repeat(32);
+
+/** iOS's notifications, which the test drives. */
+export const fakePushPlatform = (
+  options: { readonly permission?: PushPermission; readonly isDevRuntime?: boolean } = {},
+) => {
+  let permission: PushPermission = options.permission ?? "granted";
+  let decide: ((data: unknown) => boolean) | null = null;
+  const tapListeners = new Set<(tap: PushTap) => void>();
+  const badges: Array<number> = [];
+  let tokenReads = 0;
+  let firstTap: PushTap | null = null;
+  const platform: PushPlatform = {
+    available: true,
+    isDevRuntime: options.isDevRuntime ?? false,
+    permission: () => Promise.resolve(permission),
+    requestPermission: () => {
+      permission = "granted";
+      return Promise.resolve(permission);
+    },
+    readToken: () => {
+      tokenReads += 1;
+      return Promise.resolve(testDeviceToken);
+    },
+    setBadge: (count) => {
+      badges.push(count);
+      return Promise.resolve();
+    },
+    setPresenter: (next) => {
+      decide = next;
+    },
+    subscribeTaps: (onTap) => {
+      tapListeners.add(onTap);
+      return () => {
+        tapListeners.delete(onTap);
+      };
+    },
+    lastTap: () => Promise.resolve(firstTap),
+    openSettings: () => Promise.resolve(),
+  };
+  return {
+    platform,
+    badges,
+    tokenReads: () => tokenReads,
+    setPermission: (next: PushPermission) => {
+      permission = next;
+    },
+    setFirstTap: (tap: PushTap) => {
+      firstTap = tap;
+    },
+    tap: (tap: PushTap) => {
+      for (const listener of tapListeners) {
+        listener(tap);
+      }
+    },
+    presents: (data: unknown) => decide?.(data) ?? true,
+  };
+};

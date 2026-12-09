@@ -7,6 +7,7 @@ import { reactNativeAppActivity } from "./appActivity.ts";
 import { appConfig } from "./appConfig.ts";
 import { openAuthSession } from "./browserAuth.ts";
 import { expoCrypto } from "./expoCrypto.ts";
+import { pushPlatform } from "./expoNotifications.ts";
 import { expoSecureStorage } from "./expoSecureStorage.ts";
 import { openExpoSqliteDriver } from "./expoSqliteDriver.ts";
 import { openMobileWebSocket } from "./mobileWebSocket.ts";
@@ -40,4 +41,5 @@ export const createAppServices = (): SessionServices => ({
     random: Math.random,
   },
   now: Date.now,
+  push: pushPlatform,
 });

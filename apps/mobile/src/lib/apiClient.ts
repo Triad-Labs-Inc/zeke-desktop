@@ -1,4 +1,6 @@
 import { desktopCodeExchangePath, signOutPath } from "@zeke/shared/desktopSignIn";
+import type { InboxFilter } from "@zeke/shared/inboxFilters";
+import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
 import { serverOriginProblem } from "@zeke/shared/serverOrigins";
 import { readInviteCode } from "./deepLinks.ts";
@@ -8,6 +10,7 @@ import {
   type ChannelFavoriteSaved,
   type ChannelList,
   type ChannelMemberList,
+  type ChannelNotifySaved,
   type ChannelReadPosition,
   type ChannelSequences,
   type ChannelSlackPeopleList,
@@ -17,6 +20,11 @@ import {
   type FollowedThreadList,
   type FollowedThreadsCursor,
   type FoundConversation,
+  type InboxCursor,
+  type InboxItemKind,
+  type InboxItemRead,
+  type InboxMarkedAllRead,
+  type InboxPage,
   isRecord,
   type InvitePreview,
   type MemberList,
@@ -26,12 +34,16 @@ import {
   type MessagePage,
   type MessageSent,
   type NewSession,
+  type NotificationSettings,
   type OpenedConversation,
+  readServerNotificationSettings,
+  type ServerNotificationSettings,
   type PublicChannelList,
   readAcceptedInvite,
   readChannelFavoriteSaved,
   readChannelList,
   readChannelMemberList,
+  readChannelNotifySaved,
   readChannelReadPosition,
   readChannelSequences,
   readChannelSlackPeopleList,
@@ -40,6 +52,9 @@ import {
   readCurrentUser,
   readFollowedThreadList,
   readFoundConversation,
+  readInboxItemRead,
+  readInboxMarkedAllRead,
+  readInboxPage,
   readInvitePreview,
   readMemberList,
   readMessageAnswer,
@@ -240,7 +255,69 @@ export const apiPaths = {
     const path = `${workspacePath(workspaceId)}/threads`;
     return text === "" ? path : `${path}?${text}`;
   },
+  /** `workspaceInboxPath` in `Inbox.ts`. */
+  inbox: (workspaceId: string, options: InboxQuery = {}) => {
+    const query = new URLSearchParams();
+    if (options.filter !== undefined && options.filter !== "all") {
+      query.set("filter", options.filter);
+    }
+    if (options.unreadsOnly === true) {
+      query.set("unreadsOnly", "1");
+    }
+    if (options.before !== undefined) {
+      query.set("beforeActivityAt", options.before.activityAt);
+      query.set("beforeItemKey", options.before.itemKey);
+    }
+    const text = query.toString();
+    const path = `${workspacePath(workspaceId)}/inbox`;
+    return text === "" ? path : `${path}?${text}`;
+  },
+  /** `workspaceInboxReadPath` in `Inbox.ts`. */
+  inboxRead: (workspaceId: string) => `${workspacePath(workspaceId)}/inbox/read`,
+  /** `workspaceInboxMarkAllReadPath` in `Inbox.ts`. */
+  inboxMarkAllRead: (workspaceId: string) => `${workspacePath(workspaceId)}/inbox/mark-all-read`,
+  /** `channelNotifyPath` in `NotificationSettings.ts`. */
+  channelNotify: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/notification-setting`,
+  /** `notificationSettingsPath` in `NotificationSettings.ts`. */
+  notificationSettings: "/api/me/notification-settings",
+  /** `pushDevicesPath` in `PushDevices.ts`. */
+  pushDevices: "/api/push/devices",
 } as const;
+
+/** A page of the Inbox: one kind or all, unread only or not, after the page before. */
+export interface InboxQuery {
+  readonly filter?: InboxFilter;
+  readonly unreadsOnly?: boolean;
+  readonly before?: InboxCursor;
+}
+
+/** An item to mark read: `lastReplySequence` is the last reply of a thread the person saw. */
+export interface InboxReadTarget {
+  readonly kind: InboxItemKind;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly lastReplySequence?: number;
+}
+
+/** The whole account settings `PUT` takes; fields of a newer server pass through untouched. */
+export interface NotificationSettingsSave {
+  readonly notifyAbout: NotificationSettings["notifyAbout"];
+  readonly showMessage: boolean;
+  readonly playSound: boolean;
+  readonly notifyReactions?: boolean;
+  readonly pausedUntil?: string | null;
+  readonly [field: string]: unknown;
+}
+
+/** This phone's APNs device, as `RegisterPushDeviceRequest` takes it. */
+export interface PushDevice {
+  readonly platform: "ios";
+  /** The raw APNs device token, in hexadecimal. */
+  readonly token: string;
+  readonly environment: "production" | "sandbox";
+  readonly bundleId: string;
+}
 
 /**
  * `liveSocketUrl` in `Live.ts`: the workspace's WebSocket address on the
@@ -392,6 +469,8 @@ interface RequestSpec {
   readonly token?: string;
   /** JSON text; a `POST` without one still says `content-type: application/json`. */
   readonly body?: string;
+  /** Cancels the request from outside, beside the client's own timeout. */
+  readonly signal?: AbortSignal;
 }
 
 export const createApiClient = (options: ApiClientOptions) => {
@@ -419,6 +498,13 @@ export const createApiClient = (options: ApiClientOptions) => {
       timedOut = true;
       controller.abort();
     }, timeoutMs);
+    // The caller's signal and the timeout end the same request.
+    const abortFromCaller = () => controller.abort();
+    if (spec.signal?.aborted === true) {
+      controller.abort();
+    } else {
+      spec.signal?.addEventListener("abort", abortFromCaller, { once: true });
+    }
     try {
       const response = await options.fetch(`${options.serverOrigin}${spec.path}`, {
         method: spec.method,
@@ -437,6 +523,7 @@ export const createApiClient = (options: ApiClientOptions) => {
       return fail({ kind: "offline", reason: timedOut ? "timeout" : "network" });
     } finally {
       clearTimeout(timer);
+      spec.signal?.removeEventListener("abort", abortFromCaller);
     }
   };
 
@@ -444,7 +531,11 @@ export const createApiClient = (options: ApiClientOptions) => {
   const send = async (spec: RequestSpec): Promise<ApiResult<Answer>> => {
     let result = await attempt(spec);
     const retries = spec.method === "GET" ? getRetries : 0;
-    for (let retry = 0; retry < retries && isTransient(result); retry += 1) {
+    for (
+      let retry = 0;
+      retry < retries && isTransient(result) && spec.signal?.aborted !== true;
+      retry += 1
+    ) {
       await sleep(retryDelaysMs[retry] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 0);
       result = await attempt(spec);
     }
@@ -971,6 +1062,136 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         messageRefusals,
         readChannelUnreadPosition,
+      ),
+
+    /** A page of the person's Inbox in the workspace, newest activity first. */
+    listInbox: (
+      token: string,
+      workspaceId: string,
+      query: InboxQuery = {},
+    ): Promise<ApiResult<InboxPage>> =>
+      call(
+        { method: "GET", path: apiPaths.inbox(workspaceId, query), token },
+        workspaceItemRefusals,
+        readInboxPage,
+      ),
+
+    /** One Inbox item read; answers the Inbox's unread count after it. */
+    markInboxItemRead: (
+      token: string,
+      workspaceId: string,
+      item: InboxReadTarget,
+    ): Promise<ApiResult<InboxItemRead>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.inboxRead(workspaceId),
+          token,
+          body: JSON.stringify({
+            kind: item.kind,
+            channelId: item.channelId,
+            messageId: item.messageId,
+            ...(item.lastReplySequence === undefined
+              ? {}
+              : { lastReplySequence: item.lastReplySequence }),
+          }),
+        },
+        messageRefusals,
+        readInboxItemRead,
+      ),
+
+    /** Every Inbox item read now. */
+    markAllInboxRead: (
+      token: string,
+      workspaceId: string,
+    ): Promise<ApiResult<InboxMarkedAllRead>> =>
+      call(
+        { method: "POST", path: apiPaths.inboxMarkAllRead(workspaceId), token },
+        workspaceItemRefusals,
+        readInboxMarkedAllRead,
+      ),
+
+    /** The person's own notification setting for one channel or conversation. */
+    setChannelNotify: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      setting: ChannelNotify,
+    ): Promise<ApiResult<ChannelNotifySaved>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.channelNotify(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ setting }),
+        },
+        workspaceItemRefusals,
+        readChannelNotifySaved,
+      ),
+
+    /** The account's notification settings, for every workspace and device. */
+    getNotificationSettings: (token: string): Promise<ApiResult<ServerNotificationSettings>> =>
+      call(
+        { method: "GET", path: apiPaths.notificationSettings, token },
+        workspaceRefusals,
+        readServerNotificationSettings,
+      ),
+
+    /** Saves the account's notification settings whole; answers what was saved. */
+    saveNotificationSettings: (
+      token: string,
+      settings: NotificationSettingsSave,
+    ): Promise<ApiResult<ServerNotificationSettings>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.notificationSettings,
+          token,
+          body: JSON.stringify(settings),
+        },
+        workspaceRefusals,
+        readServerNotificationSettings,
+      ),
+
+    /**
+     * Registers this phone's APNs token for the signed-in person. `signal`
+     * cancels it when the account changes before it is answered.
+     */
+    registerPushDevice: (
+      token: string,
+      device: PushDevice,
+      request: { readonly signal?: AbortSignal } = {},
+    ): Promise<ApiResult<TagOnly<"PushDeviceRegistered">>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.pushDevices,
+          token,
+          body: JSON.stringify(device),
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        },
+        workspaceRefusals,
+        readTagOnly("PushDeviceRegistered"),
+      ),
+
+    /** Stops pushes to this phone for the person whose session `token` is. */
+    unregisterPushDevice: (
+      token: string,
+      device: Omit<PushDevice, "bundleId">,
+    ): Promise<ApiResult<TagOnly<"PushDeviceUnregistered">>> =>
+      call(
+        {
+          method: "DELETE",
+          path: apiPaths.pushDevices,
+          token,
+          body: JSON.stringify({
+            platform: device.platform,
+            token: device.token,
+            environment: device.environment,
+          }),
+        },
+        workspaceRefusals,
+        readTagOnly("PushDeviceUnregistered"),
       ),
 
     /** The regular check that keeps a live connection (`liveCheckPath`). */

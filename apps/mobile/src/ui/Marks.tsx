@@ -25,11 +25,16 @@ function UnreadDot({ size = 8 }: { readonly size?: number }) {
   );
 }
 
-function MentionBadge({ count }: { readonly count: number }) {
+/** The words a count badge is read with: "3 mentions", or "3 unread" on the Inbox. */
+export type CountNoun = readonly [singular: string, plural: string];
+
+const mentionNoun: CountNoun = ["mention", "mentions"];
+
+function CountBadge({ count, noun }: { readonly count: number; readonly noun: CountNoun }) {
   const { colors } = useTheme();
   return (
     <View
-      accessibilityLabel={unreadCountWords(count, "mention", "mentions")}
+      accessibilityLabel={unreadCountWords(count, noun[0], noun[1])}
       style={[styles.badge, { backgroundColor: colors.tertiary }]}
     >
       <AppText variant="caption" style={[styles.badgeText, { color: colors.surface }]}>
@@ -43,12 +48,15 @@ function MentionBadge({ count }: { readonly count: number }) {
 export function UnreadMarks({
   unread,
   mentionCount,
+  countNoun = mentionNoun,
 }: {
   readonly unread: boolean;
   readonly mentionCount: number;
+  /** What the count counts, for VoiceOver; mentions unless said. */
+  readonly countNoun?: CountNoun;
 }) {
   if (mentionCount > 0) {
-    return <MentionBadge count={mentionCount} />;
+    return <CountBadge count={mentionCount} noun={countNoun} />;
   }
   return unread ? <UnreadDot /> : null;
 }

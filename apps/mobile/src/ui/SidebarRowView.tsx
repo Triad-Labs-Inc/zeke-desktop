@@ -86,10 +86,16 @@ export function SidebarRowView({
           <AppText
             variant="body"
             numberOfLines={1}
+            {...(row.muted ? { color: "secondary" as const } : {})}
             style={[styles.title, emphasized && styles.emphasized]}
           >
             {row.title}
           </AppText>
+          {row.muted ? (
+            <AppText variant="caption" color="secondary">
+              Muted
+            </AppText>
+          ) : null}
           {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
           {row.external ? (
             <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />

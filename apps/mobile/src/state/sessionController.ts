@@ -6,6 +6,7 @@ import { readAppLink } from "../lib/deepLinks.ts";
 import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
 import type { LiveServices } from "../lib/liveRoom.ts";
 import type { CryptoProvider } from "../lib/pkce.ts";
+import { type PushTarget, pushTargetPath } from "../lib/pushNotifications.ts";
 import { uuidFromBytes } from "../lib/randomIds.ts";
 import {
   checkPastedSignInCode,
@@ -22,8 +23,19 @@ import type { SignInCodeContents } from "../lib/signInCode.ts";
 import { isWorkspaceRole, type InvitePreview, type Workspace } from "../lib/wire.ts";
 import { workspaceNameProblem } from "../lib/workspaceName.ts";
 import type { ThemePreference } from "../theme/tokens.ts";
-import { currentWorkspaceId, type J1State, type SessionPhase } from "./j1Router.ts";
+import {
+  currentWorkspaceId,
+  type J1State,
+  type PendingPush,
+  type SessionPhase,
+} from "./j1Router.ts";
 import type { ChatServices } from "./chatServices.ts";
+import { createInboxController } from "./inboxController.ts";
+import {
+  type AccountBinding,
+  createNotificationSettingsController,
+} from "./notificationSettingsController.ts";
+import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
 
@@ -55,6 +67,8 @@ export interface SessionServices {
   /** The live room's socket, app state, timers and randomness. */
   readonly live: LiveServices;
   readonly now: () => number;
+  /** iOS's notifications; a device (or test) without them leaves it out. */
+  readonly push?: PushPlatform;
 }
 
 export interface AccountEntry {
@@ -115,6 +129,8 @@ export interface SessionSnapshot {
   readonly serverProblem: string | null;
   /** The appearance chosen in the You tab, kept on the phone. */
   readonly appearance: ThemePreference;
+  /** A push's tap, checked to be the active account's, for the screens to open. */
+  readonly pendingPush: PendingPush | null;
 }
 
 export type CreateWorkspaceResult =
@@ -137,6 +153,7 @@ export const initialSnapshot: SessionSnapshot = {
   signingOut: false,
   serverProblem: null,
   appearance: "system",
+  pendingPush: null,
 };
 
 /** The router's view of a snapshot (`j1Router.ts`). */
@@ -171,6 +188,9 @@ export const createSessionController = (services: SessionServices) => {
   let signInAttempt = 0;
   let stopped = false;
   let stopLinks: (() => void) | undefined;
+  /** A push's tap waiting until the account's workspaces are known. */
+  let queuedPush: PushTarget | null = null;
+  let pushSerial = 0;
 
   /** Read through a call, so TypeScript does not keep a narrowing across an `await`. */
   const currentSnapshot = () => snapshot;
@@ -189,6 +209,16 @@ export const createSessionController = (services: SessionServices) => {
     }
     return { accountId: snapshot.account.id, workspaceId, token };
   };
+
+  /** The signed-in account's session, for what belongs to the account and not a workspace. */
+  const accountBinding = (): AccountBinding | null =>
+    stopped ||
+    snapshot.phase !== "signed-in" ||
+    snapshot.signingOut ||
+    snapshot.account === null ||
+    token === null
+      ? null
+      : { accountId: snapshot.account.id, token };
 
   const workspaceController = createWorkspaceController({
     api,
@@ -217,6 +247,49 @@ export const createSessionController = (services: SessionServices) => {
   });
   workspaceController.attach(sendQueue);
 
+  const notificationSettings = createNotificationSettingsController({
+    api,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  // The account's settings hear the room of whichever workspace is open.
+  workspaceController.attach({
+    bind: () => undefined,
+    heard: notificationSettings.heard,
+    liveStatus: notificationSettings.liveStatus,
+  });
+
+  const inbox = createInboxController({
+    api,
+    workspace: workspaceController,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  inbox.start();
+
+  const push = createPushController({
+    api,
+    bundleId: config.bundleId,
+    platform: services.push ?? noPushPlatform,
+    setTimer: services.live.setTimer,
+    appActivity: services.live.appActivity,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+    onTap: (target) => {
+      queuedPush = target;
+      update({});
+    },
+    rememberPromptDismissed: () => {
+      void cache?.setDeviceMeta(deviceMetaKeys.pushPromptDismissed, "1").catch(() => undefined);
+    },
+  });
+  inbox.subscribe(() => {
+    push.syncBadge(inbox.getSnapshot().unreadCount);
+  });
+
   /** What the conversation, thread and Threads controllers are made with. */
   const chat: ChatServices = {
     api,
@@ -230,18 +303,74 @@ export const createSessionController = (services: SessionServices) => {
     },
   };
 
+  /**
+   * A waiting push's tap, once the account's workspaces are known: entered
+   * and handed to the screens when its workspace is the active account's,
+   * dropped otherwise (a push of another account, or a workspace left).
+   */
+  const takeQueuedPush = () => {
+    const target = queuedPush;
+    if (target === null || snapshot.phase === "checking") {
+      return;
+    }
+    if (snapshot.phase === "signed-out" || snapshot.account === null) {
+      queuedPush = null;
+      return;
+    }
+    if (snapshot.signingOut || snapshot.workspaces.status === "loading") {
+      return;
+    }
+    queuedPush = null;
+    const accountId = snapshot.account.id;
+    if (
+      snapshot.workspaces.status !== "loaded" ||
+      !snapshot.workspaces.workspaces.some(({ id }) => id === target.workspaceId)
+    ) {
+      return;
+    }
+    pushSerial += 1;
+    snapshot = {
+      ...snapshot,
+      enteredWorkspaceId: target.workspaceId,
+      pendingPush: {
+        id: pushSerial,
+        workspaceId: target.workspaceId,
+        path: pushTargetPath(target),
+      },
+    };
+    void cache
+      ?.setMeta(accountId, metaKeys.lastWorkspaceId, target.workspaceId)
+      .catch(() => undefined);
+  };
+
+  /** Binds what belongs to the session to who is signed in now. */
+  const bindControllers = () => {
+    workspaceController.bind(stopped ? null : workspaceBinding());
+    const account = accountBinding();
+    notificationSettings.bind(account);
+    push.bindAccount(account);
+  };
+
   const update = (change: Partial<SessionSnapshot>) => {
     snapshot = { ...snapshot, ...change };
-    workspaceController.bind(stopped ? null : workspaceBinding());
+    takeQueuedPush();
+    if (
+      snapshot.pendingPush !== null &&
+      currentWorkspaceId(j1StateOf(snapshot)) !== snapshot.pendingPush.workspaceId
+    ) {
+      // The person entered another workspace, left the picker, or lost access before the tap opened.
+      snapshot = { ...snapshot, pendingPush: null };
+    }
+    bindControllers();
     for (const listener of listeners) {
       listener();
     }
   };
 
-  /** Forgets the token in memory; the workspace lets go of it at once. */
+  /** Forgets the token in memory; the workspace and the account's controllers let go of it at once. */
   const dropToken = () => {
     token = null;
-    workspaceController.bind(null);
+    bindControllers();
   };
 
   const updateInvite = (code: string, view: InviteView) => {
@@ -300,6 +429,7 @@ export const createSessionController = (services: SessionServices) => {
     }
     generation += 1;
     const endedGen = generation;
+    queuedPush = null;
     dropToken();
     await authStore.clearSessionToken(accountId).catch(() => undefined);
     const accounts = await loadAccounts().catch(() => snapshot.accounts);
@@ -312,6 +442,7 @@ export const createSessionController = (services: SessionServices) => {
       accounts,
       workspaces: { status: "idle" },
       enteredWorkspaceId: null,
+      pendingPush: null,
       signIn: { ...idleSignIn, problem: failureSentence({ kind: "unauthorized" }) },
     });
   };
@@ -400,6 +531,7 @@ export const createSessionController = (services: SessionServices) => {
           ? { status: "loaded", workspaces: cached, problem: null }
           : { status: "loading" },
       enteredWorkspaceId: lastWorkspaceId ?? null,
+      pendingPush: null,
       signIn: idleSignIn,
     });
     await refreshWorkspaces();
@@ -408,6 +540,7 @@ export const createSessionController = (services: SessionServices) => {
   const showSignedOut = async (problem: string | null = null) => {
     generation += 1;
     const started = generation;
+    queuedPush = null;
     dropToken();
     const accounts = await loadAccounts().catch(() => []);
     if (started !== generation) {
@@ -419,6 +552,7 @@ export const createSessionController = (services: SessionServices) => {
       accounts,
       workspaces: { status: "idle" },
       enteredWorkspaceId: null,
+      pendingPush: null,
       signIn: { ...idleSignIn, problem },
     });
   };
@@ -586,6 +720,11 @@ export const createSessionController = (services: SessionServices) => {
       if (isThemePreference(appearance)) {
         update({ appearance });
       }
+      const promptDismissed = await openedCache
+        ?.getDeviceMeta(deviceMetaKeys.pushPromptDismissed)
+        .catch(() => undefined);
+      push.restorePromptDismissed(promptDismissed === "1");
+      push.start();
       const active = await authStore.getActiveSession().catch(() => null);
       if (stopped) {
         return;
@@ -610,7 +749,8 @@ export const createSessionController = (services: SessionServices) => {
 
     stop: async () => {
       stopped = true;
-      workspaceController.bind(null);
+      bindControllers();
+      push.stop();
       stopLinks?.();
       stopLinks = undefined;
       const opened = cache;
@@ -625,6 +765,22 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The services a conversation, thread or the Threads list is made with. */
     chat,
+
+    /** The Inbox of the workspace the person is in, and the tab's badge. */
+    inbox,
+
+    /** The account's notification settings. */
+    notificationSettings,
+
+    /** This phone's pushes: permission, registration, banners and the badge. */
+    push,
+
+    /** The screens opened the push's tap `id`: it is done. */
+    pushNavigated: (id: number) => {
+      if (snapshot.pendingPush?.id === id) {
+        update({ pendingPush: null });
+      }
+    },
 
     /** Keeps the appearance chosen in the You tab, on this phone, for every account. */
     setAppearance: async (appearance: ThemePreference) => {
@@ -815,12 +971,18 @@ export const createSessionController = (services: SessionServices) => {
       const accountId = snapshot.account?.id;
       const ending = token;
       pendingSignIn = undefined;
+      queuedPush = null;
       generation += 1;
       const started = generation;
       dropToken();
-      update({ signingOut: true, signIn: idleSignIn });
+      update({ signingOut: true, signIn: idleSignIn, pendingPush: null });
       try {
         if (ending !== null) {
+          // This phone stops getting the account's pushes before its session ends.
+          const unregistering = push.unregister(ending);
+          if (unregistering !== null) {
+            await unregistering.catch(() => undefined);
+          }
           // Forgotten whatever the server answers: offline, the session then
           // ends when it expires.
           await api.signOut(ending).catch(() => undefined);
@@ -861,10 +1023,15 @@ export const createSessionController = (services: SessionServices) => {
         return;
       }
       pendingSignIn = undefined;
+      queuedPush = null;
       generation += 1;
       const started = generation;
-      if (snapshot.signIn.status !== "idle" || snapshot.signIn.canPasteCode) {
-        update({ signIn: idleSignIn });
+      if (
+        snapshot.signIn.status !== "idle" ||
+        snapshot.signIn.canPasteCode ||
+        snapshot.pendingPush !== null
+      ) {
+        update({ signIn: idleSignIn, pendingPush: null });
       }
       await authStore.setActiveAccount(accountId).catch(() => undefined);
       const next = await authStore.getActiveSession().catch(() => null);

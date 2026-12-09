@@ -1,11 +1,19 @@
+import { inboxItemKinds, inboxReactorsNamed } from "@zeke/shared/inboxFilters";
+import {
+  type ChannelNotify,
+  channelNotifyValues,
+  notifyAboutValues,
+} from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
+import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { uuidPattern } from "@zeke/shared/uuids";
 
 /**
  * The server answers the app reads, as plain types with hand-written
  * checks. The server writes them from the Effect Schemas in `@zeke/shared`
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
- * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`), which the app
+ * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
+ * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -260,6 +268,8 @@ export interface ChannelSequence {
   readonly lastReadSequence?: number;
   readonly unreadCount?: number;
   readonly mentionCount?: number;
+  /** The person's own notification setting there; a server before them sends none (`usual`). */
+  readonly notifySetting?: ChannelNotify;
 }
 
 export interface ChannelSequences {
@@ -324,6 +334,9 @@ export interface TagOnly<Tag extends string> {
 
 export const isUuid = (value: unknown): value is string =>
   typeof value === "string" && uuidPattern.test(value);
+
+export const isChannelNotify = (value: unknown): value is ChannelNotify =>
+  channelNotifyValues.some((setting) => setting === value);
 
 export const isIntAtLeast = (value: unknown, min: number): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= min;
@@ -565,7 +578,11 @@ const readChannelSequence = (value: unknown): ChannelSequence | undefined => {
     return undefined;
   }
   const { channelId, latestSequence, lastReadSequence, unreadCount, mentionCount } = value;
+  const { notifySetting } = value;
   if (!isUuid(channelId) || !isIntAtLeast(latestSequence, 0)) {
+    return undefined;
+  }
+  if (notifySetting !== undefined && !isChannelNotify(notifySetting)) {
     return undefined;
   }
   if (lastReadSequence !== undefined && !isIntAtLeast(lastReadSequence, 0)) {
@@ -580,6 +597,7 @@ const readChannelSequence = (value: unknown): ChannelSequence | undefined => {
     ...(lastReadSequence === undefined ? {} : { lastReadSequence }),
     ...(unreadCount === undefined ? {} : { unreadCount }),
     ...(mentionCount === undefined ? {} : { mentionCount }),
+    ...(notifySetting === undefined ? {} : { notifySetting }),
   };
 };
 
@@ -1643,4 +1661,398 @@ export const readPublicChannelList = (body: unknown): PublicChannelList | undefi
   }
   const channels = readEach(body["channels"], readChannel);
   return channels === undefined ? undefined : { _tag: "PublicChannelList", channels };
+};
+
+/*
+ * The Inbox (`Inbox.ts`), notification settings (`NotificationSettings.ts`)
+ * and push devices (`PushDevices.ts`).
+ */
+
+export type InboxItemKind = (typeof inboxItemKinds)[number];
+
+/** Where an Inbox page continues: hand back the page's `nextBefore` unchanged. */
+export interface InboxCursor {
+  readonly activityAt: string;
+  readonly itemKey: string;
+}
+
+/** What every Inbox item has: its key, its time, whether it is unread, and where it is. */
+interface InboxItemFields extends Pick<
+  FollowedThreadItem,
+  "channelId" | "channelKind" | "channelName" | "channelVisibility" | "people" | "slackPeople"
+> {
+  readonly itemKey: string;
+  readonly activityAt: string;
+  readonly isUnread: boolean;
+}
+
+export interface InboxMention extends InboxItemFields {
+  readonly _tag: "InboxMention";
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly parentMessageId: string | null;
+  readonly mentionKind: "direct" | "channel" | "here";
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly createdAt: string;
+  readonly fileCount: number;
+}
+
+export interface InboxThread
+  extends
+    InboxItemFields,
+    Pick<
+      FollowedThreadItem,
+      | "parentMessageId"
+      | "parentSequence"
+      | "parentAuthor"
+      | "parentSlackAuthor"
+      | "parentExcerpt"
+      | "parentExcerptCut"
+      | "parentCreatedAt"
+      | "parentFileCount"
+      | "replyCount"
+      | "lastReplyAt"
+      | "lastReplySequence"
+      | "lastSeenSequence"
+      | "recentRepliers"
+      | "latestReply"
+    > {
+  readonly _tag: "InboxThread";
+}
+
+export interface InboxReactionEmoji {
+  readonly emoji: string;
+  readonly count: number;
+}
+
+export interface InboxReaction extends InboxItemFields {
+  readonly _tag: "InboxReaction";
+  readonly messageId: string;
+  readonly messageSequence: number;
+  readonly parentMessageId: string | null;
+  readonly messageExcerpt: string;
+  readonly messageExcerptCut: boolean;
+  readonly messageFileCount: number;
+  readonly emojis: ReadonlyArray<InboxReactionEmoji>;
+  readonly reactors: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+  readonly totalReactorCount: number;
+  readonly lastReactedAt: string;
+}
+
+export type InboxItem = InboxMention | InboxThread | InboxReaction;
+
+export interface InboxPage {
+  readonly _tag: "InboxPage";
+  readonly items: ReadonlyArray<InboxItem>;
+  readonly hasMore: boolean;
+  readonly nextBefore: InboxCursor | null;
+  /** Unread items of the whole Inbox, whatever page or filter was asked. */
+  readonly unreadCount: number;
+}
+
+export interface InboxItemRead {
+  readonly _tag: "InboxItemRead";
+  readonly kind: InboxItemKind;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly unreadCount: number;
+}
+
+export interface InboxMarkedAllRead {
+  readonly _tag: "InboxMarkedAllRead";
+  readonly markedAllReadAt: string;
+  readonly unreadCount: number;
+}
+
+export type NotifyAbout = (typeof notifyAboutValues)[number];
+
+/**
+ * The account's notification settings as the server answers them:
+ * `notifyReactions` and `pausedUntil` came later, so either may be missing
+ * from an older server's answer.
+ */
+export interface NotificationSettings {
+  readonly _tag: "NotificationSettings";
+  readonly notifyAbout: NotifyAbout;
+  readonly showMessage: boolean;
+  readonly playSound: boolean;
+  readonly notifyReactions?: boolean;
+  readonly pausedUntil?: string | null;
+}
+
+export interface ChannelNotifySaved {
+  readonly _tag: "ChannelNotifySaved";
+  readonly channelId: string;
+  readonly setting: ChannelNotify;
+}
+
+const isInboxItemKind = (value: unknown): value is InboxItemKind =>
+  inboxItemKinds.some((kind) => kind === value);
+
+/** `ShownEmoji`: only its shape, so an emoji newer than this phone still reads. */
+const isShownEmojiShape = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= 64;
+
+const readItemFields = (value: Record<string, unknown>): InboxItemFields | undefined => {
+  const place = readThreadPlace(value);
+  const { itemKey, activityAt, isUnread } = value;
+  if (place === undefined || typeof itemKey !== "string" || !isDateTimeText(activityAt)) {
+    return undefined;
+  }
+  return typeof isUnread === "boolean" ? { ...place, itemKey, activityAt, isUnread } : undefined;
+};
+
+const readInboxMention = (value: Record<string, unknown>): InboxMention | undefined => {
+  const fields = readItemFields(value);
+  const { messageId, sequence, parentMessageId, mentionKind, excerpt, excerptCut } = value;
+  const { createdAt, fileCount } = value;
+  const author = readMessageAuthor(value["author"]);
+  const slackAuthor = readSlackAuthor(value["slackAuthor"]);
+  if (fields === undefined || !isUuid(messageId) || !isPositive(sequence)) {
+    return undefined;
+  }
+  if (parentMessageId !== null && !isUuid(parentMessageId)) {
+    return undefined;
+  }
+  if (mentionKind !== "direct" && mentionKind !== "channel" && mentionKind !== "here") {
+    return undefined;
+  }
+  if (author === undefined || slackAuthor === undefined || typeof excerpt !== "string") {
+    return undefined;
+  }
+  if (typeof excerptCut !== "boolean" || !isDateTimeText(createdAt) || !isCountFrom0(fileCount)) {
+    return undefined;
+  }
+  return {
+    _tag: "InboxMention",
+    ...fields,
+    messageId,
+    sequence,
+    parentMessageId,
+    mentionKind,
+    author,
+    slackAuthor,
+    excerpt,
+    excerptCut,
+    createdAt,
+    fileCount,
+  };
+};
+
+const readInboxThread = (value: Record<string, unknown>): InboxThread | undefined => {
+  const fields = readItemFields(value);
+  // The thread's preview fields are `FollowedThreadItem`'s, without `following` and `hasNew`.
+  const thread = readFollowedThread({ ...value, following: true, hasNew: false });
+  if (fields === undefined || thread === undefined) {
+    return undefined;
+  }
+  return {
+    _tag: "InboxThread",
+    ...fields,
+    parentMessageId: thread.parentMessageId,
+    parentSequence: thread.parentSequence,
+    parentAuthor: thread.parentAuthor,
+    parentSlackAuthor: thread.parentSlackAuthor,
+    parentExcerpt: thread.parentExcerpt,
+    parentExcerptCut: thread.parentExcerptCut,
+    parentCreatedAt: thread.parentCreatedAt,
+    parentFileCount: thread.parentFileCount,
+    replyCount: thread.replyCount,
+    lastReplyAt: thread.lastReplyAt,
+    lastReplySequence: thread.lastReplySequence,
+    lastSeenSequence: thread.lastSeenSequence,
+    recentRepliers: thread.recentRepliers,
+    latestReply: thread.latestReply,
+  };
+};
+
+const readReactionEmoji = (value: unknown): InboxReactionEmoji | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { emoji, count } = value;
+  return isShownEmojiShape(emoji) && isPositive(count) ? { emoji, count } : undefined;
+};
+
+const readInboxReaction = (value: Record<string, unknown>): InboxReaction | undefined => {
+  const fields = readItemFields(value);
+  const { messageId, messageSequence, parentMessageId, messageExcerpt, messageExcerptCut } = value;
+  const { messageFileCount, totalReactorCount, lastReactedAt } = value;
+  const emojis = readEach(value["emojis"], readReactionEmoji);
+  const reactors = readEach(value["reactors"], readNamedPerson);
+  if (fields === undefined || !isUuid(messageId) || !isPositive(messageSequence)) {
+    return undefined;
+  }
+  if (parentMessageId !== null && !isUuid(parentMessageId)) {
+    return undefined;
+  }
+  if (typeof messageExcerpt !== "string" || typeof messageExcerptCut !== "boolean") {
+    return undefined;
+  }
+  if (!isCountFrom0(messageFileCount) || emojis === undefined || reactors === undefined) {
+    return undefined;
+  }
+  if (reactors.length > inboxReactorsNamed || !isPositive(totalReactorCount)) {
+    return undefined;
+  }
+  if (!isDateTimeText(lastReactedAt)) {
+    return undefined;
+  }
+  return {
+    _tag: "InboxReaction",
+    ...fields,
+    messageId,
+    messageSequence,
+    parentMessageId,
+    messageExcerpt,
+    messageExcerptCut,
+    messageFileCount,
+    emojis,
+    reactors,
+    totalReactorCount,
+    lastReactedAt,
+  };
+};
+
+export const readInboxItem = (value: unknown): InboxItem | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  switch (value["_tag"]) {
+    case "InboxMention":
+      return readInboxMention(value);
+    case "InboxThread":
+      return readInboxThread(value);
+    case "InboxReaction":
+      return readInboxReaction(value);
+    default:
+      return undefined;
+  }
+};
+
+const readInboxCursor = (value: unknown): InboxCursor | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { activityAt, itemKey } = value;
+  return typeof activityAt === "string" && typeof itemKey === "string"
+    ? { activityAt, itemKey }
+    : undefined;
+};
+
+export const readInboxPage = (body: unknown): InboxPage | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "InboxPage") {
+    return undefined;
+  }
+  const items = readEach(body["items"], readInboxItem);
+  const nextBefore = readInboxCursor(body["nextBefore"]);
+  const { hasMore, unreadCount } = body;
+  if (items === undefined || nextBefore === undefined || typeof hasMore !== "boolean") {
+    return undefined;
+  }
+  return isCountFrom0(unreadCount)
+    ? { _tag: "InboxPage", items, hasMore, nextBefore, unreadCount }
+    : undefined;
+};
+
+export const readInboxItemRead = (body: unknown): InboxItemRead | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "InboxItemRead") {
+    return undefined;
+  }
+  const { kind, channelId, messageId, unreadCount } = body;
+  if (!isInboxItemKind(kind) || !isUuid(channelId) || !isUuid(messageId)) {
+    return undefined;
+  }
+  return isCountFrom0(unreadCount)
+    ? { _tag: "InboxItemRead", kind, channelId, messageId, unreadCount }
+    : undefined;
+};
+
+export const readInboxMarkedAllRead = (body: unknown): InboxMarkedAllRead | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "InboxMarkedAllRead") {
+    return undefined;
+  }
+  const { markedAllReadAt, unreadCount } = body;
+  return isDateTimeText(markedAllReadAt) && isCountFrom0(unreadCount)
+    ? { _tag: "InboxMarkedAllRead", markedAllReadAt, unreadCount }
+    : undefined;
+};
+
+const isNotifyAbout = (value: unknown): value is NotifyAbout =>
+  notifyAboutValues.some((choice) => choice === value);
+
+/** `PausedUntil`: an ISO 8601 time in UTC, or `null`. */
+const isPausedUntil = (value: unknown): value is string | null =>
+  value === null || (typeof value === "string" && isUtcInstantText(value));
+
+export const readNotificationSettings = (body: unknown): NotificationSettings | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "NotificationSettings") {
+    return undefined;
+  }
+  const { notifyAbout, showMessage, playSound, notifyReactions, pausedUntil } = body;
+  if (!isNotifyAbout(notifyAbout) || !isBoolean(showMessage) || !isBoolean(playSound)) {
+    return undefined;
+  }
+  if (!isAbsentOr(notifyReactions, isBoolean) || !isAbsentOr(pausedUntil, isPausedUntil)) {
+    return undefined;
+  }
+  return {
+    _tag: "NotificationSettings",
+    notifyAbout,
+    showMessage,
+    playSound,
+    ...(notifyReactions === undefined ? {} : { notifyReactions }),
+    ...(pausedUntil === undefined ? {} : { pausedUntil }),
+  };
+};
+
+export const readChannelNotifySaved = (body: unknown): ChannelNotifySaved | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ChannelNotifySaved") {
+    return undefined;
+  }
+  const { channelId, setting } = body;
+  return isUuid(channelId) && isChannelNotify(setting)
+    ? { _tag: "ChannelNotifySaved", channelId, setting }
+    : undefined;
+};
+
+const notificationSettingsKeys: ReadonlySet<string> = new Set([
+  "__proto__",
+  "_tag",
+  "notifyAbout",
+  "showMessage",
+  "playSound",
+  "notifyReactions",
+  "pausedUntil",
+]);
+
+/**
+ * The account's settings with every field a newer server sent that this
+ * app does not know, so a save hands those back unchanged.
+ */
+export interface ServerNotificationSettings {
+  readonly settings: NotificationSettings;
+  readonly extra: Readonly<Record<string, unknown>>;
+}
+
+export const readServerNotificationSettings = (
+  body: unknown,
+): ServerNotificationSettings | undefined => {
+  const settings = readNotificationSettings(body);
+  if (settings === undefined || !isRecord(body)) {
+    return undefined;
+  }
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (!notificationSettingsKeys.has(key)) {
+      extra[key] = value;
+    }
+  }
+  return { settings, extra };
 };

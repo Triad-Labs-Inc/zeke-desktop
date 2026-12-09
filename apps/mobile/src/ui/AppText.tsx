@@ -10,6 +10,7 @@ export function AppText({
   align,
   numberOfLines,
   selectable,
+  accessibilityRole,
   style,
   children,
 }: {
@@ -18,6 +19,8 @@ export function AppText({
   readonly align?: TextStyle["textAlign"];
   readonly numberOfLines?: number;
   readonly selectable?: boolean;
+  /** `header` for a screen's or a section's title, so VoiceOver can jump between them. */
+  readonly accessibilityRole?: "header";
   readonly style?: StyleProp<TextStyle>;
   readonly children: ReactNode;
 }) {
@@ -27,6 +30,7 @@ export function AppText({
     <Text
       {...(numberOfLines === undefined ? {} : { numberOfLines })}
       {...(selectable === undefined ? {} : { selectable })}
+      {...(accessibilityRole === undefined ? {} : { accessibilityRole })}
       style={[
         theme.typography[variant],
         { color: theme.colors[color] },
