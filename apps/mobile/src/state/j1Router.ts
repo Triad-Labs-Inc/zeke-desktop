@@ -145,8 +145,49 @@ export const screenOfSegments = (segments: ReadonlyArray<string>): J1Screen | un
       return "workspace-picker";
     case "(tabs)":
     case "channel":
+    case "notification-settings":
       return "workspace";
     default:
       return undefined;
+  }
+};
+
+/** A push's tap the session checked and the screens have yet to open (`SessionSnapshot.pendingPush`). */
+export interface PendingPush {
+  /** Grows with every tap, so one tap is opened once. */
+  readonly id: number;
+  readonly workspaceId: string;
+  /** The channel or thread route to open. */
+  readonly path: string;
+}
+
+export type PushNavigationAction =
+  /** Leave the picker (or creating a workspace) for the workspace the tap entered. */
+  | { readonly kind: "enter-workspace" }
+  /** Open the tap's channel or thread, once. */
+  | { readonly kind: "open"; readonly id: number; readonly path: string };
+
+/**
+ * What the root layout does for a checked push tap from `screen`: from the
+ * picker or "create a workspace" it first goes into the workspace (the
+ * session already entered the tap's), then, in the workspace, opens the
+ * channel or thread once. Anywhere else (the splash, sign-in, an invite)
+ * the tap waits.
+ */
+export const pushNavigationAction = (
+  screen: J1Screen | undefined,
+  pending: PendingPush | null,
+): PushNavigationAction | null => {
+  if (pending === null) {
+    return null;
+  }
+  switch (screen) {
+    case "workspace-picker":
+    case "create-workspace":
+      return { kind: "enter-workspace" };
+    case "workspace":
+      return { kind: "open", id: pending.id, path: pending.path };
+    default:
+      return null;
   }
 };

@@ -37,6 +37,8 @@ const apnsOrigins: Readonly<Record<PushEnvironment, string>> = {
 /** One alert to one device. */
 export interface ApnsAlert {
   readonly token: string;
+  /** The `apns-topic`: the bundle ID the device registered for, one of the client's `bundleIds`. */
+  readonly topic: string;
   readonly environment: PushEnvironment;
   readonly title: string;
   readonly subtitle: string;
@@ -149,8 +151,8 @@ const refused = (status: number, reason: string, outcome: ApnsOutcome) =>
   );
 
 export interface ApnsClient {
-  /** The `apns-topic` this client sends to; devices for another bundle are skipped. */
-  readonly bundleId: string;
+  /** The `apns-topic`s this client sends to; devices for another bundle are skipped. */
+  readonly bundleIds: ReadonlyArray<string>;
   readonly send: (alert: ApnsAlert) => Effect.Effect<ApnsOutcome>;
 }
 
@@ -183,9 +185,13 @@ export const makeApnsClient = (
   });
 
   return {
-    bundleId: setUp.bundleId,
+    bundleIds: setUp.bundleIds,
     send: (alert) =>
       Effect.gen(function* () {
+        if (!setUp.bundleIds.includes(alert.topic)) {
+          // A topic the key was not set up for would be refused anyway.
+          return { kind: "drop" } satisfies ApnsOutcome;
+        }
         const jwt = yield* providerToken;
         const answer = yield* Effect.tryPromise(async () => {
           const response = await deps.fetch(
@@ -194,7 +200,7 @@ export const makeApnsClient = (
               method: "POST",
               headers: {
                 authorization: `bearer ${jwt}`,
-                "apns-topic": setUp.bundleId,
+                "apns-topic": alert.topic,
                 "apns-push-type": "alert",
                 "apns-priority": "10",
                 "apns-collapse-id": alert.collapseId,

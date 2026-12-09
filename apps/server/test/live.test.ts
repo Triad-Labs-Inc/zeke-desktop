@@ -285,6 +285,7 @@ describe("GET live", () => {
           assert.isTrue(Option.isSome(request));
           if (Option.isSome(request)) {
             assert.strictEqual(request.value.sessionId, team.ada.sessionId);
+            assert.strictEqual(request.value.client, "desktop");
             assert.isAbove(request.value.sessionExpiresAt, Date.now());
             assert.deepStrictEqual(
               { ...request.value.note, channelIds: request.value.note.channelIds.toSorted() },
@@ -312,6 +313,21 @@ describe("GET live", () => {
             Option.getOrUndefined(guestRequest)?.note.accessEndsAt,
             guestEnd.getTime(),
           );
+          // A mobile upgrade sends X-Zeke-Client: mobile, which is encoded in the connect request and stripped.
+          const mobileResponse = yield* team.fetch(liveSocketPath(team.workspaceId), {
+            headers: {
+              ...upgradeHeaders(team.ada.token),
+              "x-zeke-client": "mobile",
+            },
+          });
+          assert.strictEqual(mobileResponse.status, fakeRoomStatus);
+          const mobileConnect = team.recordedRooms.connects[2];
+          assert.isDefined(mobileConnect);
+          assert.isUndefined(mobileConnect?.headers["x-zeke-client"]);
+          const mobileRequest = decodeConnectRequest(
+            mobileConnect?.headers[connectionHeader] ?? "",
+          );
+          assert.strictEqual(Option.getOrUndefined(mobileRequest)?.client, "mobile");
         }),
       ),
     timeout,

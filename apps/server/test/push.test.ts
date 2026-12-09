@@ -8,6 +8,7 @@ import {
   MessageSent,
   messageReactionPath,
   mobileBundleId,
+  mobileDevelopmentBundleId,
   notificationSettingsPath,
   NotSignedIn,
   PushDeviceRegistered,
@@ -45,11 +46,15 @@ import {
  * it, Grace is an admin, Linus a member, Mary a guest, Eve outside it.
  */
 
-const iosDevice = (token: string, environment: "production" | "sandbox" = "production") => ({
+const iosDevice = (
+  token: string,
+  environment: "production" | "sandbox" = "production",
+  bundleId: string = mobileBundleId,
+) => ({
   platform: "ios",
   token,
   environment,
-  bundleId: mobileBundleId,
+  bundleId,
 });
 
 const register = (team: Team, session: TestSession, body: unknown) =>
@@ -153,6 +158,7 @@ const decodeApnsBody = Schema.decodeUnknownSync(ApnsBody);
 interface ApnsRequest {
   readonly url: string;
   readonly token: string;
+  readonly topic: string | null;
   readonly body: typeof ApnsBody.Type;
 }
 
@@ -179,7 +185,12 @@ const makeConsumer = (
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const url = requestUrlOf(input);
       const token = url.split("/").at(-1) ?? "";
-      requests.push({ url, token, body: decodeApnsBody(requestJsonOf(init)) });
+      requests.push({
+        url,
+        token,
+        topic: new Headers(init?.headers).get("apns-topic"),
+        body: decodeApnsBody(requestJsonOf(init)),
+      });
       return options.answer?.(token) ?? new Response(null);
     };
     const delivery = makePushDelivery({
@@ -242,6 +253,26 @@ describe("POST and DELETE /api/push/devices", () => {
     timeout,
   );
 
+  it.live("takes a development build's device, keeping its bundle ID", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const token = newApnsToken();
+        yield* expectJson(
+          yield* register(team, team.linus, iosDevice(token, "sandbox", mobileDevelopmentBundleId)),
+          200,
+          PushDeviceRegistered,
+        );
+        assert.deepStrictEqual(
+          (yield* devicesOf(team, team.linus)).map(({ environment, bundleId }) => ({
+            environment,
+            bundleId,
+          })),
+          [{ environment: "sandbox", bundleId: mobileDevelopmentBundleId }],
+        );
+      }),
+    ),
+  );
+
   it.live("refuses anything but an APNs token of the app's own bundle", () =>
     withTeam((team) =>
       Effect.gen(function* () {
@@ -252,6 +283,7 @@ describe("POST and DELETE /api/push/devices", () => {
           { ...iosDevice(token), token: "a".repeat(201) },
           { ...iosDevice(token), environment: "staging" },
           { ...iosDevice(token), bundleId: "com.example.other" },
+          { ...iosDevice(token), bundleId: `${mobileDevelopmentBundleId}.other` },
           { ...iosDevice(token), platform: "android" },
           { token, environment: "production", bundleId: mobileBundleId },
         ];
@@ -514,20 +546,40 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
     ),
   );
 
-  it.live("someone online on the desktop in that workspace gets no push", () =>
-    withTeam((team) =>
-      Effect.gen(function* () {
-        const general = yield* generalOf(team);
-        yield* registerNew(team, team.linus);
-        const consumer = yield* makeConsumer(team);
-        team.recordedRooms.online.push(team.linus.user.id);
-        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} ping`);
-        team.recordedRooms.onlineAsks.splice(0);
-        assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
-        assert.deepStrictEqual(consumer.requests, []);
-        assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);
-      }),
-    ),
+  it.live(
+    "someone online on the desktop in that workspace gets no push, but mobile-only still does",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          const linusToken = yield* registerNew(team, team.linus);
+          const consumer = yield* makeConsumer(team);
+          team.recordedRooms.online.push(team.linus.user.id);
+          team.recordedRooms.desktopOnline.current = [team.linus.user.id];
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} ping`);
+          team.recordedRooms.onlineAsks.splice(0);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          assert.deepStrictEqual(consumer.requests, []);
+          assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);
+
+          // Online only on mobile: still receives APNs alerts so iOS can show banners for other channels.
+          team.recordedRooms.desktopOnline.current = [];
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} mobile ping`);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          assert.deepStrictEqual(
+            consumer.requests.map((request) => request.token),
+            [linusToken],
+          );
+
+          // Signing out the session removes its push device even without DELETE /api/push/devices.
+          const signOut = yield* team.fetch(
+            "/api/auth/sign-out",
+            jsonRequest("POST", team.linus.token, {}),
+          );
+          assert.strictEqual(signOut.status, 200);
+          assert.deepStrictEqual(yield* devicesOf(team, team.linus), []);
+        }),
+      ),
   );
 
   it.live(
@@ -618,6 +670,65 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
         assert.deepStrictEqual(consumer.requests, []);
       }),
     ),
+  );
+
+  it.live(
+    "sends each device to its own bundle's topic: the App Store build's and a development build's",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          const storeToken = yield* registerNew(team, team.linus);
+          const developmentToken = newApnsToken();
+          yield* expectJson(
+            yield* register(
+              team,
+              team.linus,
+              iosDevice(developmentToken, "sandbox", mobileDevelopmentBundleId),
+            ),
+            200,
+            PushDeviceRegistered,
+          );
+          const consumer = yield* makeConsumer(team);
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} both`);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          const sent = consumer.requests
+            .map(({ url, token, topic }) => ({ sandbox: url.includes("sandbox"), token, topic }))
+            .toSorted((a, b) => Number(a.sandbox) - Number(b.sandbox));
+          assert.deepStrictEqual(sent, [
+            { sandbox: false, token: storeToken, topic: mobileBundleId },
+            { sandbox: true, token: developmentToken, topic: mobileDevelopmentBundleId },
+          ]);
+        }),
+      ),
+  );
+
+  it.live(
+    "with APNS_BUNDLE_ID naming the development build, skips the App Store build's devices",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          yield* registerNew(team, team.linus);
+          const developmentToken = newApnsToken();
+          yield* expectJson(
+            yield* register(
+              team,
+              team.linus,
+              iosDevice(developmentToken, "sandbox", mobileDevelopmentBundleId),
+            ),
+            200,
+            PushDeviceRegistered,
+          );
+          const consumer = yield* makeConsumer(team, { bundleId: mobileDevelopmentBundleId });
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} dev only`);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          assert.deepStrictEqual(
+            consumer.requests.map(({ token, topic }) => ({ token, topic })),
+            [{ token: developmentToken, topic: mobileDevelopmentBundleId }],
+          );
+        }),
+      ),
   );
 
   it.live(

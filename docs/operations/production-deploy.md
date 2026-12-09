@@ -271,12 +271,14 @@ A second OAuth client, in the same Google Cloud project as the local one.
    - `APNS_KEY_ID`: that key's 10-character Key ID.
    - `APNS_TEAM_ID`: the same Team ID as `APPLE_TEAM_ID`.
 
-   `APNS_BUNDLE_ID` is optional and defaults to `so.zeke.mobile`. With none
-   of the three set, phones still register but no push is sent; setting
-   only some of them, or a malformed one, stops the start without printing
-   the key. One key serves both of Apple's gateways: each device says
-   whether it is a `production` (TestFlight, App Store) or `sandbox`
-   (development) build.
+   `APNS_BUNDLE_ID` is optional. Unset, or `so.zeke.mobile`, pushes go to
+   both the App Store app and the development app (`so.zeke.mobile.dev`),
+   each to its own bundle's topic; any other value (a fork's own app) is
+   the only one sent to. With none of the three set, phones still register
+   but no push is sent; setting only some of them, or a malformed one,
+   stops the start without printing the key. One key serves both of Apple's
+   gateways: each device says whether it is a `production` (TestFlight,
+   App Store) or `sandbox` (development) build.
 
 2. A machine identity for GitHub Actions: **Organization** > **Access
    Control** > **Identities** > **Create identity**, name

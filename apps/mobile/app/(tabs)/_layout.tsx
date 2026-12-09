@@ -1,15 +1,18 @@
 import { Tabs } from "expo-router";
 import { createContext, useContext } from "react";
 import { type ColorValue, StyleSheet, View } from "react-native";
+import { inboxTabAccessibilityLabel } from "../../src/lib/inboxModel.ts";
 import { rollupAccessibilityLabel, tabBadges, type TabBadges } from "../../src/lib/sidebarModel.ts";
-import { useAppSession, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { useAppSession, useInbox, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Avatar } from "../../src/ui/Avatar.tsx";
-import { UnreadMarks } from "../../src/ui/Marks.tsx";
+import { type CountNoun, UnreadMarks } from "../../src/ui/Marks.tsx";
 
 const emptyRollup = { unread: false, mentionCount: 0 } as const;
+/** The Inbox counts unread items, not mentions. */
+const inboxNoun: CountNoun = ["unread", "unread"];
 const TabBadgesContext = createContext<TabBadges>({
   home: emptyRollup,
   dms: emptyRollup,
@@ -33,7 +36,11 @@ function TabIcon({
         {glyph}
       </AppText>
       <View style={styles.mark}>
-        <UnreadMarks unread={rollup.unread} mentionCount={rollup.mentionCount} />
+        <UnreadMarks
+          unread={rollup.unread}
+          mentionCount={rollup.mentionCount}
+          {...(tab === "inbox" ? { countNoun: inboxNoun } : {})}
+        />
       </View>
     </View>
   );
@@ -63,7 +70,12 @@ const youIcon = () => <YouIcon />;
 export default function WorkspaceTabs() {
   const { colors } = useTheme();
   const { workspace } = useWorkspace();
-  const badges = tabBadges(sidebarInputOf(workspace), workspace.hiddenConversations);
+  const { inbox } = useInbox();
+  const badges = tabBadges(
+    sidebarInputOf(workspace),
+    workspace.hiddenConversations,
+    inbox.unreadCount,
+  );
 
   return (
     <TabBadgesContext value={badges}>
@@ -96,7 +108,7 @@ export default function WorkspaceTabs() {
           name="inbox"
           options={{
             title: "Inbox",
-            tabBarAccessibilityLabel: rollupAccessibilityLabel("Inbox", badges.inbox),
+            tabBarAccessibilityLabel: inboxTabAccessibilityLabel(inbox.unreadCount),
             tabBarIcon: inboxIcon,
           }}
         />

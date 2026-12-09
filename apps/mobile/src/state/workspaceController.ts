@@ -1,3 +1,4 @@
+import { type ChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import type { ApiClient, ApiFailure } from "../lib/apiClient.ts";
 import type { CacheDb, CachedChannel } from "../lib/cacheDb.ts";
@@ -21,6 +22,7 @@ import {
   type ChannelSequence,
   type Conversation,
   type ConversationCandidate,
+  isChannelNotify,
   type Member,
   readChannel,
   readConversation,
@@ -85,6 +87,8 @@ export interface WorkspaceSnapshot {
   /** The ones the person hid, for the DMs tab. */
   readonly hiddenConversations: ReadonlyArray<Conversation>;
   readonly readState: ReadonlyMap<string, ReadState>;
+  /** The person's own notification setting per channel; a channel left out is `usual`. */
+  readonly notify: ReadonlyMap<string, ChannelNotify>;
   readonly members: ReadonlyArray<Member>;
   readonly live: LiveRoomSnapshot;
   /** Why the lists may be out of date, or `null`. */
@@ -104,6 +108,7 @@ const idleSnapshot: WorkspaceSnapshot = {
   conversations: [],
   hiddenConversations: [],
   readState: new Map(),
+  notify: new Map(),
   members: [],
   live: idleLive,
   problem: null,
@@ -144,6 +149,31 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   /** Monotonic counter + per-channel versions so older list/find answers never undo newer stars. */
   let favoriteVersion = 0;
   const favoriteVersions = new Map<string, number>();
+  /**
+   * Monotonic counter + per-channel versions so an older `channel-sequences`
+   * answer never undoes a notification setting changed here or heard live.
+   */
+  let notifyVersion = 0;
+  const notifyVersions = new Map<string, number>();
+  /**
+   * Serialized per-channel notification save queue: at most one `PUT` in
+   * flight per channel, coalescing rapid taps to the latest waiting choice so
+   * an earlier request can never land on the server after a later one.
+   */
+  const notifyQueues = new Map<
+    string,
+    {
+      queued: { readonly setting: ChannelNotify; readonly version: number } | null;
+      /** True when a differing live `ChannelNotifyChanged` arrived while this queue was active. */
+      sawNotice: boolean;
+      waiters: Array<(result: ActionResult) => void>;
+    }
+  >();
+  /** The last notification setting the server (or cache) confirmed, for rollback on failed saves. */
+  const confirmedNotify = new Map<
+    string,
+    { readonly setting: ChannelNotify; readonly version: number }
+  >();
   let room: LiveRoom | null = null;
   /** Hides and stars sent and not yet answered: a list from the server keeps showing them. */
   const pendingHides = new Set<string>();
@@ -219,7 +249,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         isSlackLinked: item.slack !== undefined && item.slack !== null,
         isExternal:
           item["_tag"] === "Channel" ? item.slack?.shared === true : item.slack?.external === true,
-        notify: null,
+        notify: snapshot.notify.get(item.id) ?? null,
         payload: JSON.stringify(item),
         latestSequence: state?.latestSequence ?? 0,
         lastReadSequence: state?.lastReadSequence ?? null,
@@ -283,6 +313,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const listed: Array<Conversation> = [];
     const hidden: Array<Conversation> = [];
     const readState = new Map<string, ReadState>();
+    const notify = new Map<string, ChannelNotify>();
     for (const row of rows) {
       const payload = parseJson(row.payload);
       const channel = row.kind === "channel" ? readChannel(payload) : undefined;
@@ -301,13 +332,17 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         mentionCount: row.mentionCount,
         activityAt: null,
       });
+      if (isChannelNotify(row.notify)) {
+        notify.set(row.id, row.notify);
+        confirmedNotify.set(row.id, { setting: row.notify, version: notifyVersion });
+      }
     }
     const members =
       readMemberList({
         _tag: "MemberList",
         members: memberRows.map(({ payload }) => parseJson(payload)),
       })?.members ?? [];
-    update({ status: "ready", readState, members });
+    update({ status: "ready", readState, notify, members });
     applyLists(channels, listed, hidden);
   };
 
@@ -327,6 +362,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   const loadSequences = async () => {
     const started = generation;
     const seqVersion = readStateVersion;
+    const notifyBefore = notifyVersion;
     const bound = binding;
     if (bound === null) {
       return;
@@ -356,7 +392,17 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         readState.set(channelId, known);
       }
     }
-    update({ readState, problem: null });
+    const notify = new Map(snapshot.notify);
+    for (const sequence of result.value.channels) {
+      const { channelId, notifySetting } = sequence;
+      // A setting changed here or heard live while this was in flight wins.
+      const newer = (notifyVersions.get(channelId) ?? 0) > notifyBefore;
+      if (notifySetting !== undefined && !newer && !notifyQueues.has(channelId)) {
+        notify.set(channelId, notifySetting);
+        confirmedNotify.set(channelId, { setting: notifySetting, version: notifyVersion });
+      }
+    }
+    update({ readState, notify, problem: null });
     if (snapshot.status === "ready") {
       await scheduleSaveLists();
     }
@@ -438,6 +484,17 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const readState = new Map(snapshot.readState);
     readState.set(channelId, change(known));
     update({ readState });
+    if (snapshot.status === "ready") {
+      void scheduleSaveLists();
+    }
+  };
+
+  const setNotify = (channelId: string, setting: ChannelNotify) => {
+    notifyVersion += 1;
+    notifyVersions.set(channelId, notifyVersion);
+    const notify = new Map(snapshot.notify);
+    notify.set(channelId, setting);
+    update({ notify });
     if (snapshot.status === "ready") {
       void scheduleSaveLists();
     }
@@ -562,6 +619,28 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       case "ChannelsChanged":
         void refreshChannels();
         return;
+      case "ChannelNotifyChanged": {
+        const activeQueue = notifyQueues.get(notice.channelId);
+        if (activeQueue !== undefined) {
+          // A local save is in flight or queued: remember the server's value for rollback
+          // without flickering the UI back to an earlier echo. If it differs from what is
+          // shown (e.g. another device saved a newer choice), reconcile once the queue drains.
+          if (notice.setting !== snapshot.notify.get(notice.channelId)) {
+            activeQueue.sawNotice = true;
+          }
+          confirmedNotify.set(notice.channelId, {
+            setting: notice.setting,
+            version: notifyVersion,
+          });
+        } else {
+          setNotify(notice.channelId, notice.setting);
+          confirmedNotify.set(notice.channelId, {
+            setting: notice.setting,
+            version: notifyVersion,
+          });
+        }
+        return;
+      }
       case "SlackChanged":
         if (notice.linksChanged !== false) {
           void refreshChannels();
@@ -572,8 +651,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         services.onWorkspacesChanged();
         return;
       default:
-        // Threads, reactions, the Inbox and notification settings arrive
-        // with the screens that show them.
+        // Threads, reactions, the Inbox and the account's notification
+        // settings have controllers of their own.
         return;
     }
   };
@@ -725,6 +804,14 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       resetRunners();
       readStateVersions.clear();
       favoriteVersions.clear();
+      notifyVersions.clear();
+      for (const queue of notifyQueues.values()) {
+        for (const resolve of queue.waiters) {
+          resolve({ ok: false, problem: switchedProblem });
+        }
+      }
+      notifyQueues.clear();
+      confirmedNotify.clear();
       pendingHides.clear();
       pendingFavorites.clear();
       if (next === null) {
@@ -881,6 +968,104 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       return { ok: true, value: undefined };
     },
 
+    /**
+     * Sets the person's own notification setting for a channel or
+     * conversation at once; it goes back if the server refuses. Changes for
+     * one channel go to the server one at a time, coalescing quick taps into
+     * the latest choice, so an earlier choice can never overwrite a later one.
+     */
+    setChannelNotify: (channelId: string, setting: ChannelNotify): Promise<ActionResult> => {
+      const bound = binding;
+      if (bound === null) {
+        return Promise.resolve({ ok: false, problem: switchedProblem });
+      }
+      const started = generation;
+      setNotify(channelId, setting);
+      const version = notifyVersion;
+      const existing = notifyQueues.get(channelId);
+      if (existing !== undefined) {
+        existing.queued = { setting, version };
+        return new Promise<ActionResult>((resolve) => {
+          existing.waiters.push(resolve);
+        });
+      }
+      const queue: {
+        queued: { readonly setting: ChannelNotify; readonly version: number } | null;
+        sawNotice: boolean;
+        waiters: Array<(result: ActionResult) => void>;
+      } = { queued: null, sawNotice: false, waiters: [] };
+      notifyQueues.set(channelId, queue);
+      return (async (): Promise<ActionResult> => {
+        let next: { readonly setting: ChannelNotify; readonly version: number } = {
+          setting,
+          version,
+        };
+        try {
+          for (;;) {
+            const result = await api.setChannelNotify(
+              bound.token,
+              bound.workspaceId,
+              channelId,
+              next.setting,
+            );
+            if (current(started) === null) {
+              for (const resolve of queue.waiters) {
+                resolve({ ok: false, problem: switchedProblem });
+              }
+              return { ok: false, problem: switchedProblem };
+            }
+            if (result.ok) {
+              if (next.version >= (confirmedNotify.get(channelId)?.version ?? 0)) {
+                confirmedNotify.set(channelId, {
+                  setting: result.value.setting,
+                  version: next.version,
+                });
+              }
+            } else {
+              failed(started, result.error);
+              if (current(started) === null) {
+                for (const resolve of queue.waiters) {
+                  resolve({ ok: false, problem: switchedProblem });
+                }
+                return { ok: false, problem: switchedProblem };
+              }
+            }
+            if (queue.queued !== null) {
+              next = queue.queued;
+              queue.queued = null;
+              continue;
+            }
+            if (notifyQueues.get(channelId) === queue) {
+              notifyQueues.delete(channelId);
+            }
+            const latest = (notifyVersions.get(channelId) ?? 0) === next.version;
+            const outcome: ActionResult = result.ok
+              ? { ok: true, value: undefined }
+              : { ok: false, problem: failureSentence(result.error) };
+            if (!result.ok) {
+              if (latest) {
+                setNotify(channelId, confirmedNotify.get(channelId)?.setting ?? "usual");
+              }
+            } else if (latest) {
+              setNotify(channelId, result.value.setting);
+            }
+            if (queue.sawNotice) {
+              // Another device's live notice landed during the save: reconcile with the server.
+              void refreshSequences();
+            }
+            for (const resolve of queue.waiters) {
+              resolve(outcome);
+            }
+            return outcome;
+          }
+        } finally {
+          if (notifyQueues.get(channelId) === queue) {
+            notifyQueues.delete(channelId);
+          }
+        }
+      })();
+    },
+
     /** The people the person may start a conversation with. */
     loadCandidates: async (): Promise<ActionResult<ReadonlyArray<ConversationCandidate>>> => {
       const bound = binding;
@@ -973,7 +1158,12 @@ export const sidebarInputOf = (snapshot: WorkspaceSnapshot): SidebarInput => ({
   conversations: snapshot.conversations,
   readState: snapshot.readState,
   presence: snapshot.live.presence,
+  notify: snapshot.notify,
 });
+
+/** Whether the person muted `channelId` (its own setting is "Nothing"). */
+export const isMuted = (snapshot: WorkspaceSnapshot, channelId: string) =>
+  isMutedSetting(snapshot.notify.get(channelId) ?? "usual");
 
 const parseJson = (text: string | null): unknown => {
   if (text === null) {

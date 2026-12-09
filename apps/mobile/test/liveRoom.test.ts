@@ -92,7 +92,7 @@ describe("live room", () => {
     expect(made).toEqual([
       {
         url: `wss://work.zeke.so/api/workspaces/${acmeWorkspace.id}/live`,
-        options: { headers: { Authorization: `Bearer ${token}` } },
+        options: { headers: { Authorization: `Bearer ${token}`, "X-Zeke-Client": "mobile" } },
       },
     ]);
     listeners.get("message")?.({ data: "pong" });

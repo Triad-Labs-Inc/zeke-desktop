@@ -734,6 +734,8 @@ export type CacheDb = Awaited<ReturnType<typeof openCacheDb>>;
 export const deviceMetaKeys = {
   /** The appearance chosen in the You tab: `system`, `light` or `dark`. */
   appearance: "appearance",
+  /** `1` once the person chose "Not now" on the Inbox's push prompt. */
+  pushPromptDismissed: "push_prompt_dismissed",
 } as const;
 
 /** `kv_meta` keys. */

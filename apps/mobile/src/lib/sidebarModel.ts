@@ -1,5 +1,6 @@
 import { clippedPreviewText } from "@zeke/shared/conversationPreviews";
 import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { type ChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import type { LivePresence } from "./liveNotices.ts";
 import type { Channel, Conversation, ConversationLastEntryPreview } from "./wire.ts";
@@ -10,8 +11,10 @@ import type { Channel, Conversation, ConversationLastEntryPreview } from "./wire
  * rows, the rolled-up marks of a collapsed section, and the tab badges.
  * No React Native here, so the rules run in Vitest.
  *
- * Unread is a clay dot, never a count; mentions are a number. Titles and
- * previews use the words the desktop app uses (`@zeke/shared`).
+ * Unread is a clay dot, never a count; mentions are a number. A muted
+ * channel or conversation (its own setting "Nothing") is subdued: no dot,
+ * only its mentions. Titles and previews use the words the desktop app
+ * uses (`@zeke/shared`).
  */
 
 /** The person's read state in one channel, from `channel-sequences` and live notices. */
@@ -31,6 +34,8 @@ export interface SidebarInput {
   readonly conversations: ReadonlyArray<Conversation>;
   readonly readState: ReadonlyMap<string, ReadState>;
   readonly presence: ReadonlyMap<string, LivePresence>;
+  /** The person's own notification settings; a channel left out is `usual`. */
+  readonly notify?: ReadonlyMap<string, ChannelNotify>;
 }
 
 export type SectionKey = "favorites" | "channels" | "dms";
@@ -60,7 +65,9 @@ export interface SidebarRow {
   readonly title: string;
   readonly isPrivate: boolean;
   readonly isFavorite: boolean;
-  /** The clay dot. */
+  /** Muted by the person: shown subdued, with its mentions alone. */
+  readonly muted: boolean;
+  /** The clay dot; never on a muted row. */
   readonly unread: boolean;
   readonly mentionCount: number;
   /** Synced with Slack: the quiet Slack mark. */
@@ -144,10 +151,14 @@ const previewLine = (
   return kind === "group" && preview.authorName !== null ? `${preview.authorName}: ${text}` : text;
 };
 
-const countsOf = (state: ReadState) => ({
-  unread: state.unreadCount > 0,
+const countsOf = (state: ReadState, muted: boolean) => ({
+  muted,
+  unread: !muted && state.unreadCount > 0,
   mentionCount: state.mentionCount,
 });
+
+const isMutedIn = (input: Pick<SidebarInput, "notify">, channelId: string) =>
+  isMutedSetting(input.notify?.get(channelId) ?? "usual");
 
 export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow => {
   const state = input.readState.get(channel.id) ?? emptyReadState;
@@ -157,7 +168,7 @@ export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow =>
     title: channel.name,
     isPrivate: channel.visibility === "private",
     isFavorite: channel.isFavorite === true,
-    ...countsOf(state),
+    ...countsOf(state, isMutedIn(input, channel.id)),
     slack: channel.slack !== undefined && channel.slack !== null,
     external: channel.slack?.shared === true,
     company: null,
@@ -170,7 +181,7 @@ export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow =>
 
 export const conversationRow = (
   conversation: Conversation,
-  input: Pick<SidebarInput, "viewerId" | "readState" | "presence">,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
 ): SidebarRow => {
   const state = input.readState.get(conversation.id) ?? emptyReadState;
   const kind = conversationKind(conversation, input.viewerId);
@@ -185,7 +196,7 @@ export const conversationRow = (
     title: conversationTitleOf(conversation, input.viewerId),
     isPrivate: true,
     isFavorite: conversation.isFavorite === true,
-    ...countsOf(state),
+    ...countsOf(state, isMutedIn(input, conversation.id)),
     slack: conversation.slack !== undefined && conversation.slack !== null,
     external: conversation.slack?.external === true || slackPeople.some(({ external }) => external),
     company: conversationCompanyOf(slackPeople),
@@ -277,7 +288,7 @@ export const homeSections = (
  * included, newest first.
  */
 export const dmRows = (
-  input: Pick<SidebarInput, "viewerId" | "readState" | "presence">,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
   conversations: ReadonlyArray<Conversation>,
 ): ReadonlyArray<SidebarRow> =>
   conversations.map((conversation) => conversationRow(conversation, input)).toSorted(byRecent);
@@ -287,17 +298,18 @@ export interface TabBadges {
   readonly home: Rollup;
   /** Every conversation, hidden ones included. */
   readonly dms: Rollup;
-  /** The Inbox arrives with its feed; until then it never shows a mark. */
+  /** The Inbox's unread items, counted (the count reads "unread", not "mentions"). */
   readonly inbox: Rollup;
 }
 
 export const tabBadges = (
   input: SidebarInput,
   hiddenConversations: ReadonlyArray<Conversation>,
+  inboxUnreadCount = 0,
 ): TabBadges => ({
   home: rollupOf(input.channels.map((channel) => channelRow(channel, input))),
   dms: rollupOf(dmRows(input, [...input.conversations, ...hiddenConversations])),
-  inbox: { unread: false, mentionCount: 0 },
+  inbox: { unread: inboxUnreadCount > 0, mentionCount: inboxUnreadCount },
 });
 
 const monthNames = [
@@ -348,6 +360,9 @@ export const rowAccessibilityLabel = (row: SidebarRow): string => {
     parts.push(unreadCountWords(row.mentionCount, "mention", "mentions"));
   } else if (row.unread) {
     parts.push("unread");
+  }
+  if (row.muted) {
+    parts.push("muted");
   }
   if (row.slack) {
     parts.push("Synced with Slack");

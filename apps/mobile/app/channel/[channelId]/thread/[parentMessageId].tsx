@@ -15,6 +15,7 @@ import type { Message } from "../../../../src/lib/wire.ts";
 import { ChatStream } from "../../../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../../../src/screens/MessageActionSheet.tsx";
 import { useChatPlace } from "../../../../src/screens/useChatPlace.ts";
+import { usePushFocus } from "../../../../src/screens/usePushFocus.ts";
 import { useThreadChat } from "../../../../src/state/useChat.ts";
 import type { ActionResult } from "../../../../src/state/workspaceController.ts";
 import { useTheme } from "../../../../src/theme/ThemeProvider.tsx";
@@ -51,6 +52,7 @@ function ThreadChat({
   const { colors, radii, spacing } = useTheme();
   const { thread, actions } = useThreadChat(channelId, parentMessageId);
   const place = useChatPlace(channelId, thread);
+  usePushFocus(channelId, parentMessageId);
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);

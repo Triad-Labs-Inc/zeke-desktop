@@ -6,7 +6,12 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { createAppServices } from "../src/platform/services.ts";
 import { AppSessionProvider, useAppSession } from "../src/state/AppSessionProvider.tsx";
-import { guardRedirect, screenOfSegments, screenPaths } from "../src/state/j1Router.ts";
+import {
+  guardRedirect,
+  pushNavigationAction,
+  screenOfSegments,
+  screenPaths,
+} from "../src/state/j1Router.ts";
 import { j1StateOf } from "../src/state/sessionController.ts";
 import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider.tsx";
 
@@ -40,6 +45,36 @@ function RouteGuard() {
   return null;
 }
 
+/**
+ * Opens a push's tap once the session checked it is the active account's
+ * (`SessionSnapshot.pendingPush`): from the picker or "create a workspace"
+ * into the workspace first, then the channel or thread, once.
+ */
+function PushRouter() {
+  const { session, actions } = useAppSession();
+  const segments = useSegments();
+  const router = useRouter();
+  const navigationReady = useRootNavigationState()?.key !== undefined;
+  const screen = screenOfSegments(segments);
+
+  useEffect(() => {
+    if (!navigationReady || actions.getSnapshot() !== session) {
+      return;
+    }
+    const action = pushNavigationAction(screen, session.pendingPush);
+    if (action === null) {
+      return;
+    }
+    if (action.kind === "enter-workspace") {
+      router.replace(screenPaths.workspace);
+      return;
+    }
+    actions.pushNavigated(action.id);
+    router.push(action.path);
+  }, [navigationReady, screen, session, actions, router]);
+  return null;
+}
+
 function ThemedStack() {
   const { colors, scheme } = useTheme();
   return (
@@ -58,8 +93,10 @@ function ThemedStack() {
           name="channel/[channelId]/thread/[parentMessageId]"
           options={{ animation: "slide_from_right" }}
         />
+        <Stack.Screen name="notification-settings" options={{ animation: "slide_from_right" }} />
       </Stack>
       <RouteGuard />
+      <PushRouter />
     </>
   );
 }

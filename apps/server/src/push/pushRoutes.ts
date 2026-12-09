@@ -1,6 +1,6 @@
 import {
   InvalidWorkspaceRequest,
-  mobileBundleId,
+  mobileBundleIds,
   normalizedPushToken,
   PushDeviceRegistered,
   pushDevicesPath,
@@ -26,14 +26,14 @@ import { PushDevices } from "../PushDevices.ts";
  *   either way, so the answer never tells whose a token is.
  *
  * Sign-in comes first (401, or 503 when it cannot be checked), then the
- * body: anything but the app's own bundle ID, an APNs token's shape, iOS
+ * body: anything but one of the app's own bundle IDs, an APNs token's shape, iOS
  * and a known environment is 400 `InvalidWorkspaceRequest`. A token is
  * stored in lowercase and never logged.
  */
 
 // The routes' one tag for a refused body: see `accountRoutes.ts`.
 const invalidDeviceRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "platform": "ios", "token": "<APNs device token, hex>", "environment": "production" | "sandbox", "bundleId": "${mobileBundleId}" }.`,
+  message: `Send JSON like { "platform": "ios", "token": "<APNs device token, hex>", "environment": "production" | "sandbox", "bundleId": ${mobileBundleIds.map((id) => `"${id}"`).join(" | ")} }.`,
 });
 
 const encodeRegistered = HttpServerResponse.schemaJson(PushDeviceRegistered);
@@ -41,9 +41,10 @@ const encodeUnregistered = HttpServerResponse.schemaJson(PushDeviceUnregistered)
 
 /** `POST /api/push/devices`. */
 const registerDevice = Effect.gen(function* () {
-  const user = yield* (yield* Auth).currentUser;
+  const session = yield* (yield* Auth).currentSession;
   const body = yield* decodeJsonBody(RegisterPushDeviceRequest, invalidDeviceRequest);
-  yield* (yield* PushDevices).register(user.id, {
+  yield* (yield* PushDevices).register(session.user.id, {
+    sessionId: session.sessionId,
     platform: body.platform,
     token: normalizedPushToken(body.token),
     environment: body.environment,

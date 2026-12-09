@@ -1,5 +1,5 @@
-import { channelNotifyValues } from "@zeke/shared/notifySettings";
-import { isIntAtLeast, isRecord, isUuid, readEach } from "./wire.ts";
+import type { ChannelNotify } from "@zeke/shared/notifySettings";
+import { isChannelNotify, isIntAtLeast, isRecord, isUuid, readEach } from "./wire.ts";
 
 /**
  * The live room's protocol as the phone reads it: the values of
@@ -96,7 +96,11 @@ export type LiveNotice =
       readonly channelId: string;
       readonly parentMessageId: string;
     }
-  | { readonly _tag: "ChannelNotifyChanged"; readonly channelId: string }
+  | {
+      readonly _tag: "ChannelNotifyChanged";
+      readonly channelId: string;
+      readonly setting: ChannelNotify;
+    }
   | { readonly _tag: "NotificationSettingsChanged" }
   | { readonly _tag: "InboxChanged" }
   | { readonly _tag: "ChannelsChanged" }
@@ -300,10 +304,12 @@ const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
     case "ThreadRead":
     case "ThreadFollow":
       return readThreadNotice(body["_tag"], body);
-    case "ChannelNotifyChanged":
-      return isUuid(channelId) && channelNotifyValues.some((value) => value === body["setting"])
-        ? { _tag: "ChannelNotifyChanged", channelId }
+    case "ChannelNotifyChanged": {
+      const { setting } = body;
+      return isUuid(channelId) && isChannelNotify(setting)
+        ? { _tag: "ChannelNotifyChanged", channelId, setting }
         : undefined;
+    }
     case "NotificationSettingsChanged":
     case "InboxChanged":
     case "ChannelsChanged":

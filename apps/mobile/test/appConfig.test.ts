@@ -1,4 +1,6 @@
+import { mobileBundleId, mobileDevelopmentBundleId } from "@zeke/shared/desktopSignIn";
 import { describe, expect, it } from "vitest";
+import { expoConfigFor } from "../app.config.ts";
 import { resolveAppConfig } from "../src/lib/appConfig.ts";
 import { failureSentence } from "../src/lib/failureCopy.ts";
 import { initialOf } from "../src/ui/initials.ts";
@@ -9,6 +11,7 @@ describe("resolveAppConfig", () => {
       {
         build: "installed",
         scheme: "zeke-mobile",
+        bundleId: "so.zeke.mobile",
         serverOrigin: "https://work.zeke.so",
       },
     );
@@ -23,6 +26,7 @@ describe("resolveAppConfig", () => {
     ).toEqual({
       build: "development",
       scheme: "zeke-mobile-dev",
+      bundleId: "so.zeke.mobile.dev",
       serverOrigin: "http://localhost:1337",
     });
     const refused = resolveAppConfig({
@@ -31,6 +35,24 @@ describe("resolveAppConfig", () => {
     });
     expect(refused.serverOrigin).toBe("http://localhost:1337");
     expect(refused.serverProblem).toMatch(/EXPO_PUBLIC_ZEKE_SERVER_URL/);
+  });
+
+  it("builds the development app under its own bundle ID, with pushes, beside the installed one", () => {
+    const development = expoConfigFor("development");
+    const installed = expoConfigFor(undefined);
+    expect(development.ios?.bundleIdentifier).toBe(mobileDevelopmentBundleId);
+    expect(installed.ios?.bundleIdentifier).toBe(mobileBundleId);
+    for (const config of [development, installed]) {
+      expect(config.plugins).toContain("expo-notifications");
+      expect(config.ios?.infoPlist?.["UIBackgroundModes"]).toEqual(["remote-notification"]);
+    }
+    // Each variant's scheme reads back as the same build and bundle ID.
+    expect(
+      resolveAppConfig({ scheme: development.scheme ?? "", serverUrl: undefined }).bundleId,
+    ).toBe(mobileDevelopmentBundleId);
+    expect(
+      resolveAppConfig({ scheme: installed.scheme ?? "", serverUrl: undefined }).bundleId,
+    ).toBe(mobileBundleId);
   });
 
   it("treats an unknown scheme as the installed build", () => {

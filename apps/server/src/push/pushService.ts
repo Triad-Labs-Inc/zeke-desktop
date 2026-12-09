@@ -31,9 +31,12 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  * 2. Who it notifies, read from Postgres by the shared rules
  *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`):
  *    every membership, setting and device as they are now.
- * 3. Someone with the desktop app open in that workspace (online in its
- *    room, `Rooms.onlineUsers`) gets no push: the computer shows it.
- * 4. One alert to each of the others' iOS devices (only the job's
+ * 3. Someone with the desktop app open in that workspace (online on desktop
+ *    in its room, `Rooms.desktopOnlineUsers`) gets no push: the computer
+ *    shows it. Someone open only on a phone still gets APNs alerts so iOS
+ *    can present banners for other channels while keeping the open one quiet.
+ * 4. One alert to each of the others' iOS devices of a bundle APNs is set
+ *    up for, to that bundle's topic (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
  *    rules with that person's "Show the message".
  * 5. A token APNs says is dead is deleted. When every alert should be
@@ -76,7 +79,7 @@ const displayPlaceOf = (message: PushMessage): NotifyPlace =>
 
 const alertsFor = (
   job: PushJob,
-  apnsBundleId: string,
+  apnsBundleIds: ReadonlyArray<string>,
   message: PushMessage,
   recipient: PushRecipient,
   content: NotificationContent,
@@ -86,16 +89,17 @@ const alertsFor = (
     .filter(
       (device) =>
         device.platform === "ios" &&
-        // Never send to a device registered for a different bundle: APNs would
-        // answer DeviceTokenNotForTopic and delete healthy tokens if APNS_BUNDLE_ID
-        // were misconfigured.
-        device.bundleId === apnsBundleId &&
+        // Never send to a device registered for a bundle APNs is not set up for:
+        // APNs would answer DeviceTokenNotForTopic and delete healthy tokens if
+        // APNS_BUNDLE_ID were misconfigured.
+        apnsBundleIds.includes(device.bundleId) &&
         (job.targetDeviceId === undefined || device.id === job.targetDeviceId),
     )
     .map((device) => ({
       device,
       alert: {
         token: device.token,
+        topic: device.bundleId,
         environment: device.environment,
         title: content.title,
         subtitle: content.subtitle,
@@ -115,18 +119,18 @@ const alertsFor = (
 export const makePushDelivery = (deps: PushDeliveryDeps) => {
   const { apns, rooms, run } = deps;
 
-  /** Who is online in the workspace, asked only when someone would get a push. */
+  /** Who is online on desktop in the workspace, asked only when someone would get a push. */
   const offline = (workspaceId: string, recipients: ReadonlyArray<PushRecipient>) =>
     Effect.gen(function* () {
       if (recipients.length === 0) {
         return recipients;
       }
-      const online = new Set(yield* rooms.onlineUsers(workspaceId));
+      const online = new Set(yield* rooms.desktopOnlineUsers(workspaceId));
       return recipients.filter((recipient) => !online.has(recipient.userId));
     });
 
   /** The job's alerts, or `undefined` when its read failed and it should be tried again. */
-  const plan = (job: PushJob, apnsBundleId: string) =>
+  const plan = (job: PushJob, apnsBundleIds: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       if (job.kind === "message") {
         const found = yield* run(listPushRecipientsForMessage(job));
@@ -139,7 +143,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         return recipients.flatMap((recipient) =>
           alertsFor(
             job,
-            apnsBundleId,
+            apnsBundleIds,
             message,
             recipient,
             notificationContent({
@@ -164,7 +168,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       return recipients.flatMap((reached) =>
         alertsFor(
           job,
-          apnsBundleId,
+          apnsBundleIds,
           message,
           reached,
           reactionNotificationContent({
@@ -207,7 +211,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       if (apns === undefined) {
         return done;
       }
-      const alerts = yield* plan(job, apns.bundleId);
+      const alerts = yield* plan(job, apns.bundleIds);
       if (alerts === undefined) {
         return { retryInSeconds: defaultRetrySeconds };
       }

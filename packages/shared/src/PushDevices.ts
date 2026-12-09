@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { mobileBundleId } from "./desktopSignIn.ts";
+import { mobileBundleIds } from "./desktopSignIn.ts";
 
 /**
  * The mobile app's push devices: where the server sends a phone the
@@ -55,14 +55,16 @@ const ApnsDeviceToken = Schema.String.check(
 export const PushEnvironment = Schema.Literals(pushEnvironments);
 
 /**
- * The body of `POST` {@link pushDevicesPath}: the app's own bundle ID
- * only, so a token from another app is never stored.
+ * The body of `POST` {@link pushDevicesPath}: one of the app's own bundle
+ * IDs only (the App Store build's or a development build's), so a token
+ * from another app is never stored. The server sends each device's pushes
+ * to its own bundle ID's topic.
  */
 export const RegisterPushDeviceRequest = Schema.Struct({
   platform: Schema.Literal("ios"),
   token: ApnsDeviceToken,
   environment: PushEnvironment,
-  bundleId: Schema.Literal(mobileBundleId),
+  bundleId: Schema.Literals(mobileBundleIds),
 });
 
 export type RegisterPushDeviceRequest = typeof RegisterPushDeviceRequest.Type;

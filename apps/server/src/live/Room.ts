@@ -35,6 +35,7 @@ import {
   check,
   closeConnection,
   connect,
+  desktopOnlineUserIds,
   disconnect,
   expire,
   nextAlarmAt,
@@ -299,7 +300,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           if (Option.isNone(connectRequest)) {
             return HttpServerResponse.text("Bad request", { status: 400 });
           }
-          const { note, sessionId, sessionExpiresAt } = connectRequest.value;
+          const { note, sessionId, sessionExpiresAt, client } = connectRequest.value;
           // Silent connections go first, so a person's apps that went to
           // sleep make room before a live one is closed (see `connect`).
           yield* sweep;
@@ -316,6 +317,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             checkedAt: now,
             viewing: null,
             presence: "online",
+            client,
           };
           sockets.set(connection.connectionId, socket);
           yield* applyOutcome(connect(state, { connection, member: note }, now));
@@ -332,6 +334,12 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         onlineUsers: () =>
           Effect.gen(function* () {
             return onlineUserIds(state, yield* Clock.currentTimeMillis);
+          }),
+
+        /** Who is online on desktop now, for push suppression; it changes nothing. */
+        desktopOnlineUsers: () =>
+          Effect.gen(function* () {
+            return desktopOnlineUserIds(state, yield* Clock.currentTimeMillis);
           }),
 
         /**

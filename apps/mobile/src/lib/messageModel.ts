@@ -614,14 +614,20 @@ export const messageMenu = (
   };
 };
 
-/** Where a followed thread is: "#design", or a conversation's title. */
-export const threadPlaceLabel = (item: FollowedThreadItem, viewerId: string): string =>
+/** Where a followed thread or an Inbox item is: "#design", or a conversation's title. */
+export const threadPlaceLabel = (
+  item: Pick<
+    FollowedThreadItem,
+    "channelKind" | "channelName" | "channelVisibility" | "people" | "slackPeople"
+  >,
+  viewerId: string,
+): string =>
   item.channelKind === "channel"
     ? `#${item.channelName ?? ""}`
     : conversationTitleOf(item, viewerId);
 
 /** An excerpt as one plain line, its tokens as names, "…" when the text went on. */
-const excerptLine = (
+export const excerptLine = (
   excerpt: string,
   cut: boolean,
   fileCount: number,

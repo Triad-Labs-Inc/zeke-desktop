@@ -1,4 +1,9 @@
-import { mobileLinkScheme, type MobileBuild } from "@zeke/shared/desktopSignIn";
+import {
+  mobileBundleId,
+  mobileDevelopmentBundleId,
+  mobileLinkScheme,
+  type MobileBuild,
+} from "@zeke/shared/desktopSignIn";
 import {
   localServerOrigin,
   productionServerOrigin,
@@ -9,6 +14,12 @@ export interface AppConfig {
   readonly build: MobileBuild;
   /** The link scheme this build claims. */
   readonly scheme: string;
+  /**
+   * This build's bundle ID, as `app.config.ts` gives it: a development
+   * build's is its own. Push devices register under it, and the server
+   * sends their pushes to its topic.
+   */
+  readonly bundleId: string;
   /** The server this build talks to. */
   readonly serverOrigin: string;
   /** Why `serverUrl` was not used, for a development build's banner. */
@@ -28,7 +39,11 @@ export const resolveAppConfig = (input: {
 }): AppConfig => {
   const scheme = typeof input.scheme === "string" ? input.scheme : input.scheme[0];
   const build: MobileBuild = scheme === mobileLinkScheme.development ? "development" : "installed";
-  const base = { build, scheme: mobileLinkScheme[build] };
+  const base = {
+    build,
+    scheme: mobileLinkScheme[build],
+    bundleId: build === "development" ? mobileDevelopmentBundleId : mobileBundleId,
+  };
   if (build === "installed" || input.serverUrl === undefined || input.serverUrl === "") {
     return { ...base, serverOrigin: productionServerOrigin };
   }

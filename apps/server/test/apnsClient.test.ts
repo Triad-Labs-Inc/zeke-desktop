@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { mobileBundleId } from "@zeke/shared";
+import { mobileBundleId, mobileDevelopmentBundleId } from "@zeke/shared";
 import { Cause, Effect, Exit, Logger, Option, Redacted } from "effect";
 import {
   type ApnsAlert,
@@ -49,6 +49,7 @@ const fakeApple = (answer: () => Response | Promise<Response> = () => new Respon
 
 const alertOf = (overrides: Partial<ApnsAlert> = {}): ApnsAlert => ({
   token: newApnsToken(),
+  topic: mobileBundleId,
   environment: "production",
   title: "Grace in # design",
   subtitle: "Acme",
@@ -222,6 +223,42 @@ describe("the request to APNs", () => {
       assert.strictEqual(sandbox?.headers["apns-collapse-id"], "react:message-1");
     }),
   );
+
+  it.effect(
+    "sends each alert to its device's own bundle topic, and never to a topic not set up",
+    () =>
+      Effect.gen(function* () {
+        const { setUp } = yield* makeTestApnsSetUp();
+        const apple = fakeApple();
+        const client = makeApnsClient(setUp, { fetch: apple.fetch, tokens: new Map() });
+        assert.deepStrictEqual(client.bundleIds, [mobileBundleId, mobileDevelopmentBundleId]);
+        assert.deepStrictEqual(yield* client.send(alertOf({ topic: mobileDevelopmentBundleId })), {
+          kind: "sent",
+        });
+        assert.deepStrictEqual(yield* client.send(alertOf({ topic: "com.example.other" })), {
+          kind: "drop",
+        });
+        assert.deepStrictEqual(
+          apple.requests.map((request) => request.headers["apns-topic"]),
+          [mobileDevelopmentBundleId],
+        );
+
+        const fork = yield* makeTestApnsSetUp({ bundleId: "com.example.acme" });
+        const forkApple = fakeApple();
+        const forkClient = makeApnsClient(fork.setUp, {
+          fetch: forkApple.fetch,
+          tokens: new Map(),
+        });
+        assert.deepStrictEqual(yield* forkClient.send(alertOf({ topic: mobileBundleId })), {
+          kind: "drop",
+        });
+        yield* forkClient.send(alertOf({ topic: "com.example.acme" }));
+        assert.deepStrictEqual(
+          forkApple.requests.map((request) => request.headers["apns-topic"]),
+          ["com.example.acme"],
+        );
+      }),
+  );
 });
 
 const answerOf = (response: () => Response | Promise<Response>) =>
@@ -316,20 +353,40 @@ describe("the APNs credentials at start", () => {
     }),
   );
 
-  it.effect("take a key with real or escaped line breaks, and the app's bundle ID by default", () =>
-    Effect.gen(function* () {
-      const { pem } = yield* makeTestApnsKey;
-      const real = yield* setUpWith({ key: pem, keyId: testKeyId, teamId: testTeamId });
-      assert.strictEqual(real?.bundleId, mobileBundleId);
-      const escaped = yield* setUpWith({
-        key: pem.replaceAll("\n", "\\n"),
-        keyId: testKeyId,
-        teamId: testTeamId,
-        bundleId: "com.example.acme",
-      });
-      assert.strictEqual(escaped?.bundleId, "com.example.acme");
-      assert.strictEqual(escaped?.keyId, testKeyId);
-    }),
+  it.effect(
+    "take a key with real or escaped line breaks, and both of the app's bundle IDs by default",
+    () =>
+      Effect.gen(function* () {
+        const { pem } = yield* makeTestApnsKey;
+        const both = [mobileBundleId, mobileDevelopmentBundleId];
+        const real = yield* setUpWith({ key: pem, keyId: testKeyId, teamId: testTeamId });
+        assert.deepStrictEqual(real?.bundleIds, both);
+        // Naming the App Store build's bundle keeps the development build's too.
+        const named = yield* setUpWith({
+          key: pem,
+          keyId: testKeyId,
+          teamId: testTeamId,
+          bundleId: ` ${mobileBundleId} `,
+        });
+        assert.deepStrictEqual(named?.bundleIds, both);
+        const developmentOnly = yield* setUpWith({
+          key: pem,
+          keyId: testKeyId,
+          teamId: testTeamId,
+          bundleId: mobileDevelopmentBundleId,
+        });
+        assert.deepStrictEqual(developmentOnly?.bundleIds, [mobileDevelopmentBundleId]);
+        const escaped = yield* setUpWith({
+          key: pem.replaceAll("\n", "\\n"),
+          keyId: testKeyId,
+          teamId: testTeamId,
+          bundleId: "com.example.acme",
+        });
+        assert.deepStrictEqual(escaped?.bundleIds, ["com.example.acme"]);
+        assert.strictEqual(escaped?.keyId, testKeyId);
+        // Another set of topics is another provider token.
+        assert.notStrictEqual(real?.fingerprint, developmentOnly?.fingerprint);
+      }),
   );
 
   it.effect("refuse to start when partly set or malformed, never saying the key", () =>
